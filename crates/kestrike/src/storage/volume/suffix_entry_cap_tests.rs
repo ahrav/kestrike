@@ -3148,9 +3148,9 @@ fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_b
         assert_eq!(
             (&tenure.lost, &tenure.missing, &tenure.refused),
             (&vec![evicted, REUSER], &vec![REUSER], &mismatch),
-            "{what}: the evicted object's read ends as a key mismatch at its first extent with no byte delivered, \
+            "{what}: the read of the evicted object ends as a key mismatch at its first extent with no byte delivered, \
              which a GET answers `Missing`; the fill that took its unit answers missing; and every other object \
-             serves its bytes, at the third tenure the second tenure's acknowledged fill among them \
+             serves its bytes, at the third tenure the fill that the second tenure acknowledged among them \
              (Plant::OpenTail fails here)"
         );
     }
@@ -3190,8 +3190,9 @@ fn control_with_the_closed_suffix_read_the_eviction_and_the_fill_behind_it_apply
     let witness = an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_behind_the_closed_end;
     let failed = open_tail(|| super::super::sim_tests::inline(witness));
     let applied = format!("left: ([{evicted}], [{evicted}], [])");
+    let ended = "the read of the evicted object ends as a key mismatch at its first extent with no byte delivered";
     assert!(
-        failed.contains("failed: the third tenure: ")
+        failed.contains(&format!("failed: the third tenure: {ended}"))
             && failed.contains("(Plant::OpenTail fails here)")
             && failed.contains(&applied),
         "under the replay's plant OpenTail the third tenure's load applies the eviction's REMOVE and the \
