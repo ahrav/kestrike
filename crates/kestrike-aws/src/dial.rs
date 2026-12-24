@@ -44,6 +44,7 @@ pub(crate) const RENEW: Duration = Duration::from_secs(5);
 #[derive(Debug, Default)]
 struct Kept {
     answer: Option<Answer>,
+    began: Option<Instant>,
     renewing: bool,
     started: Option<Instant>,
 }
@@ -61,11 +62,16 @@ fn lock(kept: &Mutex<Kept>) -> MutexGuard<'_, Kept> {
 
 /// An answer's age starts at `at`. An empty
 /// answer leaves the kept one in place.
-fn keep(kept: &Mutex<Kept>, target: &str, found: &[SocketAddr], at: Instant) {
+fn keep(kept: &Mutex<Kept>, target: &str, found: &[SocketAddr], began: Instant, at: Instant) {
     if found.is_empty() {
         return;
     }
-    lock(kept).answer = Some(Answer {
+    let mut kept = lock(kept);
+    if kept.began.is_some_and(|last| began < last) {
+        return;
+    }
+    kept.began = Some(began);
+    kept.answer = Some(Answer {
         target: target.to_owned(),
         at,
         found: found.to_vec(),
@@ -347,9 +353,14 @@ impl Lookup {
         let (resolve, now) = (self.resolve, self.now);
         let _ = self.helpers.run(move || {
             let renewing = renewing;
-            lock(&renewing.0).started = Some(now());
+            let began = {
+                let mut kept = lock(&renewing.0);
+                let began = now();
+                kept.started = Some(began);
+                began
+            };
             if let Ok(found) = resolve(&target) {
-                keep(&renewing.0, &target, &found, now());
+                keep(&renewing.0, &target, &found, began, now());
             }
         });
     }
@@ -365,9 +376,10 @@ impl Lookup {
         let lost = |kind| unsent(Step::Lookup, kind);
         self.helpers
             .run(move || {
+                let began = now();
                 let answer = resolve(&target);
                 if let Ok(found) = &answer {
-                    keep(&kept, &target, found, now());
+                    keep(&kept, &target, found, began, now());
                 }
                 let _ = sender.send(answer);
             })
