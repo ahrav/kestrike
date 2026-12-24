@@ -43,7 +43,8 @@
 //! The walk's findings, past each of which it cannot name every file the
 //! binary compiles: a `path` attribute in any other form or place, or with
 //! a FILE of another shape; a followed attribute whose FILE leaves the
-//! workspace's root or names no file the guard reads; a `mod` declaration
+//! workspace's root, names no file the guard reads or names a file under
+//! a member's `src/bin`; a `mod` declaration
 //! that resolves to no file, or to two; an `include!` call; an
 //! unterminated string literal.
 //!
@@ -60,6 +61,13 @@
 //! under another crate's `benches` would end that rule's walk with what the
 //! file names unread, a source of the lab cfg among such. The adapter rule
 //! therefore records a finding for each file it reaches there.
+//!
+//! The closed-gates rule also holds some names to the sources of one
+//! binary alone, which it knows by their place under that binary's
+//! directory of `src/bin`, and it takes this walk's reached files as one
+//! set for every binary. A followed attribute that names a file under a
+//! `src/bin` directory would let a second binary compile such a source
+//! with no change of that set, so the walk records a finding for it.
 //!
 //! A change that adds an adapter whose calls change AWS state, such as an
 //! EC2 client that creates, attaches or detaches volumes, adds the
@@ -585,7 +593,10 @@ fn attributed(declaring: &str, file: &str) -> Option<String> {
 /// `NAME.rs` or `NAME/mod.rs`, and to both is a finding. A declaration
 /// with a followed `path` attribute resolves to the file [`attributed`]
 /// gives, which is walked as a root is: the compiler reads each such file
-/// as one that owns its directory. A file is walked once for each directory
+/// as one that owns its directory. A followed attribute whose FILE names a
+/// file under a member's `src/bin` is a finding, and the file is walked:
+/// the closed-gates rule tells one binary's own sources by that place. A
+/// file is walked once for each directory
 /// it owns. Every file under a member's `src/bin/` is a binary source,
 /// reached or not.
 pub(crate) fn binary_sources(
@@ -651,7 +662,15 @@ pub(crate) fn binary_sources(
         for (inline, name, file) in modules {
             if let Some(file) = file {
                 match attributed(&path, file) {
-                    Some(target) if files.contains_key(&target) => pending.push((target, true)),
+                    Some(target) if files.contains_key(&target) => {
+                        let bin = |dir: &String| target.starts_with(&format!("{dir}/src/bin/"));
+                        if members.values().any(bin) {
+                            finding(format!(
+                                "mod {name}: its `path` names {target}, a binary's own source under `src/bin`"
+                            ));
+                        }
+                        pending.push((target, true));
+                    }
                     Some(target) => finding(format!(
                         "mod {name}: its `path` names {target}, which the guard does not read"
                     )),
@@ -1061,7 +1080,8 @@ fn a_binary_that_names_the_volume_writer_fails_the_listed_adapters() {
 /// A binary source whose compiled text the walk cannot resolve fails the
 /// adapter rule under an empty list, each with its own finding: a `mod`
 /// declaration with no file or with two; a followed `path` attribute whose
-/// FILE names no file the guard reads or leaves the workspace; a second
+/// FILE names no file the guard reads, leaves the workspace or names a
+/// file under a `src/bin`; a second
 /// followed attribute of one source, read as the first is; a `path`
 /// attribute in each form and place the walk does not follow, and with a
 /// FILE of each shape it does not, though the file it names stands in the
@@ -1096,6 +1116,14 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
         (
             "#[path = \"../../../../kestrike/src/planted_row.rs\"]\nmod row;".to_owned(),
             "mod row: its `path` leaves the workspace's root".to_owned(),
+        ),
+        // The closed-gates rule tells the owner binary's sources by their place and takes
+        // one reached set for every binary: a walk that followed this edge in silence
+        // would let a second binary compile the owner's root with no change of that set.
+        (
+            "#[path = \"bin/kestrike-owner/main.rs\"]\nmod owner;\nfn main() {}".to_owned(),
+            "mod owner: its `path` names crates/kestrike-aws/src/bin/kestrike-owner/main.rs, a binary's own source under `src/bin`"
+                .to_owned(),
         ),
         (
             "#[path = \"/kestrike/src/planted_row.rs\"]\nmod row;".to_owned(),
