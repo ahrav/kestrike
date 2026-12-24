@@ -1246,6 +1246,7 @@ fn a_stop_whose_descriptor_cannot_be_read_ends_the_group_of_a_leader_that_has_en
     let rest = "while [ ! -e go ]; do sleep 0.01; done\nexit 0";
     super::super::tests::script(&quint, &grouped(&token, rest));
     let mut child = leader(&quint, &scratch.0);
+    let held = crate::process_support::Pinned::child(&child);
     let pinned = member(&scratch.0.join("member"), &token);
     fs::write(scratch.0.join("go"), "").expect("the case releases the leader");
     let begun = std::time::Instant::now();
@@ -1261,6 +1262,7 @@ fn a_stop_whose_descriptor_cannot_be_read_ends_the_group_of_a_leader_that_has_en
         fs::File::open("/dev/null").map(std::os::fd::OwnedFd::from)
     };
     let outcome = stopped(&mut child, &mut unreadable);
+    let probed = held.signal(0);
     let member_ended = pinned
         .as_ref()
         .is_ok_and(|pinned| ends_within(pinned, Duration::from_secs(10)));
@@ -1278,6 +1280,10 @@ fn a_stop_whose_descriptor_cannot_be_read_ends_the_group_of_a_leader_that_has_en
         member_ended,
         "the member {} outlived the stop whose descriptor cannot be read: {outcome:?}",
         pinned.pid
+    );
+    assert!(
+        matches!(probed, Ok(false)),
+        "the stop left its leader unreaped: {probed:?}"
     );
     let error = outcome.expect_err("the stop's refusal is the result");
     assert!(
@@ -1303,6 +1309,7 @@ fn a_failed_read_of_a_running_leader_stops_its_group() {
     let token = format!("unread-leader-{}", std::process::id());
     super::super::tests::script(&quint, &grouped(&token, "wait"));
     let mut child = leader(&quint, &scratch.0);
+    let held = crate::process_support::Pinned::child(&child);
     let pinned = member(&scratch.0.join("member"), &token);
     let mut reads = 0;
     let mut unread = |_: u32| {
@@ -1312,6 +1319,7 @@ fn a_failed_read_of_a_running_leader_stops_its_group() {
     let long = Duration::from_secs(60);
     let open = &mut crate::process::pidfd;
     let outcome = led_by(&mut child, long, &|| None, open, &mut unread);
+    let probed = held.signal(0);
     let member_ended = pinned
         .as_ref()
         .is_ok_and(|pinned| ends_within(pinned, Duration::from_secs(10)));
@@ -1324,6 +1332,10 @@ fn a_failed_read_of_a_running_leader_stops_its_group() {
         member_ended,
         "the member {} outlived the failed read: {outcome:?}",
         pinned.pid
+    );
+    assert!(
+        matches!(probed, Ok(false)),
+        "the stop left its leader unreaped: {probed:?}"
     );
     let Err(Failure::Wait(error)) = outcome else {
         panic!("{outcome:?}");

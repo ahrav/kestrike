@@ -5175,6 +5175,9 @@ fn a_forked_child_sends_its_own_process_descriptor_to_its_parent() {
         assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0, "{flags}");
     }
     let sent = super::killed_through(&again);
+    if sent.is_err() {
+        let _ = child.kill();
+    }
     let status = child.wait().expect("the case reaps its child");
     sent.expect("the descriptor names a process");
     assert_eq!(
@@ -5185,6 +5188,9 @@ fn a_forked_child_sends_its_own_process_descriptor_to_its_parent() {
     let reaped = super::killed_through(&first).map_err(|error| error.raw_os_error());
     assert_eq!(reaped, Err(Some(libc::ESRCH)), "behind the child's reap");
     let (report, reported) = pair();
+    // SAFETY: `report` keeps the socket descriptor open throughout the `shutdown` call.
+    let shut = unsafe { libc::shutdown(report.as_raw_fd(), libc::SHUT_RDWR) };
+    assert_eq!(shut, 0, "the receiving socket shuts down");
     drop(report);
     match reporting(&reported) {
         Err(refused) => assert_eq!(refused.raw_os_error(), Some(libc::EPIPE), "{refused}"),

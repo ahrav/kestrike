@@ -288,11 +288,11 @@ fn paired(
     if make(ends.as_mut_ptr()) != 0 {
         return Err(io::Error::last_os_error());
     }
-    if ends.iter().any(|end| *end < 0) {
+    if ends.iter().any(|end| *end < 0) || ends[0] == ends[1] {
         return Err(io::Error::from_raw_os_error(libc::EBADF));
     }
     // SAFETY: `make` must transfer exclusive ownership of two distinct open descriptors on
-    // success. The nonnegative checks establish only their sign.
+    // success. The checks establish only that the two numbers are nonnegative and differ.
     Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
 }
 
@@ -664,6 +664,16 @@ mod tests {
     fn a_pair_whose_call_returns_success_and_writes_no_descriptor_is_refused() {
         let refused = paired(|_| 0).expect_err("both slots keep -1");
         assert_eq!(refused.raw_os_error(), Some(libc::EBADF));
+        let same = paired(|ends| {
+            // SAFETY: `ends` points at the two slots that `paired` owns through this call.
+            unsafe {
+                ends.write(7);
+                ends.add(1).write(7);
+            }
+            0
+        })
+        .expect_err("both slots hold one number");
+        assert_eq!(same.raw_os_error(), Some(libc::EBADF));
     }
 
     #[cfg(target_os = "linux")]

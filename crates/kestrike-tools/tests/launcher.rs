@@ -5235,9 +5235,9 @@ fn a_start_whose_word_names_a_closed_descriptor_ends_by_its_refusal() {
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     let path = format!("PATH={}", tree.default_path());
     let closed = r#"exec 57>&-; exec "$@""#;
-    let mut by_hand = Command::new("/bin/sh");
+    let mut by_hand = Command::new(bash());
     by_hand.args(["-c", closed, "sh"]).arg(bash());
-    let mut formed = Command::new("/bin/sh");
+    let mut formed = Command::new(bash());
     formed
         .args(["-c", closed, "sh", "/usr/bin/env", "-i", path.as_str()])
         .args(["/bin/bash", "--noprofile", "--norc", "--"]);
