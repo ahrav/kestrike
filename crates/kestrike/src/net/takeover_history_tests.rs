@@ -2082,7 +2082,7 @@ fn a_get_its_client_ended_with_no_reply_is_no_read_before_a_damage_row() {
 }
 
 #[test]
-fn an_owner_s_error_behind_a_damage_row_is_no_second_read_and_a_refusal_is() {
+fn a_receipt_or_an_unanswered_get_behind_a_damage_row_is_no_second_read_and_a_refusal_is() {
     let tenure = Tenure { g: 3, a: 10 };
     let between = "damage on unit 7 lies between two reads of one tenure";
     let answers: [fn() -> Answer; 3] = [
@@ -4665,7 +4665,7 @@ fn a_read_of_a_deposed_tenure_states_its_acceptance_on_its_lookup_and_on_its_del
 }
 
 #[test]
-fn a_read_cut_short_is_judged_in_the_row_its_first_byte_reserved() {
+fn a_read_cut_short_is_judged_in_the_row_its_first_admitted_frame_reserved() {
     let covered = "a hit of a version an acknowledged invalidation covered";
     let fell = "a client's recorded high-water fell";
     for (invalidated, reserved) in [(true, true), (true, false), (false, true), (false, false)] {
@@ -4673,7 +4673,7 @@ fn a_read_cut_short_is_judged_in_the_row_its_first_byte_reserved() {
         serve_taken(&mut world, c_host(), |world, c, _| {
             assert_eq!(c.read_all(world).len(), 4);
             let high_water = world.high_water();
-            let first_byte = reserved.then(|| Surfaced::reserve(&mut world.events, high_water));
+            let admitted = reserved.then(|| Surfaced::reserve(&mut world.events, high_water));
             let place = world.events.len() - usize::from(reserved);
             let later = Tenure {
                 g: c.tenure.g,
@@ -4702,7 +4702,7 @@ fn a_read_cut_short_is_judged_in_the_row_its_first_byte_reserved() {
             let whole = content(1, first(1));
             let cut_short = Fetched::Incomplete(Status::OwnerUnavailable);
             let got = (cut_short, whole, Decider::Wait);
-            c.record(world, 1, &[first(1)], got, first_byte);
+            c.record(world, 1, &[first(1)], got, admitted);
             let cut = |event: &Event| {
                 matches!(
                     event,
@@ -4893,7 +4893,7 @@ fn a_read_cut_short_carries_the_reading_of_its_cut_and_a_complete_read_the_readi
 }
 
 #[test]
-fn a_get_its_client_ended_with_no_frame_received_joins_the_history_as_no_reply() {
+fn a_get_that_ended_with_no_byte_joins_as_no_reply_as_a_found_object_or_as_a_refusal() {
     let below = "a client accepted a response tagged below its high-water";
     let arms = [
         (Decider::Session, Status::SessionMismatch, false),
@@ -5306,11 +5306,11 @@ fn a_read_whose_owner_s_error_stands_behind_a_damage_row_passes_the_premise() {
     serve_taken(&mut world, c_host(), |world, c, _| {
         assert_eq!(c.read_all(world).len(), 4);
         let high_water = world.high_water();
-        let first_byte = Surfaced::reserve(&mut world.events, high_water);
+        let admitted = Surfaced::reserve(&mut world.events, high_water);
         world.events.push(Event::Damaged { unit: 7 });
         let failed = Fetched::Incomplete(Status::IntegrityError);
         let got = (failed, content(1, first(1)), Decider::Owner);
-        c.record(world, 1, &[first(1)], got, Some(first_byte));
+        c.record(world, 1, &[first(1)], got, Some(admitted));
         let receipt = matches!(
             world.events.last(),
             Some(Event::Read {
@@ -5337,7 +5337,7 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
         serve_taken(&mut world, c_host(), |world, c, _| {
             assert_eq!(c.read_all(world).len(), 4);
             let high_water = world.high_water();
-            let first_byte = Surfaced::reserve(&mut world.events, high_water);
+            let admitted = Surfaced::reserve(&mut world.events, high_water);
             world.designate_fresh();
             c.idle_device();
             let (taken, _) = world.takeover(d_host());
@@ -5352,9 +5352,9 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
             let get = GetRecord::new(RequestId::from_wire(1), (1, &[first(1)]), c);
             c.unrouted += u32::from(refused);
             let got = (cut_short, content(1, first(1)), decided_by);
-            get.settle(world, got, Some(first_byte));
+            get.settle(world, got, Some(admitted));
             let reserved = matches!(
-                &world.events[first_byte.place],
+                &world.events[admitted.place],
                 Event::Read {
                     high_water,
                     answer: Answer::Cut(..),
@@ -5363,7 +5363,7 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
             );
             assert!(
                 reserved,
-                "the read stands in its row with its first byte's pair"
+                "the read stands in its row with the route of its admission"
             );
             let arrived = world.events[events..].iter().map(|event| match event {
                 Event::Read {

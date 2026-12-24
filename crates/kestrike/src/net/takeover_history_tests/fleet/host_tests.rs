@@ -15272,15 +15272,15 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
     let mut cut = flight(vec![7, 8]);
     let earlier = Tenure { g: 3, a: 8 };
     (cut.get).take(&mut fleet.cells[at].world.events, Some(earlier));
-    let first = Surfaced {
+    let kept = Surfaced {
         high_water: Some(earlier),
         place: events,
     };
-    assert_eq!(cut.get.surfaced, Some(first));
+    assert_eq!(cut.get.surfaced, Some(kept));
     (cut.get).take(&mut fleet.cells[at].world.events, Some(tenure));
     assert_eq!(
         cut.get.surfaced,
-        Some(first),
+        Some(kept),
         "the first admission's reading"
     );
     let mut second = flight(vec![7]);
@@ -15595,7 +15595,7 @@ fn a_whole_read_that_ends_failed_stamps_its_tenure_s_admission_and_settles_unser
 }
 
 #[test]
-fn a_sweep_get_cut_behind_an_invalidated_object_s_whole_bytes_counts_a_stale_hit() {
+fn a_sweep_get_that_surfaced_an_invalidated_object_s_whole_bytes_counts_a_stale_hit() {
     use super::super::{content, first};
     use crate::net::fetch::Decider;
     use crate::net::frame::Status;
@@ -15675,11 +15675,8 @@ fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_s
             let place = world.events.len();
             flight.get.bytes = whole[..whole.len() / 2].to_vec();
             flight.get.take(&mut world.events, Some(tenure));
-            let first_byte = flight.get.surfaced.expect("the first fragment's reading");
-            assert_eq!(
-                (first_byte.high_water, first_byte.place),
-                (Some(tenure), place)
-            );
+            let reserved = flight.get.surfaced.expect("the first fragment's reading");
+            assert_eq!((reserved.high_water, reserved.place), (Some(tenure), place));
             let route = match deposed {
                 true => {
                     world.events.push(Event::Activate {
