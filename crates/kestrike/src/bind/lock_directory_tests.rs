@@ -942,15 +942,15 @@ fn the_lock_directory_s_descriptor_is_closed_when_an_acquisition_returns() {
 /// A file whose path exceeds `PATH_MAX` stays open in this thread's table, as the lock entry of a directory at
 /// the limit does while its lock is held, and the read of its link fails with `ENAMETOOLONG`. The count of a
 /// directory whose path fits `PATH_MAX` passes over that descriptor: it reads zero, one beside a descriptor of
-/// the directory, and zero again behind that descriptor's close, for a short directory and for the directory at
-/// the limit alike. Each counted descriptor stands at a number above the file's, so the listing meets the failing
-/// link first and a count of one shows that the count goes on behind it. The count of the file's own path, which
-/// exceeds `PATH_MAX`, returns the failure as its error.
+/// the directory, and zero again behind that descriptor's close, for the scratch base and for the directory at
+/// the limit beneath it alike. Each counted descriptor stands at a number above the file's, so the listing meets
+/// the failing link first and a count of one shows that the count goes on behind it. The count of the file's own
+/// path, which exceeds `PATH_MAX`, returns the failure as its error.
 #[test]
 fn the_descriptor_count_passes_over_a_link_past_path_max_but_no_link_of_its_directory() {
     use std::os::fd::AsRawFd;
     require_a_umask_that_keeps_the_owner_s_bits();
-    let base = fs::canonicalize(scratch("lock-directory-count-long")).unwrap();
+    let base = fs::canonicalize(scratch("lock-directory-count")).unwrap();
     let at_the_limit = directory_at_the_limit_under(&base);
     fs::create_dir_all(&at_the_limit).unwrap();
     let through = fs::File::open(&at_the_limit).unwrap();
@@ -959,8 +959,7 @@ fn the_descriptor_count_passes_over_a_link_past_path_max_but_no_link_of_its_dire
     drop(through);
     let link = fs::read_link(format!("/proc/thread-self/fd/{}", past.as_raw_fd()))
         .map_err(|error| error.raw_os_error());
-    let dir = fs::canonicalize(scratch("lock-directory-count")).unwrap();
-    let counts = [&dir, &at_the_limit].map(|counted| {
+    let counts = [&base, &at_the_limit].map(|counted| {
         let beside = descriptors_of(counted);
         let held = descriptor_above(past.as_raw_fd(), counted);
         let above = held.as_raw_fd() > past.as_raw_fd();
@@ -971,7 +970,6 @@ fn the_descriptor_count_passes_over_a_link_past_path_max_but_no_link_of_its_dire
     let of_the_file = descriptors_of(&at_the_limit.join("past"));
     drop(past);
     fs::remove_dir_all(&base).unwrap();
-    fs::remove_dir_all(&dir).unwrap();
     let each = (Ok(0), true, Ok(1), Ok(0));
     assert_eq!(
         (link, counts, of_the_file),
@@ -980,7 +978,7 @@ fn the_descriptor_count_passes_over_a_link_past_path_max_but_no_link_of_its_dire
             [each, each],
             Err(io::ErrorKind::InvalidFilename)
         ),
-        "(the link of the file past PATH_MAX; for a short directory and for the directory at the limit, the \
+        "(the link of the file past PATH_MAX; for the scratch base and for the directory at the limit, the \
          count beside that file, whether the counted descriptor's number is above the file's, the count with \
          that descriptor held, and the count behind its close; the count of the file's own path)"
     );
