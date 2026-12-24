@@ -118,6 +118,12 @@ impl World {
         }
     }
 
+    fn fenced() -> Self {
+        let world = Self::standby();
+        crate::failover::takeover::tests::fence_owner(&world.store);
+        world
+    }
+
     fn fresh() -> Self {
         Self {
             store: fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record()),

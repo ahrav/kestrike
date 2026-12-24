@@ -247,7 +247,7 @@ const TRACED_TWINS: [(&str, usize); 4] = [
     ("mint", 3),
     ("standbys", 25),
     ("suffix", 30),
-    ("tenure", 76),
+    ("tenure", 78),
 ];
 
 /// A directed reach twin's witness holds the initial state and one state for each action of its recipe, so
