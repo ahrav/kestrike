@@ -1964,12 +1964,26 @@ fn a_recorded_fio_run_of_three_sizes_is_judged_with_each_rated_section_as_one_en
         assert_eq!(&json[desc_at(json, job)], stamp, "{job}");
     }
     let sizes = split(&workload);
-    let issued = sizes.iter().zip([25u128, 13, 13]);
+    let (requests, bytes) = (51u128, 3_559_424u128);
+    assert_eq!(moved(THREE, "write", "write", requests, bytes), THREE);
+    let total = |counts: [u128; 3]| -> u128 {
+        let issued = sizes.iter().zip(counts);
+        issued.map(|(share, count)| share.0 * count).sum()
+    };
+    let mut choices = Vec::new();
+    for first in 0..=requests {
+        for second in 0..=requests - first {
+            let counts = [first, second, requests - first - second];
+            if total(counts) == bytes {
+                choices.push(counts);
+            }
+        }
+    }
     assert_eq!(
-        issued.map(|(share, count)| share.0 * count).sum::<u128>(),
-        3_559_424,
-        "each write job issued its first request at its start: 25, 13 and 13 where 25, 12.5 \
-         and 12.5 are asked"
+        choices,
+        [[25, 13, 13]],
+        "the one choice of 51 writes that gives the recorded bytes: each write job issued its \
+         first request at its start, 25, 13 and 13 where 25, 12.5 and 12.5 are asked"
     );
 }
 
