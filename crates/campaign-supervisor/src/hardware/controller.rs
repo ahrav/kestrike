@@ -71,8 +71,30 @@ pub(super) fn supervised(
             Some(at) => grace.saturating_sub(at.elapsed()),
             None => wall.saturating_sub(began.elapsed()),
         };
-        sys::pause(POLL.min(left))?;
+        let wait = POLL.min(left);
+        if let Err(refused) = sys::pause(wait)
+            && let Err(polled) = sys::PollSet::new(signals).poll(wait)
+            && polled.kind() != std::io::ErrorKind::Interrupted
+        {
+            if stopped_at.is_none() {
+                let _ = sys::terminate_child(child);
+            }
+            return Err(refused);
+        }
     }
+}
+
+pub(super) fn overseen(
+    mut child: std::process::Child,
+    signals: &sys::Signals,
+    wall: Duration,
+    grace: Duration,
+) -> std::io::Result<(Option<std::process::ExitStatus>, bool)> {
+    let ended = supervised(&mut child, signals, wall, grace);
+    if ended.is_err() {
+        sys::retain(child);
+    }
+    ended
 }
 
 fn finish_reason(
@@ -303,7 +325,7 @@ pub(super) fn run(store: &Store, target: Target) -> Result<Hardware, Error> {
     let released = !interrupted && go.write_all(b"G").is_ok();
     drop(go);
     let status = if released {
-        let (status, stopped) = supervised(&mut child, &signals, target.wall, target.grace)?;
+        let (status, stopped) = overseen(child, &signals, target.wall, target.grace)?;
         record.stopped = stopped;
         status
     } else {
