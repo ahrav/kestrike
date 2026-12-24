@@ -432,3 +432,14 @@ fn a_release_of_an_earlier_boot_s_record_keeps_it_where_the_controller_left() {
     assert!(outcome.refused("EarlierBoot"), "{outcome:?}");
     assert_eq!(world.record(Owner::A), names(V1, X));
 }
+
+/// When the recorded ENI's PCI function leaves and the controller remains on the host, `release` retains
+/// `Owner::A`'s record.
+#[test]
+fn a_release_keeps_the_record_where_the_recorded_eni_left() {
+    let world = World::new();
+    bind_eni(&world.tool(Owner::A), Some(V1), &FakeMetadata::new()).unwrap();
+    fs::remove_dir_all(world.fixture.host.pci(ENI_BDF)).unwrap();
+    let outcome = world.release(Owner::A, true);
+    kept(&world, &outcome, "an ENI that left");
+}
