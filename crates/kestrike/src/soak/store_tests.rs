@@ -742,8 +742,6 @@ fn a_volume_id_that_does_not_parse_refuses_before_the_store_directory_is_created
     assert_eq!((first, made), (Ok(2), Ok(true)));
 }
 
-/// A FIFO, a symbolic link or a file past the load limit in the watermark's place refuses the run, the FIFO
-/// without blocking, and the shard record keeps its bytes.
 #[test]
 fn a_record_and_a_watermark_of_another_mode_are_refusals_of_the_store_s_own_records() {
     let state = state("shared-class");
@@ -768,6 +766,8 @@ fn a_record_and_a_watermark_of_another_mode_are_refusals_of_the_store_s_own_reco
     remove(&state);
 }
 
+/// The store refuses the run when the watermark path holds a FIFO, a symbolic link, or a file exceeding the load
+/// limit. The FIFO open returns without blocking, and the shard record keeps its bytes.
 #[test]
 fn a_fifo_link_or_oversized_watermark_refuses() {
     let state = state("watermark");
