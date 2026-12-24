@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::{executable, executable_private, install, install_with, sampled};
@@ -72,6 +73,27 @@ fn a_moved_stage_keeps_its_output_and_cleanup_keeps_the_directory_at_its_old_nam
     assert_eq!(fs::read(&leaf).unwrap(), SCRIPT.as_bytes());
     assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
     assert!(fs::symlink_metadata(old_name.unwrap()).unwrap().is_dir());
+}
+
+/// The writer takes its working directory from the descriptor of the staging directory and from
+/// no path. The leaf is named through this thread's entry of `/proc/self/task`, which stands in
+/// this process alone: the writer's process has no task of that id. The case rejects a writer
+/// started with the staging directory's path as its working directory, which finds no directory
+/// at that path in its own process and fails its start.
+#[test]
+fn a_writer_enters_a_staging_directory_whose_path_its_own_process_cannot_resolve() {
+    let scratch = Scratch::new("stand-in-case");
+    let task = fs::read_link("/proc/thread-self").unwrap();
+    let thread = task.file_name().expect("the entry ends in the thread's id");
+    let root = Path::new("/proc/self/task").join(thread).join("root");
+    let beneath = scratch
+        .0
+        .strip_prefix("/")
+        .expect("a scratch has an absolute path");
+    executable(&root.join(beneath).join("executable"), SCRIPT);
+    let published = scratch.0.join("executable");
+    assert_eq!(fs::read(published).unwrap(), SCRIPT.as_bytes());
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
 }
 
 #[test]
