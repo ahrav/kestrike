@@ -523,6 +523,43 @@ fn an_empty_list_of_a_read_that_judged_nothing_leaves_the_barrier_lane_incomplet
         children.readings,
         [("evidence-barriers-77-2".to_owned(), unjudged)]
     );
+    // The mark is that of the receipt's own read. A second artifact answers a scan, and the
+    // read with `judge` set returns from it a receipt of another selected lane: the barrier
+    // lane's list is still that of a read with `judge` clear, and is refused as in the state
+    // above.
+    let other = format!(
+        r#"{{"receipt": {}, "refusals": []}}"#,
+        receipt("barriers", Some("ring"), NAMES, 2)
+    );
+    let files = [("scan", ""), ("document", other.as_str())];
+    plant(lanes, "evidence-barriers-ring-77-2", &files);
+    let selected = domains(&[
+        ("barriers", None, Some(NAMES), None),
+        ("barriers", Some("ring"), Some(NAMES), None),
+    ]);
+    let mut children = Planted::new();
+    let verdict = judged(lanes, &selected, &mut children).unwrap();
+    for lane in ["barriers", "barriers ring"] {
+        assert_eq!(
+            reason(&verdict, lane),
+            "credit refused: ['unbound-input']",
+            "{lane}"
+        );
+    }
+    assert!(children.judged.is_empty());
+    let readings: Vec<(&str, bool)> = children
+        .readings
+        .iter()
+        .map(|(name, reading)| (name.as_str(), reading.judge))
+        .collect();
+    assert_eq!(
+        readings,
+        [
+            ("evidence-barriers-77-2", false),
+            ("evidence-barriers-ring-77-2", false),
+            ("evidence-barriers-ring-77-2", true),
+        ]
+    );
 }
 
 /// The barrier lane is the job `barriers` with no module, and the rule compares the lane's
