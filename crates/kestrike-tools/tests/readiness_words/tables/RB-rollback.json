@@ -1256,7 +1256,7 @@
    "region": [{"section": "## A record read failed or a host-local refusal"}],
    "in": ["`Check::PastLimit` has the class `records` with no store label as well, and its owner process parks: the shard record's cut or a suffix end lies past `2^32 - 1`, one past this build's last LSN, and the record is stored in format 5, 6 or 7",
           "prints that number in its `format:` line",
-          "A process that parks keeps the status it published at its start, so no report entry carries this refusal: identify the shard by its stored format.",
+          "This parked owner keeps the empty entry field of the status it published at its start, so no owner report entry carries this refusal: identify the shard by its stored format.",
           "The restart and the fresh acquisition of this build refuse such a record before any write and any device command, a single-reach sequence as `SingleReachCheck::PastLimit`, and each rerun parks again; a nominated standby's takeover refuses it the same way and stays in its wait.",
           "The shard serves again under an artifact that writes shard formats 5 to 7, and the act that starts the parked owner under it is `TBD - BLOCKS EXECUTION`"],
    "out": ["lies past this build's last LSN, `2^32 - 2`", "so roll forward"]},
