@@ -438,10 +438,10 @@ fn the_coverage_is_installed_before_the_first_owner_poll() {
     );
 }
 
-/// On `Basis::Report` a closed authority leaves the turn's initializing check as it was: while the bootstrap
-/// initializes, a turn returns `Rising::Initializing` under an authority that closed with no cause.
+/// On `Basis::Report`, once the authority closes and the device drains its outstanding commands, the volume holds
+/// the load, and that turn returns `Rising::Short` with `Exit::Held` at the tenure.
 #[test]
-fn a_report_basis_bring_up_keeps_its_initializing_turn_under_a_closed_authority() {
+fn a_report_basis_bring_up_under_a_closed_authority_ends_held_at_the_next_turn() {
     use crate::failover::serving::{Event, State};
     let (store, media) = warm_volume();
     let registry = own_holds();
@@ -481,13 +481,23 @@ fn a_report_basis_bring_up_keeps_its_initializing_turn_under_a_closed_authority(
         assert!(owner.readiness().initializing(), "premise: loading");
         owner.authority_event(Event::Close, 0);
         assert_eq!(owner.authority_state(), State::Closed, "premise: closed");
-        let turned = stepped(&gate, &mut owner, &mut now);
-        assert!(
-            owner.readiness().initializing(),
-            "premise: the bootstrap still initializes: {:?}",
-            owner.readiness()
+        let target = owner.tenure().target();
+        let mut turned = stepped(&gate, &mut owner, &mut now);
+        for _ in 0..64 {
+            if turned != Rising::Initializing {
+                break;
+            }
+            turned = stepped(&gate, &mut owner, &mut now);
+        }
+        assert_eq!(
+            (turned, owner.readiness()),
+            (
+                Rising::Short(Exit::Held { recovery: target }),
+                crate::storage::Readiness::Withheld
+            ),
+            "the volume holds the load of the closed authority once the device holds none of its commands, \
+             and that turn ends the bring-up held"
         );
-        assert_eq!(turned, Rising::Initializing);
     });
 }
 

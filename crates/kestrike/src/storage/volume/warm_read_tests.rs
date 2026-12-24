@@ -1342,8 +1342,8 @@ fn a_withdrawal_with_a_slot_read_in_flight_ends_the_read_helpers() {
 /// Closing the volume, losing the device, or withdrawing authority while the slot reads are in flight leaves zero
 /// resident entries and preserves the media, and a later attach over the same media loads warm. Over four maintenance
 /// buffers each cut yields the same `(metadata_outcome, readiness)` as with one buffer: a close
-/// `(Bootstrapping, Closed)` and a device loss `(Bootstrapping, Withheld)`, each with every cell empty, and a
-/// withdrawal `(Bootstrapping, Loading)`, after which the device's accepted read count stays constant.
+/// `(Bootstrapping, Closed)` and a device loss `(Bootstrapping, Withheld)`, each with every cell empty. After a
+/// withdrawal the device's accepted read count stays constant.
 #[test]
 fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_installs_nothing() {
     use super::super::super::device::{RefusalReason, SubmitRefusal};
@@ -1374,7 +1374,7 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
     let ends = [
         (Cut::Close, State::Closed),
         (Cut::Gone, State::Withheld),
-        (Cut::Withdraw, State::Loading),
+        (Cut::Withdraw, State::Withheld),
     ];
     for (cut, readiness) in ends {
         for maintenance in [1, 4] {
@@ -1420,13 +1420,11 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                         submitted,
                         "{cut:?}: no read reaches the device behind the cut"
                     );
-                    if cut != Cut::Withdraw {
-                        let cells = volume.metadata.commands.iter();
-                        assert!(
-                            cells.flatten().next().is_none(),
-                            "{cut:?}: a cell holds a read"
-                        );
-                    }
+                    let cells = volume.metadata.commands.iter();
+                    assert!(
+                        cells.flatten().next().is_none(),
+                        "{cut:?}: a cell holds a read"
+                    );
                     assert_eq!(resident(storage), 0, "{cut:?}: nothing installed");
                     assert_eq!(volume.recovery_report().warm.installed, 0, "{cut:?}");
                     assert_eq!(writes(control), 0, "{cut:?}");

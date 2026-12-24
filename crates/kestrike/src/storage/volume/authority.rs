@@ -979,12 +979,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let a = &mut self.authority;
         debug_assert!(a.report.is_none(), "one Report at a time");
         let now = a.reading().ok_or(Unsent::Deferred)?;
-        let renews = match a.machine.state() {
-            State::PreBoundary | State::Recovering | State::Serving => true,
-            State::Withdrawn | State::Closed => false,
-        };
-        let near = renews
-            && a.machine.can_renew(now)
+        let near = a.machine.can_renew(now)
             && (a.machine.expired_at())
                 .is_some_and(|close| close >= now && close - now < a.bounds.report_period());
         if near || a.faulted_at.is_some_and(|at| now <= at) || !a.report_fits(now) {

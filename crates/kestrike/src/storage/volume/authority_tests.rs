@@ -6704,6 +6704,144 @@ fn an_idle_unformatted_bootstrap_behind_a_close_no_reading_can_pass_is_stepped_a
     }
 }
 
+#[test]
+fn a_running_bootstrap_whose_machine_withdrew_or_closed_ends_held_behind_its_outstanding_command() {
+    use super::super::readiness::State as Readiness;
+    use super::super::recovery::MetadataOutcome;
+    use super::HoldState;
+    use super::gate_fixture::{arena, attach_reserving, foreign, medium, own, pending_for, ticks};
+    use crate::failover::evidence::Registrant;
+    use crate::failover::serving::Deposing;
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Ends {
+        Closed,
+        ForeignHolder,
+        Status,
+    }
+    let mut observed = Vec::new();
+    for ends in [Ends::Closed, Ends::ForeignHolder, Ends::Status] {
+        let arm = format!("{ends:?}");
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let (mut volume, control, registry) =
+            attach_reserving(&storage, &arena, pending_for(own()));
+        {
+            let mut registry = registry.borrow_mut();
+            registry.rtype = 2;
+            registry.entries.push(Registrant {
+                cntlid: 10,
+                holder: true,
+                pair: match ends {
+                    Ends::ForeignHolder => foreign(),
+                    Ends::Closed | Ends::Status => own(),
+                },
+            });
+            registry.budget = Some(0);
+        }
+        let time = Rc::new(Cell::new(0));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        ticks(&mut volume, &control, 1);
+        assert!(
+            volume.authority_state() == State::Recovering
+                && volume.metadata.running()
+                && volume.readiness() == Readiness::Loading
+                && medium(&control) == 0,
+            "{arm}: premise: a running bootstrap past its gate with no medium command"
+        );
+        match ends {
+            Ends::Closed => {
+                volume.authority_event(Event::Close);
+            }
+            Ends::Status => {
+                volume.authority_event(Event::Withdraw(Cause::Status(Deposing::Conflict)));
+            }
+            Ends::ForeignHolder => {}
+        }
+        registry.borrow_mut().budget = None;
+        for reading in [1, 1_000] {
+            time.set(reading);
+            ticks(&mut volume, &control, 16);
+        }
+        let report = volume.authority_report();
+        observed.push((
+            report.state,
+            volume.readiness(),
+            volume.metadata.running(),
+            volume.metadata_outcome(),
+            medium(&control),
+            report.flip.is_some(),
+            report.hold,
+        ));
+    }
+    let held = |state, flip| {
+        (
+            state,
+            Readiness::Withheld,
+            false,
+            MetadataOutcome::Bootstrapping,
+            0,
+            flip,
+            HoldState::Clear,
+        )
+    };
+    assert_eq!(
+        observed,
+        [
+            held(State::Closed, false),
+            held(State::Withdrawn, true),
+            held(State::Withdrawn, false),
+        ],
+        "behind a close, a foreign holder's Report and a deposing status the machine renews no window, so \
+         the bootstrap ends held with no medium command, and the Report of the withdrawn tenure is still \
+         judged: the foreign holder's requests the flip, and the own holder's discharges the status's \
+         rejudge"
+    );
+    let arena = arena();
+    let storage = super::gate_fixture::storage();
+    let authority = super::ServingAuthority::fixture();
+    let (mut volume, control, _registry) = attach_reserving(&storage, &arena, authority);
+    let time = Rc::new(Cell::new(0));
+    volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    hold_the_bootstrap_read(&mut volume, &control);
+    let stale = volume.report.stale;
+    volume.authority_event(Event::Close);
+    time.set(1_000);
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..4 {
+        volume.poll_storage(0, &mut out);
+        out.clear();
+    }
+    let outstanding = |volume: &Reserved<'_, '_>| {
+        (volume.metadata.commands.iter().flatten())
+            .filter(|command| command.outstanding())
+            .count()
+    };
+    assert_eq!(
+        (
+            volume.readiness(),
+            volume.metadata.running(),
+            outstanding(&volume),
+            medium(&control)
+        ),
+        (Readiness::Loading, true, 1, 1),
+        "the bootstrap of a closed machine keeps the read the device holds"
+    );
+    control.set_halted(false);
+    ticks(&mut volume, &control, 8);
+    assert_eq!(
+        (
+            volume.readiness(),
+            volume.metadata.running(),
+            outstanding(&volume),
+            volume.report.stale - stale,
+            medium(&control)
+        ),
+        (Readiness::Withheld, false, 0, 0, 1),
+        "the read's terminal applies to its command, and the bootstrap then ends held with no further medium \
+         command"
+    );
+}
+
 /// When a periodic Report submission returns `NotVerified`, the submitter records `ReportMalformed` and waits until the next due reading to retry. After `QueueFull`, the submitter retries on each turn.
 #[test]
 fn a_report_submit_refused_for_good_is_made_once_a_period_and_a_busy_one_on_each_turn() {
