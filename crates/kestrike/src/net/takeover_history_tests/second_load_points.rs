@@ -439,8 +439,11 @@ fn look(
         .collect();
     units.sort_unstable();
     let apart = (units.windows(2)).all(|pair| pair[0].0 + u64::from(pair[0].1) <= pair[1].0);
-    let kept =
-        (units.iter()).all(|&(unit, len)| !units_free(serving.storage, (unit - PREFIX, len)));
+    let held = |&(unit, len): &(u64, u32)| {
+        let pooled = unit.checked_sub(PREFIX);
+        pooled.is_some_and(|at| !units_free(serving.storage, (at, len)))
+    };
+    let kept = units.iter().all(held);
     load.owners = apart && kept;
     for (n, labels) in known {
         let mut get = serving.ask(*n, labels);
@@ -933,7 +936,10 @@ fn label_of(n: u8, version: u64) -> Label {
 fn version_of(n: u8, label: u64) -> u64 {
     match label == first(n).0 {
         true => 0,
-        false => (label - 100 - u64::from(n)) / 10,
+        false => {
+            let later = label.checked_sub(100 + u64::from(n));
+            later.expect("premise: a label of this harness") / 10
+        }
     }
 }
 
@@ -1513,10 +1519,13 @@ fn attempt(plan: &Plan, (limit, mask): Cut, second: Option<Cut>) -> Result<Chain
 }
 
 fn setting(name: &str, default: u64) -> u64 {
-    let value = std::env::var(name).ok();
-    value
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(default)
+    match std::env::var(name) {
+        Ok(value) => value
+            .parse()
+            .unwrap_or_else(|_| panic!("{name}: {value:?} is no count")),
+        Err(std::env::VarError::NotPresent) => default,
+        Err(unreadable) => panic!("{name}: {unreadable}"),
+    }
 }
 
 #[derive(Default)]
