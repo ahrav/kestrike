@@ -5209,7 +5209,7 @@ with `refs/remotes/origin/main`. Where the tip's history holds that base and
 each run prints a complete report (no output and exit 0, or lines of the
 validator's form alone and exit 1), the tip passes where each line it prints
 stands in the base's output. A base the hook skips, as the next paragraph
-states, counts as an empty report, so each line the tip prints is new. While a finding stands the validator compares no claim, so
+states, counts as an empty report, so each line the tip prints is new. While a finding other than `stale-claim` stands the validator compares no claim, so
 neither comparison shows whether the claim is current. A `stale-claim`
 finding, which the validator reports where no other finding stands, names
 the claim file and reads the same at each tree whose claim differs from
@@ -5298,16 +5298,21 @@ the state of the row's `cargo`. Once that `cargo` has exited the hook reads
 at most 1 MiB more and ends the row's wait when the thread has written what
 it was handed; a signal recorded in that wait stops the row's group, as one
 recorded while the `cargo` runs does. Behind a recorded signal or a wait
-that failed, the hook makes one more pass over the pipe and gives the thread
-at most one second to write. Where a write fails, as on a standard output
+that failed, the hook reads at most 1 MiB more of the pipe, hands the thread
+what the queue takes and waits at most one second for the thread to end. A
+thread that still writes at that bound ends a push that no signal ended
+with exit 120, in the place of the refused row's line, so no later row
+starts beside it. Where a write fails, as on a standard output
 opened for reading alone, the hook reads on, writes and keeps no more of
 that row's output and ends the push with exit 120 once
 the row's `cargo` has exited. A process of the row that outlives the row's
 `cargo` and writes to standard output afterwards writes to a pipe with no
 reader.
 The hook reads a row's pipe, and closes its read end once the row's wait
-has returned, on the thread that reads the signal record. It reads only
-where a poll finds a byte, so no read waits for one. A read and that close
+has returned, on the thread that reads the signal record. The read end
+does not block, so a read of a pipe that holds no byte returns at once,
+also where a failed write of a process of the row left the pipe readable
+with no byte. A read and that close
 still take the kernel's lock of the pipe. While a process of the row holds
 that lock, as Linux holds it for a `splice` into the pipe whose source has
 no byte yet, the read or the close waits until the `splice` returns, and a
@@ -5711,8 +5716,8 @@ its start line on the
 monotonic clock, so a row under one second prints `0 s`. A base arm prints
 `pre-push: LABEL: N s` once its leader has exited, counted from the label's
 line, the base's checkout and build included. A row refused before it
-starts, a base arm the hook skips, a row a signal ends and a row with a
-failed write of its output to standard output print no such
+starts, a base arm the hook skips, a row a signal ends and a row that starts
+`cargo` alone with a failed write of its output to standard output print no such
 line, and the wait for the lock stands ahead of the first row's start line,
 in no row's count. A comparison row's line follows its leader's exit at
 once. Any other row's line is written ahead of the next row's start line,
@@ -5821,9 +5826,9 @@ prints only a failed removal, a check or an add that could not be stopped,
 with the line of its kept worktree, a row's leader whose reap failed, and an
 unlocking of a row's lock that failed
 (`pre-push-checks: PATH: ERROR`, with the lock file's path), and
-exits `128 + n`. On standard output its writing thread writes what the pipe of a row that
-starts `cargo` alone holds at that `cargo`'s end, one read pass of at most
-1 MiB, as far as standard output takes it within one second. Where a check's SIGKILL or the wait behind it failed, or the
+exits `128 + n`. On standard output its writing thread writes what the tool still reads of the pipe of a row that
+starts `cargo` alone behind the stop, at most
+1 MiB, as far as standard output takes it; the tool waits at most one second for that thread. Where a check's SIGKILL or the wait behind it failed, or the
 `cargo` of a row or a compared command had not ended ten seconds after its SIGKILL, a process of
 the check may still run in the worktree: the tool then keeps the worktree,
 prints the check's line and the worktree's path with the command that
@@ -5833,7 +5838,8 @@ worktree is the base's, the first line names the comparison in the place of
 of a check fails with no signal recorded and the stop that follows fails
 too. The read of standard input, each Git read of a plan or of
 the guard, the two scans and each Git read of a refused row's selecting
-paths, one `git ls-tree` and one `git diff` for each comparison base, are not interrupted; the record is acted on when each
+paths (one `git ls-tree` of the tip, which the links cases' row leaves out,
+and then one `git diff` for each comparison base read) are not interrupted; the record is acted on when each
 returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. No check

@@ -205,8 +205,8 @@ Beside the section, three rules hold:
   complete, the tip passes where each line it prints stands in the base's output, and a base
   the hook skips counts as empty. The
   pre-push hook compares the same way, prints such a finding marked `on the base as well` and
-  passes it. While a finding stands the validator compares no claim, so neither comparison shows
-  whether the claim is current. At a tip with a contract, shared inputs are the
+  passes it. The validator compares the claim only where no other finding stands; a shared
+  `stale-claim` needs a new render. At a tip with a contract, shared inputs are the
   tools crate's sources and build inputs and the files in the harness and judge digests, including the launcher, manifests, lockfile,
   Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked claim `chaos/READINESS.md`, and
   run, receipt and fixture data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`,

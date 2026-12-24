@@ -1,11 +1,12 @@
 use std::ffi::OsStr;
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crate::bounded_start::nonblocking;
 use crate::selector::{Line, READ_BYTES, parse_summaries};
 use crate::stream::{SLICE, Unbuffered, writable};
 use crate::text::{Text, strip_str};
@@ -83,6 +84,15 @@ impl Kept {
     }
 
     fn end_part(&mut self) {
+        let decoded: usize = self
+            .open_line
+            .utf8_chunks()
+            .map(|chunk| chunk.valid().len() + 3 * chunk.invalid().len())
+            .sum();
+        if self.parts.as_bytes().len().saturating_add(decoded) > self.bound {
+            self.refuse(self.over());
+            return;
+        }
         let part = Text::from_os(OsStr::from_bytes(&self.open_line));
         self.open_line.clear();
         let mut read = false;
@@ -98,9 +108,7 @@ impl Kept {
             }
             read = true;
         }
-        if read && self.parts.as_bytes().len() + part.as_bytes().len() > self.bound {
-            self.refuse(self.over());
-        } else if read {
+        if read {
             self.parts.push_text(&part);
         }
     }
@@ -156,6 +164,7 @@ impl Piped {
         mut write: impl FnMut(&[u8]) -> Result<(), Exit> + Send + 'static,
     ) -> io::Result<(Self, PipeWriter)> {
         let (pipe, writer) = io::pipe()?;
+        nonblocking(pipe.as_fd())?;
         let (sender, chunks) = mpsc::sync_channel::<Vec<u8>>(PASS / CHUNK);
         let forwarder = thread::Builder::new()
             .spawn(move || chunks.into_iter().try_for_each(|chunk| write(&chunk)))?;
@@ -178,18 +187,14 @@ impl Piped {
         let mut open = self.sender.is_some();
         while open && left > 0 && self.handed() {
             let room = buffer.len().min(left);
-            let read = match readable(self.pipe.as_fd()) {
-                Ok(true) => self.pipe.read(&mut buffer[..room]),
-                Ok(false) => Ok(0),
-                Err(error) => Err(error),
-            };
-            match read {
+            match self.pipe.read(&mut buffer[..room]) {
                 Ok(0) => open = false,
                 Ok(count) => {
                     left -= count;
                     self.kept.take(&buffer[..count]);
                     self.held = Some(buffer[..count].to_vec());
                 }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => open = false,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => {
                     (self.unread, self.held, self.sender) = (true, None, None);
@@ -224,21 +229,25 @@ impl Piped {
     pub(super) fn drained(&mut self) -> bool {
         self.last.get_or_insert(PASS);
         let written = |forwarder: &JoinHandle<_>| forwarder.is_finished();
-        self.pass().is_ok() && self.sender.is_none() && self.forwarder.as_ref().is_none_or(written)
+        self.sender.is_none() && self.forwarder.as_ref().is_none_or(written)
     }
 
     pub(super) fn close(&mut self, clock: &mut impl Clock) {
-        let _ = self.pass();
-        (self.held, self.sender) = (None, None);
-        let Some(forwarder) = self.forwarder.take() else {
-            return;
-        };
-        while !forwarder.is_finished() && clock.elapsed() < SENT_WAIT {
+        while !self.drained() {
+            let _ = self.pass();
+            if clock.elapsed() >= SENT_WAIT {
+                break;
+            }
             clock.pause(Duration::from_millis(1));
         }
-        if forwarder.is_finished() {
-            self.sent = forwarder.join().unwrap_or(Err(STREAM_FAILED));
-        }
+        (self.held, self.sender) = (None, None);
+        self.sent = match self.forwarder.take() {
+            Some(forwarder) if forwarder.is_finished() => {
+                forwarder.join().unwrap_or(Err(STREAM_FAILED))
+            }
+            Some(_) => Err(STREAM_FAILED),
+            None => self.sent,
+        };
     }
 
     pub(super) fn judged(&self, waited: Result<bool, Unwaited>) -> Result<bool, Unwaited> {
@@ -257,29 +266,36 @@ impl Piped {
     }
 }
 
-/// `readable` holds where a read of `pipe` returns at once: the pipe holds bytes or has no writer.
-fn readable(pipe: BorrowedFd<'_>) -> io::Result<bool> {
-    let mut polled = libc::pollfd {
-        fd: pipe.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
-    let ready = unsafe { libc::poll(&mut polled, 1, 0) };
-    let error = io::Error::last_os_error();
-    if ready >= 0 || error.kind() == io::ErrorKind::Interrupted {
-        Ok(ready > 0)
-    } else {
-        Err(error)
-    }
-}
-
 fn written(bytes: &[u8]) -> Result<(), Exit> {
     let stdout = io::stdout();
     for slice in bytes.chunks(SLICE) {
-        writable(stdout.as_fd(), cancel::check)?;
-        let put = Unbuffered(stdout.as_fd()).write_all(slice);
-        put.map_err(|_| STREAM_FAILED)?;
+        let wait = || writable(stdout.as_fd(), cancel::check);
+        sliced(slice, wait, |rest| Unbuffered(stdout.as_fd()).write(rest))?;
+    }
+    Ok(())
+}
+
+fn sliced(
+    mut slice: &[u8],
+    mut wait: impl FnMut() -> Result<(), Exit>,
+    mut write: impl FnMut(&[u8]) -> io::Result<usize>,
+) -> Result<(), Exit> {
+    while !slice.is_empty() {
+        wait()?;
+        match write(slice) {
+            Ok(0) => return Err(STREAM_FAILED),
+            Ok(count) => slice = &slice[count..],
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                thread::sleep(Duration::from_millis(1));
+                cancel::check()?;
+            }
+            Err(_) => return Err(STREAM_FAILED),
+        }
     }
     Ok(())
 }
@@ -287,10 +303,11 @@ fn written(bytes: &[u8]) -> Result<(), Exit> {
 #[cfg(test)]
 mod tests {
     use std::fs::File;
-    use std::os::fd::OwnedFd;
+    use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::{Arc, Mutex};
 
+    use super::super::cancel::tests::serial;
     use super::*;
 
     const BOUND: usize = 1 << 20;
@@ -303,6 +320,20 @@ mod tests {
         }
 
         fn pause(&mut self, span: Duration) {
+            self.0 += span;
+        }
+    }
+
+    struct Released(Duration, Option<mpsc::Sender<()>>);
+
+    impl Clock for Released {
+        fn elapsed(&self) -> Duration {
+            self.0
+        }
+
+        fn pause(&mut self, span: Duration) {
+            self.1 = None;
+            thread::sleep(span);
             self.0 += span;
         }
     }
@@ -343,8 +374,117 @@ mod tests {
     fn drained(piped: &mut Piped) -> bool {
         (0..10_000).any(|_| {
             thread::sleep(Duration::from_millis(1));
-            piped.drained()
+            piped.pass().is_ok() && piped.drained()
         })
+    }
+
+    #[test]
+    fn a_pass_returns_where_a_failed_write_left_the_pipe_readable_with_no_byte() {
+        let (mut piped, writer) =
+            Piped::with(|_| Ok(())).expect("the pipe and the forwarder start");
+        // SAFETY: the kernel copies no byte from the unmapped address 8 and fails the write.
+        let wrote = unsafe { libc::write(writer.as_raw_fd(), 8 as *const libc::c_void, 10) };
+        let fault = io::Error::last_os_error().raw_os_error();
+        assert_eq!((wrote, fault), (-1, Some(libc::EFAULT)));
+        let passed = bounded(move || {
+            let passed = piped.pass().is_ok();
+            (piped, passed)
+        });
+        let released = fed(&feeder(&writer), 0, 1);
+        let (mut piped, passed) = passed.expect("a pass returns while the pipe holds no byte");
+        assert!(passed, "the pipe reads as idle");
+        assert_eq!(released, 1);
+        drop(writer);
+        assert!(
+            drained(&mut piped),
+            "the forwarder ends behind the last chunk"
+        );
+        piped.close(&mut Stepped(Duration::ZERO));
+        assert_eq!(piped.sent(), Ok(()));
+    }
+
+    #[test]
+    fn a_failed_read_while_the_output_drains_is_the_error_of_the_next_pass() {
+        let (mut piped, writer) =
+            Piped::with(|_| Ok(())).expect("the pipe and the forwarder start");
+        assert_eq!(fed(&feeder(&writer), 0, 1), 1);
+        piped.pass().expect("the pipe reads while the row runs");
+        let directory = File::open("/").expect("the root directory opens");
+        piped.pipe = PipeReader::from(OwnedFd::from(directory));
+        assert!(!piped.drained(), "the output drains behind the row's end");
+        let error = piped
+            .pass()
+            .expect_err("the pass behind the drain's start reads the pipe");
+        assert_eq!(error.raw_os_error(), Some(libc::EISDIR));
+        assert!(matches!(piped.judged(Ok(true)), Ok(false)));
+    }
+
+    #[test]
+    fn close_hands_on_the_chunk_in_hand_once_the_channel_takes_it() {
+        let (release, waiting) = mpsc::channel::<()>();
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&written);
+        let write = move |bytes: &[u8]| {
+            let _ = waiting.recv();
+            sink.lock()
+                .expect("the case holds no lock")
+                .extend_from_slice(bytes);
+            Ok(())
+        };
+        let (mut piped, writer) = Piped::with(write).expect("the pipe and the forwarder start");
+        let pipe = feeder(&writer);
+        let mut count = 0;
+        for _ in 0..64 {
+            if piped.held.is_some() {
+                break;
+            }
+            count += fed(&pipe, count, CHUNK);
+            piped.pass().expect("the pipe reads");
+        }
+        assert!(
+            piped.held.is_some(),
+            "a chunk stays in hand behind the full channel"
+        );
+        let mut clock = Released(Duration::ZERO, Some(release));
+        piped.close(&mut clock);
+        assert_eq!(piped.sent(), Ok(()));
+        assert!(clock.0 < SENT_WAIT, "{:?}", clock.0);
+        let written = written.lock().expect("the case holds no lock");
+        let expected: Vec<u8> = (0..count).map(|at| (at % 251) as u8).collect();
+        assert!(*written == expected, "{} of {count} bytes", written.len());
+    }
+
+    #[test]
+    fn a_write_that_would_block_is_made_again_from_its_unwritten_rest() {
+        let _serial = serial();
+        let mut answers = [
+            Ok(2),
+            Err(io::ErrorKind::WouldBlock),
+            Ok(1),
+            Err(io::ErrorKind::Interrupted),
+            Ok(3),
+        ]
+        .into_iter();
+        let mut taken = Vec::new();
+        let mut waits = 0;
+        let write = |rest: &[u8]| match answers.next().expect("the slice is written by then") {
+            Ok(count) => {
+                taken.extend_from_slice(&rest[..count]);
+                Ok(count)
+            }
+            Err(kind) => Err(io::Error::from(kind)),
+        };
+        let wait = || {
+            waits += 1;
+            Ok(())
+        };
+        assert_eq!(sliced(b"abcdef", wait, write), Ok(()));
+        assert_eq!(taken, b"abcdef");
+        assert_eq!(waits, 5);
+        let broken = |_: &[u8]| Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        assert_eq!(sliced(b"a", || Ok(()), broken), Err(STREAM_FAILED));
+        assert_eq!(sliced(b"a", || Ok(()), |_| Ok(0)), Err(STREAM_FAILED));
+        assert_eq!(sliced(b"a", || Err(143), |_| Ok(1)), Err(143));
     }
 
     #[test]
@@ -436,7 +576,7 @@ mod tests {
         let (release, waiting) = mpsc::channel::<()>();
         let write = move |_: &[u8]| {
             let _ = waiting.recv();
-            Err(STREAM_FAILED)
+            Ok(())
         };
         let (mut piped, writer) = Piped::with(write).expect("the pipe and the forwarder start");
         assert_eq!(fed(&feeder(&writer), 0, 1), 1);
@@ -446,7 +586,7 @@ mod tests {
             (piped.sent(), clock.0)
         });
         drop(release);
-        assert_eq!(closed, Some((Ok(()), SENT_WAIT)));
+        assert_eq!(closed, Some((Err(STREAM_FAILED), SENT_WAIT)));
     }
 
     #[test]
