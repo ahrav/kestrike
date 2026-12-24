@@ -1829,6 +1829,8 @@
     }
    ],
    "alarms": [
+    "fence-foreign",
+    "fence-overdue",
     "retirement-parked-fresh",
     "retirement-requested"
    ],

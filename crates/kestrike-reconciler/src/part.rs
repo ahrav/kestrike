@@ -9,8 +9,8 @@ use std::fmt::Debug;
 use kestrike::failover::loss::Health;
 use kestrike::failover::report::Members;
 use kestrike::failover::report::status::{
-    ATTACHES, CLASSES, CREATES, DECISIONS, ENROLLMENTS, RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS,
-    STANDBYS, STEP_ERRORS, ZonePart, closed_at, health_at, need_at, verdict_at,
+    ALARMS, ATTACHES, CLASSES, CREATES, DECISIONS, ENROLLMENTS, RECEIPTS, RECLAIMS, REFUSED,
+    RESERVATIONS, STANDBYS, STEP_ERRORS, ZonePart, closed_at, health_at, need_at, verdict_at,
 };
 use kestrike::failover::standbys::{Closed, Need};
 use kestrike::failover::zone_loop::evidence::HostEvidence;
@@ -168,6 +168,7 @@ pub fn view(part: &ZonePart) -> Value {
             "creates": labelled(CREATES, &events.creates),
             "attaches": labelled(ATTACHES, &events.attaches),
             "reclaims": labelled(RECLAIMS, &events.reclaims),
+            "alarms": labelled(ALARMS, &events.alarms),
         },
         "omitted": part.omitted,
         "gate": {

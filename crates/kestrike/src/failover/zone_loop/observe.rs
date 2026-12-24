@@ -125,6 +125,8 @@ pub struct HostView {
     /// report silent past the silence window with no unanswered report read inside that window. QUORUM-PREMISE in
     /// `plan` reads it for a retired host.
     pub down: bool,
+    pub held_us: u64,
+    pub gap_us: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -135,8 +137,8 @@ pub struct ShardRecords {
     pub spare: Option<VolumeRecord>,
     pub receipt: Option<Receipt>,
     pub replacement: Option<VolumeRecord>,
-    /// The entries for this shard of the reports held for the zone's hosts, each at the tenure `(g, 2E)` of the shard
-    /// record read in the same tick and naming its active volume, a held restart's diagnostic entry excepted.
+    /// Zone hosts report entries for this shard. Ordinary entries identify the host's session on the active volume at
+    /// the tenure `(g, 2E)` of the shard record read in the same tick.
     pub entries: Vec<(Host, VolumeEntry)>,
     /// HELD-RESTART-MATCH: whether the record owner's report holds the diagnostic entry
     /// ([`VolumeEntry::held_restart`]) of a restart held after a bump whose reply is unknown, when that host reads
@@ -708,6 +710,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 advanced_us: (silence.advanced).then(|| now_us.saturating_sub(silence.silent_us)),
                 preceded_us: self.reports.preceded_us(host),
                 down: answers_no_probe(&rule, silence, answered_us, instance),
+                held_us: silence.silent_us,
+                gap_us: self.reports.gap_us(host),
             }
         };
         directory.zone_hosts().map(view).collect()
@@ -749,6 +753,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|(_, entry)| tenure.is_some() && entry.tenure == tenure)
             .filter(|(_, entry)| entry.volume == record.active)
             .filter(|(_, entry)| !entry.held_restart() && !entry.held_unsent())
+            .filter(|(_, entry)| !entry.waiting_takeover())
             .map(|&(host, entry)| (host, *entry))
             .collect();
         let held = held_restart(&record, held, live);

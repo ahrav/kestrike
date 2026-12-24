@@ -10,8 +10,8 @@ use serde_json::Value;
 use crate::failover::loss::Health;
 use crate::failover::records::Host;
 use crate::failover::report::status::{
-    self, ATTACHES, AttachOutcome, CLASSES, Class, ExceptionRow, RECEIPTS, REFUSED, ReceiptCount,
-    Refused, STANDBYS, Standby, StatusReader, StoreAlarm, ZonePart,
+    self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, ExceptionRow, RECEIPTS,
+    REFUSED, ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm, ZonePart,
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
@@ -500,6 +500,22 @@ pub(crate) fn attach_failed() -> Twin<[u32; 2]> {
     }
 }
 
+/// Between successive statuses, `fault` records one new `Foreign` step alarm and `clean` records zero.
+pub(crate) fn fence_foreign() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+/// Between successive statuses, `fault` records one new `Fence` step alarm and `clean` records zero.
+pub(crate) fn fence_overdue() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
 /// One self-suspecting host, and none.
 pub(crate) fn self_suspect_zone() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
@@ -776,7 +792,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 74] = [
+    let rows: [(&'static str, Build); 76] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1058,6 +1074,18 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             zones(span(row), |_, z| {
                 z.census = census;
                 z.flags.cap_below = true;
+            })
+        }),
+        ("fence_foreign", |row, f| {
+            let counts = fence_foreign().pick(f);
+            zones(span(row), |at, z| {
+                z.events.alarms[slot(ALARMS, Alarmed::Foreign)] = counts[(at as usize).min(1)]
+            })
+        }),
+        ("fence_overdue", |row, f| {
+            let counts = fence_overdue().pick(f);
+            zones(span(row), |at, z| {
+                z.events.alarms[slot(ALARMS, Alarmed::Fence)] = counts[(at as usize).min(1)]
             })
         }),
         ("attach_failed", |row, f| {

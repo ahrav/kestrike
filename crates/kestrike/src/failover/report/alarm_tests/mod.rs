@@ -1783,7 +1783,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 74);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 76);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -1834,6 +1834,8 @@ const PAGING: &[&str] = &[
     "store-regression-reconciler",
     "store-instance-change-reconciler",
     "wave-halted",
+    "fence-foreign",
+    "fence-overdue",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
@@ -4378,8 +4380,8 @@ fn a_healthy_waiting_standby_fires_no_report_row() {
             record.shard,
             crate::host::link::tests::run(7),
         ),
-        &with_c(),
-        &record,
+        (&with_c(), &record),
+        None,
     );
     let entry = VolumeEntry {
         phase: Some(status.phase),
