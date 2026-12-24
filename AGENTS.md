@@ -201,7 +201,9 @@ Beside the section, three rules hold:
   A pass prints nothing and exits 0. `main` can hold a finding, which a run at a tip above it
   that leaves its cause in place prints too. Compare the run's output with the same command's at
   the push's base, the ref's commit on the remote or, for a new ref, the tip's merge base with
-  `origin/main`: the tip passes where each line it prints stands in the base's output. The
+  `refs/remotes/origin/main`: where the tip's history holds that base and both reports are
+  complete, the tip passes where each line it prints stands in the base's output, and a base
+  the hook skips counts as empty. The
   pre-push hook compares the same way, prints such a finding marked `on the base as well` and
   passes it. While a finding stands the validator compares no claim, so neither comparison shows
   whether the claim is current. At a tip with a contract, shared inputs are the

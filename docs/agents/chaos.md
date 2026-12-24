@@ -165,7 +165,9 @@ nonzero and leaves the committed claim as it was. The second command prints noth
 claim. Where `main` itself holds a finding, the second command prints it at a tip above `main`
 that leaves its cause in place, and exits 1. The tip then passes where each line it prints stands
 in the same command's output at the push's base: the ref's commit on the remote or, for a new
-ref, the tip's merge base with `origin/main`. While a finding stands the validator compares no
+ref, the tip's merge base with `refs/remotes/origin/main`. That rule holds for a base that the
+tip's history holds and for two complete reports; a base the hook skips counts as an empty
+report, as [the pre-push checks](ci.md#pre-push-checks) state. While a finding stands the validator compares no
 claim, so equal outputs say nothing about the claim. The pre-push hook's tool `pre-push-checks` runs it as
 [the pre-push checks](ci.md#pre-push-checks) describe.
 
