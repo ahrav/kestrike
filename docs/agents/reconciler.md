@@ -1372,25 +1372,15 @@ on standard output, ahead of the status line of the first tick whose
 sealed status it published. A run that ends before it publishes a sealed
 status prints no such line. Under the unit the line stands in the journal, so a
 reader of the journal learns the schema without the state directory, which
-is private to the service's user:
-`systemctl is-active --quiet kestrike-reconciler && journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep -x 'status_schema=[0-9][0-9]*'`.
-The match takes the line whole, with nothing ahead of it and digits alone
-behind the `=`, so a line of the run that only holds those words is passed over.
-Each start of the unit is one invocation, so the match prints the running
-service's line alone and leaves out the line of an earlier run, a run of
-another build among them. The read is made only while the unit reads
-`active`, which `is-active` checks first: a unit that was stopped while it
-is enabled, a unit that ended `failed` and a unit that waits for its
-restart each keep the `InvocationID` of their last run, so the match alone
-prints the line of that ended run. The two commands read the unit one
-behind the other, and a unit that ends between them leaves the line of an
-ended run: a read that stands as evidence takes `ActiveState` and
-`InvocationID` in one reply ahead of the match and once more behind it, as
-step 1 of `docs/runbooks/failover/RB-control-plane.md` does. That line is
-the one read of the schema the running service seals. Where the read
-prints no line, record the running schema as unread: the unit is not
-active, the run has published no sealed status yet, its build prints no
-such line, or the journal has dropped the line of a long run.
+is private to the service's user.
+[Step 1 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+owns that read and states it whole: one reply of `systemctl show` that
+reads `active` ahead of the match and an equal one behind it, the match of
+the whole line in the journal of the running invocation, and exactly one
+matching line. That line is
+the one read of the schema the running service seals. Every other outcome
+of that step's read is recorded as the running schema unread: a unit that
+is not active, no matching line, and more than one.
 The `od` command above reads the schema of the file it is given, and
 `status.sealed` is a leftover file: it stays in the state directory from
 the run that last published one, an ended run and a run of another build

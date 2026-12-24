@@ -182,7 +182,11 @@
   line that holds the words inside another text does not match. Then take the reply
   once more. The last line prints the exit statuses of `journalctl` and of `grep`: `0 0` beside the line, `0 1`
   where the journal read whole and holds no such line, and a first status above 0 where `journalctl` failed,
-  which is no read of the journal. The
+  which is no read of the journal. Exactly one printed line is the read: a run prints the line once
+  (`announced` in `crates/kestrike-reconciler/src/run.rs`). Where the match prints two lines or more, record
+  the schema as unread with the lines: `-o cat` prints a message that holds a line break as separate lines, so
+  a line of the run that quotes a text it was given can stand in this form, and the match takes it as it
+  takes the run's own. The
   line is the running service's, and the start is that run's, only where both replies read `active` and print
   one `InvocationID` and one start. Each start
   of the unit is one
@@ -940,7 +944,8 @@
     holds an overrun line behind the unit's last `Started` line, the `<d>` of the last such line and one tick
     period. A run whose ticks fit their period, or take no longer than that `<d>`, publishes a document inside
     the interval. At each end of the interval take step 1's reply of `systemctl show` and the `tick` of
-    `status.json`. Both replies read `active` under one `InvocationID` and the second `tick` is the higher:
+    `status.json`. The wait is that one interval, taken once: the second reading ends this branch by one of the
+    three outcomes below, and the branch waits for no further interval and no later document. Both replies read `active` under one `InvocationID` and the second `tick` is the higher:
     the run published, so its loop works. [A late status](#a-late-status) reads its lines; where the journal
     holds no status line of the later tick, escalate to `{escalation_owner}` with the readings. Leave the unit
     running. Both replies read `active` under one `InvocationID` and the `tick` is unchanged: the readings show
