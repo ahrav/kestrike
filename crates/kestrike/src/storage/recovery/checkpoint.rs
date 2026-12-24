@@ -3776,7 +3776,7 @@ mod verification {
             return;
         };
         kani::assume(decoded.count <= 3);
-        kani::assume(decoded.deadline_ns != 0 || decoded.lifetime_ms == 0);
+        let folded = decoded.deadline_ns == 0 && decoded.lifetime_ms != 0;
         let entry = CaptureEntry {
             key: decoded.key,
             allocation: decoded.allocation,
@@ -3793,6 +3793,11 @@ mod verification {
             extents: &entry.extents,
         };
         put_row(&mut written, &member, decoded.index, decoded.extent);
-        assert!(written == bytes);
+        let mut expected = bytes;
+        if folded {
+            expected[64..68].fill(0);
+            expected[76..80].copy_from_slice(&decoded.lifetime_ms.to_le_bytes());
+        }
+        assert!(written == expected);
     }
 }

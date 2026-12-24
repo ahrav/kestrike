@@ -259,7 +259,9 @@ impl<H: Host> Reader<H> {
             let before = self.host.clock(ClockId::Monotonic)?;
             let boot = self.host.clock(ClockId::Boottime)?;
             let after = self.host.clock(ClockId::Monotonic)?;
-            let bounded = after.checked_sub(before)? <= self.bracket_limit_ns;
+            let closing = self.host.clock(ClockId::Boottime)?;
+            let bounded = after.checked_sub(before)? <= self.bracket_limit_ns
+                && closing.checked_sub(boot)? <= self.bracket_limit_ns;
             if bounded && self.device_marker()? == marker {
                 let offset = (boot.saturating_sub(after), boot.checked_sub(before)?);
                 return BootWitness::new(identity, marker, offset);

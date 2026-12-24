@@ -85,8 +85,8 @@ pub(super) struct Fake {
     reads: Vec<(u64, usize)>,
     /// `true` means the reader can observe the segment writer's body stores before its odd generation store.
     unordered: bool,
-    /// The marker the device holds from the next clock sample on.
-    remarked: Option<u64>,
+    /// For `Some((ahead, marker))`, the device skips `ahead` clock samples, then sets its marker to `marker` on the next sample.
+    remarked: Option<(usize, u64)>,
     /// `true` models a process in a child time namespace.
     namespaced: bool,
     /// `true` models a marker whose descriptor is a regular file.
@@ -154,9 +154,13 @@ impl Host for Fake {
 
     fn clock(&mut self, clock: ClockId) -> Option<u64> {
         self.clock_reads += 1;
-        if let Some(marker) = self.remarked.take() {
-            self.marker = Some(marker);
-        }
+        self.remarked = match self.remarked.take() {
+            Some((0, marker)) => {
+                self.marker = Some(marker);
+                None
+            }
+            waiting => waiting.map(|(ahead, marker)| (ahead - 1, marker)),
+        };
         let at = slot(clock);
         if let Some(sample) = self.clocks[at].pop_front() {
             self.last[at] = sample;
@@ -1572,8 +1576,8 @@ fn a_witness_is_withheld_without_a_marker_or_a_bounded_bracket() {
     );
     assert_eq!(
         reader.host_mut().clock_reads,
-        reads + 9,
-        "three attempts of three samples"
+        reads + 12,
+        "three attempts of four samples"
     );
     let host = reader.host_mut();
     for after in [MONO + LIMIT + 1, MONO + LIMIT + 1, MONO + LIMIT] {
@@ -1598,20 +1602,59 @@ fn a_witness_is_withheld_without_a_marker_or_a_bounded_bracket() {
 }
 
 #[test]
-fn a_witness_is_withheld_when_the_marker_changes_between_its_first_read_and_its_bracket() {
-    let mut reader = reader_of(SYNCED, 1).identified(identity());
+fn a_witness_is_withheld_when_the_marker_changes_at_any_clock_sample_between_its_two_marker_reads()
+{
     let exact = (BOOT_OFFSET, BOOT_OFFSET);
     let held = BootWitness::new(identity(), MARKER, exact);
-    assert_eq!(reader.witness(), held, "a marker that stands");
-    reader.host_mut().remarked = Some(MARKER + 1);
-    reader.host_mut().at(MONO);
-    assert_eq!(reader.witness(), None, "a marker that changes");
-    reader.host_mut().at(MONO);
+    for ahead in 0..4 {
+        let mut reader = reader_of(SYNCED, 1).identified(identity());
+        assert_eq!(reader.witness(), held, "a marker that stands");
+        let reads = reader.host_mut().clock_reads;
+        reader.host_mut().remarked = Some((ahead, MARKER + 1));
+        reader.host_mut().at(MONO);
+        let case = format!("a marker that changes at clock sample {ahead} of the call");
+        assert_eq!(reader.witness(), None, "{case}");
+        assert_eq!(reader.host_mut().clock_reads, reads + 4, "premise: {case}");
+        reader.host_mut().at(MONO);
+        assert_eq!(
+            reader.witness(),
+            BootWitness::new(identity(), MARKER + 1, exact),
+            "{case}: the next call reads the new marker on both sides"
+        );
+    }
+}
+
+#[test]
+fn a_witness_is_withheld_when_boot_time_passes_the_bracket_limit_between_its_two_boot_time_samples()
+{
+    const SUSPENDED: u64 = NANOS_PER_SECOND;
+    let behind = (BOOT_OFFSET + SUSPENDED, BOOT_OFFSET + SUSPENDED);
+    for (attempts, witness) in [(1, None), (2, BootWitness::new(identity(), MARKER, behind))] {
+        let mut reader = reader_of(SYNCED, attempts).identified(identity());
+        let host = reader.host_mut();
+        host.clock_queue(ClockId::Monotonic, &[MONO, MONO + 5_000]);
+        let boot = MONO + BOOT_OFFSET;
+        host.clock_queue(ClockId::Boottime, &[boot, boot + 5_000 + SUSPENDED]);
+        assert_eq!(
+            reader.witness(),
+            witness,
+            "{attempts} attempts over a suspend behind the first boot-time sample"
+        );
+    }
+    let mut reader = reader_of(SYNCED, 1).identified(identity());
+    let host = reader.host_mut();
+    host.clock_queue(ClockId::Monotonic, &[MONO, MONO]);
+    let boot = MONO + BOOT_OFFSET;
+    host.clock_queue(ClockId::Boottime, &[boot, boot + LIMIT]);
     assert_eq!(
         reader.witness(),
-        BootWitness::new(identity(), MARKER + 1, exact),
-        "the next call reads the new marker on both sides"
+        BootWitness::new(identity(), MARKER, (BOOT_OFFSET, BOOT_OFFSET)),
+        "boot time at the limit"
     );
+    let host = reader.host_mut();
+    host.clock_queue(ClockId::Monotonic, &[MONO, MONO]);
+    host.clock_queue(ClockId::Boottime, &[boot, boot - 1]);
+    assert_eq!(reader.witness(), None, "a boot-time sample that steps back");
 }
 
 #[test]

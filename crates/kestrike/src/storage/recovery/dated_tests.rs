@@ -1062,11 +1062,12 @@ fn a_second_read_of_unit_0_or_of_a_suffix_s_first_block_that_gives_another_stamp
         ];
         packed_bodies(write, super::delta_tests::block(0), &bodies)
     };
-    for (what, late, restored) in [
-        ("the same stamp", &one, true),
-        ("another stamp", &two, false),
+    for (what, early, late, restored) in [
+        ("the same stamp", &one, &one, true),
+        ("another stamp behind the first read's", &one, &two, false),
+        ("another stamp ahead of the checkpoint's", &two, &one, false),
     ] {
-        let blocks = record(&one);
+        let blocks = record(early);
         let suffix = Suffix {
             session: SESSION,
             start: 0,
@@ -1684,6 +1685,85 @@ fn a_continuation_in_the_last_block_below_the_bound_loads_with_its_stamp_and_the
             let loaded = finished(decode, &units, 0, Some(&taken));
             assert!(loaded.suffix.installable(), "{case}: {:?}", loaded.suffix);
             assert_eq!(restores(&loaded, SESSION), stamps, "{case}");
+        }
+    }
+}
+
+fn parted(rows_ahead: usize, extents: usize, behind: usize) -> Vec<CaptureEntry> {
+    let mut entries = one_tenure(rows_ahead + 1 + behind, sized);
+    entries[rows_ahead].deadline_ns = 1;
+    for at in 1..extents {
+        let extent = super::capture_tests::entry(at, 2, 800 + 8 * at as u64).extents[0];
+        entries[rows_ahead].extents.push(extent);
+    }
+    entries
+}
+
+fn forms_with_the_opener_s_deadline_zeroed(
+    write: BlockWrite,
+    entries: &[CaptureEntry],
+    row: usize,
+) -> [(u8, Units, Units); 2] {
+    let opener = 8 + row * stride(write) + 56;
+    let zeroed = |at: usize, payload: &mut Vec<u8>| {
+        if at == 1 {
+            assert_eq!(payload[opener..opener + 8], 1u64.to_le_bytes());
+            payload[opener] = 0;
+        }
+    };
+    let agreeing = form_0(write, checkpoint(CAPTURE), entries);
+    let mut differing = agreeing.clone();
+    let mut payload = logical(write, &differing[1]);
+    zeroed(1, &mut payload);
+    differing[1] = sealed_under(write, checkpoint(CAPTURE), 1, &payload);
+    let dated = |change: &dyn Fn(usize, &mut Vec<u8>)| {
+        dated_slot_with(write, checkpoint(CAPTURE), entries, None, change)
+    };
+    [
+        (0, agreeing, differing),
+        (2, dated(&|_, _| ()), dated(&zeroed)),
+    ]
+}
+
+#[test]
+fn rows_of_one_entry_that_part_between_two_windows_and_differ_in_a_zero_deadline_load_the_slot_cold()
+ {
+    for write in BOTH {
+        let entries = parted(40, 2, 2);
+        for (form, agreeing, differing) in
+            forms_with_the_opener_s_deadline_zeroed(write, &entries, 40)
+        {
+            let case = format!("{write:?}, form {form}");
+            assert_eq!(agreeing.len(), 3, "premise: {case}: two data units");
+            let slot = load(write, &entries, &agreeing);
+            assert_eq!(whole(slot), GuardedLoad::Warm(entries.clone()), "{case}");
+            let slot = load(write, &entries, &differing);
+            assert_eq!(slot.verdict, Err(super::LoadRefusal::StaleWrite), "{case}");
+            assert!(cold(&slot.load()), "{case}");
+        }
+    }
+}
+
+#[test]
+fn rows_of_one_entry_that_part_around_a_failed_unit_and_differ_in_a_zero_deadline_load_the_slot_cold()
+ {
+    for write in BOTH {
+        let entries = parted(40, 43, 1);
+        for (form, agreeing, differing) in
+            forms_with_the_opener_s_deadline_zeroed(write, &entries, 40)
+        {
+            let case = format!("{write:?}, form {form}");
+            assert_eq!(agreeing.len(), 4, "premise: {case}: three data units");
+            let around = |units: &Units| {
+                let mut read_units = every(units);
+                read_units[2] = None;
+                read(write, (CAPTURE, units_of_rows(&entries)), &read_units, 1)
+            };
+            let slot = around(&agreeing);
+            assert_eq!(slot.verdict, Ok(()), "{case}: the rows agree");
+            let slot = around(&differing);
+            assert_eq!(slot.verdict, Err(super::LoadRefusal::StaleWrite), "{case}");
+            assert!(cold(&slot.load()), "{case}");
         }
     }
 }
