@@ -61,6 +61,11 @@
 //!   address with a live claim. The claim lasts for the port's lifetime, so
 //!   the port that holds the claim alone starts, stops and reconfigures the
 //!   driver's queues at that address.
+//! - The driver's close runs once for a port: [`EnaPort::close`] asks the
+//!   driver over a stopped port whose registration was undone and hands a
+//!   non-zero status back with the port, and a port that came back so
+//!   refuses a second close, since its ID may by then name no port of the
+//!   native layer, or a later device's.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -320,6 +325,8 @@ pub struct EnaPort<'e> {
     receive: Option<NonNull<sys::rte_mempool>>,
     report: PortReport,
     state: State,
+    /// Whether the driver's close ran. It runs once for a port: behind it the port's ID may name no port of the native layer, or a later device's.
+    closed: bool,
     /// Why the last restart failed.
     restart_error: Option<PortError>,
     /// The registration that leased the port; its pools, restart and undo proof name it.
@@ -635,6 +642,7 @@ impl<'e> EnaPort<'e> {
                 flr,
             },
             state: State::Configured,
+            closed: false,
             restart_error: None,
             registration: registration.id(),
             lease: None,
@@ -839,12 +847,13 @@ impl<'e> EnaPort<'e> {
     ///
     /// # Errors
     ///
-    /// `State`, with the port back, unless its stop was proven and `undone` undid its registration.
-    /// `Native` with the step `close` and the status, with the port back, where the driver's close returns a non-zero status: the port stays stopped, and the status does not say whether the native port was released. The caller holds or drops that port: its drop makes no native call, and a second close repeats the unregistration and the driver's close.
-    pub fn close(self, undone: &Unregistered<'_>) -> Result<(), Box<(Self, PortError)>> {
-        if self.state != State::Stopped || !undone.undid(self.registration) {
+    /// `State`, with the port back, unless its stop was proven, `undone` undid its registration and the driver's close has not run for it.
+    /// `Native` with the step `close` and the status, with the port back, where the driver's close returns a non-zero status: the port stays stopped, and the status does not say whether the native port was released. The caller holds or drops that port. Its drop makes no native call and gives up the port's claim of its PCI address while the native state is unknown. A second close is refused with `State` ahead of any driver call, since the port's ID may by then name no port, or a later device's.
+    pub fn close(mut self, undone: &Unregistered<'_>) -> Result<(), Box<(Self, PortError)>> {
+        if self.state != State::Stopped || self.closed || !undone.undid(self.registration) {
             return Err(Box::new((self, PortError::State)));
         }
+        self.closed = true;
         let status = match &self.driver {
             // The unregistration's status is dropped. The pinned ethdev
             // library fails it for an ID that names no port, which the close
@@ -857,7 +866,7 @@ impl<'e> EnaPort<'e> {
             // since the flag is leaked. Behind the unregistration the close
             // ends the device's events: the driver closes, and the library
             // releases the port.
-            // SAFETY: the check above found the port's stop proven, so the driver frees its queues with bus mastering off; the flag stays allocated whatever the unregister returns.
+            // SAFETY: the check above found the port's stop proven, so the driver frees its queues with bus mastering off, and its driver's close not run, so the ID is still the port's own; the flag stays allocated whatever the unregister returns.
             Driver::Native => unsafe {
                 sys::rte_eth_dev_callback_unregister(
                     self.id,
@@ -1184,6 +1193,7 @@ impl EnaPort<'_> {
             } else {
                 State::Configured
             },
+            closed: false,
             restart_error: None,
             registration,
             lease: None,
