@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 
 mod fixture;
+mod run_files;
 mod ways_out;
 
 use std::fs;

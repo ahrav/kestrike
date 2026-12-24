@@ -10,7 +10,7 @@ const CHANNEL: &str = "spdk-containment";
 const CHANNEL_CASE: &str = "storage::device::spdk::hardware_tests::\
     a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller";
 
-fn runnable() -> (State, &'static str) {
+pub(super) fn runnable() -> (State, &'static str) {
     let mut state = State::new();
     let [reset, _] = packages();
     state.disposition(reset.profile, "runs");
