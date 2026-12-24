@@ -368,7 +368,7 @@ pub(crate) fn llq(log: &str) -> Option<Llq> {
 }
 
 /// Whether a port's driver and MAC are the ENA driver's name and the MAC `expected`: the port's identity, which stands ahead of every capability.
-fn identified(driver: &CStr, mac: [u8; 6], expected: [u8; 6]) -> bool {
+pub(crate) fn identified(driver: &CStr, mac: [u8; 6], expected: [u8; 6]) -> bool {
     driver == DRIVER && mac == expected
 }
 
@@ -558,9 +558,10 @@ pub(crate) unsafe extern "C" fn on_reset(
 }
 
 impl<'e> EnaPort<'e> {
-    /// Whether `env` holds a port at `bdf` that reports the ENA driver's name and the MAC `mac`: the identity [`attach`](Self::attach) checks ahead of every capability and of its open of the function. Such a port is the environment's own hold of the function at that address, which it keeps until the port is closed or the process ends, so a caller that owes that function a clear of its bus mastering is shown to control it while this answers `true`. A caller that holds no port asks this where the environment stands and before any stage that can refuse.
-    pub(crate) fn held(_env: &'e Environment, bdf: &str, mac: [u8; 6]) -> bool {
-        port_at(bdf).is_ok_and(|(_, info, found)| identified(driver(&info), found, mac))
+    /// The driver's name and the MAC of the port `env` holds at `bdf`, by the reading [`attach`](Self::attach) makes first, ahead of every capability and of its open of the function; `None` where the environment names no port by the address or its info or its MAC cannot be read. A port there that [`identified`] takes for the recorded one is the environment's own hold of the function at that address, which it keeps until the port is closed or the process ends, so a caller that owes that function a clear of its bus mastering is shown to control it while such a port stands.
+    pub(crate) fn read(_env: &'e Environment, bdf: &str) -> Option<(CString, [u8; 6])> {
+        let (_, info, mac) = port_at(bdf).ok()?;
+        Some((driver(&info).to_owned(), mac))
     }
 
     /// Qualifies and configures the ENA port at `bdf`, opening its PCI
@@ -869,7 +870,7 @@ impl<'e> EnaPort<'e> {
     }
 }
 
-/// The port of this process's environment at `bdf`: its id, its info and its MAC, as the driver reports them. The attach reads its port so, and so does [`EnaPort::held`].
+/// The port of this process's environment at `bdf`: its id, its info and its MAC, as the driver reports them. The attach reads its port so, and so does [`EnaPort::read`].
 ///
 /// # Errors
 ///

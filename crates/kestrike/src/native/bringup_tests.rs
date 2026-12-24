@@ -18,13 +18,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::bringup::{
-    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, ReleaseStage, Returned, Stage,
-    Stages, StartError, run,
+    CallerStage, Cause, Custody, Dataplane, DataplaneConfig, Ended, Held, ReleaseStage, Returned,
+    Stage, Stages, StartError, run,
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
-    Claimed, DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, current,
-    stations, stop_port,
+    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, current, stations,
+    stop_port,
 };
 use super::dataplane_tests::{bound, host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
@@ -176,6 +176,9 @@ pub(super) enum Plant {
 /// The calling thread's core under the script.
 const CORE: u32 = 5;
 
+/// The MAC the scripted port at the recorded address reports: the one the cases' inventory records for its interface.
+const PORT_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
+
 /// The code the planted unmap refusals return.
 const KEPT: OsCode = OsCode(libc::EBUSY);
 
@@ -315,10 +318,10 @@ struct Scripted {
     late: Option<&'static OpsState>,
     /// How often the start in hand asked for a teardown watchdog.
     armed: u32,
-    /// The network function a hosted start claimed ahead of its bring-up, over the scripted host and the scripted function's file-backed register.
-    claimed: Option<Claimed>,
-    /// Whether the scripted environment holds a port at the claimed address: set where the environment's stage completes, unless the script says it holds none, and where the port's attach completes.
-    held: bool,
+    /// What a hosted start claimed ahead of its bring-up, over the scripted host and the scripted function's file-backed register, and what shows it to control that function: the bring-up's own custody, which the script gives its port's reading alone.
+    custody: Custody,
+    /// How often the start in hand read the port at the claimed address: the reading at the environment's stage is the first.
+    readings: u32,
 }
 
 impl Scripted {
@@ -509,8 +512,6 @@ impl Stages<TestPlatform> for Scripted {
         if refused {
             return Err(EnvError::Init(-libc::ENOMEM));
         }
-        let found = !self.script.unheld.get() && !self.script.late.get();
-        self.held = self.claimed.is_some() && found;
         Ok(Environment::detached())
     }
 
@@ -577,8 +578,6 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.plants(Plant::Unleased) {
             return Ok(port);
         }
-        // An attached port made the check of its driver and its MAC itself.
-        self.held = true;
         Ok(port
             .leased(registration.device_attached())
             .driver_stop(move |_| if unproven { -libc::EIO } else { 0 }))
@@ -936,14 +935,22 @@ impl Stages<TestPlatform> for Scripted {
                 Command::file_backed(&function)
             }
         };
-        self.claimed = Some(claim(&self.host.0, mappings, open)?);
+        self.custody.claim(claim(&self.host.0, mappings, open)?);
         Ok(())
+    }
+
+    fn shown(&mut self, _: &Environment) {
+        // The script's port at the recorded address as a reading gives it: the ENA driver's name and the recorded MAC; none where the script holds none; and none at the first reading, the environment's, where the port stands only from the attach on. What the reading shows is the custody's own judgment.
+        let first = self.readings == 0;
+        self.readings += 1;
+        let absent = self.script.unheld.get() || (first && self.script.late.get());
+        self.custody
+            .shown(|_| (!absent).then(|| (c"net_ena".to_owned(), PORT_MAC)));
     }
 
     fn stop_function(&mut self) -> std::io::Result<()> {
         self.script.counted.clears.fetch_add(1, Ordering::SeqCst);
-        let claimed = self.claimed.as_ref();
-        claimed.ok_or(std::io::ErrorKind::NotFound)?.stop(self.held)
+        self.custody.stop()
     }
 }
 
@@ -1129,8 +1136,8 @@ impl Process {
                 receive: None,
                 late: None,
                 armed: 0,
-                claimed: None,
-                held: false,
+                custody: Custody::default(),
+                readings: 0,
             },
             caller: Caller {
                 script: Rc::clone(&script),
