@@ -993,6 +993,7 @@ fn a_link_that_leads_nowhere_or_past_every_staging_entry_leaves_the_run_to_move(
     file(&other.join("mappings.tmp"), b"abc");
     file(&state.join("mappings"), b"abc");
     file(&state.join("mappings.tmp"), b"abc");
+    fs::hard_link(state.join("mappings.tmp"), other.join("twin")).unwrap();
     let links = [
         (state.join("gone"), PathBuf::from("absent")),
         (state.join("host.key"), other.join("mappings.tmp")),
@@ -1002,6 +1003,7 @@ fn a_link_that_leads_nowhere_or_past_every_staging_entry_leaves_the_run_to_move(
         ),
         (state.join("looped"), PathBuf::from("looped")),
         (store.join("back"), PathBuf::from("../mappings")),
+        (store.join("twin"), PathBuf::from("../../other/twin")),
     ];
     for (link, target) in &links {
         symlink(target, link).unwrap();
@@ -1013,7 +1015,7 @@ fn a_link_that_leads_nowhere_or_past_every_staging_entry_leaves_the_run_to_move(
     fs::remove_dir_all(&root).unwrap();
     assert_eq!(
         before,
-        [false, true, false, false, true],
+        [false, true, false, false, true, true],
         "premise: the links that resolve ahead of the run"
     );
     assert_eq!(
