@@ -1185,7 +1185,11 @@ pub(crate) fn group_members(group: u32, leader: u32) -> io::Result<Vec<u32>> {
                 continue;
             };
             listed |= process == own;
-            if process != leader && group_of(process)? == Some(group) {
+            let grouped = match group_of(process) {
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => None,
+                grouped => grouped?,
+            };
+            if process != leader && grouped == Some(group) {
                 members.push(process);
             }
         }

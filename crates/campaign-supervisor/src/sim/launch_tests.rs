@@ -258,9 +258,14 @@ fn a_member_that_the_listing_omits_leaves_the_launch_undrained() {
     }
     let mut interruptions = Interruptions::block().unwrap();
     crate::sys::tests::answered(libc::SYS_getpgid, |data| {
-        (data.args[0] != 0).then_some(-i64::from(libc::ESRCH))
+        (data.args[0] != 0).then_some(-i64::from(libc::EACCES))
     });
     let watchdog = Duration::from_secs(30);
+    let clean = launch(worker(), Path::new("/"), watchdog, &mut interruptions);
+    assert!(
+        matches!(clean.end, End::Exited(0)) && clean.drained,
+        "{clean:?}"
+    );
     let worker = shell(WITH_A_STOPPED_MEMBER);
     let launched = launch(worker, Path::new("/"), watchdog, &mut interruptions);
     assert!(matches!(launched.end, End::Escaped), "{launched:?}");
