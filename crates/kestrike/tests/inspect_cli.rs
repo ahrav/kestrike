@@ -900,11 +900,11 @@ fn bind_starts_prints_its_four_lines_and_refuses_an_argument_outside_its_form() 
     for (words, said) in [
         (
             &["bind-starts"][..],
-            "--ran needs seconds from 30 with at most three decimals, as 44.1",
+            "--ran needs the seconds the refused kestrike-bind ran, from 30 with at most three decimals, as 44.1",
         ),
         (
             &["bind-starts", "--ran", "29.999"],
-            "--ran needs seconds from 30 with at most three decimals, as 44.1",
+            "--ran needs the seconds the refused kestrike-bind ran, from 30 with at most three decimals, as 44.1",
         ),
         (
             &["bind-starts", "--ran", "44.1", "--span", "0"],

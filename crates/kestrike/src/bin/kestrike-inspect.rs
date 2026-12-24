@@ -719,7 +719,7 @@ mod bind_words {
         };
         let Some(ran) = ran.as_ref().and_then(|ran| ran.to_str()).and_then(seconds) else {
             return refused(format!(
-                "--ran needs seconds from {} with at most three decimals, as 44.1; {STARTS}",
+                "--ran needs the seconds the refused kestrike-bind ran, from {} with at most three decimals, as 44.1; {STARTS}",
                 LEAST_RAN.as_secs()
             ));
         };
