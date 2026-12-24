@@ -4162,8 +4162,18 @@ fn a_rejudge_report_in_flight_across_a_clock_fault_leaves_the_rejudge_owed() {
             "{arm}: the own holder's Report submitted at the fault's sample lands, is no evidence for the poll \
              and leaves the rejudge owed"
         );
-        time.set(Some(due + 1));
-        volume.authority.next_report = due + 1;
+        let period = volume.authority.bounds.report_period();
+        time.set(Some(due + period - 1));
+        ticks(&mut volume, &control, 8);
+        assert_eq!(
+            (
+                registry.borrow().reports() - reports,
+                volume.authority_report().hold
+            ),
+            (0, HoldState::Pending),
+            "{arm}: the owed rejudge waits for the Report period that follows the Report in flight"
+        );
+        time.set(Some(due + period));
         ticks(&mut volume, &control, 8);
         assert_eq!(
             (
@@ -4173,8 +4183,9 @@ fn a_rejudge_report_in_flight_across_a_clock_fault_leaves_the_rejudge_owed() {
                     .poll_report()
                     .map(|polled| polled.report().submitted_at)
             ),
-            (1, HoldState::Clear, Ok(due + 1)),
-            "{arm}: the Report submitted past the fault's sample reaches the poll and discharges the rejudge"
+            (1, HoldState::Clear, Ok(due + period)),
+            "{arm}: the Report submitted one Report period later, past the fault's sample, reaches the poll \
+             and discharges the rejudge"
         );
     }
 }
