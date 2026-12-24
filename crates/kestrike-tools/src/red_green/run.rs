@@ -37,7 +37,6 @@ use crate::environ::Environ;
 use crate::git;
 pub(super) use crate::hook::argument as os;
 pub(super) use crate::hook::short;
-use crate::kani::top::strayed;
 use crate::ownership::{self, PathError};
 use crate::paths;
 use crate::plants::UNANNOUNCED;
@@ -45,6 +44,7 @@ use crate::process::{self, INTERRUPT, Interrupt, Interrupted};
 use crate::python;
 use crate::temp_dir::{self, TempDirError};
 use crate::text::{Text, text};
+use crate::tools::record_places::top::strayed;
 
 pub use super::options::TOOL;
 

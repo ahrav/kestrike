@@ -11,6 +11,7 @@ use crate::git::{blob_texts, caller_environ, git, git_text, merge_base};
 use crate::json::Integer;
 use crate::stream::{block_file_size_signal, catch_file_size_signal, emit};
 use crate::text::{escaped, strip_str};
+use crate::tools::record_places::top::launched;
 
 use super::cases::{CASES, removed};
 use super::declarations::{conditions, declarations, plain};
@@ -418,12 +419,9 @@ pub(crate) fn entered(top: &Path, args: &[OsString], catch: fn() -> io::Result<(
         Parsed::Refused { code, text } => return fail(&text, code),
     };
     let environ = caller_environ();
-    #[cfg(target_os = "linux")]
-    if let Err(error) = crate::kani::top::launched(top, &environ) {
+    if let Err(error) = launched(top, &environ) {
         return fail(&format!("{TOOL}: {}\n", escaped(&error.to_string())), 2);
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = top;
     let rev = |name: &str, absent: &str| values.get(name).unwrap_or(OsStr::new(absent)).to_owned();
     scan_range(
         &environ,

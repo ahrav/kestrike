@@ -7,8 +7,9 @@ use std::path::Path;
 
 use super::{TOOL, scan};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
-use crate::git::caller_environ;
+use crate::git::{GitError, caller_environ};
 use crate::stream::emit;
+use crate::tools::record_places::top::launched;
 
 const USAGE: &str = "usage: scan-research-artifacts [-h] [--head HEAD]";
 
@@ -56,16 +57,13 @@ pub fn command(top: &Path, args: &[OsString]) -> u8 {
         },
         Parsed::Run(values) => {
             let environ = caller_environ();
-            #[cfg(target_os = "linux")]
-            if let Err(error) = crate::kani::top::launched(top, &environ) {
+            if let Err(error) = launched(top, &environ) {
                 let code = match error {
-                    crate::git::GitError::Start(_) => 1,
+                    GitError::Start(_) => 1,
                     _ => 2,
                 };
                 return emit(stderr.as_fd(), &format!("{TOOL}: {error}\n")).map_or(120, |()| code);
             }
-            #[cfg(not(target_os = "linux"))]
-            let _ = top;
             let head = values.get("--head").unwrap_or(OsStr::new("HEAD"));
             scan(&environ, head, stdout.as_fd(), stderr.as_fd())
         }

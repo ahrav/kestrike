@@ -24,12 +24,11 @@ pub use tree::{Mode, entries, frozen, texts};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::git::{caller_environ, git_spawned};
 #[cfg(target_os = "linux")]
-use crate::kani::top::launched;
-#[cfg(target_os = "linux")]
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};
 use crate::text::{Text, escaped, push_repr};
 use crate::tools::no_python::{SETS, STORED, Start, is_object_id, output};
+use crate::tools::record_places::top::launched;
 
 const USAGE: &str = "usage: tracker-references [-h] (--staged | --commit COMMIT)";
 
@@ -190,12 +189,9 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         return refused(&sentence);
     }
     let environ = caller_environ();
-    #[cfg(target_os = "linux")]
     if let Err(error) = launched(top, &environ) {
         return refused(&error.to_string());
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = top;
     let start = |args: &[&str], piped: bool| {
         git_spawned(&environ, |git| {
             let input = if piped { Stdio::piped() } else { Stdio::null() };

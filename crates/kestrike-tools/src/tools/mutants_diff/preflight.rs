@@ -20,10 +20,10 @@ use super::stop::{Fault, Stop};
 pub(super) use crate::environ::Environ;
 use crate::environ::{get, set};
 use crate::git::{REPOSITORY_VARIABLES, is_object_id};
-use crate::kani::top::strayed;
 use crate::ownership::{self, foreign_toolchain_paths};
 use crate::paths;
 use crate::text::{Text, text};
+use crate::tools::record_places::top::strayed;
 
 pub(super) const CONFIG: &str = ".cargo/mutants.toml";
 /// The remote-tracking ref whose merge base with the head is the default base.
