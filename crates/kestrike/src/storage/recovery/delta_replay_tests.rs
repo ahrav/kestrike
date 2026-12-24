@@ -2306,6 +2306,15 @@ fn closed_tail(
     ancestry: impl Fn([Suffix; 2]) -> Vec<Suffix>,
     readable: impl Fn(u64) -> bool,
 ) -> (SuffixLoad, Vec<u64>, [CaptureEntry; 4]) {
+    closed_tail_from(0, sessions, ancestry, readable)
+}
+
+fn closed_tail_from(
+    cut: u64,
+    sessions: (u64, u64),
+    ancestry: impl Fn([Suffix; 2]) -> Vec<Suffix>,
+    readable: impl Fn(u64) -> bool,
+) -> (SuffixLoad, Vec<u64>, [CaptureEntry; 4]) {
     let (a, b) = sessions;
     let of = |session: u64, mut entry: CaptureEntry| {
         entry.session = session;
@@ -2347,7 +2356,7 @@ fn closed_tail(
     let load = medium.replay_in(
         1 << 20,
         std::slice::from_ref(&p),
-        0,
+        cut,
         &ancestry(suffixes),
         |lsn| {
             asked.push(lsn);
@@ -2355,6 +2364,28 @@ fn closed_tail(
         },
     );
     (load, asked, [p, y, x, z])
+}
+
+#[test]
+fn a_replay_from_a_cut_past_a_closed_end_applies_no_record_of_the_suffix() {
+    let sessions = (SESSION - 2, SESSION);
+    let (load, asked, [p, _, _, z]) = closed_tail_from(2, sessions, Vec::from, |_| true);
+    assert_eq!(
+        load.entries,
+        vec![p, z],
+        "the REMOVE of P at the cut, above A's certified end, applies no record"
+    );
+    assert_eq!(asked, [3], "the replay asks for B's block alone");
+    let stop = Hole {
+        lsn: 2,
+        cause: BlockHole::Closed,
+    };
+    assert_eq!(
+        (&load.report.tails, &load.report.damage, &load.report.unread),
+        (&vec![stop], &vec![], &vec![]),
+        "the stop stands at the cut"
+    );
+    assert!(load.report.installable());
 }
 
 fn open_tail(case: impl FnOnce()) -> String {

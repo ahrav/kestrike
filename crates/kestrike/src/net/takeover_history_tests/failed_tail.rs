@@ -63,6 +63,7 @@ struct Shown {
     d: Tenured,
     later: Vec<Tenured>,
     late: Vec<bool>,
+    opens: Vec<Result<bool, String>>,
     judged: Result<usize, String>,
 }
 
@@ -187,7 +188,7 @@ fn later_starts(
     plan: Plan,
     (failed_lsns, d, late): (std::ops::Range<u64>, Tenured, bool),
 ) -> Shown {
-    let mut starts = Vec::new();
+    let (mut starts, mut opens) = (Vec::new(), Vec::new());
     let mut late = vec![late];
     for round in 0..2 {
         let started = if plan.later == Later::StandbyTakeoverThenRestart && round == 0 {
@@ -207,19 +208,26 @@ fn later_starts(
             started.unwrap_or_else(|refused| panic!("premise: the start behind D: {refused}"));
         let tenure = |world: &mut World, serving: &mut Serving<'_>, outcome: MetadataOutcome| {
             let mut tenured = loaded(serving, outcome);
-            let mut admitted = false;
+            let (mut admitted, mut opened) = (false, Ok(false));
             if outcome == MetadataOutcome::Open {
-                let opened = serving.open_certifying(&world.records, &tenured.ends);
-                assert!(opened, "premise: the tenure's suffix opens");
                 read_sweep(world, serving, &mut tenured);
-                admitted = late_fill(world, serving, plan);
-                read_sweep(world, serving, &mut tenured);
+                let ends = &tenured.ends;
+                opened = serving.open_suffix_refusal(&world.records, suffix_bounds(), ends);
+                if opened == Ok(true) {
+                    admitted = late_fill(world, serving, plan);
+                    read_sweep(world, serving, &mut tenured);
+                }
             }
-            (tenured, admitted)
+            (
+                tenured,
+                admitted,
+                opened.map_err(|refused| format!("{refused:?}")),
+            )
         };
-        let (tenured, admitted) = serve(&mut world, started, Source::Named, tenure);
+        let (tenured, admitted, opened) = serve(&mut world, started, Source::Named, tenure);
         starts.push(tenured);
         late.push(admitted);
+        opens.push(opened);
     }
     let judged = rule_of(world.judged()).map(|accounts| accounts.len());
     Shown {
@@ -227,6 +235,7 @@ fn later_starts(
         d,
         later: starts,
         late,
+        opens,
         judged,
     }
 }
@@ -235,11 +244,12 @@ fn seen(plan: Plan) -> (String, Shown) {
     let shown = run(plan);
     let starts: Vec<String> = shown.later.iter().map(told).collect();
     let name = format!(
-        "failed-tail: {plan:?}: failed {:?} | D: {} | later: {} | late fills {:?} | judged {:?}",
+        "failed-tail: {plan:?}: failed {:?} | D: {} | later: {} | late fills {:?} | opens {:?} | judged {:?}",
         shown.failed_lsns,
         told(&shown.d),
         starts.join(" || "),
         shown.late,
+        shown.opens,
         shown.judged
     );
     println!("{name}");
@@ -327,6 +337,11 @@ fn no_tenure_behind_a_failed_last_block_serves_a_version_its_acknowledged_invali
             stops(&shown),
             [(1, 1), (1, 2)],
             "each later load counts one tail, its last suffix's, and each closed suffix apart from it: {name}"
+        );
+        assert_eq!(
+            shown.opens,
+            [Ok(true), Ok(true)],
+            "each later tenure certifies the ends of its load and records its suffix: {name}"
         );
         assert_eq!(
             shown.late, [false; 3],
@@ -417,6 +432,11 @@ fn a_later_start_applies_no_block_of_a_closed_suffix_whose_first_blocks_read_who
             );
         }
         assert_eq!(
+            shown.opens,
+            [Ok(true), Ok(true)],
+            "each later tenure certifies the ends of its load and records its suffix: {name}"
+        );
+        assert_eq!(
             shown.judged,
             Ok(4),
             "the history's rules hold over the four tenures: {name}"
@@ -434,5 +454,10 @@ fn control_with_the_closed_suffix_read_on_a_later_start_serves_a_fill_its_writer
         last_sweep(&name, &shown.later[0]).0.contains(&first),
         "the later start serves the first publication of C's fill, whose acknowledged REPLACE stands in the \
          block that still fails (Plant::OpenTail fails here): {name}"
+    );
+    assert_eq!(
+        shown.opens[0],
+        Err("Store(Successor(Ancestry))".to_string()),
+        "the record refuses the certified end that the planted load raised behind D's suffix: {name}"
     );
 }

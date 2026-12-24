@@ -3849,17 +3849,24 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
         &[predecessor, suffix(own_session, 10, 10, 15)],
         "an extension raises only the end of the tenure's own suffix"
     );
-    certify(
+    let followed = stored(&store);
+    let raised = certify(
         &mut host,
         &mut possible,
         (&current, own),
         ((3 << 32) | 6, 25),
-    )
-    .unwrap();
+    );
     assert_eq!(
-        stored(&store).1.ancestry.as_slice()[2].certified,
-        25,
-        "a predecessor's certified end rises"
+        raised.map(|_| ()),
+        Err(WriteRefused::Store(StoreError::Successor(
+            crate::failover::records::SuccessorRule::Ancestry
+        ))),
+        "a predecessor's certified end stays once the tenure's own suffix follows it"
+    );
+    assert_eq!(
+        stored(&store),
+        followed,
+        "the refused certification reaches no store request"
     );
     let current = read(&mut host);
     let before = stored(&store);
@@ -5594,19 +5601,24 @@ fn certify_suffixes_writes_in_order_skips_a_missing_suffix_and_stops_at_a_refusa
         &mut host,
         &mut possible,
         (current, own),
-        &[(a, 6), ((3 << 32) | 12, 9), (b, 15)],
+        &[(b, 13), ((3 << 32) | 12, 9), (b, 15)],
     )
     .unwrap();
     assert_eq!(
         committed.value().ancestry.as_slice(),
-        &[suffix(a, 0, 6, 10), suffix(b, 10, 15, 20)],
-        "both held suffixes rise; the missing one is skipped"
+        &[suffix(a, 0, 0, 10), suffix(b, 10, 15, 20)],
+        "the last suffix rises at each of its ends; the missing one is skipped"
     );
     assert_eq!(stored(&store).1.ancestry, committed.value().ancestry);
     let current = read(&mut host);
     store.schedule(Arm::Pass);
     store.schedule(Arm::Hold);
-    let refused = certify_suffixes(&mut host, &mut possible, (current, own), &[(a, 8), (b, 18)]);
+    let refused = certify_suffixes(
+        &mut host,
+        &mut possible,
+        (current, own),
+        &[(b, 17), (b, 18)],
+    );
     assert_eq!(
         refused.map(|_| ()),
         Err(WriteRefused::Store(StoreError::Unknown)),
@@ -5614,8 +5626,24 @@ fn certify_suffixes_writes_in_order_skips_a_missing_suffix_and_stops_at_a_refusa
     );
     assert_eq!(
         stored(&store).1.ancestry.as_slice(),
-        &[suffix(a, 0, 8, 10), suffix(b, 10, 15, 20)],
+        &[suffix(a, 0, 0, 10), suffix(b, 10, 17, 20)],
         "the first write committed and the held one did not"
+    );
+    store.release();
+    let current = read(&mut host);
+    let before = stored(&store);
+    let closed = certify_suffixes(&mut host, &mut possible, (current, own), &[(a, 6), (b, 19)]);
+    assert_eq!(
+        closed.map(|_| ()),
+        Err(WriteRefused::Store(StoreError::Successor(
+            crate::failover::records::SuccessorRule::Ancestry
+        ))),
+        "a suffix that another session's suffix follows keeps its certified end above the cut"
+    );
+    assert_eq!(
+        stored(&store),
+        before,
+        "the refusal reaches no store request, and no later end is written"
     );
 }
 
