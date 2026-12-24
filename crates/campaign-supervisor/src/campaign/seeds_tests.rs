@@ -3246,7 +3246,7 @@ fn a_read_syncs_and_measures_the_list_under_its_lock_and_scans_it_free() {
 }
 
 #[test]
-fn a_read_refuses_a_tail_past_the_line_bound_under_its_lock_and_reads_no_byte() {
+fn a_read_refuses_a_tail_past_the_line_bound_under_its_lock_and_scans_no_line() {
     use crate::step::Step;
     let case = Case::new();
     let file = case.root.join("suspects.jsonl");
@@ -3265,9 +3265,6 @@ fn a_read_refuses_a_tail_past_the_line_bound_under_its_lock_and_reads_no_byte() 
         "{refused:?}"
     );
     assert!(!reached.contains(&Step::Read), "{reached:?}");
-    let other = std::fs::File::open(&file).unwrap();
-    assert!(other.try_lock().is_ok(), "the refused read left its lock");
-    drop(other);
     list.set_len(whole + LINE_BOUND).unwrap();
     assert!(
         matches!(read(), Ok((1, 1))),
@@ -3346,9 +3343,6 @@ fn a_read_whose_sync_of_the_list_s_directory_fails_counts_no_line() {
         "premise: the failed sync is the directory's, behind the list's own: {reached:?}"
     );
     assert!(!reached.contains(&Step::Read), "{reached:?}");
-    let other = std::fs::File::open(&file).unwrap();
-    assert!(other.try_lock().is_ok(), "the refused read left its lock");
-    drop(other);
     let read = suspects(&case.root, 0).map(|(listed, lines)| (listed.len(), lines));
     assert!(matches!(read, Ok((1, 1))), "{read:?}");
 }

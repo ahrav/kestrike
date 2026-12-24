@@ -1634,7 +1634,8 @@ where a newer file holds its name. A run holds at most 256 such copies
 at once: an intake that meets a further file with the input's bytes,
 read where it stands in the corpus, ends
 the run with exit 4 with that file in the corpus and the worker's files
-kept, and the next start files them as a repeat. A further file of the
+kept. The next start files them as a repeat, unless this filing stored the
+first failure past the key table, which holds every later start. A further file of the
 input's length with other bytes stays in the corpus and ends nothing. The intake of a merge's
 directory and of a killed run's directories runs with no worker, so it
 settles its copies behind each filing. The directory of a file taken

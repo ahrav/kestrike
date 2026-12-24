@@ -2128,30 +2128,37 @@ fn a_staging_that_fails_frees_its_key_for_the_next_intake() {
 #[test]
 fn a_released_reservation_wakes_an_intake_that_waits_for_its_key() {
     session!(case, plan, worker, session);
-    let entry = (plan.root.clone(), "a claim".to_owned());
-    let mut reserved = Reserved {
-        session: &session,
-        entry: Some(entry.clone()),
-    };
-    session.filing.lock().unwrap().storing.insert(entry.clone());
-    let (waiting, waits) = std::sync::mpsc::channel();
-    let (woken, wakes) = std::sync::mpsc::channel();
-    let woke = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let mut filing = session.filing.lock().unwrap();
-            waiting.send(()).unwrap();
-            while filing.storing.contains(&entry) {
-                filing = session.stored.wait(filing).unwrap();
+    for dropped in [false, true] {
+        let entry = (plan.root.clone(), "a claim".to_owned());
+        let mut reserved = Reserved {
+            session: &session,
+            entry: Some(entry.clone()),
+        };
+        session.filing.lock().unwrap().storing.insert(entry.clone());
+        let (waiting, waits) = std::sync::mpsc::channel();
+        let (woken, wakes) = std::sync::mpsc::channel();
+        let woke = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut filing = session.filing.lock().unwrap();
+                waiting.send(()).unwrap();
+                while filing.storing.contains(&entry) {
+                    filing = session.stored.wait(filing).unwrap();
+                }
+                woken.send(()).unwrap();
+            });
+            waits.recv().unwrap();
+            if dropped {
+                drop(reserved);
+            } else {
+                reserved.release(&mut session.filing.lock().unwrap());
             }
-            woken.send(()).unwrap();
+            let woke = wakes.recv_timeout(Duration::from_secs(10)).is_ok();
+            session.filing.lock().unwrap().storing.remove(&entry);
+            session.stored.notify_all();
+            woke
         });
-        waits.recv().unwrap();
-        reserved.release(&mut session.filing.lock().unwrap());
-        let woke = wakes.recv_timeout(Duration::from_secs(10)).is_ok();
-        session.stored.notify_all();
-        woke
-    });
-    assert!(woke, "the release wakes the waiting intake");
+        assert!(woke, "dropped {dropped}: the waiting intake wakes");
+    }
 }
 
 /// If a corpus file grows after its status query, the discard keeps the
@@ -5182,6 +5189,99 @@ fn a_second_link_of_a_failure_s_file_is_removed_with_it_and_counted_once() {
 }
 
 #[test]
+fn a_failed_unlink_of_a_second_link_holds_the_intake_and_the_link_is_a_repeat_of_the_next() {
+    use crate::step::{Outcome, Step};
+    use crate::store::fixture::scripted;
+    let linked = |session: &Session<'_>| {
+        let artifacts = left(session, "w0", &[("crash-1", "the input")]);
+        std::fs::hard_link(artifacts.join("crash-1"), artifacts.join("crash-2")).unwrap();
+        artifacts
+    };
+    let last = {
+        session!(case, plan, worker, session);
+        let artifacts = linked(&session);
+        let (whole, reached) = scripted([], || filed(&session, &artifacts));
+        whole.expect("the filing returns").unwrap();
+        let unlinks = (0..reached.len()).filter(|&at| reached[at] == Step::Unlink);
+        unlinks.last().expect("the cleanup unlinks")
+    };
+    session!(case, plan, worker, session);
+    let artifacts = linked(&session);
+    let failed = [(last, Outcome::Errno(libc::EIO))];
+    let (held, _) = scripted(failed, || filed(&session, &artifacts));
+    let held = held.expect("the filing returns");
+    assert!(matches!(held, Err(Error::Held(_))), "{held:?}");
+    assert_eq!(names(&artifacts).len(), 1, "{:?}", names(&artifacts));
+    assert_eq!(count(&plan.root, "libfuzzer: crash"), Some(1));
+    let repeat = filed(&session, &artifacts).unwrap();
+    assert_eq!(repeat.rerun, None);
+    assert!(names(&artifacts).is_empty(), "{:?}", names(&artifacts));
+    assert_eq!(count(&plan.root, "libfuzzer: crash"), Some(2));
+    assert_eq!(findings(&plan.root).len(), 1);
+}
+
+#[test]
+fn a_repair_cut_behind_its_first_line_is_completed_by_the_next() {
+    use crate::step::{Outcome, Step};
+    use crate::store::fixture::scripted;
+    session!(case, plan, worker, session);
+    for key in ["a claim", "z claim"] {
+        recorded_at(&plan.root, key);
+    }
+    let repair = || repaired(session.root, &mut BTreeMap::new());
+    let (whole, reached) = scripted([], repair);
+    whole.expect("the repair returns").unwrap();
+    let writes = (0..reached.len()).filter(|&at| reached[at] == Step::Write);
+    let second = writes.clone().nth(1).expect("two lines are written");
+    assert_eq!(writes.count(), 2);
+    std::fs::remove_file(plan.root.join("findings.jsonl")).unwrap();
+    let (cut, _) = scripted([(second, Outcome::Kill)], repair);
+    assert!(cut.is_none(), "the kill ends the repair");
+    let first = findings(&plan.root);
+    assert_eq!(first.len(), 1);
+    repair().unwrap();
+    let lines = findings(&plan.root);
+    assert_eq!((lines.len(), &lines[0]), (2, &first[0]));
+    assert_ne!(lines[0]["id"], lines[1]["id"]);
+}
+
+#[test]
+fn a_job_s_failure_stands_only_on_the_artifact_directory_the_run_made_whatever_its_exit() {
+    use std::os::unix::process::ExitStatusExt;
+    session!(case, plan, worker, session);
+    let run = session.held_run().unwrap();
+    let made = session.made("w7").unwrap();
+    std::fs::write(session.directory.join("w7.stderr"), "").unwrap();
+    let log = run.opened(OsStr::new("w7.stderr")).unwrap().unwrap();
+    let job = Job {
+        arguments: Vec::new(),
+        log: session.directory.join("w7.stderr"),
+        beside: &run,
+        artifacts: &made,
+        limit: std::time::Instant::now(),
+    };
+    let ended = Ended {
+        status: Some(std::process::ExitStatus::from_raw(0)),
+        killed: None,
+        out_of_memory: false,
+        counts: None,
+        output: "w7.stderr".into(),
+        stopped: false,
+        filed: None,
+    };
+    let of = || Failure::of("campaign", &run, OsStr::new("w7"), &job, &ended, &log).map(drop);
+    of().unwrap();
+    let named = session.directory.join("w7");
+    std::fs::rename(&named, named.with_extension("aside")).unwrap();
+    std::fs::create_dir(&named).unwrap();
+    let refused = of();
+    assert!(
+        matches!(&refused, Err(Error::Held(reason)) if reason.contains("w7 is another directory")),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn a_refused_publication_leaves_its_key_unknown_to_the_intakes_behind_it() {
     use crate::step::Step;
     session!(case, plan, worker, session);
@@ -6328,25 +6428,32 @@ fn a_second_link_rewritten_behind_its_sibling_s_removal_stays() {
 #[test]
 fn a_second_link_that_grew_ahead_of_its_sibling_s_status_read_stays() {
     use crate::step::Step;
-    use std::io::Write;
-    session!(case, plan, worker, session);
-    let artifacts = left(&session, "w0", &[("crash-1", "the input")]);
-    let (kept, removed) = (artifacts.join("crash-1"), artifacts.join("crash-2"));
-    std::fs::hard_link(&kept, &removed).unwrap();
-    let (link, gone, mut grow) = (kept.clone(), removed, true);
-    let observe = move |step| {
-        if step != Step::Stat || gone.exists() || !std::mem::take(&mut grow) {
-            return;
-        }
-        let mut file = std::fs::OpenOptions::new().append(true).open(&link);
-        file.as_mut().unwrap().write_all(b" grown").unwrap();
-    };
-    let filed = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
-    assert_eq!(filed.unwrap().key, "libfuzzer: crash");
-    assert_eq!(names(&artifacts), ["crash-1"]);
-    assert_eq!(std::fs::read(&kept).unwrap(), b"the input grown");
-    let stored = plan.root.join("failures").join(id("libfuzzer: crash"));
-    assert_eq!(std::fs::read(stored.join("input")).unwrap(), b"the input");
+    use std::os::unix::fs::FileExt;
+    for (run, at, bytes, left) in [
+        ("grown", 9, " grown", "the input grown"),
+        ("rewritten", 0, "THE", "THE input"),
+    ] {
+        session!(case, plan, worker, session);
+        let artifacts = left_at(&session.directory.join(run), &[("crash-1", "the input")]);
+        let (kept, removed) = (artifacts.join("crash-1"), artifacts.join("crash-2"));
+        std::fs::hard_link(&kept, &removed).unwrap();
+        let (link, gone, mut change) = (kept.clone(), removed, true);
+        let observe = move |step| {
+            if step != Step::Stat || gone.exists() || !std::mem::take(&mut change) {
+                return;
+            }
+            let file = std::fs::OpenOptions::new().write(true).open(&link).unwrap();
+            file.write_all_at(bytes.as_bytes(), at).unwrap();
+            file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+                .unwrap();
+        };
+        let filed = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+        assert_eq!(filed.unwrap().key, "libfuzzer: crash", "{run}");
+        assert_eq!(names(&artifacts), ["crash-1"], "{run}");
+        assert_eq!(std::fs::read(&kept).unwrap(), left.as_bytes(), "{run}");
+        let stored = plan.root.join("failures").join(id("libfuzzer: crash"));
+        assert_eq!(std::fs::read(stored.join("input")).unwrap(), b"the input");
+    }
 }
 
 fn probe_written(probe: &Path) -> PathBuf {
@@ -6413,7 +6520,7 @@ fn a_repeat_admitted_behind_a_wait_checks_its_captures_again() {
                     ack.send(true).unwrap();
                     continue;
                 }
-                replaced(artifacts, &[("first-failure.claim", "a claim\n")]);
+                replaced(artifacts, &[("first-failure.claim", "a longer claim\n")]);
                 ack.send(false).unwrap();
                 let mut filing = session.filing.lock().unwrap();
                 recorded_at(&session.plan.root, "a claim");
