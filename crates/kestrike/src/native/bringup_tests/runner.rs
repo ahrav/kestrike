@@ -1,5 +1,7 @@
 //! The hardware cases' shared runner over the scripted stages: what its start leaves of the scripted network function where it ends, and where its thread parks. The runner calls the bring-up itself, so THE DIRECT CALLER'S RULE is the runner's to keep: its process ends only with the function's bus mastering cleared and read back.
 
+mod stage;
+
 use std::sync::mpsc;
 
 use super::super::pci_tests::command_at;

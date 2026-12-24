@@ -22,7 +22,7 @@ use crate::storage::{
 /// A stage's driver while the body's volume holds it. It owns the driver
 /// from [`lent`] to its drop, which moves the driver back into the stage's
 /// place, so the place is empty exactly while this value lives.
-pub(super) struct Lent<'c, D> {
+pub(crate) struct Lent<'c, D> {
     /// The driver, which the drop alone takes.
     disk: Option<D>,
     /// The stage's place for its driver.
@@ -31,7 +31,7 @@ pub(super) struct Lent<'c, D> {
 
 /// Takes the driver out of `stage`'s place for the body's volume; `None`
 /// where the place holds no driver.
-pub(super) fn lent<D>(stage: &mut Option<D>) -> Option<Lent<'_, D>> {
+pub(crate) fn lent<D>(stage: &mut Option<D>) -> Option<Lent<'_, D>> {
     let disk = Some(stage.take()?);
     Some(Lent { disk, home: stage })
 }

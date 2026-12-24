@@ -88,7 +88,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use self::lent::lent;
+pub(crate) use self::lent::lent;
 use super::Datagrams;
 use super::adapters::{ID, fills_written};
 use super::client::{Client, ClientMemory, GetRefused, SessionState};
@@ -120,8 +120,8 @@ use crate::oracle::{
     Owner as OracleOwner, Recorder, Verdict,
 };
 use crate::sim::round::{Act, Actor, round};
-use crate::storage::device::Spdk;
 use crate::storage::device::scripted_reserving;
+use crate::storage::device::{Native, Spdk};
 use crate::storage::owner_fixture::{
     HARDWARE_METADATA_UNITS, SimControl, TestPlatform, arena_on, device_shaped,
     hardware_storage_holding, hardware_storage_on, heap_storage_on, heap_storage_with_metadata_on,
@@ -491,6 +491,27 @@ fn disable<D: Disk>(disk: &mut D) -> Result<(), String> {
     }
 }
 
+/// The stop of a stage that bears a controller, over `disk`, the driver in
+/// the stage's hands: its disable, within the patience, and then its stop
+/// proof. The owner's stage gives this stop, to a release and to a runner
+/// that asks behind an unwind alike.
+///
+/// # Errors
+///
+/// Where the stage holds no driver, where the disable fails or outlasts
+/// the patience, and where the disabled driver gives no proof, which an
+/// earlier stop took.
+pub(crate) fn stage_stop<N: Native>(
+    disk: Option<&mut SpdkDisk<'_, N>>,
+) -> Result<Option<DeviceStopped>, String> {
+    let disk = disk.ok_or("no controller is in its stage's hands")?;
+    disable(disk)?;
+    let proof = disk
+        .stop_proof()
+        .ok_or("the controller's stop is unproven")?;
+    Ok(Some(proof))
+}
+
 impl CallerStage<TestPlatform> for Controller<'_> {
     type Error = String;
 
@@ -531,12 +552,7 @@ impl CallerStage<TestPlatform> for Controller<'_> {
     }
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, String> {
-        let disk = self.disk.as_mut().ok_or("the body kept the controller")?;
-        disable(disk)?;
-        let proof = disk
-            .stop_proof()
-            .ok_or("the controller's stop is unproven")?;
-        Ok(Some(proof))
+        stage_stop(self.disk.as_mut())
     }
 
     /// A refused detach hands the driver back, and the stage keeps it:
