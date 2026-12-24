@@ -451,6 +451,18 @@ pub(crate) fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     result(unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) })
 }
 
+pub(crate) fn stdout_takes_writes() -> io::Result<()> {
+    // SAFETY: F_GETFL takes the descriptor number and touches no memory.
+    let flags = unsafe { libc::fcntl(libc::STDOUT_FILENO, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(failure(flags.into()));
+    }
+    if flags & libc::O_ACCMODE == libc::O_RDONLY {
+        return Err(io::Error::from_raw_os_error(libc::EBADF));
+    }
+    Ok(())
+}
+
 /// `file` as a descriptor above standard error: `file` itself when its
 /// number is one, and otherwise a close-on-exec duplicate of it numbered 3
 /// or above, with `file` closed. A child's setup of its standard streams

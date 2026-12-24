@@ -714,7 +714,8 @@ fn an_end_that_binds_refuses_a_single_reach_shard_behind_its_shard_read() {
                 active,
                 host(SPARE),
                 seq,
-                lookup,
+                &row(host(SPARE), lookup),
+                &[],
             );
             let requests = recorder.take();
             let context = format!("{reach:?} {lookup:?}");

@@ -5159,6 +5159,156 @@ fn a_suffix_read_of_a_pending_read_s_range_waits_for_that_read_s_terminal() {
 }
 
 #[test]
+fn a_suffix_read_of_a_pending_range_waits_through_the_terminals_of_every_other_pending_suffix_read()
+{
+    let count = 600;
+    let entries = entries(count);
+    let mut limits = load_limits(count);
+    limits.slot_count = 8 * count + 64;
+    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+    let mut levels = dense_levels(0, count, &limits);
+    let half = levels[0].len() / 2;
+    let second = levels[0].split_off(half);
+    levels.push(second);
+    let (layout, ck, mut ancestry, bytes) = suffix_image(&entries, &levels, (&[], false));
+    let (unit, region) = (
+        IO_UNIT as u64,
+        crate::storage::recovery::delta::blocks(&layout),
+    );
+    let delta = (layout.units - region) * unit;
+    let read = |range: DeviceRange| {
+        let start = range.start() as usize;
+        &bytes[start..start + range.byte_len() as usize]
+    };
+    let mut probe = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    let mut issued = Vec::new();
+    while let Some(range) = probe.next_read().filter(|range| range.start() >= delta) {
+        issued.push(range);
+        probe.complete(range, read(range));
+    }
+    assert!(
+        (2..READ_DEPTH).contains(&issued.len()),
+        "premise: the two suffixes issue two reads or more and fewer than the depth: {issued:?}"
+    );
+    let last = *ancestry.last().unwrap();
+    let aliased = *issued.last().unwrap();
+    let blocks = u64::from(aliased.byte_len()) / unit;
+    let lsn = last.end - blocks;
+    assert_eq!((aliased.start() - delta) / unit, lsn % region);
+    ancestry.push(Suffix {
+        session: last.session + 2,
+        start: lsn + region,
+        certified: lsn + region,
+        end: lsn + region + blocks,
+    });
+    let mut late_alias = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    assert!(issued.len() >= 3, "premise: three pending reads");
+    for &range in &issued {
+        assert_eq!(late_alias.next_read(), Some(range));
+    }
+    assert_eq!(late_alias.next_read(), None, "the match is last");
+    late_alias.complete(issued[0], read(issued[0]));
+    assert_eq!(late_alias.next_read(), None, "the match moved to the front");
+    late_alias.complete(aliased, read(aliased));
+    assert_eq!(
+        late_alias.next_read(),
+        Some(aliased),
+        "another read is pending"
+    );
+    ancestry.pop();
+
+    let aliased = issued[1];
+    let blocks = u64::from(aliased.byte_len()) / unit;
+    let block = (aliased.start() - delta) / unit;
+    let lsn = (ancestry[0].start..last.end)
+        .find(|lsn| lsn % region == block)
+        .expect("premise: the middle read starts at an LSN of the two suffixes");
+    ancestry.push(Suffix {
+        session: last.session + 2,
+        start: lsn + region,
+        certified: lsn + region,
+        end: lsn + region + blocks,
+    });
+    let mut amid = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    for &range in &issued {
+        assert_eq!(amid.next_read(), Some(range));
+    }
+    assert_eq!(
+        amid.next_read(),
+        None,
+        "the later suffix's read of {aliased:?} waits behind the middle pending read"
+    );
+    for (_, &other) in issued.iter().enumerate().filter(|(at, _)| *at != 1) {
+        amid.complete(other, read(other));
+        assert_eq!(amid.next_read(), None, "behind the terminal of {other:?}");
+    }
+    amid.complete(aliased, read(aliased));
+    assert_eq!(
+        amid.next_read(),
+        Some(aliased),
+        "the later suffix reads the range once the middle read ended"
+    );
+    ancestry.pop();
+
+    let aliased = issued[0];
+    let blocks = u64::from(aliased.byte_len()) / unit;
+    let first = ancestry[0];
+    assert_eq!(
+        (aliased.start() - delta) / unit,
+        first.start % region,
+        "premise: the first read starts the first suffix"
+    );
+    // Shifting the first read's LSNs by `region` makes a later suffix read the same device range.
+    let last = *ancestry.last().expect("two suffixes");
+    ancestry.push(Suffix {
+        session: last.session + 2,
+        start: first.start + region,
+        certified: first.start + region,
+        end: first.start + region + blocks,
+    });
+    let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    let pending: Vec<DeviceRange> = (0..issued.len())
+        .map(|_| reader.next_read().expect("the earlier suffixes' reads"))
+        .collect();
+    assert_eq!(
+        pending, issued,
+        "premise: every read of the earlier suffixes is pending, the read of {aliased:?} issued first"
+    );
+    assert_eq!(
+        reader.next_read(),
+        None,
+        "the later suffix's read of {aliased:?} waits behind {} pending reads",
+        pending.len()
+    );
+    // Each other pending read's terminal lands, the last issued first, and the wait stands behind each.
+    for &other in pending[1..].iter().rev() {
+        reader.complete(other, read(other));
+        assert_eq!(
+            reader.next_read(),
+            None,
+            "behind the terminal of {other:?} the read of {aliased:?} waits for its own range's terminal"
+        );
+    }
+    reader.fail_read(aliased);
+    assert_eq!(
+        reader.next_read(),
+        Some(aliased),
+        "the later suffix reads the range once the earlier read of it ended"
+    );
+    reader.complete(aliased, read(aliased));
+    while let Some(range) = reader.next_read() {
+        reader.complete(range, read(range));
+    }
+    let slot = reader.load();
+    assert_eq!(
+        slot.suffix.unread,
+        (first.start..first.start + blocks).collect::<Vec<_>>(),
+        "the failed terminal lands on the first suffix's LSNs"
+    );
+    assert!(!slot.installable());
+}
+
+#[test]
 fn a_tail_s_later_reads_are_issued_twice_behind_the_region_s_wrap_and_one_that_differs_is_unread() {
     let count = 300;
     let entries = entries(count);
