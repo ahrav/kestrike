@@ -3103,7 +3103,6 @@ fn the_fixture_reads_its_planted_files_through_no_link() {
 /// one question and hands every other to Git.
 #[test]
 fn a_question_git_cannot_answer_ends_the_run_with_a_crash() {
-    use std::os::unix::fs::PermissionsExt;
     let credited = Case {
         head: &[CREDIT],
         ..ON_F
@@ -3133,9 +3132,7 @@ fn a_question_git_cannot_answer_ends_the_run_with_a_crash() {
     apply(&top, &[CREDIT], &[("{root}", root)]);
     let stand_in = "#!/bin/sh\ncase \"$*\" in *'merge-base --is-ancestor'*) echo 'fatal: a failed read' >&2; exit 128;; esac\nPATH=/usr/bin:/bin exec git \"$@\"\n";
     let script = bin.join("git");
-    fs::write(&script, stand_in).expect("the stand-in is written");
-    let mode = fs::Permissions::from_mode(0o755);
-    fs::set_permissions(&script, mode).expect("the stand-in may run");
+    crate::stand_in::executable(&script, stand_in);
     let mut search = bin.into_os_string();
     search.push(":/usr/bin:/bin");
     let args = ["admit", "--ledger", F].map(OsString::from);

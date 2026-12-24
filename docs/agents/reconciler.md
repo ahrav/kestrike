@@ -31,14 +31,18 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   `init` cannot tell that from an entry that was there before the service,
   such as a file system root's `lost+found`. Every open of the state directory, by `init` and by `run`,
   first removes a `watermark.tmp` of the service's user that holds no bytes or
-  the empty watermark. It removes one that holds marks where its bytes are the
+  the empty watermark. It removes one that holds marks, in either format the
+  service reads, where its bytes are the
   table a whole record writes for those marks, the file a crash between the
   record writer's link and its rename leaves, or the marks of the `watermark`
   beside it in key order in that file's slot count, the file a stop inside a
-  converting reload leaves. Before that removal the open reads the
+  converting reload leaves. A build that writes the other format the service
+  reads leaves such a file in that format, and the open removes it on the
+  same conditions. Before that removal the open reads the
   `watermark`, writes its bytes back and syncs it. The open
   refuses with exit 4 and a line that names the entry and its directory
-  where another `watermark.tmp` stands: one in another layout, or a whole one
+  where another `watermark.tmp` stands: one that decodes in neither format
+  the service reads, one in another layout, or a whole one
   that holds marks beside a `watermark` that is missing, stands on another
   mount than the state directory, fails to load, or
   fails its write-back or its sync. Both commands ignore `SIGXFSZ` before the
@@ -48,7 +52,12 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   `watermark`; a missing or damaged `watermark` is restored as
   [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. A
   line whose cause is the `watermark`'s mount gives no such step
-  ([State directory](#state-directory)).
+  ([State directory](#state-directory)). A line that names a format version
+  of the `watermark` names a file whose header another build wrote: run that
+  build and restore nothing ([State directory](#state-directory)). A kept
+  staging entry beside such a `watermark` stays in place for that build, which
+  opens the directory with it, and only an entry that build keeps as well is
+  moved aside.
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
   client over it and starts a
@@ -549,7 +558,7 @@ shard.
 | 1 | `--version` of a build that recorded no revision, or a version text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
 | 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check`: the candidate failed a check of the directory file, the file it is compared with failed one, or the loop's succession rule refuses the candidate behind that file. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
-| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, or `does not decode as a watermark`; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
+| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
 
 Under the unit the service manager names an ended run's exit in the
@@ -1106,6 +1115,24 @@ the file's mount. Take a backup of `watermark` as a copy (`cp`), which is a
 file of its own. `ln`, `cp -l` and `rsync --link-dest` give the same file a
 second name.
 
+A `watermark` whose header states a format version that the build does not
+read is refused and left as it stands. `run` exits 4 with
+``state directory <path>: the file `watermark`: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written``
+ahead of the store table's open, and the same line ends a start whose
+reload meets such a file. The line names a version only where the first 64
+bytes of the file pass their digest and hold the format's magic, the
+header layout that formats 2 and 3 share; a file that fails either check
+reads as a damaged one does, as the file `watermark` with the condition
+`does not decode as a watermark`. The line
+rests on that header alone, so it shows no damage in the rest
+of the file and rules none out. Keep the file, restore no copy over it and
+run the build that wrote it, which reads the file or names its damage. A
+marked `watermark.tmp` beside such a file is kept; where it is kept for the
+log beside it, its line names the same version and its step says to keep
+both files in place and to run the build that wrote the `watermark`, which
+opens the directory with the stage in place: only a stage that build keeps
+as well is moved aside.
+
 The `watermark` stands on the state directory's own mount. Each open of
 the file, by the sweep of a `watermark.tmp` that holds marks, by `run`'s
 load and by the store client's reload, compares the mount ID of the opened
@@ -1156,7 +1183,8 @@ Each tick replaces two files in the state directory, each by a rename,
 and then prints one line of `key=value` fields: `tick`, `zone`,
 `shards`, `states` and `blockers` (each name with its shard count, or
 `-`), `census` (`-` when unread), `cap`, `inflight` (`unread` when the
-census was unread), `holds` (the holds that apply),
+census was unread), `owed` (the count of abandons the loop owes, a number
+on every tick), `holds` (the holds that apply),
 `complete` (the sources that answered in full) and `client` (`Admitted`,
 or `ClientWithdrawn(<alarm>)`). A line reports that its tick's publish
 completed; it is no handle on the files. The two paths always hold the
@@ -1193,7 +1221,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 5`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 6`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -1202,7 +1230,9 @@ The files:
   `directory_version` (the directory the tick admitted, `null` when it
   admitted none), `census` (the census length, `null` when unread), `cap`,
   `cap_below`, `inflight` (the in-flight count, `null` when the census was
-  unread), `holds`, `verdicts` (`live`, `lost`, `conflict` and `unknown`
+  unread), `owed` (the count of abandons the zone loop owes when the tick's
+  survey runs, as the paragraph on the count below states), `holds`,
+  `verdicts` (`live`, `lost`, `conflict` and `unknown`
   host counts, `null` when the tick admitted no directory and so formed no
   host verdicts), `complete`, `unnamed_volumes` (the count of listed
   volumes that read impaired or lost, hold a record short of retired and
@@ -1260,9 +1290,10 @@ The files:
   tag: it is a copy for a person who reads `status.json`, and a verifier
   accepts `status.sealed` alone. A document carries `part` from format 5
   on. Three states meet a reader of `part`:
-  - Between a start of a build that writes format 5 and that run's first
-    publish, the document in the state directory is the last one the
-    earlier build wrote, of a lower format and with no `part`. A reader
+  - Between a start of a build that writes format 5 or above and that
+    run's first publish, the document in the state directory is the last
+    one an earlier run wrote. A document that a build of a format below 5
+    wrote holds no `part`. A reader
     that requires `part` refuses it by its `format` and reads the next
     tick's document.
   - A tick whose seal failed removes `status.sealed` and still writes
@@ -1270,6 +1301,28 @@ The files:
   - A tick that admitted no directory, or that read no zone listing,
     writes the part that tick built: the flags of the sources it left
     unread read false, and the gauges it could not form read `null`.
+
+  The count `owed`: an abandon is the retirement of a created replacement
+  volume that the loop decided, followed by the write that moves the
+  shard's replacement receipt to its next attempt. The loop keeps one
+  entry for each abandon it decided in its process memory, at most 64,
+  from the write it spends on the abandon until the receipt's write
+  commits or the entry ends in one of the other ways that ABANDON-OWED
+  states (`OWED_MAX`, both in
+  `crates/kestrike/src/failover/zone_loop/replace.rs`). `owed` is the
+  number of those entries when the tick's survey runs
+  (`ZoneStatus::owed`). The loop adds and ends an entry at an actuation
+  alone, so the member is a number on every tick: a tick whose directory
+  or store read failed prints the entries the loop held ahead of that
+  survey, and that number is no read of the store. A new run of the
+  service starts with no entry and counts from 0. This service runs the
+  survey alone and actuates no step, so every document it writes prints
+  `"owed": 0` and every status line `owed=0`; a count above 0 comes from a
+  loop that runs the gated actuation. The count stands in `status.json`
+  and the status line alone: `status.sealed` and its schema hold no such
+  field, and no alarm row reads it. A document carries `owed` from format
+  6 on, and a reader that requires it refuses a document of a lower
+  format by its `format`.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`

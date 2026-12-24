@@ -742,7 +742,7 @@ fn a_direct_end_of_an_attach_refuses_a_single_reach_shard_behind_its_shard_read(
         let requests = recorder.take();
         if reach == Reach::Shared {
             assert!(!answer.unwrap().named());
-            assert_eq!(all_commits(&store), before + 1);
+            assert_eq!(all_commits(&store), before + 2);
             assert_eq!(stored_volume(&store, active), ended(&held, SPARE));
             continue;
         }
@@ -787,7 +787,7 @@ fn an_end_that_binds_refuses_a_single_reach_shard_behind_its_shard_read() {
             let context = format!("{reach:?} {lookup:?}");
             if reach == Reach::Shared {
                 assert!(!answer.unwrap().named(), "{context}");
-                assert_eq!(all_commits(&store), before + 1, "{context}");
+                assert_eq!(all_commits(&store), before + 2, "{context}");
                 assert_eq!(
                     stored_volume(&store, active),
                     ended(&held, SPARE),
@@ -1017,7 +1017,9 @@ fn a_reach_that_changes_behind_the_standby_write_returns_no_witness_and_no_singl
         let hook_on = |store: &Shared| {
             let racing = store.clone();
             hooked(store, Key::Volume(active), Point::AfterWrite, move || {
-                rewrite(&racing, |record| ShardRecord { reach, ..record });
+                if reach != Reach::Shared {
+                    rewrite(&racing, |record| ShardRecord { reach, ..record });
+                }
             })
         };
         let store = standby_world(&[], &[]);
