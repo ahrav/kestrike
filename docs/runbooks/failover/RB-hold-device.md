@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 44 |
+| Revision | 45 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -608,7 +608,15 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   For such a volume, while the row still reads `VolumeImpaired`, neither this branch nor the two above it
   matches, and steps V2 and V3 run where no earlier branch matches.
 - **Retry or reconcile:** read again on later ticks; `loss_ticks` complete `error` observations in a row make the
-  volume lost.
+  volume lost. A row that stays `VolumeImpaired` over a volume that lists in state `error` on more ticks than
+  that: read `complete.volumes` on each document, since a failed or incomplete volume listing starts the run
+  again, and read the journal of the unit `kestrike-reconciler` for its two lines on a tick's timing
+  ([RB-control-plane](RB-control-plane.md#a-late-status)). `tick <n> took <d> us, longer than tick_us (<t> us)`
+  is an overrun: the tick ran long, its observation counts and the run goes on across it.
+  `tick started <n> us after the previous one, more than 2 tick periods (<g> us)` is a gap: the loop stood still
+  and the run started again at that tick, so a gap line on every tick keeps the volume impaired; escalate to
+  `{escalation_owner}` with the lines. Neither is the `status_schema=<n>` line, which a run prints once ahead of
+  its first status line.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the EC2 replies, the row.
 

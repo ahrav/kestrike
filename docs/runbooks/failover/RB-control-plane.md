@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
 | Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. After step 3's stop of the unit: the unit reads stopped, also where step 3 found it restarting after an exit 1, another exit outside 2 to 4 or a signal (the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4`); `status.json` is the document step 1 read or a later one, and the record states which: a run this procedure started or waited for replaces the document only by the rename at the end of its publish, so a run that ended before that rename, whatever its status, leaves the document step 1 read, and a run that reached it leaves a later one, whether or not the journal holds the run's status line for the tick (the run prints that line only behind a publish that returned, and a failed write of the line stops nothing); and the escalation to `{escalation_owner}` is acknowledged. A refused report (steps F1 and F2): the host's reports are accepted, which `status.json` shows on a tick at the new `directory_version` whose `complete.instances` reads true: `live` under `verdicts` equals the number of this zone's hosts that `{directory_file}` lists short of `retired`. Where another host of the zone does not read live the counts name no host, and the record states the acceptance as not read. At its second accepted report the loop also takes the host out of the count `zones.hosts.silent`, and `zones.events.refused.tag` stands still. Those two fields stand in `status.sealed` alone, whose read is `TBD - BLOCKS EXECUTION` ([reading the reconciler status](README.md#reading-the-reconciler-status)): until that read exists, the record states that neither sealed field was read; or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others (step 3), the running service does not end the exposure: it stands until `{key_custodian}` confirms the keys replaced. |
 | Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule. |
-| Entry points | `enumeration-unlisted`, `status-absent` (ticket, this slug); the control-plane guide's rows `sources-unread` and `instances-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`). |
+| Entry points | `enumeration-unlisted`, `status-absent`, `status-late` (ticket, this slug); the control-plane guide's rows `sources-unread` and `instances-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`). |
 | Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`. For a refused report: the directory versions and the alarm record of step F1, and both persons of step F2 with both version numbers, a SHA-256 of each key, never the key, and the `verdicts` readings of that step. |
 
 ## What the code does
@@ -27,8 +27,10 @@
 - A failed listing is no evidence: it neither vetoes nor moves state (NO-OBSERVATION in `failover/poll.rs`). The
   owner's report reads `entries.enumeration` `unlisted`.
 - The loop reads a listing whole or not at all. A host that the tick has no instance evidence for reads `Unknown`,
-  and a loss resting on a dwell or an absence count stays unknown while listings fail or arrive more than
-  `LISTING_GAP_TICKS` (2) tick periods apart (`zone_loop/evidence.rs`).
+  and a loss resting on a dwell or an absence count stays unknown while listings fail or arrive outside the
+  listing gap: more than `LISTING_GAP_TICKS` (2) tick periods behind the listing before or, behind a tick that ran
+  over, more than one tick period behind that tick's end (`gap_origin` in `zone_loop/evidence.rs`). A tick's own
+  length voids no listing ([a late status](#a-late-status)).
 - The service exits 0 on a stop, 1 on an open or clock failure, 2 on a refused configuration, 3 on a withdrawn
   store client and 4 on a refused state directory. The unit restarts it after 30 s on every exit but 2, 3 and 4
   (`crates/kestrike-reconciler/kestrike-reconciler.service`, [the reconciler guide](../../agents/reconciler.md#exit-codes)).
@@ -57,7 +59,9 @@
 - **Timeout:** two tick periods (`tick_us`, default 10 s) for the unit's next document that counts, where the
   Deviation asks for one; none otherwise.
 - **Deviation:** the unit runs but prints no line: a reader stopped draining its output, or a tick is still running
-  its reads; read the journal's last overrun line. The unit runs and the journal prints a line
+  its reads; read the journal's last overrun line, `tick <n> took <d> us, longer than tick_us (<t> us)`, by
+  [a late status](#a-late-status), which tells it from the gap line and both from the `status_schema=<n>` line.
+  `status-late` fired beside a unit that is active: that section routes it. The unit runs and the journal prints a line
   `directory file {directory_file}: ...` at each tick, or the shard rows read `Unobserved` with source `Directory`
   or `Succession`, or `directory_version` reads null: the loop refuses the directory file it rereads at each
   tick (`fn read_directory` in
@@ -721,7 +725,12 @@
   `status_schema=<n>` line ahead of the status line of the first tick whose sealed status it published, and
   prints a line per
   tick.
-- **Timeout:** two tick periods (`tick_us`, default 10 s).
+- **Timeout:** two tick periods (`tick_us`, default 10 s). A first tick that takes longer than two tick periods
+  delays the `status_schema=<n>` line and the first status line past this timeout. While the unit stays active
+  that delay is no failure of the restart: wait the time that
+  [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives for the zone's tick, its two
+  listings and one store read plus three for each shard, before reading a Deviation. No step stops, repairs or
+  starts the unit on that delay alone.
 - **Deviation:** it exits again with the same status, or two runs in a row end by exit 1, by another status
   outside 2 to 4 or by a signal, whether or not the two match: stop the unit
   (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`.
@@ -778,10 +787,55 @@
 - **Rollback or roll-forward:** none.
 - **Evidence:** the documents.
 
+### A late status
+
+`status-late` fires on the first status, or the first evaluation instant, more than 20 s behind the zone's last
+accepted status on the evaluator's receive clock. The row shows that a status came late or has not come. A tick
+that ran over, a loop that stood still, a stopped or restarting unit and a status that did not reach the
+evaluator all read so. Two lines of the unit's journal tell an overrun from a gap. Both stand apart from the
+`status_schema=<n>` line, which a run prints once ahead of its first status line.
+
+- `tick <n> took <d> us, longer than tick_us (<t> us)`: an overrun. The tick made its reads and published its
+  status late by its own length. Its evidence stands, and the loop's dwells and error runs go on across it.
+- `tick started <n> us after the previous one, more than 2 tick periods (<g> us)`, then the words on a previous
+  tick that ran over and on the restart: a gap. The loop stood still between two ticks, and the zone's dwells,
+  absence counts and error runs started again at that tick.
+
+An overrun of an active unit is by itself no ground for a stop, a start or a repair. This section reads only. It
+gives no start and no repair: each of those is step 3's, behind that step's read of step R1's evidence
+([the restore section](RB-store-degraded.md#store-restore)) immediately ahead of it, under its holds and its
+escalation of an unknown disposition.
+
+Read `systemctl is-active kestrike-reconciler`, the journal since the last status line and the last
+`status.json`, as step 1 reads them.
+
+- The unit is not active: step 1 routes it. `status-absent` fires 40 s behind this row for the same silence.
+- The unit is active and its last lines of the two are overrun lines: the zone's ticks run long. Record each
+  line's `<d>`, and the document's `ended_us - observed_us`, `overran`, `complete` and count of shard rows.
+  `<d>` divided by one plus three times that count is an upper reading of one store read's time, since `<d>`
+  holds the two listings as well ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)).
+  `complete.store` false, or a `store-unread` ticket beside this one: the store fails reads,
+  [RB-store-degraded](RB-store-degraded.md) step 1. `complete.instances` or `complete.volumes` false: step 2.
+  Every flag true: the reads answer and are slow or many; escalate to `{escalation_owner}` with the readings.
+  `status-absent` beside these lines of an active unit: a tick took longer than that row's 60 s, and the unit
+  runs. Leave the unit running.
+- The unit is active and the journal holds a gap line: the host or the process stood still. Record the line and
+  escalate to `{escalation_owner}`. A volume in state `error` and an instance's dwell count again from the tick
+  the line names.
+- The unit is active, prints a status line each tick period and neither of the two lines: the status does not
+  reach the evaluator, step 1's Deviation on a fresh `status.json` beside a row that still fires.
+
+The row assumes the default `tick_us` of 10 s: its window is two such periods. A zone whose `tick_us` is above
+20 s reads late on every status of a healthy loop, and the evaluator of a zone whose `tick_us` is above 10 s is
+deployed with the row's window raised to twice that `tick_us`
+([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)). Compare `tick_us` of `{config}`
+with the window before reading a fault.
+
 ### The status-absent window
 
 `status-absent` reads a zone's status absent after 60 s without a new accepted status on the evaluator's receive
-clock. Keep `tick_us`, plus the tick's own duration and the collection delay, below that window. After a wall-clock
+clock. `status-late` reads the same series with a window of 20 s, so one long silence fires that row first, and
+[a late status](#a-late-status) is read first. Keep `tick_us`, plus the tick's own duration and the collection delay, below that window. After a wall-clock
 step back across a restart, a verifier can refuse the new run's statuses as `Duplicate` until a new seal carries a
 stamp above the lowest it kept; correct the clock against a trusted source and keep the verifier's replay state
 ([the reconciler guide](../../agents/reconciler.md#status-output)).
