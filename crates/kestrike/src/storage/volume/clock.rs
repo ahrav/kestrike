@@ -36,6 +36,10 @@ impl Clock {
             self.report.last_trusted_at = after;
         }
     }
+
+    pub(super) fn held(&self) -> Option<(Reading, Option<u64>)> {
+        self.pair
+    }
 }
 
 impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {

@@ -316,6 +316,13 @@ pub(super) fn fits_largest(units: u32, max_units: u64) -> bool {
     u64::from(units) <= max_units
 }
 
+pub(super) fn clock_verdict(
+    contract: &ClockContract,
+    (sample, reading): &(Option<u64>, Reading),
+) -> Result<(), Withheld> {
+    Recovery::new(&contract.encode(), contract, reading, *sample).verdict()
+}
+
 /// `destinations` returns the count of enabled shards a warm load installs into.
 ///
 /// # Errors
@@ -1320,7 +1327,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .is_some_and(|bytes| self.budget.charge(bytes).is_ok());
         let refused = refused.or((!fits).then_some((LoadRefusal::Memory, None)));
         let sample = self.recovery_sample();
-        let clock = Recovery::new(&contracts, &self.storage.clock, &sample.1, sample.0).verdict();
+        let clock = clock_verdict(&self.storage.clock, &sample);
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
         let refused = refused.or(clock.is_err().then_some(clocked));
         if let Some((refusal, cause)) = refused {

@@ -238,5 +238,7 @@ pub use table::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,
     Refusal, Rejected, Stale, TableError, TableReport, Terminal,
 };
-pub(crate) use table::{BorrowUntilDrop, slot_of};
+pub(crate) use table::{
+    BorrowUntilDrop, check_geometry, check_reserve, reservation_slot_bytes, slot_of,
+};
 pub use torn_write::TornWriteFields;

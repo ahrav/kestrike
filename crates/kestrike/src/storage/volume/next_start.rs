@@ -30,21 +30,23 @@
 
 use super::super::config::{ConfigError, StorageConfig};
 use super::super::device::{
-    AttachShape, BufferConfig, BufferConfigError, Disk, ShapeRefusal, arena_charged,
+    AttachShape, BufferConfig, BufferConfigError, Disk, ReservationLimits, ShapeRefusal,
+    arena_charged,
 };
 use super::super::init::{InitError, StorageCharges};
 use super::super::ledger::EngineBudget;
 use super::super::mapping::Region;
 use super::super::os::Platform;
-use super::super::portable::{ClockScale, PhysicalClock};
+use super::super::portable::{ClockContract, ClockReason, ClockScale, PhysicalClock};
 use super::super::recovery::{LoadLimits, MetadataOutcome};
 use super::super::register::RegisterError;
 use super::ServingClock;
 use super::attach::{Lent, Volume};
-use super::composed::{Composed, Pooled};
+use super::composed::{Composed, Driven, Pooled};
 use super::config::{AttachError, TickConfig};
 use super::helpers::contain;
 use super::warm::Sourced;
+use crate::failover::bounds::Bounds;
 use crate::index::{GeometryError, IndexConfig, ValidatedIndex};
 
 /// A start validates these configurations and passes the attach inputs to [`Volume::attach`].
@@ -61,6 +63,14 @@ pub struct NextStart<'c> {
     pub budget: EngineBudget,
     /// When `shape` is `Some`, a failed shape check returns `StartRefusal::Shape` before `Volume::plan` runs.
     pub shape: Option<AttachShape>,
+    /// [`Disk::reservation_limits`] reports `reservation`.
+    pub reservation: Option<ReservationLimits>,
+    /// [`Disk::geometry`] reports `queue_depth`.
+    pub queue_depth: u32,
+    /// The start's authority serves under `bounds`.
+    pub bounds: Bounds,
+    /// `intervals` bounds the number of intervals per key on a coverage page; 0 counts as 1.
+    pub intervals: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +89,8 @@ pub enum PlanMember {
     Shards,
     /// The visible limit of the enabled shard at this position of `ValidatedIndex::enabled`.
     ShardLimit(u32),
+    /// `NextStart::intervals`, with 0 counted as 1.
+    Intervals,
 }
 
 /// `serving` and `next` give the values of `member` for the serving volume's storage and the proposed start,
@@ -140,7 +152,11 @@ impl PlanShort {
             .or_else(|| short(PlanMember::ChunkLen, chunk.0, chunk.1, chunk.1 == chunk.0))
     }
 
-    fn shards(serving: Option<&ValidatedIndex>, next: Option<&ValidatedIndex>) -> Option<Self> {
+    fn shards(
+        serving: Option<&ValidatedIndex>,
+        next: Option<&ValidatedIndex>,
+        slots: usize,
+    ) -> Option<Self> {
         let count = |index: Option<&ValidatedIndex>| index.map_or(0, |index| index.enabled().len());
         let visible = |index: Option<&ValidatedIndex>, position: usize| {
             let index = index?;
@@ -148,6 +164,12 @@ impl PlanShort {
             index.shard(enabled.shard).map(|shard| shard.visible as u64)
         };
         let counts = (count(serving), count(next));
+        // Each enabled shard can hold the entire pool when its visible limit is at least `slots`.
+        let holds_pool =
+            |position| visible(next, position).is_some_and(|next| next >= slots as u64);
+        if counts.1 > 0 && (0..counts.1).all(holds_pool) {
+            return None;
+        }
         if counts.0 != counts.1 {
             return Some(Self {
                 member: PlanMember::Shards,
@@ -197,6 +219,17 @@ pub enum StartRefusal {
         serving: ClockScale,
         next: ClockScale,
     },
+    /// The warm load rejects the volume's last reading under the start's clock contract. `reason` is the load's
+    /// reason, `width_ns` the reading's width and `bound_ns` the contract's `max_uncertainty_ns`.
+    Clock {
+        reason: Option<ClockReason>,
+        width_ns: u64,
+        bound_ns: u64,
+    },
+    Uncertainty {
+        serving: u64,
+        next: u64,
+    },
     Record(RecordShort),
     /// `Named` reports that `restart::layout_holds` rejected the restart record under the bound layout.
     Named,
@@ -222,10 +255,13 @@ impl StartRefusal {
             Self::Shape(_) | Self::Attach(_) | Self::Unsized | Self::Stopped | Self::Unwound => {
                 "attach"
             }
-            Self::Plan(_) | Self::PastCap { .. } | Self::Scale { .. } => "plan",
+            Self::Plan(_)
+            | Self::PastCap { .. }
+            | Self::Scale { .. }
+            | Self::Uncertainty { .. } => "plan",
             Self::Record(_) => "record",
             Self::Named | Self::PageCap => "shard-record",
-            Self::Load(_) => "load",
+            Self::Load(_) | Self::Clock { .. } => "load",
         }
     }
 }
@@ -301,23 +337,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             clock_bytes: size_of_val(next.serving_clock),
             label: authority.label,
             of_session: true,
-            bounds: &authority.bounds,
+            bounds: &next.bounds,
             machine_bounds: true,
         };
         let pooled = Pooled::planned(&buffers);
+        let driven = contain(|| Driven::planned(disk, next.queue_depth, next.reservation))
+            .map_err(|_| StartRefusal::Unwound)?;
         if let Some(shape) = next.shape {
             let held = composed.shape_held(&pooled);
-            match contain(|| shape.admit_held(&held, disk, next.depth)) {
-                Ok(Ok(())) => {}
-                Ok(Err(refused)) => return Err(StartRefusal::Shape(refused)),
-                Err(_) => return Err(StartRefusal::Unwound),
-            }
+            (shape.admit_held(&held, driven.geometry, next.depth)).map_err(StartRefusal::Shape)?;
         }
         let planned = contain(|| {
             Self::plan(
                 &composed,
                 &pooled,
-                disk,
+                &driven,
                 next.clock,
                 &lent,
                 next.depth,
@@ -349,14 +383,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 });
             }
         }
-        if let Some(short) = PlanShort::shards(serving.index, composed.index) {
+        if let Some(short) = PlanShort::shards(serving.index, composed.index, serving.slot_count) {
             return Err(StartRefusal::Plan(short));
         }
-        if serving.clock_scale != composed.clock_scale {
+        if serving.clock.scale != composed.clock.scale {
             return Err(StartRefusal::Scale {
-                serving: serving.clock_scale,
-                next: composed.clock_scale,
+                serving: serving.clock.scale,
+                next: composed.clock.scale,
             });
+        }
+        if source.is_some() {
+            self.clock_admits(&serving.clock, &composed.clock)?;
         }
         // `max_units` bounds the largest record the next start must accommodate.
         let next_units = composed.largest.units(0);
@@ -369,5 +406,33 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 next_bytes: (config.metadata_cap() as u64).saturating_add(config.body_cap() as u64),
             })),
         }
+    }
+
+    /// # Errors
+    ///
+    /// `Clock` when the volume holds a reading that `warm::clock_verdict` refuses under `next`. `Uncertainty`
+    /// when the volume holds no reading and `next.max_uncertainty_ns` is below `serving.max_uncertainty_ns`.
+    fn clock_admits(
+        &self,
+        serving: &ClockContract,
+        next: &ClockContract,
+    ) -> Result<(), StartRefusal> {
+        let Some((reading, sample)) = self.clock.held() else {
+            let bounds = (serving.max_uncertainty_ns, next.max_uncertainty_ns);
+            return match bounds.1 < bounds.0 {
+                true => Err(StartRefusal::Uncertainty {
+                    serving: bounds.0,
+                    next: bounds.1,
+                }),
+                false => Ok(()),
+            };
+        };
+        super::warm::clock_verdict(next, &(sample, reading)).map_err(|withheld| {
+            StartRefusal::Clock {
+                reason: ClockReason::of(withheld, &reading),
+                width_ns: reading.latest.saturating_sub(reading.earliest),
+                bound_ns: next.max_uncertainty_ns,
+            }
+        })
     }
 }

@@ -1,4 +1,5 @@
-//! Attach checks read storage values from [`Composed`] and arena values from [`Pooled`].
+//! Attach checks read storage values from [`Composed`], arena values from [`Pooled`] and driver values from
+//! [`Driven`].
 //!
 //! Invariants:
 //!
@@ -13,11 +14,14 @@
 //!   counters once.
 
 use super::super::config::ValidatedConfig;
-use super::super::device::{BufferArena, PoolKind, ValidatedBufferConfig};
+use super::super::device::{
+    AttachFacts, BufferArena, DeviceGeometry, Disk, PoolKind, ReservationLimits,
+    ValidatedBufferConfig,
+};
 use super::super::layout::ObjectGeometry;
 use super::super::os::Platform;
 use super::super::owner::Storage;
-use super::super::portable::ClockScale;
+use super::super::portable::ClockContract;
 use super::super::record::ValidRecordConfig;
 use super::super::recovery::LoadLimits;
 use super::config::VolumeGeometry;
@@ -36,7 +40,7 @@ pub(crate) struct Composed<'v> {
     pub(super) metadata_retries: u32,
     pub(super) write_join: u32,
     pub(super) recovery: RecoveryLimits,
-    pub(super) clock_scale: ClockScale,
+    pub(super) clock: ClockContract,
     pub(super) record: ValidRecordConfig,
     pub(super) largest: ObjectGeometry,
     /// Fill records over every index shard, `sum(F[s])`.
@@ -60,7 +64,7 @@ impl<'v> Composed<'v> {
             metadata_retries: storage.metadata_retries,
             write_join: storage.write_join,
             recovery: storage.recovery,
-            clock_scale: storage.clock.scale,
+            clock: storage.clock,
             record: storage.record,
             largest: storage.pool.image.largest,
             fill_records: storage.fill_records,
@@ -86,7 +90,7 @@ impl<'v> Composed<'v> {
             metadata_retries: volume.metadata_retries,
             write_join: volume.write_join,
             recovery: volume.recovery,
-            clock_scale: volume.clock.scale,
+            clock: volume.clock,
             record: config.record(),
             largest: config.largest_geometry(),
             fill_records: super::super::init::fill_records(index)?,
@@ -161,5 +165,37 @@ impl Pooled {
     /// A kind the arena leaves out has a count of zero.
     pub(crate) fn pool(&self, kind: PoolKind) -> Pool {
         self.0[kind.index()]
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Driven<'d> {
+    pub(super) geometry: DeviceGeometry,
+    pub(super) reservation: Option<ReservationLimits>,
+    pub(super) facts: Option<&'d AttachFacts>,
+}
+
+impl<'d> Driven<'d> {
+    pub(crate) fn of<D: Disk>(disk: &'d D) -> Self {
+        Self {
+            geometry: disk.geometry(),
+            reservation: disk.reservation_limits(),
+            facts: disk.attach_facts(),
+        }
+    }
+
+    pub(crate) fn planned<D: Disk>(
+        serving: &'d D,
+        queue_depth: u32,
+        reservation: Option<ReservationLimits>,
+    ) -> Self {
+        Self {
+            geometry: DeviceGeometry {
+                queue_depth,
+                ..serving.geometry()
+            },
+            reservation,
+            facts: serving.attach_facts(),
+        }
     }
 }

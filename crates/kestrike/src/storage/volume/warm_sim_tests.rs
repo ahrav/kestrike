@@ -255,8 +255,7 @@ fn storage_built(
     use super::super::super::publish_tests::{PAGE, storage_from};
     let index = index_over(&shards, &fills);
     let config = config_built(commands, maintenance, io, payload_units, shape);
-    let mut storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
-    storage.install_hasher(crate::index::KeyHasher::with_key_pair(PAIR.0, PAIR.1));
+    let storage = storage_over(&config, &index);
     let owner = storage.index().expect("an indexed storage");
     let mut placed = [0usize; 2];
     for n in 1..=KEYS {
@@ -269,6 +268,17 @@ fn storage_built(
         placed.iter().all(|&count| count <= 32),
         "keys 1..={KEYS} route {placed:?} under the fixed pair, past a 32-key shard"
     );
+    storage
+}
+
+/// The returned storage routes keys with `PAIR` and starts with the platform's monotonic clock at 1.
+pub(crate) fn storage_over(
+    config: &super::super::super::config::StorageConfig,
+    index: &crate::index::IndexConfig<'_>,
+) -> Storage<TestPlatform> {
+    use super::super::super::publish_tests::{PAGE, storage_from};
+    let mut storage = storage_from(config, index, TestPlatform::heap(PAGE));
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(PAIR.0, PAIR.1));
     storage.platform.ticks(&[Some(1)]);
     storage
 }
@@ -1399,6 +1409,17 @@ pub(crate) fn warm_device<'s, 'a>(
         storage, buffers, media, authority, physical,
     );
     let (mut volume, control) = attached.ok()?;
+    driven(storage, &mut volume, &control);
+    Some(Device { volume, control })
+}
+
+/// `driven` runs at most 1024 bootstrap ticks of `volume` with helper-pool jobs inline on the calling thread. A load
+/// that ends `Open` reaches `Live` and rebases `control`; every other outcome stays as the load ended.
+pub(crate) fn driven(
+    storage: &Storage<TestPlatform>,
+    volume: &mut crate::storage::volume_fixture::TestVolume<'_, '_>,
+    control: &SimControl,
+) {
     inline(|| {
         let mut out = Vec::with_capacity(16);
         for _ in 0..1024 {
@@ -1412,10 +1433,9 @@ pub(crate) fn warm_device<'s, 'a>(
         }
     });
     if volume.metadata_outcome() == MetadataOutcome::Open {
-        live(storage, &mut volume);
+        live(storage, volume);
         control.rebase();
     }
-    Some(Device { volume, control })
 }
 
 /// Runs `body` with the calling thread's inline-recovery flag set, so recovery helper jobs run on this thread, and

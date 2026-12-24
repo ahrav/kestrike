@@ -10,7 +10,8 @@ use super::super::owner::Storage;
 use super::arena::BufferArena;
 use super::config::PoolKind;
 use super::disk::Disk;
-use super::table::{CommandTable, TableError};
+use super::geometry::DeviceGeometry;
+use super::table::{TableError, check_geometry};
 
 /// The bounds [`Volume::attach`](crate::storage::Volume::attach) takes from its storage, its arena and its table
 /// depth.
@@ -118,16 +119,16 @@ impl AttachShape {
             metadata_commands: storage.metadata_commands,
             write_join: storage.write_join,
         };
-        self.admit_held(&held, disk, depth)
+        self.admit_held(&held, disk.geometry(), depth)
     }
 
     /// # Errors
     ///
     /// `admit_held` returns the errors of [`admit`](Self::admit) in the same order.
-    pub(crate) fn admit_held<D: Disk>(
+    pub(crate) fn admit_held(
         &self,
         held: &ShapeHeld,
-        disk: &D,
+        geometry: DeviceGeometry,
         depth: u16,
     ) -> Result<(), ShapeRefusal> {
         let members = [
@@ -168,7 +169,7 @@ impl AttachShape {
                 shape,
             });
         }
-        let geometry = CommandTable::<D>::check_driver(disk, depth).map_err(ShapeRefusal::Table)?;
+        let geometry = check_geometry(geometry, depth).map_err(ShapeRefusal::Table)?;
         if geometry.max_transfer() < self.buffer_bytes {
             return Err(ShapeRefusal::Transfer {
                 granted: geometry.max_transfer(),

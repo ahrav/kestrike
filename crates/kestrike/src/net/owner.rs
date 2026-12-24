@@ -4381,6 +4381,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ) -> Result<(), crate::storage::StartRefusal> {
         let coverage = (self.coverage.as_ref()).and_then(Fencing::successor_bytes);
         (self.volume).admit_restart(next, record, coverage)?;
+        let serving = (self.coverage.as_ref()).map(Fencing::interval_bound);
+        if let Some(serving) = serving.filter(|serving| next.intervals.max(1) < *serving) {
+            return Err(crate::storage::StartRefusal::Plan(
+                crate::storage::PlanShort {
+                    member: crate::storage::PlanMember::Intervals,
+                    serving: serving as u64,
+                    next: next.intervals.max(1) as u64,
+                },
+            ));
+        }
         match next.storage.reader_limit {
             0 => Err(crate::storage::StartRefusal::Register(
                 crate::storage::RegisterError::ReaderLimit,

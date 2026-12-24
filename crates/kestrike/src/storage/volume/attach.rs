@@ -9,7 +9,8 @@ use super::super::budget::WorkBudget;
 use super::super::device::{
     AttachFacts, BorrowUntilDrop, Buffer, BufferArena, CommandTable, CommandToken, Disk, IO_UNIT,
     PersistenceProfile, PoolKind, QuiesceProgress, Quiesced, ReadShare, Refusal, Rejected,
-    TableReport, Terminal, ValidDeviceGeometry, slot_of,
+    TableReport, Terminal, ValidDeviceGeometry, check_geometry, check_reserve,
+    reservation_slot_bytes, slot_of,
 };
 use super::super::extent::ExtentLocator;
 use super::super::held::Held;
@@ -29,7 +30,7 @@ use super::super::recovery::checkpoint::UNIT_LEN;
 use super::super::recovery::{Area, JournalWords};
 use super::super::register::Registration;
 use super::clock::Clock;
-use super::composed::{Composed, Pooled};
+use super::composed::{Composed, Driven, Pooled};
 use super::config::{AttachError, TickConfig};
 use super::helpers::contain;
 use super::metadata::{Metadata, cells, root_area_len};
@@ -480,7 +481,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Self::plan(
                 &Composed::of(storage),
                 &Pooled::of(arena),
-                &disk,
+                &Driven::of(&disk),
                 &*clock,
                 &Lent::of(held),
                 depth,
@@ -689,7 +690,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let plan = Self::plan(
             &Composed::of(storage),
             &Pooled::of(arena),
-            disk,
+            &Driven::of(disk),
             clock,
             &Lent::of(authority),
             depth,
@@ -710,7 +711,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn plan(
         composed: &Composed<'_>,
         pooled: &Pooled,
-        disk: &D,
+        driven: &Driven<'_>,
         clock: &dyn PhysicalClock,
         lent: &Lent<'_>,
         depth: u16,
@@ -726,10 +727,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if tick.submit_burst == 0 || tick.terminal_burst == 0 || tick.validate_bytes == 0 {
             return Err(AttachError::ZeroTickField);
         }
-        let geometry = CommandTable::check_driver(disk, depth).map_err(AttachError::Table)?;
+        let geometry = check_geometry(driven.geometry, depth).map_err(AttachError::Table)?;
         let reserve = pooled.pool(PoolKind::Reservation);
-        CommandTable::check_reservation_reserve(
-            disk,
+        check_reserve(
+            driven.reservation,
             (reserve.free, reserve.buffer_len),
             depth,
             geometry,
@@ -758,17 +759,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 read_ahead: composed.read_ahead,
             });
         }
-        let facts = disk.attach_facts().ok_or(AttachError::NoAttachFacts)?;
-        let area = Self::metadata_area(composed, pooled, disk, facts, depth)?;
+        let facts = driven.facts.ok_or(AttachError::NoAttachFacts)?;
+        let area = Self::metadata_area(composed, pooled, driven.reservation, facts, depth)?;
         let warm = (lent.warm)
             .map(|source| Self::warm_limits(composed, pooled, geometry, source))
             .transpose()?;
         let warm_buffers = warm.map(|_| pooled.pool(PoolKind::Maintenance).free);
         let cells = cells(composed.metadata_commands, warm_buffers);
-        if clock.scale() != composed.clock_scale {
+        if clock.scale() != composed.clock.scale {
             return Err(AttachError::ClockScale {
                 provider: clock.scale(),
-                contract: composed.clock_scale,
+                contract: composed.clock.scale,
             });
         }
         let record = composed.record;
@@ -848,7 +849,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (tick.terminal_burst as usize).saturating_mul(size_of::<Terminal<'a>>()),
             size_of_val(clock),
             lent.clock_bytes,
-            disk.reservation_limits().map_or(0, |limits| {
+            driven.reservation.map_or(0, |limits| {
                 limits.registrants() as usize
                     * (size_of::<crate::failover::evidence::Registrant>()
                         + size_of::<(crate::failover::evidence::Pair, u64)>())
@@ -880,15 +881,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         trial
             .charge(
                 CommandTable::<D>::metadata_bytes(depth)
-                    .saturating_add(CommandTable::<D>::reservation_metadata_bytes(disk)),
+                    .saturating_add(reservation_slot_bytes(driven.reservation)),
             )
             .map_err(AttachError::Envelope)?;
         if !lent.of_session {
             return Err(AttachError::AuthoritySession);
         }
         if !lent.machine_bounds
-            || disk
-                .reservation_limits()
+            || driven
+                .reservation
                 .is_some_and(|limits| !limits.agrees_with(lent.bounds))
         {
             return Err(AttachError::AuthorityBounds);
@@ -966,7 +967,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn metadata_area(
         composed: &Composed<'_>,
         pooled: &Pooled,
-        disk: &D,
+        reservation: Option<super::super::device::ReservationLimits>,
         facts: &AttachFacts,
         depth: u16,
     ) -> Result<Area, AttachError> {
@@ -999,9 +1000,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             });
         }
         let read_commands = composed.read_commands;
-        let report_commands = disk
-            .reservation_limits()
-            .map_or(0, |limits| limits.commands());
+        let report_commands = reservation.map_or(0, |limits| limits.commands());
         if u64::from(read_commands) + u64::from(commands) + u64::from(report_commands)
             >= u64::from(depth)
         {

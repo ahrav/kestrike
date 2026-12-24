@@ -37,6 +37,7 @@ impl crate::host::duties::Composes for Next {
 
 fn hosted() -> Composition {
     Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
+        .changed(|composition| composition.limits = Some(crate::storage::gate_fixture::limits()))
 }
 
 fn refusing() -> Composition {
@@ -620,4 +621,154 @@ fn a_refused_restart_leaves_the_ledger_and_the_tenure_as_they_were_and_the_next_
     assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
     assert_eq!(left.status, Some(ExitStatus::Restarting(Restart::Planned)));
     assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+}
+
+fn refused_before_any_drain(next: Composition, refused: StartRefusal) {
+    let control = unrequested();
+    let (left, kept) = with_cell(&FILL_AFTER_RESUME, true, || {
+        composed(restart_request, vec![next], &Rc::default(), |_| {})
+    });
+    assert_eq!(bindings(), [Binding::Accept], "{refused:?}");
+    assert_eq!(kept.refused.get(), Some(refused));
+    assert_eq!(left.resumed, Some(Resume::Store), "{refused:?}");
+    assert!(
+        !left.drained && !kept.drained.get(),
+        "{refused:?}: a drain stage"
+    );
+    assert_eq!(kept.begun.get(), Some(0), "{refused:?}: a drain begun");
+    assert!(left.admission_open && left.session_kept, "{refused:?}");
+    assert_eq!(left.filled, Some(true), "{refused:?}");
+    assert_eq!(left.exit, Exit::Stopped, "{refused:?}");
+    assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+}
+
+#[test]
+fn a_next_interval_bound_below_the_serving_fencing_s_is_refused_before_any_drain() {
+    let lower = hosted().changed(|composition| composition.intervals = 3);
+    let refused = StartRefusal::Plan(PlanShort {
+        member: PlanMember::Intervals,
+        serving: 4,
+        next: 3,
+    });
+    assert_eq!(refused.stage(), "plan");
+    refused_before_any_drain(lower, refused);
+    let (left, kept) = composed(restart_request, vec![hosted()], &Rc::default(), |_| {});
+    assert_eq!(hosted().intervals, 4);
+    assert_eq!(kept.refused.get(), None);
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+}
+
+#[test]
+fn a_next_driver_whose_report_outgrows_the_reservation_buffers_is_refused_before_any_drain() {
+    use crate::storage::{ReservationLimits, TableError};
+    let limits = ReservationLimits::new(63, 2, 100, 100).expect("valid reservation limits");
+    assert_eq!(limits.report_bytes(), 4160);
+    let wider = hosted().changed(|composition| composition.limits = Some(limits));
+    let refused = StartRefusal::Attach(AttachError::Table(TableError::ReservationReserve));
+    assert_eq!(refused.stage(), "attach");
+    refused_before_any_drain(wider, refused);
+}
+
+fn narrow_clock() -> Composition {
+    hosted().changed(|composition| composition.storage.volume.clock.max_uncertainty_ns = 1_000_000)
+}
+
+fn raised_caps() -> Composition {
+    hosted().changed(|composition| {
+        crate::storage::next_start_fixture::capped(
+            &mut composition.storage,
+            16,
+            3 * crate::storage::IO_UNIT,
+        );
+    })
+}
+
+type Make = fn() -> crate::storage::Storage<crate::storage::test_platform::TestPlatform>;
+
+const UNCHANGED: Make = || hosted().storage_built();
+const RAISED: Make = || raised_caps().storage_built();
+const NARROW: Make = || narrow_clock().storage_built();
+
+#[derive(Debug, PartialEq, Eq)]
+struct Served {
+    warm: bool,
+    hits: usize,
+    others: usize,
+}
+
+fn served(mut stage: crate::host::serve::loop_tests::Stage<'_>) -> Served {
+    let owner = stage.owner.as_mut().expect("a Live stage holds its owner");
+    let warm = owner.warm_committed();
+    let mut ended = Vec::new();
+    let mut pending = None;
+    let _ = stage.serve(
+        |rounds, _, stop| {
+            let active = rounds.client.borrow().state() == crate::net::SessionState::Active;
+            if active && pending.is_none() && ended.len() < 4 {
+                pending = Some(rounds.get(ended.len() as u8 + 1));
+            }
+            if let Some(id) = pending
+                && let Some(outcome) = rounds.fetched(id, &mut Vec::new())
+            {
+                ended.push(outcome == crate::net::Outcome::Complete);
+                pending = None;
+            }
+            if ended.len() == 4 {
+                stop.store(true, std::sync::atomic::Ordering::Release);
+            }
+        },
+        |_, _| {},
+    );
+    let hits = ended.iter().filter(|hit| **hit).count();
+    Served {
+        warm,
+        hits,
+        others: ended.len() - hits,
+    }
+}
+
+#[test]
+fn an_admitted_restart_runs_on_through_a_bring_up_under_its_own_composition_to_hits() {
+    use crate::host::serve::loop_tests::staged_over_on;
+    let starts: [(fn() -> Composition, Make); 2] = [(hosted, UNCHANGED), (raised_caps, RAISED)];
+    for (composition, make) in starts {
+        let (left, kept) = composed(restart_request, vec![composition()], &Rc::default(), |_| {});
+        assert_eq!(kept.refused.get(), None);
+        assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+        let volume = left.volume.clone();
+        let served = staged_over_on(volume, left.registry.clone(), make, |stage| {
+            let arena = crate::storage::gate_fixture::arena_with(16, 9);
+            assert!(
+                composition().composes(stage.storage, &arena),
+                "the bring-up's storage and arena hold the composition's values"
+            );
+            served(stage)
+        });
+        let all = Served {
+            warm: true,
+            hits: 4,
+            others: 0,
+        };
+        assert_eq!(served, all);
+    }
+}
+
+#[test]
+fn a_next_clock_bound_below_the_serving_one_is_refused_where_its_own_start_holds_on_the_clock() {
+    use crate::host::serve::loop_tests::staged_over_on;
+    let refused = StartRefusal::Uncertainty {
+        serving: hosted().storage.volume.clock.max_uncertainty_ns,
+        next: 1_000_000,
+    };
+    refused_before_any_drain(narrow_clock(), refused);
+
+    let (left, _) = composed(restart_request, vec![hosted()], &Rc::default(), |_| {});
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    let volume = left.volume.clone();
+    let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        staged_over_on(volume, left.registry.clone(), NARROW, |_| ())
+    }));
+    let payload = held.expect_err("the start under the narrow bound reached Live");
+    let text = (payload.downcast_ref::<String>()).expect("the stage's own panic text");
+    assert!(text.contains("Unloadable(Unrestorable)"), "{text}");
 }
