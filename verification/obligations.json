@@ -590,7 +590,9 @@
         "host::incarnation::tests::a_name_that_lands_behind_a_park_s_judged_role_read_publishes_nothing_and_the_host_reads_silent_past_the_restart_grace",
         "host::incarnation::tests::a_park_that_took_its_status_for_another_shard_s_name_ends_once_the_name_is_gone_and_the_next_park_judges_afresh",
         "host::incarnation::tests::a_park_of_a_fresh_or_a_retired_role_takes_its_status_at_its_first_read_of_another_shard_s_name_and_ends_once_the_name_is_gone",
-        "host::incarnation::tests::a_park_that_began_with_its_status_for_another_shard_s_name_ends_once_the_name_is_gone"
+        "host::incarnation::tests::a_park_that_began_with_its_status_for_another_shard_s_name_ends_once_the_name_is_gone",
+        "host::incarnation::tests::a_park_on_a_request_to_retire_stays_through_another_shard_s_name_and_its_leaving",
+        "host::incarnation::tests::a_park_over_a_name_whose_shard_record_moved_to_another_owner_gives_the_agent_no_word_on_that_shard"
       ],
       "controls": [
         {
