@@ -287,8 +287,8 @@ link can also make its entry and still return an error: behind a link that retur
 another file or no entry is a record not written;
 and where the name does not read, the command says that whether the record is written is
 unknown and exits 1; so it says where the name is not the record's own and the file it wrote
-holds a link all the same, and where the name was the record's own and the file it wrote
-holds no link behind the look. A FILE that names a directory, one that ends in a slash or whose
+holds a link all the same, where the name was the record's own and the file it wrote
+holds no link behind the look, and where the link count of the file it wrote is not read. A FILE that names a directory, one that ends in a slash or whose
 last name is . or .., is
 refused, and so is a FILE of 4,096 bytes or more, which with its ending NUL passes the system's
 bound for a path, with the system's words for a name too long, also where its directory and its
@@ -305,7 +305,8 @@ file is exit 1 with the record's writing unknown; what else the tree's names giv
 The sync covers the record's bytes and not the directory
 entry that the link makes, so a host crash behind the command's end can leave no entry at FILE.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, for a record not
-written and for one whose writing is unknown, with standard output empty. Exit 2 for a usage
+written, for one whose writing is unknown and for one that is linked and whose sync behind the
+link failed, with standard output empty. Exit 2 for a usage
 fault, a target other than 64-bit
 Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where the lines are not
 written whole: standard output's descriptor is not duplicated, so that no write of the lines is
@@ -728,8 +729,9 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// entry and still report an error: behind a link that returned one, another file or no entry
 /// is a record not written, with the link's error. A name that the system takes as no name,
 /// one too long,
-/// reads as no entry. Where the file holds a link all the same, the outcome is unknown, and
-/// so it is where the name was the file's at the look and the file holds no link behind it.
+/// reads as no entry. Where the file holds a link all the same, the outcome is unknown; so it
+/// is where the name was the file's at the look and the file holds no link behind it, and
+/// where the file's link count is not read.
 ///
 /// The directory is opened with `O_PATH` by [`open_followed`], the tools crate's direct call
 /// of `openat` that is repeated where a signal interrupts it and hands the flag to the kernel
@@ -755,9 +757,15 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// The path with the cause: an empty path, a path that names a directory, a path of
 /// `PATH_MAX` bytes or more, with the system's words for a name too long, a directory that
 /// does not open or takes no file with no name, a failed `write` or `synced`, or a link that
-/// is refused, an entry that stands at `path` among its causes. Where `link` returns an error
-/// and the look at the name fails for another cause than a missing entry or a name too long,
-/// the error says that whether the record is written is unknown, with both causes.
+/// is refused, an entry that stands at `path` among its causes. The error says that whether
+/// the record is written is unknown, with the link's return and what the look found: behind
+/// a link that returned no error, where the name holds another file or no entry or does not
+/// read; behind a link that returned an error, where the look at the name fails for another
+/// cause than a missing entry or a name too long, and where the name is not the file's and
+/// the file holds a link all the same; and behind either, where the name was the file's and
+/// the file holds no link behind the look, and where the file's link count is not read. A
+/// record that is linked and whose sync behind the link failed is an error that says so,
+/// with the sync's cause.
 fn created(
     path: &Path,
     write: impl FnOnce(&mut dyn Write) -> io::Result<()>,

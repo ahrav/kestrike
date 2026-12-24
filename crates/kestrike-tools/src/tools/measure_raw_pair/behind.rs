@@ -7,6 +7,8 @@
 //! standard error holds, so no line stands over such a sentence. Both read the two streams' offsets through
 //! the streams' own descriptors, which [`Behind::new`] compares once and never closes: the comparison takes
 //! no descriptor, so a run under a limit on open descriptors compares its streams as any other run does.
+//! The comparison holds neither file: descriptors 1 and 2 name the same open files from the comparison to
+//! the last write, and a caller that gives a stream another file meanwhile starts the tool in a child.
 //!
 //! Where the two streams are one regular file and an offset of the two is not read or not moved, nothing is
 //! written and the write returns that error: a byte written there is not known to stand behind what the
@@ -30,7 +32,9 @@ type Compared = io::Result<bool>;
 /// standard error that is short of standard output's is moved up to it, so no byte of standard error
 /// overwrites a line. Streams of one open file description share one offset, and nothing moves. Where an
 /// offset of such a file is not read or not moved, the write is not made and returns that error. Where the
-/// streams were not compared, the write goes to standard error where its own offset stands.
+/// streams were not compared, the write goes to standard error where its own offset stands. The value
+/// holds the comparison's answer and neither file: descriptors 1 and 2 name the same open files from
+/// [`Behind::new`] to the last write.
 pub(crate) struct Behind(io::Stderr, Rc<Compared>);
 
 impl Behind {
@@ -101,13 +105,16 @@ fn status(stream: libc::c_int) -> io::Result<libc::stat> {
 
 /// A stream's borrowed descriptor as a writer: each write is one `write(2)`, and its error is the
 /// call's own, that of a stream closed since the comparison among them, so no byte counts as
-/// written that the call did not write.
+/// written that the call did not write. The crate's `stream::Unbuffered` is not used here: it
+/// counts a text as written on a stream that is closed.
 struct Unowned<'fd>(BorrowedFd<'fd>);
 
 impl Write for Unowned<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         // SAFETY: `bytes` is an initialized slice that outlives the call, and the count is its
-        // length; the descriptor is borrowed behind a comparison that found the stream open.
+        // length. `write` takes a descriptor's number and refuses one that holds no open file.
+        // The comparison found this stream open, and its answer stands while descriptors 1 and
+        // 2 are not closed and opened again behind it.
         let wrote = unsafe { libc::write(self.0.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) };
         usize::try_from(wrote).map_err(|_| io::Error::last_os_error())
     }
@@ -135,8 +142,10 @@ fn sought(
     offset: libc::off_t,
     whence: libc::c_int,
 ) -> io::Result<libc::off_t> {
-    // SAFETY: `lseek` takes a descriptor and two integers and touches no memory of the caller; the
-    // descriptor is borrowed behind a comparison that found the stream open.
+    // SAFETY: `lseek` takes a descriptor's number and two integers and touches no memory of the
+    // caller: a number that holds no open file is refused with an error. The comparison found
+    // this stream open, and its answer stands while descriptors 1 and 2 are not closed and
+    // opened again behind it.
     let at = unsafe { libc::lseek(stream.as_raw_fd(), offset, whence) };
     if at < 0 {
         return Err(io::Error::last_os_error());

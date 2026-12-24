@@ -203,8 +203,8 @@ the sentences ahead of the lines, the lines and the observations in turn. The se
 are those on a line with no value, on each file's rows and arm, and the reference. Where an offset of such
 a file is not read or not moved, the write is not made: a sentence or an observation is passed over, and
 lines that are not written are exit 3. Where the two streams are not compared, since the status of one is
-not read, the lines are not written, at exit 3, and the sentences and the observations are written where
-standard error's own offset stands.
+not read, a run that reaches the write of its lines does not write them, at exit 3, and the sentences and the
+observations are written where standard error's own offset stands.
 lines reads no verdict of a raw case: it judges the two files it is given, and a samples file holds no mark
 of whether its case passed. A raw case writes its samples file under the path it is given with the suffix
 .pending and gives the file that path as its last act, behind every check of its verdict, by a link that
