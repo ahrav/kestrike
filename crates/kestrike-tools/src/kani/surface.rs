@@ -530,6 +530,9 @@ fn local(parsed: &DeTable<'_>, manifest: &str) -> Result<Stated, Error> {
         };
         stated.shared.insert(key.to_owned(), path);
     }
+    if manifest != MANIFEST {
+        return Ok(stated);
+    }
     let mut replaced = vec![("replace".to_owned(), members(parsed.get("replace")))];
     if let Some(DeValue::Table(patch)) = parsed.get("patch").map(Spanned::get_ref) {
         for (source, entries) in patch {
@@ -569,16 +572,16 @@ fn placed(
              manifest does not state, so the judge cannot place the package"
         )));
     }
-    match spec.get("path").map(Spanned::get_ref) {
-        Some(DeValue::String(path)) => {
-            let path: &str = path.as_ref();
-            return Ok(Some(Place::Below(path.to_owned())));
-        }
+    match spec.get("workspace").map(Spanned::get_ref) {
+        Some(DeValue::Boolean(true)) => return Ok(Some(Place::Shared(key.to_owned()))),
         Some(_) => return Err(unplaced(manifest, entry)),
         None => {}
     }
-    match spec.get("workspace").map(Spanned::get_ref) {
-        Some(DeValue::Boolean(true)) => Ok(Some(Place::Shared(key.to_owned()))),
+    match spec.get("path").map(Spanned::get_ref) {
+        Some(DeValue::String(path)) => {
+            let path: &str = path.as_ref();
+            Ok(Some(Place::Below(path.to_owned())))
+        }
         Some(_) => Err(unplaced(manifest, entry)),
         None => Ok(None),
     }
@@ -732,7 +735,8 @@ fn kani_dependency<'i>(parsed: &DeTable<'i>) -> Option<String> {
     None
 }
 
-/// `check_surface` reads every `.rs` file that [`build_sources`] lists for `read`. If the raw text
+/// `check_surface` reads every `.rs` file and every declared source that [`build_sources`] lists
+/// for `read`. If the raw text
 /// contains `kani`, the check rejects a first line beginning with `#!` unless it begins with `#![`
 /// (after an optional BOM), a raw string glued to the preceding token, and a Kani spelling outside
 /// the admitted names or the declared sources. The check reads the text with its comments blanked
@@ -776,7 +780,8 @@ pub(crate) fn check_surface_in(
         .map(|path| top.join(path))
         .collect();
     for path in &listed {
-        if path.extension().is_none_or(|extension| extension != "rs") {
+        let named = declared.iter().any(|(_, held)| held == path);
+        if !named && path.extension().is_none_or(|extension| extension != "rs") {
             continue;
         }
         let raw = source_text(path).map_err(unreadable)?;
@@ -820,7 +825,6 @@ pub(crate) fn check_surface_in(
                 }
             }
         };
-        let named = declared.iter().any(|(_, held)| held == path);
         if let Some(names) = check_spellings(&source, &text, named, &library)? {
             proved.push((source, names));
         }

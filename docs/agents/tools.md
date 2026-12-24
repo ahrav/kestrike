@@ -1346,7 +1346,9 @@ standard error and exit 2; a failed write to standard output exits 120.
 | record remaining | `--evidence` | prints the whole seconds the total leaves and the seconds since `begin` | 0 |
 | record timeout | `--evidence`, `--index` | records the batch the total cut off | 0 |
 
-The judgment's codes: 0 credited, 1 an outcome mismatch, 2 a tool failure, 3 an interrupted run. The
+The judgment's codes: 0 credited, 1 an outcome mismatch, 2 a tool failure, 3 an interrupted run. A
+judgment that cannot read a manifest or another committed input ends with code 2 and still writes its
+report and a receipt, which binds each input it can read. The
 judge reads each evidence file once, refuses a link at an evidence name and a file above its bound, and
 reads a FIFO, a socket or a device as no regular file from its status, ahead of any open. The bound is
 1 GiB; `compare` holds each `compare-<arm>.argv` to 6 MiB and each `compare-<arm>.exit` to 64 bytes.
@@ -1404,8 +1406,11 @@ manifest of each for Kani configuration, and binds each tracked file of each in 
 held to the checkout in two directions. `packages` walks the manifests from `crates/kestrike`: each
 entry with a `path` in a `dependencies` or `build-dependencies` table, at top level or under a
 `target`, reaches a package, an entry with `workspace = true` takes its `path` from the workspace's
-`dependencies`, and a `patch` or `replace` entry of the workspace's manifest with a `path` counts as
-reached. A reached package outside the list is refused by the manifest, the entry and the package, so a
+`dependencies`, also where the entry holds a `path` of its own, which Cargo leaves unread, and a
+`patch` or `replace` entry of the workspace's manifest with a `path` counts as reached; such an
+entry of another manifest is passed over, as Cargo passes it over. The scan reads the tracked
+Rust sources and each declared source, whatever its extension.
+A reached package outside the list is refused by the manifest, the entry and the package, so a
 further package is named and not passed over. `build_sources` then refuses a listed package that Git
 tracks files of and that no entry reaches. A listed package that the checkout holds no tracked file of
 is not read: the recorded checkout of the replay reaches `crates/spdk-sys` alone, and its rows keep the

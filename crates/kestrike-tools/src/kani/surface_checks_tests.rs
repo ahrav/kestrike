@@ -1511,3 +1511,76 @@ fn a_configuration_whose_bytes_were_taken_refuses_each_check_by_its_whole_line()
     assert!(check_config(&fresh).is_ok());
     assert!(check_kani_config(&fresh).is_ok());
 }
+
+#[test]
+fn an_entry_that_inherits_from_the_workspace_is_placed_by_the_workspace_s_entry_beside_a_path() {
+    let outside = "crates/kestrike/Cargo.toml names the local package crates/other in \
+                   build-dependencies.other, outside the packages the judge reads, \
+                   crates/kestrike, crates/spdk-sys, crates/kept-threads: a build of \
+                   crates/kestrike compiles it, and the judge neither scans nor hashes its sources";
+    let shared =
+        |entry: &str| format!("[workspace]\n\n[workspace.dependencies]\nother = {entry}\n");
+    let inherits = |path: &str| {
+        format!(
+            "{PACKAGE}\n[build-dependencies]\nother = {{ workspace = true, path = {path:?} }}\n"
+        )
+    };
+    let listed = shared("{ path = \"crates/spdk-sys\" }");
+    assert!(check_manifests(&packaged(&listed, &inherits("../other"))).is_ok());
+    let registry = shared("\"1\"");
+    assert!(check_manifests(&packaged(&registry, &inherits("../other"))).is_ok());
+    let unlisted = shared("{ path = \"crates/other\" }");
+    assert_eq!(
+        refused(check_manifests(&packaged(
+            &unlisted,
+            &inherits("../spdk-sys")
+        ))),
+        outside
+    );
+}
+
+#[test]
+fn a_patch_or_a_replacement_in_a_member_s_manifest_reaches_no_package() {
+    for table in ["[patch.crates-io]", "[replace]"] {
+        let member = format!("{PACKAGE}\n{table}\nother = {{ path = \"../other\" }}\n");
+        assert!(
+            check_manifests(&packaged(PACKAGE, &member)).is_ok(),
+            "{table}"
+        );
+        let unplaced = format!("{PACKAGE}\n{table}\nother = 1\n");
+        assert!(
+            check_manifests(&packaged(PACKAGE, &unplaced)).is_ok(),
+            "{table}"
+        );
+        let workspace = format!("[workspace]\n\n{table}\nother = 1\n");
+        assert!(
+            refused(check_manifests(&packaged(&workspace, PACKAGE)))
+                .starts_with("Cargo.toml states "),
+            "{table}"
+        );
+    }
+}
+
+#[test]
+fn a_declared_source_of_another_extension_is_read_as_a_rust_source_is() {
+    let included = "crates/kestrike/src/proofs.inc";
+    let stub = "fn f() { kani::stub(); }\n";
+    let top = checkout(&[(included, stub)]);
+    assert!(check_surface_in(&top, &declared(&[], &[]), &isolated(), &[]).is_ok());
+    assert_eq!(
+        refused(check_surface_in(
+            &top,
+            &declared(&[included], &[]),
+            &isolated(),
+            &[]
+        )),
+        format!(
+            "{included}:1 uses kani::stub, outside the admitted proof, any, assume, cover, unwind"
+        )
+    );
+    let proof = proved("");
+    let top = checkout(&[(included, proof.as_str())]);
+    let found = check_surface_in(&top, &declared(&[included], &[]), &isolated(), &[])
+        .expect("the source passes");
+    assert_eq!(found, [(Text::from(included), vec!["holds".to_owned()])]);
+}

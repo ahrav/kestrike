@@ -898,3 +898,52 @@ fn a_judgment_away_from_the_host_reads_no_install_and_one_on_the_host_refuses_an
         "{reason}"
     );
 }
+
+#[test]
+fn a_judgment_that_cannot_read_a_manifest_derives_a_report_and_a_receipt_of_what_it_can_read() {
+    let scratch = Scratch::new("kani-judge-unread");
+    let top = scratch.0.join("top");
+    for name in [
+        crate::kani::EXPECTED,
+        crate::kani::VERUS,
+        crate::kani::INVENTORY,
+    ] {
+        let to = top.join(name);
+        fs::create_dir_all(to.parent().expect("a declaration has a directory"))
+            .expect("the directory is made");
+        fs::copy(checkout().join(name), &to).expect("the declaration is copied");
+    }
+    fs::create_dir(top.join("Cargo.toml")).expect("a directory takes the manifest's name");
+    let evidence = scratch.0.join("evidence");
+    let (report, receipt) = derive(&top, &evidence, Some(REVISION), Some("pr"), &Host::Away)
+        .expect("a refused judgment derives its report");
+    assert_eq!(
+        lookup(&report, "code").expect("an object"),
+        Some(&Value::Integer(2u64.into()))
+    );
+    let Some(Value::Object(inputs)) = lookup(&receipt, "inputs").expect("an object") else {
+        panic!("the receipt binds its inputs");
+    };
+    let bound: Vec<String> = inputs.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(
+        bound,
+        [
+            crate::kani::EXPECTED,
+            crate::kani::VERUS,
+            crate::kani::INVENTORY
+        ]
+    );
+    let credited = inputs_of(&top, &evidence, true);
+    assert!(
+        matches!(credited, Err(crate::genmc::refusal::Error::Os(_))),
+        "a credited receipt binds every committed input: {credited:?}"
+    );
+}
+
+fn inputs_of(
+    top: &Path,
+    evidence: &Path,
+    credited: bool,
+) -> Result<Object, crate::genmc::refusal::Error> {
+    super::inputs(top, &Evidence::new(evidence), credited)
+}

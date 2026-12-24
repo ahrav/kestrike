@@ -254,13 +254,13 @@ pub fn judge_sources() -> Vec<String> {
 /// `inputs` gives the digests a receipt binds, keyed by evidence name or checkout path. With
 /// `credited` true, `inputs` hashes every committed input. With `credited` false, it skips an
 /// evidence name [`Evidence::entry`] refuses and a checkout file it cannot hash, and where
-/// [`committed`] refuses it hashes the catalogs, the declarations, the inventory and the manifests.
+/// [`committed`] returns an error it hashes the catalogs, the declarations, the inventory and the
+/// manifests.
 ///
 /// # Errors
 ///
-/// `inputs` returns an error of an evidence read other than a refusal and an error of
-/// [`committed`] other than a refusal; with `credited` true, also those refusals and a failed
-/// checkout read.
+/// `inputs` propagates non-refusal errors from evidence reads. With `credited` true it also
+/// propagates those refusals, every error of [`committed`] and a failed checkout read.
 pub fn inputs(top: &Path, evidence: &Evidence, credited: bool) -> Result<Object, Error> {
     let mut names: Vec<OsString> = BOUND.iter().map(OsString::from).collect();
     let mut present: Vec<OsString> = evidence
@@ -287,14 +287,13 @@ pub fn inputs(top: &Path, evidence: &Evidence, credited: bool) -> Result<Object,
     }
     let files = match committed(top, evidence) {
         Ok(files) => files,
-        Err(error @ Error::Refusal(_)) if credited => return Err(error),
-        Err(Error::Refusal(_)) => [EXPECTED, VERUS, INVENTORY]
+        Err(error) if credited => return Err(error),
+        Err(_) => [EXPECTED, VERUS, INVENTORY]
             .map(String::from)
             .into_iter()
             .chain(manifests())
             .map(|path| top.join(path))
             .collect(),
-        Err(error) => return Err(error),
     };
     for path in CATALOGS.iter().map(|path| top.join(path)).chain(files) {
         let key = relative(top, &path)?;
