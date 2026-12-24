@@ -523,7 +523,11 @@ impl Environment {
         ahead_of(&INITIALIZED, install)
     }
 
-    /// Initializes the process's environment on the calling thread.
+    /// Initializes the process's environment on the calling thread. A
+    /// refusal returns once the native log's destination has written the
+    /// lines the attempt produced, or behind that destination's one
+    /// bounded wait where the error stream does not drain: the calling
+    /// thread polls no port there.
     ///
     /// # Errors
     ///
@@ -536,6 +540,7 @@ impl Environment {
     ///   finalized.
     pub fn initialize(config: &EnvConfig<'_>) -> Result<Self, EnvError> {
         Self::initialize_with(config, &mut Native, None, None)
+            .inspect_err(|_| super::log::written())
     }
 
     /// [`initialize`](Self::initialize) under the reservation in
@@ -559,6 +564,7 @@ impl Environment {
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
         Self::initialize_with(config, &mut Native, Some(reservation), kept)
+            .inspect_err(|_| super::log::written())
     }
 
     /// [`initialize`](Self::initialize) with the native steps supplied,
@@ -704,8 +710,12 @@ impl Environment {
     }
 
     /// Finalizes the timer subsystem and then the environment, each only
-    /// while `watchdog` has not expired. The process stays latched as
-    /// initialized after every outcome, so a later
+    /// while `watchdog` has not expired. A finish that ran both finalizers
+    /// inside the watchdog's deadline then waits, behind the watchdog's
+    /// disarm, for the native log's destination to write the lines it
+    /// holds, at most that destination's one bounded wait: the port is
+    /// closed ahead of a finish, so the calling thread polls none. The
+    /// process stays latched as initialized after every outcome, so a later
     /// [`initialize`](Self::initialize) with a valid configuration returns
     /// `AlreadyInitialized`.
     ///
@@ -758,7 +768,10 @@ impl Environment {
         // reads the watchdog's clock, and a deadline it finds passed is
         // expired whether or not the worker has run.
         match watchdog.disarm() {
-            Disarm::Ended => Ok(()),
+            Disarm::Ended => {
+                super::log::written();
+                Ok(())
+            }
             Disarm::Expired => Err(Unfinished::Contained(Contained {
                 _owner_thread: PhantomData,
             })),

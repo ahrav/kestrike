@@ -148,11 +148,14 @@ SPDK and DPDK write log lines of their own: the driver's report at a start and a
 
 A start that cannot set the destination up is refused at the environment's stage, ahead of its first native call: `StartError::Stage` with `bringup::Stage::Environment`, whose cause holds `EnvError::PreInit` with the error number. A process whose descriptor 2 is closed reads `EBADF` there, and so a service keeps descriptor 2 open across `start`. The refusal stands behind the environment's own checks, so the start is spent ([One start in a process](#one-start-in-a-process-and-which-failed-starts-may-be-tried-again)).
 
+A start that returns a refusal of its environment's stage, and the release behind every later refusal and behind a `stop`, wait for the queue's thread to write the lines the queue holds: at most 2 s, the time the program `kestrike-client` gives its own last lines. A service that exits right behind a refused `start` or a returned `stop` has then given a reader that drains its error stream the native lines that call produced. The wait is the one wait for the queue, and it stands where the polling thread polls no port: at a refused environment stage, where no port exists, and in the release's environment finish, behind the port's close and the disarm of the teardown watchdog, so `dataplane.teardown` does not count it. Where the error stream does not drain it costs 2 s once for a refused start and once for a stop, the lines the queue then still holds are lost with the process, and a request with no terminal reads the stop's outcome that much later or its own deadline's first.
+
 What this does not give:
 
-- A line the queue still holds when the process ends is not written, and a count that no later line carried out is not either.
+- A line that a native library writes from the process's exit handler stands behind every wait. It is written only where the queue's thread runs before the process ends.
+- A release that is held ahead of its environment finish waits for nothing, and a process that ends by a signal loses what the queue holds.
 - The destination keeps the descriptor it duplicated. A service that points descriptor 2 elsewhere behind `start` moves none of these lines.
-- A hosted start keeps the log of the environment's own initialization out of the destination. The program `kestrike-client` writes it with its last lines, and a linked `start` writes none of it.
+- A hosted start keeps the log of the environment's own initialization out of the destination. The program `kestrike-client` writes it with its last lines, and a linked `start` writes none of it. SPDK's own error line of a failed initialization is part of that log, so a linked service reads why its environment's stage refused from the returned error alone: `StageRefusal::cause` holds `Failure::Dataplane` with the bring-up's `StartError::Environment` and the environment's `EnvError`, which names the step (`PreInit`, `Init`, `Timers` or `Core`) and carries the native error number.
 - No run on a device stands behind these sentences: the cases write the libraries' lines on a host with no device.
 
 ## `Config`

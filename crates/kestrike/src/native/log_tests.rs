@@ -3,7 +3,10 @@
 //! A start, a line of either library and a port's re-initialization return
 //! while descriptor 2 is a full pipe, a line that is not written is counted
 //! where it would have stood, and a start that cannot duplicate the error
-//! stream is refused ahead of its first native step.
+//! stream is refused ahead of its first native step. A process that ends
+//! itself right behind a refused start, or behind a finish, has given a
+//! reader that drains its error stream the native lines that call
+//! produced.
 //!
 //! Each case runs its body in a fresh child of the test executable:
 //! descriptor 2, DPDK's ops table, the process's latch and the native log
@@ -181,6 +184,9 @@ const STARTED: &str = "native::log_tests::a_start_with_a_full_error_stream_retur
 /// With the error stream full the start still returns its refusal, and the
 /// line reaches the stream's reader behind the fill, once the reader takes
 /// it. A start that writes the line with a write that waits never returns.
+/// The refusal returns behind the destination's one wait for its queue,
+/// which a stream that does not drain holds to its bound: a wait with no
+/// bound never returns either.
 #[test]
 fn a_start_with_a_full_error_stream_returns_its_refusal_and_its_line_follows_the_fill() {
     crate::exact_child::run(STARTED, CHILD, || {
@@ -292,4 +298,62 @@ fn an_spdk_line_with_a_full_error_stream_returns_and_follows_the_fill() {
             assert!(line.starts_with('[') && line.ends_with(said), "{text:?}");
         }
     });
+}
+
+const TAIL: &str = "native::log_tests::a_refused_start_s_line_reaches_a_draining_error_stream_ahead_of_the_process_s_exit";
+
+/// A start that is refused says why in the native lines it produced last,
+/// and a process that exits right behind the refusal has a reader that
+/// still drains its error stream. The child ends itself at once behind the
+/// refused start, with no exit handler run, and the reader of its error
+/// stream gets both refusal lines: the fill's, and the start's own.
+#[test]
+fn a_refused_start_s_line_reaches_a_draining_error_stream_ahead_of_the_process_s_exit() {
+    use crate::exact_child::{ExactChild, Outcome, is_child};
+    if is_child(TAIL) {
+        refused_start();
+        // SAFETY: ends the process at once; no exit handler runs.
+        unsafe { libc::_exit(0) };
+    }
+    let child = ExactChild::spawn(TAIL, &[]).expect("the child starts");
+    let outcome = child.finish(Instant::now() + CHILD);
+    let Outcome::Failed { status, stderr, .. } = outcome else {
+        panic!("the child ended otherwise than by its own exit: {outcome:?}");
+    };
+    assert_eq!(status.code(), Some(0), "the child's own exit");
+    let line = REFUSED.trim_end();
+    assert_eq!(stderr, [line, line]);
+}
+
+const FINISHED: &str = "native::log_tests::a_finish_s_native_line_reaches_a_draining_error_stream_ahead_of_the_process_s_exit";
+
+/// A stop ends in the environment's finish, and a process that exits
+/// right behind it has a reader that still drains its error stream. The
+/// child has DPDK log one more line behind its start, finishes a detached
+/// environment under a watchdog that does not expire, and ends itself at
+/// once. The reader gets all three refusal lines.
+#[test]
+fn a_finish_s_native_line_reaches_a_draining_error_stream_ahead_of_the_process_s_exit() {
+    use std::sync::Arc;
+
+    use crate::exact_child::{ExactChild, Outcome, is_child};
+    use crate::native::registration_tests::Recorder;
+    use crate::native::watchdog_tests::scripted;
+    if is_child(FINISHED) {
+        refused_start();
+        assert!(mempool::register().is_err(), "premise: DPDK logs a line");
+        let (watchdog, _deadline) = scripted(Arc::new(Recorder::new()));
+        let finished = Environment::detached().finish_with(&watchdog, |_| ());
+        assert!(finished.is_ok(), "premise: the finish ran to its end");
+        // SAFETY: ends the process at once; no exit handler runs.
+        unsafe { libc::_exit(0) };
+    }
+    let child = ExactChild::spawn(FINISHED, &[]).expect("the child starts");
+    let outcome = child.finish(Instant::now() + CHILD);
+    let Outcome::Failed { status, stderr, .. } = outcome else {
+        panic!("the child ended otherwise than by its own exit: {outcome:?}");
+    };
+    assert_eq!(status.code(), Some(0), "the child's own exit");
+    let line = REFUSED.trim_end();
+    assert_eq!(stderr, [line, line, line]);
 }

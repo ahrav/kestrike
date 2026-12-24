@@ -187,7 +187,10 @@
 //!   starter's thread publishes both records, and the release and the end
 //!   record's publication stand inside a bound that no reader of the
 //!   start's two output streams can extend: each wait of the starter on a
-//!   stream is bounded.
+//!   stream is bounded, and so is the one wait on the error stream that a
+//!   refused environment stage, or else the release's finish, makes for
+//!   the native libraries' queued lines: at most `SAID`, where the polling
+//!   thread polls no port.
 //!   Between its first stage and its end record's
 //!   publication a start writes no line on the error stream, and its one
 //!   line on the output stream there, the ready line of a `serve`, goes
@@ -224,7 +227,8 @@
 //!   log line of a native library is no line of this module: it goes to
 //!   the environment's destination for those lines, which takes it
 //!   without a wait and writes it on a thread of its own, so no thread of
-//!   a start waits on the error stream's reader for it. A start
+//!   a start waits on the error stream's reader for it beyond the one
+//!   bounded wait named above. A start
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
 //!   a write and ends no start by a signal. A `check`, and a step whose
@@ -374,8 +378,9 @@ const TURN: Duration = Duration::from_millis(50);
 /// accept, to send its frame whole.
 const TOLD: Duration = Duration::from_secs(2);
 /// How long a start waits, behind its end record's publication, on the
-/// streams that take its last lines.
-const SAID: Duration = Duration::from_secs(2);
+/// streams that take its last lines: the time the environment gives the
+/// native libraries' last lines as well, and one value for both.
+const SAID: Duration = super::log::LAST_LINES;
 /// The program's name, which opens each of its lines on the error stream.
 const PROGRAM: &str = "kestrike-client";
 /// How long a start waits for the state directory's lock while another

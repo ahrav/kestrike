@@ -71,7 +71,12 @@
 //!   a port and no step of a start writes a native log line to the error
 //!   stream itself. The environment's first pre-init hook sets the
 //!   destination up, and a start that cannot set it up is refused
-//!   ([`EnvError::PreInit`]).
+//!   ([`EnvError::PreInit`]). The one wait for the destination is bounded
+//!   and stands where the calling thread polls no port: an initialization
+//!   that returns a refusal, and the environment's finish, wait at most
+//!   two seconds for the lines it holds to be written, so a process that
+//!   exits right behind either has given a draining error stream the
+//!   native lines the call produced.
 //! - Memory falls in three accounts:
 //!   - The engine budget holds the Rust heap state that [`PacketMempool`]'s
 //!     constructors, [`Wire::new`] and [`Burst::over`] retain:
