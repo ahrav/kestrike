@@ -417,16 +417,18 @@ impl Listings {
         let text6 = self.output6.as_deref().unwrap_or_default();
         let plain6 = text6.is_ascii() && !text6.as_bytes().contains(&0x0b);
         for line in text6.lines().filter(|line| !line.trim().is_empty()) {
-            let led = line.split_whitespace().next().is_some_and(priority);
-            match (led, link_line(line, netdev)) {
+            let indexed = line.split_whitespace().next().is_some_and(priority);
+            match (indexed, link_line(line, netdev)) {
                 (true, true) => shown &= link.replace(line).is_none(),
+                (true, false) if link.is_some() => shown = false,
                 (true, false) => rules6.push(line),
                 (false, _) if link.is_some() || !rules6.is_empty() => shown = false,
                 (false, _) => routes6.push(line),
             }
         }
+        let witness6 = self.addressed6 || !routes6.is_empty();
         let routes6 = routes6.into_iter();
-        whole &= self.routes(&mut classes, routes6, plain6, None, self.addressed6);
+        whole &= self.routes(&mut classes, routes6, plain6, None, witness6);
         whole &= self.output6.is_some();
         let link: Vec<&str> = link.unwrap_or_default().split_whitespace().collect();
         shown &= !link.is_empty();
@@ -490,20 +492,23 @@ impl Listings {
                     && (route.device.is_some() || !route.hops.is_empty());
                 continue;
             }
-            if let Some(at) = listed.windows(2).position(|pair| pair == ["dev", netdev]) {
+            if let Some(at) = (listed.windows(2))
+                .position(|pair| pair == ["dev", netdev])
+                .filter(|_| copy)
+            {
                 listed.drain(at..at + 2);
             }
-            let derived = match assigned {
-                Some(assigned) => RouteWords::read(&listed, true)
+            let derived = |listed: &[&str]| match assigned {
+                Some(assigned) => RouteWords::read(listed, true)
                     .is_some_and(|strict| derived_entry(assigned, &strict.words)),
-                None => derived_entry6(&listed, self.link_local),
+                None => derived_entry6(listed, self.link_local),
             };
             let class = match (route.table, route.destination) {
                 _ if route.object || (route.encap && route.table.is_some()) => {
                     whole = false;
                     continue;
                 }
-                (Some(_), _) if !derived => 1,
+                (Some(_), _) if !derived(&listed) => 1,
                 (None, "default") => 0,
                 _ => continue,
             };
@@ -1237,15 +1242,18 @@ impl Host {
         let before = sequence()?;
         self.leader_network("addresses")?;
         let state = self.net_state_pass(shows, netdev, kept);
-        let after = sequence();
-        if after.as_ref().ok() != Some(&before) {
+        if state.is_err() && kept.output.is_none() && kept.output6.is_none() {
+            return state;
+        }
+        let still = sequence().ok() == Some(before);
+        if !still {
             *kept = Listings::default();
         }
         let state = state?;
-        if after? != before {
-            return Err(EniError::Unverifiable("name"));
+        match still {
+            true => Ok(state),
+            false => Err(EniError::Unverifiable("name")),
         }
-        Ok(state)
     }
 
     /// The one pass of [`net_state_from`](Self::net_state_from): the
