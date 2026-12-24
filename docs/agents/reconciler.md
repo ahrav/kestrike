@@ -612,12 +612,14 @@ a line that names the field, as
 `configuration field "directory": its file stands in the state directory /var/lib/kestrike-reconciler, which the service writes`,
 or `configuration file: it stands in the state directory ...` for the
 configuration file itself. Behind the lock on the state directory they
-opened, and ahead of their first write there, they compare two
-directories of each input with it, by device and inode number: the one
-that holds the path as written and the one that holds the file the path
-resolves to. A chain of links whose middle link stands in the state
-directory, with its first name and its file outside, is not seen, and
-neither is a file moved there later:
+opened, and ahead of their first write there, they walk each input's path
+as the kernel resolves it, a component at a time and through each link's
+target, and compare every directory in which the walk looks a name up with
+the locked directory, by device and inode number. They hold the same walk
+as the load made it while it held the file open, and refuse where either
+walk passes the state directory: a file in it, a link in it to a file
+outside, a path that goes through a link that stands in it, and a link
+that named a file there at the load. A file moved there later is not seen:
 a reread directory file is read as any other. `verdict` and `check` open
 no state directory and make no such comparison.
 

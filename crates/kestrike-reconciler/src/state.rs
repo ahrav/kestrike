@@ -3,7 +3,8 @@
 //! so one process at a time uses a state directory (ONE-WRITER, which `FileLog` requires of its log).
 //!
 //! LOCKED-DIRECTORY: every file operation in the directory names it through the descriptor `State` holds, the path
-//! `/proc/self/fd/<descriptor>`, so it reaches the directory `State::open` checked and locked even after the
+//! `/proc/thread-self/fd/<descriptor>` of the calling thread's descriptor table, so it reaches the directory
+//! `State::open` checked and locked even after the
 //! configured path is renamed or rebound. `State` keeps the configured path for messages. [`State::log`] consumes
 //! the `State` into the [`Watermarks`] that hold the log, so the lock and the descriptor last as long as the log.
 //!
@@ -120,10 +121,10 @@ fn sync_parent(path: &Path) -> io::Result<()> {
         .sync_all()
 }
 
-/// The path of `name` inside the directory `handle` holds open, through the process's descriptor table. The path
-/// names that directory while `handle` stays open.
+/// The calling thread resolves the descriptor through its own descriptor table. The
+/// `/proc/thread-self/fd/<descriptor>` prefix names `handle`'s directory while `handle` stays open.
 pub(crate) fn within(handle: &File, name: &str) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd())).join(name)
+    PathBuf::from(format!("/proc/thread-self/fd/{}", handle.as_raw_fd())).join(name)
 }
 
 /// `LockedState` holds the directory lock before the staging sweep produces a [`State`].
