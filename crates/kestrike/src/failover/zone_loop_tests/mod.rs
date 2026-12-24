@@ -22,6 +22,7 @@ mod single_reach;
 mod slot_host;
 mod spend;
 mod survey;
+mod takeover_detach;
 mod takeover_fence;
 mod tick;
 mod turns;
