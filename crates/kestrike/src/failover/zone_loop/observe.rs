@@ -621,6 +621,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             next.succeeds(held).map_err(Source::Succession)?;
             for host in next.rekeyed(held) {
                 self.reports.forget(host);
+                self.forget_runs(host);
                 self.tags.remove(&host);
                 self.refused.remove(&host);
                 self.telemetry.forget(host);

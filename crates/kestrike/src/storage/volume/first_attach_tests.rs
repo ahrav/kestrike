@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::bind::DeviceKind;
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
+    Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of,
 };
 use crate::storage::device::identify_fixture::{INSTANCE_MODEL, NVME_CD01, facts as captured};
 use crate::storage::device::{
@@ -63,6 +63,7 @@ fn opened(a: &TenureA, label: Labeled) -> Opened {
     let records = shard_store(a.named, false);
     let _held = OneBlock::hold(BlockWrite::Sealed);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the takeover");

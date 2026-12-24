@@ -15,8 +15,8 @@ use crate::failover::report::status::{
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    Captures, Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge,
-    HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery,
+    Captures, ClockClass, Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus,
+    Gauge, HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery,
     RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey, Restart,
     Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
 };
@@ -197,12 +197,19 @@ pub(crate) fn load_refused() -> Twin<Option<LoadRefusal>> {
     }
 }
 
-/// The `load-refused-clock` alarm matches `LoadCause::Clock`; the clean case exercises a refusal with
-/// `LoadCause::Saved`.
-pub(crate) fn load_refused_clock() -> Twin<(Option<LoadRefusal>, Option<LoadCause>)> {
+/// A warm load's refusal, its cause and the clock's class, as an entry reads them.
+pub(crate) type LoadLabels = (Option<LoadRefusal>, Option<LoadCause>, Option<ClockClass>);
+
+/// The `load-refused-clock` alarm matches `LoadCause::Clock`, here with the class `missing-input`; the clean case
+/// exercises a refusal with `LoadCause::Saved`, which names no class.
+pub(crate) fn load_refused_clock() -> Twin<LoadLabels> {
     Twin {
-        fault: (Some(LoadRefusal::Unrestorable), Some(LoadCause::Clock)),
-        clean: (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved)),
+        fault: (
+            Some(LoadRefusal::Unrestorable),
+            Some(LoadCause::Clock),
+            Some(ClockClass::MissingInput),
+        ),
+        clean: (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved), None),
     }
 }
 
@@ -410,6 +417,11 @@ pub(crate) fn replacement_exhausted() -> Twin<u32> {
 
 /// One shard whose lost owner's standby cannot gather a detector quorum, and none.
 pub(crate) fn quorum_unreachable() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
+/// One shard whose named standby no accepted report shows waiting, and none.
+pub(crate) fn standby_silent() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
@@ -792,7 +804,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 76] = [
+    let rows: [(&'static str, Build); 77] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -837,7 +849,7 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         }),
         ("load_refused_clock", |row, f| {
             entries(span(row), |_, e| {
-                (e.load_refusal, e.load_cause) = load_refused_clock().pick(f)
+                (e.load_refusal, e.load_cause, e.clock_class) = load_refused_clock().pick(f)
             })
         }),
         ("enumeration_foreign", |row, f| {
@@ -1208,6 +1220,14 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             zones(span(row), |_, z| {
                 z.standby[slot(STANDBYS, Standby::Enrolling)] = 1;
                 z.enrolling_past = past;
+            })
+        }),
+        ("standby_silent", |row, f| {
+            let silent = standby_silent().pick(f);
+            let at = Blocker::StandbySilent.position();
+            zones(span(row), |_, z| {
+                (z.flags.reports, z.flags.instances) = (true, true);
+                z.blockers[at] = silent
             })
         }),
         ("retirement_parked_fresh", |row, f| {
