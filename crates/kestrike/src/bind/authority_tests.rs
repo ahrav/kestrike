@@ -65,7 +65,7 @@ impl Setup {
     }
     /// Assigning the lock of `root` to `self.lock` drops the setup's lock before `OwnerLock::acquire(&self.state)`
     /// runs.
-    fn relock(&mut self) {
+    pub(crate) fn relock(&mut self) {
         self.lock = OwnerLock::acquire(&self.root).unwrap();
         self.lock = OwnerLock::acquire(&self.state).unwrap();
     }
@@ -205,37 +205,6 @@ fn fresh_records_retain_refusal_across_adapter_recreation() {
     local.key = record().pair().key;
     local.binding.attachment = "attach-replacement".into();
     assert_eq!(local.local(), Err(Local::Binding));
-}
-
-#[test]
-fn fresh_records_release_refusal_removes_only_the_own_marker() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
-    let setup = Setup::new();
-    let path = marker_path(&setup, &record());
-    let mut local = fresh_records(&setup);
-    assert_eq!(local.release_refusal(&record()), Ok(()));
-    local.retain_refusal(&record()).unwrap();
-    assert_eq!(
-        local.release_refusal(&other_record()),
-        Err(AdmissionError::Binding)
-    );
-    assert!(path.exists());
-    for step in [RecordStep::Unlink, RecordStep::DirectorySync] {
-        SCRIPT.set(Some(Script {
-            outcomes: vec![(step, Scripted::Errno(libc::EIO))],
-            reached: vec![],
-            observe: Box::new(|_| {}),
-        }));
-        let released = local.release_refusal(&record());
-        SCRIPT.take().unwrap();
-        assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
-        assert!(path.exists(), "{step:?}");
-    }
-    assert_eq!(local.local(), Err(Local::Retained));
-    assert_eq!(local.release_refusal(&record()), Ok(()));
-    assert!(!path.exists());
-    assert_eq!(local.local(), Ok(record()));
 }
 
 /// Each mismatch of the holder, the binding, the instance metadata or the mappings file refuses `persist` with its
@@ -1301,18 +1270,25 @@ fn refusal_marker_blocks_delayed_unknown_bump_rerun_and_post_fb_restart() {
 }
 
 #[test]
-fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write() {
+fn a_refusal_marker_that_cannot_be_written_reports_the_retention_and_removes_the_local_record() {
     use crate::failover::fresh::LocalRecords;
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::fresh::{Check, Refusals};
+    use crate::failover::restart::Failed;
     use crate::storage::store_tests::{client, shard};
     for step in WRITE {
         let setup = owner_setup();
         let store = tests::store(tests::shard_record(0), tests::volume_record());
         let log = Log::default();
         let mut card = Card::new(&log);
+        card.fail = Some("write");
+        let landed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
+        let mut outcomes = vec![(step, Scripted::Pass), (step, Scripted::Errno(libc::EIO))];
+        if landed {
+            outcomes.push((step, Scripted::Errno(libc::EIO)));
+        }
         SCRIPT.set(Some(Script {
-            outcomes: vec![(step, Scripted::Pass), (step, Scripted::Errno(libc::EIO))],
+            outcomes,
             reached: vec![],
             observe: Box::new(|_| {}),
         }));
@@ -1329,9 +1305,19 @@ fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write()
             )
             .unwrap_err();
         SCRIPT.take().unwrap();
+        let bumped = crate::failover::retire::Target {
+            attempts: 1,
+            ..crate::failover::retire::Target::of(&tests::shard_record(0))
+        };
         assert_eq!(
-            refused.check,
-            Check::Hold(AdmissionError::DurableWrite),
+            (refused.check.clone(), refused.flip),
+            (
+                Check::Retention {
+                    original: Box::new(Check::Write(Failed(None))),
+                    error: AdmissionError::DurableWrite,
+                },
+                Some(bumped)
+            ),
             "{step:?}"
         );
         assert_eq!(
@@ -1340,17 +1326,21 @@ fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write()
         );
         assert_eq!(
             log.borrow().as_slice(),
-            ["host", "register", "acquire", "report"]
+            ["host", "register", "acquire", "report", "write"]
         );
         assert!(!authority.exists());
         let before = log.borrow().clone();
         let restarted = crate::failover::restart::tests::restart_of(shard(), tests::holder())
             .run(&mut client(&store), &local, &mut card)
             .unwrap_err();
-        assert!(matches!(
-            restarted.check,
-            crate::failover::restart::Check::Local(crate::failover::restart::Local::Absent)
-        ));
+        assert_eq!(
+            (restarted.check, restarted.flip),
+            (
+                crate::failover::restart::Check::Local(crate::failover::restart::Local::Absent),
+                None
+            ),
+            "{step:?}"
+        );
         assert_eq!(*log.borrow(), before);
         let current = client(&store)
             .read::<crate::failover::records::ShardRecord>(crate::storage::store::Key::Shard(
@@ -1359,7 +1349,6 @@ fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write()
             .unwrap();
         assert_eq!(current.value().attempts, 1);
         drop(local);
-        let landed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
         assert_eq!(
             marker_path(&setup, &tests::local_record()).exists(),
             landed,
@@ -1375,15 +1364,184 @@ fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write()
     }
 }
 
-/// After a post-FB refusal, restart stays blocked even when state-file creation and `authority` removal fail with
-/// `EROFS` from the medium write on. Restart leaves `E` unchanged, so the refusal's retirement request stays
-/// admissible.
+/// What a fresh run whose activation write fails leaves under the scripted record steps, and what the restart
+/// behind it returns.
+struct MarkerFault {
+    refused: crate::failover::fresh::Refused,
+    failed: Vec<RecordStep>,
+    renames: usize,
+    record: bool,
+    marker: bool,
+    restarted: Option<(
+        crate::failover::restart::Check,
+        Option<crate::failover::retire::Target>,
+    )>,
+    restart_commands: usize,
+    attempts: u32,
+}
+
+fn marker_fault(outcomes: Vec<(RecordStep, Scripted)>) -> MarkerFault {
+    use crate::failover::fresh::Refusals;
+    use crate::failover::fresh::tests::{self, Card, Log};
+    use crate::failover::restart::LocalSource;
+    use crate::storage::store_tests::{client, shard};
+    let setup = owner_setup();
+    let store = tests::store(tests::shard_record(0), tests::volume_record());
+    let log = Log::default();
+    let mut card = Card::new(&log);
+    card.fail = Some("write");
+    SCRIPT.set(Some(Script {
+        outcomes,
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let local = &mut owner_records(&setup);
+    let refused = tests::fresh_of(shard(), tests::holder())
+        .run(
+            &mut client(&store),
+            &mut tests::plane(),
+            local,
+            &mut card,
+            &mut Refusals::default(),
+        )
+        .unwrap_err();
+    let script = SCRIPT.take().unwrap();
+    let record = local.local() != Err(crate::failover::restart::Local::Absent);
+    let before = log.borrow().len();
+    let restarted = crate::failover::restart::tests::restart_of(shard(), tests::holder())
+        .run(&mut client(&store), local, &mut card)
+        .map(drop)
+        .err();
+    MarkerFault {
+        refused,
+        failed: (script.reached.iter())
+            .filter(|(_, outcome)| matches!(outcome, Some(Scripted::Errno(_))))
+            .map(|(step, _)| *step)
+            .collect(),
+        renames: (script.reached.iter())
+            .filter(|(step, _)| *step == RecordStep::Rename)
+            .count(),
+        record,
+        marker: marker_path(&setup, &tests::local_record()).exists(),
+        restarted: restarted.map(|refused| (refused.check, refused.flip)),
+        restart_commands: log.borrow().len() - before,
+        attempts: tests::shard_now(&store).attempts,
+    }
+}
+
 #[test]
-fn a_post_fb_refusal_blocks_restart_when_the_filesystem_fails_from_the_medium_write_on() {
+fn a_marker_that_landed_ahead_of_a_failed_directory_step_is_written_once_more() {
+    use crate::failover::fresh::{Check, tests};
+    use crate::failover::restart::{self, Failed, Local};
+    let bumped = crate::failover::retire::Target {
+        attempts: 1,
+        ..crate::failover::retire::Target::of(&tests::shard_record(0))
+    };
+    for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+        let fault = marker_fault(vec![
+            (step, Scripted::Pass),
+            (step, Scripted::Errno(libc::EIO)),
+        ]);
+        assert_eq!(
+            (fault.refused.check, fault.refused.flip),
+            (Check::Write(Failed(None)), Some(bumped)),
+            "{step:?}"
+        );
+        assert_eq!(
+            (fault.failed, fault.renames, fault.record, fault.marker),
+            (vec![step], 3, true, true),
+            "{step:?}: the local record's rename, the marker's and the marker's second"
+        );
+        assert_eq!(
+            (fault.restarted, fault.restart_commands, fault.attempts),
+            (
+                Some((restart::Check::Local(Local::Retained), Some(bumped))),
+                0,
+                1
+            ),
+            "{step:?}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_retention_reads_by_the_step_its_marker_write_and_its_removal_failed_at() {
+    use crate::failover::fresh::{Check, tests};
+    use crate::failover::restart::{self, Failed, Local};
+    use RecordStep::{Create, DirectoryOpen, DirectorySync, Unlink};
+    let bumped = crate::failover::retire::Target {
+        attempts: 1,
+        ..crate::failover::retire::Target::of(&tests::shard_record(0))
+    };
+    let io = Scripted::Errno(libc::EIO);
+    let rows = [
+        (
+            "the marker landed, its second write failed and the unlink failed",
+            vec![
+                (DirectorySync, Scripted::Pass),
+                (DirectorySync, io),
+                (DirectorySync, io),
+                (Unlink, io),
+            ],
+            (true, true),
+            (restart::Check::Local(Local::Retained), Some(bumped)),
+        ),
+        (
+            "no marker landed and the removal's directory open failed behind its unlink",
+            vec![
+                (Create, Scripted::Pass),
+                (Create, io),
+                (DirectoryOpen, Scripted::Pass),
+                (DirectoryOpen, io),
+            ],
+            (false, false),
+            (restart::Check::Local(Local::Absent), None),
+        ),
+        (
+            "no marker landed and the removal's directory sync failed behind its unlink",
+            vec![
+                (Create, Scripted::Pass),
+                (Create, io),
+                (DirectorySync, Scripted::Pass),
+                (DirectorySync, io),
+            ],
+            (false, false),
+            (restart::Check::Local(Local::Absent), None),
+        ),
+    ];
+    for (name, outcomes, stands, restarted) in rows {
+        let scripted: Vec<RecordStep> = (outcomes.iter())
+            .filter(|(_, outcome)| *outcome == io)
+            .map(|(step, _)| *step)
+            .collect();
+        let fault = marker_fault(outcomes);
+        assert_eq!(
+            (fault.refused.check, fault.refused.flip),
+            (
+                Check::Retention {
+                    original: Box::new(Check::Write(Failed(None))),
+                    error: AdmissionError::DurableWrite,
+                },
+                Some(bumped)
+            ),
+            "{name}"
+        );
+        assert_eq!(fault.failed, scripted, "{name}");
+        assert_eq!((fault.record, fault.marker), stands, "{name}");
+        assert_eq!(
+            (fault.restarted, fault.restart_commands, fault.attempts),
+            (Some(restarted), 0, 1),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_retention_whose_removal_also_fails_keeps_the_local_record_and_the_restart_runs() {
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::fresh::{Check, Refusals};
     use crate::failover::records::ShardRecord;
-    use crate::failover::restart;
+    use crate::failover::restart::{self, Failed, LocalSource};
     use crate::storage::store::Key;
     use crate::storage::store_tests::{client, shard};
     let setup = owner_setup();
@@ -1417,31 +1575,67 @@ fn a_post_fb_refusal_blocks_restart_when_the_filesystem_fails_from_the_medium_wr
             .unwrap_err()
     };
     let script = SCRIPT.take().unwrap();
+    let bumped = crate::failover::retire::Target {
+        attempts: 1,
+        ..crate::failover::retire::Target::of(&tests::shard_record(0))
+    };
     assert_eq!(
-        refused.check,
-        Check::Write(crate::failover::restart::Failed(None))
+        (refused.check.clone(), refused.flip),
+        (
+            Check::Retention {
+                original: Box::new(Check::Write(Failed(None))),
+                error: AdmissionError::DurableWrite,
+            },
+            Some(bumped)
+        )
     );
-    assert!(
-        script.reached.is_empty(),
-        "the refusal reaches no state-directory step"
+    let failed: Vec<RecordStep> = (script.reached.iter())
+        .filter(|(_, outcome)| matches!(outcome, Some(Scripted::Errno(_))))
+        .map(|(step, _)| *step)
+        .collect();
+    assert_eq!(
+        failed,
+        [RecordStep::Create, RecordStep::Unlink],
+        "the marker's write and the local record's removal both failed"
+    );
+    let local = owner_records(&setup);
+    assert_eq!(
+        (
+            marker_path(&setup, &tests::local_record()).exists(),
+            local.local()
+        ),
+        (false, Ok(tests::local_record()))
     );
     let request = refused.retirement(tests::holder().volume).unwrap();
-    let before = log.borrow().clone();
-    let local = owner_records(&setup);
+    let read = |store: &crate::storage::store::sim::Shared| {
+        let record = client(store).read::<ShardRecord>(Key::Shard(shard()));
+        *record.unwrap().value()
+    };
+    assert!(
+        request.admit(&read(&store)).is_ok(),
+        "at E = 1 the record admits the request"
+    );
+    card.fail = None;
+    log.borrow_mut().clear();
     let restarted = restart::tests::restart_of(shard(), tests::holder())
         .run(&mut client(&store), &local, &mut card)
-        .map(drop)
-        .unwrap_err();
+        .expect("the restart runs on the volume");
     assert_eq!(
-        restarted.check,
-        restart::Check::Local(restart::Local::Retained)
+        *log.borrow(),
+        ["start", "ready", "host", "report", "preempt", "report"]
     );
-    assert_eq!(*log.borrow(), before, "restart issues no device command");
     let current = client(&store)
         .read::<ShardRecord>(Key::Shard(shard()))
         .unwrap();
-    assert_eq!(current.value().attempts, 1);
-    assert!(request.admit(current.value()).is_ok());
+    assert_eq!(
+        (current.value().attempts, restarted.session().epoch().get()),
+        (2, 4)
+    );
+    assert_eq!(
+        request.admit(current.value()),
+        Err(crate::failover::retire::Stale::Target),
+        "behind the restart's bump the returned request reads stale"
+    );
 }
 
 /// KEY-PER-ATTACH through the adapter: a fresh run whose local record would carry another key than the volume record
@@ -2028,7 +2222,7 @@ fn reached(run: impl FnOnce()) -> Vec<RecordStep> {
 }
 
 /// The durable replacement's steps, which a write of the local record takes.
-const WRITE: [RecordStep; 7] = [
+pub(super) const WRITE: [RecordStep; 7] = [
     RecordStep::Create,
     RecordStep::Write,
     RecordStep::FileSync,
@@ -2994,39 +3188,6 @@ fn a_fresh_preparation_under_another_key_refuses_before_any_write() {
             .key,
         record().pair().key
     );
-}
-
-/// A release whose marker unlink succeeds and whose directory sync fails returns `DurableWrite`, which
-/// `Fresh::run` reports as `Check::Release` with a flip request. The RetainedRefusal rule keeps the retention
-/// behind a refusal that requests a flip, so the release records the marker again and the restart local-record
-/// read still refuses with `Retained`; when the marker cannot be recorded again, the local record is removed and
-/// that read refuses with `Absent`.
-#[test]
-fn a_release_that_fails_at_the_directory_sync_keeps_the_retention() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
-    for (rerecord, restart) in [(None, Local::Retained), (Some(libc::EIO), Local::Absent)] {
-        let setup = Setup::new();
-        let mut local = fresh_records(&setup);
-        local.retain_refusal(&record()).unwrap();
-        assert_eq!(local.local(), Err(Local::Retained));
-        let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
-        outcomes.extend(rerecord.map(|errno| (RecordStep::Create, Scripted::Errno(errno))));
-        SCRIPT.set(Some(Script {
-            outcomes,
-            reached: vec![],
-            observe: Box::new(|_| {}),
-        }));
-        let released = local.release_refusal(&record());
-        let script = SCRIPT.take().unwrap();
-        assert!(script.outcomes.is_empty(), "{rerecord:?}");
-        assert_eq!(released, Err(AdmissionError::DurableWrite), "{rerecord:?}");
-        assert_eq!(
-            local.local(),
-            Err(restart),
-            "a failed release left the attachment unretained"
-        );
-    }
 }
 
 /// The standby's persist writes the record it returns on every call. It keeps the key and host ID of a valid
@@ -5018,9 +5179,8 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
         "the restart's store requests and device commands"
     );
     assert_eq!(
-        steps,
-        [&WRITE[..], &WRITE[..], &REMOVAL[..]].concat(),
-        "the local record's write, the marker's write and the marker's removal, and no step of the restart"
+        steps, WRITE,
+        "the local record's write, and no step of the restart"
     );
 }
 
@@ -6494,8 +6654,7 @@ impl StandIn {
 /// The lock's record reads, writes and removals act in the directory the lock holds. Each row re-points the state
 /// path at a stand-in once the directory check has passed and ahead of the act. A retention writes its marker in
 /// the locked directory and leaves the stand-in empty, so a restart on the restored path reads the attachment as
-/// retained. A release removes the locked directory's marker and leaves the stand-in's entry, a marker of the same
-/// name or none. A read of the local record returns the locked directory's record, not the stand-in's.
+/// retained. A local record read returns the locked directory's record.
 #[test]
 fn a_state_path_re_pointed_behind_the_directory_check_leaves_each_record_act_in_the_locked_directory()
  {
@@ -6523,42 +6682,6 @@ fn a_state_path_re_pointed_behind_the_directory_check_leaves_each_record_act_in_
             Err(Local::Retained),
             "{row}: a restart on the restored path reads the retention"
         );
-
-        for matching in [true, false] {
-            let setup = Setup::new();
-            fresh_records(&setup).retain_refusal(&record()).unwrap();
-            let stand_in = StandIn::new(&setup, link);
-            if matching {
-                private(
-                    &stand_in.stand_in.join(&marker),
-                    &fs::read(setup.state.join(&marker)).unwrap(),
-                );
-            }
-            let ahead = stand_in.behind_the_check();
-            let released = fresh_records(&setup).release_refusal(&record());
-            drop(ahead);
-            let planted = stand_in.names();
-            let locked = fs::symlink_metadata(stand_in.aside.join(&marker))
-                .err()
-                .map(|error| error.kind());
-            stand_in.restore();
-            assert_eq!(released, Ok(()), "{row}, {matching}");
-            assert_eq!(
-                locked,
-                Some(io::ErrorKind::NotFound),
-                "{row}, {matching}: the locked directory's marker is removed"
-            );
-            assert_eq!(
-                planted,
-                if matching {
-                    vec![marker.clone()]
-                } else {
-                    vec![]
-                },
-                "{row}, {matching}: the stand-in keeps its entries"
-            );
-            assert_eq!(setup.lock.local(), Ok(record()), "{row}, {matching}");
-        }
 
         let setup = Setup::new();
         let stand_in = StandIn::new(&setup, link);
@@ -6652,8 +6775,7 @@ fn a_state_path_re_pointed_behind_the_directory_check_leaves_the_hold_s_acts_in_
 /// A removal counts an absent record as removed only behind a sync of the locked directory, and an open or sync
 /// of that directory that fails refuses with `DurableWrite` whatever its errno. The retention rows fail the
 /// directory check through the directory's mode, so the retention's own error is `StateDirectory` and the cleanup's
-/// is `DurableWrite`. A release whose marker is absent and whose sync fails records the marker again, as a release
-/// that fails behind its unlink does.
+/// is `DurableWrite`.
 #[test]
 fn a_removal_counts_an_absent_record_as_removed_only_behind_a_sync_of_the_locked_directory() {
     use crate::failover::fresh::LocalRecords;
@@ -6691,34 +6813,6 @@ fn a_removal_counts_an_absent_record_as_removed_only_behind_a_sync_of_the_locked
             "{step:?}: the retry, with the record absent, reaches the sync"
         );
     }
-
-    let setup = Setup::new();
-    let mut local = fresh_records(&setup);
-    assert_eq!(
-        scripted(vec![], || local.release_refusal(&record())),
-        (Ok(()), REMOVAL.to_vec()),
-        "an absent marker counts as released behind the sync"
-    );
-    let (released, _) = scripted(
-        vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
-        || local.release_refusal(&record()),
-    );
-    assert_eq!(
-        (released, local.local()),
-        (Err(AdmissionError::DurableWrite), Err(Local::Retained)),
-        "an absent marker whose directory sync fails"
-    );
-    let (released, _) = scripted(
-        vec![(RecordStep::DirectoryOpen, Scripted::Errno(libc::ENOENT))],
-        || local.release_refusal(&record()),
-    );
-    assert_eq!(
-        (released, local.local()),
-        (Err(AdmissionError::DurableWrite), Err(Local::Retained)),
-        "ENOENT at the directory open behind the marker's unlink"
-    );
-    assert_eq!(local.release_refusal(&record()), Ok(()));
-    assert_eq!(local.local(), Ok(record()));
 }
 
 /// The lock reads the mappings record of the directory it holds. The state path is re-pointed, as a link and as a
