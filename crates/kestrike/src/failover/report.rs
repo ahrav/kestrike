@@ -1643,7 +1643,6 @@ impl VolumeEntry {
             Ended::RoleChanged | Ended::Takeover => Ended::Rerun,
             ended => ended,
         });
-        let counted = |kept: &Retention| kept.installed.is_some() && kept.omitted.is_some();
         let carried = |kept: Retention| Retention {
             expired: None,
             ..kept
@@ -1651,7 +1650,7 @@ impl VolumeEntry {
         Self {
             exit,
             ended,
-            retention: self.retention.filter(counted).map(carried),
+            retention: self.retention.map(carried),
             ended_exit: None,
             witness: None,
             ..self

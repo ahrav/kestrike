@@ -5786,13 +5786,13 @@ fn a_status_with_values_past_the_sealed_schema_seals_folded_beside_the_host_s_ot
             None,
         ),
         (
-            "an expired count and an unknown omitted count",
+            "an expired count",
             None,
             VolumeEntry {
                 retention: Some(Retention {
                     first_damage: None,
                     installed: Some(5),
-                    omitted: None,
+                    omitted: Some(0),
                     expired: Some(3),
                     held_units: 0,
                     failed_units: 0,
@@ -5828,7 +5828,11 @@ fn a_status_with_values_past_the_sealed_schema_seals_folded_beside_the_host_s_ot
         let status = folded.exit.map(|exit| exit.status);
         assert_eq!(status, entry.exit.map(|_| ExitStatus::Exited), "{name}");
         assert_eq!((folded.witness, folded.ended_exit), (None, None), "{name}");
-        assert_eq!(folded.retention, None, "{name}");
+        let account = entry.retention.map(|kept| Retention {
+            expired: None,
+            ..kept
+        });
+        assert_eq!(folded.retention, account, "{name}");
     }
 }
 
@@ -5919,5 +5923,49 @@ fn a_folded_account_keeps_its_counts_and_grades_its_omitted_entry_as_load_damage
         assert_eq!(gate.halt(), Some(Reason::LoadDamage), "{witness:?}");
         assert_eq!(read.state, State::Halted, "{witness:?}");
         assert_eq!((sealed.retention, sealed.witness), (folded, None));
+    }
+}
+
+#[test]
+fn a_status_whose_account_holds_an_unknown_count_is_left_out_of_a_schema_6_seal() {
+    use crate::failover::report::Retention;
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let account = |installed, omitted| Retention {
+        first_damage: None,
+        installed,
+        omitted,
+        expired: Some(3),
+        held_units: 0,
+        failed_units: 0,
+        unread_units: 0,
+        suffix_damage: 0,
+        suffix_tails: 0,
+        suffix_dropped: 0,
+        suffix_unread: 0,
+        slot_superseded: 0,
+        slot_withheld: 0,
+    };
+    let rows = [
+        (Some(5), None, vec![1]),
+        (None, Some(0), vec![1]),
+        (Some(5), Some(0), vec![1, 2]),
+    ];
+    for (installed, omitted, sealed) in rows {
+        let entry = VolumeEntry {
+            retention: Some(account(installed, omitted)),
+            ..reporting_status(2).entry.unwrap()
+        };
+        let later = Status {
+            entry: Some(entry),
+            ..reporting_status(2)
+        };
+        let mut agent = synced(&records, &[reporting_status(1), later]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        assert_eq!(out.seal_refused, None);
+        let report = Reader::default()
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
+        assert_eq!(shards, sealed, "{installed:?} {omitted:?}");
     }
 }
