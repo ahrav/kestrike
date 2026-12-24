@@ -876,7 +876,7 @@ impl<'a> LaneRoot<'a> {
                     let mut items = found.iter();
                     let child =
                         |item: &&Item| scope.outside_groups(item.span().start) && !item.unbuilt();
-                    if !items.any(|item| child(&item)) {
+                    if !items.any(child) {
                         continue;
                     }
                     // The path is charged ahead of the push, so the frontier stays in the bound.
