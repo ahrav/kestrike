@@ -271,4 +271,7 @@ hold.
   the hold. A row the hold does not stop gains nothing from a cleared hold.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** step 1 with `false`.
+  That is a clear and no undo of this review, which writes no flag and has nothing to return: take it only as
+  step 1's own decision, on every condition that step sets for a clear.
+  Where a review stops while this run still needs the hold, leave the hold set.
 - **Evidence:** the documents.
