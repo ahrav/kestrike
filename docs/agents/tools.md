@@ -2402,7 +2402,9 @@ mark and of a shebang line, and each line feed kept. A line that opens the file 
 return that no line feed follows, since a line comment runs through it, and with the line that
 opens a block comment, a string or a character literal that never closes. It also refuses the
 document with the line of the `---` that opens a frontmatter block, which the compiler reads as
-metadata ahead of the file's first token. A document of another
+metadata ahead of the file's first token, and with the line of a lifetime that opens with a
+digit or holds an emoji, which the compiler refuses: a character literal of an emoji that never
+closes reads as such a lifetime. A document of another
 kind is read as its file stands, with `\r\n` and `\r` read as `\n`.
 
 A mark of a word row or an entries row stands at a place that holds: a place with a character

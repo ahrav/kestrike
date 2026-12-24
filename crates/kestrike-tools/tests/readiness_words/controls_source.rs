@@ -6,7 +6,7 @@ use kestrike_tools::text::Text;
 
 use super::controls::{NONE, Tree, VEILED, VEILED_WHOLE, failed_on, row_on, within, without};
 use super::read::read_text;
-use super::source::FRONTMATTER;
+use super::source::{FRONTMATTER, LIFETIME};
 use super::{cut, document, written};
 
 const GUARD: &str = "if !unsettled.retires {";
@@ -204,6 +204,42 @@ fn a_rust_file_whose_block_comment_never_closes_is_refused_with_the_comment_s_li
     }
     let whole = r#"[{"written": true}]"#;
     assert_eq!(tree.row(&row_on("open.rs", whole, &within("fn g()"))), NONE);
+}
+
+#[test]
+fn a_rust_file_with_a_lifetime_the_compiler_refuses_is_refused_with_the_lifetime_s_line() {
+    let tree = Tree::new();
+    for (name, text) in [
+        (
+            "emoji.rs",
+            "fn f() {\n    let a = '\u{1f600}; let gate = The_gate_holds;\n}\n",
+        ),
+        (
+            "digit.rs",
+            "fn f() {\n    let a = '0a; let gate = The_gate_holds;\n}\n",
+        ),
+    ] {
+        let refusal = format!("line 2 opens {LIFETIME}");
+        tree.write(name, text.as_bytes());
+        assert_eq!(tree.document(name), Err(refusal.clone()), "{name}");
+        let row = tree.row(&row_on(name, "[]", &within("The_gate_holds")));
+        failed_on(name, row, &[&refusal]);
+    }
+    for (name, text) in [
+        (
+            "named.rs",
+            "fn f<'a>(x: &'a str) { let gate = The_gate_holds; }\n",
+        ),
+        (
+            "closed.rs",
+            "fn f() { let a = '\u{1f600}'; let gate = The_gate_holds; }\n",
+        ),
+        ("number.rs", "fn f() { let a = '0'; let gate = The_gate_holds; }\n"),
+    ] {
+        tree.write(name, text.as_bytes());
+        let row = tree.row(&row_on(name, "[]", &within("The_gate_holds")));
+        assert_eq!(row, NONE, "{name}");
+    }
 }
 
 #[test]
