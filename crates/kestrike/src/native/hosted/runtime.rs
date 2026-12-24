@@ -471,7 +471,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// # A first program
 ///
-/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes the body of its `main`: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that cannot stand, below `/dev/null`, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives where `kestrike-bind` has written no `mappings` file, as on a host whose network device it has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints the second of those refusals and returns as well. On a refused stage whose release is held in the device's reach, the program keeps its process alive: one function reads that from the refusal's stage, its stages' times and its release. The program panics on every other refusal, the operating system's refusal of the thread among them. Behind a start it keeps the get's answer, stops, and reads the stop's report before it prints anything: where the report's `release` is held and its `outcome` is absent, it keeps its process alive as well. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
+/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes the body of its `main`: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that cannot stand, below `/dev/null`, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives where `kestrike-bind` has written no `mappings` file, as on a host whose network device it has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints the second of those refusals and returns as well. On a stage that refused from the environment's on, with a release that shows no proven stop of the port, the program keeps its process alive: one function reads that from the refusal's stage and its release. That hold keeps the memory the device may still reach and stops no device. The program panics on every other refusal, the operating system's refusal of the thread among them. Behind a start it keeps the get's answer, stops, and reads the stop's report before it prints anything: where the report's `release` is held and its `outcome` is absent, it keeps its process alive as well. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
 ///
 /// ```
 /// use std::net::Ipv4Addr;
@@ -486,32 +486,38 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// use kestrike::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
 /// use kestrike::storage::{HugepageSize, NodeMask, PoolKind, PoolSpec};
 ///
-/// // Whether a refused stage left its release held in the device's reach: the port's attach was
-/// // attempted, as the stage that refused or among the completed stages' `times`, the release is
-/// // held, and `Undo` is not among the stages that ran.
+/// // Whether a refused start may have left its network function able to reach the process's
+/// // memory: the stage that refused is the environment's or a later one, and the release shows
+/// // no proven stop of the port. A stop is proven only where the stages that ran hold `PortStop`,
+/// // and in a held release `Undo` as well. The thread's stage and the arena's refuse ahead of
+/// // the environment's.
 /// fn in_reach(refusal: &StageRefusal) -> bool {
-///     let attach = native::Stage::PortAttach;
-///     let attempted = refusal.stage == Stage::Dataplane(attach)
-///         || refusal.times.iter().any(|(stage, _)| *stage == attach);
-///     let unproven =
-///         matches!(&refusal.release, Err(held) if !held.ran.contains(&ReleaseStage::Undo));
-///     attempted && unproven
+///     let ahead =
+///         matches!(refusal.stage, Stage::Thread | Stage::Dataplane(native::Stage::Arena));
+///     let proven = match &refusal.release {
+///         Ok(ran) => ran.stages.contains(&ReleaseStage::PortStop),
+///         Err(held) => {
+///             held.ran.contains(&ReleaseStage::PortStop) && held.ran.contains(&ReleaseStage::Undo)
+///         }
+///     };
+///     !ahead && !proven
 /// }
 ///
-/// // Never returns, so the process stays alive behind a release held in the device's reach, until
-/// // the host or the device is confirmed contained from outside. Parking shows nothing of the
-/// // device. The hold lasts only while nothing ends the process: as `docs/agents/hosted-client.md`
-/// // says, a service takes its manager's signal in a handler or a waiting thread of its own and
-/// // calls `stop`, and a service unit's stop timeout ends a hold before the host is contained,
-/// // where ending the process is safe only after that.
+/// // Never returns, so the process stays alive, with its memory, where the device may still reach
+/// // that memory, until the host or the device is confirmed contained from outside. Parking
+/// // keeps the memory and stops no device. The hold lasts only while nothing ends the process: as
+/// // `docs/agents/hosted-client.md` says, a service takes its manager's signal in a handler or a
+/// // waiting thread of its own and calls `stop`, and a service unit's stop timeout ends a hold
+/// // before the host is contained, where ending the process is safe only after that.
 /// fn hold() -> ! {
 ///     loop {
 ///         std::thread::park();
 ///     }
 /// }
 ///
-/// # // `in_reach`, held to five refusals built from the crate's public paths. It reads the refused
-/// # // stage, the stages' times and the release, and no part of the cause.
+/// # // `in_reach`, held to ten refusals built from the crate's public paths, each with the answer
+/// # // it is to give. It reads the refused stage and the release, and no part of the cause or of
+/// # // the stages' times.
 /// # let refusal = |stage: Stage, times: &[native::Stage], release| StageRefusal {
 /// #     stage,
 /// #     cause: Failure::Spawn(std::io::ErrorKind::Other),
@@ -521,20 +527,37 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// # let held = |stage: ReleaseStage, ran: &[ReleaseStage]| {
 /// #     Err(native::Held { stage, cause: native::Cause::Expired, ran: ran.to_vec() })
 /// # };
+/// # let whole = |stages: &[ReleaseStage]| Ok(native::ReleaseReport { stages: stages.to_vec() });
 /// # let attach = native::Stage::PortAttach;
-/// # let (stop, undo) = (ReleaseStage::PortStop, ReleaseStage::Undo);
-/// # // Held with no `Undo`, behind an attach that completed and behind one that refused. The
-/// # // port's stop among the stages that ran is no proof.
-/// # assert!(in_reach(&refusal(Stage::Driver, &[attach], held(undo, &[stop]))));
-/// # assert!(in_reach(&refusal(Stage::Dataplane(attach), &[], held(undo, &[]))));
-/// # // Held behind a completed `Undo`; held where a stage ahead of the attach refused; a release
-/// # // that ran to its end.
-/// # let undone = held(ReleaseStage::PortClose, &[stop, undo]);
-/// # assert!(!in_reach(&refusal(Stage::Driver, &[attach], undone)));
+/// # let refused_attach = Stage::Dataplane(attach);
 /// # let registration = Stage::Dataplane(native::Stage::Registration);
-/// # assert!(!in_reach(&refusal(registration, &[], held(ReleaseStage::EnvironmentFinish, &[]))));
-/// # let ran = native::ReleaseReport { stages: vec![stop, undo] };
-/// # assert!(!in_reach(&refusal(Stage::Driver, &[attach], Ok(ran))));
+/// # let arena = Stage::Dataplane(native::Stage::Arena);
+/// # let (stop, undo) = (ReleaseStage::PortStop, ReleaseStage::Undo);
+/// # let finish = ReleaseStage::EnvironmentFinish;
+/// # let cases = [
+/// #     // Held at `Undo`, behind an attach that completed and behind one that refused. The port's
+/// #     // stop among the stages that ran is no proof without `Undo`.
+/// #     (true, refusal(Stage::Driver, &[attach], held(undo, &[stop]))),
+/// #     (true, refusal(refused_attach, &[], held(undo, &[]))),
+/// #     // A registration that refused, behind the environment: held at the environment's finish,
+/// #     // and with a release that ran to its end and stopped no port.
+/// #     (true, refusal(registration, &[], held(finish, &[]))),
+/// #     (true, refusal(registration, &[], whole(&[finish]))),
+/// #     // An attach that refused, so no port was stopped: with a release that ran to its end, and
+/// #     // held behind a completed `Undo`.
+/// #     (true, refusal(refused_attach, &[], whole(&[undo, finish]))),
+/// #     (true, refusal(refused_attach, &[], held(finish, &[undo]))),
+/// #     // The arena's stage and the thread's, ahead of the environment's.
+/// #     (false, refusal(arena, &[], whole(&[]))),
+/// #     (false, refusal(Stage::Thread, &[], whole(&[]))),
+/// #     // A proven stop of the port: held behind `PortStop` and `Undo`, and a release that ran to
+/// #     // its end with `PortStop` among its stages.
+/// #     (false, refusal(Stage::Driver, &[attach], held(ReleaseStage::PortClose, &[stop, undo]))),
+/// #     (false, refusal(Stage::Driver, &[attach], whole(&[stop, undo]))),
+/// # ];
+/// # let wrong: Vec<_> =
+/// #     cases.iter().filter(|(expected, refused)| in_reach(refused) != *expected).collect();
+/// # assert!(wrong.is_empty(), "`in_reach` gives another answer than the one beside: {wrong:#?}");
 /// #
 /// // One client for the one peer, under the runtime's principal.
 /// let client = ClientConfig {
@@ -629,8 +652,9 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///         println!("the start refused its polling thread: {:?}", refusal.cause);
 ///         return;
 ///     }
-///     // A stage refused behind the thread's carries the start's `release`. Where it is held in
-///     // the device's reach, the process stays alive.
+///     // A stage refused behind the thread's carries the start's `release`. Where the stage is the
+///     // environment's or a later one and the release shows no proven stop of the port, the
+///     // process stays alive: the hold keeps the memory and stops no device.
 ///     Err(StartError::Stage(refusal)) if in_reach(&refusal) => hold(),
 ///     Err(refused) => panic!("{refused:?}"),
 /// };
