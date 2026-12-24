@@ -1839,6 +1839,7 @@ fn serving_inputs_refused_from_the_inputs_alone_end_a_nominated_standby_beside_a
                         if answers.borrow().len() == 1
                             && let Some(serving) = standby.take()
                         {
+                            fence_owner(&store);
                             let witness = witness_of(&store);
                             assert!(link.inbox.deliver(Inbound::Nominate(witness)));
                             let logged = commands(&world.registry).len();
