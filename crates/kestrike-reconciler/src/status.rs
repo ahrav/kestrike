@@ -151,7 +151,7 @@ fn gate(reading: &Reading) -> Value {
     });
     let release = reading.release.map(|held| {
         json!({
-            "id": held.release,
+            "id": held.release.to_string(),
             "target": hex(&held.target),
             "until_us": held.until_us,
             "on_target": held.on_target,

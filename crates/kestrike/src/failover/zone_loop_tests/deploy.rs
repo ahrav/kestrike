@@ -6314,3 +6314,44 @@ fn a_reopen_under_bounds_that_a_halted_gate_s_state_does_not_fit_is_refused_and_
         "the gate's own bounds are taken, and the reopen keeps the gate in its rebuild wait"
     );
 }
+
+#[test]
+fn a_whole_survey_ahead_of_the_first_deploy_phase_publishes_the_gate_as_it_stands() {
+    use crate::failover::rollout::{Action, ActionKind, Reading};
+    let mut zone = Zone::new();
+    zone.open(100);
+    let record = zone.record();
+    let row = Action {
+        id: ExitOperation::new([8; 16]).unwrap(),
+        host: host(OWNER),
+        shard: (record.shard, record.generation, record.attempts),
+        volume: record.active,
+        kind: ActionKind::Transfer {
+            target: host(TARGET),
+        },
+        seen: Some(([1; 16], 1)),
+        admitted_us: zone.now_us,
+        retry: 0,
+    };
+    let moved = (host(BYSTANDER), MoveId::new([1; 16]));
+    let rebuilt =
+        (zone.fixture.zone).rebuild_deploy(vec![row], vec![moved], Vec::new(), None, zone.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    zone.publish();
+    let survey = zone.survey();
+    let standing = Reading {
+        state: State::Held,
+        reason: Some(Reason::Rebuilding),
+        hold_alarm: false,
+        unreleased: 1,
+        transfers: 1,
+        moves: 1,
+        rebuilt: true,
+        halt: None,
+        abandoned: Vec::new(),
+        abandoned_omitted: 0,
+        release: None,
+    };
+    assert_eq!(survey.status().gate, Some(standing));
+    assert_eq!(zone.fixture.zone.deployed(), None);
+}

@@ -9,7 +9,7 @@
 use super::{Action, Gate, Observation, Progress, Reason, State};
 use crate::failover::records::Host;
 use crate::failover::report::ExitOperation;
-use crate::failover::rollout::grade::{active, target};
+use crate::failover::rollout::grade::{active, admitted_entries, target};
 use crate::net::ownership::{Shard, ShardGeneration};
 
 /// The most operations [`Reading::abandoned`] lists.
@@ -82,35 +82,34 @@ impl Gate {
         };
         let exiting = |action: &Action| {
             let report = view?.report(action.host)?;
-            let shown = (report.entries.iter())
-                .filter(|entry| entry.shard == action.shard.0)
+            let shown = admitted_entries(report, action)
                 .filter_map(|entry| entry.exit)
                 .any(|exit| exit.operation == action.id && active(&exit));
             Some(shown)
         };
-        let rows: Vec<&Action> = (self.actions.iter())
-            .filter(|admitted| matches!(admitted.progress, Progress::Abandoned { .. }))
-            .map(|admitted| &admitted.action)
-            .filter(|action| runs(action))
-            .collect();
-        let abandoned_omitted = rows.len().saturating_sub(ABANDONED_MAX);
-        let abandoned = (rows[abandoned_omitted..].iter())
-            .map(|action| Abandoned {
-                id: action.id,
-                host: action.host,
-                shard: action.shard.0,
-                generation: action.shard.1,
-                attempts: action.shard.2,
-                exiting: exiting(action),
-            })
-            .collect();
+        let eligible = || {
+            (self.actions.iter().rev())
+                .filter(|admitted| matches!(admitted.progress, Progress::Abandoned { .. }))
+                .map(|admitted| &admitted.action)
+                .filter(|action| runs(action))
+        };
+        let listed = eligible().take(ABANDONED_MAX).map(|action| Abandoned {
+            id: action.id,
+            host: action.host,
+            shard: action.shard.0,
+            generation: action.shard.1,
+            attempts: action.shard.2,
+            exiting: exiting(action),
+        });
+        let mut abandoned: Vec<Abandoned> = listed.collect();
+        abandoned.reverse();
+        let abandoned_omitted = eligible().skip(ABANDONED_MAX).count();
         let release = self.wave.as_ref().map(|started| {
             let (id, target) = (started.release.id, started.release.target);
             let built = |view: &Observation<'_>| {
-                let digest = |host| view.report(host)?.host.build.digest;
-                (view.hosts.iter())
-                    .filter(|fact| digest(fact.host) == Some(target))
-                    .count()
+                let fresh = view.hosts.iter().filter(|fact| fact.fresh);
+                let digests = fresh.filter_map(|fact| fact.report?.host.build.digest);
+                digests.filter(|digest| *digest == target).count()
             };
             let canary = self.canary(id, None);
             Installed {

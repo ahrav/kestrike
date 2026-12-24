@@ -53,11 +53,6 @@ fn wave_to(host_number: u64, shard_number: u32) -> (Gate, World, Action) {
     panic!("the wave admitted no restart of host {host_number} and shard {shard_number}");
 }
 
-fn restarted(world: &mut World, action: &Action, digest: [u8; 32]) {
-    world.complete(action);
-    world.hosts.get_mut(&action.host).unwrap().digest = Some(digest);
-}
-
 fn step(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
     world.later(20);
     tick(gate, world, commands)
@@ -161,12 +156,46 @@ fn an_abandoned_restart_that_its_owner_then_runs_leaves_the_flight_one_host_shor
             "{status:?}: the pair is the one of the tick ahead of the report, and the row shows the exit"
         );
     }
-    restarted(&mut world, &abandoned, NEW);
+    let mut other = world.clone();
+    other.entry(2).exit = exit(operation(9), ExitStatus::Draining);
+    let mut over = world.clone();
+    over.entry(2).exit = exit(abandoned.id, resumed());
+    for world in [&mut other, &mut over] {
+        let mut copy = gate.clone();
+        let outcome = step(&mut copy, world, Vec::new());
+        assert_eq!(
+            read(&copy, world, &outcome).abandoned,
+            [row(Some(false))],
+            "another operation's exit and an ended exit of this one show no exit in progress"
+        );
+    }
+    let mut elsewhere = world.clone();
+    let mut later = elsewhere.records[&shard(2)];
+    later.attempts += 1;
+    elsewhere.entries.insert(shard(2), serving_entry(&later));
+    elsewhere.entry(2).exit = exit(abandoned.id, ExitStatus::Draining);
+    elsewhere.unread.push(shard(2));
+    let mut copy = gate.clone();
+    let outcome = step(&mut copy, &mut elsewhere, Vec::new());
+    assert_eq!(
+        read(&copy, &mut elsewhere, &outcome).abandoned,
+        [row(Some(false))],
+        "the same id in progress at another tenure, beside no record of the shard, is no exit of this operation"
+    );
+    world.complete(&abandoned);
     let ended = step(&mut gate, &mut world, Vec::new());
     assert_eq!(
         read(&gate, &mut world, &ended),
         wave(State::Verifying, Some(Reason::HostCap), Vec::new(), 2),
         "the record's new tenure ends the row, and hosts 1 and 2 report the target"
+    );
+    let mut blind = gate.clone();
+    let pass = blind.unobserved(world.now_us);
+    let unread = blind.reading((pass.state, pass.reason), pass.hold_alarm, None);
+    assert_eq!(
+        unread.abandoned,
+        [row(None)],
+        "a pass with no view holds no record at a later tenure, so it lists the operation again"
     );
     assert_eq!(flying(&gate, &mut world), (vec![5], 0));
     let partner: Vec<Action> = gate.unreleased().copied().collect();
@@ -313,8 +342,8 @@ fn a_gate_ahead_of_its_rebuild_publishes_the_halt_it_carries() {
 #[test]
 fn the_abandoned_list_keeps_its_last_rows_and_counts_the_rest() {
     let (mut gate, mut world) = (gate(), solo_zone());
-    let total = ABANDONED_MAX as u8 + 1;
-    let commands = (1..=total).flat_map(|id| {
+    let total = 33_u8;
+    let commands = (1..=total).rev().flat_map(|id| {
         let abandon = Command::Abandon { id: operation(id) };
         [handoff(&world, 1, id), abandon]
     });
@@ -324,7 +353,7 @@ fn the_abandoned_list_keeps_its_last_rows_and_counts_the_rest() {
     assert!(abandons.eq(std::iter::repeat_n(&Decision::Accepted, usize::from(total))));
     let reading = read(&gate, &mut world, &outcome);
     let listed: Vec<ExitOperation> = reading.abandoned.iter().map(|row| row.id).collect();
-    let last: Vec<ExitOperation> = (2..=total).map(operation).collect();
+    let last: Vec<ExitOperation> = (1..total).rev().map(operation).collect();
     assert_eq!((listed, reading.abandoned_omitted), (last, 1));
 }
 
@@ -335,6 +364,18 @@ fn the_reading_counts_an_unreleased_handoff_as_a_transfer_and_a_restart_as_none(
     let handed = tick(&mut gate, &mut world, vec![command]);
     let reading = read(&gate, &mut world, &handed);
     assert_eq!((reading.unreleased, reading.transfers), (1, 1));
-    let (_, reading) = answered(&canary_on(super::gate()), Vec::new());
+    let restarting = canary_on(super::gate());
+    let (_, reading) = answered(&restarting, Vec::new());
     assert_eq!((reading.unreleased, reading.transfers), (1, 0));
+    let unreleased = reading.release.map(|held| held.canary_released);
+    assert_eq!(
+        unreleased,
+        Some(false),
+        "an admitted canary with no evidence"
+    );
+    let canary = restarting.0.unreleased().next().unwrap().id;
+    let (decided, reading) = answered(&restarting, vec![Command::Abandon { id: canary }]);
+    assert_eq!(decided, [Decision::Accepted]);
+    let abandoned = reading.release.map(|held| held.canary_released);
+    assert_eq!(abandoned, Some(true), "an abandon releases the canary");
 }

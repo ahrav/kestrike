@@ -302,14 +302,11 @@ impl<'a> Builder<'a> {
         };
         part.hosts.verdicts = counts;
         part.unnamed_volumes = zone_status.unnamed.map(u64::from);
-        part.gate_state = zone_status.gate.as_ref().map(|gate| gate.state);
-        part.gate_reason = zone_status.gate.as_ref().and_then(|gate| gate.reason);
-        if zone_status
-            .gate
-            .as_ref()
-            .is_some_and(|gate| gate.hold_alarm)
-        {
-            part.gate_hold_alarm = HoldAlarm::Raised;
+        if let Some(gate) = &zone_status.gate {
+            (part.gate_state, part.gate_reason) = (Some(gate.state), gate.reason);
+            if gate.hold_alarm {
+                part.gate_hold_alarm = HoldAlarm::Raised;
+            }
         }
         let mut enrolling = std::mem::take(&mut memory.spare);
         enrolling.clear();

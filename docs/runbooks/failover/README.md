@@ -528,8 +528,15 @@ and `reason`: `hold_alarm`, `unreleased`, `transfers`, `moves`, `rebuilt`, `halt
 `abandoned` with `abandoned_omitted`, and `release` with its `id`, `target`,
 `until_us`, `on_target` and `canary_released`, each as
 [the reconciler guide](../../agents/reconciler.md#status-output) defines it.
-Every member is of the tick that gave `state`. Four rules bound what a
-member shows. A document below format 6 holds `state` and `reason` alone:
+Every member is of the tick that gave `state`, and that tick is the last
+deploy phase, or unread survey, before the document's own tick: a command
+that the document's tick decides shows from the next document on. A phase
+that has run neither prints `Held` with `Rebuilding` beside the gate's
+members as they stand. Five rules bound what a
+member shows. Beside `rebuilt` false, a zero in `unreleased`, `transfers`
+or `moves`, an empty `abandoned` and a `null` `release` show nothing of the
+controller's log, which that gate has not taken: record them as unread. A
+document below format 6 holds `state` and `reason` alone:
 read `format` first, and record each other member as unread, never as
 zero, false or empty. `release.on_target` and an operation's `exiting` read
 `null` where the tick read no zone or holds no fresh report of the host,

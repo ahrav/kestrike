@@ -816,15 +816,22 @@ fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
         state: State::Held,
         reason: Some(Reason::Rebuilding),
         hold_alarm: true,
-        unreleased: 2,
-        transfers: 1,
+        unreleased: 3,
+        transfers: 2,
         moves: 1,
         rebuilt: false,
         halt: Some(Reason::Takeover),
-        abandoned: vec![row(0xAB, Some(true)), row(0x01, None)],
+        abandoned: vec![
+            row(0xAB, Some(true)),
+            row(0x01, None),
+            Abandoned {
+                id: ExitOperation::new(core::array::from_fn(|at| at as u8 + 1)).unwrap(),
+                ..row(0x7F, Some(false))
+            },
+        ],
         abandoned_omitted: 5,
         release: Some(Installed {
-            release: 9,
+            release: 9_007_199_254_740_993,
             target: [0x1E; 32],
             until_us: u64::MAX,
             on_target: None,
@@ -845,15 +852,16 @@ fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
         (
             Some(held),
             json!({
-                "state": "Held", "reason": "Rebuilding", "hold_alarm": true, "unreleased": 2, "transfers": 1, "moves": 1,
+                "state": "Held", "reason": "Rebuilding", "hold_alarm": true, "unreleased": 3, "transfers": 2, "moves": 1,
                 "rebuilt": false, "halt": "Takeover",
                 "abandoned": [
                     abandoned("abababababababababababababababab", json!(true)),
                     abandoned("01010101010101010101010101010101", Value::Null),
+                    abandoned("0102030405060708090a0b0c0d0e0f10", json!(false)),
                 ],
                 "abandoned_omitted": 5,
                 "release": {
-                    "id": 9, "target": "1e".repeat(32), "until_us": 18_446_744_073_709_551_615_u64,
+                    "id": "9007199254740993", "target": "1e".repeat(32), "until_us": 18_446_744_073_709_551_615_u64,
                     "on_target": null, "canary_released": true,
                 },
             }),

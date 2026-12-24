@@ -687,7 +687,9 @@ The files:
   in `crates/kestrike/src/failover/rollout/gate/reading.rs`). Every member
   is of the tick that gave `state`: the loop keeps the reading it took
   behind that tick, so a rebuild or a command that reaches the gate
-  between two ticks shows from the next deploy phase on. Its members:
+  between two ticks shows from the next deploy phase on. A phase that has
+  run no deploy phase and no unread survey prints `Held` with `Rebuilding`
+  beside the gate's members as they stand at the survey. Its members:
   - `state` and `reason`, under their variant names in
     `crates/kestrike/src/failover/rollout/gate.rs`.
   - `hold_alarm`: true once a hold has stood for the gate's hold-alarm
@@ -698,24 +700,32 @@ The files:
   - `transfers`: the count of unreleased transfers among them. The
     others are restarts.
   - `moves`: the count of standing moves outside the gate.
-  - `rebuilt`: whether the gate has taken a rebuild.
+  - `rebuilt`: whether the gate stands rebuilt. It reads false until a
+    rebuild succeeds, and false again behind a refused rebuild and behind
+    a reopen over a latched halt, until the next rebuild succeeds.
   - `halt`: the halt reason the gate holds latched, or `null`. A gate
     ahead of its rebuild publishes `Held` with `Rebuilding` and holds its
     halt here.
   - `abandoned`: at most 32 abandoned operations whose request can still
-    run, the last ones in admission order. Each holds its `id` (32
+    run, the last ones in the order the gate took their rows, where a
+    rebuild appends each row it restores. Each holds its `id` (32
     hexadecimal digits, the form of `entries.exit.operation` in a host
     report), `host`, `shard`, `generation`, `attempts` and `exiting`:
     whether a fresh report of the host shows that operation's exit in
     progress on its entry of the shard, `null` where the tick holds no
-    fresh report of the host. An operation leaves the list once a tick
-    reads its shard's record at a later tenure than the operation's.
+    fresh report of the host, read on the host's entry of the shard at
+    the operation's tenure. A tick leaves an operation out where its own
+    view holds the shard's record at a later tenure than the operation's,
+    and a tick with no such record lists it again.
   - `abandoned_omitted`: the count of such operations the list leaves out.
   - `release`: `null` while the gate holds no installed release. Else the
-    release's `id`, its `target` digest (64 hexadecimal digits),
-    `until_us` (the end of the authorization the gate holds, on the
-    loop's clock, as `observed_us` is), `on_target` (the count of zone
-    hosts whose fresh report names the target digest) and
+    release's `id` as a decimal string, since an id is a 64-bit identity
+    and a reader that takes JSON numbers as binary64 cannot tell two ids
+    above 2^53 apart, its `target` digest (64 hexadecimal digits),
+    `until_us` (the end of the authorization the gate holds, a number on
+    the loop's clock, as `observed_us` is), `on_target` (the count of zone
+    hosts whose fresh report names the target digest, a lower bound of
+    the hosts that run it) and
     `canary_released` (true once the release's canary read its evidence or
     an `Abandon` ended it).
 

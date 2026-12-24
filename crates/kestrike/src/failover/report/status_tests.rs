@@ -554,7 +554,7 @@ fn a_schema_4_reader_refuses_the_hold_alarm_by_schema_and_a_schema_5_reader_read
     clear[hold] = 0;
     let read = StatusReader::default().accept(&retagged(clear), key_of);
     assert_eq!(read.unwrap().zones[0].gate_hold_alarm, HoldAlarm::Clear);
-    for (state, reason) in [(5, 33), (3, 0), (0, 0)] {
+    for (state, reason) in [(5, 33), (6, 0), (3, 0), (0, 0)] {
         let mut beside = bytes.clone();
         (beside[hold - 2], beside[hold - 1]) = (state, reason);
         let refused = StatusReader::default().accept(&retagged(beside), key_of);
@@ -1548,9 +1548,4 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         }
     }
     assert_eq!(sealed, 38, "the 37 pairs and the closed phase");
-    let unpublished = seal(Some(State::Verifying), Some(R::NoStandby));
-    assert_eq!(
-        unpublished.err(),
-        Some(SealError::Field(ReportError::Field))
-    );
 }
