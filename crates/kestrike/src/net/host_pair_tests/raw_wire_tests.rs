@@ -3641,7 +3641,9 @@ fn served(far: &End<'static, 'static, Counted<LinkEnd<'static>>>) -> (u64, u32, 
 /// EXCHANGE: a late request of an ended pinger never makes the responder forget a pinger whose exchange is
 /// live. A pinger's hit of 30 DATA datagrams is under way, four places sent, when the path delivers a late
 /// request of one ended pinger and then one of another. Each replaces the slot's exchange, and the slot keeps
-/// the live pinger's word and sequence behind both. The path then delivers a second copy of the live request:
+/// the live pinger's word and sequence behind both. The second ended pinger then sends two further requests,
+/// which the slot takes in turn: a later request of the pinger that holds the slot makes the slot forget no
+/// pinger it keeps. The path then delivers a second copy of the live request:
 /// the responder drops it, sends nothing, and the slot stays the second ended pinger's. A third ended
 /// pinger's request takes the slot's last free entry and a fourth's is dropped, and a further copy of the live
 /// request moves nothing behind them either. The hit ends as a row `lost` a second behind its send, with the
@@ -3660,8 +3662,9 @@ fn a_second_copy_of_a_live_request_starts_no_run_again_behind_ended_pingers_late
     far.answer();
     pinger.receive(&clock);
     assert_eq!((pinger.live, pinger.end.slots[0].awaited), (1, 26));
-    // Two ended pingers' late requests, each a hit of two datagrams: each takes the slot.
-    for (word, sequence) in [(ENDED[0], 9), (ENDED[1], 4)] {
+    // Two ended pingers' late requests, each a hit of two datagrams: each takes the slot. The second pinger's
+    // two further requests then take it in turn, ahead of the first copy of the live request.
+    for (word, sequence) in [(ENDED[0], 9), (ENDED[1], 4), (ENDED[1], 5), (ENDED[1], 6)] {
         worded(&mut *pinger.end, word, sequence);
         far.answer();
         assert_eq!(served(&far), (word, sequence, 0));
@@ -3677,7 +3680,7 @@ fn a_second_copy_of_a_live_request_starts_no_run_again_behind_ended_pingers_late
                 pinger.receive(&clock);
             }
         }
-        let stood = [(ENDED[1], 4, 0), (ENDED[2], 2, 0)][round];
+        let stood = [(ENDED[1], 6, 0), (ENDED[2], 2, 0)][round];
         assert_eq!(served(&far), stood);
         let left = probes[1].sent.borrow().len();
         // The live pinger's request once more, byte for byte.
