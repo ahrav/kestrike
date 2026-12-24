@@ -17,6 +17,7 @@ use crate::json::{self, Object, Text, Value};
 use crate::paths::tests::{Scratch, in_directory};
 use crate::python;
 use crate::qualified_envelope::Domain;
+use crate::verify_receipts::starts::REJUDGE;
 
 const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 
@@ -1387,6 +1388,29 @@ fn a_console_at_its_bound_is_refused_with_no_line_table_built() {
     let honest = console(READY, &recorded_reports(), PASSED, &["0"]);
     assert_eq!(gaps(&honest), [""; 0]);
     assert_eq!(built.get(), 1);
+}
+
+/// The mismatch gap lists 32 of a console's namespace reports and counts the rest. A console of
+/// 100 reports near the line's length, each character one that the reason's JSON text writes in
+/// twelve bytes, gives a reason inside the 64 MiB a judging child may reply.
+#[test]
+fn a_console_of_namespace_reports_gives_a_mismatch_gap_inside_the_child_s_reply() {
+    let long = "\u{1f600}".repeat(65_000);
+    let longest: Vec<String> = (0..100)
+        .map(|at| format!("namespace {at} {long}"))
+        .collect();
+    let gaps = console_of(Some(&console(READY, &longest, PASSED, &["0"])), &[]);
+    let mismatch = gaps.first().expect("the console leaves a gap");
+    let reply = json::line(&Value::String(Text::from(mismatch.as_str()))).len();
+    assert!(
+        u32::try_from(reply).is_ok_and(|reply| reply < REJUDGE.bytes()),
+        "a reason of {reply} bytes"
+    );
+    assert!(reply > 32 * 65_000 * 12, "a reason of {reply} bytes");
+    let listed = "namespace witnesses differ: expected ['namespace tools ready', \
+                  'namespace ns::one passed'], got ['namespace 0 ";
+    assert!(mismatch.starts_with(listed), "{}", &mismatch[..160]);
+    assert!(mismatch.ends_with("'] and 68 more"));
 }
 
 #[test]

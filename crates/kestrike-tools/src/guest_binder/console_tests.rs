@@ -241,3 +241,36 @@ fn an_unassigned_code_point_of_an_id_that_is_no_text_stands_as_itself() {
         "{gaps:?}"
     );
 }
+
+/// The mismatch sentence lists the first 32 reports that start with `namespace ` in the reports'
+/// order and counts the rest, and it lists every expected witness.
+#[test]
+fn a_namespace_mismatch_lists_32_reports_and_counts_the_rest() {
+    let ids = [Text::from("a")];
+    let strays = |count: usize| -> Vec<String> {
+        (0..count)
+            .map(|at| format!("namespace stray {at}"))
+            .collect()
+    };
+    let got = |listed: usize, rest: &str| {
+        let quoted: Vec<String> = strays(listed)
+            .iter()
+            .map(|stray| format!("'{stray}'"))
+            .collect();
+        vec![format!(
+            "namespace witnesses differ: expected ['namespace tools ready', 'namespace a \
+             passed'], got [{}]{rest}",
+            quoted.join(", ")
+        )]
+    };
+    assert_eq!(namespace_gaps(&strays(32), &ids), got(32, ""));
+    assert_eq!(namespace_gaps(&strays(33), &ids), got(32, " and 1 more"));
+    assert_eq!(
+        namespace_gaps(&strays(100_000), &ids),
+        got(32, " and 99968 more")
+    );
+    let mut mixed = vec!["released".to_owned(), "bound".to_owned()];
+    mixed.extend(strays(33));
+    mixed.push("claimed".to_owned());
+    assert_eq!(namespace_gaps(&mixed, &ids), got(32, " and 1 more"));
+}
