@@ -303,9 +303,17 @@ impl Watermarks {
     }
 }
 
+/// `named` identifies `watermark` within the state directory when reporting raw OS errors.
+fn named(error: io::Error) -> io::Error {
+    match error.raw_os_error() {
+        Some(_) => io::Error::new(error.kind(), format!("the file `{WATERMARK}`: {error}")),
+        None => error,
+    }
+}
+
 impl WatermarkLog for Watermarks {
     fn load(&self) -> io::Result<Watermark> {
-        self.log.load()
+        self.log.load().map_err(named)
     }
 
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
@@ -317,7 +325,7 @@ impl WatermarkLog for Watermarks {
     }
 
     fn reload(&mut self) -> io::Result<Watermark> {
-        self.log.reload()
+        self.log.reload().map_err(named)
     }
 }
 

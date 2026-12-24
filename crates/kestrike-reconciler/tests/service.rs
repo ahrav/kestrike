@@ -813,6 +813,15 @@ mod runs {
             stderr(&undecoded),
             format!("{named}the file `watermark` does not decode as a watermark\n")
         );
+        fs::remove_file(state.join("watermark")).unwrap();
+        std::os::unix::fs::symlink(scratch.path().join("elsewhere"), state.join("watermark")).unwrap();
+        let linked = command("run", &config);
+        assert_eq!(linked.status.code(), Some(4));
+        let refused = std::io::Error::from_raw_os_error(libc::ELOOP);
+        assert_eq!(
+            stderr(&linked),
+            format!("{named}the file `watermark`: {refused}\n")
+        );
     }
 
     /// The child process: runs the scenario [`SCENARIO`] names over the scratch directory [`CHILD`] names and
