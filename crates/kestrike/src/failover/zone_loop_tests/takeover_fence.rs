@@ -1550,7 +1550,8 @@ fn fronted_cell(front: &[Planted], behind: &[Planted]) -> (Cell, Host) {
 }
 
 fn plant_front(cell: &mut Cell, front: &[Planted], behind: &[Planted]) {
-    use crate::failover::records::{AttachmentEvent, ERA, attachment_key};
+    use crate::failover::evidence_tests::pair;
+    use crate::failover::records::{AttachmentEvent, ERA, RecordedPair, attachment_key};
     let event = |&(kind, n, bound): &Planted| AttachmentEvent {
         seq: 0,
         kind,
@@ -1568,6 +1569,12 @@ fn plant_front(cell: &mut Cell, front: &[Planted], behind: &[Planted]) {
         (held.events.iter_mut().zip(0..)).for_each(|(entry, seq)| entry.seq = seq);
         held.next = held.events.len() as u32;
         held.forced |= front.iter().any(|planted| planted.0 == EventKind::Force);
+        for (&(kind, n, bound), attach) in front.iter().zip(0..) {
+            if kind == EventKind::Attach && bound {
+                let (host, pair) = (Host::new(n).unwrap(), pair(n as u8, 1, attach + 1));
+                held.pairs.push(RecordedPair { host, pair, attach });
+            }
+        }
     });
     fill(cell, Host::new(40).unwrap());
     cell.restart();
@@ -1608,15 +1615,34 @@ fn a_front_that_no_writer_moves_keeps_the_one_entry_shed_and_then_refuses_the_en
         );
         cell.clean();
 
-        let (mut cell, owner) = fronted_cell(front, &[]);
-        let standby = cell.shard(1).standby;
-        let (before, written) = (cell.volume(1), volume_commits(&cell));
-        let seen = run(&mut cell, standby, 40, |_| false);
-        let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
-        assert!(
-            outcomes.any(alarmed(owner, Reason::EntryCap)),
-            "{row}: {seen:?}"
-        );
+        let mut held = Held::new(Owner::NoEntry);
+        plant_front(&mut held.cell, front, &[]);
+        let (owner, fence_us) = (held.owner, held.cell.bounds.fence_us());
+        let (before, written) = (held.cell.volume(1), volume_commits(&held.cell));
+        let (mut from, mut overdue) = (None, None);
+        for _ in 0..TICKS {
+            let (at, nominated, outcomes) = held.tick(true);
+            if from.is_none() && !nominated {
+                continue;
+            }
+            let from = *from.get_or_insert(at);
+            assert!(nominated, "{row}: the nomination stands at {at}");
+            assert!(
+                outcomes.iter().any(end_alarmed(owner, Reason::EntryCap)),
+                "{row}: {outcomes:?} at {at}"
+            );
+            let fence = outcomes.iter().any(overdue_end(owner));
+            assert_eq!(fence, at >= from + fence_us, "{row}: {at} from {from}");
+            assert_eq!(held.paged(), 0, "{row}: a page ahead of the alarm");
+            if fence {
+                overdue = Some(at);
+                break;
+            }
+        }
+        assert!(overdue.is_some(), "{row}: no Fence within {TICKS} ticks");
+        held.tick(true);
+        assert_eq!(held.paged(), 1, "{row}: fence-overdue");
+        let cell = held.cell;
         assert_eq!(cell.volume(1), before, "{row}: a write");
         assert_eq!(volume_commits(&cell), written, "{row}: a write");
         assert_eq!(detach_calls(&cell, owner), 0, "{row}");
