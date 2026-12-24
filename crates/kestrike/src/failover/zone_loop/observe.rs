@@ -508,6 +508,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Observation {
         self.survey.revoke();
+        self.unread_now.clear();
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
             .is_none_or(|counted_us| now_us.saturating_sub(counted_us) >= floor_us);
@@ -529,6 +530,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 let cleared = self.volumes.observe(Err(Unlisted), tick, now_us);
                 debug_assert!(cleared.is_err());
+                self.none_listed();
                 for run in self.runs.values_mut() {
                     *run = ViewRun::unjudged(tick);
                 }
@@ -544,8 +546,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let named: BTreeSet<_> = directory.shards().iter().map(|entry| entry.shard).collect();
         // A shard the directory omits keeps no fence and no first clean listing of reclaim's: each pair of
         // listings that ends a fence or releases an ended entry starts behind the shard's return.
-        self.fences.retain(|shard, _| named.contains(shard));
-        self.clean.retain(|_, kept| named.contains(&kept.shard));
+        self.unnamed(&named);
         let gap_us = (self.bounds.config().tick_us).saturating_mul(LISTING_GAP_TICKS);
         let gapped = (self.observed_us)
             .is_some_and(|observed_us| now_us.saturating_sub(observed_us) > gap_us);
@@ -568,7 +569,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .observe(&directory, listed, tick, now_us)
             .is_ok();
         let volumes = sources.volumes(zone);
-        if VolumeSource::late(sources) {
+        let late = VolumeSource::late(sources);
+        if late {
             let cleared = self.volumes.observe(Err(Unlisted), tick, now_us);
             debug_assert!(cleared.is_err());
         }
@@ -597,6 +599,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Err(unlisted)
             }
         };
+        match &volumes {
+            Ok(listed) if late => listed.iter().for_each(|row| self.unread(row.volume)),
+            Ok(_) => {}
+            Err(_) => self.none_listed(),
+        }
         let hosts = self.verdicts(&directory, &unanswered, tick, now_us);
         let census = present(self.reconciler.read_census(zone))
             .map(|held| held.unwrap_or_else(|| Census::empty(zone)));

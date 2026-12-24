@@ -64,6 +64,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            budget: self.budget,
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
@@ -266,6 +267,7 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
                     written: Vec::new(),
                     restart_wait_us: None,
                     busy: Vec::new(),
+                    composition: None,
                     cut: ran.cut,
                 }
             };

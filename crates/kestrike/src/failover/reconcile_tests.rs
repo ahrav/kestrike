@@ -2691,6 +2691,7 @@ fn a_named_spare_closes_a_standby_entry_only_under_a_receipt_of_the_next_generat
             phase: Phase::Created(made),
             held: false,
             released: true,
+            fence: None,
         };
         let stored = client(&store).create(Key::Replacement(sid()), receipt);
         assert!(stored.is_ok(), "{next}: {stored:?}");
@@ -7299,6 +7300,124 @@ fn a_hold_latches_over_a_created_volume_until_the_release() {
         "an abandon under the hold"
     );
     assert_eq!(stored_receipt(&store), held);
+}
+
+#[test]
+fn every_hold_of_a_created_receipt_moves_the_shard_version_behind_it() {
+    for through_create in [false, true] {
+        let store = world();
+        bump(&store);
+        receipt_after(&store, 0);
+        let made = create(&store, &mut Provisioner::default())
+            .unwrap()
+            .value()
+            .volume;
+        let mut peer = client(&store);
+        let parked = peer.read::<ShardRecord>(Key::Shard(sid())).unwrap();
+        if through_create {
+            let held = create_beside(&store, 1, &mut Provisioner::default()).map(drop);
+            assert_eq!(held, Err(ReconcileError::Held));
+        } else {
+            assert!(receipt_after(&store, 1).value().held);
+        }
+        let receipt = stored_receipt(&store);
+        assert_eq!((receipt.phase, receipt.held), (Phase::Created(made), true));
+        assert_eq!(
+            peer.replace(&parked, *parked.value()).map(drop),
+            Err(StoreError::Refused(Refusal::Condition)),
+            "{through_create}: a shard write parked ahead of the hold commits behind it"
+        );
+    }
+}
+
+#[test]
+fn a_latch_over_a_held_receipt_writes_the_hold_s_shard_barrier_again() {
+    let store = world();
+    bump(&store);
+    receipt_after(&store, 0);
+    create(&store, &mut Provisioner::default()).unwrap();
+    let mut other = client(&store);
+    let read = other.read::<Receipt>(Key::Replacement(sid())).unwrap();
+    let unbarred = Receipt {
+        held: true,
+        ..read.value().clone()
+    };
+    let held = other.replace(&read, unbarred).unwrap();
+    let parked = other.read::<ShardRecord>(Key::Shard(sid())).unwrap();
+    let request = held.value().request;
+    let latched = reconciler(&store)
+        .latch(&StandbyGate::qualified(), request)
+        .unwrap();
+    assert_eq!(
+        latched.version(),
+        held.version(),
+        "the held receipt keeps its version"
+    );
+    assert_eq!(
+        other.replace(&parked, *parked.value()).map(drop),
+        Err(StoreError::Refused(Refusal::Condition)),
+        "a shard write parked behind a hold with no barrier commits behind the latch"
+    );
+}
+
+#[test]
+fn a_retry_over_a_held_receipt_whose_barrier_never_landed_writes_the_barrier() {
+    for through_create in [false, true] {
+        let store = world();
+        bump(&store);
+        receipt_after(&store, 0);
+        create(&store, &mut Provisioner::default()).unwrap();
+        let mut other = client(&store);
+        let read = other.read::<Receipt>(Key::Replacement(sid())).unwrap();
+        let unbarred = Receipt {
+            held: true,
+            ..read.value().clone()
+        };
+        other.replace(&read, unbarred).unwrap();
+        let parked = other.read::<ShardRecord>(Key::Shard(sid())).unwrap();
+        if through_create {
+            let held = create(&store, &mut Provisioner::default()).map(drop);
+            assert_eq!(held, Err(ReconcileError::Held));
+        } else {
+            assert!(receipt_after(&store, 1).value().held);
+        }
+        assert_eq!(
+            other.replace(&parked, *parked.value()).map(drop),
+            Err(StoreError::Refused(Refusal::Condition)),
+            "{through_create}: a shard write parked behind a hold with no barrier commits behind the retry"
+        );
+    }
+}
+
+#[test]
+fn a_latch_whose_shard_write_back_loses_its_condition_counts_the_barrier_in_place() {
+    let store = world();
+    bump(&store);
+    receipt_after(&store, 0);
+    create(&store, &mut Provisioner::default()).unwrap();
+    let request = stored_receipt(&store).request;
+    let parked = client(&store)
+        .read::<ShardRecord>(Key::Shard(sid()))
+        .unwrap();
+    let inner = store.clone();
+    let hook = hooked(&store, Key::Shard(sid()), Point::BeforeWrite, move || {
+        let mut peer = client(&inner);
+        let read = peer.read::<ShardRecord>(Key::Shard(sid())).unwrap();
+        peer.replace(&read, *read.value()).unwrap();
+    });
+    let before = commits(&store, Key::Shard(sid()));
+    let mut latching = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
+    let latched = latching.latch(&StandbyGate::qualified(), request).unwrap();
+    assert!(latched.value().held);
+    assert_eq!(
+        commits(&store, Key::Shard(sid())),
+        before + 1,
+        "the peer's commit stands as the barrier and the latch writes no second write-back"
+    );
+    assert_eq!(
+        client(&store).replace(&parked, *parked.value()).map(drop),
+        Err(StoreError::Refused(Refusal::Condition))
+    );
 }
 
 /// CORRELATED-HOLD stops the spare naming and the flip only over the volume the held receipt's create returned. Under

@@ -326,8 +326,8 @@ use crate::failover::evidence::Pair;
 use crate::failover::flip::{flipped, follows, volume_state};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::loss::{
-    CreateError, Decision, Evidence, Health, Phase, Provider, Receipt, Request, SettleError,
-    decide, single_reach,
+    CreateError, Decision, Evidence, FenceMark, Health, Phase, Provider, Receipt, Request,
+    SettleError, decide, single_reach,
 };
 use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
@@ -528,6 +528,7 @@ pub struct Displacement {
     shard_version: Version,
     /// The version of the replacement receipt, by the same rule.
     receipt_version: Version,
+    deposed: bool,
 }
 
 impl Displacement {
@@ -557,6 +558,14 @@ impl Displacement {
 
     pub fn entries(&self) -> &[BoundEntry] {
         &self.entries
+    }
+
+    pub(crate) fn shard_version(&self) -> Version {
+        self.shard_version
+    }
+
+    pub(crate) fn deposed(&self) -> bool {
+        self.deposed
     }
 
     /// `bound` returns a [`DisplacedInstance`] when `listed` parses as an `InstanceId` that matches an instance in
@@ -595,6 +604,7 @@ impl Displacement {
             looked_up: Vec::new(),
             shard_version: Version::FIRST,
             receipt_version: Version::FIRST,
+            deposed: false,
         }
     }
 
@@ -1960,6 +1970,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             looked_up,
             shard_version,
             receipt_version,
+            deposed: held.deposed(target.owner).is_some(),
         })
     }
 
@@ -1977,9 +1988,33 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// another reach. A receipt refusal, `Held` included, follows the committed shard write-back.
     pub fn bar(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         witness: &Displacement,
     ) -> Result<Displacement, ReconcileError> {
+        self.bar_marked(gate, witness, None)
+    }
+
+    /// Like [`Reconciler::bar`], but `bar_marked` fills an empty receipt fence with `mark` and keeps a mark the
+    /// receipt already holds.
+    ///
+    /// # Errors
+    ///
+    /// `bar_marked` can return any error from [`Reconciler::bar`]. It returns [`ReconcileError::Conflict`] before
+    /// any write if `mark` names another volume than the witness's displaced one.
+    pub fn bar_marked(
+        &mut self,
+        _gate: &StandbyGate,
+        witness: &Displacement,
+        mark: Option<FenceMark>,
+    ) -> Result<Displacement, ReconcileError> {
+        if mark.is_some_and(|mark| mark.volume != witness.volume) {
+            return Err(ReconcileError::Conflict);
+        }
+        if mark.is_some() && !crate::failover::loss::marks_written() {
+            return Err(ReconcileError::Store(StoreError::Successor(
+                SuccessorRule::State,
+            )));
+        }
         let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
         shared(read.value())?;
         if read.version() != witness.shard_version {
@@ -1991,13 +2026,35 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if receipt.version() != witness.receipt_version {
             return Err(ReconcileError::Conflict);
         }
-        let held =
-            (self.client.replace(&receipt, receipt.value().clone())).map_err(written_back)?;
-        Ok(Displacement {
+        let current = receipt.value();
+        let next = Receipt {
+            fence: current.fence.or(mark),
+            ..current.clone()
+        };
+        let held = (self.client.replace(&receipt, next)).map_err(written_back)?;
+        let barred = Displacement {
             shard_version: written.version(),
             receipt_version: held.version(),
             ..witness.clone()
-        })
+        };
+        self.barred_stands(_gate, &barred)?;
+        Ok(barred)
+    }
+
+    pub fn barred_stands(
+        &mut self,
+        _gate: &StandbyGate,
+        witness: &Displacement,
+    ) -> Result<(), ReconcileError> {
+        let receipt = self.receipt(witness.shard)?;
+        if receipt.map(|receipt| receipt.version()) != Some(witness.receipt_version) {
+            return Err(ReconcileError::Conflict);
+        }
+        let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
+        if read.version() != witness.shard_version {
+            return Err(ReconcileError::Conflict);
+        }
+        Ok(())
     }
 
     /// `deposition` returns the active volume's events for `target.owner` when the shard record holds `target` and
@@ -2399,7 +2456,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`Reconciler::create_replacement`] records the volume created with that receipt's token.
     pub fn replacement(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         shard: Shard,
         evidence: (VolumeId, Health),
         others: usize,
@@ -2420,11 +2477,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     let current = read.value();
                     let latch = hold && !current.released && !current.held;
                     if !latch {
-                        return if current.layout == layout {
-                            Ok(Some(read.clone()))
-                        } else {
-                            Err(ReconcileError::Conflict)
-                        };
+                        if current.layout != layout {
+                            return Err(ReconcileError::Conflict);
+                        }
+                        let created = matches!(current.phase, Phase::Created(_));
+                        if current.held && !current.released && created {
+                            self.hold_barrier(gate, shard)?;
+                        }
+                        return Ok(Some(read.clone()));
                     }
                     Receipt {
                         held: true,
@@ -2452,13 +2512,21 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         phase: Phase::Open,
                         held: hold,
                         released: false,
+                        fence: None,
                     }
                 }
             };
-            return Ok(Some(match read {
+            let created = (read.as_ref()).is_some_and(|read| {
+                read.value().request == request && matches!(read.value().phase, Phase::Created(_))
+            });
+            let written = match read {
                 Some(read) => self.client.replace(&read, next)?,
                 None => self.client.create(Key::Replacement(shard), next)?,
-            }));
+            };
+            if created && written.value().held {
+                self.hold_barrier(gate, shard)?;
+            }
+            return Ok(Some(written));
         }
         Err(ReconcileError::Retry)
     }
@@ -2492,17 +2560,18 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(self.client.replace(&read, next)?)
     }
 
-    /// `latch` records a correlated hold on the receipt for `request` using an exact-version write. A receipt already
-    /// held, or one the operator released, retains its version. `latch` accesses only the receipt store and reads
-    /// neither the shard record nor any volume: its caller has observed the shard's active volume lost beside another
-    /// impaired or lost volume of the AZ (CORRELATED-HOLD).
+    /// `latch` records a correlated hold on the receipt for `request` using an exact-version write, then writes the
+    /// shard record back unchanged by an exact-version write of a read taken behind the hold (HOLD-BARRIER). A
+    /// receipt already held keeps its version, and `latch` repeats HOLD-BARRIER for it. A receipt the operator
+    /// released retains its version. The caller must have observed the
+    /// shard's active volume lost alongside another impaired or lost volume in the same AZ (CORRELATED-HOLD).
     ///
     /// # Errors
     ///
     /// The store client's errors; [`ReconcileError::Stale`] when the receipt names another replacement.
     pub fn latch(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         request: Request,
     ) -> Result<Read<Receipt>, ReconcileError> {
         let read = self
@@ -2512,14 +2581,37 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if current.request != request {
             return Err(ReconcileError::Stale);
         }
-        if current.held || current.released {
+        if current.released {
             return Ok(read);
         }
-        let next = Receipt {
-            held: true,
-            ..current.clone()
+        let latched = match current.held {
+            true => read,
+            false => {
+                let next = Receipt {
+                    held: true,
+                    ..current.clone()
+                };
+                self.client.replace(&read, next)?
+            }
         };
-        Ok(self.client.replace(&read, next)?)
+        self.hold_barrier(gate, request.shard)?;
+        Ok(latched)
+    }
+
+    /// HOLD-BARRIER: `Ok` means the shard version advanced after the barrier read: `Ok(true)` when the write-back
+    /// committed, `Ok(false)` when a competing commit refused it.
+    pub(crate) fn hold_barrier(
+        &mut self,
+        _gate: &StandbyGate,
+        shard: Shard,
+    ) -> Result<bool, ReconcileError> {
+        let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        shared(read.value())?;
+        match self.client.replace(&read, *read.value()) {
+            Ok(_) => Ok(true),
+            Err(StoreError::Refused(Refusal::Condition)) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Creates the replacement named by `shard`'s receipt and records its volume:
@@ -2619,7 +2711,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     fn create_at(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         shard: Shard,
         others: usize,
         admitted: Option<(Request, u32)>,
@@ -2632,6 +2724,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Stale);
         }
         if current.held {
+            if !current.released && matches!(current.phase, Phase::Created(_)) {
+                *wrote = true;
+                self.hold_barrier(gate, shard)?;
+            }
             return Err(ReconcileError::Held);
         }
         if others > 0 && !current.released {
@@ -2641,6 +2737,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 ..current.clone()
             };
             self.client.replace(&read, next)?;
+            if matches!(current.phase, Phase::Created(_)) {
+                self.hold_barrier(gate, shard)?;
+            }
             return Err(ReconcileError::Held);
         }
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
@@ -3726,6 +3825,7 @@ fn next_attempt(current: &Receipt, others: usize) -> Result<Receipt, ReconcileEr
             .ok_or(ReconcileError::Conflict)?,
         phase: Phase::Open,
         held: others > 0 && !current.released,
+        fence: None,
         ..current.clone()
     })
 }

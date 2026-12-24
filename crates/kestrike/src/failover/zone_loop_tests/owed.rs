@@ -951,7 +951,11 @@ fn a_hold_over_a_retirement_that_committed_nothing_ends_its_entry_and_keeps_the_
     cell.actuate(&survey);
     cell.after_actuate();
     assert_eq!(witnessed(&cell), None, "the held survey ends the entry");
-    assert_eq!(writes(&cell, from), []);
+    assert_eq!(
+        writes(&cell, from),
+        [Key::Shard(shard(1))],
+        "the loop writes the barrier of a hold it read held"
+    );
     assert_eq!(receipt(&cell, 1), held);
     assert!(record_of(&cell, replacement).state < VolumeState::Retired);
     let rejected = rejection(&cell, replacement);
@@ -1197,7 +1201,11 @@ fn a_retired_state_write_that_commits_behind_the_next_survey_leaves_the_receipt_
     cell.after_actuate();
     assert_eq!(replace_of(&outcomes, 1), None);
     assert_eq!(witnessed(&cell), None);
-    assert_eq!(writes(&cell, from), []);
+    assert_eq!(
+        writes(&cell, from),
+        [Key::Shard(shard(1))],
+        "the loop writes the barrier of a hold it read held"
+    );
     let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), request);
     assert!(released.unwrap().value().released);
     waits_for_the_operator(&mut cell, replacement, 6);
@@ -1241,9 +1249,13 @@ fn a_retired_state_write_that_commits_behind_a_discarded_survey_is_resumed_by_th
 /// The next actuation reports a `ForeignVolume` alarm and clears the `owed` entry.
 #[test]
 fn a_settled_spare_whose_record_names_no_shard_ends_its_entry_at_the_next_actuation() {
-    let (mut cell, _) = lost_zone();
+    let (mut cell, lost) = lost_zone();
     cell.fixture.waiting = true;
     let replacement = named(&mut cell);
+    for id in cell.listed(1) {
+        let attached = InstanceId::new(&id).expect("a listed instance");
+        cell.fixture.world.detach(lost.active, attached);
+    }
     plant_record(&cell, replacement, |held| {
         held.state = VolumeState::Retired;
         held.shard = None;
