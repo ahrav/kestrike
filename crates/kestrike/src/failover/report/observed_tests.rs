@@ -423,8 +423,9 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
         Retention::of(&report),
         Retention {
             first_damage: Some(Damage::Chunk),
-            installed: 41,
-            omitted: 11,
+            installed: Some(41),
+            omitted: Some(11),
+            expired: None,
             held_units: 7,
             failed_units: 1,
             unread_units: 2,

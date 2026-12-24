@@ -521,7 +521,7 @@ fn a_schema_3_reader_refuses_the_alarm_counts_by_schema_and_a_schema_5_reader_re
     let calls = std::cell::Cell::new(0);
     let three = crate::failover::report::authenticated(
         &bytes,
-        (b"RSTS", 3, b"ebs-recon-status"),
+        (b"RSTS", (3, 3), b"ebs-recon-status"),
         |_| Ok(()),
         |host| {
             calls.set(calls.get() + 1);

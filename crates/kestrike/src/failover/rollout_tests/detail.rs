@@ -503,12 +503,10 @@ fn a_receipt_keeps_its_admission_s_time_and_target_once_the_action_is_verified_o
     }
 }
 
-/// A rebuilt gate answers a handoff from the row its rebuild restored, marked a receipt. The row reads the time
-/// the log holds for it, or the rebuild's clock where that is earlier, and never the time of the tick that
-/// answers: the rebuild's clock reads 950 and the tick's 1,000.
+/// The rebuilt gate returns a receipt for the restored row.
 #[test]
-fn a_rebuilt_gate_s_receipt_reads_the_logged_time_capped_at_the_rebuild_s_clock() {
-    for (logged_us, read_us) in [(900, 900), (1_500, 950)] {
+fn a_rebuilt_gate_s_receipt_reads_the_rebuild_s_time() {
+    for (logged_us, read_us) in [(900, 950), (1_500, 950)] {
         let mut world = World::new();
         let row = Action {
             kind: ActionKind::Transfer { target: host(3) },

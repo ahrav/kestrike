@@ -287,8 +287,22 @@ impl FormatSet {
                 Versions::one(u32::from(crate::storage::portable::CONTRACT_VERSION))
             }
             Family::Mappings => Versions::one(crate::bind::MAPPINGS_VERSION),
-            Family::Link => Versions::one(version(crate::host::link::VERSION)),
-            Family::Report => Versions::one(version(report::SCHEMA)),
+            Family::Link => {
+                let (low, high) = crate::host::link::READS;
+                let written = version(crate::host::link::VERSION);
+                Versions {
+                    reads: (version(low), version(high)),
+                    writes: (written, written),
+                }
+            }
+            Family::Report => {
+                let (low, high) = report::READS;
+                let written = version(report::SCHEMA);
+                Versions {
+                    reads: (version(low), version(high)),
+                    writes: (written, written),
+                }
+            }
             Family::Request => Versions::one(version(planned::SCHEMA)),
             Family::Heartbeat => Versions::one(version(detect::beat::VERSION)),
             Family::Probe => Versions::one(version(detect::probe::VERSION)),

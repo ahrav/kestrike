@@ -26,6 +26,7 @@ mod baseline;
 mod changed;
 mod complete;
 mod detail;
+mod ended;
 mod gate;
 mod handed;
 mod handover;
@@ -71,6 +72,7 @@ pub(crate) enum Plant {
     /// The admission checks pass every host the volume listing leaves attached to a volume of a shard the view
     /// omits, where the host's own report lists none.
     ListingUnread,
+    DisplacedUnread,
 }
 
 thread_local! {
@@ -136,6 +138,7 @@ pub(crate) struct Hosted {
     pub(crate) fresh: bool,
     pub(crate) reported: bool,
     pub(crate) recovery: Gauge,
+    pub(crate) schema: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -251,6 +254,7 @@ impl World {
                     fresh: true,
                     reported: true,
                     recovery: Gauge::known(0, 1),
+                    schema: crate::failover::report::SCHEMA,
                 };
                 (host(number), hosted)
             })
@@ -326,6 +330,7 @@ impl World {
             .map(|(_, entry)| *entry);
         let entries = owned.chain(standing).chain(departed).collect();
         HostReport {
+            schema: hosted.schema,
             writer: WriterId {
                 host: number,
                 boot: [hosted.boot; 16],
@@ -511,8 +516,9 @@ pub(crate) fn departed(owned: VolumeEntry, id: ExitOperation) -> VolumeEntry {
 pub(crate) fn damaged() -> Option<Retention> {
     Some(Retention {
         first_damage: Some(crate::failover::report::Damage::Chunk),
-        installed: 1,
-        omitted: 0,
+        installed: Some(1),
+        omitted: Some(0),
+        expired: None,
         held_units: 0,
         failed_units: 0,
         unread_units: 0,

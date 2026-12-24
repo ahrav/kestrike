@@ -2292,7 +2292,7 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
                 .expect("the account the load's stage recorded");
             assert_eq!(
                 (kept.suffix_damage, kept.suffix_unread, kept.installed),
-                (1, unread, 0),
+                (1, unread, Some(0)),
                 "{at}"
             );
             assert!(entry.held_load() && entry.serving.is_none(), "{at}");
