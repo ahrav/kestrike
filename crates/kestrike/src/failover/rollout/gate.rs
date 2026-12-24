@@ -153,6 +153,8 @@
 //!   the gate's transfers, and records the listed owner. A refused tick of the wait leaves that comparison to
 //!   the next fitting tick. After a successful rebuild, the gate checks unreleased actions for a second resume
 //!   or an age past the progress bound without a resume ([`Gate::action_halt`]).
+//!   A `Resume` of a standing halt during the rebuild wait reinstates the halt if an unreleased action still
+//!   exceeds its progress bound.
 //! - REMOVED: a [`Command::Removed`] ends the record of a shard that left the zone for good. It names the shard
 //!   and the directory revision its author read. The gate accepts it when the tick's view carries that revision
 //!   and omits the shard, no action of the gate stands unreleased on the shard, every zone host holds a fresh
@@ -2008,16 +2010,17 @@ impl Gate {
         let mut admitted = Vec::new();
         self.grade_all(observation);
         let taken = self.changes(observation);
-        let mut raised = self.latch(observation, &taken);
+        let mut raised = self.latch(observation, &taken, self.rebuilt);
         self.note(observation, &taken);
         self.began.taken = Some(taken);
         let commanded = !commands.is_empty();
+        let halted = self.halt.is_some();
         let (decisions, details) = (commands.into_iter())
             .map(|command| self.command(command, observation, &mut admitted))
             .unzip();
         if commanded && self.halt.is_none() {
             let taken = self.began.taken.take().unwrap_or_default();
-            raised = self.latch(observation, &taken);
+            raised = self.latch(observation, &taken, self.rebuilt || halted);
             self.note(observation, &taken);
             self.began.taken = Some(taken);
         }
@@ -2491,12 +2494,17 @@ impl Gate {
     /// `latch` returns the shard at that index if present. A latch that finds no halt, or `Takeover`, also takes
     /// a noted owner change ([`Gate::note`]) as `Takeover` and clears the note, so every change noted under an
     /// earlier halt latches once, ahead of the tick's admission.
-    fn latch(&mut self, observation: &Observation<'_>, taken: &BTreeSet<Shard>) -> Option<Shard> {
+    fn latch(
+        &mut self,
+        observation: &Observation<'_>,
+        taken: &BTreeSet<Shard>,
+        bounded: bool,
+    ) -> Option<Shard> {
         if self.halt.is_some() || !self.seeded {
             return None;
         }
         let (compared, reason) = match self.engaged() {
-            true => match self.action_halt(observation) {
+            true => match self.action_halt(observation, bounded) {
                 Some(reason) => (0, Some(reason)),
                 None => self.halt_input(observation, Some(taken)),
             },
@@ -2651,7 +2659,7 @@ impl Gate {
     /// The first halt reason a watched action shows: an unhealthy grade, or on a rebuilt gate, for an unreleased
     /// action, a second resume or an age past the progress bound without a resume. During its rebuild wait (WAIT)
     /// the gate reads the grades alone.
-    fn action_halt(&self, observation: &Observation<'_>) -> Option<Reason> {
+    fn action_halt(&self, observation: &Observation<'_>, bounded: bool) -> Option<Reason> {
         for admitted in self.watched(observation) {
             let action = &admitted.action;
             if let Grade::Unhealthy(reason) = grade(action, observation, &self.bounds) {
@@ -2664,7 +2672,7 @@ impl Gate {
                 }
                 return Some(reason);
             }
-            if admitted.progress != Progress::Unverified || !self.rebuilt {
+            if admitted.progress != Progress::Unverified || !bounded {
                 continue;
             }
             match admitted.resumed_us {
@@ -3138,7 +3146,7 @@ impl Gate {
     }
 
     fn standing_halt(&self, observation: &Observation<'_>) -> Option<Reason> {
-        self.action_halt(observation)
+        self.action_halt(observation, self.rebuilt)
             .or_else(|| self.halt_input(observation, self.began.taken.as_ref()).1)
     }
 

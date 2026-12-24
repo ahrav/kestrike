@@ -2271,3 +2271,61 @@ fn a_sent_handoff_that_a_reopen_s_log_leaves_out_explains_its_target_s_ownership
         );
     }
 }
+
+#[test]
+fn a_resume_in_the_rebuild_wait_leaves_the_halt_of_an_action_past_its_progress_bound() {
+    let overdue = Some(Reason::ProgressUnverified);
+    let mut world = World::new();
+    let mut replaced = gate();
+    let command = handoff(&world, 1, 7);
+    let moved = (replaced.tick(&world.observation(), vec![command])).admitted;
+    assert_eq!(
+        pairs(&moved),
+        [(1, 1)],
+        "tick 1: the handoff of shard 1 from host 1 to host 3 is admitted, and the phase sends no copy"
+    );
+    world.later(10_001);
+    let late = replaced.tick(&world.observation(), Vec::new());
+    assert_eq!(
+        read(&late),
+        (State::Halted, overdue),
+        "tick 2: the handoff stands unverified past the progress bound"
+    );
+    let mut gate = Gate::succeeding(bounds(), &replaced);
+    world.later(1);
+    let resumed = gate.tick(&world.observation(), vec![Command::Resume]);
+    assert_eq!(
+        (resumed.decisions, gate.halt(), gate.rebuilt()),
+        (vec![Decision::Accepted], overdue, false),
+        "tick 3: a resume in the rebuild wait of the reopen, with the handoff still unverified"
+    );
+    let mut second = Gate::succeeding(bounds(), &gate);
+    let log = unreleased_rows(&gate);
+    assert_eq!(second.rebuild(log, [], [], None, world.now_us), Ok(()));
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.owner = host(3);
+    record.attempts += 1;
+    record.standby = None;
+    world.later(1);
+    let under = second.tick(&world.observation(), Vec::new());
+    assert_eq!(
+        read(&under),
+        (State::Halted, overdue),
+        "tick 4: behind a second reopen and its rebuild from the log, the record names host 3"
+    );
+    world.later(1);
+    let commands = vec![Command::Abandon { id: moved[0].id }, Command::Resume];
+    let ended = second.tick(&world.observation(), commands);
+    assert_eq!(
+        read(&ended),
+        TAKEOVER,
+        "tick 5: an abandon and a resume. The gate holds the handoff as unsent, so host 3 took the shard over"
+    );
+    world.later(1);
+    let again = second.tick(&world.observation(), vec![Command::Resume]);
+    assert_eq!(
+        (again.decisions, second.halt()),
+        (vec![Decision::Accepted], None),
+        "tick 6: one further resume ends that halt"
+    );
+}
