@@ -649,6 +649,9 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
 
 const RERUNS: [&str; 4] = ["reproduced", "unreproduced", "diverged", "not run"];
 
+/// A SHA-256 Git object name uses 64 lowercase hexadecimal digits.
+const REVISION: usize = 64;
+
 /// The number of distinct keys among `keys` that count against [`KEYS`]:
 /// every key but [`OTHER`].
 fn bounded<'a>(keys: impl Iterator<Item = &'a String>) -> usize {
@@ -693,7 +696,9 @@ impl Stored {
         let rerun = record["rerun"].as_str();
         let rerun = rerun.filter(|rerun| RERUNS.contains(rerun));
         let revision = record.get("revision");
-        let revision = revision.is_none_or(|revision| revision.is_null() || revision.is_string());
+        let bounded = |text: &str| text.len() <= REVISION;
+        let revision =
+            revision.is_none_or(|text| text.is_null() || text.as_str().is_some_and(bounded));
         let texts = |member: &str| {
             let words = record[member].as_array();
             words.is_some_and(|words| words.iter().all(Value::is_string))

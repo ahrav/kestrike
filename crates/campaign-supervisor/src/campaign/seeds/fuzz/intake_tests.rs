@@ -6046,6 +6046,8 @@ fn a_repair_refuses_a_record_outside_the_stored_form_ahead_of_its_first_line() {
     };
     let mut numbered = record("numbered", &build, "not run");
     numbered["revision"] = json!(7);
+    let mut lengthy = record("long revision", &build, "not run");
+    lengthy["revision"] = json!("r".repeat(65));
     let mut unargued = whole("no worker");
     unargued.as_object_mut().unwrap().remove("worker");
     let mut mixed = whole("mixed arguments");
@@ -6061,6 +6063,7 @@ fn a_repair_refuses_a_record_outside_the_stored_form_ahead_of_its_first_line() {
             record("odd rerun", &build, "maybe"),
         ),
         ("a revision that is a number", numbered),
+        ("a revision past 64 bytes", lengthy),
         ("no worker arguments", unargued),
         ("a rerun argument that is no text", mixed),
     ];
