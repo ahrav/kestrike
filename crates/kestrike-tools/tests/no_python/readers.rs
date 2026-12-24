@@ -722,23 +722,25 @@ fn a_listed_path_with_a_dot_component_has_no_verdict() {
 const TIGHT: usize = 120 << 20;
 
 /// A blob within the reader's bound that the tool's memory cannot hold gets exit status 2 and
-/// one sentence, for the file read whole and for the file read by its first line.
+/// one sentence, for the file read whole and for the file read by its first line where that
+/// line does not fit.
 ///
 /// The tool starts under a limit `L` of 122,880 KiB on its address space, [`TIGHT`] bytes, and
-/// the staged blob holds `B` bytes: [`TIGHT`] behind one opening byte or two. With `S` the
-/// address space the tool holds when it asks for the blob and `A` what the C library reserves
-/// beside it, the case rests on three inequalities:
+/// the staged blob holds `B` bytes: [`TIGHT`] behind one opening byte or two. `scripts/whole`
+/// is read whole by its path. `data/line` opens with `#!` and holds no line feed, so its first
+/// line is the whole blob. With `S` the address space the tool holds when it asks for the blob
+/// and `A` what the C library reserves beside it, the case rests on three inequalities:
 ///
 /// - `B <= WHOLE`: 125,829,122 <= 134,217,728 bytes for the longer blob, on any host, so the
 ///   blob passes the reader's bound.
 /// - `S + B > L`: `B` alone exceeds `L`, 125,829,121 > 125,829,120 bytes for the shorter blob,
 ///   so the blob does not fit whatever the tool holds.
 /// - `S + A + margin <= L`: the tool reaches its judgment. `MALLOC_ARENA_MAX=1` makes `A` zero.
-///   On the two kinds of host the lanes use, a dev-profile build holds about 69 MiB on x86-64
-///   and about 59 MiB on aarch64, and a build with the workspace lane's profile values about
-///   42 MiB and about 37 MiB, so more than 40 MiB remain under `L`. These figures were read
-///   when the case was written: `S` grows with the tool's binary, and the margin shrinks by
-///   as much.
+///   The least limit under which the tool then reached its judgment bounds `S` from above. On
+///   aarch64 it was about 60 MiB for a dev-profile build and about 37 MiB for a build with the
+///   workspace lane's profile values, when this doc was written. On x86-64 an earlier build of
+///   the tool held at most about 69 MiB and about 42 MiB. `L` lies more than 40 MiB above each
+///   figure. `S` grows with the tool's binary, and the margin shrinks by as much.
 ///
 /// The case takes these settings of the host out of its scratch repository's environment, with
 /// which the tool and its Git children start. `GLIBC_TUNABLES` and each name that opens with
@@ -747,14 +749,15 @@ const TIGHT: usize = 120 << 20;
 /// under them a preloaded library, the loader and the shell write lines of their own to
 /// standard error. Other settings of the host still reach the tool.
 ///
-/// Without that bound glibc can give an allocating thread an arena of its own. It asks for
-/// 128 MiB with no access, which `L` refuses, and then for 64 MiB, which `L` grants while the
-/// tool holds 57,344 KiB or less. glibc unmaps those 64 MiB again unless they start at a
-/// multiple of 64 MiB. A dev-profile build for aarch64 holds about 55 MiB when they are
-/// granted, so less than one thread's stack remains while they stand. A stack that the tool
-/// asks for in that time is refused, and the tool then ends with another sentence before it
-/// reads the blob. Where `L` refuses the 64 MiB as well, or glibc unmaps them before the tool
-/// asks for a stack, the tool reaches the blob.
+/// Where glibc may make more than one arena, it can give an allocating thread an arena of its
+/// own. On a 64-bit host, as read with glibc 2.34, it asks for 128 MiB with no access, which
+/// `L` refuses, and then for 64 MiB, which `L` grants while the tool holds 57,344 KiB or less.
+/// glibc unmaps those 64 MiB again unless they start at a multiple of 64 MiB. A dev-profile
+/// build for aarch64 held about 55 MiB when they were granted, in the reading of the aarch64
+/// figures above, so less than one thread's stack remained while they stood. A stack that the
+/// tool asks for in that time is refused, and the tool then ends with another sentence before
+/// it reads the blob. Where `L` refuses the 64 MiB as well, or glibc unmaps them before the
+/// tool asks for a stack, the tool reaches the blob.
 #[test]
 fn a_file_within_the_bound_that_fits_no_memory_has_no_verdict_in_one_line() {
     assert!(u64::try_from(TIGHT).is_ok_and(|tight| tight < WHOLE));
