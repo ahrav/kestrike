@@ -380,6 +380,7 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
 #[test]
 fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_its_open_ends() {
     use super::capture::nanos;
+    use crate::host::serve::loop_tests::OWNER_END;
     use crate::net::{Invalidated, SessionState, Status, UploadOutcome};
     use crate::storage::owner_fixture::set_clock;
     const HELD: u64 = 200;
@@ -393,8 +394,10 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
         let mut active_at = None;
         let mut get: Option<(RequestId, Vec<u8>)> = None;
         let mut hit: Option<(u64, Fetched)> = None;
-        // Each INVALIDATE the transport took, as its round and its request field.
-        let mut purges: Vec<(u64, u64)> = Vec::new();
+        // Each INVALIDATE the transport took, as its round, its request field and the ordinal the link gave its datagram.
+        let mut purges: Vec<(u64, u64, u64)> = Vec::new();
+        // Whether the link had delivered each INVALIDATE to the owner when the held rounds ended.
+        let mut delivered: Option<Vec<bool>> = None;
         let mut answers: Vec<Invalidated> = Vec::new();
         let mut puts: Vec<(RequestId, bool)> = Vec::new();
         let mut outcomes: [Option<(u64, UploadOutcome)>; 2] = [None; 2];
@@ -420,11 +423,12 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
                     2 => opened.get() && outcomes[1].is_some(),
                     _ => false,
                 };
+                let ordinal = rounds.carried();
                 if due
                     && let Ok(request) =
                         client.invalidate(object_key(PURGED), interval.0, interval.1)
                 {
-                    purges.push((since, request));
+                    purges.push((since, request, ordinal));
                 }
                 while let Some(invalidated) = client.take_invalidated() {
                     answers.push(invalidated);
@@ -452,6 +456,8 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
                     }
                 }
                 if since >= HELD {
+                    let reached = |purge: &(u64, u64, u64)| rounds.delivered(OWNER_END, purge.2);
+                    delivered.get_or_insert_with(|| purges.iter().map(reached).collect());
                     running.set(true);
                 }
                 let acknowledged = (purges.get(2))
@@ -494,6 +500,11 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
         assert!(
             (HELD / 2..HELD).contains(&purges[1].0),
             "the second INVALIDATE leaves inside the held rounds: {purges:?}"
+        );
+        assert_eq!(
+            delivered,
+            Some(vec![true, true]),
+            "the link delivered both INVALIDATEs of the held rounds to the owner ahead of the lane's first landing"
         );
         let third = Invalidated {
             request: purges[2].1,
