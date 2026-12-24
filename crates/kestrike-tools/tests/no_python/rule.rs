@@ -1424,8 +1424,14 @@ fn a_name_that_a_use_renames_counts_as_the_name_it_was_brought_from() {
 /// passes the thirteen starts, one that asks a word directly ahead of `as` passes the fifth
 /// to the seventh and the ninth to the thirteenth, one that keeps the name through one
 /// repetition alone passes the ninth and the tenth, one whose repetition opens with no word
-/// that may end the path passes the last three, and one that takes a name behind such a
-/// `use` for the interpreter's refuses the controls.
+/// that may end the path passes the last three of them, and one that takes a name behind
+/// such a `use` for the interpreter's refuses the controls.
+///
+/// The last two imports hold three repetitions that may stand no time, one inside another
+/// behind the name, and such a repetition around a tree in braces: with no turn of the
+/// outermost repetition each brings the name. A reader that holds what two open repetitions
+/// restore and no more passes the first of the two, and one whose brace leaves none of the
+/// words that its repetition was entered with passes the second.
 #[test]
 fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
     for import in [
@@ -1442,6 +1448,8 @@ fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
         "use crate::PROGRAM$( $(::$m)? as TOOL )?;",
         "use crate::PROGRAM$($(::$m)?)+ as TOOL;",
         "use crate::PROGRAM$( as TOOL )?;",
+        "use crate::PROGRAM$($($(::$m)?)?)? as TOOL;",
+        "use crate::PROGRAM$(::{a, b})? as TOOL;",
     ] {
         let source = |program: &str, other: &str| {
             format!(
@@ -1473,11 +1481,12 @@ fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
 /// whatever stands ahead of it refuses the first two, one that takes the last word it passed
 /// for the path's last refuses the next two, one that records a rename before it knows the
 /// group for a repetition refuses the fifth, and one that takes any piece for a separator
-/// refuses the sixth. The last three sources stay refused, as the reader without
+/// refuses the sixth. Three sources more stay refused, as the reader without
 /// repetitions refuses them: a parameter ahead of `as` in a `use` with no repetition, and a
 /// `use` of its own inside a group, one that is no repetition and one that is. An inner `use`
 /// is read on its own, its parameter among its names: a reader that takes it for words of the
-/// outer path passes the last source.
+/// outer path passes the last of the three. Two sources behind them hold an inner `use`
+/// three repetitions deep and one in braces inside a repetition, and stay refused alike.
 #[test]
 fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
     let source = |text: &str| format!("const PROGRAM: &str = \"python3\";\n\n{text}\n");
@@ -1574,6 +1583,16 @@ fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
         called("stringify!(use $(use $PROGRAM as TOOL)*)"),
     ] {
         assert_eq!(launched(&source(&refused)), [start], "{refused}");
+    }
+    // An inner `use` is read on its own at any depth of the repetitions around it and inside
+    // braces. A reader that reads it so where one repetition is open and no more passes the
+    // first source, and one that reads it so directly behind a repetition's `(` alone passes
+    // the second.
+    for inner in [
+        called("stringify!(use $($($(use $PROGRAM as TOOL)*)*)*)"),
+        called("stringify!(use $({ use $PROGRAM as TOOL })*)"),
+    ] {
+        assert_eq!(launched(&source(&inner)), [start], "{inner}");
     }
 }
 
