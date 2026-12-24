@@ -16,6 +16,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::locale_support::turkish;
 use crate::pre_push_checks::chaos_checks::CONTRACT_CHECK;
 use crate::pre_push_checks::push::{
     BINARY, Fixture, LAUNCHER_STUB, RUN_LIMIT, Run, STUB, State, VALIDATOR, cases, changed,
@@ -344,6 +345,34 @@ fn full_scan_rejects_marker() {
     repo.stage("a.rs", &format!("// {MARKER}\n"));
     let done = run(&mut repo.scan());
     assert_eq!(done.code, Some(1), "{done}");
+}
+
+fn turkish_scan(case: &str, mode: &[&str]) -> Option<Run> {
+    let repo = Repo::new(case);
+    let locale = turkish(&repo.path)?;
+    repo.stage("a.rs", &format!("// {}\n", MARKER.to_uppercase()));
+    let mut scan = repo.scan();
+    scan.args(mode)
+        .envs(locale.iter().map(|(name, value)| (name, value)));
+    Some(run(&mut scan))
+}
+
+#[test]
+fn the_staged_scan_rejects_the_marker_in_capitals_under_a_turkish_locale() {
+    let Some(done) = turkish_scan("turkish-staged", &["--staged"]) else {
+        return;
+    };
+    assert_eq!(done.code, Some(1), "{done}");
+    assert!(done.stderr.contains("a.rs:1:"), "{done}");
+}
+
+#[test]
+fn the_full_scan_rejects_the_marker_in_capitals_under_a_turkish_locale() {
+    let Some(done) = turkish_scan("turkish-full", &[]) else {
+        return;
+    };
+    assert_eq!(done.code, Some(1), "{done}");
+    assert!(done.stdout.contains("a.rs:1:"), "{done}");
 }
 
 #[test]
