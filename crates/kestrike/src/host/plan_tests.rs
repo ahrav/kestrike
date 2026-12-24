@@ -281,7 +281,8 @@ fn a_report_above_the_drivers_largest_command_is_refused_with_the_registrant_key
 /// A sizing value its constructor refuses is refused with the three sizing keys and that constructor's
 /// words, and one the plan's own arithmetic refuses with the plan's: a volume the metadata prefix fills, a
 /// volume off the storage's unit, a key count whose entry cap passes its type, a volume whose warm guard passes
-/// the plan's limit and an object above the storage's ceiling.
+/// the plan's limit, two sizings whose storage charges the engine more than its budget, one by its keys and
+/// one by its layout's entries, and an object above the storage's ceiling.
 #[test]
 fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
@@ -322,6 +323,19 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let (keys, words) = refusal(&crowded);
     assert_eq!(keys, sizing);
     let over = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
+    assert!(words.starts_with(over), "{words}");
+    // 150,000 keys of 16 MiB objects on 64 GiB lay out 68 entries a key, 67 extents of 248 KiB and one more,
+    // so 10,200,000 in all. The storage holds an object slot for each entry, and its initialization then asks
+    // the engine for more than its budget. A storage of one slot a key passes the budget for this sizing, so
+    // the row fails where the slots are taken from the keys.
+    let entried = Config {
+        volume_bytes: 1 << 36,
+        keys_max: 150_000,
+        object_bytes: 1 << 24,
+        ..configured()
+    };
+    let (keys, words) = refusal(&entried);
+    assert_eq!(keys, sizing);
     assert!(words.starts_with(over), "{words}");
     // An object of 1 GiB lies above the storage's ceiling of 512 MiB. On a volume wide enough for its prefix
     // the storage's own validation refuses it, with its length beside its 64 bytes of metadata.
