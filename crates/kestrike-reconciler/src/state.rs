@@ -3,7 +3,8 @@
 //! so one process at a time uses a state directory (ONE-WRITER, which `FileLog` requires of its log).
 //!
 //! LOCKED-DIRECTORY: every file operation in the directory names it through the descriptor `State` holds, the path
-//! `/proc/self/fd/<descriptor>`, so it reaches the directory `State::open` checked and locked even after the
+//! `/proc/thread-self/fd/<descriptor>` of the calling thread's descriptor table, so it reaches the directory
+//! `State::open` checked and locked even after the
 //! configured path is renamed or rebound. `State` keeps the configured path for messages. [`State::log`] consumes
 //! the `State` into the [`Watermarks`] that hold the log, so the lock and the descriptor last as long as the log.
 //!
@@ -104,13 +105,21 @@ fn sync_parent(path: &Path) -> io::Result<()> {
         .sync_all()
 }
 
-/// The path of `name` inside the directory `handle` holds open, through the process's descriptor table. The path
-/// names that directory while `handle` stays open.
+/// The calling thread resolves the descriptor through its own descriptor table. The
+/// `/proc/thread-self/fd/<descriptor>` prefix names `handle`'s directory while `handle` stays open.
 pub(crate) fn within(handle: &File, name: &str) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd())).join(name)
+    PathBuf::from(format!("/proc/thread-self/fd/{}", handle.as_raw_fd())).join(name)
 }
 
-impl State {
+/// `LockedState` holds the directory lock before the staging sweep produces a [`State`].
+#[derive(Debug)]
+pub struct LockedState {
+    state: State,
+    /// The device and inode numbers of the locked directory.
+    identity: (u64, u64),
+}
+
+impl LockedState {
     /// Opens the directory at `path` and takes its exclusive lock.
     ///
     /// # Errors
@@ -130,30 +139,29 @@ impl State {
         if !crate::file::private(&meta).map_err(StateError::Io)? {
             return Err(StateError::Shared);
         }
+        kestrike::bind::reaches_held(&within(&handle, "."), handle.as_fd())
+            .map_err(StateError::Io)?;
         match handle.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(StateError::Busy),
             Err(TryLockError::Error(error)) => return Err(StateError::Io(error)),
         }
-        let kept = FileLog::new(within(&handle, WATERMARK))
-            .map_err(StateError::Io)?
-            .swept(handle.as_fd());
-        if !kept.is_empty() {
-            return Err(StateError::Staging(path.to_owned(), kept));
-        }
         Ok(Self {
-            path: path.to_owned(),
-            handle,
+            identity: (meta.dev(), meta.ino()),
+            state: State {
+                path: path.to_owned(),
+                handle,
+            },
         })
     }
 
     /// Makes the directory at `path` with mode 0700 when it is missing (its parent must exist), syncs its parent so
     /// the directory's entry is durable, whether this call or an earlier one made it, then opens it as
-    /// [`State::open`] does.
+    /// [`LockedState::open`] does.
     ///
     /// # Errors
     ///
-    /// [`StateError::Io`] for a failed create or parent sync, then [`State::open`]'s errors.
+    /// [`StateError::Io`] for a failed create or parent sync, then [`LockedState::open`]'s errors.
     pub fn create(path: &Path) -> Result<Self, StateError> {
         match DirBuilder::new().mode(0o700).create(path) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
@@ -163,6 +171,31 @@ impl State {
         }
         sync_parent(path).map_err(StateError::Io)?;
         Self::open(path)
+    }
+
+    pub fn holds(&self, directory: (u64, u64)) -> bool {
+        self.identity == directory
+    }
+
+    pub fn swept(self) -> Result<State, StateError> {
+        let State { path, handle } = &self.state;
+        let kept = FileLog::in_dir(handle.as_fd(), WATERMARK)
+            .map_err(StateError::Io)?
+            .swept(handle.as_fd());
+        if !kept.is_empty() {
+            return Err(StateError::Staging(path.clone(), kept));
+        }
+        Ok(self.state)
+    }
+}
+
+impl State {
+    pub fn open(path: &Path) -> Result<Self, StateError> {
+        LockedState::open(path)?.swept()
+    }
+
+    pub fn create(path: &Path) -> Result<Self, StateError> {
+        LockedState::create(path)?.swept()
     }
 
     /// The configured path.
@@ -227,11 +260,11 @@ impl State {
             return Err(StateError::Uninitialized);
         }
         let log = self.file_log()?;
-        Ok(Watermarks { log, state: self })
+        Ok(Watermarks { log, _state: self })
     }
 
     fn file_log(&self) -> Result<FileLog, StateError> {
-        FileLog::new(self.at(WATERMARK)).map_err(StateError::Io)
+        FileLog::in_dir(self.handle.as_fd(), WATERMARK).map_err(StateError::Io)
     }
 }
 
@@ -239,14 +272,14 @@ impl State {
 /// descriptor, beside the [`State`] that holds that descriptor and its lock.
 pub struct Watermarks {
     log: FileLog,
-    state: State,
+    _state: State,
 }
 
 impl Watermarks {
     /// `unshared` returns [`StateError::Linked`] when the watermark entry is a regular file with more than one hard
     /// link.
     pub fn unshared(&self) -> Result<(), StateError> {
-        let entry = (self.state.at(WATERMARK).symlink_metadata()).map_err(StateError::Io)?;
+        let entry = self.log.entry().map_err(StateError::Io)?;
         match entry.is_file() && entry.nlink() > 1 {
             true => Err(StateError::Linked),
             false => Ok(()),

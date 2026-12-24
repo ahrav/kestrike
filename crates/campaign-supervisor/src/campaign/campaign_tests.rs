@@ -134,30 +134,48 @@ fn duplicate_admission_keeps_the_original_archive_path_and_default_identity_fiel
 fn unavailable_profiles_and_non_count_overrides_refuse_before_job_publication() {
     let case = Case::new();
     let store = Store::open(&case.state).unwrap();
-    for fault in 0..4 {
+    for fault in 0..5 {
         let mut listing = listing();
         let mut request = request();
-        match fault {
-            0 => request.profile = text("unknown-profile").unwrap(),
-            1 => listing.profiles[0].support = "unsupported".into(),
-            2 => listing.profiles[0].campaign = "qualified".into(),
+        let reason = match fault {
+            0 => {
+                request.profile = text("unknown-profile").unwrap();
+                Some("profile unknown-profile has no listed held bounds")
+            }
+            1 => {
+                listing.profiles[0].support = "unsupported".into();
+                Some("profile upload must be implemented and unqualified")
+            }
+            2 => {
+                listing.profiles[0].campaign = "qualified".into();
+                Some("profile upload must be implemented and unqualified")
+            }
             3 => {
                 request.counts.insert(text("build").unwrap(), 1);
+                None
+            }
+            4 => {
+                assert!(listing.admits("settled-batched"), "a family member");
+                request.profile = text("settled-batched").unwrap();
+                Some("profile settled-batched has no listed held bounds")
             }
             _ => unreachable!(),
-        }
+        };
         let before = snapshot(&case.state);
-        assert!(matches!(
-            admission::admit(
-                &store,
-                &listing,
-                pins(),
-                text("/archive").unwrap(),
-                &request,
-                Purpose::Campaign
-            ),
-            Err(Error::Rejected(_))
-        ));
+        let refused = admission::admit(
+            &store,
+            &listing,
+            pins(),
+            text("/archive").unwrap(),
+            &request,
+            Purpose::Campaign,
+        );
+        let Err(Error::Rejected(refusal)) = &refused else {
+            panic!("fault {fault}: {:?}", refused.err());
+        };
+        if let Some(reason) = reason {
+            assert_eq!(refusal, reason, "fault {fault}");
+        }
         assert_eq!(snapshot(&case.state), before);
     }
 }

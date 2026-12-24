@@ -32,7 +32,9 @@ use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::MEDIA;
 use crate::storage::warm_sim::storage;
-use crate::storage::{DeviceStatus, Fenced, IO_UNIT, MetadataOutcome};
+use crate::storage::{
+    DeviceStatus, Fenced, FillPublishError, IO_UNIT, MetadataOutcome, WorkBudget,
+};
 
 /// The unwind payload of a process exit.
 struct Exited;
@@ -180,8 +182,12 @@ pub(crate) enum Faulting {
     Nothing,
     /// Each write whose range covers the activation unit.
     ActivationUnit,
+    FillUnit,
     EveryWrite,
 }
+
+/// The restart's first fill writes one device unit at `FILL_UNIT`.
+const FILL_UNIT: u64 = 40;
 
 /// The medium commands a tenure submitted.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -212,8 +218,8 @@ pub(crate) fn counting(faulting: Faulting) -> Rc<RefCell<Census>> {
                 else {
                     continue;
                 };
-                let at_unit = device.start() < (ACTIVATION_UNIT + 1) * unit
-                    && device.end() > ACTIVATION_UNIT * unit;
+                let covers = |at: u64| device.start() < (at + 1) * unit && device.end() > at * unit;
+                let at_unit = covers(ACTIVATION_UNIT);
                 let write = operation == Operation::Write;
                 census.commands += 1;
                 census.writes += u64::from(write);
@@ -222,6 +228,7 @@ pub(crate) fn counting(faulting: Faulting) -> Rc<RefCell<Census>> {
                     && match faulting {
                         Faulting::Nothing => false,
                         Faulting::ActivationUnit => at_unit,
+                        Faulting::FillUnit => covers(FILL_UNIT),
                         Faulting::EveryWrite => true,
                     };
                 if faulted && control.try_fault(token, Fault::Status(FAILING)).is_ok() {
@@ -290,6 +297,8 @@ fn second_start<R>(
 #[derive(Debug, PartialEq, Eq)]
 struct Served {
     exit: Exit,
+    /// The fill's publication result and the volume's failed-write count at that publication.
+    fill: (Result<(), FillPublishError>, u64),
     filled: Option<Fetched>,
     bytes: Vec<u8>,
     unfilled: Option<Fetched>,
@@ -299,13 +308,13 @@ fn serve_one_fill(mut stage: Stage<'_>, landing: Option<&dyn Fn()>) -> Served {
     let storage = stage.storage;
     let payload = content(1, 0x5c);
     let mut filling: Filling<'_> = None;
-    let published = std::cell::Cell::new(false);
+    let ended = std::cell::Cell::new(None);
     let mut gets: Vec<(RequestId, Vec<u8>, Option<Fetched>)> = Vec::new();
     let mut landed = false;
     let served = stage.serve(
         |rounds, _, stop| {
             let active = rounds.client.borrow().state() == SessionState::Active;
-            if !active || !published.get() {
+            if !active || ended.get().is_none() {
                 return;
             }
             if !landed && let Some(landing) = landing {
@@ -326,11 +335,26 @@ fn serve_one_fill(mut stage: Stage<'_>, landing: Option<&dyn Fn()>) -> Served {
             }
         },
         |owner, _| {
-            if !published.get()
-                && let Some(result) = fill(owner, storage, &mut filling, (1, &payload))
-            {
-                result.expect("the fill publishes");
-                published.set(true);
+            if ended.get().is_some() {
+                return;
+            }
+            let failed =
+                (filling.as_ref()).is_some_and(|(pending, _)| owner.fill_progress(pending).failed);
+            let result = match filling.take_if(|_| failed) {
+                // `fill` waits for readiness, so a failed write set stays pending until `owner.publish_fill`
+                // reports the error.
+                Some((pending, _)) => {
+                    let mut budget = WorkBudget::new(1024);
+                    Some(
+                        owner
+                            .publish_fill(pending, u64::MAX, 2, &mut budget)
+                            .map(drop),
+                    )
+                }
+                None => fill(owner, storage, &mut filling, (1, &payload)),
+            };
+            if let Some(result) = result {
+                ended.set(Some((result, owner.volume_report().writes_failed)));
             }
         },
     );
@@ -339,6 +363,7 @@ fn serve_one_fill(mut stage: Stage<'_>, landing: Option<&dyn Fn()>) -> Served {
     let (_, _, unfilled) = gets.next().expect("the GET of an object no fill wrote");
     Served {
         exit: served.exit,
+        fill: ended.get().expect("the fill ended"),
         filled,
         bytes,
         unfilled,
@@ -357,6 +382,7 @@ fn a_restart_completes_and_serves_after_a_failed_activation_write_whose_process_
             served,
             Served {
                 exit: Exit::Stopped,
+                fill: (Ok(()), 0),
                 filled: Some(Fetched::Complete),
                 bytes: content(1, 0x5c),
                 unfilled: Some(Fetched::Missing),
@@ -401,6 +427,43 @@ fn a_restart_s_first_write_meets_a_fault_of_every_write() {
     assert!(volume.media.borrow().iter().all(|byte| *byte == 0));
 }
 
+/// The fill is the tenure's first write to [`FILL_UNIT`].
+#[test]
+fn a_fill_of_the_restart_s_tenure_meets_a_fault_of_its_unit_and_publishes_nothing() {
+    let volume = first_start(Written::Failed);
+    let (served, census) = second_start(&volume, Faulting::FillUnit, |staged, census| {
+        let stage = staged.unwrap_or_else(|short| panic!("{short:?}"));
+        (serve_one_fill(stage, None), census.borrow().clone())
+    });
+    assert_eq!(
+        served,
+        Served {
+            exit: Exit::Stopped,
+            fill: (Err(FillPublishError::Incomplete), 1),
+            filled: Some(Fetched::Missing),
+            bytes: Vec::new(),
+            unfilled: Some(Fetched::Missing),
+        }
+    );
+    assert_eq!(
+        (
+            fresh_tests::shard_now(&volume.store).attempts,
+            census.writes,
+            census.faulted,
+            census.at_activation_unit
+        ),
+        (2, 3, 1, 0),
+        "the restart bumps to E = 2, and of its tenure's three writes the fill's alone meets the fault"
+    );
+    let at = FILL_UNIT as usize * IO_UNIT;
+    assert!(
+        volume.media.borrow()[at..at + IO_UNIT]
+            .iter()
+            .all(|byte| *byte == 0),
+        "the fill's write moved no byte"
+    );
+}
+
 #[test]
 fn a_late_landing_of_an_outstanding_activation_write_changes_nothing_the_restart_reads() {
     for ahead_of_the_restart in [true, false] {
@@ -424,6 +487,7 @@ fn a_late_landing_of_an_outstanding_activation_write_changes_nothing_the_restart
             served,
             Served {
                 exit: Exit::Stopped,
+                fill: (Ok(()), 0),
                 filled: Some(Fetched::Complete),
                 bytes: content(1, 0x5c),
                 unfilled: Some(Fetched::Missing),

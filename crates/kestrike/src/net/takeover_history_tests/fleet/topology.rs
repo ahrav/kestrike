@@ -22,7 +22,7 @@ use super::draws::{self, Draws, Refusal, Tag};
 /// The host-share check (`oracles::within_share`) compares twice `share_bytes` with `HostUse::peak_bytes`: the sum,
 /// over the shards with a load on the host, of each shard's largest load there. A correct run passes the check only
 /// while that sum is at most twice `share_bytes` on each host. Under `Config::limited` H3 loads three shards once
-/// each and its sum is 65,536 bytes, exactly twice its 32,768, and no host's sum is larger.
+/// each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shape {
     pub(crate) zones: u16,
