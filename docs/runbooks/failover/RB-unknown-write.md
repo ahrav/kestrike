@@ -75,7 +75,11 @@ and each read of step 4's watch. A capture makes one strongly consistent request
 once, with the times of its issue and of its reply. The commands of
 [reading a store record](README.md#reading-a-store-record) keep no reply, and a second request is another
 observation, so this runbook reads by the two forms below, in bash. Run both in one directory kept for this
-procedure's evidence. Enter a form whole, then type or paste its one line where it waits.
+procedure's evidence. Neither form makes that directory: make it once, as
+`mkdir -m 700 -- <directory>` with `<directory>` an absolute path, and enter it with `cd -- <directory>` in each
+shell that runs a form. Enter a form whole, then type or paste its one line where it waits. Each form exports
+`LC_ALL=C` behind its unsets, as the store read does, so its own checks and each program it starts, `date`, `sed`,
+`jq` and `base64` among them, run under the C locale.
 
 The capture takes the key `shard#<shard>`:
 
@@ -84,7 +88,7 @@ The capture takes the key `shard#<shard>`:
   shopt -u nocasematch; umask 077; set -C
   unset -n LC_ALL pk probe refusal expected issued replied base &&
   unset -v LC_ALL pk probe refusal expected issued replied base &&
-    LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
+    export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
@@ -123,7 +127,7 @@ The check takes the name the capture printed and makes no request:
   shopt -u nocasematch
   unset -n LC_ALL base pk ver val fields s &&
   unset -v LC_ALL base pk ver val fields s &&
-    LC_ALL=C && IFS= read -r base || { echo 'no capture'; exit 2; }
+    export LC_ALL=C && IFS= read -r base || { echo 'no capture'; exit 2; }
   pk=$(sed -n '1s/^pk: //p' "$base.read") && [ -n "$pk" ] ||
     { echo 'no capture'; exit 2; }
   jq -e -s 'length == 1 and (.[0] | type == "object"

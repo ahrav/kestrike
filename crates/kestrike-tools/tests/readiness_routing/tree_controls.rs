@@ -13,7 +13,7 @@ use super::scans::{
 };
 use super::tree::{
     ALARMS, OVER_THE_INDEX, SEALED, STORE_RUNBOOK, ids, index_path, inputs, journal_judged, lists,
-    paging_procedures, route_guides, routed_rows, routing, sealed_judged, shared,
+    paging_procedures, part_judged, route_guides, routed_rows, routing, shared,
 };
 use crate::readiness_words::{document, hand, table_lines};
 
@@ -132,8 +132,7 @@ fn each_scan_finds_rows_of_the_tree_once_the_guides_lose_the_words_its_rule_read
         "unheld"
     );
     let gated = planted("`zones.gate.", "`zones.gated.");
-    let judged =
-        sealed_judged(&rows, &entries, &gated).unwrap_or_else(|refusal| panic!("{refusal}"));
+    let judged = part_judged(&rows, &entries, &gated).unwrap_or_else(|refusal| panic!("{refusal}"));
     let routing = routing().unwrap_or_else(|refused| panic!("{refused}"));
     let unasked =
         ids(hand(&routing, SEALED, "unjudged").unwrap_or_else(|refused| panic!("{refused}")))
