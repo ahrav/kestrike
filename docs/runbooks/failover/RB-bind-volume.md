@@ -220,8 +220,9 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   replaces this receipt at its first write. A
   named step comes first: a format mismatch, a blank device under a committed label, a stale session, whose
   act is to restore the `soak-store` of the state directory that last attached the volume or to bind a
-  replacement, and a failed receipt line, whose act is to give the receipt's file system room or make it
-  writable. For every other failure the receipt and the volume stay as they stand until someone has read them:
+  replacement, and a failed receipt line with no withdrawal beside it, whose act is to give the receipt's file
+  system room or make it writable. A failed receipt line beside a withdrawal keeps the volume, as every other
+  failure does. For every other failure the receipt and the volume stay as they stand until someone has read them:
   start no run, release, bind or zeroing on the volume, and escalate to `{escalation_owner}` with the three
   lines and the receipt. An operation refused behind a withdrawal on a volume that served reads `Withdrawn`
   with the withdrawal's cause.
@@ -303,8 +304,10 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   name and beneath a mount on it as it stands, restore nothing and start no further run, and escalate to
   `{escalation_owner}` with the line, the kernel release (`uname -r`) and what `findmnt` prints for that name.
 - One host and one state directory serve a volume, as the crate's registrant table models it; no run on a
-  controller has shown it. A second start's Register can end the first soak. A run that passed its gate
-  leaves its registration holding a type-2 reservation, at exit 0 as at exit 1, and a run whose Acquire the
+  controller has shown it. A second start's Register can end the first soak. The soak does not release its
+  reservation: a run that passed its gate
+  leaves its registration holding a type-2 reservation, at exit 0 as at exit 1, where no other host took it, and
+  a run that ended `Withdrawn` can have seen another holder. A run whose Acquire the
   controller refused leaves its registration alone. An Acquire still pending at `T_PA` ends in the same
   `CommandFailed(Acquire)` with its outcome unknown, and the controller can still grant it: that line is no
   ground for a release or a new bind. A cleanup at a clean end repairs no registration that earlier runs or
@@ -315,9 +318,11 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   The receipt's lifecycle line is written ahead of the controller's
   stop, the unregistration and the detach. Where these succeed, a drained stop exits 1 with `Interrupted`, its
   receipt's soak line reading `lifecycle: drained`; where one fails, the run exits 2 behind the same receipt
-  line, and it takes the rule of an abrupt end. Where the teardown succeeds, the receipt's last line reads
+  line, and it takes the rule of an abrupt end. Where the teardown succeeds, the receipt's last line, where the
+  receipt takes it, reads
   `concluded: failed` and the run exits 1; where the stop, the unregistration or the detach is refused, the last
-  line, where the receipt takes it, reads `concluded: error` and the run exits 2; a build that writes no
+  line, where the receipt takes it, reads `concluded: error` and the run exits 2; a stop between the two
+  attaches of a start writes no line, since it comes ahead of the run line; a build that writes no
   `concluded` line ends its receipt at the lifecycle
   line. SIGINT and SIGHUP end a run where it stands. The run's `soak:` notices and its line
   `owner serving until` have one second each on standard error; a notice whose bound passes can be lost, and

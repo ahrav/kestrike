@@ -213,7 +213,9 @@ read-back submits no read behind it. A withdrawal of the run's authority
 that the close learns of, up to the end of the volume's close, fails a run
 that served and recorded no other failure `Withdrawn`. Beside a failed
 receipt line the withdrawal joins that failure, and the run's act then
-keeps the volume.
+keeps the volume. A run has served once its authority reads Serving at a
+poll ahead of its close; a run that first serves inside its close has
+admitted no fill and no read, and it fails.
 
 The soak run opens the receipt after it acquires the state directory's owner
 lock and before it accesses a device. The open refuses a block device, a
