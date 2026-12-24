@@ -516,7 +516,7 @@ impl Stages<TestPlatform> for Scripted {
         Ok(port
             .leased(registration.device_attached())
             .driver_stop(move |_| if unproven { -libc::EIO } else { 0 })
-            .driver_close(closed))
+            .driver_close(move || closed))
     }
 
     fn map(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), RegistrationError> {

@@ -94,30 +94,64 @@ fn close_requires_the_leasing_registrations_undo_proof() {
     assert!(port.close(&own_undone).is_ok());
 }
 
-/// A stopped port's close returns the status of its driver's close: a non-zero status comes back as the stopped port and a native error that names the step `close` and the status, and zero as `Ok`. A port that is not stopped refuses with `State` whatever its driver's close would return.
+/// A stopped port's close returns the status of its driver's close: a non-zero status, negative or positive, comes back as the stopped port and a native error that names the step `close` and the status, and zero as `Ok`. Each admitted close asks its driver once. A port that is not stopped, and one closed on another registration's undo proof, refuse with `State` and ask no driver, so whatever its close would return.
 #[test]
 fn close_returns_its_driver_s_failure_with_the_port() {
     let (env, arena) = (Environment::detached(), new_arena());
     let registration = ready(&env, &arena);
     let id = registration.id();
     let dir = Dir::new(0x0402, None);
-    let port = |stopped| {
+    let calls = Rc::new(Cell::new(0_u32));
+    let port = |stopped, status: c_int| {
         let function = Function::file_backed(&dir.0).unwrap();
-        EnaPort::detached(function, None, id, stopped, Arc::new(Quiet))
+        let calls = Rc::clone(&calls);
+        EnaPort::detached(function, None, id, stopped, Arc::new(Quiet)).driver_close(move || {
+            calls.set(calls.get() + 1);
+            status
+        })
     };
     let undone = registration.unregister(&watchdog()).unwrap();
-    let status = -libc::ENXIO;
-    let failing = port(true).driver_close(status);
-    let (back, error) = *failing.close(&undone).unwrap_err();
-    assert_eq!(error, PortError::Native("close", status));
-    assert!(back.is_stopped(), "the port comes back stopped");
-    assert!(port(true).driver_close(0).close(&undone).is_ok());
-    let unstopped = port(false).driver_close(status);
-    let (_, error) = *unstopped.close(&undone).unwrap_err();
-    assert_eq!(error, PortError::State, "whatever its driver would return");
+    for (asked, status) in [(1, -libc::ENXIO), (2, 1)] {
+        let (back, error) = *port(true, status).close(&undone).unwrap_err();
+        assert_eq!(error, PortError::Native("close", status));
+        assert!(back.is_stopped(), "the port comes back stopped");
+        assert_eq!(calls.get(), asked, "an admitted close asks once");
+    }
+    assert!(port(true, 0).close(&undone).is_ok());
+    assert_eq!(calls.get(), 3, "an admitted close asks once");
+    let other = ready(&env, &arena).unregister(&watchdog()).unwrap();
+    for (refused, proof) in [
+        (port(false, -libc::ENXIO), &undone),
+        (port(true, 1), &other),
+    ] {
+        let (_, error) = *refused.close(proof).unwrap_err();
+        assert_eq!(error, PortError::State);
+        assert_eq!(calls.get(), 3, "a refused close asks no driver");
+    }
 }
 
-/// The native driver's close returns the native close's own status. A detached port's ID names no port of the native layer, and the pinned ethdev library's source states both returns for such an ID: `rte_eth_dev_callback_unregister` returns `-EINVAL` and `rte_eth_dev_close` returns `-ENODEV`. So the stopped port comes back with a native error that names the step `close` and `-ENODEV`: the close's status, and neither the unregistration's nor zero. No environment starts and no device is reached.
+/// The driver's close runs once for a port. A port that a failed close handed back refuses a second close with `State`, and its driver is not asked again: behind the first close the port's ID may name no port of the native layer, or a later device's.
+#[test]
+fn a_port_a_failed_close_handed_back_refuses_a_second_close_and_asks_no_driver() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let registration = ready(&env, &arena);
+    let dir = Dir::new(0x0402, None);
+    let function = Function::file_backed(&dir.0).unwrap();
+    let calls = Rc::new(Cell::new(0_u32));
+    let asked = Rc::clone(&calls);
+    let port = EnaPort::detached(function, None, registration.id(), true, Arc::new(Quiet))
+        .driver_close(move || {
+            asked.set(asked.get() + 1);
+            -libc::ENXIO
+        });
+    let undone = registration.unregister(&watchdog()).unwrap();
+    let (back, error) = *port.close(&undone).unwrap_err();
+    assert_eq!(error, PortError::Native("close", -libc::ENXIO));
+    let (_, error) = *back.close(&undone).unwrap_err();
+    assert_eq!((error, calls.get()), (PortError::State, 1));
+}
+
+/// The native driver's close returns the native close's own status. A detached port's ID names no port of the native layer, and the pinned ethdev library's source states both returns for such an ID: `rte_eth_dev_callback_unregister` returns `-EINVAL` and `rte_eth_dev_close` returns `-ENODEV`. The case reads the unregistration's return itself, so it fails where the two stop differing. The stopped port then comes back with a native error that names the step `close` and `-ENODEV`: the close's status, and neither the unregistration's nor zero. No environment starts and no device is reached.
 #[test]
 fn a_native_close_returns_the_close_s_own_status_and_not_the_unregistration_s() {
     let (env, arena) = (Environment::detached(), new_arena());
@@ -126,6 +160,12 @@ fn a_native_close_returns_the_close_s_own_status_and_not_the_unregistration_s() 
     let function = Function::file_backed(&dir.0).unwrap();
     let port = EnaPort::detached(function, None, registration.id(), true, Arc::new(Quiet));
     let undone = registration.unregister(&watchdog()).unwrap();
+    let reset = sys::rte_eth_event_type_RTE_ETH_EVENT_INTR_RESET;
+    // SAFETY: the call checks the port ID ahead of the callback's list and returns for `u16::MAX`, which names no port.
+    let unregistered = unsafe {
+        sys::rte_eth_dev_callback_unregister(u16::MAX, reset, Some(on_reset), ptr::null_mut())
+    };
+    assert_eq!(unregistered, -libc::EINVAL, "the unregistration's refusal");
     let refused = port.native_driver().close(&undone);
     let (_, error) = *refused.expect_err("the native close refuses the ID");
     assert_eq!(error, PortError::Native("close", -libc::ENODEV));
