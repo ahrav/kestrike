@@ -1350,12 +1350,14 @@ pub(super) fn unheld_status(
     (holder, shard, run): (&Holder, Shard, Run),
     exit: &Exit,
     recovery: &RecoveryStatus,
-    now_us: u64,
 ) -> Option<Status> {
     let Exit::Refused(Refusal::Restart(Check::Unheld)) = exit else {
         return None;
     };
-    let part = recovery.recovery(now_us);
+    let part = RecoveryPart {
+        age_us: None,
+        ..recovery.recovery(0)
+    };
     let refused =
         (part.outcome, part.check) == (Some(RecoveryOutcome::Refused), Some(RecoveryCheck::Unheld));
     refused.then(|| {

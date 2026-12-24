@@ -322,7 +322,7 @@ fn unheld_parked(read: &ShardRecord) -> VolumeEntry {
             check: Some(RecoveryCheck::Unheld),
             next: Some(RecoveryNext::Hold),
             attempts: Some(1),
-            age_us: Some(0),
+            age_us: None,
             ..Recovery::UNAVAILABLE
         },
         ..VolumeEntry::unobserved(read.active, read.shard)

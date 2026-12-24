@@ -2553,7 +2553,7 @@ fn a_restart_parked_for_want_of_a_holder_grades_a_refused_restart_and_halts_the_
             check: Some(RecoveryCheck::Unheld),
             next: Some(RecoveryNext::Hold),
             attempts: Some(1),
-            age_us: Some(0),
+            age_us: None,
             ..Recovery::UNAVAILABLE
         },
         ..VolumeEntry::unobserved(record.active, shard(1))

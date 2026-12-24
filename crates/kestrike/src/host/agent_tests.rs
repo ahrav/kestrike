@@ -5520,7 +5520,7 @@ pub(crate) fn unheld_parked(shard: u32) -> Status {
         check: Some(RecoveryCheck::Unheld),
         next: Some(RecoveryNext::Hold),
         attempts: Some(1),
-        age_us: Some(0),
+        age_us: None,
         ..Recovery::UNAVAILABLE
     };
     let entry = VolumeEntry {

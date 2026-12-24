@@ -102,7 +102,7 @@ fn unheld_parked(holder: &Holder, run: Run) -> Status {
         next: Some(RecoveryNext::Hold),
         store: None,
         attempts: Some(1),
-        age_us: Some(0),
+        age_us: None,
     };
     let entry = VolumeEntry {
         role: Some(RecordedRole::Owner),
@@ -591,4 +591,24 @@ fn a_no_holder_park_whose_status_the_cell_never_takes_returns_it_unpublished() {
     let starting = Status::idle(inputs().shard(), holder.volume, run(2), Phase::Starting);
     let cell = held.borrow_mut().take().expect("the stop ran");
     assert_eq!(*cell, Some(starting), "the cell took no parked status");
+}
+
+#[test]
+fn a_no_holder_restart_whose_stop_is_unproven_runs_no_park_and_publishes_no_refusal() {
+    let world = unheld();
+    let link: &'static Link = Box::leak(Box::default());
+    let holder = *inputs().holder();
+    let drive = Drive {
+        unproven: true,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let check = restart::Check::Unheld;
+    assert_eq!(ending.exit, Exit::Refused(Refusal::Restart(check)));
+    assert_eq!(ending.left, None, "no park behind a stop that is not proven");
+    assert!(!ran.events.contains(&"park"), "{:?}", ran.events);
+    assert!(ending.unpublished.is_none());
+    let starting = Status::idle(inputs().shard(), holder.volume, run(2), Phase::Starting);
+    assert_eq!(link.status.take(), Some(starting));
 }

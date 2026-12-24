@@ -611,7 +611,7 @@ where
                     read.is_ok_and(|(_, volume, record)| named_elsewhere(&holder, &record, &volume))
                 });
             let named = foreign || late;
-            let unheld = unheld_status(key, &exit, recovery, started).filter(|_| !named);
+            let unheld = unheld_status(key, &exit, recovery).filter(|_| !named);
             Begun::Ended(Box::new(Unbegun {
                 cause: cause.unwrap_or_else(|| Cause::Exit(exit.clone())),
                 exit,
