@@ -8,16 +8,21 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use super::binder::{BindError, BindRequest, Binder, mappings_path};
-use super::binder_tests::{ALLOWLISTED, bind_eni};
-use super::fixture::{BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, group_of, listened};
-use super::identity_tests::directory_reads;
+use super::binder_tests::{ALLOWLISTED, bind_eni, observed};
+use super::fixture::{
+    BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME, answered, group_of,
+    listened,
+};
+use super::identity::ControllerIdentity;
 use super::kind::DeviceRequest;
 use super::mappings::Mappings;
 use crate::exact_child;
+use crate::seccomp_tests::reporting;
 
 const V1: &str = VOLUME;
 pub(super) const V2: &str = "vol-0fedcba9876543210";
@@ -48,17 +53,18 @@ const OPS: [Op; 4] = [
     Op::Release(Owner::B),
 ];
 
-/// `answer` is `ok` or the name of the call's [`BindError`] variant, and `writes` holds the driver writes the
-/// call made.
+/// `answer` is `ok` or the name of the call's [`BindError`] variant, `writes` holds the driver writes the call
+/// made, and `commands` the command lines it ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Outcome {
     answer: String,
     writes: Vec<(String, String)>,
+    commands: Vec<String>,
 }
 
 impl Outcome {
     fn refused(&self, answer: &str) -> bool {
-        self.answer == answer && self.writes.is_empty()
+        self.answer == answer && self.writes.is_empty() && self.commands.is_empty()
     }
 }
 
@@ -135,12 +141,18 @@ impl World {
     }
 
     fn call(&self, op: Op, listed: bool) -> Outcome {
-        let (owner, other, volume) = match op {
-            Op::Bind(Owner::A) | Op::Release(Owner::A) => (Owner::A, Owner::B, V1),
-            Op::Bind(Owner::B) | Op::Release(Owner::B) => (Owner::B, Owner::A, V2),
+        let owner = match op {
+            Op::Bind(owner) | Op::Release(owner) => owner,
+        };
+        self.run(&self.tool(owner), op, listed)
+    }
+
+    fn run(&self, binder: &Binder<FakeKernel>, op: Op, listed: bool) -> Outcome {
+        let (other, volume) = match op {
+            Op::Bind(Owner::A) | Op::Release(Owner::A) => (Owner::B, V1),
+            Op::Bind(Owner::B) | Op::Release(Owner::B) => (Owner::A, V2),
         };
         let others: Vec<PathBuf> = listed.then(|| self.dir(other)).into_iter().collect();
-        let binder = self.tool(owner);
         let result: Result<(), BindError> = match op {
             Op::Bind(_) => {
                 let manifest = Fixture::manifest_of(&binder.host);
@@ -166,7 +178,17 @@ impl World {
         Outcome {
             answer,
             writes: binder.kernel.writes.take(),
+            commands: binder.kernel.runs.take(),
         }
+    }
+
+    fn bytes(&self, owner: Owner) -> Vec<u8> {
+        fs::read(mappings_path(&self.dir(owner))).unwrap()
+    }
+
+    fn gone(&self, owner: Owner) -> bool {
+        let found = fs::symlink_metadata(mappings_path(&self.dir(owner)));
+        found.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
     }
 
     fn release(&self, owner: Owner, listed: bool) -> Outcome {
@@ -224,12 +246,16 @@ fn released(writes: &[(String, String)]) -> Outcome {
     Outcome {
         answer: "ok".to_owned(),
         writes: writes.to_vec(),
+        commands: Vec::new(),
     }
 }
 
-fn kept(world: &World, outcome: &Outcome, listing: &str) {
-    assert!(outcome.refused("NotRecorded"), "{listing}: {outcome:?}");
-    assert_eq!(world.record(Owner::A), names(V1, X), "{listing}");
+fn kept(world: &World, before: &[u8], outcome: &Outcome, what: &str) {
+    assert!(outcome.refused("NotRecorded"), "{what}: {outcome:?}");
+    assert!(
+        world.bytes(Owner::A) == before,
+        "{what}: the record's bytes"
+    );
 }
 
 /// When the recorded address is empty, release returns `ok` and removes only the record for either value of
@@ -269,6 +295,8 @@ fn a_volume_that_returns_at_another_address_binds_behind_the_release() {
 #[test]
 fn a_release_behind_a_left_controller_restores_the_recorded_eni_and_the_volume_binds_again() {
     let mut world = World::new();
+    let recorded = format!("sys/bus/pci/devices/{ENI_BDF}/driver_override");
+    world.fixture.file(&recorded, "ena\n");
     bind_eni(&world.tool(Owner::A), Some(V1), &FakeMetadata::new()).unwrap();
     assert_eq!(
         world.driver(ENI_BDF).as_deref(),
@@ -282,9 +310,25 @@ fn a_release_behind_a_left_controller_restores_the_recorded_eni_and_the_volume_b
     assert!(!outcome.writes.is_empty(), "the release wrote for the ENI");
     assert!(outcome.writes.iter().all(on_eni), "{:?}", outcome.writes);
     assert_eq!(
-        (world.driver(ENI_BDF), world.record(Owner::A)),
-        (Some("ena".to_owned()), None)
+        observed(&world.fixture, ENI_BDF),
+        (Some("ena".to_owned()), Some("ena".to_owned())),
+        "the ENI's driver and its recorded override"
     );
+    assert_eq!(
+        outcome.commands,
+        [
+            "ip -o link show",
+            "ip link set dev if6 mtu 9001",
+            "ip link set dev if6 up",
+            "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
+            ROUTE_READ[0],
+            ROUTE_READ[1],
+            ROUTE_READ[2],
+            "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
+        ],
+        "the release's replay of the ENI's network state"
+    );
+    assert!(world.gone(Owner::A), "the record is removed");
     world.attach(V1, Z);
     world.bound(Owner::A, true);
     assert_eq!(
@@ -298,7 +342,8 @@ fn covered_listing_keeps_the_record(release: impl Fn(&World) -> Outcome) {
     world.fixture.mounts(&format!(
         "{ROOT}{SYSFS}tmpfs /sys/bus/pci/devices tmpfs rw 0 0\n"
     ));
-    kept(&world, &release(&world), "a covered listing");
+    let before = world.bytes(Owner::A);
+    kept(&world, &before, &release(&world), "a covered listing");
 }
 
 /// A mount over the listing of PCI functions hides the kernel's entries, so the release answers `NotRecorded`
@@ -341,9 +386,10 @@ fn a_release_keeps_the_record_where_the_listing_of_pci_functions_cannot_be_read_
 fn unread_listing_keeps_the_record() {
     let world = World::detached(true);
     let listing = fs::canonicalize(world.fixture.host.sys.join("bus/pci/devices")).unwrap();
+    let before = world.bytes(Owner::A);
     let mut reads = 0;
     let outcome = listened(
-        &directory_reads(libc::SECCOMP_RET_USER_NOTIF),
+        &reporting(&[libc::SYS_getdents64]),
         || world.release(Owner::A, true),
         |call| {
             let opened = fs::read_link(format!("/proc/self/fd/{}", call.args[0])).ok();
@@ -358,12 +404,102 @@ fn unread_listing_keeps_the_record() {
         reads, 2,
         "premise: the listing's first read returned its entries and its second failed"
     );
-    kept(&world, &outcome, "a listing whose read fails");
+    kept(&world, &before, &outcome, "a listing whose read fails");
     assert_eq!(
         world.release(Owner::A, true),
         released(&[]),
         "the same release on a thread that reads the listing to its end"
     );
+    assert!(world.gone(Owner::A), "the record is removed");
+}
+
+#[test]
+fn a_release_keeps_the_record_where_the_listing_omits_a_function_that_stands() {
+    exact_child::run(
+        "bind::attachment_change_tests::a_release_keeps_the_record_where_the_listing_omits_a_function_that_stands",
+        CHILD_DEADLINE,
+        omitted_function_keeps_the_record,
+    );
+}
+
+fn omitted_function_keeps_the_record() {
+    let world = World::new();
+    world.bound(Owner::A, true);
+    let changed = format!("sys/bus/pci/devices/{X}/device");
+    world.fixture.file(&changed, "0x0011\n");
+    let listing = fs::canonicalize(world.fixture.host.sys.join("bus/pci/devices")).unwrap();
+    let before = world.bytes(Owner::A);
+    let mut reads = 0;
+    let outcome = answered(
+        &reporting(&[libc::SYS_getdents64]),
+        || world.release(Owner::A, true),
+        |call| {
+            let opened = fs::read_link(format!("/proc/self/fd/{}", call.args[0])).ok();
+            if opened.as_deref() != Some(listing.as_path()) {
+                return None;
+            }
+            reads += 1;
+            Some(Ok(0))
+        },
+    );
+    assert_eq!(
+        reads, 1,
+        "premise: the listing's one read ended it with no entry and no error"
+    );
+    kept(&world, &before, &outcome, "a listing that omits X");
+}
+
+#[test]
+fn a_release_keeps_the_record_of_a_left_controller_whose_pair_the_host_admits_no_row_for() {
+    let mut world = World::new();
+    bind_eni(&world.tool(Owner::A), Some(V1), &FakeMetadata::new()).unwrap();
+    world.leave(X);
+    let before = world.bytes(Owner::A);
+    let other = ControllerIdentity {
+        pci: (0x1d0f, 0x0011),
+        ..ControllerIdentity::EBS
+    };
+    let mut refusing = world.tool(Owner::A);
+    refusing.host = refusing.host.expecting(other);
+    let outcome = world.run(&refusing, Op::Release(Owner::A), true);
+    kept(&world, &before, &outcome, "a pair with no identity row");
+    assert_eq!(
+        world.release(Owner::A, true).answer,
+        "ok",
+        "the same release by a host that admits the recorded pair"
+    );
+    assert!(world.gone(Owner::A), "the record is removed");
+}
+
+#[test]
+fn a_release_behind_a_left_controller_refuses_while_the_eni_s_group_is_held() {
+    let mut world = World::new();
+    bind_eni(&world.tool(Owner::A), Some(V1), &FakeMetadata::new()).unwrap();
+    world.leave(X);
+    let before = world.bytes(Owner::A);
+    world.fixture.hold(&world.group_node(ENI_BDF));
+    let held = world.release(Owner::A, true);
+    assert!(held.refused("VfioInUse"), "{held:?}");
+    assert!(world.bytes(Owner::A) == before, "the record's bytes");
+}
+
+#[test]
+fn a_failed_eni_restore_behind_a_left_controller_keeps_the_record_for_the_next_release() {
+    let mut world = World::new();
+    bind_eni(&world.tool(Owner::A), Some(V1), &FakeMetadata::new()).unwrap();
+    world.leave(X);
+    let before = world.bytes(Owner::A);
+    let failing = world.tool(Owner::A);
+    failing.kernel.fail.replace(Some("ena/bind"));
+    let failed = world.run(&failing, Op::Release(Owner::A), true);
+    assert_eq!(failed.answer, "Step", "{failed:?}");
+    assert!(world.bytes(Owner::A) == before, "the record's bytes");
+    let on_eni = |(path, value): &(String, String)| path.contains(ENI_BDF) || value == ENI_BDF;
+    let retried = world.release(Owner::A, true);
+    assert_eq!(retried.answer, "ok", "{retried:?}");
+    assert!(retried.writes.iter().all(on_eni), "{:?}", retried.writes);
+    assert_eq!(world.driver(ENI_BDF).as_deref(), Some("ena"));
+    assert!(world.gone(Owner::A), "the record is removed");
 }
 
 fn two_records_of_one_address() -> World {
@@ -428,9 +564,10 @@ fn a_release_of_an_earlier_boot_s_record_keeps_it_where_the_controller_left() {
     let world = World::detached(true);
     let boot = "proc/sys/kernel/random/boot_id";
     world.fixture.file(boot, &format!("{LATER_BOOT}\n"));
+    let before = world.bytes(Owner::A);
     let outcome = world.release(Owner::A, true);
     assert!(outcome.refused("EarlierBoot"), "{outcome:?}");
-    assert_eq!(world.record(Owner::A), names(V1, X));
+    assert!(world.bytes(Owner::A) == before, "the record's bytes");
 }
 
 /// When the recorded ENI's PCI function leaves and the controller remains on the host, `release` retains
@@ -440,6 +577,7 @@ fn a_release_keeps_the_record_where_the_recorded_eni_left() {
     let world = World::new();
     bind_eni(&world.tool(Owner::A), Some(V1), &FakeMetadata::new()).unwrap();
     fs::remove_dir_all(world.fixture.host.pci(ENI_BDF)).unwrap();
+    let before = world.bytes(Owner::A);
     let outcome = world.release(Owner::A, true);
-    kept(&world, &outcome, "an ENI that left");
+    kept(&world, &before, &outcome, "an ENI that left");
 }

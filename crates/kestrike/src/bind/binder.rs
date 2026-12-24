@@ -1954,7 +1954,7 @@ impl<K: Kernel> Binder<K> {
             });
             if !self.host.pci_id(bdf).is_some_and(|id| ids.contains(&id)) || !driver_ok {
                 let controller = mappings.nvme.as_ref().is_some_and(|n| &n.bdf == bdf);
-                if controller && self.host.function_left(bdf) {
+                if controller && !ids.is_empty() && self.host.function_left(bdf) {
                     left = true;
                     continue;
                 }

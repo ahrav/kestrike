@@ -616,7 +616,15 @@ impl Host {
         let read = listing.rest(&mut records, |name| {
             listed |= name.to_bytes() == bdf.as_bytes();
         });
-        if read.is_err() || listed || !Self::names_opened(&devices, &at_open) {
+        if read.is_err() || listed {
+            return false;
+        }
+        let Ok(name) = CString::new(bdf) else {
+            return false;
+        };
+        let absent = (listing.entry_stat_of(&name))
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        if !absent || !Self::names_opened(&devices, &at_open) {
             return false;
         }
         let Some(Ok(held)) = self.held_sysfs(&mounts, &devices) else {

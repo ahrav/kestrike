@@ -10016,9 +10016,9 @@ fn the_controller_scan_refuses_an_entry_that_fails_to_read_behind_a_good_one() {
     );
 }
 
-/// `directory_reads` builds a seccomp filter that returns `action` for every `getdents64` call and allows
-/// every other call.
-pub(super) fn directory_reads(action: u32) -> [libc::sock_filter; 4] {
+/// Installs a seccomp filter that returns `EIO` for every `getdents64` call of the calling thread, so a directory
+/// the thread opens yields a failed read. The filter lasts for the thread's life.
+fn fail_directory_reads() {
     let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
         code: code as u16,
         jt,
@@ -10026,7 +10026,7 @@ pub(super) fn directory_reads(action: u32) -> [libc::sock_filter; 4] {
         k,
     };
     // The system call's number is the first word of `seccomp_data`.
-    [
+    let filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
         statement(
             libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
@@ -10034,14 +10034,8 @@ pub(super) fn directory_reads(action: u32) -> [libc::sock_filter; 4] {
             libc::SYS_getdents64 as u32,
         ),
         statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, 0, action),
-    ]
-}
-
-/// Installs a seccomp filter that returns `EIO` for every `getdents64` call of the calling thread, so a directory
-/// the thread opens yields a failed read. The filter lasts for the thread's life.
-fn fail_directory_reads() {
-    let filter = directory_reads(libc::SECCOMP_RET_ERRNO | libc::EIO as u32);
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO | libc::EIO as u32),
+    ];
     crate::seccomp::install(&filter, 0);
 }
 
