@@ -72,6 +72,9 @@ const UNWOUND_READY: &str = "native::hosted_tests::a_served_start_in_reach_whose
 const CONTAINED: &str = "native::hosted_tests::a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it";
 const DEADLINE: Duration = Duration::from_secs(60);
 
+/// The time inside which a start that returned would have told its return, for a case that holds that none came behind a park.
+const UNRETURNED: Duration = Duration::from_millis(200);
+
 /// The scripted network function's command register as the fixture makes it, which is how the environment's probe leaves a function: memory decoding, bus-master enable and interrupt disable.
 pub(super) const LIVE: u16 = 0x0406;
 /// Bus-master enable in the command register.
@@ -1158,7 +1161,7 @@ fn a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stop
 )]
 #[test]
 fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() {
-    crate::exact_child::run(CONTAINED, DEADLINE, || {
+    crate::exact_child::run_in_scratch(CONTAINED, DEADLINE, || {
         let state = scratch("contained");
         let (kind, words) = start_of("start-fail", &state, UNROUTED);
         // The program's own supervisor, which parks the thread that asks it to contain.
@@ -1166,6 +1169,7 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
         let scene = Arc::new(Scene::default());
         let function = Arc::new(OnceLock::new());
         let (told, parked) = mpsc::channel();
+        let returns = told.clone();
         let prepare = {
             let (scene, function) = (Arc::clone(&scene), Arc::clone(&function));
             move |process: &Process| {
@@ -1175,7 +1179,7 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
                 let _ = function.set(process.function_dir());
                 // This closure runs on the polling thread, where the supervisor's park writes its notice.
                 crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
-                    let _ = told.send(why.to_owned());
+                    let _ = told.send(Some(why.to_owned()));
                 })));
                 Hooks {
                     supervisor: Some(parking),
@@ -1202,12 +1206,18 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
                 state: &directory,
                 mappings: &inventory,
             };
-            hosted_started(given, prepare, &read, |_, _| Ok(()));
+            // A RETURN IS WITNESSED AS A RETURN: the start's result is bound, its return told, and only then dropped.
+            let ran = hosted_started(given, prepare, &read, |_, _| Ok(()));
+            let _ = returns.send(None);
+            drop(ran);
         });
         let notice = parked.recv_timeout(DEADLINE);
         let contained = "a stop of the client's dataplane stayed unproven or passed its deadline";
-        assert_eq!(notice.as_deref(), Ok(contained), "the supervisor's park");
-        assert!(!start.is_finished(), "the start returned from containment");
+        let contained = Some(contained.to_owned());
+        assert_eq!(notice, Ok(contained), "the supervisor's park");
+        let returned = parked.recv_timeout(UNRETURNED);
+        let waiting = Err(mpsc::RecvTimeoutError::Timeout);
+        assert_eq!(returned, waiting, "the start returned from containment");
         assert!(!state.join("end").exists(), "a contained start has no end");
         assert_eq!(scene.clears(), 0, "the bring-up's call has not returned");
         let function = function.get().expect("the stages stand");
