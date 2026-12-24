@@ -3048,7 +3048,9 @@ fn the_wait_keeps_its_standing_entry_until_its_local_check_refuses_on_three_view
     let registry = own_holds();
     let link = super::Link::default();
     let now = Cell::new(0);
-    let refusal = |period: u32| matches!(period, 2 | 3 | 6..=9).then_some(Local::Unreadable);
+    let armed = store.clone();
+    let refusal =
+        |period: u32| matches!(period, 2 | 3 | 5 | 7 | 8 | 10).then_some(Local::Unreadable);
     let run = Standby {
         link: Some(&link),
         refusal: &refusal,
@@ -3062,8 +3064,10 @@ fn the_wait_keeps_its_standing_entry_until_its_local_check_refuses_on_three_view
             now.set(u64::from(period) * 10);
             let entry = link.status.take().and_then(|status| status.entry);
             published.extend(entry.map(|entry| (entry.role, entry.recovery.check)));
-            if period == PERIODS {
-                stop.store(true, Ordering::Release);
+            match period {
+                4 => armed.schedule(Arm::Unavailable),
+                PERIODS => stop.store(true, Ordering::Release),
+                _ => {}
             }
             None
         },
@@ -3071,11 +3075,12 @@ fn the_wait_keeps_its_standing_entry_until_its_local_check_refuses_on_three_view
     );
     let standing = (Some(RecordedRole::Standby), None);
     let refusing = (Some(RecordedRole::Unrecorded), Some(RecoveryCheck::Local));
-    let mut expected = [standing; 11];
-    expected[7..9].fill(refusing);
-    assert_eq!(published, expected);
-    assert_eq!((stood.exit, stood.locals), (Some(Exit::Stopped), 11));
-    assert_eq!((stood.calls.len(), stood.device), (22, "unconnected"));
+    let mut expected = [standing; 10];
+    expected[3] = refusing;
+    assert_eq!(published, expected, "periods 1 to 3 and 5 to 11");
+    assert_eq!(stood.period(4), &two_reads()[..1], "the failed role read");
+    assert_eq!((stood.exit, stood.locals), (Some(Exit::Stopped), 10));
+    assert_eq!((stood.calls.len(), stood.device), (21, "unconnected"));
     assert!(writes(&stood.calls).is_empty());
     assert!(commands(&registry).is_empty());
     assert_eq!(stood.recovery.attempts, Some(0));
@@ -3085,7 +3090,7 @@ fn the_wait_keeps_its_standing_entry_until_its_local_check_refuses_on_three_view
 fn a_wait_entered_once_in_each_view_period_counts_its_refusals_across_the_calls() {
     use crate::failover::report::{RecordedRole, RecoveryStatus};
     use crate::failover::restart::Local;
-    let store = store(shard_record(), with_c());
+    let store = store(shard_record(), with_c_and_b());
     let registry = own_holds();
     let link = super::Link::default();
     let now = Cell::new(0);
@@ -3097,7 +3102,7 @@ fn a_wait_entered_once_in_each_view_period_counts_its_refusals_across_the_calls(
             link: Some(&link),
             refusal: &refusal,
             found,
-            ..standby(c_host(), c_record(), &registry, &now)
+            ..standby(b_host(), stored_b().0.unwrap(), &registry, &now)
         };
         let stood = stood(
             &store,
@@ -3111,9 +3116,50 @@ fn a_wait_entered_once_in_each_view_period_counts_its_refusals_across_the_calls(
         assert_eq!((stood.exit, stood.locals), (Some(Exit::Stopped), 1));
         found = stood.status;
         let entry = link.status.take().and_then(|status| status.entry);
-        published.push(entry.and_then(|entry| entry.role));
+        published.push(entry.map(|entry| (entry.role, entry.named)));
     }
     let (standby, unrecorded) = (RecordedRole::Standby, RecordedRole::Unrecorded);
-    let expected = [standby, standby, unrecorded, standby].map(Some);
-    assert_eq!(published, expected);
+    let expected =
+        [standby, standby, unrecorded, standby].map(|role| Some((Some(role), Some(false))));
+    assert_eq!(
+        published, expected,
+        "an enrolled host the record does not name"
+    );
+}
+
+#[test]
+fn a_local_check_that_unwinds_ends_the_wait_with_the_unwound_rerun() {
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let now = Cell::new(0);
+    let run = Standby {
+        refusal: &|_| panic!("the local source unwinds"),
+        ..standby(c_host(), c_record(), &registry, &now)
+    };
+    let stood = stood(&store, &run, &mut |_, _| None, &no_persist);
+    assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Unwound)));
+    assert_eq!((stood.periods, stood.locals), (1, 1));
+    assert_eq!((stood.device, stood.status.refusals()), ("unconnected", 0));
+    assert!(writes(&stood.calls).is_empty());
+}
+
+#[test]
+fn a_nomination_starts_its_takeover_ahead_of_any_local_check_of_the_wait() {
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let now = Cell::new(999);
+    let slow = |_| {
+        now.set(now.get() + 10);
+        None
+    };
+    let run = Standby {
+        refusal: &slow,
+        ..standby(c_host(), c_record(), &registry, &now)
+    };
+    let stood = stood(&store, &run, &mut |_, _| Some(witness), &no_persist);
+    assert_eq!(witness.until_us, 1_000);
+    assert_eq!((stood.exit, stood.periods, stood.locals), (None, 1, 1));
+    assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
 }

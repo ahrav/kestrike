@@ -1040,11 +1040,23 @@ where
     };
     // A takeover's refusal that ends the incarnation leaves the wait as its exit with the refusal's class.
     let act = |read: Surveyed, client: &mut Client<S, L>| {
+        let arrived = match &read {
+            Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_some() => {
+                witness()
+            }
+            _ => None,
+        };
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
             let attempt = recovery.takeover(now());
-            let checked =
-                recorded(&holder, volume, shard).then(|| restart::bound(&holder, local, volume));
-            let refused = recovery.checked(matches!(checked, Some(Err(_)))) >= LOCAL_REFUSALS;
+            let refusals = match (arrived.is_some(), recorded(&holder, volume, shard)) {
+                (true, _) => recovery.refusals(),
+                (false, false) => recovery.checked(false),
+                (false, true) => match contain(|| restart::bound(&holder, local, volume)) {
+                    Ok(checked) => recovery.checked(checked.is_err()),
+                    Err(_) => return Some(Err(Exit::Rerun(Rerun::Unwound))),
+                },
+            };
+            let refused = refusals >= LOCAL_REFUSALS;
             let records = (volume, shard);
             let standing = standing((&holder, inputs.shard(), run), records, attempt, refused);
             publisher.publish(standing, now());
@@ -1074,13 +1086,19 @@ where
             Ok((Role::Unnamed, ..)) => None,
             Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_none() => None,
             Ok((Role::Standby { .. }, volume, _)) => {
-                let witness = witness()?;
+                let witness = arrived?;
                 let peers = inputs::peers(&holder, &volume, instance)?;
                 let accepted_us = now();
                 let takeover = inputs::takeover(inputs, &peers, &witness, accepted_us)?;
                 recovery.start_takeover(witness.target, accepted_us);
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
-                match contain(|| takeover.run(client, local, &mut fencer)) {
+                let ran = contain(|| takeover.run(client, local, &mut fencer));
+                if let Ok(Err(refused)) = &ran
+                    && matches!(refused.check, crate::failover::takeover::Check::Local(_))
+                {
+                    recovery.checked(true);
+                }
+                match ran {
                     Ok(Ok(restarted)) => Some(Ok(Ok(restarted))),
                     Ok(Err(refused)) => match takeover.next(&refused) {
                         // The wait goes on, so the refusal ends its attempt here; the others end in `finish`.

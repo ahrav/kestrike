@@ -76,6 +76,10 @@ impl RecoveryStatus {
         self.refusals
     }
 
+    pub fn refusals(&self) -> u32 {
+        self.refusals
+    }
+
     /// A start while an attempt runs replaces that attempt, which stays counted. A start clears the cold-fallback
     /// record once [`RecoveryStatus::acknowledge`] took an entry that reports the record.
     pub fn start(&mut self, kind: RecoveryKind, now_us: u64) {
