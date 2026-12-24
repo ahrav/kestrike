@@ -150,6 +150,23 @@ pub(super) fn awaited(paths: &[PathBuf], stop: &OnceLock<&'static str>) {
 }
 
 #[test]
+fn a_start_refuses_an_archive_whose_revision_passes_the_bound_of_a_finding_s_record() {
+    let _processes = processes();
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let mut worker = worker(&case, "worker.sh", PASSING, COPYING);
+    let locked = claim(&plan.root).unwrap();
+    for (length, admitted) in [(64, true), (65, false)] {
+        worker.provenance.revision = Text::new(&"a".repeat(length)).unwrap();
+        let number = opened(&plan, &worker, PEN, &locked).map(|session| session.number);
+        match admitted {
+            true => assert_eq!(number.unwrap(), 0),
+            false => assert!(matches!(number, Err(Error::Rejected(_))), "{number:?}"),
+        }
+    }
+}
+
+#[test]
 fn a_start_reads_the_record_of_the_directory_its_claim_holds() {
     let _processes = processes();
     let case = Case::new();
@@ -1058,6 +1075,7 @@ fn a_killed_runs_number_is_not_taken_again() {
     let last = Last {
         run: 1,
         build: build(),
+        refused: Vec::new(),
     };
     assert_eq!((stored.next, stored.last), (2, Some(last)));
 }
@@ -1104,12 +1122,28 @@ fn an_unreadable_record_holds_the_start_and_stays() {
     std::fs::write(&path, &padded).unwrap();
     assert!(status(&plan.root).unwrap().is_some());
     padded.push(b' ');
+    let refusing = |build: String, refused: &str| {
+        let last = format!(r#"{{"run": 0, "build": "{build}", "refused": [{refused}]}}"#);
+        format!(r#"{{"next": 1, "failed_merges": 0, "last": {last}}}"#).into_bytes()
+    };
+    let last = |build: String| refusing(build, "");
+    for refused in ["", r#""w0", "merge", "0""#] {
+        std::fs::write(&path, refusing("b".repeat(64), refused)).unwrap();
+        assert!(status(&plan.root).unwrap().is_some(), "{refused}");
+    }
     let expected = |found: &Result<u64, Error>, oversized: bool| match found {
         Err(Error::Unreadable(crate::store::Unreadable::Oversize)) => oversized,
         Err(Error::Held(_)) => !oversized,
         _ => false,
     };
-    for (bytes, oversized) in [(b"{\"next\": -1}".to_vec(), false), (padded, true)] {
+    for (bytes, oversized) in [
+        (b"{\"next\": -1}".to_vec(), false),
+        (last("b".repeat(63)), false),
+        (refusing("b".repeat(64), r#""w00""#), false),
+        (refusing("b".repeat(64), r#""1""#), false),
+        (refusing("b".repeat(64), r#""merge", "merge""#), false),
+        (padded, true),
+    ] {
         std::fs::write(&path, &bytes).unwrap();
         let refused = started(&plan, &worker, PEN, &locked).map(|session| session.number);
         assert!(expected(&refused, oversized), "{refused:?}");
@@ -1146,11 +1180,165 @@ fn the_status_reads_fuzz_json_and_writes_nothing_while_a_run_holds_the_root() {
         status(&root).unwrap(),
         Some(json!({
             "next": 7, "failed_merges": 2, "last": null, "alarm": false, "keys": {},
-            "control": {"caught": 0, "missed": 0},
+            "control": {"caught": 0, "missed": 0}, "runs": [],
         }))
     );
     assert_eq!(snapshot(&root), before);
     assert_eq!(inode(&root.join("fuzz.json")), record_inode);
+}
+
+fn recorded(case: &Case, record: &Record) -> PathBuf {
+    let root = case.root.join("fuzz");
+    let locked = claim(&root).unwrap();
+    store(locked.dir(), record).unwrap();
+    std::fs::create_dir(root.join("runs")).unwrap();
+    root
+}
+
+/// For an unread `run.json`, status reports the run number,
+/// `record: "unread"`, and the reason. `keys` counts worker failures by
+/// key.
+#[test]
+fn the_status_lists_each_kept_run_by_its_record() {
+    let case = Case::new();
+    let root = recorded(&case, &Record::default());
+    let runs = root.join("runs");
+    let write = |number: &str, text: &str| {
+        std::fs::create_dir(runs.join(number)).unwrap();
+        std::fs::write(runs.join(number).join("run.json"), text).unwrap();
+    };
+    write(
+        "3",
+        r#"{"ended": 30, "ending": "deadline", "failed": 0, "merge": {"adopted": true},
+            "workers": [{"key": null, "rerun": null}], "seconds": 60}"#,
+    );
+    write(
+        "4",
+        r#"{"ended": 40, "ending": "failed workers", "failed": 4, "merge": null,
+            "workers": [{"key": "b", "rerun": null}, {"key": "a", "rerun": null},
+                        {"key": null, "rerun": null}, {"key": "b", "rerun": "unreproduced"},
+                        {"key": "b", "rerun": null}]}"#,
+    );
+    std::fs::create_dir(runs.join("5")).unwrap();
+    write(
+        "6",
+        r#"{"ended": "x", "ending": "deadline", "failed": 0, "workers": []}"#,
+    );
+    write("7", r#"{"ended": 70, "ending": "deadline", "workers": []}"#);
+    std::fs::create_dir_all(runs.join("8/run.json")).unwrap();
+    write(
+        "9",
+        r#"{"ended": 90, "ending": "deadline", "failed": 0, "merge": {"adopted": false},
+                   "workers": []}"#,
+    );
+    for other in ["x", "07", "+1"] {
+        write(other, "{}");
+    }
+    std::fs::write(runs.join("10"), "{}").unwrap();
+    let before = snapshot(&root);
+    let status = status(&root).unwrap().unwrap();
+    let listed = status["runs"].as_array().unwrap();
+    assert_eq!(
+        listed[..3],
+        [
+            json!({"run": 3, "ended": 30, "ending": "deadline", "failed": 0, "merge": true,
+                   "keys": {}}),
+            json!({"run": 4, "ended": 40, "ending": "failed workers", "failed": 4,
+                   "merge": null,
+                   "keys": {"a": {"failures": 1, "rerun": null},
+                            "b": {"failures": 3, "rerun": "unreproduced"}}}),
+            json!({"run": 5, "record": "absent"}),
+        ]
+    );
+    let unread = |entry: &Value, number: u64, reason: &str| {
+        assert_eq!(entry["run"], number);
+        assert_eq!(entry["record"], "unread");
+        let found = entry["reason"].as_str().unwrap();
+        assert!(found.contains(reason), "{found}");
+        assert_eq!(entry.as_object().unwrap().len(), 3, "{entry}");
+    };
+    unread(&listed[3], 6, "expected u64");
+    unread(&listed[4], 7, "missing field `failed`");
+    unread(&listed[5], 8, "no regular file");
+    assert_eq!(
+        listed[6],
+        json!({"run": 9, "ended": 90, "ending": "deadline", "failed": 0, "merge": false,
+               "keys": {}})
+    );
+    assert_eq!(listed.len(), 7);
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_run_record_that_lacks_a_member_reads_unread() {
+    let case = Case::new();
+    let root = recorded(&case, &Record::default());
+    let runs = root.join("runs");
+    let whole = json!({"ended": 10, "ending": "deadline", "failed": 1, "merge": null,
+                       "workers": [{"key": "a", "rerun": null}]});
+    let mut lacking = [whole.clone(), whole.clone(), whole.clone()];
+    lacking[0].as_object_mut().unwrap().remove("merge");
+    lacking[1]["workers"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("key");
+    lacking[2]["workers"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("rerun");
+    for (number, record) in [&whole].into_iter().chain(&lacking).enumerate() {
+        let run = runs.join(number.to_string());
+        std::fs::create_dir(&run).unwrap();
+        std::fs::write(run.join("run.json"), record.to_string()).unwrap();
+    }
+    let status = status(&root).unwrap().unwrap();
+    let listed = status["runs"].as_array().unwrap();
+    assert_eq!(
+        listed[0],
+        json!({"run": 0, "ended": 10, "ending": "deadline", "failed": 1, "merge": null,
+               "keys": {"a": {"failures": 1, "rerun": null}}})
+    );
+    for (entry, member) in listed[1..].iter().zip(["merge", "key", "rerun"]) {
+        assert_eq!(entry["record"], "unread", "{entry}");
+        let reason = entry["reason"].as_str().unwrap();
+        assert!(
+            reason.contains(&format!("missing field `{member}`")),
+            "{reason}"
+        );
+    }
+    assert_eq!(listed.len(), 4);
+}
+
+/// Status lists runs in ascending numeric order.
+#[test]
+fn the_status_lists_the_runs_a_root_keeps() {
+    let case = Case::new();
+    let root = recorded(&case, &Record::default());
+    let made = u64::try_from(RUNS_KEPT).unwrap() + 2;
+    for number in 0..made {
+        std::fs::create_dir(root.join("runs").join(number.to_string())).unwrap();
+    }
+    let status = status(&root).unwrap().unwrap();
+    let listed: Vec<u64> = status["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            assert_eq!(entry["record"], "absent");
+            entry["run"].as_u64().unwrap()
+        })
+        .collect();
+    assert_eq!(listed, (2..made).collect::<Vec<u64>>());
+}
+
+#[test]
+fn a_runs_entry_that_is_no_directory_holds_the_status() {
+    let case = Case::new();
+    let root = recorded(&case, &Record::default());
+    std::fs::remove_dir(root.join("runs")).unwrap();
+    std::fs::write(root.join("runs"), "").unwrap();
+    let held = status(&root);
+    assert!(matches!(held, Err(Error::Held(_))), "{held:?}");
 }
 
 /// A merge that exited with `code` and left the cause `cause`.
