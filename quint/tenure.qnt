@@ -46,7 +46,8 @@
 /// A same-host restart (`restart: true` processes) reaches its fencing boundary (FB) only through the sequence: read
 /// the records (`restartRecords`, which starts only while the host's newest attach is live with its pair recorded,
 /// the enrolled own pair of Rust's step 2), wait for controller ready (`restartReady`, blocked while a write of the ended
-/// incarnation is card-held), Report #1 (`restartReport1`, refusing unless the own pair holds or a recorded pair of
+/// incarnation is card-held or a decided ended-key preempt of the restart's host stands, READY-COVERS-RECLAIM),
+/// Report #1 (`restartReport1`, refusing unless the own pair holds or a recorded pair of
 /// another host holds), the `E` bump conditioned on the records read (`restartBump`, then `decide` and `reply`), the
 /// self Preempt-and-Abort (`restartPreempt`, which aborts the ended incarnation's outstanding writes, or returns
 /// success while unregistering its caller, which in either form ends the registration of a registered caller that
@@ -114,7 +115,11 @@
 /// the owner past its FB removes an ended key that does not hold by a Preempt with no abort, whose next Report is its
 /// only receipt (D17), and drops the pair after a Report of its own tenure showed the key absent with no Register of
 /// that key since; the reconciler detaches an entry with
-/// no pair and marks it gone after clean listings. A standby registers at its takeover (D18). The owner's poll reads
+/// no pair and marks it gone after clean listings. A standby registers at its takeover (D18).
+/// READY-COVERS-RECLAIM: the ready wait of a host's next incarnation returns only after every request of the earlier
+/// one ended at the card, a decided ended-key preempt among them, so while one stands (`preemptStands`) no process of
+/// its issuer's host passes its ready step or registers its key: `restartReady`, the Register of `takeoverReport1`
+/// and the lineage arm's `restartRegister` wait for its landing. The owner's poll reads
 /// the listing, then the record, and admits the instances of the retained entries; an owner whose own entry the record
 /// shows ended or gone withdraws at that poll, every attempt of its host at the generation that has not ended, a
 /// takeover or restart between its request and its FB and a draining one included. `EndedAttachNeverRetires`,
@@ -584,6 +589,12 @@ module tenure {
       queued' = queued, landed' = landed, fb' = fb, recordsRead' = recordsRead, deviceActs' = deviceActs, fencing' = fencing, writes' = writes,
     }
   }
+  /// Whether a decided ended-key preempt of host `h` stands: decided under the key of an attach of `h` and not yet
+  /// landed. READY-COVERS-RECLAIM: the ready wait of `h`'s next incarnation returns only after every request of the
+  /// earlier one ended at the card, and the decided preempt is such a request, so no process of `h` passes its ready
+  /// step or registers its key while one stands. The landing is enabled in every state that holds a decided preempt,
+  /// so the wait ends at the landing.
+  def preemptStands(h: str): bool = rc.due != "" and keyHost(rc.dueBy) == h
   /// The record-named owner, serving past its FB, active or draining, drops the pair of ended entry `i` after a
   /// Report of its own tenure showed the entry's key absent with no Register of that key since. `rc.drops` records the drop with whether
   /// that absence is the current tenure's, the entry ended, the owner serving and the key unregistered. The step
@@ -1185,10 +1196,12 @@ module tenure {
       deviceActs' = deviceActs.union(Set(p)), fencing' = if (fences) fencing.union(Set(p)) else fencing, writes' = writes,
     }
   }
-  /// Step 3: the controller reports ready once no write of the ended incarnation is card-held.
+  /// Step 3: the controller reports ready once no write of the ended incarnation is card-held and no decided
+  /// ended-key preempt of the restart's host stands (READY-COVERS-RECLAIM).
   action restartReady(p: int): bool = all {
     held == 0 or (skipsDrainAfterHold and procs.keys().exists(r => r < p and procs.get(r).restart
       and procs.get(r).host == procs.get(p).host and procs.get(r).phase == "refusedDevice")),
+    procs.keys().contains(p), not(preemptStands(procs.get(p).host)),
     tick("restartReady", p), restartDevice(p, "records", "ready"),
     holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed, fb' = fb, recordsRead' = recordsRead,
     unchangedRecords, unchangedAttachments,
@@ -1310,13 +1323,16 @@ module tenure {
   /// The lineage arm's Register (D20), after the acknowledged bump of a restart whose Report #1 showed a recorded
   /// pair of another host holding: it adds the restart's own key where that Report #1 listed no registration of it
   /// (`issues`). Where the Report listed one the step issues no command, whatever the registrations are by now, and
-  /// the restart goes on to its reread.
+  /// the restart goes on to its reread. A Register the step issues waits while a decided ended-key preempt of the
+  /// restart's host stands (READY-COVERS-RECLAIM): the restart's own ready step waited for every preempt decided
+  /// before it, and one decided behind that step is a later process's of the same host.
   action restartRegister(p: int): bool = {
     val q = procs.get(p)
     val bumped = q.phase == "bumped"
     val issues = not(q.registered)
+    val waits = issues and preemptStands(q.host)
     all {
-      procs.keys().contains(p), q.restart, q.prkey != "", bumped, advance("restartRegister", p),
+      procs.keys().contains(p), q.restart, q.prkey != "", bumped, not(waits), advance("restartRegister", p),
       rc' = if (issues) withRegister(q.key) else rc,
       deviceStep(p, q.phase, "registered", q.prkey, issues),
       holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed,
@@ -1413,14 +1429,16 @@ module tenure {
   /// superseded issuer refuse with no preempt. One step stands for Rust's Report #1 and its later shard read: the
   /// issuer's acknowledged CAS precedes Report #1 and `E` only rises, so a record that names the issuer's tenure at
   /// the later read named it at Report #1 too, and `takeoverPreempt` rechecks nothing, which admits more schedules
-  /// than Rust's `Superseded` refusal at that read.
+  /// than Rust's `Superseded` refusal at that read. The step is the takeover's first device step, behind its ready
+  /// wait, so it waits while a decided ended-key preempt of the takeover's host stands (READY-COVERS-RECLAIM).
   action takeoverReport1(p: int): bool = {
     val q = procs.get(p)
     val current = rec.g == q.g and rec.owner == q.host and rec.e == q.n + 1 and liveKey(q.key)
     val recordedHolder = holding and holder != q.key and paired(holder) and keyHost(holder) != q.host
     val admitted = recordedHolder and current
+    val waits = preemptStands(q.host)
     all {
-      procs.keys().contains(p), q.takeover, q.phase == "bumped", advance("takeoverReport1", p),
+      procs.keys().contains(p), q.takeover, not(waits), q.phase == "bumped", advance("takeoverReport1", p),
       rc' = withRegister(q.key),
       procs' = procs.set(p, { ...q, phase: if (admitted) "reported" else "refused", prkey: holder }),
       deviceActs' = deviceActs.union(Set(p)), fencing' = fencing.union(Set(p)), writes' = writes,
@@ -1811,9 +1829,11 @@ module tenure {
   /// keeps a tenure this property refuses.
   val EndedOwnerKeepsNothing = ev.act == "poll" implies not(rc.endedPolls.contains((rec.owner, rec.g, rec.e)))
   /// No ended-key preempt, however late it lands, removes the registration of a live entry or moves the reservation.
-  /// The reclaim roots, which start at most three takeover processes and commit at most two takeovers, reach no
-  /// landing that moves the reservation; `witnessEndedPreemptMovesHolder` reaches one with four takeover processes,
-  /// each of which commits its takeover.
+  /// A landing moves the reservation when its issuer's key is registered and the key it names holds. In every
+  /// recorded schedule that reaches that state the named key takes the reservation by a Preempt-and-Abort of the
+  /// issuer's key, which ends the issuer's registration, and a process of the issuer's host registers that key
+  /// again ahead of the landing. READY-COVERS-RECLAIM holds that Register behind the landing, and
+  /// `witnessEndedPreemptMovesHolder` reaches the move where one of its waits is dropped.
   val EndedPreemptSparesLiveAttach = rc.spared.forall(s => not(s._2) and not(s._3))
   /// Every pair drop is the record-named owner's while it serves past its FB, active or draining, and follows the end mark and an absence
   /// a Report of that owner's tenure recorded, with the key unregistered at the drop, so the end write itself drops
@@ -1860,7 +1880,8 @@ module tenure {
   val witnessEndedPreemptRemoves = ev.act == "endedPreemptLands" and ev.id == 1
   /// An ended-key preempt lands on the holder's key and moves the reservation to its issuer: the ended key took the
   /// reservation after the preempt's decision, and a Register restored the issuer's key before the landing.
-  /// `EndedPreemptSparesLiveAttach` is false in that state.
+  /// `EndedPreemptSparesLiveAttach` is false in that state. READY-COVERS-RECLAIM holds that Register behind the
+  /// landing, so each case that reaches this state drops one of its waits.
   val witnessEndedPreemptMovesHolder = ev.act == "endedPreemptLands" and rc.spared.exists(s => s._3)
   /// An entry is marked gone, and a later entry of the same host is recorded.
   val witnessReattach = HOSTS.exists(h => entriesOf(h).exists(i => rc.attaches.get(i).state == "gone")

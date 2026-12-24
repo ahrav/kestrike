@@ -268,7 +268,7 @@
       "inputs": [
         [
           "tenure.qnt",
-          "80ae0d840dbad32a111b6222f3e99327140426974316dffda888f89e8f55e501"
+          "a98e6d125d0b66c632806eb373f87ad77f555d4bbf5929c3568ee2b423f12635"
         ],
         [
           "case.qnt",
@@ -840,7 +840,7 @@
     },
     "tenure.qnt": {
       "properties": [],
-      "sha256": "80ae0d840dbad32a111b6222f3e99327140426974316dffda888f89e8f55e501"
+      "sha256": "a98e6d125d0b66c632806eb373f87ad77f555d4bbf5929c3568ee2b423f12635"
     },
     "visit.qnt": {
       "properties": [

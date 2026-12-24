@@ -17,7 +17,7 @@ const SOURCES: Sources<'static> = Sources {
     module_path: "quint/tenure_check.py",
     module_blob: "58142041de519358e8daf0b15e22077888bfc561",
     model_path: "quint/tenure.qnt",
-    model_blob: "29c7c198df39204cba72e216f2932c93fa49ab6b",
+    model_blob: "7d0abc2fa82eebe8a542f4e3f9db25da1c4414f1",
 };
 const REPLAY: &str = include_str!("quint_tenure_replay_recorded.json");
 const TRACES: &str = "crates/kestrike/src/failover/tenure_replay_fixtures";
@@ -129,7 +129,7 @@ fn tenure_refuses_each_trace_fault_before_cargo_starts() {
     assert!(authority(record, SOURCES));
     assert_eq!(
         text(member(record, "trace_tree")),
-        "facfe18e2d911c6a3fe99f9e15edbebb368ca074"
+        "25333a722e31552613e2fe81aa511094f91b1845"
     );
     let leaf = text(member(record, "trace"));
     assert_eq!(leaf, "fresh_activates.itf.json");

@@ -169,10 +169,10 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "69fa149a902c3e443e55b3a9179be5e51b33656d76741cbaae8f01836350c70b";
+const REGISTRY_SHA256: &str = "7e26833838b61504f56944020b1fecd4ec7fc3c8a26f709b2b5518ba5107d146";
 /// `QUINT_INSTALL` is the registry's `quint.install` digest for the recorded rows.
 const QUINT_INSTALL: &str = "7e5d51b424ed8be7f29b2d930374c3b55a530a6869efca9b1f8ddec9a2fb6754";
-const ENTRIES_SHA256: &str = "029565fb065d13053a84652716c03142dfb4e91775cecdea580e81f8990f019e";
+const ENTRIES_SHA256: &str = "8bd5c6cac1ea895e9864dd19b61d70c6352cce5256f4925af253393e8f2009eb";
 /// `LOSS_MODEL` is the loss model's path and the blob it held in the tree the rows were recorded
 /// from, where it stood beside the paths of `over`.
 const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb0665177218468ee5906710bfe");
@@ -208,7 +208,7 @@ const SESSION_MODEL: (&str, &str) = (
 /// recorded rows.
 const SESSION_RUNNER: (&str, &str) = ("quint/check.py", "230d4d0529bf55b8725792539aa968c8ade51fa6");
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
-const RECORDED_SHA256: &str = "e116a09b2ced4da80bc6938db473a3584ce8c384e21db81d986332c780c085e1";
+const RECORDED_SHA256: &str = "d67cb54a2dd5eab19bda3fe768edd72b07a8f23247bfcaaa7a8f04a9a997a1a3";
 
 const START: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_START_";
 
