@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 19 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -689,19 +689,30 @@
   - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run
     (`journalctl -u kestrike-reconciler -n 50`); a `status.json` that disagrees is stale. `Regression`,
     `Checkpoint` or `Namespace`: do not start; follow [RB-store-degraded](RB-store-degraded.md#store-restore).
-    `Log`: first read the watermark's link count, `sudo stat -c %h {state_dir}/watermark`. A count above 1: a raise
+    `Log`: first read whether a mount covers the entry
+    (`findmnt -n -o SOURCE,TARGET,FSTYPE {state_dir}/watermark`). A printed line: a raise refused a path that
+    names another file than the one the service holds, a link count read by that path is the covering file's, and
+    the branch below for exit 4 with `the file watermark stands on another mount than its directory` applies,
+    with no start. No line: this does not show that no mount covered the entry, since `findmnt` reads the mount
+    table of the shell that runs it, the unit has a mount namespace of its own (`ProtectSystem=strict` and
+    `PrivateTmp=yes` in `kestrike-reconciler.service`), and a cover can be gone by the time an operator looks.
+    Read the watermark's link count, `sudo stat -c %h {state_dir}/watermark`. A count above 1: a raise
     refused the file for a second name, the disk needs no repair, and the branch below for exit 4 with
     `the watermark file has more than one hard link` applies. A count of 1: repair the disk under `{state_dir}`;
-    start once only when the original table is unchanged and
+    start once only when the original table is unchanged,
     `{state_dir}/watermark` is the file the service last wrote (no restore, snapshot or rename touched it since the
-    service started). A readable file does not show this. A lost or replaced file, or a cause you cannot confirm:
+    service started), and you have established, from the host's change record, that no mount covered the entry
+    since the service started. A readable file does not show this. Where the third condition stays open: keep the
+    unit stopped and escalate to `{escalation_owner}` with the journal's line and the reading. A lost or replaced
+    file, or a cause you cannot confirm:
     keep the unit stopped and follow [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file).
   - 4 with `the watermark file has more than one hard link`: `{state_dir}/watermark` has a second name, as `ln`,
     `cp -l` or `rsync --link-dest` gives a file. The service writes the watermark in place, which would change the
     bytes under that name too, so it refuses the file
     ([the reconciler guide](../../agents/reconciler.md#state-directory)). An exit 3 with `Log` whose file reads a
-    link count above 1 arrives here too, and its start keeps the `Log` branch's two conditions: the original table
-    is unchanged, and no restore, snapshot or rename touched the file since the service started. The refused file
+    link count above 1 arrives here too, and its start keeps the `Log` branch's three conditions: the original table
+    is unchanged, no restore, snapshot or rename touched the file since the service started, and the host's
+    change record shows that no mount covered the entry since the service started. The refused file
     decodes and holds every raise the service recorded, so it is the watermark to keep: restore nothing, run no
     `init`, and leave the entry `{state_dir}/watermark` itself as it is. Read the count
     (`sudo stat -c %h {state_dir}/watermark`) and the file's mount point
@@ -713,6 +724,27 @@
     (`sudo cp -p {state_dir}/watermark <name>`), which is a file of its own. A name inside another service's state
     directory, a name whose use you cannot establish, a listing that shows fewer names than the count, or a count
     that stays above 1: keep the unit stopped and escalate to `{escalation_owner}` with the count and the listing.
+  - 4 with `the file watermark stands on another mount than its directory`: a mount covers the entry
+    `{state_dir}/watermark`, as a bind mount of another file at that name does. A line that names a kept staging
+    entry and holds that text as its cause arrives here as well, ahead of any move of the staging entry. The
+    service refused the mounted
+    file ahead of every read, write and sync of it
+    ([the reconciler guide](../../agents/reconciler.md#state-directory)), so the mounted file and the entry
+    beneath the mount stand as they stood. The line does not show which of the two holds every raise: an earlier
+    build wrote a mounted file in place. Restore nothing and run no `init`. This step holds no unmount: read the
+    mount (`findmnt -n -o SOURCE,TARGET,FSTYPE {state_dir}/watermark`), which reads the mount table of the shell
+    that runs it and can print no line; keep the unit stopped whatever it prints and escalate to
+    `{escalation_owner}` with the journal's line and that reading.
+  - 4 with `the kernel reports no mount ID for the file watermark or for its directory`: the service compares the
+    watermark's mount with its directory's and needs a kernel that reports a mount ID, Linux 5.8 or later. Keep
+    the unit stopped and escalate to `{escalation_owner}` with the kernel release (`uname -r`).
+  - 4 with `the mount of the file watermark or of its directory could not be read`, or with that text for the
+    file `watermark.tmp`: the service did not hold the watermark, or its staged file, to its directory's mount,
+    since a read of a mount ID or the comparison of the opened file with the entry it pinned failed; the line
+    ends with that failure.
+    A line that names a kept staging entry and holds that text as its cause arrives here as well, ahead of any
+    move of the staging entry. The line shows neither a cover nor its absence. Restore nothing and run no `init`;
+    keep the unit stopped and escalate to `{escalation_owner}` with the journal's line.
   - 4 with `another process holds the directory's lock` (`StateError::Busy` in
     `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
     the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`

@@ -61,7 +61,7 @@ Each runbook starts with its title, then a header table with these rows:
 | --- | --- |
 | Owner | The owning role, a parameter. |
 | Revision | The runbook's revision, raised on every change. |
-| Status | `DRAFT` until someone other than its author rehearses it; the index entry holds the same status. |
+| Status | `DRAFT` until someone other than its author rehearses it; the index entry holds the same status. Write the cell as the plain word: `readiness check` refuses a cell that is, whole, `DRAFT`, `VERIFIED` or `VERIFIED WITH LIMITATIONS` and is not the entry's status, and compares no other cell. |
 | Outcome | The state the procedure ends in. |
 | Applies to / excludes | The conditions it covers, and the nearby ones it hands to another runbook. |
 | Entry conditions | What must hold before step 1. |
@@ -109,14 +109,18 @@ For one that links sections it is the SHA-256 of the 32-byte SHA-256 digests of
 its bytes and of each section it links, in this README's order, so each part is
 bound by itself. Where a linked section cites a production source file, the
 digest is the SHA-256 of that 32-byte digest followed, for each such file in
-path order, by its path, the section anchor and the symbol of each declaration
-`index.json` anchors in it under `sections` for a cited line the runbook
-links, each behind a NUL byte, a NUL byte and the 32-byte SHA-256 of the
-file. The entry so records those files and the declaration each linked section
-names in them as its own rehearsal met them, and reads `STALE` when one of
+path order, by its path and each pair of a section anchor and the symbol of a
+declaration `index.json` anchors in it under `sections` for a cited line the
+runbook links, the pairs in ascending order of anchor and then symbol and one
+NUL byte after the path, each anchor and each symbol, and then by the 32-byte
+SHA-256 of the file. The entry so records those files and the declaration each linked section
+names in them as the tree held them when the entry was recorded, and reads `STALE` when one of
 them changes afterwards or moves to another section. `bash scripts/tool.sh readiness digest docs/runbooks/failover/<file>`
-prints the digest of a runbook as it stands; a rehearsal record takes its
-`verified_sha256` from that command. A pass of `check` does not show that a procedure
+prints the digest of a runbook as it stands. An entry takes its
+`verified_sha256` from that command when the rehearsal is recorded, behind
+the comparison with the rehearsed commit and the header rows that
+[Recording a rehearsal](#recording-a-rehearsal) orders, so the digest is of
+the tree the entry is recorded in. A pass of `check` does not show that a procedure
 works; only a non-author rehearsal does, for the paths it lists.
 
 A runbook with an IRREVERSIBLE or HIGH-BLAST-RADIUS step, and every runbook a
@@ -183,6 +187,112 @@ only on the form it can read in full, and every other form is held:
   one line at a time, so write an alarm's id and its procedures on one line,
   as a decision row does, and write the procedures as plain inline links.
 
+### Recording a rehearsal
+
+A rehearsal enters `index.json` as an edit of its runbook's entry. Before
+that edit is committed the recorder compares the commit that will hold the
+entry with the commit the rehearsal ran against, the entry's
+`verified_revision`: the runbook, the parts of this README its digest covers
+with each source they cite, each action's source, and each file a rehearsed
+step runs, loads or hands to outside those, such as a script, a unit file, a
+data file that a rehearsed unit or script loads (an `EnvironmentFile`, for
+one) or another runbook the step delegates to, read as they read at that
+commit. The recorder stages the whole change and runs
+`git diff --cached <verified_revision>` over those files, or commits it and
+runs `git diff <verified_revision> <commit>` over them.
+`git diff <verified_revision>` with neither reads the worktree, and misses
+content that is staged and stands in no file of the worktree. `git diff`
+reads no file that stands in no tree: a deployed file that a rehearsed step
+loads, such as the reconciler's `config.json`, is compared by a version or a
+digest that the rehearsal's evidence holds, or the entry records it as a
+limitation. The recorder's
+own edit of the runbook's `Status` and `Revision` rows is the one difference
+that stands outside the comparison, and a `Revision` raised since the
+rehearsed commit is a change like any other. Every other difference has one
+of two outcomes: what changed goes back to rehearsal, or the entry records it
+as a limitation. That holds for a step, a part of this README, a source and
+such a file, and for any other change of the runbook, such as one of its
+`Global abort` row. This comparison is the recorder's and the reviewer's:
+`check` and `judge` hold the recorded digests to the tree they run in, and
+neither shows that those bytes are the ones the executor met. The entry then
+takes these members:
+
+- `status` reads `VERIFIED`, or `VERIFIED WITH LIMITATIONS` with each limit as
+  a text of `limitations`. `VERIFIED` keeps `limitations` empty. A rehearsal
+  whose `result` is not `MET` leaves the entry `DRAFT`, with the `sha256` of
+  each action null.
+- `verified_sha256` is the line `readiness digest` prints for the runbook.
+  Set the runbook's header rows `Status` and `Revision` first: the digest
+  covers those bytes, and a row set afterwards reads the entry `STALE`.
+- `verified_revision` is the 40-hex commit the rehearsal ran against. The
+  runbook's `Revision` row keeps its own number.
+- `rungs` lists `tabletop`, and beside it `isolated-live` or `game-day` where
+  the rehearsal reached that rung.
+- `paths` lists the anchors of the headings the rehearsal exercised, as the
+  page links them: the heading in lower case, each space as a hyphen and
+  every mark other than a letter, a digit, `-` and `_` left out, as
+  `step-g2-open-the-procedure`.
+- `rehearsal` holds `record_sha256`, the SHA-256 of the rehearsal record's
+  file; the handles `executor` and `author`; `date`, as YYYY-MM-DD; and
+  `result`. `MET`: the executor carried each path of `paths` to the runbook's
+  stated outcome from the runbook's text alone. `PARTIAL`: a path of `paths`
+  reached its outcome and another did not, or an answer of the author filled
+  a gap. `NOT_MET`: the rehearsal did not reach the outcome. `INVALID`: the
+  rehearsal does not count, as where its environment was not the one its rung
+  names. A run by the runbook's author is no rehearsal and enters no entry:
+  `check` refuses an entry whose executor is its author.
+- The `sha256` of each action is the SHA-256 of the file its `path` names.
+
+A page can be the file of more than one entry: `RB-blocker.md` is the file of
+six. The page states one `Status` and has one digest, so one change sets
+`status` and `verified_sha256` on every entry of that file and gives each of
+them the other members its status needs: `check` refuses an entry whose page
+states another status than the entry stores.
+
+A `MET` rehearsal that leaves a step, a branch of a step or the rollback of a
+mutating step unexercised records `VERIFIED WITH LIMITATIONS` and names each
+in `limitations`. `check` refuses an entry that reads `VERIFIED` while its
+`paths` leave out the anchor of a `### Step` heading of its file. The rule
+counts a step heading in one form: a line that opens, behind three spaces at
+most, with `### Step` and a label of letters, digits and hyphens that holds a
+digit, as `### Step G2: <name>` and `### Step P-2: <name>` do, and that
+stands outside the fenced blocks and comments `check`'s scan of the page
+reads. `check` also reads every line of the page as raw text, inside a fence,
+a comment, a quote and a list as well. A line that holds three or more `#` and
+then the word `step` in any case, with no letter and no digit between them,
+looks like a step heading. Each such line is a step heading the rule counts,
+or `check` refuses the plain `VERIFIED` entry and names the first such line by
+its number and its text. So a step written behind a quote or list marker,
+under emphasis marks, in lower case, with a label of no digit, under four or
+more `#`, or in a fence or a comment as the scan reads the page, holds the
+entry, and so do an example of a step heading inside a fence and a
+heading such as `### Step-down of a host`: write each step in the form above
+and reword any other line. A line whose word runs on, as `### Steps to take`
+does, is no such line. An entry that reads `VERIFIED WITH LIMITATIONS` lists
+the paths its rehearsal exercised and is taken over such a page, so a runbook
+whose branches one rehearsal cannot all reach stays recordable. The rule runs
+on an entry whose recorded digests still cover its files: a step added after
+the rehearsal reads the entry `STALE`. The rule reads the recorder's list of
+paths and shows no execution.
+
+The rungs differ in what the executor touches. At `tabletop` the executor
+walks each step against the runbook's text and the reports it names, says what
+each command would do and what it would read, and runs no command that reaches
+a host, a volume or the store. At `isolated-live` the executor runs each step
+as written, against hosts, volumes and a store that serve no production
+traffic and that the rehearsal alone uses. At `game-day` the executor runs
+each step as written in staging, inside a run of a package of the game-day
+catalog and against the fault that package injects. An entry lists the rungs
+its rehearsal reached; `check` takes the list as the recorder's word and reads
+no rehearsal record.
+
+`bash scripts/tool.sh readiness pin` then writes `runbooks_sha256` from the
+changed index. `check` refuses the first member it cannot take and names it.
+Behind the refusal of a `verified_revision` that is no commit, such as the
+runbook's `Revision` number, and of a `rehearsal` of other keys, such as one
+without `record_sha256`, a second line, `readiness: the runbook index: `,
+names the member at fault as a path from the index's top.
+
 ## Changing a runbook or the rows it answers
 
 - A change of an alarm row's `runbook`, `severity` or `route`, of an operator
@@ -205,7 +315,7 @@ only on the form it can read in full, and every other form is held:
   reads the entry `STALE` until a new rehearsal records its digest.
 - An index entry anchors one declaration of every Rust or Python production
   source file its runbook cites by path; a test file needs no anchor. The
-  anchor's digest covers the whole file, so after a rehearsal a change
+  anchor's digest covers the whole file, so after the entry is recorded a change
   anywhere in a cited source reads the entry `STALE`. `check` anchors no other
   file type: a change of the reconciler's unit file
   `crates/kestrike-reconciler/kestrike-reconciler.service` revises
@@ -459,7 +569,7 @@ escalation owner.
 
 The commands print `pk:` and the key they read, then `ver:`, then the
 decoder's `key:` line, its `format:` line,
-the format version the value carries, and the record's fields one a line, each
+the format version the value carries, and labeled lines for the record's fields, each
 under its name: volumes and instances by their IDs, hosts by their fleet
 numbers. `kestrike-record --help` lists each kind's lines. A shard record
 prints `shard:`, `generation:` (`g`), `active:`, `owner:`, `attempts:` (`E`),

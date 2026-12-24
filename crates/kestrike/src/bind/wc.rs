@@ -32,7 +32,7 @@
 use std::fmt;
 use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -44,7 +44,7 @@ use super::identity::Mounts;
 use super::joined_threads::joined;
 
 /// The VFIO modules on the path that maps a device's BARs for user space.
-const VFIO_MODULES: [&str; 3] = ["vfio", "vfio_pci_core", "vfio_pci"];
+pub const VFIO_MODULES: [&str; 3] = ["vfio", "vfio_pci_core", "vfio_pci"];
 const VFIO_UNSET: [&str; 2] = ["CONFIG_IOMMUFD", "CONFIG_VFIO_DEVICE_CDEV"];
 /// The backend each VFIO mode needs: Type1, built in or as a module, with a
 /// guest IOMMU; no-IOMMU, built in, without one.
@@ -137,6 +137,7 @@ impl std::error::Error for WcError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManifestStep {
     Open,
+    Fstatfs,
     Fstat,
     Read,
 }
@@ -145,6 +146,7 @@ impl fmt::Display for ManifestStep {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Open => "open",
+            Self::Fstatfs => "fstatfs",
             Self::Fstat => "fstat",
             Self::Read => "read",
         })
@@ -288,9 +290,7 @@ impl WcManifest {
         })
     }
 
-    /// Reads and parses the manifest at `path` through one descriptor opened
-    /// with `O_NOFOLLOW`, so the bytes parsed are the bytes of the file whose
-    /// owner and mode were checked.
+    /// `read` requires `path` to name a regular file.
     ///
     /// # Errors
     ///
@@ -300,17 +300,20 @@ impl WcManifest {
     /// permission, `owner` for an owner other than root; else as
     /// [`parse`](Self::parse).
     pub fn read(path: &Path) -> Result<Self, WcError> {
+        use std::os::fd::AsFd;
         let failed = |step| {
             move |error: io::Error| WcError::ManifestFile {
                 step,
                 kind: error.kind(),
             }
         };
-        let mut file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
+        let mut file = super::held_directory::HeldDirectory::regular_at(path, false)
             .map_err(failed(ManifestStep::Open))?;
+        let kind =
+            super::binder::file_system_type(file.as_fd()).map_err(failed(ManifestStep::Fstatfs))?;
+        if !super::local_fs::local(kind) {
+            return Err(WcError::Manifest("file system"));
+        }
         let meta = file.metadata().map_err(failed(ManifestStep::Fstat))?;
         if meta.mode() & 0o022 != 0 {
             return Err(WcError::Manifest("mode"));

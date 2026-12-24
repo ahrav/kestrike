@@ -75,10 +75,26 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
     let rules = [
         "A bind records `patch` in the mappings file as `wc.patch`, the dataplane's startup report carries it on its `wc` line, and the deployment that approves the modules names it; the host checks read `kernel`, `config_sha256` and the `module=` lines, and a manifest that differs in `patch` alone gets the same answer from each of them.",
         "The tool gives `patch` no meaning: it takes any text of that form and compares it with nothing on the host, so a deployment whose kernel carries no patch revision still writes the line, with a label of its own.",
+        "among the controllers on the kernel's `nvme` driver, and refuses with `identity: not-found` where none of them reports it, as where the volume is not attached, where the serial looked up is another than the one its controller reports, or where its controller is bound to another driver, as a bind under another state directory leaves it on `vfio-pci`.",
+        "a record of another format than this build writes (`Mappings(Version)`), at a release and, for the record of an `--other-state-dir`, at a bind as well; a record of another instance or of another boot at a release (`Mappings(Instance)`, `Mappings(Boot)`);",
+        "A state directory on a file system that a reboot clears, as a tmpfs is, loses its record with the reboot. A state directory on persistent storage keeps the record through a reboot: the record then names a bind of an earlier boot, a bind in that directory refuses with `AlreadyBound`, and a release of it refuses with `Mappings(Boot)` before any driver write and keeps the record.",
+        "`AlreadyBound: a mappings record exists in \"<state-dir>\"; the requested bind of volume \"<volume>\" was not performed`",
+        "`Request`: an ENI bind names more than 65,535 peers.",
+        "of `override`, `unbind`, `bind`, `restore`, `mappings` and `network`",
+        "`namespace`, `nsid`, `queue/logical_block_size`, `serial` or `size`, or its PCI function's `driver_override`, is missing or malformed.",
+        "the metadata's `mac`, `device-number`, `network-card`, `local-ipv4s` or `subnet-ipv4-cidr-block`, or the device's `addr_assign_type`, `device` or `driver_override`, is missing or malformed.",
+        "`local-ipv4s` also stands for a metadata address that is not the interface's one address inside its subnet or that the device does not carry, and `addr_assign_type` for a MAC that is not the device's permanent one.",
+        "A bare kind or operating system error names none: `Lock(Kind(PermissionDenied))` stands, among others, for a device lock directory that its group or other users can reach.",
+        "A remedy that gives a release command names `--other-state-dir` for each other owner's state directory beside the binding's own `--state-dir`",
+        "a symbolic link or behind more links than the kernel follows, a directory, below an entry that is no directory or named with a trailing separator,",
+        "RB-bind-volume step 3 routes the line of a kept entry, which names the step; the line of a failed sweep names no entry and no step.",
+        "Behind a bind or a release that took the state directory's lock, the tool prints `owner lock: <report>` on standard error",
+        "while another error of its open, `fstat` or read prints `Manifest(\"file\")` alone",
         "A `patch` that ends in a carriage return, which a last line with no line feed behind it can hold, passes the parser and fails the bind at its `mappings` step, before any driver write: the record would not read back as written.",
         "For the state directory, and for every entry on the way to it, the kernel must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs.",
+        "The manifest must be a regular file on one of those file system types: the tool refuses with `Manifest(\"file system\")` a manifest on another type, and with `Manifest(\"file\")` a path that names a symbolic link, a FIFO, a directory or a device, and a manifest whose open, file system type read, `fstat` or read fails.",
         "The state directory's file system must take an unnamed file (`O_TMPFILE`): a bind stages its mappings record in one, and refuses at its `mappings` step, before any driver write, where the file system refuses that open.",
-        "A volume owner gives `--state-dir` a 0700 directory outside `/run` and `/var/run`, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs: the owner's attach of the volume refuses a state directory on tmpfs or ramfs and one in `/run` or `/var/run`, the default `/run/kestrike` among them, so a bind there moves the device and the attach then refuses.",
+        "A volume owner gives `--state-dir` a 0700 directory outside `/run` and `/var/run`, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs: the owner's attach of the volume refuses a state directory on tmpfs and one in `/run` or `/var/run`, the default `/run/kestrike` among them, so a bind there moves the device and the attach then refuses.",
         "`--kind` and `--serial` each need `--volume`.",
         "A bind refuses an ENI that is a port of a bond, bridge or VRF with `master`, and one that another device is stacked on with `upper`.",
         "An IPv4 address of the ENI refuses the bind with `label` under a label other than the ENI's name, as `ens6:1` is, with `scope` at a scope other than `global` or inside 127.0.0.0/8, with `peer` where it names a peer, and with `deprecated` where it is deprecated; an IPv6 address of the ENI other than one link-local address refuses it with `ipv6`.",
@@ -189,6 +205,72 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[track_caller]
+fn assert_usage_lines(stderr: &str) {
+    let lines: Vec<&str> = stderr.lines().collect();
+    match lines[0].starts_with("kestrike-bind: choose one action; give --wc-manifest") {
+        true => {
+            assert_eq!(lines.len(), 3, "{stderr}");
+            assert!(lines[1].starts_with("kestrike-bind: cause: "), "{stderr}");
+            assert!(lines[2].starts_with("kestrike-bind: remedy: "), "{stderr}");
+        }
+        false => assert_eq!(lines.len(), 1, "{stderr}"),
+    }
+}
+
+#[test]
+fn choose_one_action_names_the_condition_the_request_meets() {
+    let dir = scratch("choose-one");
+    let state = dir.join("state");
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
+    let cases: [(&[&str], &str); 4] = [
+        (
+            &["--release", "--peer", "10.0.0.1"],
+            "--release came with --peer, an option of a bind",
+        ),
+        (
+            &["--wc-manifest", "m"],
+            "the command gives none of --release, --volume and --eni",
+        ),
+        (
+            &["--wc-manifest", "m", "--eni", "eni-0123456789abcdef0"],
+            "--eni came with no --peer",
+        ),
+        (
+            &[
+                "--wc-manifest",
+                "m",
+                "--volume",
+                "vol-0123456789abcdef0",
+                "--peer",
+                "10.0.0.1",
+            ],
+            "--peer came with no --eni",
+        ),
+    ];
+    for (extra, cause) in cases {
+        let mut args: Vec<&OsStr> = vec!["--state-dir".as_ref(), state.as_os_str()];
+        args.extend(extra.iter().map(OsStr::new));
+        let output = bind(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{extra:?}: {stderr}");
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(lines.len(), 3, "{extra:?}: {stderr}");
+        assert_eq!(lines[0], usage, "{extra:?}");
+        assert_eq!(
+            lines[1],
+            format!("kestrike-bind: cause: {cause}"),
+            "{extra:?}"
+        );
+        assert!(
+            lines[2].starts_with("kestrike-bind: remedy: "),
+            "{extra:?}: {stderr}"
+        );
+        assert!(!state.exists(), "{extra:?} created the state directory");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Writing help text to `/dev/full` fails with `ENOSPC`, and writing it to
 /// a read-only descriptor fails with `EBADF`. The binary exits 1 on either
 /// failure with one line beginning `kestrike-bind: the help text: ` on
@@ -231,19 +313,20 @@ fn a_refused_help_write_exits_one() {
 }
 
 /// Sets the child's `SIGXFSZ` to its default action, unblocked, under a soft
-/// file size limit of 0 bytes, so a write to a regular file raises it.
-fn capped(command: &mut Command) -> &mut Command {
+/// file size limit of `bytes`, so a regular-file write starting at the limit
+/// raises `SIGXFSZ`.
+fn capped_at(command: &mut Command, bytes: u64) -> &mut Command {
     use std::os::unix::process::CommandExt;
     // SAFETY: The pre-exec closure uses stack-local storage for the resource
     // limit and signal set and returns `std::io::Error::last_os_error()` on
     // setup failure.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             let mut limit = std::mem::zeroed::<libc::rlimit>();
             let mut set = std::mem::zeroed::<libc::sigset_t>();
             let set_up = libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) == 0
                 && {
-                    limit.rlim_cur = 0;
+                    limit.rlim_cur = bytes;
                     libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0
                 }
                 && libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR
@@ -256,6 +339,10 @@ fn capped(command: &mut Command) -> &mut Command {
             }
         })
     }
+}
+
+fn capped(command: &mut Command) -> &mut Command {
+    capped_at(command, 0)
 }
 
 /// A failed diagnostic write preserves the exit status for the original
@@ -344,6 +431,52 @@ fn a_refused_line_keeps_the_exit_status() {
             assert!(!state.exists(), "{stderr}");
         }
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A `choose one action` refusal exits 2 even when standard error rejects
+/// the cause and remedy lines.
+#[test]
+fn a_refused_cause_or_remedy_line_keeps_the_exit_status() {
+    let dir = scratch("refused-slip");
+    let state = dir.join("state");
+    let args: [&OsStr; 5] = [
+        "--state-dir".as_ref(),
+        state.as_os_str(),
+        "--release".as_ref(),
+        "--peer".as_ref(),
+        "10.0.0.1".as_ref(),
+    ];
+    let taken = bind(&args);
+    let stderr = String::from_utf8_lossy(&taken.stderr);
+    assert_eq!(taken.status.code(), Some(2), "{stderr}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(
+        lines.len(),
+        3,
+        "premise: a first line, a cause and a remedy: {stderr}"
+    );
+    assert!(lines[1].starts_with("kestrike-bind: cause: "), "{stderr}");
+    let first = format!("{}\n", lines[0]);
+    let bound = u64::try_from(first.len()).unwrap();
+    for (bytes, kept) in [(0, ""), (bound, first.as_str())] {
+        let name = format!("slip-{bytes}");
+        let file = fs::File::create(dir.join(&name)).unwrap();
+        let status = capped_at(command(&args).current_dir(&dir).stderr(file), bytes)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(2), "limit {bytes}: {status:?}");
+        assert_eq!(
+            fs::read_to_string(dir.join(&name)).unwrap(),
+            kept,
+            "limit {bytes}"
+        );
+    }
+    for (what, run) in refusing(&args, Refused::Errors) {
+        assert_eq!(run.status.code(), Some(2), "{what}: {:?}", run.status);
+        assert!(run.stdout.is_empty(), "{what}");
+    }
+    assert!(!state.exists());
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -668,6 +801,7 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
             stderr.contains("; give --wc-manifest"),
             "{case:?}: {stderr}"
         );
+        assert_usage_lines(&stderr);
         let usage = stderr.lines().next().unwrap_or_default();
         assert!(
             usage.ends_with("; --help prints the usage and requirements"),
@@ -807,6 +941,7 @@ fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_e
                 && stderr.contains("[--kind <ebs|nvme|hdd>] [--serial <text>]"),
             "{case:?}: {stderr}"
         );
+        assert_usage_lines(&stderr);
         assert!(!state.exists(), "{case:?} created the state directory");
         if case.iter().any(|arg| arg == "--eni") {
             assert!(

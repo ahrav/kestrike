@@ -223,7 +223,12 @@
 
 mod authority;
 #[cfg(test)]
+mod authority_mounts_tests;
+#[cfg(test)]
 pub(crate) mod authority_tests;
+mod behind_open;
+#[cfg(test)]
+mod behind_open_tests;
 mod binder;
 #[cfg(test)]
 mod binder_tests;
@@ -404,9 +409,12 @@ pub use binder::{
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
-pub(crate) use held_directory::{HeldDirectory, OPEN_RETRIES, Place};
+pub use held_directory::reaches_held;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use held_directory::reopened_regular;
+pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
 #[cfg(test)]
-pub(crate) use held_directory::{INTERRUPTED, UNREPORTED};
+pub(crate) use held_directory::{INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -423,7 +431,7 @@ pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use lock::LOCK_NAME;
-pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
+pub(crate) use lock::{DEVICE_LOCKS, OwnerLockShare, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
@@ -440,4 +448,4 @@ pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
 pub(crate) use tool::{Word, raw};
-pub use wc::{KernelFault, ManifestStep, ModuleLine, WcError, WcManifest, WcModule};
+pub use wc::{KernelFault, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest, WcModule};

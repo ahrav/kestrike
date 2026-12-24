@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-single-reach-label-decides-every-open-payload-rule",
+  "kind": "contract-change",
+  "changed": "The invariant and the reference of single-reach-label-decides-every-open name the root decoder's payload rule among the checks that verify a slot at a scanned position. The atomic root scan (elsewhere in storage/recovery/root.rs) passes a block whose header, checksum and slot index verify through fields of the same file, and a block that rule refuses (a journal start past its end, a stored history generation at or above the generation or beside a nonzero sequence, an incarnation past the history) reads invalid: the scan passes its position, and the open ends as the nominal pair decides, where the earlier text had such a block end the open OtherDevice as a verified root of another ID. The cases a_verified_header_over_a_root_payload_the_decoder_refuses_reads_clear_at_another_position and a_flagged_nominal_slot_whose_root_payload_the_decoder_refuses_reads_clear of storage::recovery::label_tests::positions hold the rule. Every other clause keeps its wording.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-label-decides-every-open"
+  }
+}
