@@ -23,7 +23,7 @@ extern "C" fn terminated(_: libc::c_int) {
 }
 
 /// Milliseconds since the Unix epoch, the clock of a record's `written`.
-pub fn unix_ms() -> u64 {
+fn unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("a clock after the epoch")
