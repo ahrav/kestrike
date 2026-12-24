@@ -524,7 +524,7 @@ events between.
 
 `gate` holds one tick's reading of the deploy gate, or `null` while the loop
 holds no open deploy phase. From `"format": 6` on it carries, beside `state`
-and `reason`: `hold_alarm`, `unreleased`, `moves`, `rebuilt`, `halt`,
+and `reason`: `hold_alarm`, `unreleased`, `transfers`, `moves`, `rebuilt`, `halt`,
 `abandoned` with `abandoned_omitted`, and `release` with its `id`, `target`,
 `until_us`, `on_target` and `canary_released`, each as
 [the reconciler guide](../../agents/reconciler.md#status-output) defines it.

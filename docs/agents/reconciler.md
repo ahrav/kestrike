@@ -695,6 +695,8 @@ The files:
     `zones.gate.hold_alarm`, label `raised` or `clear`, which the alarm
     row `wave-held` reads and `part.gate.hold_alarm` prints.
   - `unreleased`: the count of the gate's unreleased actions.
+  - `transfers`: the count of unreleased transfers among them. The
+    others are restarts.
   - `moves`: the count of standing moves outside the gate.
   - `rebuilt`: whether the gate has taken a rebuild.
   - `halt`: the halt reason the gate holds latched, or `null`. A gate

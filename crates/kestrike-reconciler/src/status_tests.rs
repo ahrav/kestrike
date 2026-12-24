@@ -796,6 +796,7 @@ fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
         reason: None,
         hold_alarm: false,
         unreleased: 0,
+        transfers: 0,
         moves: 0,
         rebuilt: true,
         halt: None,
@@ -816,6 +817,7 @@ fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
         reason: Some(Reason::Rebuilding),
         hold_alarm: true,
         unreleased: 2,
+        transfers: 1,
         moves: 1,
         rebuilt: false,
         halt: Some(Reason::Takeover),
@@ -836,14 +838,14 @@ fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
         (
             Some(idle),
             json!({
-                "state": "Idle", "reason": null, "hold_alarm": false, "unreleased": 0, "moves": 0,
+                "state": "Idle", "reason": null, "hold_alarm": false, "unreleased": 0, "transfers": 0, "moves": 0,
                 "rebuilt": true, "halt": null, "abandoned": [], "abandoned_omitted": 0, "release": null,
             }),
         ),
         (
             Some(held),
             json!({
-                "state": "Held", "reason": "Rebuilding", "hold_alarm": true, "unreleased": 2, "moves": 1,
+                "state": "Held", "reason": "Rebuilding", "hold_alarm": true, "unreleased": 2, "transfers": 1, "moves": 1,
                 "rebuilt": false, "halt": "Takeover",
                 "abandoned": [
                     abandoned("abababababababababababababababab", json!(true)),

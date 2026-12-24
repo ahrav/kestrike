@@ -92,6 +92,7 @@ fn an_abandoned_restart_that_its_owner_then_runs_leaves_the_flight_one_host_shor
         reason,
         hold_alarm: false,
         unreleased: 1,
+        transfers: 0,
         moves: 0,
         rebuilt: true,
         halt: None,
@@ -323,4 +324,15 @@ fn the_abandoned_list_keeps_its_last_rows_and_counts_the_rest() {
     let listed: Vec<ExitOperation> = reading.abandoned.iter().map(|row| row.id).collect();
     let last: Vec<ExitOperation> = (2..=total).map(operation).collect();
     assert_eq!((listed, reading.abandoned_omitted), (last, 1));
+}
+
+#[test]
+fn the_reading_counts_an_unreleased_handoff_as_a_transfer_and_a_restart_as_none() {
+    let (mut gate, mut world) = (gate(), solo_zone());
+    let command = handoff(&world, 1, 7);
+    let handed = tick(&mut gate, &mut world, vec![command]);
+    let reading = read(&gate, &mut world, &handed);
+    assert_eq!((reading.unreleased, reading.transfers), (1, 1));
+    let (_, reading) = answered(&canary_on(super::gate()), Vec::new());
+    assert_eq!((reading.unreleased, reading.transfers), (1, 0));
 }

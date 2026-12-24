@@ -163,6 +163,7 @@ fn gate(reading: &Reading) -> Value {
         "reason": reading.reason.map(|reason| format!("{reason:?}")),
         "hold_alarm": reading.hold_alarm,
         "unreleased": reading.unreleased,
+        "transfers": reading.transfers,
         "moves": reading.moves,
         "rebuilt": reading.rebuilt,
         "halt": reading.halt.map(|reason| format!("{reason:?}")),

@@ -9,7 +9,7 @@
 use super::{Action, Gate, Observation, Progress, Reason, State};
 use crate::failover::records::Host;
 use crate::failover::report::ExitOperation;
-use crate::failover::rollout::grade::active;
+use crate::failover::rollout::grade::{active, target};
 use crate::net::ownership::{Shard, ShardGeneration};
 
 /// The most operations [`Reading::abandoned`] lists.
@@ -52,6 +52,7 @@ pub struct Reading {
     /// True when a hold has stood for the hold-alarm bound at this tick.
     pub hold_alarm: bool,
     pub unreleased: usize,
+    pub transfers: usize,
     /// The count of standing moves outside the gate.
     pub moves: usize,
     pub rebuilt: bool,
@@ -125,6 +126,9 @@ impl Gate {
             reason,
             hold_alarm,
             unreleased: self.unreleased().count(),
+            transfers: (self.unreleased())
+                .filter(|action| target(action).is_some())
+                .count(),
             moves: self.moves.len(),
             rebuilt: self.rebuilt,
             halt: self.halt,
