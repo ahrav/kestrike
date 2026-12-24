@@ -29,6 +29,7 @@ mod detail;
 mod gate;
 mod handed;
 mod handover;
+mod histories;
 mod host_move;
 mod landed;
 mod refused;
