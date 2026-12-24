@@ -119,9 +119,9 @@ macro, since the start form refuses such a join at the plan; the start form decl
 body. The start form runs the measure case's load at a `write_join` of 0, with its check of one member a command,
 which stand outside the macro. The two cases of rule 5 are
 `rules_tests::rule_5_passes_the_codes_each_owner_records_behind_a_later_owner_and_fails_every_other_refusal`
-and `rules_tests::a_passed_return_s_order_is_shown_by_a_ledger_line_of_a_later_generation_alone`: each states
-the start form's answer to the gated owner's codes, a failure of rule 5 with no order, and sets the head form's
-inside the macro.
+and `rules_tests::a_passed_return_s_order_is_shown_by_a_ledger_line_of_a_later_generation_alone`. The first
+states the start form's verdict on the gated owner's codes, a failure of rule 5, and the second states the
+start form's order for a gated record, none. Each sets the head form's answer inside the macro.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 `cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, one in
 `cell/exercise_tests.rs`, one in `cell/measure_tests.rs`, two in `cell/phases_tests.rs`, two in
