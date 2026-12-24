@@ -3252,11 +3252,12 @@ syntax: a top-level function, `async` excepted, with a parameter written
 source that the directory walk names `binding.rs` or `binding_start.rs`; the
 first such parameter of a function gives the credit. It gives that credit
 only where the source's tokens hold the name `Quiet`, at any depth, in these
-places alone: once as the name of a top-level struct with one named field of
-inherited visibility, an empty generics list and no attribute but `doc`
-attributes, a doc comment among them; in one top-level function named
-`spawn_quiet`, as its return type and in its body, whose one statement is the
-tail expression `Quiet { FIELD: bind::fixture::spawn_quiet() }` under no
+places alone: once as the name of a top-level struct with one field, named
+`_spawn_guard`, of inherited visibility, an empty generics list and no
+attribute but `doc` attributes, a doc comment among them; in one top-level
+function named `spawn_quiet`, as its return type and in its body, whose one
+statement is the tail expression
+`Quiet { _spawn_guard: bind::fixture::spawn_quiet() }` under no
 attribute; and as the type of such parameters. So it credits no start under a
 parameter typed by an alias of the type, by `MutexGuard`, by `&Quiet` or by
 `Quiet` itself, none in a method or in a function inside a module or a block,
@@ -3271,9 +3272,15 @@ there. The scan reads those names and shapes and no type behind them. It holds
 the wrapper's field to the written call `bind::fixture::spawn_quiet()` and
 reads neither what that path resolves to nor which mutex the guard locks, and
 the compiler checks that the call's value has the field's type, which the
-guard of any `static Mutex<u32>` has. A `Quiet` that a module nested under a
-form builds in a file of its own is unread, and so is a write of the field in
-the form or in such a module.
+guard of any `static Mutex<u32>` has. The scan fails on the field's name,
+`_spawn_guard`, wherever a source of the directory writes it, a macro's tokens
+included, outside two places of a form: the field of such a struct and the
+field of such a wrapper's literal. A `Quiet` built in another place and a
+write or a read of its field each write that name, so the scan fails on one
+in a form and in a module nested under a form alike. In a form the scan also
+passes the name of such a wrapper; in a source of another name it fails on
+that name, as it does on any function named `spawn_quiet` whose body is not
+the one call `bind::fixture::spawn_quiet()`.
 
 A source whose one item is a
 call of a macro whose path ends in `head_form`, with no outer attribute on the
