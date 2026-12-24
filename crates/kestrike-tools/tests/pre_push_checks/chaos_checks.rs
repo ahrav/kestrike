@@ -644,8 +644,6 @@ fn a_plain_cargo_row_s_part_of_carriage_returns_is_read_within_a_memory_bound() 
     const LINES: usize = 1 << 25;
     let fx = Fixture::new();
     let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
-    let part = "\r".repeat(LINES) + "\n";
-    let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n"), ("row-output", &part)]);
     let owned = LINES * std::mem::size_of::<Vec<u8>>();
     let bound = libc::rlim_t::try_from(owned).expect("the bound fits the limit's type");
     let mut inherited = libc::rlimit {
@@ -661,25 +659,41 @@ fn a_plain_cargo_row_s_part_of_carriage_returns_is_read_within_a_memory_bound() 
         rlim_cur: inherited.rlim_cur.min(bound),
         rlim_max: inherited.rlim_max,
     };
-    let mut command = fx.tool();
-    // SAFETY: The closure runs in the child before `execve`, so it relies on the target libc's
-    // `setrlimit` implementation being async-signal-safe. The error path reads `errno` into a
-    // value that needs no allocation.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::setrlimit(libc::RLIMIT_AS, &limit) == 0 {
-                Ok(())
-            } else {
-                Err(std::io::Error::last_os_error())
-            }
-        });
+    let failed = format!(
+        "{TLA_CHECK_RUN}: selected by tla/Lifecycle.cfg; failed: tla_check::fails: check the TLC registry, model inputs and recorded answers against the runner and judge"
+    );
+    for (first, code, failures) in [
+        ("", 0, vec![]),
+        (
+            "test tla_check::fails ... FAILED",
+            101,
+            vec![failed.as_str()],
+        ),
+    ] {
+        fx.clear();
+        let part = format!("{first}{}\n", "\r".repeat(LINES));
+        let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n"), ("row-output", &part)]);
+        let mut command = fx.tool();
+        command.env("STUB_CARGO", code.to_string());
+        // SAFETY: The closure runs in the child before `execve`, so it relies on the target libc's
+        // `setrlimit` implementation being async-signal-safe. The error path reads `errno` into a
+        // value that needs no allocation.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::setrlimit(libc::RLIMIT_AS, &limit) == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            });
+        }
+        let input = Fixture::input(&[(&tip, &held)]);
+        let run = finished(spawn_with_input(&mut command, input));
+        assert_eq!(run.code, Some(i32::from(code != 0)), "{}", run.stderr);
+        assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+        assert!(run.stdout == part, "{} bytes", run.stdout.len());
+        assert_eq!(run.failures(), failures, "{}", run.stderr);
     }
-    let input = Fixture::input(&[(&tip, &held)]);
-    let run = finished(spawn_with_input(&mut command, input));
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
-    assert!(run.stdout == part, "{} bytes", run.stdout.len());
-    assert_eq!(run.failures(), Vec::<&str>::new(), "{}", run.stderr);
 }
 
 #[cfg(target_os = "linux")]
