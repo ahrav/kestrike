@@ -919,6 +919,10 @@ the first, the next publish of a tick whose seal succeeded removes the
 second, and the next open of the directory, by `init` or by `run`, removes
 the third or refuses the directory with exit 4, as [Commands](#commands)
 states for every open. A start reads neither of the first two.
+A run that ends inside the conversion of a `watermark` of the third format
+can leave `watermark.displaced`: no open reads or removes it, the conversion
+of a later open refuses over it with exit 4, and the paragraph under
+[Commands](#commands) states when the operator may move it aside.
 
 The service writes `watermark` in place, and a write in place changes the
 bytes under every hard link of the file. `run` therefore refuses a
