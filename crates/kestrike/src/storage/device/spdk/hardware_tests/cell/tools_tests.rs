@@ -1359,15 +1359,17 @@ fn unset_outputs(text: &str) -> Vec<usize> {
     };
     let mut unset = Vec::new();
     for (at, start) in tokens.iter().enumerate() {
-        if at == 0 || tokens.get(at + 1) != Some(&"(") {
+        if at == 0 {
             continue;
         }
+        let called = tokens.get(at + 1) == Some(&"(");
         let set = match (*start, tokens[at - 1]) {
-            ("status" | "spawn", ".") if tokens.get(at + 2) == Some(&")") => {
+            ("status" | "spawn", ".") if called && tokens.get(at + 2) == Some(&")") => {
                 chain_sets_stdout(&tokens[..at - 1])
             }
-            ("status" | "spawn", "::") if at >= 2 && tokens[at - 2] == "Command" => false,
-            ("spawned", before) if !matches!(before, "." | "fn") => {
+            ("status" | "spawn", "::") if called && at >= 2 && tokens[at - 2] == "Command" => false,
+            ("spawned", "::") if !called => false,
+            ("spawned", before) if called && !matches!(before, "." | "fn") => {
                 let mut depth = 0_usize;
                 let close = tokens[at + 1..].iter().position(|token| {
                     depth += usize::from(*token == "(");
@@ -1376,7 +1378,8 @@ fn unset_outputs(text: &str) -> Vec<usize> {
                 });
                 close.is_some_and(|close| {
                     let last = &tokens[..at + 1 + close];
-                    chain_sets_stdout(last.strip_suffix(&[","]).unwrap_or(last))
+                    let attributed = last[at + 2..].contains(&"#");
+                    !attributed && chain_sets_stdout(last.strip_suffix(&[","]).unwrap_or(last))
                 })
             }
             _ => continue,
@@ -1523,12 +1526,16 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
         "    let wrapped = spawned(\n        &mut quiet,\n        command.stdout(out).stderr(err),\n    );\n",
         "    let first = spawned(command.stdout(out), &mut second);\n",
         "    let named = spawned.map_err(drop);\n",
+        "    let gated = spawned(&mut quiet, &mut command, #[cfg(any())] command.stdout(out));\n",
+        "    let value = super::binding::spawned;\n",
         "}\n",
+        "use super::binding::spawned as started;\n",
+        "use super::binding::spawned;\n",
     );
     assert_eq!(
         unset_outputs(lent),
-        [3, 4, 9],
-        "starts through the start function: a named command, a chain with no output, a first argument's output"
+        [3, 4, 9, 11, 12, 14, 15],
+        "starts through the start function: a named command, a chain with no output, a first argument's output, an argument under an attribute, and the function's path as a value, under another name and imported"
     );
 }
 
