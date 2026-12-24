@@ -44,8 +44,10 @@ ena_xstats_get_by_id returns the result of a failed copy at the first ID of
 that copy's statistics, and its caller reads no value of the call; a slot
 ahead of that ID may be written by then. It reads the SRD statistics from
 the structure the call has just filled, which a secondary's proxy fills from
-the shared copy as well (lines 626 to 641). An ID outside every range is
-skipped as before: it is no failed command.
+the shared copy as well (lines 626 to 641), each value at the offset the
+driver's table declares for it, as ena_xstats_get reads it (lines 3572 to
+3575); the pinned line took the structure for an array of 64-bit words. An
+ID outside every range is skipped as before: it is no failed command.
 
 Each failure of the two copies is a negative error number: -EINVAL for a
 count that is not the capability's, the base layer's ENA_COM_ values
@@ -208,7 +210,7 @@ diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev
  			values[i] = *((uint64_t *)&metrics_stats + id);
  			++valid;
  			continue;
-@@ -3668,9 +3697,11 @@ static int ena_xstats_get_by_id(struct rte_eth_dev *dev,
+@@ -3668,9 +3697,12 @@ static int ena_xstats_get_by_id(struct rte_eth_dev *dev,
  			 */
  			if (!was_srd_info_copied) {
  				was_srd_info_copied = true;
@@ -218,7 +220,8 @@ diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev
 +					return ena_xstats_copy_error(rc);
  			}
 -			values[i] = *((uint64_t *)&adapter->srd_stats + id);
-+			values[i] = *((uint64_t *)&srd_info + id);
++			values[i] = *((uint64_t *)((char *)&srd_info +
++				ena_stats_srd_strings[id].stat_offset));
  			++valid;
  			continue;
  		}
