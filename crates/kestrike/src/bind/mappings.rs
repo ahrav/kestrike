@@ -591,15 +591,29 @@ impl std::fmt::Display for Unconfirmed {
 impl std::error::Error for Unconfirmed {}
 
 #[derive(Debug)]
-pub(crate) struct Unsynced(io::Error);
+pub(crate) struct Unsynced(io::Error, bool);
 
 impl Unsynced {
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the hardware cell reads it, and that module compiles in tests and under the measure feature"
+        )
+    )]
     pub(crate) fn of(error: &io::Error) -> bool {
         (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
     }
 
-    pub(super) fn error(failed: io::Error) -> io::Error {
-        io::Error::new(failed.kind(), Self(failed))
+    pub(crate) fn ran(error: &io::Error) -> bool {
+        let cause = error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<Self>());
+        cause.is_some_and(|cause| cause.1)
+    }
+
+    pub(super) fn error(failed: io::Error, ran: bool) -> io::Error {
+        io::Error::new(failed.kind(), Self(failed, ran))
     }
 }
 
@@ -612,15 +626,18 @@ impl std::fmt::Display for Unsynced {
 impl std::error::Error for Unsynced {}
 
 #[derive(Debug)]
-pub(crate) struct Unlooked(io::Error);
+pub(crate) struct Unlooked(io::Error, bool);
 
 impl Unlooked {
-    pub(crate) fn of(error: &io::Error) -> bool {
-        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+    pub(crate) fn ran(error: &io::Error) -> bool {
+        let cause = error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<Self>());
+        cause.is_some_and(|cause| cause.1)
     }
 
-    fn error(failed: io::Error) -> io::Error {
-        io::Error::new(failed.kind(), Self(failed))
+    fn error(failed: io::Error, ran: bool) -> io::Error {
+        io::Error::new(failed.kind(), Self(failed, ran))
     }
 }
 
@@ -1156,17 +1173,27 @@ impl Mappings {
         read: Option<&File>,
     ) -> io::Result<File> {
         let file = Self::installed_in(directory.borrow(), name, bytes, private, read)?;
-        let installed = directory.borrow().links(name, &file);
+        Self::settled(directory, name, &file)?;
+        Ok(file)
+    }
+
+    pub(super) fn settled(
+        directory: impl std::borrow::Borrow<HeldDirectory>,
+        name: &OsStr,
+        file: &File,
+    ) -> io::Result<()> {
+        let installed = directory.borrow().links(name, file);
         // A directory passed by value closes when this closure returns, ahead of the directory's sync.
-        let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
+        let opened = step(RecordStep::DirectoryOpen, move || {
             directory.borrow().readable()
-        }));
-        let unsynced: fn(io::Error) -> io::Error = match installed {
+        });
+        let ran = opened.is_ok();
+        let unsynced: fn(io::Error, bool) -> io::Error = match installed {
             Ok(_) => Unsynced::error,
             Err(_) => Unlooked::error,
         };
-        Self::confirmed(installed, synced.map_err(unsynced))?;
-        Ok(file)
+        let synced = Self::synced(opened).map_err(|failed| unsynced(failed, ran));
+        Self::confirmed(installed, synced)
     }
 
     /// Replaces the entry `name` of `directory` with `bytes` through the steps of

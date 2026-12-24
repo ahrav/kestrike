@@ -1462,6 +1462,190 @@ fn an_exact_write_admits_no_second_store_value_behind_its_slot_selection() {
     );
 }
 
+#[test]
+fn a_create_leaves_a_record_that_took_its_name_behind_the_write_s_open() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let state = state("create-taken");
+    let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let other = Key::Shard(Shard::new(SHARD + 1).unwrap());
+    assert_eq!(
+        store.write(&other, &Write::Create(b"theirs".to_vec())),
+        Outcome::Committed(Version::FIRST),
+        "premise: another record, which the case moves to the created record's name"
+    );
+    let (record, theirs) = (state.join("shard-1"), state.join("shard-2"));
+    let standing = |path: &Path| {
+        let meta = fs::metadata(path).unwrap();
+        (meta.ino(), fs::read(path).unwrap())
+    };
+    let taken = standing(&theirs);
+    let (from, to, mut once) = (theirs.clone(), record.clone(), true);
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::Rename && std::mem::take(&mut once) {
+                fs::rename(&from, &to).unwrap();
+            }
+        }),
+    }));
+    let written = store.write(&key, &Write::Create(b"ours".to_vec()));
+    drop(SCRIPT.take());
+    let kept = standing(&record) == taken;
+    let text = |item: Item| String::from_utf8(item.value).unwrap();
+    let read = store.read(&key).map(|item| item.map(text));
+    let names = names(&state);
+    drop(store);
+    remove(&state);
+    assert_eq!(
+        (written, kept, read, names),
+        (
+            Outcome::NotCommitted(Refusal::Condition),
+            true,
+            Ok(Some("theirs".to_owned())),
+            vec!["shard-1".to_owned()]
+        ),
+        "(the create; whether the entry that took the name keeps its inode and bytes; a read of the key; the \
+         directory's names)"
+    );
+}
+
+#[test]
+fn a_create_whose_directory_open_fails_keeps_its_name_and_the_pending_key_for_the_next_sync() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let pending = Key::Shard(Shard::new(SHARD + 1).unwrap());
+    let mut seen = Vec::new();
+    for (case, failed, errno) in [
+        ("open", RecordStep::DirectoryOpen, libc::EMFILE),
+        ("sync", RecordStep::DirectorySync, libc::EIO),
+    ] {
+        let state = state(&format!("create-failed-{case}"));
+        let staged = state.join(format!("shard-2{}", crate::bind::STAGING_SUFFIX));
+        let (record, mut renames) = (state.join("shard-2"), true);
+        SCRIPT.set(Some(Script {
+            outcomes: vec![
+                (RecordStep::Rename, Scripted::Errno(libc::EIO)),
+                (failed, Scripted::Errno(errno)),
+            ],
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::Rename && std::mem::take(&mut renames) {
+                    fs::rename(&staged, &record).unwrap();
+                }
+            }),
+        }));
+        let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let cut = store.write(&pending, &Write::Create(b"two".to_vec()));
+        let ahead =
+            SCRIPT.with_borrow(|script| script.as_ref().map_or(0, |script| script.reached.len()));
+        let made = store.write(&key, &Write::Create(b"one".to_vec()));
+        let script = SCRIPT.take().expect("the script this case set");
+        let own: Vec<RecordStep> = (script.reached[ahead..].iter())
+            .map(|(step, _)| *step)
+            .filter(|step| {
+                matches!(
+                    step,
+                    RecordStep::Rename
+                        | RecordStep::DirectoryOpen
+                        | RecordStep::DirectorySync
+                        | RecordStep::Unlink
+                )
+            })
+            .collect();
+        let standing = names(&state);
+        let text = |item: Item| String::from_utf8(item.value).unwrap();
+        let reads = [key, pending].map(|key| store.read(&key).map(|item| item.map(text)));
+        seen.push((
+            case,
+            [cut, made],
+            own,
+            standing,
+            reads,
+            script.outcomes.len(),
+        ));
+        drop(store);
+        remove(&state);
+    }
+    let [renamed, opened, synced, unlinked] = [
+        RecordStep::Rename,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+        RecordStep::Unlink,
+    ];
+    let record = |value: &str| Ok(Some(value.to_owned()));
+    assert_eq!(
+        seen,
+        [
+            (
+                "open",
+                [Outcome::Unknown; 2],
+                vec![renamed, opened],
+                vec!["shard-1".to_owned(), "shard-2".to_owned()],
+                [record("one"), record("two")],
+                0
+            ),
+            (
+                "sync",
+                [Outcome::Unknown; 2],
+                vec![renamed, opened, synced, unlinked],
+                vec!["shard-2".to_owned()],
+                [Err(Unavailable), Err(Unavailable)],
+                0
+            ),
+        ],
+        "(the directory step that fails in the create; the pending key's cut create and the create; the \
+         create's own record steps; the names behind it; a read of each key; the scripted outcomes unreached)"
+    );
+}
+
+#[test]
+fn a_create_whose_directory_sync_failed_leaves_a_file_that_took_its_name_behind_the_look() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+
+    let state = state("create-replaced");
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let (record, aside) = (state.join("shard-1"), state.join("aside"));
+    let replaced = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (name, copy, put) = (record.clone(), aside.clone(), std::rc::Rc::clone(&replaced));
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::DirectorySync && put.get().is_none() {
+                fs::copy(&name, &copy).unwrap();
+                put.set(Some(fs::metadata(&copy).unwrap().ino()));
+                fs::rename(&copy, &name).unwrap();
+            }
+        }),
+    }));
+    let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+    let made = store.write(&key, &Write::Create(b"one".to_vec()));
+    let script = SCRIPT.take().expect("the script this case set");
+    let unlinks = (script.reached.iter())
+        .filter(|(step, _)| *step == RecordStep::Unlink)
+        .count();
+    let standing = fs::metadata(&record).map(|meta| meta.ino()).ok();
+    let read = store.read(&key).map(|item| item.map(|item| item.value));
+    drop(store);
+    remove(&state);
+    assert_eq!(
+        (
+            made,
+            replaced.get().is_some(),
+            standing == replaced.get(),
+            unlinks,
+            read
+        ),
+        (Outcome::Unknown, true, true, 0, Err(Unavailable)),
+        "(the create; whether a copy of the record took its name at the failing sync; whether that copy \
+         stands at the name; the unlink steps reached; a read of the key)"
+    );
+}
+
 /// `EMFILE` models process descriptor exhaustion. When `DirectoryOpen` fails, the key stays in `unnamed` and the
 /// next read syncs the directory.
 #[test]

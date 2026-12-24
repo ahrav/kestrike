@@ -19,6 +19,7 @@
 //! The module compiles where the form has a caller, which its declaration in the parent module states.
 
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
@@ -76,21 +77,35 @@ impl Mappings {
     ///
     /// Before writing, `create_bytes` propagates errors from setting or reading the staging file's mode. It
     /// returns `PermissionDenied` if the mode differs from 0600.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the lab provisioning calls it, and that module compiles in tests and in a lab build"
+        )
+    )]
     pub(crate) fn create_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
         let file = Self::published_in(&directory, name, bytes, true, None, left_standing)?;
         let installed = directory.links(name, &file);
-        let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
-            directory.readable()
-        }));
-        Self::confirmed(installed, synced.map_err(Unsynced::error))
+        let opened = step(RecordStep::DirectoryOpen, move || directory.readable());
+        let ran = opened.is_ok();
+        let synced = Self::synced(opened).map_err(|failed| Unsynced::error(failed, ran));
+        Self::confirmed(installed, synced)
     }
 
     /// Writes the entry `name` of `directory` with `bytes` only where the name links nothing, as
     /// [`create_bytes`](Self::create_bytes) does and with its refusals: every step acts in the held directory,
     /// whatever directory its path names by then.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the lab provisioning calls it, and that module compiles in tests and in a lab build"
+        )
+    )]
     pub(crate) fn create_bytes_in(
         directory: &HeldDirectory,
         name: &OsStr,
@@ -100,6 +115,19 @@ impl Mappings {
         let installed = directory.links(name, &file);
         Self::confirmed(installed, Self::sync_in(directory))
     }
+
+    pub(crate) fn create_kept_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+    ) -> Result<File, (io::Error, Option<File>)> {
+        let published = Self::published_in(directory, name, bytes, true, None, unreplaced);
+        let file = published.map_err(|error| (error, None))?;
+        match Self::settled(directory, name, &file) {
+            Ok(()) => Ok(file),
+            Err(error) => Err((error, Some(file))),
+        }
+    }
 }
 
 /// The create-only publication: the staging file `from` is held to mode 0600 ([`closed`], PUBLISHED-PRIVATE)
@@ -108,6 +136,10 @@ impl Mappings {
 /// file system without the flag among them, and no replacing rename follows one.
 fn left_standing(directory: &HeldDirectory, from: &OsStr, to: &OsStr) -> io::Result<()> {
     closed(directory, from)?;
+    unreplaced(directory, from, to)
+}
+
+fn unreplaced(directory: &HeldDirectory, from: &OsStr, to: &OsStr) -> io::Result<()> {
     let renamed = directory.rename_noreplace(from, to);
     renamed.map_err(|error| match error.kind() {
         io::ErrorKind::AlreadyExists => Taken::error(),

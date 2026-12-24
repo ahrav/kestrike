@@ -520,10 +520,14 @@ impl LocalStore {
         Ok(())
     }
 
-    fn withdrawn(&self, name: &OsStr, written: &[u8]) {
-        let held = (self.held.regular_placed(name, false))
-            .and_then(|file| Mappings::read_opened(&file, written.len() as u64, |_| true));
-        if held.is_ok_and(|held| held == written) {
+    fn withdrawn(&self, name: &OsStr, written: &[u8], published: &File) {
+        let own = (self.held.regular_placed(name, false)).and_then(|file| {
+            let (named, own) = (file.metadata()?, published.metadata()?);
+            let same = (named.dev(), named.ino()) == (own.dev(), own.ino());
+            let held = Mappings::read_opened(&file, written.len() as u64, |_| true)?;
+            Ok(same && held == written)
+        });
+        if own.is_ok_and(|own| own) {
             let _ = step(RecordStep::Unlink, || self.held.unlink(name));
         }
     }
@@ -542,15 +546,17 @@ impl LocalStore {
             version: Version::FIRST,
             value: value.to_vec(),
         };
-        let name = record_name(key);
-        let file = match Mappings::kept_in(&self.held, &name, &slot(0, &item), true, None) {
+        let (name, bytes) = (record_name(key), slot(0, &item));
+        let file = match Mappings::create_kept_in(&self.held, &name, &bytes) {
             Ok(file) => file,
-            Err(error) => {
+            Err((error, _)) if crate::bind::Taken::of(&error) => return Err(error),
+            Err((error, published)) => {
                 let installed = Unconfirmed::of(&error) == Some(Unconfirmed::Installed);
-                if Unsynced::of(&error) {
-                    self.withdrawn(&name, &slot(0, &item));
+                let failed = Unsynced::ran(&error) || Unlooked::ran(&error);
+                if let (true, Some(published)) = (Unsynced::ran(&error), &published) {
+                    self.withdrawn(&name, &bytes, published);
                 }
-                if Unsynced::of(&error) || Unlooked::of(&error) || installed {
+                if failed || installed {
                     self.unsynced.insert(*key);
                     self.unsynced.append(&mut self.unnamed);
                 } else {
@@ -896,6 +902,9 @@ impl Store for LocalStore {
             Ok((at, version)) => {
                 self.settled.insert(*key, (at, version));
                 Outcome::Committed(version)
+            }
+            Err(error) if crate::bind::Taken::of(&error) => {
+                Outcome::NotCommitted(Refusal::Condition)
             }
             Err(_) => Outcome::Unknown,
         }
