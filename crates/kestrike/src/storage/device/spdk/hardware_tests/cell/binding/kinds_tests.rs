@@ -4671,8 +4671,7 @@ fn a_release_at_a_time_the_clock_cannot_add_refuses_a_first_miss_inside_a_window
     handed.relinked(None);
     let _late = Late::hidden(&handed);
     let before = (handed.cell.record(), listing(&handed.cell.state));
-    let settles = std::cell::Cell::new(0);
-    let polled = |settle: u32| settles.set(settle);
+    let polled = |settle: u32| panic!("settle {settle} inside a window of 0 ms");
     let unaddable = || Duration::MAX;
     let refused = {
         let kernel = handed.settling(true, &polled);
@@ -4683,7 +4682,6 @@ fn a_release_at_a_time_the_clock_cannot_add_refuses_a_first_miss_inside_a_window
     let refused = refused.unwrap_err();
     let named = format!("release: override failed: {UNSHOWN_BOUND}; device now");
     assert!(refused.starts_with(&named), "{refused}");
-    assert_eq!(settles.get(), 0, "{refused}");
     let after = (handed.cell.record(), listing(&handed.cell.state));
     assert_eq!(after, before);
     assert_eq!(handed.device().2, "nvme");
