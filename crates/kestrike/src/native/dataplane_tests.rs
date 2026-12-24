@@ -267,7 +267,19 @@ pub(super) fn host() -> (Host, std::path::PathBuf) {
         dev: root.join("dev"),
         ..Host::system()
     };
+    mounted(&host, TABLE);
     (host, root)
+}
+
+/// The mount table of a scratch host: a root, a `proc` and a whole `sysfs`, under which the bind module's readings take the host's files as the kernel's own.
+const TABLE: &str =
+    "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+
+/// Writes `table` as the mount table that a thread of the scratch `host` reads.
+fn mounted(host: &Host, table: &str) {
+    std::fs::create_dir_all(host.proc.join("thread-self")).unwrap();
+    let records = crate::bind::fixture::mountinfo(table, "/");
+    std::fs::write(host.proc.join("thread-self/mountinfo"), records).unwrap();
 }
 
 /// Shows the function at `bdf` of the scratch `host` as an ENA device by its PCI id, bound to `driver`, under a mount table that lists a root, a `proc` and a whole `sysfs`: what the bind module's reading of a function's driver link and of its PCI id needs of a host.
@@ -282,10 +294,7 @@ pub(super) fn bound(host: &Host, bdf: &str, driver: &str) {
     // Amazon's vendor ID and the ENA's device ID, as the function's sysfs directory shows them.
     std::fs::write(function.join("vendor"), "0x1d0f\n").unwrap();
     std::fs::write(function.join("device"), "0xec20\n").unwrap();
-    std::fs::create_dir_all(host.proc.join("thread-self")).unwrap();
-    let table = "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n";
-    let records = crate::bind::fixture::mountinfo(table, "/");
-    std::fs::write(host.proc.join("thread-self/mountinfo"), records).unwrap();
+    mounted(host, TABLE);
 }
 
 /// The address of the inventory's network function, and a second address beside it that no inventory records.
@@ -321,9 +330,9 @@ fn file_backed(host: &Host, bdf: &str) -> std::io::Result<Command> {
     Command::file_backed(&host.pci(bdf))
 }
 
-/// A claim takes the function at the inventory's own address and no other. It reads the inventory's freshness first, then the function's driver link and its PCI id, and opens the command register last, so each refusal ahead of the open opens nothing: a stale inventory, one that records no interface, a function on the kernel's driver, an address where no function stands, and an address that shows another device than an ENA on `vfio-pci`. The process's own opener is the judged one, which refuses the scratch host's ordinary file by its read of the descriptor.
+/// A claim takes the function at the inventory's own address and no other. It reads the inventory's freshness first, then the function's driver link and its PCI id, and opens the command register last, so each refusal ahead of the open opens nothing: a stale inventory, a boot ID that a mount covers, one that records no interface, a function on the kernel's driver, an address where no function stands, and an address that shows another device than an ENA on `vfio-pci`. The process's own opener is the judged one, which refuses the scratch host's ordinary file by its read of the descriptor.
 ///
-/// The case rejects a claim fixed to an address, one that skips the driver link and so takes a function another driver serves, one that opens ahead of its checks, one that goes to another function where the recorded one is absent, and one that takes whatever device stands on `vfio-pci` at the recorded address.
+/// The case rejects a claim fixed to an address, one that takes the host's IDs from files a mount covers, one that skips the driver link and so takes a function another driver serves, one that opens ahead of its checks, one that goes to another function where the recorded one is absent, and one that takes whatever device stands on `vfio-pci` at the recorded address.
 #[test]
 fn a_claim_takes_the_recorded_function_on_vfio_pci_and_refuses_every_other_record() {
     let (host, root) = two_functions(LIVE);
@@ -376,6 +385,20 @@ fn a_claim_takes_the_recorded_function_on_vfio_pci_and_refuses_every_other_recor
         "another device at the address: nothing is opened"
     );
     std::fs::write(&device, "0xec20\n").unwrap();
+    // A mount covers the boot ID, so the file the host shows there is not shown to be the kernel's.
+    mounted(
+        &host,
+        &format!("{TABLE}tmpfs /proc/sys/kernel/random tmpfs rw 0 0\n"),
+    );
+    let refused = claim(&host, &recorded, counted).map(drop);
+    let covered = DataplaneError::Inventory("host");
+    assert_eq!(refused, Err(covered), "a boot ID under a mount");
+    assert_eq!(
+        opened.take(),
+        0,
+        "a boot ID under a mount: nothing is opened"
+    );
+    mounted(&host, TABLE);
     bound(&host, RECORDED, "ena");
     let refused = claim(&host, &recorded, counted).map(drop);
     let unbound = DataplaneError::Inventory("binding");
