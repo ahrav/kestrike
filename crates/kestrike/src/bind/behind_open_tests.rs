@@ -26,7 +26,7 @@ type Ask = (&'static str, String, bool);
 
 /// Dropping `StandIn` clears the calling thread's stand-in reader.
 #[must_use]
-struct StandIn {
+pub(super) struct StandIn {
     asked: Rc<RefCell<Vec<Ask>>>,
     thread: PhantomData<*const ()>,
 }
@@ -34,7 +34,7 @@ struct StandIn {
 impl StandIn {
     /// `nth` counts from zero among this thread's reads of `operation` through the object displayed as
     /// `opened`. The stand-in returns `Some(libc::ENOENT)` for that read and `None` for every other call.
-    fn not_found(operation: &'static str, opened: &str, nth: usize) -> Self {
+    pub(super) fn not_found(operation: &'static str, opened: &str, nth: usize) -> Self {
         assert!(
             STAND_IN_READ.with_borrow(Option::is_none),
             "a thread holds one stand-in reader at a time"
@@ -58,7 +58,7 @@ impl StandIn {
         }
     }
 
-    fn asked_of(&self, opened: &str) -> Vec<(&'static str, bool)> {
+    pub(super) fn asked_of(&self, opened: &str) -> Vec<(&'static str, bool)> {
         let asked = self.asked.borrow();
         let of = asked.iter().filter(|(_, object, _)| object == opened);
         of.map(|(operation, _, failed)| (*operation, *failed))

@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::authority::FreshRecords;
 use super::authority_tests::{Setup, WRITE, marker_path, owner_records, owner_setup};
-use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+use super::record_step::{Reached, RecordStep, Scripted, scripted_run};
 use crate::failover::admission::AdmissionError;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
@@ -843,7 +843,7 @@ fn each_refusal_from_the_activation_write_on_that_requests_a_flip_retains_it_bef
             if !readable {
                 assert!(
                     matches!(world.role(), Err(StoreError::Codec(_))),
-                    "{name}: the next start's role read refuses the shard record ahead of the marker's read"
+                    "{name}: a role read of the shard record the Confirm left refuses it as Codec"
                 );
                 continue;
             }
@@ -1221,6 +1221,11 @@ fn a_former_owner_named_standby_again_takes_over_unless_it_retained_a_refusal() 
                 (after.owner, after.attempts),
                 (holder().host, before.attempts + 1)
             );
+            assert!(
+                trace.iter().any(|effect| effect.starts_with("device")),
+                "{trace:?}: the trace the refusing arm reads as empty holds a completed takeover's device \
+                 commands"
+            );
         }
         assert_eq!(world.marked(), refuses);
     }
@@ -1283,59 +1288,73 @@ fn a_marker_an_earlier_run_left_reads_retained_in_a_restart_a_takeover_and_a_fre
     assert_eq!((kept(&world), own_target(&world.store)), (marker, read));
 }
 
+fn exit_at(
+    world: &mut World,
+    outcomes: &[(RecordStep, Scripted)],
+    step: RecordStep,
+    visit: usize,
+) -> (Ran, Reached) {
+    let visits = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&visits);
+    let observe = move |at| {
+        if at == step {
+            counted.set(counted.get() + 1);
+            if counted.get() == visit {
+                resume_unwind(Box::new(Exited));
+            }
+        }
+    };
+    let (first, reached) = scripted_run(outcomes, observe, || {
+        world.start(Start::failing_write(Failed(None)))
+    });
+    assert!(
+        matches!(first.end, End::Exited),
+        "{step:?}: {:?}",
+        first.end
+    );
+    assert_eq!(
+        (visits.get(), &first.trace[first.trace.len() - 2..]),
+        (
+            visit,
+            &[
+                "device activation write".to_owned(),
+                "local retention".to_owned()
+            ][..]
+        ),
+        "{step:?}: the process exits at visit {visit} of the step, inside the retention"
+    );
+    (first, reached)
+}
+
+type Stored = Option<Result<LocalRecord, crate::failover::record::RecordError>>;
+
+fn stored(world: &World) -> (Stored, Stored) {
+    let decoded = |path: std::path::PathBuf| Some(LocalRecord::decode(&std::fs::read(path).ok()?));
+    (
+        decoded(world.setup.state.join("authority")),
+        decoded(marker_path(&world.setup, &local_record())),
+    )
+}
+
+fn staging_at(world: &World, step: RecordStep) -> Vec<String> {
+    let marker = marker_path(&world.setup, &local_record());
+    let name = marker.file_name().unwrap().to_str().unwrap();
+    match step {
+        RecordStep::Rename => vec![format!("{name}.tmp")],
+        _ => Vec::new(),
+    }
+}
+
 #[test]
 fn a_process_exit_inside_the_marker_s_write_retains_the_refusal_only_behind_the_rename() {
     for step in WRITE {
         let mut world = World::over(new_shard());
-        let reached = Rc::new(Cell::new(0));
-        let counted = Rc::clone(&reached);
-        SCRIPT.set(Some(Script {
-            outcomes: vec![],
-            reached: vec![],
-            observe: Box::new(move |at| {
-                if at == step {
-                    counted.set(counted.get() + 1);
-                    if counted.get() == 2 {
-                        resume_unwind(Box::new(Exited));
-                    }
-                }
-            }),
-        }));
-        let first = world.start(Start::failing_write(Failed(None)));
-        SCRIPT.take().unwrap();
-        assert!(
-            matches!(first.end, End::Exited),
-            "{step:?}: {:?}",
-            first.end
-        );
-        assert_eq!(
-            (reached.get(), &first.trace[first.trace.len() - 2..]),
-            (
-                2,
-                &[
-                    "device activation write".to_owned(),
-                    "local retention".to_owned()
-                ][..]
-            ),
-            "{step:?}: the local record's write passed the step, and the marker's write exited at it"
-        );
+        exit_at(&mut world, &[], step, 2);
         let renamed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
         assert_eq!(world.marked(), renamed, "{step:?}");
-        let staging = format!(
-            "{}.tmp",
-            marker_path(&world.setup, &local_record())
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-        );
-        let staged = match step {
-            RecordStep::Rename => vec![staging],
-            _ => Vec::new(),
-        };
         assert_eq!(
             world.staged(),
-            staged,
+            staging_at(&world, step),
             "{step:?}: the staging entry at the exit"
         );
         let own = own_target(&world.store);
@@ -1369,58 +1388,34 @@ fn a_process_exit_inside_the_marker_s_write_retains_the_refusal_only_behind_the_
     }
 }
 
+const FIRST_MARKER_SYNC_FAILS: [(RecordStep, Scripted); 2] = [
+    (RecordStep::DirectorySync, Scripted::Pass),
+    (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
+];
+
 #[test]
 fn a_process_exit_inside_a_landed_marker_s_second_write_keeps_the_local_record_and_the_retained_refusal()
  {
     for step in WRITE {
         let mut world = World::over(new_shard());
         let own = bumped_target(&world.store);
-        let reached = Rc::new(Cell::new(0));
-        let counted = Rc::clone(&reached);
-        SCRIPT.set(Some(Script {
-            outcomes: vec![
-                (RecordStep::DirectorySync, Scripted::Pass),
-                (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
-            ],
-            reached: vec![],
-            observe: Box::new(move |at| {
-                if at == step {
-                    counted.set(counted.get() + 1);
-                    if counted.get() == 3 {
-                        resume_unwind(Box::new(Exited));
-                    }
-                }
-            }),
-        }));
-        let first = world.start(Start::failing_write(Failed(None)));
-        let script = SCRIPT.take().unwrap();
-        assert!(
-            matches!(first.end, End::Exited),
-            "{step:?}: {:?}",
-            first.end
-        );
-        let failed: Vec<RecordStep> = (script.reached.iter())
-            .filter(|(_, outcome)| matches!(outcome, Some(Scripted::Errno(_))))
-            .map(|(step, _)| *step)
-            .collect();
+        exit_at(&mut world, &FIRST_MARKER_SYNC_FAILS, step, 3);
         assert_eq!(
-            (reached.get(), failed),
-            (3, vec![RecordStep::DirectorySync]),
-            "{step:?}: (the step's visits up to the exit, the steps that failed): the third visit is the \
-             second marker write's, behind a first write that failed at its directory sync"
-        );
-        let stored = |path: std::path::PathBuf| {
-            (std::fs::read(path).ok()).map(|bytes| LocalRecord::decode(&bytes))
-        };
-        assert_eq!(
-            (
-                stored(world.setup.state.join("authority")),
-                stored(marker_path(&world.setup, &local_record()))
-            ),
+            stored(&world),
             (Some(Ok(local_record())), Some(Ok(local_record()))),
             "{step:?}: (the local record, the marker) at the exit"
         );
+        assert_eq!(
+            world.staged(),
+            staging_at(&world, step),
+            "{step:?}: the staging entry at the exit"
+        );
         let second = world.start(Start::default());
+        assert_eq!(
+            world.staged(),
+            [""; 0],
+            "{step:?}: the next start's lock sweeps the staging entry"
+        );
         let End::Restart(refused) = &second.end else {
             panic!("{step:?}: {:?}", second.end);
         };
@@ -1432,4 +1427,91 @@ fn a_process_exit_inside_a_landed_marker_s_second_write_keeps_the_local_record_a
         assert!(second.trace.is_empty(), "{step:?}: {:?}", second.trace);
         assert_eq!(world.attempts(), 1, "{step:?}");
     }
+}
+
+#[test]
+fn a_process_exit_behind_the_local_record_s_removal_leaves_the_marker_and_the_restart_reads_absent()
+{
+    let mut world = World::over(new_shard());
+    let outcomes = [
+        (RecordStep::Create, Scripted::Pass),
+        (RecordStep::Create, Scripted::Pass),
+        (RecordStep::Create, Scripted::Errno(libc::EIO)),
+        FIRST_MARKER_SYNC_FAILS[0],
+        FIRST_MARKER_SYNC_FAILS[1],
+    ];
+    let (_, reached) = exit_at(&mut world, &outcomes, RecordStep::DirectoryOpen, 3);
+    assert_eq!(
+        reached.last(),
+        Some(&(RecordStep::Unlink, None)),
+        "the first marker write fails at its directory sync, the second at its create, and the process \
+         exits behind the local record's unlink, at the removal's directory open"
+    );
+    assert_eq!(
+        stored(&world),
+        (None, Some(Ok(local_record()))),
+        "(the local record, the marker) at the exit"
+    );
+    let second = world.start(Start::default());
+    let End::Restart(refused) = &second.end else {
+        panic!("{:?}", second.end);
+    };
+    assert_eq!(
+        (refused.check.clone(), refused.flip, refused.recovery),
+        (restart::Check::Local(Local::Absent), None, None),
+        "the restart finds no local record beside the marker and requests nothing"
+    );
+    assert!(second.trace.is_empty(), "{:?}", second.trace);
+    assert_eq!(world.attempts(), 1);
+}
+
+#[test]
+fn a_failed_retention_of_a_named_refusal_outside_the_layout_is_followed_by_a_park_that_bumps_nothing()
+ {
+    let mut world = World::over(new_shard());
+    let own = bumped_target(&world.store);
+    let outcomes = [
+        (RecordStep::Create, Scripted::Pass),
+        (RecordStep::Create, Scripted::Errno(libc::EIO)),
+        (RecordStep::Unlink, Scripted::Errno(libc::EIO)),
+    ];
+    let (first, _) = scripted_run(
+        &outcomes,
+        |_| {},
+        || world.start(Start::confirming(Answer::NameOutside)),
+    );
+    let End::Fresh(refused) = &first.end else {
+        panic!("{:?}", first.end);
+    };
+    assert_eq!(
+        (refused.check.clone(), refused.flip),
+        (
+            Check::Retention {
+                original: Box::new(Check::Named),
+                error: AdmissionError::DurableWrite,
+            },
+            Some(own)
+        )
+    );
+    assert_eq!(
+        stored(&world),
+        (Some(Ok(local_record())), None),
+        "(the local record, the marker): the marker's create and the local record's unlink failed"
+    );
+    let request = refused.retirement(holder().volume).expect("the request");
+    let second = world.start(Start::default());
+    let End::Restart(parked) = &second.end else {
+        panic!("{:?}", second.end);
+    };
+    assert_eq!(
+        (parked.check.clone(), parked.flip, parked.recovery),
+        (restart::Check::Named, None, None),
+        "the restart parks on the checkpoint the layout cannot hold"
+    );
+    assert!(second.trace.is_empty(), "{:?}", second.trace);
+    assert_eq!(world.attempts(), 1);
+    assert!(
+        request.admit(&shard_now(&world.store)).is_ok(),
+        "the park commits no bump, so the record still admits the first start's request"
+    );
 }
