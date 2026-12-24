@@ -21,7 +21,7 @@ enum Issue {
 
 const END: u64 = 1;
 const ONE_BLOCK_A_READ: [(u64, u64); 3] = [(0, 1), (1, 1), (2, 1)];
-const ONE_READ_OVER_THE_END: [(u64, u64); 2] = [(0, 2), (2, 1)];
+const BELOW_THE_END_AND_THE_FOLLOWER: [(u64, u64); 2] = [(0, 1), (2, 1)];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
@@ -143,34 +143,22 @@ fn below_the_end(first: Issue) -> impl Fn((u64, u64), usize) -> Issue {
 }
 
 #[test]
-fn a_block_at_a_closed_end_opens_warm_whole_unreadable_or_disputed_on_one_read() {
-    for first in [Issue::AtRest, Issue::FailedCommand, Issue::WrongBytes] {
-        let seen = load(
-            Successor::OtherSession,
-            &ONE_BLOCK_A_READ,
-            at_the_end(first),
-        );
-        assert_eq!(
-            seen,
-            opens_without_the_block(&[1, 1, 2]),
-            "{first:?}: the load asks for the block at the end once, applies no record of it and installs"
-        );
-    }
-    let seen = load(Successor::OtherSession, &ONE_READ_OVER_THE_END, |_, _| {
-        Issue::AtRest
-    });
+fn the_decode_of_a_closed_suffix_is_done_behind_the_reads_below_its_end_and_its_followers() {
+    let reads = BELOW_THE_END_AND_THE_FOLLOWER;
+    let seen = load(Successor::OtherSession, &reads, |_, _| Issue::AtRest);
     assert_eq!(
         seen,
         opens_without_the_block(&[1, 2]),
-        "a whole read over the end is issued once"
+        "the decode asks for no block at or above the end, applies the record below it and installs"
     );
 }
 
 #[test]
 fn a_block_just_below_a_closed_end_holds_unreadable_or_disputed_with_its_cause() {
+    let reads = BELOW_THE_END_AND_THE_FOLLOWER;
     let failed = load(
         Successor::OtherSession,
-        &ONE_BLOCK_A_READ,
+        &reads,
         below_the_end(Issue::FailedCommand),
     );
     assert_eq!(
@@ -186,7 +174,7 @@ fn a_block_just_below_a_closed_end_holds_unreadable_or_disputed_with_its_cause()
     );
     let disputed = load(
         Successor::OtherSession,
-        &ONE_BLOCK_A_READ,
+        &reads,
         below_the_end(Issue::WrongBytes),
     );
     assert_eq!(
@@ -200,20 +188,6 @@ fn a_block_just_below_a_closed_end_holds_unreadable_or_disputed_with_its_cause()
         (false, &vec![0], &vec![0], &vec![0], 2),
         "a block below the end that fails once keeps its confirming read, and the two images hold the load: \
          {disputed:?}"
-    );
-}
-
-#[test]
-fn a_failed_command_that_spans_a_closed_end_holds() {
-    let spanning = |read: (u64, u64), _: usize| match read {
-        (0, 2) => Issue::FailedCommand,
-        _ => Issue::AtRest,
-    };
-    let seen = load(Successor::OtherSession, &ONE_READ_OVER_THE_END, spanning);
-    assert_eq!(
-        (seen.installs, &seen.damage, &seen.unread, &seen.closed),
-        (false, &vec![0], &vec![0], &vec![]),
-        "the command's block below the end is unread and holds the load: {seen:?}"
     );
 }
 

@@ -108,8 +108,7 @@ impl SuffixReport {
             self.missed += 1;
         }
         let holes = self.damage.iter_mut().chain(&mut self.tails);
-        let failed = |hole: &&mut Hole| hole.lsn == lsn && hole.cause != BlockHole::Closed;
-        for hole in holes.filter(failed) {
+        for hole in holes.filter(|hole| hole.lsn == lsn) {
             hole.cause = BlockHole::Unread;
         }
     }
@@ -483,6 +482,33 @@ pub fn lsns(suffix: &Suffix, cut: u64, layout: &Layout) -> std::ops::Range<u64> 
     suffix.start.max(cut)..suffix.end.min(region_end(suffix, layout))
 }
 
+/// Under CLOSED-TAIL, a later suffix from another session makes `ancestry[level].certified` an exclusive upper bound
+/// on replay.
+pub fn closed(ancestry: &[Suffix], level: usize) -> bool {
+    let session = ancestry[level].session;
+    let later = &ancestry[level + 1..];
+    let closed = later.iter().any(|later| later.session != session);
+    #[cfg(test)]
+    let closed = closed && !planted(Plant::OpenTail);
+    closed
+}
+
+/// `replayed` yields, for each suffix of `ancestry`, the LSNs whose blocks a replay from `cut` reads: [`lsns`],
+/// bounded above by the certified end of a [`closed`] suffix.
+pub fn replayed<'a>(
+    ancestry: &'a [Suffix],
+    cut: u64,
+    layout: &'a Layout,
+) -> impl DoubleEndedIterator<Item = std::ops::Range<u64>> + 'a {
+    ancestry.iter().enumerate().map(move |(level, suffix)| {
+        let range = lsns(suffix, cut, layout);
+        match closed(ancestry, level) {
+            true => range.start..range.end.min(suffix.certified.max(range.start)),
+            false => range,
+        }
+    })
+}
+
 /// Replays `ancestry` over `entries`, the named checkpoint's, from `cut`, as [`records`] reads it; the batch form of
 /// [`patch`] and [`Patch::fate`], which resolves the checkpoint's entries with the suffix's.
 #[cfg(test)]
@@ -604,10 +630,7 @@ fn records(
         load.unread.extend((suffix.end > region).then_some(region));
         load.overlong += u64::from(suffix.end > region);
         // CLOSED-TAIL: a later suffix of another session closes this suffix at its certified end.
-        let later = &ancestry[level + 1..];
-        let closed = later.iter().any(|later| later.session != session);
-        #[cfg(test)]
-        let closed = closed && !planted(Plant::OpenTail);
+        let closed = closed(ancestry, level);
         for lsn in lsns(suffix, cut, layout) {
             if closed && lsn >= suffix.certified {
                 let cause = BlockHole::Closed;

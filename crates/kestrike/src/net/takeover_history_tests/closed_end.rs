@@ -10,7 +10,7 @@
 //! |---|---|---|---|
 //! | at the end or two above it, in each state | D's suffix, opened warm | opens, applies nothing of it | [`a_later_start_serves_nothing_at_or_above_the_end_another_session_closed`] |
 //! | at the end, in each state | D's suffix, opened cold, or with no block | opens, applies nothing of it | [`a_later_start_serves_nothing_at_or_above_the_end_another_session_closed`] |
-//! | just below the end, unreadable or disputed, and a failed command over the end | D's suffix | holds | [`a_later_start_holds_on_a_block_below_the_end_another_session_closed`] |
+//! | just below the end, unreadable or disputed | D's suffix | holds | [`a_later_start_holds_on_a_block_below_the_end_another_session_closed`] |
 //! | at the end, unreadable | C's own extension, D's held start, D's start with no suffix | holds | [`a_start_holds_on_an_unreadable_block_at_an_end_no_other_session_closed`] |
 //! | at the end, unwritten or disputed | nothing | the unwritten tail opens, the disputed block holds | [`a_start_over_the_last_suffix_takes_an_unwritten_block_for_the_tail_and_holds_on_a_disputed_one`] |
 //! | at the end, whole, written by the deposed C while nobody holds | D's suffix, opened warm | opens, applies nothing of it | [`a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor_closed`] |
@@ -577,6 +577,7 @@ fn a_later_start_serves_nothing_at_or_above_the_end_another_session_closed() {
             arms.push((behind, at, state, 0));
         }
     }
+    arms.push((Behind::Warm, END, State::Unreadable, TWO_BLOCKS));
     each(&arms, |arm| arm.opens_without_them((1, 1)));
 }
 
@@ -585,7 +586,7 @@ fn a_later_start_holds_on_a_block_below_the_end_another_session_closed() {
     let arms = [
         (Behind::Warm, END - 1, State::Unreadable, 0),
         (Behind::Warm, END - 1, State::Disputed, 0),
-        (Behind::Warm, END, State::Unreadable, TWO_BLOCKS),
+        (Behind::Warm, END - 1, State::Unreadable, TWO_BLOCKS),
     ];
     each(&arms, Arm::holds);
 }
