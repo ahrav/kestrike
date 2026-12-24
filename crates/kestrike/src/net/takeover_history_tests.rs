@@ -4952,6 +4952,21 @@ fn a_get_that_ended_with_no_byte_joins_as_no_reply_as_a_found_object_or_as_a_ref
             let found = matches!(answer, Answer::Cut(label, bytes) if *label == first(1) && bytes.is_empty());
             assert_eq!(found, admitted, "{arm}");
             assert!(unanswered || found || matches!(answer, Answer::Refused));
+            let exported = world.history(None);
+            let lookup = exported.rows().last().expect("the GET's exported row");
+            let no_reply = match decided_by {
+                Decider::Wait => NoInformation::TimedOut,
+                Decider::Cancel => NoInformation::Cancelled,
+                Decider::Session => NoInformation::Dropped,
+                Decider::Owner => NoInformation::Refused,
+            };
+            if !found {
+                assert_eq!(
+                    (lookup.outcome, lookup.acceptance.is_some()),
+                    (Some(Outcome::NoInformation(no_reply)), replied),
+                    "{arm}: the exported lookup"
+                );
+            }
         });
         if replied {
             assert_eq!(violated(world.judged()), (Obligation::History, below));
