@@ -1135,10 +1135,10 @@ fn a_cells_cut_keeps_an_escaped_pipe_inside_its_cell() {
     let cell = |id: &str, cell: usize| format!(r#"[{{"cells": "{id}", "cell": {cell}}}]"#);
     for (region, equal) in [
         (cell("one", 3), "The gate holds."),
-        (cell("one", 1), r"a \\| b"),
-        (cell("two", 1), r"`a \\| b`"),
+        (cell("one", 1), "a | b"),
+        (cell("two", 1), "`a | b`"),
         (cell("two", 3), "d"),
-        (cell("even", 1), r"a \\\\| b"),
+        (cell("even", 1), r"a \\| b"),
         (cell("even", 4), "e"),
     ] {
         let keys = format!(r#", "equals": "{equal}""#);
@@ -1148,6 +1148,19 @@ fn a_cells_cut_keeps_an_escaped_pipe_inside_its_cell() {
             "{region}"
         );
     }
+    for id in ["one", "two"] {
+        let read = tree.row(&row_on("doc.md", &cell(id, 1), &within("a | b")));
+        assert_eq!(read, NONE, "{id}");
+        failed_on(
+            "doc.md",
+            tree.row(&row_on("doc.md", &cell(id, 1), &without("a | b"))),
+            &["key out \"a | b\": present in the region"],
+        );
+    }
+    tree.write("doc.rs", format!("/*\n{DECISIONS}*/\n").as_bytes());
+    let written = r#"[{"written": true}, {"cells": "one", "cell": 1}]"#;
+    let keys = r#", "equals": "a \\| b""#;
+    assert_eq!(tree.row(&row_on("doc.rs", written, keys)), NONE);
     failed_on(
         "doc.md",
         tree.row(&row_on("doc.md", &cell("two", 4), &within("d"))),

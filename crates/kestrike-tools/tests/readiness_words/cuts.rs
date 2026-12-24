@@ -261,6 +261,24 @@ impl Reading {
         }
     }
 
+    /// A page removes the single backslash immediately preceding an escaped `|` before reading the
+    /// table cell's text. The mask stays byte-aligned with the cell text.
+    fn unpiped(&self) -> Self {
+        let (mut text, mut mask, mut from) = (String::new(), String::new(), 0);
+        for (at, _) in self.text.match_indices("\\|") {
+            text.push_str(&self.text[from..at]);
+            mask.push_str(&self.mask[from..at]);
+            from = at + 1;
+        }
+        text.push_str(&self.text[from..]);
+        mask.push_str(&self.mask[from..]);
+        Self {
+            text,
+            mask,
+            page: self.page,
+        }
+    }
+
     /// The text with each run of white space as one blank and none at either end, as `joined`
     /// gives it, and the mask's bytes of the characters kept.
     fn joined(&self) -> Self {
@@ -455,7 +473,8 @@ fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
                 .ok_or_else(|| format!("cell {cell} lies beyond the row's five cells"))?;
             let kept = text::strip_str(&row[found.clone()]);
             let start = start + kept.as_ptr().addr() - row.as_ptr().addr();
-            reading.slice(start..start + kept.len())
+            let cell = reading.slice(start..start + kept.len());
+            if reading.page { cell.unpiped() } else { cell }
         }
         Cut::After(mark) => reading.slice(found(reading.find(mark))? + mark.len()..text.len()),
         Cut::Before(mark) => reading.slice(0..found(reading.find(mark))?),
