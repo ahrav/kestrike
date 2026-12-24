@@ -235,6 +235,10 @@ fn numbered(digits: &str) -> String {
     }
 }
 
+fn counted(number: &Integer) -> String {
+    numbered(&number.to_string())
+}
+
 static FORMAT: LazyLock<classes::Class> = LazyLock::new(|| classes::Class::new(r"\p{Cf}"));
 
 fn bare(text: &str) -> &str {
@@ -286,10 +290,10 @@ fn blocks<'l>(
         let below = &log[offset(line + 1)..offset(end)];
         if stutters(rest) {
             if invariant {
-                refuse! { Mismatch, name, "the trace of an invariant's violation holds the stuttering marker of state {}", &header[1] }
+                refuse! { Mismatch, name, "the trace of an invariant's violation holds the stuttering marker of state {}", numbered(&header[1]) }
             }
             if let Some((_, next)) = next {
-                refuse! { Mismatch, name, "the trace's state {} follows the stuttering marker of state {}", &next[1], &header[1] }
+                refuse! { Mismatch, name, "the trace's state {} follows the stuttering marker of state {}", numbered(&next[1]), numbered(&header[1]) }
             }
             let wanted = match at.checked_sub(1) {
                 Some(before) => {
@@ -299,7 +303,7 @@ fn blocks<'l>(
                 None => None,
             };
             if wanted != Some(number(&header[1])?) {
-                refuse! { Mismatch, name, "the trace's stuttering marker is numbered {}, not one past the state before it", &header[1] }
+                refuse! { Mismatch, name, "the trace's stuttering marker is numbered {}, not one past the state before it", numbered(&header[1]) }
             }
             let mut warned = false;
             for under in &lines[line + 1..] {
@@ -329,7 +333,7 @@ fn blocks<'l>(
         }
         let held = if opens { below } else { text };
         if bare(held).is_empty() {
-            refuse! { Mismatch, name, "the trace's state {} holds no state under its header", &header[1] }
+            refuse! { Mismatch, name, "the trace's state {} holds no state under its header", numbered(&header[1]) }
         }
         if let Some((_, next)) = next {
             let ended = |line: &&Line<'l>| {
@@ -507,7 +511,8 @@ fn events<'l>(
     let (mut found, mut number) = (Vec::new(), Some(from));
     while let Some(at) = number.filter(&within) {
         let block = states.get(&at);
-        let block = block.ok_or_else(|| Refused::Key(format!("the trace holds no state {at}")))?;
+        let block = block
+            .ok_or_else(|| Refused::Key(format!("the trace holds no state {}", counted(&at))))?;
         let event = LAST.captures(block).map_or("", |last| first(last));
         let whole = record(event);
         let alone = event[whole.len()..].trim().is_empty();
@@ -650,8 +655,8 @@ fn peers<'e>(events: &[&'e str], own: &[&str], framed: &[&str]) -> BTreeSet<&'e 
 }
 
 fn listed(names: &BTreeSet<&str>) -> String {
-    let names = names.iter().map(|&name| Value::String(name.into()));
-    python::repr(&Value::Array(names.collect()))
+    let names: Vec<_> = names.iter().map(|&name| quoted(name)).collect();
+    format!("[{}]", names.join(", "))
 }
 
 /// `lasso` returns the loop's first state, the one `Back to state` number, and its last, the largest
@@ -769,7 +774,7 @@ pub(super) fn verdict(
     };
     let small = |n: u64| Integer::from(n);
     if *code < small(0) || *code > small(255) || [124, 130, 137, 143].map(small).contains(code) {
-        refuse! { Incomplete, f.name, "interrupted exit {code}" }
+        refuse! { Incomplete, f.name, "interrupted exit {}", counted(code) }
     }
     let passed = *code == small(0);
     let value = |refusal: Refusal| Refused::Value(refusal.0);
@@ -868,7 +873,7 @@ fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     let mut over = None;
     for pair in report[4].split(',') {
         let [action, count] = pair.split(':').collect::<Vec<_>>()[..] else {
-            let pair = python::repr(&Value::String(pair.into()));
+            let pair = quoted(pair);
             refuse! { Value, name, "per_action holds {pair} in place of an action and its count" }
         };
         if !session.actions.iter().any(|listed| listed == action) {
@@ -885,19 +890,29 @@ fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     let reached = |action: &String| per_action.get(action).is_some_and(|count| *count != zero);
     let reached = session.actions.iter().all(reached);
     if traces != Integer::from(REPLAY_TRACES) || actions <= traces || !reached {
-        let reaching = python::repr(&Value::Object(per_action));
-        refuse! { Mismatch, name, "the replay ran {traces} traces of {actions} actions reaching {reaching}" }
+        let counts = per_action.iter().map(|(action, count)| {
+            let action = python::repr(&Value::String(action.clone()));
+            match count {
+                Value::Integer(count) => format!("{action}: {}", counted(count)),
+                other => format!("{action}: {}", python::repr(other)),
+            }
+        });
+        let reaching = counts.collect::<Vec<_>>().join(", ");
+        let (traces, actions) = (counted(&traces), counted(&actions));
+        refuse! { Mismatch, name, "the replay ran {traces} traces of {actions} actions reaching {{{reaching}}}" }
     }
     let count = usize::try_from(REPLAY_TRACES).unwrap_or(usize::MAX);
     let most = Integer::sum(std::iter::repeat_n(&longest, count));
     if most.is_some_and(|most| actions > most) {
+        let (actions, longest) = (counted(&actions), counted(&longest));
         refuse! { Mismatch, name, "the replay ran {traces} traces of {actions} actions, more than {traces} traces of its longest, {longest} actions, hold" }
     }
     if longest > actions {
+        let (actions, longest) = (counted(&actions), counted(&longest));
         refuse! { Mismatch, name, "the replay's longest trace holds {longest} actions, more than the replay's {actions} actions" }
     }
     if let Some((action, count)) = over {
-        let action = quoted(action);
+        let (action, count, actions) = (quoted(action), counted(&count), counted(&actions));
         refuse! { Mismatch, name, "the replay ran the action {action} {count} times, more than its {actions} actions" }
     }
     let [traces, actions, longest] = [traces, actions, longest].map(Value::Integer);
@@ -937,32 +952,35 @@ fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     };
     let shortest = number(&lengths[2])?;
     if *explored != number(SAMPLES)? {
-        refuse! { Mismatch, name, "the simulation explored {explored} traces of {SAMPLES}" }
+        refuse! { Mismatch, name, "the simulation explored {} traces of {SAMPLES}", counted(explored) }
     }
     if shortest <= number(STEPS)? {
         refuse! { Mismatch, name, "the shortest trace holds {shortest} states, short of {STEPS} steps" }
     }
     let longest = number(&lengths[1])?;
     let Ok(average) = python::ascii_digits(&lengths[3]).parse() else {
-        let average = python::repr(&Value::String(lengths[3].into()));
+        let average = quoted(&lengths[3]);
         refuse! { Value, name, "the average {average} is no float" }
     };
     if longest < shortest {
+        let (longest, shortest) = (counted(&longest), counted(&shortest));
         refuse! { Mismatch, name, "the longest trace holds {longest} states, fewer than the shortest, {shortest}" }
     }
     let limit = Integer::sum([&number(STEPS)?, &Integer::from(1u64)]);
     if let Some(limit) = limit.filter(|limit| longest > *limit) {
+        let longest = counted(&longest);
         refuse! { Mismatch, name, "the longest trace holds {longest} states, more than the {limit} states of {STEPS} steps" }
     }
     let mean = Value::Float(average);
     let [low, high] = [&shortest, &longest].map(|bound| Value::Integer(bound.clone()));
-    let outside = python::less(&mean, &low) == Some(true) || python::less(&high, &mean) == Some(true);
+    let outside =
+        python::less(&mean, &low) == Some(true) || python::less(&high, &mean) == Some(true);
     if average.is_finite() && outside {
         let average = python::repr_float(average);
         refuse! { Mismatch, name, "the average trace holds {average} states, outside its shortest, {shortest}, and its longest, {longest}" }
     }
     if let Some((witness, hit)) = over.iter().next() {
-        refuse! { Mismatch, name, "{witness} was witnessed in {hit} traces of {explored} explored" }
+        refuse! { Mismatch, name, "{witness} was witnessed in {} traces of {explored} explored", counted(hit) }
     }
     let [max, min] = [longest, shortest].map(Value::Integer);
     let average = ("average", Value::Float(average));
@@ -1024,7 +1042,7 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let read = |at| number(&states[at]);
     let counts = [read(1)?, read(2)?, read(3)?];
     if counts[0] < counts[1] {
-        refuse! { Mismatch, name, "TLC reports {} states generated, below its {} distinct states", counts[0], counts[1] }
+        refuse! { Mismatch, name, "TLC reports {} states generated, below its {} distinct states", counted(&counts[0]), counted(&counts[1]) }
     }
     let below = lines.get(at + 1).map_or("", |line| line.text);
     let depth = DEPTH.captures(below);
@@ -1036,13 +1054,13 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let shown = depth.as_ref().map(Integer::to_string);
     let shown = shown.unwrap_or_else(|| "None".into());
     if ok && counts[2] != Integer::from(0u64) {
-        refuse! { Mismatch, name, "the search stopped with {} states left on its queue", counts[2] }
+        refuse! { Mismatch, name, "the search stopped with {} states left on its queue", counted(&counts[2]) }
     }
     if ok && !f.recipe.is_empty() && depth != Some(Integer::from(f.recipe.len() + 1)) {
         refuse! { Mismatch, name, "recipe stopped before its final action" }
     }
     if let Some(want) = f.depth.as_ref().filter(|want| ok && shown != want.as_str()) {
-        refuse! { Mismatch, name, "the search reached depth {shown}, not {}", int(want.as_str())? }
+        refuse! { Mismatch, name, "the search reached depth {}, not {}", numbered(&shown), int(want.as_str())? }
     }
     let counts = Value::Array(counts.into_iter().map(Value::Integer).collect());
     let depth = depth.map_or(Value::Null, Value::Integer);
@@ -1081,6 +1099,7 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
             (Ending::Back { to, .. }, 1) => {
                 let to = number(to)?;
                 if !trace.states.contains_key(&to) {
+                    let to = counted(&to);
                     refuse! { Mismatch, name, "the violation's trace ends in a back edge to state {to}, and the trace holds no state {to}" }
                 }
             }
@@ -1115,7 +1134,11 @@ fn violated(
         .collect();
     let numbered = |(label, at): (&&str, usize)| *label == at.to_string();
     let ordered = labels.len() == trace && labels.iter().zip(1..).all(numbered);
-    let shown: Vec<_> = labels.iter().map(|label| property_repr(label)).collect();
+    let shown = |label: &&str| match cut(label) {
+        (label, 0) => property_repr(label),
+        (label, more) => format!("{} and {more} more characters", property_repr(label)),
+    };
+    let shown: Vec<_> = labels.iter().map(shown).collect();
     let labelled = format!(
         "the violation's trace holds {trace} states labelled [{}], not states 1 to N in order",
         shown.join(", ")

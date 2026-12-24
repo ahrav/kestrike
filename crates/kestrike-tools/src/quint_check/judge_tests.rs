@@ -4099,3 +4099,201 @@ fn a_simulation_s_trace_lengths_stay_within_the_command_s_steps_and_around_their
         Some(Value::Float(f64::INFINITY))
     );
 }
+
+#[test]
+fn a_refusal_cuts_each_number_name_and_label_of_the_log_at_200_characters() {
+    let digits = "7".repeat(4300);
+    let cut = format!("{} and 4100 more digits", &digits[..200]);
+    let refused = |sentence: String| {
+        assert!(sentence.len() < 1024, "{}", sentence.len());
+        Err(Refused::Mismatch(format!("stray: {sentence}")))
+    };
+    let (invariant, temporal) = (stray(true), stray(false));
+    let under = |case: &Case, states: &str| traced(case, &format!("{FIRST}{states}{COUNTS}"));
+    assert_eq!(
+        under(&invariant, &format!("State {digits}: <step>\n")),
+        refused(format!(
+            "the trace's state {cut} holds no state under its header"
+        ))
+    );
+    let marker = format!("State {digits}: Stuttering\n");
+    assert_eq!(
+        under(&invariant, &marker),
+        refused(format!(
+            "the trace of an invariant's violation holds the stuttering marker of state {cut}"
+        ))
+    );
+    assert_eq!(
+        under(&temporal, &marker),
+        refused(format!(
+            "the trace's stuttering marker is numbered {cut}, not one past the state before it"
+        ))
+    );
+    let behind = format!("State 2: Stuttering\nState {digits}: <step>\n/\\ x = 1\n");
+    assert_eq!(
+        under(&temporal, &behind),
+        refused(format!(
+            "the trace's state {cut} follows the stuttering marker of state 2"
+        ))
+    );
+    let ahead = format!("{marker}State 3: <step>\n/\\ x = 1\n");
+    assert_eq!(
+        under(&temporal, &ahead),
+        refused(format!(
+            "the trace's state 3 follows the stuttering marker of state {cut}"
+        ))
+    );
+    let second = "State 2: <step>\n/\\ x = 1\n";
+    let edge = format!("{second}Back to state {digits}: <step>\n");
+    assert_eq!(
+        under(&temporal, &edge),
+        refused(format!(
+            "the violation's trace ends in a back edge to state {cut}, and the trace holds no state \
+             {cut}"
+        ))
+    );
+    let third = format!("{second}\nState {digits}: <step>\n/\\ x = 2\n\n");
+    assert_eq!(
+        under(&invariant, &third),
+        refused(format!(
+            "the violation's trace holds 3 states labelled ['1', '2', '{}' and 4100 more \
+             characters], not states 1 to N in order",
+            &digits[..200]
+        ))
+    );
+    let counted = |summary: &str| searched(&format!("{COMPLETED}{summary}\n")).map(|_| None);
+    assert_eq!(
+        counted(&format!(
+            "1 states generated, {digits} distinct states found, 0 states left on queue."
+        )),
+        refused(format!(
+            "TLC reports 1 states generated, below its {cut} distinct states"
+        ))
+    );
+    assert_eq!(
+        counted(&format!(
+            "{digits} states generated, 7 distinct states found, {digits} states left on queue."
+        )),
+        refused(format!(
+            "the search stopped with {cut} states left on its queue"
+        ))
+    );
+    assert_eq!(
+        counted(&format!(
+            "{WHOLE}\nThe depth of the complete state graph search is {digits}."
+        )),
+        refused(format!("the search reached depth {cut}, not 17"))
+    );
+
+    let named = |name: &str, sentence: String| {
+        assert!(sentence.len() < 1024, "{}", sentence.len());
+        format!("{name}: {sentence}")
+    };
+    let simulation = recorded_row("a_simulation_is_whole", "average=41.00\nWitnesses:");
+    let log = text(get(simulation, "log"));
+    let lengths = "Trace length statistics: max=41, min=41, average=41.00";
+    assert_eq!(log.matches(lengths).count(), 1);
+    let with = |max: &str, min: &str, average: &str| {
+        let line = format!("Trace length statistics: max={max}, min={min}, average={average}");
+        rejudged(simulation, &log.replace(lengths, &line)).map(|_| ())
+    };
+    assert_eq!(
+        with("41", &digits, "41.00"),
+        Err(Refused::Mismatch(named(
+            "simulation",
+            format!("the longest trace holds 41 states, fewer than the shortest, {cut}")
+        )))
+    );
+    assert_eq!(
+        with(&digits, "41", "41.00"),
+        Err(Refused::Mismatch(named(
+            "simulation",
+            format!("the longest trace holds {cut} states, more than the 41 states of 40 steps")
+        )))
+    );
+    let dots = "1.".repeat(2500);
+    assert_eq!(
+        with("41", "41", &dots),
+        Err(Refused::Value(named(
+            "simulation",
+            format!(
+                "the average '{}' and 4800 more characters is no float",
+                &dots[..200]
+            )
+        )))
+    );
+    let total = " out of 400 explored";
+    assert!(log.contains(total));
+    let explored = log.replace(total, &format!(" out of {digits} explored"));
+    assert_eq!(
+        rejudged(simulation, &explored).map(|_| ()),
+        Err(Refused::Mismatch(named(
+            "simulation",
+            format!("the simulation explored {cut} traces of 400")
+        )))
+    );
+
+    let connect = recorded_row(
+        "the_connect_replay_reaches_every_action",
+        "0 failed; 0 ignored",
+    );
+    let log = text(get(connect, "log"));
+    for held in ["traces=60 ", "per_action=init:3,"] {
+        assert_eq!(log.matches(held).count(), 1, "{held}");
+    }
+    let word = "a".repeat(5000);
+    let pair = log.replace("per_action=init:3,", &format!("per_action={word},init:3,"));
+    assert_eq!(
+        rejudged(connect, &pair).map(|_| ()),
+        Err(Refused::Value(named(
+            "connect-replay",
+            format!(
+                "per_action holds '{}' and 4800 more characters in place of an action and its \
+                 count",
+                &word[..200]
+            )
+        )))
+    );
+    let times = log.replace("per_action=init:3,", &format!("per_action=init:{digits},"));
+    assert_eq!(
+        rejudged(connect, &times).map(|_| ()),
+        Err(Refused::Mismatch(named(
+            "connect-replay",
+            format!("the replay ran the action 'init' {cut} times, more than its 2050 actions")
+        )))
+    );
+    let traces = log.replace("traces=60 ", &format!("traces={digits} "));
+    let Err(Refused::Mismatch(ran)) = rejudged(connect, &traces) else {
+        panic!("a replay of {digits} traces is credited")
+    };
+    let opens = format!("connect-replay: the replay ran {cut} traces of 2050 actions reaching {{");
+    assert!(ran.starts_with(&opens) && ran.len() < 1024, "{ran}");
+    let Err(Refused::Mismatch(ran)) = rejudged(connect, &times.replace("traces=60 ", "traces=61 "))
+    else {
+        panic!("a replay of 61 traces is credited")
+    };
+    let opens = format!(
+        "connect-replay: the replay ran 61 traces of 2050 actions reaching {{'init': {cut}, \
+         'retry': 3, "
+    );
+    assert!(ran.starts_with(&opens) && ran.len() < 1024, "{ran}");
+
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let repeated = "peer |-> \"c1\", verdict |-> \"confirm\" ]\n";
+    assert_eq!(log.matches(repeated).count(), 1);
+    let peer = "c".repeat(300);
+    let renamed = log.replace(repeated, &repeated.replace("c1", &peer));
+    let Err(Refused::Mismatch(shown)) = rejudged(row, &renamed) else {
+        panic!("a lasso of two peers is credited")
+    };
+    assert_eq!(
+        shown,
+        format!(
+            "no peer's lasso shows the displaced pending handshake (['c1']), a repeated CONFIRM \
+             (['{}' and 100 more characters]) and its mismatch under the foreign pending handshake \
+             (['c1'])",
+            &peer[..200]
+        )
+    );
+}
