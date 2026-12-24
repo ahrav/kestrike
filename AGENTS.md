@@ -345,6 +345,14 @@ Apply these rules to every commit and PR.
   without that record is unverified. A warm-recovery change also needs the
   measurement frame's PASS receipt; see
   [Hardware and FIS](docs/agents/ci.md#hardware-and-fis).
+  While `measurement-frame check` lists an open item, or the frame's judge
+  derives no control's outcome from evidence on the platform row a change is
+  measured on, a warm-recovery change made for performance, and a diff that
+  adds a read, a device command or a suffix pass to a recovery, lands on a
+  before-and-after pair (the two commits on the same device kind and workload,
+  each restart row with its noise floor) whose receipt reads INCONCLUSIVE, as
+  its pull request states; an INCONCLUSIVE receipt is no PASS and no waiver,
+  and a change that claims a gain the frame has not read waits.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
@@ -370,7 +378,15 @@ reconciler's unit file
 `crates/kestrike-reconciler/kestrike-reconciler.service`, update
 `docs/runbooks/failover/RB-control-plane.md` and
 `docs/runbooks/failover/RB-store-degraded.md` in the same change: both state
-its restart settings, and no check anchors a unit file. When you change
+its restart settings. The word table
+`crates/kestrike-tools/tests/readiness_words/tables/reconciler-unit.json`
+holds the unit's restart, stop and start lines beside the sentences of the two
+runbooks and of `docs/agents/reconciler.md` that quote them, so change its
+rows in the same change. The cases of
+`crates/kestrike-reconciler/src/cli_tests.rs` and
+`crates/kestrike-reconciler/src/state_tests.rs` read the unit as well, and
+`crates/kestrike-tools/tests/readiness_words/tables/RB-census.json` pins one
+line of it. When you change
 `scripts/bind-holders.sh`, update `docs/runbooks/failover/RB-bind-volume.md`
 in the same change and raise its revision: step 2 of that runbook is the
 script's run and states what the script prints and how it exits, and no check

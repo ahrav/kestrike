@@ -175,7 +175,7 @@ use super::inputs;
 use super::lane::{Done, Job, Lane, Plane};
 use crate::failover::attachments::{InstanceId, Mismatch, Peer};
 use crate::failover::bounds::Bounds;
-use crate::failover::evidence::{NotSole, Pair, ReservationType};
+use crate::failover::evidence::{Pair, ReservationType};
 use crate::failover::flip::volume_state;
 use crate::failover::poll::{self, Holder, Verdict};
 use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate};
@@ -192,7 +192,7 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest};
 use crate::storage::store::{Read, Store, StoreError, Tally, WatermarkLog};
-use crate::storage::{Disk, Platform, PolledReport, Readiness};
+use crate::storage::{Disk, Platform, PolledRefusal, PolledReport, Readiness};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,7 +404,7 @@ type Stamped<T> = (T, u64);
 /// The Report and the listing a view's poll judges, both taken when the duties submit the view, and the view's
 /// stamp. The listing carries the stamp of its adoption.
 type Snapshot = (
-    Result<PolledReport, NotSole>,
+    Result<PolledReport, PolledRefusal>,
     Option<Stamped<Vec<String>>>,
     u64,
 );
@@ -1211,7 +1211,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         verdict: Verdict,
-        (names, polled): (bool, &Result<PolledReport, NotSole>),
+        (names, polled): (bool, &Result<PolledReport, PolledRefusal>),
         now: u64,
     ) -> Option<Exit> {
         match verdict {
@@ -1722,6 +1722,9 @@ mod loss_grant_tests;
 #[path = "duties_observed_tests.rs"]
 mod observed_tests;
 #[cfg(test)]
+#[path = "duties_read_fault_tests.rs"]
+mod read_fault_tests;
+#[cfg(test)]
 #[path = "duties_reclaim_tests.rs"]
 mod reclaim_tests;
 #[path = "duties_roll.rs"]
@@ -1747,3 +1750,6 @@ pub(crate) mod transfer_tests;
 #[cfg(test)]
 #[path = "duties_view_tests.rs"]
 pub(super) mod view_tests;
+#[cfg(test)]
+#[path = "duties_write_fault_tests.rs"]
+mod write_fault_tests;

@@ -246,7 +246,7 @@ pub(super) struct Side<'p> {
 }
 
 /// What a hardware run shows and what it does not, written into every record's header.
-const LIMITS: [&str; 4] = [
+pub(super) const LIMITS: [&str; 4] = [
     "a change ahead of a block's first read is never seen",
     "a late completion alone shows nothing",
     "a submit proves host custody alone; neither depth nor a withheld completion proves the provider held a write",
@@ -261,6 +261,24 @@ const RESTART_LIMITS: [&str; 2] = [
     "the restart's form shows no abrupt death: the time from a process's death to the reset the kernel makes for \
      it, in which the device goes on with what it holds; a successor in a new process with a new attach; and a \
      transfer into memory the dead process held",
+];
+
+/// What the own key's form shows and what it does not, written behind [`LIMITS`] into that form's header.
+const OWN_KEY_LIMITS: [&str; 3] = [
+    "the own key's form records, for each stamped write of the sender's own registration that its host had set \
+     up and whose terminal no poll had returned when it sent a Preempt-and-Abort of its own key over the attach \
+     that carries them, the status with which that write ended, with no controller disable ahead of the fence; \
+     a counted trial holds an identified earlier write of the sender's own whose terminal the side received \
+     with the status of an abort by a preempt, status type 0 and code 0x1b; it shows neither that the service \
+     held no further attempt, nor that no byte of that write reached the medium, nor a time at the device",
+    "the own key's form shows no restart and no host loss: no controller disable, detach, connect or death of a \
+     process stands between its writes and its fence, so its trials are counted with none of the restart's form \
+     and show nothing of a write outstanding at a disable, at a death or behind a successor's attach",
+    "the scans of the own key's form start behind the last terminal of the trial's writes and the confirming \
+     Report, through the driver that carried the writes: a change between the fence's end and a block's first \
+     read is never seen; a write in flight at the fence whose success came no sooner than the fence's end is \
+     named in the trial's veto and stands in the meeting's count and in its census under success, and nothing \
+     shows whether or when its bytes reached the medium",
 ];
 
 /// The realtime clock in nanoseconds since 1970; `None` where the host's clock reads earlier.
@@ -299,6 +317,7 @@ impl<'p> Side<'p> {
         let limits = match form {
             Form::OtherKeys => LIMITS.to_vec(),
             Form::Restart => [&LIMITS[..], &RESTART_LIMITS[..]].concat(),
+            Form::OwnKey => [&LIMITS[..], &OWN_KEY_LIMITS[..]].concat(),
         };
         let mut header = json!({
             "record": "fence-premise",
@@ -321,6 +340,11 @@ impl<'p> Side<'p> {
         // The margin of the issuer's word is the other keys' form's alone: the restart's form hands no word.
         if form == Form::OtherKeys {
             header["word_ns"] = json!(inputs.word);
+        }
+        // The own key's form stamps a third value of the form's byte, so its header states the stamp in words
+        // that name it; the other forms' headers keep theirs.
+        if form == Form::OwnKey {
+            header["stamp"] = json!(super::stamp::OWN_KEY_LAYOUT);
         }
         let record = Record::create(&inputs.record, (form, name, nonce), &header, lines);
         Self {
@@ -415,26 +439,30 @@ pub(super) fn held<D: Disk>(
 /// is what hands the device the writes the round before set up, so a round that took a terminal is followed at
 /// once, and the first round runs ahead of the first wait.
 ///
+/// `deadline` is a reading of the side's clock, which the caller forms. The clock is read ahead of each round,
+/// behind the wait where one stands ahead of it, and a round's poll is admitted only where that reading is no
+/// later than `deadline`: no poll is admitted behind `deadline`, and every terminal of an admitted poll is
+/// taken, also where the poll returns behind it.
+///
 /// # Errors
 ///
-/// In words: the errors of [`Writer::round`], a `READY` the side's output refused, or `within` nanoseconds passed
-/// first.
+/// In words: the errors of [`Writer::round`], a `READY` the side's output refused, or a reading behind
+/// `deadline` ahead of a round, with `done` not yet holding.
 pub(super) fn write_until<'a, D: Disk>(
     side: &mut Side<'_>,
     writer: &mut Writer,
     (table, arena): (&mut CommandTable<'a, D>, &'a BufferArena<TestPlatform>),
     done: impl Fn(&Writer) -> bool,
-    within: u64,
+    deadline: u64,
 ) -> Result<(), String> {
-    let pace = side.steps.pace;
-    let (deadline, trial) = (pace.now() + within, writer.trial());
+    let (pace, trial) = (side.steps.pace, writer.trial());
     let mut took = 1;
     while !done(writer) {
-        if pace.now() > deadline {
-            return Err("the writer passed its deadline".to_owned());
-        }
         if took == 0 {
             pace.turn();
+        }
+        if pace.now() > deadline {
+            return Err("the writer passed its deadline".to_owned());
         }
         let ready = writer.ready.is_some();
         took = writer.round(table, arena, pace)?;
@@ -465,19 +493,21 @@ pub(super) fn hold<'a, D: Disk>(
     }
     let mut trial = Trial::new(number, side.inputs.region_of(number));
     let mut writer = side.writer(number, in_flight);
-    let patience = side.inputs.patience();
+    let (patience, pace) = (side.inputs.patience(), side.steps.pace);
     let held = take(side, table, &mut trial, issuer).and_then(|()| {
-        writer.start(table, arena, side.steps.pace);
+        writer.start(table, arena, pace);
         let met = |writer: &Writer| writer.met.is_some();
-        let met = write_until(side, &mut writer, (&mut *table, arena), met, patience);
+        let patient = pace.now() + patience;
+        let met = write_until(side, &mut writer, (&mut *table, arena), met, patient);
         writer.close();
         let collected = |writer: &Writer| writer.tokens().is_empty();
+        let bound = pace.now() + STEP;
         met.and(write_until(
             side,
             &mut writer,
             (table, arena),
             collected,
-            STEP,
+            bound,
         ))
     });
     trial.fault = held.err();
