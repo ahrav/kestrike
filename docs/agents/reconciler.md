@@ -419,10 +419,12 @@ continues the dwells and runs of the previous complete listing when it is
 read at most `LISTING_GAP_TICKS` (2) tick periods behind that listing or,
 behind a tick that ran over, at most one tick period behind that tick's
 end, and at or after that end. The run reports each tick's end to the loop
-(`ZoneLoop::ended`), and the loop files it under its own number of the
+(`ZoneLoop::ended`) with the identity of the observation it ends, and the
+loop files it under its own number of the
 tick it last observed. The end is the reading the run takes behind
 the tick's publish, the print of its lines and the line on a slow publish,
-ahead of its wait. An end for another tick than the last complete
+ahead of its wait. An end that carries the identity of an earlier
+observation changes nothing, an end for another tick than the last complete
 listing's changes nothing, and a second end for one listing changes
 nothing. A second complete listing of one numbered tick takes the first
 end reported behind it.
@@ -454,7 +456,9 @@ start. A listing that answers behind such a standstill is late
 (`InstanceSource::late`, `VolumeSource::late`): the run holds the longest
 time up to the listing's answer ahead of the loop's judgment, and the
 dwells or runs of that listing start anew at it, so it joins no listing
-before the standstill. A listing that answers 9.9 s behind its request
+before the standstill. The loop records a listing at its tick's start, which
+lies ahead of the standstill, so the listing behind a late instance listing
+adds no time to a dwell, and a dwell grows again from that listing on. A listing that answers 9.9 s behind its request
 continues them. A standstill at or under the bound reads as the tick's own time: a
 dwell gains at most two tick periods across such a tick and a count one
 listing.
