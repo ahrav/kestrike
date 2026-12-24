@@ -52,7 +52,10 @@
 //! named `mod.rs` as one that owns its directory; an `include!` call; an
 //! unterminated string literal; a first line that opens with `#!` and is
 //! no inner attribute's `#![`, which the compiler drops and behind which
-//! the tokens can open a comment over the file's code. Two findings stand
+//! the tokens can open a comment over the file's code; and, in a source
+//! under no `src` tree, a macro's definition and a macro's call in the
+//! place of an item at module scope, either of which can declare a module
+//! that the tokens do not name. Two findings stand
 //! for a file that the walk reads: a followed attribute whose FILE names a
 //! file under a member's `src/bin`, and a file reached under the `benches`
 //! of a crate whose `benches` the closed-gates rule does not read. The
@@ -493,6 +496,9 @@ pub(crate) const DROPPED_LINE: &str =
 /// The finding for a declaration of the raw name `mod`.
 const RAW_MOD: &str = "`mod r#mod;`, whose file's children the guard does not resolve";
 
+/// The finding for a macro in a source outside every `src` tree.
+const MACRO: &str = "a macro's definition or a macro's call at module scope, which can declare a module the guard does not read";
+
 /// Whether `source` opens with a line that the compiler drops and the
 /// guard's tokens keep: `#!` at the file's start, behind a byte order mark
 /// where one stands, that is not the `#![` of an inner attribute. Behind
@@ -596,13 +602,14 @@ fn followed<'s>(
 /// attribute in any other form, a declaration `mod r#mod;`, an `include!`
 /// call or an unterminated string literal declares none.
 pub(crate) fn follows(source: &str, name: &str, file: &str) -> bool {
-    declared_modules(source)
+    declared_modules(source, false)
         .is_ok_and(|declared| declared.contains(&(Vec::new(), name, Some(file))))
 }
 
 /// Each `mod NAME;` that `source` declares, as the names of the inline
 /// modules enclosing the declaration, NAME and the FILE of its `path`
 /// attribute where it has one in the form the walk follows, in file order.
+/// `outside` says that `source` stands under no `src` tree.
 ///
 /// # Errors
 ///
@@ -610,8 +617,11 @@ pub(crate) fn follows(source: &str, name: &str, file: &str) -> bool {
 /// ([`UNFOLLOWED`]), a declaration `mod r#mod;`, an `include!` call or an
 /// unterminated string literal,
 /// each of which can bring in source text that the module walk does not
-/// resolve.
-fn declared_modules(source: &str) -> Result<Vec<Declared<'_>>, String> {
+/// resolve; and, for a source that is `outside`, a finding for a macro's
+/// definition and for a macro's call in the place of an item at module
+/// scope ([`MACRO`]), either of which can declare a module that the tokens
+/// do not name.
+fn declared_modules(source: &str, outside: bool) -> Result<Vec<Declared<'_>>, String> {
     let tokens = tokens(source);
     let mut found = Vec::new();
     let mut inline: Vec<(&str, usize)> = Vec::new();
@@ -636,6 +646,22 @@ fn declared_modules(source: &str) -> Result<Vec<Declared<'_>>, String> {
             }
             "include" if next == "!" => {
                 return Err("`include!`, which the guard does not follow".to_owned());
+            }
+            "!" if outside => {
+                let name = i.checked_sub(1).map_or("", |at| tokens[at]);
+                let word =
+                    |token: &str| token.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+                // The token ahead of the macro's path. A call in the place of an
+                // item follows the close of the item or attribute before it, or
+                // opens its module.
+                let mut ahead = tokens[..i].iter();
+                let ahead = ahead.rfind(|&&token| token != "::" && !word(token));
+                let item = ahead.is_none_or(|&token| matches!(token, ";" | "}" | "]" | "{"));
+                let scope = inline.last().map_or(0, |&(_, at)| at + 1);
+                let call = item && open == 0 && depth == scope && matches!(next, "(" | "[" | "{");
+                if name == "macro_rules" || call && word(name) {
+                    return Err(MACRO.to_owned());
+                }
             }
             "mod" if after == ";" => {
                 // The tokens drop the `r#` of a raw name, so NAME reads `mod` for
@@ -752,7 +778,8 @@ pub(crate) fn binary_sources(
                 findings.push(finding);
             }
         };
-        let modules = match declared_modules(&files[&path]) {
+        let outside = path.split('/').nth(2) != Some("src");
+        let modules = match declared_modules(&files[&path], outside) {
             Ok(modules) => modules,
             Err(found) => {
                 finding(found);
@@ -1232,13 +1259,15 @@ fn a_binary_that_names_the_volume_writer_fails_the_listed_adapters() {
 /// attribute in each form and place the walk does not follow, and with a
 /// FILE of each shape it does not, a line break inside it among them, though the file it names stands in the
 /// map; a declaration `mod r#mod;`; an `include!` call; an unterminated string literal; a first line
-/// `#!` that opens no inner attribute; and a
+/// `#!` that opens no inner attribute; a macro's definition and a macro's
+/// call in the place of an item at module scope, in a file under no `src`; and a
 /// `[[bin]]` path outside the files the guard reads. A root manifest with
 /// another member list fails both rules.
 #[test]
 fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
     const MAIN: &str = "crates/kestrike-aws/src/main.rs";
     const ROW: &str = "../../kestrike/src/planted_row.rs";
+    const ENTRY: &str = "crates/kestrike-aws/benches/tool/entry.rs";
     let files = planted(walk_files(), &[("crates/kestrike/src/planted_row.rs", "")]);
     let unfollowed = |close: &str| format!("a `path` attribute the guard does not follow: {close}");
     let item = "on an item that is no `mod NAME;` declaration";
@@ -1418,6 +1447,40 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
         ],
     );
     assert_eq!(adapter_findings(&raw, &[]), [format!("{MAIN}: {RAW_MOD}")]);
+    // A macro of a followed file can declare a module that no token names: a
+    // definition whose call writes the `mod`, at module scope or inside a
+    // function, a call inside an inline module, and `include!` called under
+    // another name. The file each brings in names the listed adapter. A walk
+    // that took the followed file's visible declarations as all of them
+    // passes each tree; one that found a definition alone, a call alone or a
+    // call inside no brace alone passes one of them; and one that refused
+    // each `!` refuses the last file, whose calls stand in an initializer
+    // and in a function's body.
+    let enters = "#[path = \"../benches/tool/entry.rs\"]\nmod entry;\nfn main() {}";
+    let hidden = (
+        "crates/kestrike-aws/benches/tool/hidden.rs",
+        "use kestrike_aws::VolumeActions;",
+    );
+    let defined = "macro_rules! m { ($n:ident) => { mod $n; } }";
+    for (entry, found) in [
+        (format!("{defined}\nm!(hidden);"), true),
+        ("use std::include as inc;\ninc!(\"hidden.rs\");".to_owned(), true),
+        (format!("{defined}\nfn f() {{ m!(hidden); }}"), true),
+        ("mod inner {\n    kestrike_aws::declare!(hidden);\n}".to_owned(), true),
+        (
+            "#![allow(dead_code)]\nstatic WORDS: &str = concat!(\"a\", \"b\");\nfn f() { assert!(!WORDS.is_empty()); }"
+                .to_owned(),
+            false,
+        ),
+    ] {
+        let tree = planted(files.clone(), &[(MAIN, enters), (ENTRY, &entry), hidden]);
+        let finding = format!("{ENTRY}: {MACRO}");
+        assert_eq!(
+            adapter_findings(&tree, MUTATING_ADAPTERS),
+            if found { vec![finding] } else { Vec::new() },
+            "{entry}"
+        );
+    }
     let ambiguous = planted(
         files.clone(),
         &[
