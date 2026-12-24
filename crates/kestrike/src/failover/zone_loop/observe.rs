@@ -222,8 +222,19 @@ impl ZoneView {
     }
 }
 
+/// An [`ObservationId`] identifies one [`ZoneLoop::observe`] call. A clone carries the same identity.
+#[derive(Debug, Clone)]
+pub struct ObservationId(Arc<()>);
+
+impl ObservationId {
+    pub(super) fn issue() -> Self {
+        Self(Arc::new(()))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Observation {
+    pub id: ObservationId,
     pub complete: Completeness,
     /// The store answered every read of the call: the census read returned a census or its absence, and each read
     /// of a shard's records, each volume-record lookup and each issuer receipt reread returned a record, an absence
@@ -508,6 +519,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Observation {
         self.survey.revoke();
+        let id = ObservationId::issue();
+        self.latest = Some(id.clone());
         self.unread_now.clear();
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
@@ -535,6 +548,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     *run = ViewRun::unjudged(tick);
                 }
                 return Observation {
+                    id,
                     complete: Completeness::default(),
                     answered: false,
                     zone: Err(source),
@@ -662,6 +676,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             unnamed,
         });
         Observation {
+            id,
             complete,
             answered: answered && looked_up,
             zone,
@@ -669,9 +684,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    pub fn ended(&mut self, ended_us: u64) {
-        self.instances.ended(self.ticks, ended_us);
-        self.volumes.ended(self.ticks, ended_us);
+    /// Reports `ended_us` to the listing memories when `id` identifies the loop's latest observation.
+    pub fn ended(&mut self, id: &ObservationId, ended_us: u64) {
+        let latest = self.latest.as_ref();
+        if latest.is_some_and(|latest| Arc::ptr_eq(&latest.0, &id.0)) {
+            self.instances.ended(self.ticks, ended_us);
+            self.volumes.ended(self.ticks, ended_us);
+        }
     }
 
     fn admit(

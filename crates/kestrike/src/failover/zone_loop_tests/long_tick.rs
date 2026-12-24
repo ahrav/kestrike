@@ -221,7 +221,7 @@ impl Service {
         }
     }
 
-    fn tick(&mut self, rest_us: u64) -> (Survey, usize) {
+    fn survey(&mut self) -> (Survey, usize) {
         let fixture = &mut self.fixture;
         for number in (1..=fixture.hosts).filter(|number| Some(*number) != self.silent) {
             fixture.publish(number, &[]);
@@ -230,8 +230,14 @@ impl Service {
         let directory = fixture.directory();
         let survey = (fixture.zone).survey(Ok(directory), &mut fixture.world, self.now_us);
         let count = reads(&fixture.world).len();
+        (survey, count)
+    }
+
+    fn tick(&mut self, rest_us: u64) -> (Survey, usize) {
+        let (survey, count) = self.survey();
+        let fixture = &mut self.fixture;
         let ended_us = self.now_us + count as u64 * self.read_us;
-        fixture.zone.ended(ended_us);
+        fixture.zone.ended(&survey.observation().id, ended_us);
         let tick_us = fixture.zone.bounds.config().tick_us;
         self.now_us = ended_us.max(self.now_us + tick_us) + rest_us;
         (survey, count)
@@ -426,6 +432,30 @@ fn an_end_reported_behind_a_survey_made_early_reaches_its_listing() {
     assert_eq!(absences(&service), InstanceEvidence::Absent { ticks: 2 });
     assert_eq!(health(&second, 1), Some(Health::Lost));
     assert_eq!(state_of(second.plan(), 1), REPLACING);
+}
+
+#[test]
+fn an_end_reported_for_a_superseded_observation_reaches_no_listing() {
+    let third = |delayed: bool| {
+        let mut service = Service::warmed(3, 2, TICK, 0);
+        let started = service.now_us;
+        let (first, _) = service.survey();
+        assert_eq!(health(&first, 1), Some(Health::Impaired));
+        service.now_us = started + 6 * S;
+        let (second, _) = service.survey();
+        assert_eq!(health(&second, 1), Some(Health::Lost), "a run of two");
+        let zone = &mut service.fixture.zone;
+        if delayed {
+            zone.ended(&first.observation().id, started + 30 * S);
+        }
+        zone.ended(&second.observation().id, started + 7 * S);
+        service.now_us = started + 38 * S;
+        let (third, _) = service.survey();
+        health(&third, 1)
+    };
+    let restarted = Some(Health::Impaired);
+    assert_eq!(third(false), restarted, "32 s behind the second listing");
+    assert_eq!(third(true), restarted, "the first observation's end");
 }
 
 #[test]

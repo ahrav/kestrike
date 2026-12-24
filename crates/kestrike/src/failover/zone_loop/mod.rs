@@ -88,6 +88,7 @@ pub struct ZoneLoop<S, L> {
     ticks: u64,
     counted_us: Option<u64>,
     observed_us: Option<u64>,
+    latest: Option<observe::ObservationId>,
     /// The tick number of the last survey `actuate` admitted.
     actuated: u64,
     requests: actuate::Requests,
@@ -170,6 +171,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             ticks: 0,
             counted_us: None,
             observed_us: None,
+            latest: None,
             volumes,
             runs: BTreeMap::new(),
             issuers: std::collections::BTreeSet::new(),

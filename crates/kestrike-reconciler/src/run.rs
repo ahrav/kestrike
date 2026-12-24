@@ -374,6 +374,7 @@ where
             ));
         }
         let number = tick.survey.status().tick;
+        let observed = tick.survey.observation().id.clone();
         drop((tick, document, sealed));
         let mut done_us = loop_us(&mut clock, origin);
         if let Ok(printed_us) = done_us
@@ -401,7 +402,7 @@ where
                  period ({bound_us} us), so its listings count from its start"
             )),
             Ok(_) => {
-                zone_loop.ended(done_us);
+                zone_loop.ended(&observed, done_us);
                 previous = Some(gap_origin(now_us, done_us, tick_us));
             }
         }
