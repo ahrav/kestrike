@@ -112,6 +112,54 @@ pub(crate) fn seed_shard(store: &Shared, shard: ShardRecord) {
     assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
 }
 
+pub(crate) fn ending_at(record: ShardRecord, end: u64) -> ShardRecord {
+    let session = crate::net::ownership::session_of(record.generation.get() as u32, 2);
+    let named = NamedCheckpoint {
+        slot: 0,
+        session,
+        capture: 1,
+        units: 1,
+    };
+    let cut = match record.attempts {
+        0 => end,
+        _ => crate::storage::LSN_LIMIT - 7,
+    };
+    let suffix = Suffix {
+        session,
+        start: cut,
+        certified: cut,
+        end,
+    };
+    let chain = &[suffix][..usize::from(record.attempts != 0)];
+    ShardRecord {
+        checkpoint: Some(named),
+        cut,
+        ancestry: Ancestry::new(chain).unwrap(),
+        ..record
+    }
+}
+
+pub(crate) fn plant_chain(store: &Shared, record: &ShardRecord) {
+    let bytes = record.encode();
+    assert_eq!(
+        ShardRecord::decode(&bytes),
+        Ok(*record),
+        "premise: the planted bytes decode"
+    );
+    let key = Key::Shard(record.shard);
+    let mut raw = store.clone();
+    let held = raw.read(&key).expect("premise: the store answers");
+    let expect = held.expect("premise: a stored shard record").version;
+    let planted = raw.write(
+        &key,
+        &Write::Exact {
+            expect,
+            value: bytes,
+        },
+    );
+    assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
+}
+
 pub(crate) fn record_under(session: &crate::storage::Session) -> ShardRecord {
     ShardRecord {
         generation: session.generation(),
@@ -812,6 +860,58 @@ fn flip_clears_named_checkpoint() {
         (flipped.shard(), flipped.generation()),
         (shard(), after.generation)
     );
+}
+
+#[test]
+fn a_write_over_a_stored_wide_record_refuses_before_any_request_and_a_flip_stores_format_2() {
+    let key = Key::Shard(shard());
+    let store = seeded();
+    attempt(&mut client(&store), OWNER).unwrap();
+    let past = ending_at(stored(&store).1, crate::storage::LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let version = || {
+        let value = store.0.borrow().current(&key).unwrap().value.clone();
+        u16::from_be_bytes([value[4], value[5]])
+    };
+    assert_eq!(version(), 5, "premise: the stored record is in format 5");
+    let mut writer = client(&store);
+    let read = writer.read::<ShardRecord>(key).unwrap();
+    assert_eq!(*read.value(), past);
+    let asked = store.0.borrow().asked();
+    let unwritten = Err(StoreError::Codec(CodecError::Field));
+    let target = crate::failover::retire::Target::of(read.value());
+    let standby = Host::new(13).unwrap();
+    assert_eq!(writer.bump(&read).map(drop), unwritten, "the bump");
+    assert_eq!(
+        writer.replace(&read, *read.value()).map(drop),
+        unwritten,
+        "a replace that keeps every field"
+    );
+    assert_eq!(
+        writer.designate(&read, target, standby).map(drop),
+        unwritten,
+        "the designation"
+    );
+    assert_eq!(
+        (store.0.borrow().asked(), version()),
+        (asked, 5),
+        "no request reached the store"
+    );
+    let empty = Shared::new();
+    let created = client(&empty).create_shard(past).map(drop);
+    assert_eq!(
+        (created, empty.0.borrow().asked()),
+        (unwritten, 0),
+        "a create of the wide record sends no request"
+    );
+    writer.flip(&read).unwrap();
+    let after = stored(&store).1;
+    assert_eq!(
+        (version(), after.generation.get(), after.cut),
+        (2, 4, 0),
+        "the flip's record holds no cut and no suffix, and is stored in format 2"
+    );
+    assert_eq!(after.ancestry, Ancestry::default());
 }
 
 /// A client that creates a shard record naming a checkpoint adopts that checkpoint at the record's generation: a
@@ -2929,7 +3029,7 @@ fn immutable_manifest_fields_refuse_before_any_request() {
     for (next, rule) in refused {
         refuses_by_rule(&store, &mut owner, &read, next, rule, Client::replace);
     }
-    let unencodable = ShardRecord {
+    let unstorable = ShardRecord {
         ancestry: Ancestry::new(&[
             suffix(&current, 2, 10, 14, 14),
             suffix(&current, 4, 14, 15, crate::storage::LSN_LIMIT + 2),
@@ -2937,12 +3037,20 @@ fn immutable_manifest_fields_refuse_before_any_request() {
         .unwrap(),
         ..current
     };
+    let asked = store.0.borrow().asked();
     assert_eq!(
-        owner.replace(&read, unencodable).map(drop),
+        owner.replace(&read, unstorable).map(drop),
         Err(StoreError::Codec(CodecError::Field)),
-        "an end past LSN_LIMIT + 1 encodes bytes that refuse"
+        "the client refuses a successor whose suffix ends past LSN_LIMIT + 1"
     );
-    assert_eq!(store.0.borrow().commit_count(&key), commits);
+    assert_eq!(
+        (
+            store.0.borrow().asked(),
+            store.0.borrow().commit_count(&key)
+        ),
+        (asked, commits),
+        "no request reached the store"
+    );
     attempt(&mut owner, OWNER).unwrap();
     let bumped = owner.read::<ShardRecord>(key).unwrap();
     let commits = store.0.borrow().commit_count(&key);
@@ -3981,6 +4089,89 @@ fn the_label_writes_refuse_before_any_request_and_a_withdrawn_client_refuses_fir
         assert_eq!(calls(&mut writer), [Err(StoreError::Withdrawn); 3]);
         unused_arm(&store);
         assert_eq!(store.0.borrow().commit_count(&key), commits, "{held:?}");
+    }
+}
+
+#[test]
+fn a_confirmed_shard_witness_holds_the_committed_version_and_a_refused_or_lost_write_returns_none()
+{
+    let key = Key::Shard(shard());
+    let store = planted(&instance_reach(record()));
+    let mut confirming = client(&store);
+    let read = confirming.read::<ShardRecord>(key).unwrap();
+    let commits = store.0.borrow().commit_count(&key);
+    let witness = confirming.confirm_shard(&read).unwrap();
+    let stored = client(&store).read::<ShardRecord>(key).unwrap();
+    assert_ne!(stored.version(), read.version(), "the store committed");
+    assert_eq!(
+        (
+            witness.read().version(),
+            *witness.read().value(),
+            store.0.borrow().commit_count(&key)
+        ),
+        (stored.version(), *read.value(), commits + 1),
+        "the witness holds the version of the store's one commit, over the value it read"
+    );
+    assert_eq!(
+        confirming.confirm_shard(&read).map(drop),
+        Err(StoreError::Refused(Refusal::Condition)),
+        "a confirmation at the version the first one moved is refused and returns no witness"
+    );
+    assert_eq!(store.0.borrow().commit_count(&key), commits + 1);
+    let store = planted(&instance_reach(record()));
+    let commits = store.0.borrow().commit_count(&key);
+    let contender = store.clone();
+    let hook = hooked(&store, key, Point::AfterWrite, move || {
+        let seen = client(&contender).read::<ShardRecord>(key).unwrap();
+        let moved = ShardRecord {
+            attempts: seen.value().attempts + 1,
+            ..*seen.value()
+        };
+        let write = Write::Exact {
+            expect: seen.version(),
+            value: moved.encode(),
+        };
+        let outcome = contender.clone().write(&key, &write);
+        assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+    });
+    let mut confirming = Client::open(hook, MemLog::default()).unwrap();
+    let read = confirming.read::<ShardRecord>(key).unwrap();
+    let witness = confirming.confirm_shard(&read).unwrap();
+    let landed: Vec<_> = (store.0.borrow().versions(&key)[commits..].iter())
+        .map(|item| item.version)
+        .collect();
+    assert_eq!(
+        landed.len(),
+        2,
+        "premise: the contender commits behind the confirming write and ahead of its reply"
+    );
+    assert_eq!(
+        (witness.read().version(), *witness.read().value()),
+        (landed[0], *read.value()),
+        "the witness holds the version of its own commit while the store holds a later one"
+    );
+    let stored = client(&store).read::<ShardRecord>(key).unwrap();
+    assert_eq!(
+        (stored.version(), stored.value().attempts),
+        (landed[1], read.value().attempts + 1),
+        "the store holds the contender's record, which differs from the one the witness holds"
+    );
+    for arm in UNKNOWN {
+        let store = planted(&instance_reach(record()));
+        let mut confirming = client(&store);
+        let read = confirming.read::<ShardRecord>(key).unwrap();
+        let commits = store.0.borrow().commit_count(&key);
+        store.schedule(arm);
+        assert_eq!(
+            confirming.confirm_shard(&read).map(drop),
+            Err(StoreError::Unknown),
+            "{arm:?}: a lost reply returns no witness"
+        );
+        assert_eq!(
+            store.0.borrow().commit_count(&key),
+            commits + usize::from(committed(arm)),
+            "{arm:?}: the arm's own commit"
+        );
     }
 }
 
