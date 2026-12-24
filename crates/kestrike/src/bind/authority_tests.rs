@@ -1678,8 +1678,22 @@ fn a_failed_retention_reads_by_the_step_its_marker_write_and_its_removal_failed_
                 (DirectorySync, io),
                 (Unlink, io),
             ],
+            [&WRITE[..], &[Unlink]].concat(),
             (true, true),
             (restart::Check::Local(Local::Retained), Some(bumped)),
+        ),
+        (
+            "the marker landed, its second write failed at its create and the removal passed",
+            vec![
+                (DirectorySync, Scripted::Pass),
+                (DirectorySync, io),
+                (Create, Scripted::Pass),
+                (Create, Scripted::Pass),
+                (Create, io),
+            ],
+            vec![Create, Unlink, DirectoryOpen, DirectorySync],
+            (false, true),
+            (restart::Check::Local(Local::Absent), None),
         ),
         (
             "no marker landed and the removal's directory open failed behind its unlink",
@@ -1689,6 +1703,7 @@ fn a_failed_retention_reads_by_the_step_its_marker_write_and_its_removal_failed_
                 (DirectoryOpen, Scripted::Pass),
                 (DirectoryOpen, io),
             ],
+            vec![Unlink, DirectoryOpen],
             (false, false),
             (restart::Check::Local(Local::Absent), None),
         ),
@@ -1700,11 +1715,12 @@ fn a_failed_retention_reads_by_the_step_its_marker_write_and_its_removal_failed_
                 (DirectorySync, Scripted::Pass),
                 (DirectorySync, io),
             ],
+            vec![Unlink, DirectoryOpen, DirectorySync],
             (false, false),
             (restart::Check::Local(Local::Absent), None),
         ),
     ];
-    for (name, outcomes, stands, restarted) in rows {
+    for (name, outcomes, behind, stands, restarted) in rows {
         let scripted: Vec<RecordStep> = (outcomes.iter())
             .filter(|(_, outcome)| *outcome == io)
             .map(|(step, _)| *step)
@@ -1722,6 +1738,10 @@ fn a_failed_retention_reads_by_the_step_its_marker_write_and_its_removal_failed_
             "{name}"
         );
         assert_eq!(fault.failed, scripted, "{name}");
+        assert_eq!(
+            fault.behind, behind,
+            "{name}: the steps behind the first marker write's failed step"
+        );
         assert_eq!((fault.record, fault.marker), stands, "{name}");
         assert_eq!(
             (fault.restarted, fault.restart_commands, fault.attempts),
