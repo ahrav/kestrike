@@ -1379,9 +1379,64 @@ and its harnesses, so the lane lists and runs the package's library target alone
 the commands without `--lib`. The replay gives each recorded argument file, each refusal that states
 such a command or quotes its first words, and each SHA-256 a blob holds of a changed blob of no mark,
 the word `--lib` behind the package, and a row that reads such a blob takes stated difference 16.
+The recorded listings name every harness under the one file key `crates/kestrike/src/lib.rs`, a
+form no build of the recorded checkout writes. The replay gives each of them the two sources of
+that checkout that spell `kani::proof` as its file keys, with the first name under the first and
+the others under the second, and a row that reads such a listing, or a blob that holds its
+SHA-256, takes stated difference 17.
 The made checkout's `scripts/tool.sh` starts the binary that the launcher built on the crate's own
 checkout: the cases start `bash scripts/tool.sh judge-kani -h` there once ahead of the rows, so the
 crate's test run needs the pinned toolchain and writes that checkout's `target/tools`.
+
+The judge reads the local packages that a build of `kestrike` compiles: `PACKAGES` of
+`crates/kestrike-tools/src/kani/surface.rs` names `crates/kestrike`, `crates/spdk-sys` and
+`crates/kept-threads`. It scans the tracked Rust sources of each for Kani spellings, checks the
+manifest of each for Kani configuration, and binds each tracked file of each in a receipt. The list is
+held to the checkout in two directions. `packages` walks the manifests from `crates/kestrike`: each
+entry with a `path` in a `dependencies` or `build-dependencies` table, at top level or under a
+`target`, reaches a package, an entry with `workspace = true` takes its `path` from the workspace's
+`dependencies`, and a `patch` or `replace` entry of the workspace's manifest with a `path` counts as
+reached. A reached package outside the list is refused by the manifest, the entry and the package, so a
+further package is named and not passed over. `build_sources` then refuses a listed package that Git
+tracks files of and that no entry reaches. A listed package that the checkout holds no tracked file of
+is not read: the recorded checkout of the replay reaches `crates/spdk-sys` alone, and its rows keep the
+two packages they were recorded with. The walk leaves `dev-dependencies` out, since the lane's build,
+`cargo kani --lib`, compiles none: a listing and a batch of Kani 0.68.0 on this tree compiled
+`kestrike`, `spdk-sys` and `kept-threads` and no dev-dependency. An entry whose form does not say
+whether it names a local package is refused by name, and so is an entry with a `base`, which places
+its path below a directory the manifest does not state. A reached manifest that holds a `workspace`
+table or a `package.workspace` key is refused: the walk reads the dependencies a workspace gives from
+the top's `Cargo.toml` alone. A declared source that stands in the checkout outside the files the
+judge scans is refused by its name, and one the checkout does not hold is passed over.
+
+Two rules hold a declared source to the library target, and each decides what the other cannot.
+
+- The path rule (`check_surface`) decides for every `kani::` path of a declared source, a harness or
+  not. The path is refused where the source stands outside `crates/kestrike/src`, under its `bin`
+  directory, at its `main.rs`, or at the `path` of a `[[bin]]`, `[[test]]`, `[[example]]` or
+  `[[bench]]` table of the package's manifest. A target path in that manifest that is absolute or
+  climbs above the checkout is refused by the target's name and the path, ahead of any read of the
+  file system, and so is one that passes through a symbolic link, as it is written or with its `.` and
+  `..` steps folded.
+  The rule reads the source's path and the manifest. It reads no module tree and no `cfg`, and it takes
+  Cargo's default layout, a library rooted at `src/lib.rs` and binaries found under `src/bin`.
+- The listing rule (`check_listed`, in the judgment) decides whether the build compiles a harness
+  source. Kani 0.68.0 keys `standard-harnesses` of `kani-list.json` by the checkout path of the file in
+  which a harness's item stands: the module's file, also under `#[path]`; an included file for an item
+  that `include!` brings in; the file that defines a macro for a harness whose item stands in the
+  macro's body; and the calling file for an item the call hands to a macro. That is the file in which
+  the source rule reads the spelling `kani::proof`. So each declared source that spells `kani::proof`
+  must be a file key with a harness under it, or the judgment refuses by the source's name, and each
+  such key must be one of those sources, or the judgment refuses by the key. A file under `src` that
+  no module declares, or that only a module the Kani build leaves out declares, has no key. A key and
+  a source are compared with their `.` and `..` steps folded, with no symbolic link resolved, and a
+  key that is absolute or climbs above the checkout names no source. The rule is per file: a source
+  with one listed harness passes it though a `cfg` leaves out another proof of the same file, which
+  the comparison of the harness names shows only where the declaration names that harness.
+
+The path rule alone decides for a declared source that spells no `kani::proof`, such as one that
+holds symbolic constructors: the listing holds no key for it. The command `inventory` compares the
+listing's harness names with the declaration and runs neither rule.
 
 ## The bounded start
 
@@ -2436,7 +2491,15 @@ The cuts, each a JSON object:
   with `- **`, or the step's end, joined the same way. The item ends sooner at a separator line, one
   that is empty or holds blanks and tabs alone, where the next line with text is indented by neither
   a tab nor two blanks; a line indented by a tab or by two blanks behind a separator line stays in
-  the item. The activation-record checker
+  the item. With no separator line ahead of it, the item ends at a line indented by neither in two
+  cases. One: the line opens a block of its own on a page: a heading, a thematic break, a quote, a
+  fenced block, a list marker alone, or an item that opens with `- ` and its text; a step that
+  holds any other list marker ahead of a blank at that margin fails the cut. Two: no paragraph of
+  the item stands open for the line to continue, as behind a nested fenced block that closed, a
+  nested heading, a nested thematic break or a nested marker alone. A line left of the item that
+  follows text of the item, a nested item's or a nested quote's included, continues that
+  paragraph and stays in the item. The cut reads each such lead where it holds, so a lead inside a
+  literal of a `.rs` document changes nothing. The activation-record checker
   (`crates/kestrike-tools/src/tools/activation_records/runbook.rs`) still cuts a field at the next
   line that opens with `- **`.
 - `{"section": "## A heading"}`: from the line that is the heading, a line feed behind it, to the

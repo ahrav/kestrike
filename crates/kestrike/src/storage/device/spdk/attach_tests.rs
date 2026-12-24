@@ -902,6 +902,24 @@ pub(crate) enum Live {
     Unconnected,
 }
 
+pub(crate) fn grant_transfer(max_transfer: u32) {
+    SCRIPT.with_borrow_mut(|script| {
+        let facts = script.facts.as_mut().expect("scripted namespace facts");
+        facts.max_transfer = max_transfer;
+    });
+}
+
+pub(crate) fn granted_transfer() -> Option<u32> {
+    SCRIPT.with_borrow(|script| script.facts.map(|facts| facts.max_transfer))
+}
+
+pub(crate) fn recorded_serving_attach(bdf: &str) -> crate::bind::authority_tests::Setup {
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let pair = crate::failover::assignment_tests::record().pair();
+    SCRIPT.with_borrow_mut(|script| script.feature_host_id = pair.exhid.bytes());
+    setup
+}
+
 pub(crate) fn recorded_attach(
     row: usize,
     live: Live,
@@ -2821,6 +2839,10 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
         (
             SpdkAttachError::Limits(LimitsError::SectorSize(3)),
             "SpdkAttachError::Limits error=SectorSize(3)".to_owned(),
+        ),
+        (
+            SpdkAttachError::Limits(LimitsError::Boundary(100)),
+            "SpdkAttachError::Limits error=Boundary(100)".to_owned(),
         ),
         (
             SpdkAttachError::Geometry,
