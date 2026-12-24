@@ -1,44 +1,74 @@
+use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::HostGate;
 use crate::entropy::EntropyError;
+use crate::failover::evidence::Pair;
 use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::report::RecoveryStatus;
+use crate::failover::restart::tests::own;
 use crate::host::Exit;
 use crate::host::cause::Cause;
 use crate::host::fencer::Fencer;
 use crate::host::fencer_tests::{Driving, commands, connected, shared_table};
 use crate::host::recover::{Role, Sources, Tenure, recover};
-use crate::host::recover_tests::{Watch, WatchedClock, fresh_own, inputs, reached_over, tenure};
-use crate::host::serve::tests::{Wire, endpoint, inline, release, turns, unread};
+use crate::host::recover_tests::{
+    Watch, WatchedClock, fresh_own, inputs, own_holds, reached_over, tenure,
+};
+use crate::host::serve::tests::{
+    Wire, content, endpoint, endpoint_on, inline, release, turns, unread,
+};
 use crate::host::serve::{
     Attachment, Custody, Endpoint, Served, bring_up, serve, start_up, start_up_with_nonce,
 };
-use crate::net::owner_tests::{Mux, OWNER, WIDE_OWNER};
-use crate::net::{DatagramError, Datagrams, Outgoing, PacketLease, PacketPool, Received};
+use crate::net::link::{Faults, LinkEnd, network};
+use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, WIDE_OWNER, collect, entries, packet_arena};
+use crate::net::{
+    Caps, Client, ClientConfig, ClientMemory, ClientRequest, DatagramError, Datagrams,
+    EndpointConfig, FetchConfig, Outcome as Fetched, Outgoing, OwnerConfig, PacketLease,
+    PacketPool, PressureRefusals, Received, Releases, RequestCensus, SessionState, ShardRoutes,
+    UploadConfig,
+};
 use crate::storage::device::sim::{
-    Mode, SCRIPT, SimConfig, SimControl, StatusForm, media, sim_attached,
+    Media, Mode, SCRIPT, SimConfig, SimControl, StatusForm, media, sim_attached,
 };
 use crate::storage::gate_fixture::{
-    Control, GEOMETRY_UNWINDS, LIMITS_UNWIND_BEHIND, Reserving, ZeroClock, reserving_as,
+    Control, GEOMETRY_UNWINDS, LIMITS_UNWIND_BEHIND, Reserving, Ticking, ZeroClock, reserving_as,
 };
-use crate::storage::owner_fixture::{floor_marks, largest_charge};
+use crate::storage::owner_fixture::{floor_marks, largest_charge, residents};
 use crate::storage::portable::scripted::ScriptedClock;
+use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::client;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{MEDIA, TICK, facts_for, pools_with};
-use crate::storage::warm_sim::{storage_changed, storage_with_fills};
+use crate::storage::warm_sim::{
+    object_key, shard_store, storage_changed, storage_with_fills, tenure_a_with,
+};
 use crate::storage::{
     AttachError, AttachShape, BufferArena, Disk, EngineBudget, MetadataOutcome, OpenReason,
-    Operation, Readiness, ShapeMember, ShapeRefusal, Storage, TableError, Volume,
+    Operation, PoolKind, Readiness, ServingClock, ShapeMember, ShapeRefusal, Storage, TableError,
+    Volume,
 };
 
 const EBS: AttachShape = AttachShape::EBS;
 
 fn device(registry: &Control, queue_depth: u32, max_transfer: u32) -> (Reserving, SimControl) {
+    device_over(
+        registry,
+        (media(MEDIA), fresh_own()),
+        (queue_depth, max_transfer),
+    )
+}
+
+/// A driver over `store` that issues as `own` on `registry`, whose device grants `queue_depth` commands of at most `max_transfer` bytes.
+fn device_over(
+    registry: &Control,
+    (store, own): (Media, Pair),
+    (queue_depth, max_transfer): (u32, u32),
+) -> (Reserving, SimControl) {
     let config = SimConfig {
         seed: 7,
         capacity: MEDIA,
@@ -48,8 +78,8 @@ fn device(registry: &Control, queue_depth: u32, max_transfer: u32) -> (Reserving
         mode: Mode::Direct,
         script: SCRIPT,
     };
-    let (disk, control) = sim_attached(config, media(MEDIA), facts_for(MEDIA, max_transfer));
-    (reserving_as(disk, registry, fresh_own(), 1), control)
+    let (disk, control) = sim_attached(config, store, facts_for(MEDIA, max_transfer));
+    (reserving_as(disk, registry, own, 1), control)
 }
 
 fn arena(read_len: u32, receive_len: u32) -> BufferArena<TestPlatform> {
@@ -57,9 +87,17 @@ fn arena(read_len: u32, receive_len: u32) -> BufferArena<TestPlatform> {
 }
 
 /// [`arena`] with `receive` receive-write buffers, which an attach holds to one more than the storage's fill records.
-fn arena_receiving(receive: u32, (read_len, receive_len): (u32, u32)) -> BufferArena<TestPlatform> {
+fn arena_receiving(receive: u32, lens: (u32, u32)) -> BufferArena<TestPlatform> {
+    arena_of((16, receive), lens)
+}
+
+/// [`arena_receiving`] with `read` read-response buffers, of which an owner's start holds two for each request slot a read backs.
+fn arena_of(
+    (read, receive): (u32, u32),
+    (read_len, receive_len): (u32, u32),
+) -> BufferArena<TestPlatform> {
     let platform = TestPlatform::heap(4096);
-    pools_with(platform, (16, read_len), (receive, receive_len), 4096, 2)
+    pools_with(platform, (read, read_len), (receive, receive_len), 4096, 2)
 }
 
 fn storage_of(shape: AttachShape) -> Storage<TestPlatform> {
@@ -107,20 +145,34 @@ fn acquired_on<'a>(
     disk: Reserving,
     arena: &'a BufferArena<TestPlatform>,
     clock: &'a Driving,
-    serving: Box<dyn crate::storage::ServingClock>,
+    serving: Box<dyn ServingClock>,
 ) -> Tenure<'a, TestPlatform, Reserving> {
     let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
     let log = fresh_tests::Log::default();
-    let mut local = fresh_tests::records(&log);
+    let fresh = (Role::Fresh, &store, fresh_tests::records(&log), fresh_own());
+    recovered_as(gate, fresh, (disk, arena, clock), serving)
+}
+
+/// The tenure `role` recovers under `gate` over `store` for the host that issues as `pair` and finds `local` as its local record.
+fn recovered_as<'a>(
+    gate: &HostGate,
+    (role, store, mut local, pair): (Role, &Shared, fresh_tests::Records, Pair),
+    (disk, arena, clock): (
+        Reserving,
+        &'a BufferArena<TestPlatform>,
+        &'a dyn ServingClock,
+    ),
+    serving: Box<dyn ServingClock>,
+) -> Tenure<'a, TestPlatform, Reserving> {
     let limits = disk.reservation_limits().expect("a reserving driver");
-    let fencer = Fencer::new(gate, connected(disk, fresh_own()), limits, arena, clock);
+    let fencer = Fencer::new(gate, connected(disk, pair), limits, arena, clock);
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     tenure(recover(
         gate,
-        (Role::Fresh, reached_over(&store)),
+        (role, reached_over(store)),
         (&inputs(), &[]),
         Sources {
-            client: &mut client(&store),
+            client: &mut client(store),
             local: &mut local,
             plane: &mut fresh_tests::plane(),
             refusals: &mut Refusals::default(),
@@ -290,6 +342,185 @@ fn a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_bes
         &mut std::io::sink(),
         u64::MAX,
     );
+    let Served::Ended { exit, .. } = served else {
+        panic!("the teardown kept the owner");
+    };
+    assert_eq!(exit, Exit::Stopped);
+}
+
+/// The first principal's client over `end` with `slots` request slots, each holding a window of four fragments in `pool`, the receive view of `packets`.
+fn client_of<'m>(
+    slots: u32,
+    (packets, pool, releases): (&BufferArena<TestPlatform>, &'m PacketPool<'m>, &'m Releases),
+    end: LinkEnd<'m>,
+) -> Client<'m, LinkEnd<'m>> {
+    let config = ClientConfig {
+        endpoint: OWNER.endpoint,
+        principal: PRINCIPALS[0],
+        caps: Caps {
+            slots,
+            ..OWNER.caps
+        },
+        fetch: FetchConfig {
+            retry_us: FetchConfig::DEFAULT_RETRY_US,
+            attempts: 30,
+            window: 4,
+            boxes: 4 * slots,
+        },
+        upload: UploadConfig {
+            retry_us: 3_000,
+            attempts: 20,
+        },
+        bootstrap_retry_us: 5_000,
+        bootstrap_attempts: 4,
+        batch: 8,
+    };
+    let table = EndpointConfig {
+        peers: 1,
+        request_slots: slots,
+        peer_requests: slots,
+        receive_reserve: 8,
+        batch: 8,
+    };
+    let table = table.validate::<ClientRequest>(packets.config());
+    let mut budget = EngineBudget::new(1 << 24);
+    let routes = ShardRoutes::new(8.try_into().expect("a positive capacity"), &mut budget);
+    let memory = ClientMemory {
+        receive: pool,
+        releases,
+        requests: (table.expect("a valid table").request_table(&mut budget)).expect("a table"),
+        sources: Box::default(),
+        routes: std::sync::Arc::new(routes.expect("the routes fit the budget")),
+    };
+    Client::initialize(config, memory, end, &entries()[..1], 1, &mut budget).expect("a client")
+}
+
+/// Under the serving gate one client holds 32 GETs of 32 keys live at once. The owner restarts over a warm volume of 32 resident objects with the shape's storage, a device that grants the shape's table and an arena of two response buffers for each of the shape's read operations, under a request table of 40 slots that one peer may fill and a PUT cap of two. While the device executes no command, the 32 reads stand at it and the owner's census reads 32 active requests with no GET refused for pressure; once the device runs, each GET completes with its object's bytes.
+#[test]
+fn thirty_two_gets_of_one_client_stand_live_at_the_device_under_the_serving_gate_and_each_completes_with_its_bytes()
+ {
+    let gate = HostGate::serving();
+    let warm = tenure_a_with(32, |n| content(n, n));
+    let store = shard_store(warm.named, false);
+    let registry = own_holds();
+    let grant = (u32::from(EBS.table_depth), EBS.buffer_bytes);
+    let (disk, control) = device_over(&registry, (warm.media, own()), grant);
+    let arena = arena_of((2 * EBS.read_ops, 9), (EBS.buffer_bytes, EBS.buffer_bytes));
+    let clock = Ticking::default();
+    let log = fresh_tests::Log::default();
+    let local = fresh_tests::holding(&log, crate::failover::assignment_tests::record());
+    let restart = (Role::Restart, &store, local, own());
+    let tenure = recovered_as(&gate, restart, (disk, &arena, &clock), Box::new(ZeroClock));
+
+    let storage = storage_of(EBS);
+    let (wire, client_packets) = (Wire::new(), packet_arena(136, 16384));
+    let receive = wire.pool();
+    let client_pool = PacketPool::new(&client_packets, PoolKind::PacketReceive, 8);
+    let client_pool = client_pool.expect("a receive view");
+    let releases = Releases::new(32, &mut EngineBudget::new(1 << 20)).expect("a release board");
+    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let memory = (&client_packets, &client_pool, &releases);
+    let client = RefCell::new(client_of(32, memory, client_end));
+    // One round of the world outside the owner, 100 microseconds long: the link, the client and, unless `frozen`, the device.
+    let (turn, frozen) = (Cell::new(0_u64), Cell::new(false));
+    let round = || {
+        let at = turn.replace(turn.get() + 1);
+        assert!(at < 20_000, "the tenure never ended");
+        net.borrow_mut().advance(at);
+        client.borrow_mut().poll(at * 100);
+        if !frozen.get() {
+            control.tick(64);
+        }
+        at * 100
+    };
+    let forty = Endpoint {
+        config: OwnerConfig {
+            put: OWNER.put,
+            ..WIDE_OWNER
+        },
+        ..endpoint_on(&wire, &receive, owner_end)
+    };
+    let mut budget = EngineBudget::new(1 << 26);
+    let link = crate::host::link::Link::default();
+    let owner = inline(|| {
+        bring_up(
+            &gate,
+            tenure,
+            attachment(&storage, EBS.table_depth),
+            forty,
+            &mut budget,
+            None,
+            &round,
+            unread(&link),
+        )
+    })
+    .unwrap_or_else(|unbrought| panic!("the bring-up ended {:?}", unbrought.exit));
+    assert_eq!(
+        (owner.readiness(), residents(&storage)),
+        (Readiness::Live, 32)
+    );
+
+    client.borrow_mut().session(turn.get() * 100);
+    let stop = AtomicBool::new(false);
+    let mut gets = Vec::new();
+    let (mut asked, mut standing) = (0, None);
+    let served = serve(
+        &gate,
+        owner,
+        &stop,
+        &round,
+        |owner, now| {
+            let mut client = client.borrow_mut();
+            if gets.is_empty() {
+                if client.state() == SessionState::Active {
+                    asked = now;
+                    frozen.set(true);
+                    gets.extend((1..=32).map(|n| {
+                        let get = client.get(object_key(n), 1 << 16, 1 << 20, now, 30_000_000);
+                        (n, get.expect("an admitted GET"), Vec::new())
+                    }));
+                }
+            } else if frozen.get() {
+                let held = control.held();
+                let reads = held.iter().filter(|held| held.operation == Operation::Read);
+                let reads = reads.count();
+                let refused = owner.serve_report().refused_pressure;
+                standing = Some((reads, owner.census(), refused));
+                // The device runs again once every GET's read stands at it, or 1,000 rounds behind the GETs where one never does.
+                frozen.set(reads < 32 && now < asked + 100_000);
+            } else {
+                for (_, get, bytes) in &mut gets {
+                    collect(&mut client, *get, bytes);
+                }
+                if gets
+                    .iter()
+                    .all(|(_, get, _)| client.outcome(*get).is_some())
+                {
+                    stop.store(true, Ordering::Release);
+                }
+            }
+            None
+        },
+        &mut std::io::sink(),
+        u64::MAX,
+    );
+    let census = RequestCensus {
+        active: 32,
+        ..RequestCensus::default()
+    };
+    assert_eq!(
+        standing,
+        Some((32, census, PressureRefusals::default())),
+        "the reads at the device, the owner's census and its pressure refusals while the device stood still"
+    );
+    let client = client.into_inner();
+    for (n, get, bytes) in gets {
+        assert_eq!(
+            (client.outcome(get), bytes),
+            (Some(Fetched::Complete), content(n, n)),
+            "object {n}"
+        );
+    }
     let Served::Ended { exit, .. } = served else {
         panic!("the teardown kept the owner");
     };
