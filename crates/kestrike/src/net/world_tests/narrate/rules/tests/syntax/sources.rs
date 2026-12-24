@@ -32,9 +32,11 @@
 //! module map would pass by; at a macro of a followed file that can
 //! declare a module; at each `include!` of a followed file that the scan
 //! records, since the reader follows no include and the module map does
-//! not fail on each; and at a declaration of a file under `src` whose keys
-//! outside it differ with how that file is loaded, which the reader does
-//! not know.
+//! not fail on each; at an inline module of a file under `src` whose `path`
+//! takes its children from outside `src`, where a macro can declare a file
+//! that no declaration names; and at a declaration of a file under `src`
+//! whose keys outside it differ with how that file is loaded, which the
+//! reader does not know.
 //!
 //! The corpus filter retains `*_tests.rs` harness files when their paths
 //! contain no `/tests/` segment.
@@ -174,8 +176,11 @@ fn named_under(sources: &[&(String, String)]) -> Vec<Named> {
 /// include, and the module map does not fail on every include of such a
 /// file: one whose file a declaration in a dead file also names is taken
 /// with no failure, and the include's join can give a key that is not the
-/// file the build includes. For a file under `src`, where a declaration's
-/// keys outside `src` differ between the two lookup modes.
+/// file the build includes. For a file under `src`, where an inline module
+/// takes its children from outside `src`, since the reader would follow the
+/// plain declarations below it and not a module that a macro there
+/// declares; and where a declaration's keys outside `src` differ between
+/// the two lookup modes.
 fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
     let parsed = index::parse(source, text);
     if by_path.is_some() {
@@ -186,6 +191,14 @@ fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
         if let Some(key) = parsed.includes.first() {
             panic!("{source}: a file outside the source root holds an include, of {key}");
         }
+    } else if let Some(holder) = parsed.modules.iter().find(|declaration| {
+        let outside = |mode| modules::children_outside(source, declaration, mode);
+        declaration.is_inline && declaration.active && (outside(true) || outside(false))
+    }) {
+        panic!(
+            "{source}:{}: an inline module of a file under the source root takes its children from outside it",
+            holder.place
+        );
     }
     let live = |declaration: &&modules::Declaration| !declaration.is_inline && declaration.active;
     let leaving = |declaration: &modules::Declaration| {

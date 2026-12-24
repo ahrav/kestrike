@@ -18,21 +18,15 @@ fn raises(rule: &str) -> String {
 
 /// A workspace in a directory of its own that holds `files`, each a path
 /// from the workspace's root and its text: a crate `app` whose binary root
-/// takes a file under its `benches` by a `path`, and through an inline
-/// module with a `path` a plain module there, which has a plain child of
-/// its own; that file's two plain children, one in each layout, and a
-/// file of the crate `other` that it takes by a `path` of its own; and a
+/// takes a file under its `benches` by a `path`; that file's plain
+/// children, one in each layout and one with a plain child of its own, and
+/// a file of the crate `other` that it takes by a `path` of its own; and a
 /// file beside it that nothing declares.
 fn workspace(files: &[(&str, &str)]) -> PathBuf {
     let root = crate::scratch::own_dir(&std::env::temp_dir(), "narrate-corpus", 0o700);
-    // Each line of this text opens with its own quote: a source line that began with the
-    // attribute would read as a declaration to a scan that takes sources line by line.
-    let tool = concat!(
-        "#[path = \"../../benches/tool/entry.rs\"]\nmod entry;\n",
-        "#[path = \"../../benches\"]\nmod held {\n    mod under;\n}\n",
-    );
+    let tool = "#[path = \"../../benches/tool/entry.rs\"]\nmod entry;\n";
     let entry = format!(
-        "{}mod child;\nmod nested;\n#[path = \"../../../other/src/far.rs\"]\nmod far;\n",
+        "{}mod child;\nmod nested;\n#[path = \"../../../other/src/far.rs\"]\nmod far;\nmod under;\n",
         raises("entry")
     );
     let standing = [
@@ -43,10 +37,10 @@ fn workspace(files: &[(&str, &str)]) -> PathBuf {
         ("crates/app/benches/tool/nested/mod.rs", raises("nested")),
         ("crates/app/benches/tool/sibling.rs", raises("sibling")),
         (
-            "crates/app/benches/under.rs",
+            "crates/app/benches/tool/under.rs",
             format!("{}mod deep;\n", raises("under")),
         ),
-        ("crates/app/benches/under/deep.rs", raises("deep")),
+        ("crates/app/benches/tool/under/deep.rs", raises("deep")),
         (FAR, raises("far")),
     ];
     let planted = files.iter().map(|&(path, text)| (path, text.to_owned()));
@@ -90,8 +84,8 @@ fn the_reader_gives_the_files_that_declarations_name_outside_the_root_and_no_oth
             "../benches/tool/child.rs",
             "../benches/tool/entry.rs",
             "../benches/tool/nested/mod.rs",
-            "../benches/under.rs",
-            "../benches/under/deep.rs",
+            "../benches/tool/under.rs",
+            "../benches/tool/under/deep.rs",
             "bin/tool.rs",
             "lib.rs",
         ]
@@ -102,8 +96,11 @@ fn the_reader_gives_the_files_that_declarations_name_outside_the_root_and_no_oth
         ("../benches/tool/child.rs", "bin/tool/entry/child/"),
         ("../benches/tool/nested/mod.rs", "bin/tool/entry/nested/"),
         ("../../other/src/far.rs", "bin/tool/entry/far/"),
-        ("../benches/under.rs", "bin/tool/held/under/"),
-        ("../benches/under/deep.rs", "bin/tool/held/under/deep/"),
+        ("../benches/tool/under.rs", "bin/tool/entry/under/"),
+        (
+            "../benches/tool/under/deep.rs",
+            "bin/tool/entry/under/deep/",
+        ),
     ];
     for (key, label) in labels {
         assert_eq!(corpus.modules[key], label, "{key}");
@@ -185,7 +182,10 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// names, and one of a file that a declaration in a dead file names, which
 /// the module map takes with no failure; a declaration under the root
 /// whose key outside it differs with how its file is loaded, in a source
-/// that spells the attribute with a space; a link at a file or at a
+/// that spells the attribute with a space; an inline module of a file
+/// under the root whose `path` takes its children from outside it, where a
+/// macro beside its plain child can declare a file that no key names; a
+/// link at a file or at a
 /// directory on the way; and a file that is no text. A reader that passed
 /// any of them by would return a corpus that the scan judges with no
 /// failure, and one that ended only at an include joined to a file under
@@ -209,9 +209,12 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let includes = format!("{}include!(\"k.rs\");\n", raises("f"));
     let kept = raises("k");
     let loaded = "mod m {\n    #[ path = \"../../benches/under.rs\" ]\n    mod under;\n}\n";
+    let held =
+        "#[path = \"../../benches\"]\nmod held {\n    mod kept;\n    declare! { mod hidden; }\n}\n";
+    let kept_below = raises("kept");
     let macros =
         "../benches/tool/entry.rs: a macro of a file outside the source root can declare a module";
-    let rows: [(&[(&str, &str)], &str); 9] = [
+    let rows: [(&[(&str, &str)], &str); 10] = [
         (
             &[(ENTRY, &ghost)],
             "../benches/tool/entry.rs:2:5: module ghost names no file outside the source root",
@@ -246,6 +249,13 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
         (
             &[("crates/app/src/part.rs", loaded)],
             "part.rs:3:9: a module path out of the source root depends on how its file is loaded",
+        ),
+        (
+            &[
+                ("crates/app/src/bin/tool.rs", held),
+                ("crates/app/benches/kept.rs", &kept_below),
+            ],
+            "bin/tool.rs:2:5: an inline module of a file under the source root takes its children from outside it",
         ),
     ];
     let ended = rows.map(|(files, _)| {
