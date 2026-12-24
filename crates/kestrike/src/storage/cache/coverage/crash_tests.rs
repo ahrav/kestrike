@@ -1462,6 +1462,36 @@ fn a_page_reply_applies_only_to_the_request_its_fencing_awaits() {
     );
 }
 
+/// `Fencing` pairs replies independently by page.
+#[test]
+fn each_page_awaits_its_own_request_and_a_later_request_replaces_that_of_its_page() {
+    let store = seeded();
+    let mut client = process(&store, &MemLog::default());
+    let mut fencing = fenced(&mut client, &earlier());
+    let (zero, one) = (entry(0, 5, 9), entry(1, 5, 9));
+    let on_zero = fencing.cover_begin(&[zero]).unwrap().unwrap();
+    let on_one = fencing.cover_begin(&[one]).unwrap().unwrap();
+    let (reply_zero, reply_one) = (on_zero.run(&mut client), on_one.run(&mut client));
+    assert!(matches!(fencing.cover_end(reply_one), Ok(Cover::Done)));
+    assert!(matches!(fencing.cover_end(reply_zero), Ok(Cover::Done)));
+    for (at, held) in [(0, zero), (1, one)] {
+        let stored = decode_entries(&page(&store, at).entries);
+        assert_eq!(stored, Some(vec![held]), "page {at}");
+    }
+    let (later_zero, later_one) = (entry(0, 12, 14), entry(1, 12, 14));
+    let replaced = fencing.cover_begin(&[later_zero]).unwrap().unwrap();
+    let awaited_one = fencing.cover_begin(&[later_one]).unwrap().unwrap();
+    let _awaited_zero = fencing.cover_begin(&[entry(0, 20, 22)]).unwrap().unwrap();
+    let known = fencing.known(0).cloned();
+    let refused = fencing.cover_end(replaced.run(&mut client));
+    assert_eq!(refused.err(), Some(Withdraw::Unpaired));
+    assert_eq!(fencing.known(0), known.as_ref(), "page 0's known value");
+    let applied = fencing.cover_end(awaited_one.run(&mut client));
+    assert!(matches!(applied, Ok(Cover::Done)), "{applied:?}");
+    let stored = decode_entries(&page(&store, 1).entries);
+    assert_eq!(stored, Some(vec![one, later_one]), "page 1");
+}
+
 /// A re-read of a fenced page that shows a fence below the tenure's session at a higher version is a store
 /// regression: on a client that holds no mark of the page, the step withdraws with a regression, adopts nothing and
 /// acknowledges nothing. The page planted here is valid in every other respect. Behind a size rejection, on the

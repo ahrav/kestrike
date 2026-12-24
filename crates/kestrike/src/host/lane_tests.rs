@@ -397,7 +397,7 @@ fn each_job_kind_runs_on_the_lane_thread_and_completes_once() {
         assert_eq!(last.map(|suffix| suffix.session), Some(SESSION));
         assert!(issued(&store).contains(&(true, Key::Shard(shard()))));
         lane.submit(Job::Page {
-            request: PageRequest::reread(shard(), 0),
+            requests: vec![PageRequest::reread(shard(), 0)],
         })
         .unwrap();
         assert!(matches!(lane.wait(), Some(Done::Page { .. })));

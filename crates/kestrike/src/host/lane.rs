@@ -96,9 +96,8 @@ pub enum Job {
         volume: VolumeId,
         sent_at: u64,
     },
-    Page {
-        request: PageRequest,
-    },
+    /// The requests of the page writes in flight, one per page, which the lane issues in order.
+    Page { requests: Vec<PageRequest> },
     /// Runs one store step of the tenure's open suffix over `read`, which shows `own`, under `bounds`.
     Step {
         possible: PossiblyNamed,
@@ -199,7 +198,7 @@ pub enum Done {
         sent_at: u64,
     },
     Page {
-        reply: PageReply,
+        replies: Vec<PageReply>,
     },
     /// The step's set, its last committed read or first refusal, and the signals the log raised before its writes.
     /// `due` is `None` if the step fails to acquire the capture mutex on its single try, the storage or opened log
@@ -305,8 +304,10 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 sent_at,
             }
         }
-        Job::Page { request } => Done::Page {
-            reply: request.run(client),
+        Job::Page { requests } => Done::Page {
+            replies: (requests.into_iter())
+                .map(|request| request.run(client))
+                .collect(),
         },
         Job::Step {
             mut possible,
