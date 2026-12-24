@@ -1490,6 +1490,88 @@ fn an_alteration_is_classified_by_its_send_time_release_mode() {
     assert_eq!(net.verdict(&[]), Verdict::Pass);
 }
 
+/// The link joins a datagram's header and its two payload pieces in that
+/// order wherever it reads them: the frame it decodes for the rules at
+/// send, the bytes it keeps at send and the bytes the device reads at
+/// delivery. One GET frame cut into a header and two payload pieces
+/// travels whole: a tap captures it under its kind, the receive buffer
+/// holds the frame's bytes, and the link audits no alteration. The cuts
+/// are three non-empty inline pieces, an empty piece ahead of a non-empty
+/// one, a retained piece the link holds, and a retained piece whose
+/// reference returned at send and whose source stays as sent.
+#[test]
+fn a_frame_cut_into_a_header_and_two_payload_pieces_is_decoded_kept_and_read_whole() {
+    let frame = get_frame(1);
+    let arena = test_arena(4, 16384);
+    let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
+    buffer.bytes_mut()[..128].copy_from_slice(&frame[64..]);
+    let retained = || Payload::Retained(buffer.source(0..128).unwrap());
+    let pool = test_pool(8, 1).unwrap();
+    let cuts = [
+        (
+            "three non-empty inline pieces",
+            [
+                Payload::Inline(&frame[64..128]),
+                Payload::Inline(&frame[128..]),
+            ],
+            TxRelease::AtDelivery,
+        ),
+        (
+            "an empty piece ahead of a non-empty one",
+            [Payload::EMPTY, Payload::Inline(&frame[64..])],
+            TxRelease::AtDelivery,
+        ),
+        (
+            "a retained piece the link holds",
+            [retained(), Payload::EMPTY],
+            TxRelease::AtDelivery,
+        ),
+        (
+            "a retained piece returned at send",
+            [retained(), Payload::EMPTY],
+            TxRelease::Premature,
+        ),
+    ];
+    for (cut, payload, release) in cuts {
+        let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
+        net.borrow_mut().set_tx_release(release);
+        net.borrow_mut()
+            .set_rules(Chain::new(Vec::new(), &[0], &MANIFEST).unwrap());
+        let datagram = Outgoing {
+            peer: PeerId(0),
+            header: &frame[..64],
+            payload,
+        };
+        assert_eq!(near.send(&[datagram]), Ok(1), "{cut}");
+        let mut meta = [Received::default(); 1];
+        let mut leases: [Option<PacketLease<'_>>; 1] = [None];
+        assert_eq!(far.receive(&pool, &mut leases, &mut meta), Ok(1), "{cut}");
+        assert_eq!(
+            leases[0].as_ref().unwrap().bytes(),
+            frame,
+            "{cut}: the device reads every piece in order"
+        );
+        let net = net.borrow();
+        let kinds: Vec<_> = net
+            .rules()
+            .captures()
+            .iter()
+            .map(|capture| capture.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [Some(Kind::Get)],
+            "{cut}: the rules decode every piece in order"
+        );
+        assert_eq!(
+            net.report(1).altered,
+            0,
+            "{cut}: the bytes kept at send are the bytes read at delivery"
+        );
+        assert_eq!(net.verdict(&[]), Verdict::Pass, "{cut}");
+    }
+}
+
 crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     an_evicted_device_log_is_inconclusive,
     each_corruption_class_is_rejected_by_its_named_layer,

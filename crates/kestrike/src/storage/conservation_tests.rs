@@ -507,6 +507,31 @@ fn the_free_slot_copy_covers_level_0_of_a_64_and_a_65_slot_set() {
     }
 }
 
+/// The copy reaches a third level-0 word: a 129-slot set copies 192
+/// flags, its last slot's among them, and a bit set past that slot fails
+/// the rule at the bit.
+#[test]
+fn the_free_slot_copy_covers_the_third_level_0_word_of_a_129_slot_set() {
+    let wide = sized(129);
+    let mut holdings = Holdings::default();
+    wide.holdings_into(&mut holdings);
+    assert_eq!(holdings.judge(&[]), Ok(()));
+    assert_eq!(holdings.free_slots.len(), 192, "three level-0 words");
+    assert!(holdings.free_slots[128], "the last slot is free");
+    for bit in [129, 191] {
+        edit_tables(&wide, |tables| tables.free_slots().give(bit));
+        wide.holdings_into(&mut holdings);
+        assert_eq!(
+            holdings.judge(&[]),
+            Err(Fault::FreeSlots { slot: bit as u32 }),
+            "bit {bit}"
+        );
+        edit_tables(&wide, |tables| tables.free_slots().take(bit));
+        wide.holdings_into(&mut holdings);
+        assert_eq!(holdings.judge(&[]), Ok(()), "bit {bit} restored");
+    }
+}
+
 /// The judge accepts a published three-extent sequence beside a direct
 /// object, and a filling sequence whose held extents are all three or a
 /// two-extent prefix.
