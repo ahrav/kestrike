@@ -11,7 +11,8 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, Mark, Presence, SLOT, Watermark, sealed, slot,
+    ATTEMPTS_MAX, ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, Mark, Presence, SLOT, Watermark,
+    sealed, slot,
 };
 use crate::bind::fixture::temp_base;
 use crate::failover::records::{CodecError, NamedCheckpoint};
@@ -2110,8 +2111,45 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
         .collect();
     let (recorded, converted) = (encoded3(&marks, 80), encoded3(&unobserved, 70));
     let observed = encoded3(&marks, 70);
-    let mut excess = marks.clone();
-    excess[1].2 = Observed::Unnamed(2, u32::MAX);
+    let named_alone: Vec<_> = (1..=40)
+        .map(|n| {
+            let (entry, mark, _) = numbered(n);
+            let named = NamedCheckpoint {
+                slot: n,
+                session: u64::from(n) << 32,
+                capture: n,
+                units: 1,
+            };
+            (entry, mark, Observed::Named(n, named))
+        })
+        .collect();
+    let unnamed_alone: Vec<_> = marks
+        .iter()
+        .zip(1..)
+        .map(|((entry, mark, _), n)| (*entry, mark.clone(), Observed::Unnamed(n, n % 2)))
+        .collect();
+    let (named_alone, unnamed_alone) = (encoded3(&named_alone, 70), encoded3(&unnamed_alone, 70));
+    let attempts = |attempts: u32| {
+        let mut table = marks.clone();
+        table[1].2 = Observed::Unnamed(2, attempts);
+        encoded3(&table, 80)
+    };
+    let (most, excess) = (attempts(ATTEMPTS_MAX), attempts(ATTEMPTS_MAX + 1));
+    for (what, table) in [
+        ("named observations alone", &named_alone),
+        ("unnamed observations alone", &unnamed_alone),
+        ("one attempt above a shard record's most", &excess),
+    ] {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-live", 0o700);
+        put(&directory.join("mark"), table);
+        let loaded = FileLog::new(directory.join("mark")).unwrap().load();
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(
+            loaded.map_err(|error| error.to_string()),
+            Ok(watermark(&marks)),
+            "premise: as a live log, the table of {what} loads the forty marks"
+        );
+    }
     let mut unadopted = marks.clone();
     assert!(
         unadopted[3].1.adopted.take().is_some(),
@@ -2147,6 +2185,18 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
             false,
         ),
         (
+            "seventy slots whose observations are all named beside the format 2 log of these marks",
+            named_alone,
+            watermark(&marks).encoded(70),
+            false,
+        ),
+        (
+            "seventy slots whose observations are all unnamed beside the format 2 log of these marks",
+            unnamed_alone,
+            watermark(&marks).encoded(70),
+            false,
+        ),
+        (
             "seventy slots beside a format 2 log of these marks with one adopted checkpoint gone",
             converted.clone(),
             watermark(&unadopted).encoded(70),
@@ -2165,8 +2215,14 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
             false,
         ),
         (
-            "a record's table whose observation holds more attempts than a shard record can",
-            encoded3(&excess, 80),
+            "a record's table whose observation holds the most attempts a shard record can",
+            most,
+            watermark(earlier).encode().unwrap(),
+            true,
+        ),
+        (
+            "a record's table whose observation holds one attempt more than a shard record can",
+            excess,
             watermark(earlier).encode().unwrap(),
             false,
         ),
@@ -2327,12 +2383,16 @@ fn a_log_past_the_longest_read_file_names_an_unread_version_from_its_header() {
         let reloaded = log.reload().map(|_| ()).map_err(told);
         let taken = crate::instrument::allocated_bytes().wrapping_sub(before);
         let length = std::fs::metadata(&path).unwrap().len();
+        let mut head = [0; SLOT];
+        let read = std::fs::File::open(&path).unwrap();
+        std::os::unix::fs::FileExt::read_exact_at(&read, &mut head, 0).unwrap();
+        let headed = head[..] == header(version, 64)[..SLOT];
         std::fs::remove_dir_all(&directory).unwrap();
         let refused = Err((std::io::ErrorKind::InvalidData, unread.map(str::to_owned)));
         assert_eq!(
-            (loaded, reloaded, length),
-            (refused.clone(), refused, LOAD_LIMIT + 1),
-            "(the load, the reload, the file's length): version {version}"
+            (loaded, reloaded, length, headed),
+            (refused.clone(), refused, LOAD_LIMIT + 1, true),
+            "(the load, the reload, the file's length, the header holds its bytes): version {version}"
         );
         assert!(
             taken < 1 << 20,

@@ -317,8 +317,8 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
         let planted = planted(&fs::read(&watermark).unwrap());
         fs::write(&watermark, &planted).unwrap();
         let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
-        let class = {
-            let (dir, owner) = store_dir(&lock).unwrap();
+        let class_of = |lock: &Held| {
+            let (dir, owner) = store_dir(lock).unwrap();
             let volume = VolumeId::new("vol-0a").unwrap();
             match open_typed(dir, owner, &volume, Reach::Shared) {
                 Err(Unopened::Records(_)) => "records",
@@ -326,10 +326,12 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
                 Ok(_) => "opened",
             }
         };
+        let class = class_of(&lock);
         let stands = fs::read(&watermark).unwrap() == planted;
         let shard = state.join("soak-store/shard-1");
         fs::remove_file(&shard).unwrap();
         let first_run = volume_session(&mut lock, "vol-0a").unwrap_err();
+        let first_class = class_of(&lock);
         let unseeded = (fs::read(&watermark).unwrap() == planted, !shard.exists());
         drop(lock);
         remove(&state);
@@ -350,10 +352,10 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
             "{case}: (the refusal, the class a draw's reset reads, the log holds its bytes)"
         );
         assert_eq!(
-            (first_run, unseeded),
-            (expected, (true, true)),
-            "{case}: with no shard record (the first run's refusal, (the log holds its bytes, no shard record \
-             stands))"
+            (first_run, first_class, unseeded),
+            (expected, removal_answers, (true, true)),
+            "{case}: with no shard record (the first run's refusal, its class, (the log holds its bytes, no shard \
+             record stands))"
         );
     }
 }
@@ -954,8 +956,9 @@ fn a_fifo_link_or_oversized_watermark_refuses() {
         .set_permissions(fs::Permissions::from_mode(0o600))
         .unwrap();
     drop(oversized);
-    assert!(
-        volume_session(&mut lock, "vol-0a").is_err(),
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(format!("soak watermark: invalid data; {RESTORE}")),
         "an oversized watermark"
     );
     Mappings::write_bytes(&watermark, &held.0).unwrap();
