@@ -2396,7 +2396,16 @@ fn an_unsynced_record_ends_with_exit_1_and_no_line() {
     assert_eq!(synced, format!("{}\n", end.record));
 
     state::remove(scratch.path(), "cell-record").unwrap();
-    std::fs::create_dir(scratch.path().join("cell-record")).unwrap();
+    // A directory at the record's name is no entry of the seal's look: the refused seal leaves it where it
+    // stands and takes nothing aside.
+    let named = scratch.path().join("cell-record");
+    std::fs::create_dir(&named).unwrap();
+    let identity = |path: &std::path::Path| {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.is_dir(), meta.dev(), meta.ino())
+    };
+    let stood = identity(&named);
     let unsynced = sealed(&inputs, end, true);
     assert_eq!((unsynced.exit, unsynced.measures.len()), (1, 0));
     assert_eq!(
@@ -2404,6 +2413,18 @@ fn an_unsynced_record_ends_with_exit_1_and_no_line() {
         (&1.into(), &0.into())
     );
     assert!(unsynced.record["unsynced"].is_string());
+    assert_eq!(
+        identity(&named),
+        stood,
+        "the directory stands at the record's name"
+    );
+    assert!(
+        stood.0
+            && !scratch
+                .path()
+                .join(state::aside_name("cell-record"))
+                .exists()
+    );
 }
 
 #[test]

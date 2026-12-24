@@ -87,7 +87,7 @@ two items of the binding cases (`cell/binding_tests.rs`), the head form's value 
 head's write room changes, three items of the owner's cases (`cell/owner_tests.rs`), two that name the read
 share and the case of a warm open over the cell's arena with its fixtures, the bodies of the cases of a
 nonzero `write_join`, and the joined part of the case in `cell/measure_tests.rs`.
-In `cell/measure_steps_tests.rs` it holds eight cases of the seal and one of the samples' publication, with the
+In `cell/measure_steps_tests.rs` it holds nine cases of the seal, with the
 fixture of two of them, and two assertions on the samples, each of which rests on the file that the head form's
 record writer hands back behind a failed publication.
 The first item of the binding cases is the five block-device methods of the case

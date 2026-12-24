@@ -1136,15 +1136,17 @@ fn a_directory_open_or_sync_that_fails_behind_the_install_gives_write_kept_the_u
 }
 
 /// `write_kept_answered` composes the steps of `write_kept` in the same order and returns the written file
-/// beside the writer's answer. Over an untroubled write, a directory sync that fails and a look behind the
-/// rename that reads another file, the two reach the same steps with the same outcomes, return the same
-/// result by kind, cause, errno and text, and leave the same bytes at the record's name. Behind an error that
+/// beside the writer's answer. Over an untroubled write, a directory sync that fails, a look behind the
+/// rename that reads another file, and that look ahead of a directory sync that fails as well, the two reach
+/// the same steps with the same outcomes, return the same
+/// result by kind, cause, errno and text, and leave the same bytes at the record's name. The look that reads
+/// another file answers ahead of the failed sync in both. Behind an error that
 /// follows the rename, the file that `write_kept_answered` hands back is the one the write staged, by device
 /// and inode: the entry at the record's name where the sync failed, and the file that the planted entry
 /// displaced where the look read another file.
 #[test]
 fn the_answered_write_takes_the_steps_of_write_kept_and_hands_back_the_file_it_staged() {
-    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    use super::record_step::{RecordStep, Scripted, scripted_run};
     use super::{Unconfirmed, Unsynced};
     use std::os::unix::fs::MetadataExt;
     type Cause = (Option<Unconfirmed>, bool);
@@ -1161,20 +1163,16 @@ fn the_answered_write_takes_the_steps_of_write_kept_and_hands_back_the_file_it_s
         Mappings::write_bytes(&path, b"the earlier record").unwrap();
         let staged = std::rc::Rc::new(std::cell::Cell::new(None));
         let (seen, replace) = (std::rc::Rc::clone(&staged), staging.clone());
-        SCRIPT.set(Some(Script {
-            outcomes,
-            reached: Vec::new(),
-            observe: Box::new(move |step| {
-                if step == RecordStep::Rename {
-                    seen.set(fs::symlink_metadata(&replace).ok().map(identity));
-                    if swapped {
-                        fs::remove_file(&replace).unwrap();
-                        fs::write(&replace, b"another writer's file").unwrap();
-                    }
+        let observe = move |step| {
+            if step == RecordStep::Rename {
+                seen.set(fs::symlink_metadata(&replace).ok().map(identity));
+                if swapped {
+                    fs::remove_file(&replace).unwrap();
+                    fs::write(&replace, b"another writer's file").unwrap();
                 }
-            }),
-        }));
-        let (file, answer) = match answered {
+            }
+        };
+        let ((file, answer), reached) = scripted_run(&outcomes, observe, || match answered {
             false => match Mappings::write_kept(&path, b"the written record") {
                 Ok(file) => (Some(file), Ok(())),
                 Err(error) => (None, Err(error)),
@@ -1183,11 +1181,12 @@ fn the_answered_write_takes_the_steps_of_write_kept_and_hands_back_the_file_it_s
                 Ok((file, answer)) => (Some(file), answer),
                 Err(error) => (None, Err(error)),
             },
-        };
-        let reached = SCRIPT.take().unwrap().reached;
+        });
         let named = fs::symlink_metadata(&path).map(identity).unwrap();
         let bytes = fs::read(&path).unwrap();
-        fs::remove_dir_all(dir).unwrap();
+        // The record is the one entry that the write leaves in the case's own directory.
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&dir).unwrap();
         let handed = file.map(|file| identity(file.metadata().unwrap()));
         let staged = staged.get().expect("the rename was reached");
         let answer = answer.map_err(|error| read(&error));
@@ -1200,7 +1199,7 @@ fn the_answered_write_takes_the_steps_of_write_kept_and_hands_back_the_file_it_s
         bool,
         Option<Cause>,
     );
-    let rows: [Row; 3] = [
+    let rows: [Row; 4] = [
         ("an untroubled write", vec![], false, None),
         (
             "a directory sync that fails",
@@ -1214,10 +1213,22 @@ fn the_answered_write_takes_the_steps_of_write_kept_and_hands_back_the_file_it_s
             true,
             Some((Some(Unconfirmed::Installed), false)),
         ),
+        (
+            "a look that reads another file ahead of a directory sync that fails",
+            vec![full],
+            true,
+            Some((Some(Unconfirmed::Installed), false)),
+        ),
     ];
     for (row, outcomes, swapped, refusal) in rows {
+        let failed = !outcomes.is_empty();
         let kept = run(false, outcomes.clone(), swapped);
         let answered = run(true, outcomes, swapped);
+        assert_eq!(
+            answered.0.contains(&(full.0, Some(full.1))),
+            failed,
+            "{row}: the scripted failure of the directory sync was reached"
+        );
         assert_eq!(
             (&answered.0, &answered.1, &answered.2),
             (&kept.0, &kept.1, &kept.2),

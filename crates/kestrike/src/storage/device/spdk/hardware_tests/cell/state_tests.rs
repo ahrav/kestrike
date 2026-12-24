@@ -457,18 +457,32 @@ fn a_publish_refuses_an_entry_at_its_name_that_is_not_the_file_it_wrote() {
 
     let scratch = Scratch::new();
     let dir = scratch.path().to_owned();
-    let record = dir.join("record");
+    let (record, moved) = (dir.join("record"), dir.join("moved"));
+    let aside = moved.clone();
     let observe = Box::new(move |at| {
         if at == RecordStep::DirectorySync {
-            std::fs::remove_file(&record).unwrap();
+            std::fs::rename(&record, &aside).unwrap();
         }
     });
-    let (published, _) =
-        super::owner_tests::scripted(Vec::new(), observe, || publish(&dir, "record", b"two\n"));
+    let ((written, published), _) = super::owner_tests::scripted(Vec::new(), observe, || {
+        super::state::published(&dir, "record", b"two\n")
+    });
     let kind = std::io::ErrorKind::NotFound;
     let removed = published.unwrap_err();
     assert_eq!(removed.kind(), kind, "a name removed behind the rename");
     assert!(!super::state::replaced(&removed), "a name removed");
+    // The writer returned success, and the publication's own look failed: the written file is handed back
+    // beside that look's error.
+    let written = written.expect("the written file beside the look's error");
+    let (written, moved) = (
+        written.metadata().unwrap(),
+        std::fs::symlink_metadata(&moved).unwrap(),
+    );
+    assert_eq!(
+        (written.dev(), written.ino()),
+        (moved.dev(), moved.ino()),
+        "the file this call wrote"
+    );
     let other = std::io::Error::other("an error of kind Other");
     assert!(!super::state::replaced(&other), "{other}");
 }
@@ -927,9 +941,10 @@ fn a_file_swapped_onto_the_aside_name_between_a_removal_s_comparison_and_its_unl
     }
 }
 
-/// The code tokens by which a source of the cell could call the bind module's record writer: its two writes that
-/// hand a file back on success alone, and its entry point that returns the written file beside the writer's
-/// answer.
+/// Three code tokens by which a source of the cell could call the bind module's record writer: `write_kept`,
+/// which hands its file back on success alone, `write_bytes`, which hands none back, and `write_kept_answered`,
+/// which returns the written file beside the writer's answer. The guard reads no other write of that module,
+/// such as `write_private` or the typed `Mappings::write`.
 const WRITERS: [&str; 3] = ["write_kept", "write_bytes", "write_kept_answered"];
 
 fn names_a_record_writer(text: &str) -> bool {
@@ -937,8 +952,10 @@ fn names_a_record_writer(text: &str) -> bool {
     (tokens.iter()).any(|token| WRITERS.contains(token))
 }
 
-/// The cell calls the record writer in one place, the binding file's item `written`, which `state::published`
-/// calls, so the one reader of the writer's refusals reads every write of the cell. Among the cell's sources
+/// The cell calls the record writer by one of the names of `WRITERS` in one place, the binding file's item
+/// `written`, which `state::published` calls, so the one reader of the writer's refusals reads every write that
+/// a source of the cell makes by one of those names. The handoff's typed write of the mappings record, in
+/// `handed` of both binding files, stands outside them and reads its own error. Among the cell's sources
 /// that hold no cases, the two binding files alone name a writer, each once and in that item: the start form's
 /// file names `write_kept`, and the head form's file names the entry point that returns the written file. A
 /// second source that called the entry point itself would pass a reading of `write_kept` and `write_bytes`
