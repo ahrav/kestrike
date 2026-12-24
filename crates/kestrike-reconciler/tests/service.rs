@@ -1348,6 +1348,20 @@ mod runs {
         let named = format!("kestrike-reconciler: state directory {}: ", state.display());
         assert!(stderr(&empty).starts_with(&named), "{}", stderr(&empty));
         assert!(stderr(&missing).starts_with(&named), "{}", stderr(&missing));
+        fs::write(state.join("status.json"), "{}").unwrap();
+        let used = command("run", &config);
+        assert_eq!(used.status.code(), Some(4), "{}", stderr(&used));
+        let cause = "the directory holds no watermark and holds another entry, and `init` records the empty \
+                     watermark only in an empty directory; ";
+        assert!(
+            stderr(&used).starts_with(&format!("{named}{cause}")),
+            "{}",
+            stderr(&used)
+        );
+        let refused = command("init", &config);
+        assert_eq!(refused.status.code(), Some(4), "{}", stderr(&refused));
+        assert_eq!(stderr(&refused), stderr(&used));
+        fs::remove_file(state.join("status.json")).unwrap();
         let init = command("init", &config);
         assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
         fs::write(state.join("watermark"), b"no watermark\n").unwrap();

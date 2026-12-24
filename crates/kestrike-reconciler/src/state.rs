@@ -37,13 +37,13 @@ pub enum StateError {
     Shared,
     /// Another open of the directory holds its lock.
     Busy,
-    /// The directory holds no watermark entry.
+    /// `log` found an empty directory.
     Uninitialized,
     /// `init` found a watermark already recorded.
     Initialized,
     /// The watermark entry is a regular file with more than one hard link.
     Linked,
-    /// `init` found no `watermark` and a nonempty directory. A file of an earlier run and an entry that preceded the service, such as a file system root's
+    /// `init` or `log` found no `watermark` and a nonempty directory. A file of an earlier run and an entry that preceded the service, such as a file system root's
     /// `lost+found`, look alike, and an empty watermark could reset the one an earlier run raised.
     Used,
     /// Opening the directory fails if the staging sweep retains `watermark.tmp` or a sweep step fails.
@@ -269,11 +269,14 @@ impl State {
     ///
     /// # Errors
     ///
-    /// [`StateError::Uninitialized`] when the directory holds no watermark entry, or a metadata read's
-    /// [`StateError::Io`].
+    /// `log` returns [`StateError::Uninitialized`] when the directory is empty, [`StateError::Used`] when the
+    /// directory contains an entry and no watermark entry, or a metadata or listing read's [`StateError::Io`].
     pub fn log(self) -> Result<Watermarks, StateError> {
         if !self.watermark()? {
-            return Err(StateError::Uninitialized);
+            return Err(match self.used()? {
+                true => StateError::Used,
+                false => StateError::Uninitialized,
+            });
         }
         let log = self.file_log()?;
         Ok(Watermarks { log, _state: self })

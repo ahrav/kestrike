@@ -367,6 +367,11 @@ fn a_directory_without_a_watermark_is_uninitialized() {
     assert!(matches!(state.log(), Err(StateError::Uninitialized)));
     let missing = scratch.path().join("missing");
     assert!(matches!(State::open(&missing), Err(StateError::Io(_))));
+    fs::create_dir(path.join("lost+found")).unwrap();
+    let used = State::open(&path).unwrap().log().err().unwrap();
+    assert!(matches!(used, StateError::Used), "{used}");
+    let refused = State::open(&path).unwrap().init().unwrap_err();
+    assert_eq!(used.to_string(), refused.to_string());
 }
 
 #[test]
