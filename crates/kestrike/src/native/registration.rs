@@ -24,7 +24,7 @@ pub enum RegistrationStep {
     /// The observed IOVA, IOMMU and VFIO modes admit no posture under the policy.
     Mode,
     /// No external memseg list is free, or the lock limit cannot cover an IOMMU mapping.
-    Capacity,
+    Capacity(Capacity),
     /// A backing page's physical address lookup fails, or its IOVA violates hugepage alignment.
     Address,
     ExtmemRegister,
@@ -55,6 +55,45 @@ pub struct RegistrationError {
     /// The backing page the step failed on, when it is per page.
     pub page: Option<usize>,
     pub retained: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capacity {
+    NoFreeList,
+    Memlock(Memlock),
+    Both(Memlock),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Memlock {
+    pub limit: u64,
+    pub extent: usize,
+}
+
+impl RegistrationError {
+    pub fn refusal(&self) -> String {
+        let RegistrationStep::Capacity(capacity) = self.step else {
+            return format!("{self:?}");
+        };
+        let list =
+            "DPDK holds no free external memseg list for the arena; no input of this run frees one";
+        let short = |Memlock { limit, extent }| {
+            format!(
+                "in IOMMU mode the memlock limit of {limit} bytes is below the arena's extent of {extent} bytes; raise the limit to at least {extent} bytes"
+            )
+        };
+        let room = "with room beside it for the memory DPDK itself locks for the device, which no run has measured";
+        match capacity {
+            Capacity::NoFreeList => format!("Capacity: {list}, so escalate"),
+            Capacity::Memlock(memlock) => {
+                format!("Capacity: {} and run again, {room}", short(memlock))
+            }
+            Capacity::Both(memlock) => format!(
+                "Capacity: {list}, so escalate; and {}, {room}, and do not run again while no list is free",
+                short(memlock)
+            ),
+        }
+    }
 }
 
 /// `RegistrationId` ties a lease and its stop proof to the registration that leased the device.
@@ -346,9 +385,17 @@ impl<'a> ArenaRegistration<'a> {
         let Some(mode) = DmaMode::select(iova_mode, guest_iommu, vfio_no_iommu, policy) else {
             return refuse(hold, RegistrationStep::Mode, None, None);
         };
-        let lockable = u64::try_from(extent).is_ok_and(|extent| port.memlock_limit() >= extent);
-        if port.free_memseg_lists() == 0 || (mode == DmaMode::Iommu && !lockable) {
-            return refuse(hold, RegistrationStep::Capacity, None, None);
+        let limit = port.memlock_limit();
+        let lockable = u64::try_from(extent).is_ok_and(|extent| limit >= extent);
+        let short = (mode == DmaMode::Iommu && !lockable).then_some(Memlock { limit, extent });
+        let capacity = match (port.free_memseg_lists() == 0, short) {
+            (false, None) => None,
+            (true, None) => Some(Capacity::NoFreeList),
+            (false, Some(memlock)) => Some(Capacity::Memlock(memlock)),
+            (true, Some(memlock)) => Some(Capacity::Both(memlock)),
+        };
+        if let Some(capacity) = capacity {
+            return refuse(hold, RegistrationStep::Capacity(capacity), None, None);
         }
         let pages = extent / page;
         let (iovas, physical_pages): (Vec<u64>, usize) = match mode {
