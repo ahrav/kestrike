@@ -278,7 +278,7 @@
         {"fn": "framed_step", "actor": "evict_step and expire_step", "evidence": "pub(super) fn framed_step("},
         {"fn": "evict_step", "actor": "headroom_stage", "evidence": "pub(crate) fn evict_step("},
         {"fn": "expire_step", "path": "crates/kestrike/src/storage/expire.rs", "actor": "expiry_stage", "evidence": "pub(crate) fn expire_step(&self, budget: &mut WorkBudget) -> Result<ExpiryReport, EvictError> {"},
-        {"fn": "expiry_stage", "path": "crates/kestrike/src/storage/maintain.rs", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn expiry_stage(&self, budget: &mut WorkBudget, report: &mut MaintainReport) {"},
+        {"fn": "expiry_stage", "path": "crates/kestrike/src/storage/maintain.rs", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn expiry_stage("},
         {"fn": "headroom_stage", "path": "crates/kestrike/src/storage/maintain.rs", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn headroom_stage("}
       ],
       "writers_at_once": "one",
