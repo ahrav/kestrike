@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-incarnation-ends-through-one-exit-retired-park-over-a-volume-that-names-no-other-shard",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of a-incarnation-ends-through-one-exit; every other word of it and every other record stand as they were. The clause on a retired role's park read \"over a volume that stays retired it parks until its stop request\" and reads \"over a volume that stays retired and names no other shard it parks until its stop request\". The row contract-change-a-incarnation-ends-through-one-exit-park-over-another-shards-name-ends-with-the-name states the same clause as its fourth place, with the rule's reason and its cases; this row names the clause as a change of its own, since that row stood before the clause took these words.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-incarnation-ends-through-one-exit",
+    "reason": "A retired role's park that published over another shard's name ends at its first role read whose volume record names this shard or none, over a volume that stays retired as well. So the clause on a park that lasts until its stop request holds for a retired volume that names no other shard. The change weakens no assertion and drops no case: the record's tests, controls and reference stand as they were."
+  }
+}
