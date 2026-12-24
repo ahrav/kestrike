@@ -390,9 +390,9 @@ fn every_recorded_document_names_the_blob_of_the_script() {
                 ("view_commit", "867c8bccc34964364258aaed343d2fd87c462c80"),
             ];
             // Beside the five fields of its recording, the head holds `over`, which names the overlay and the
-            // models whose rows were taken from it, and a note that names the loss model, whose row holds a
-            // digest taken after `commit`.
-            assert_eq!(recorded.len(), fields.len() + 2);
+            // models whose rows were taken from it, `again`, which names the later tree the tenure model's rows
+            // were taken from, and a note that names the loss model, whose row holds a digest taken after `commit`.
+            assert_eq!(recorded.len(), fields.len() + 3);
             for (field, expected) in fields {
                 assert_eq!(string(get(recorded, field)), expected, "{field}");
             }
@@ -415,6 +415,16 @@ fn every_recorded_document_names_the_blob_of_the_script() {
                     "quint/watermark.qnt",
                     "quint/watermark_check.py",
                 ]
+            );
+            let again = object(get(recorded, "again"));
+            assert_eq!(
+                string(get(again, "commit")),
+                "238fcde27c5899b05b180f89d83d75b48062ef71"
+            );
+            let blobs = object(get(again, "blobs"));
+            assert_eq!(
+                string(get(blobs, "quint/tenure.qnt")),
+                "7339332bab7c50bf4b069e2927175453fed0197a"
             );
             continue;
         }
