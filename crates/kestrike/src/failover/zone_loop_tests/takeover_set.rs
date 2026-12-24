@@ -1037,3 +1037,66 @@ fn a_stuck_host_with_no_instance_to_bind_alarms_binding_alone_while_no_standby_s
     assert!(until > binding + cell.bounds.fence_us());
     assert_eq!(first_at(&seen, alarmed(third, Reason::Fence)), None);
 }
+
+#[test]
+fn a_lost_third_host_that_reclaim_ended_keeps_its_pair_and_holds_the_takeover_until_its_mark() {
+    let (mut cell, roles, table, local) = seeded();
+    let Roles {
+        record,
+        owner,
+        standby,
+        c_pair,
+        ..
+    } = roles;
+    let third = free_host(&cell, &[]);
+    let b_pair = attach(&mut cell, third);
+    table
+        .borrow_mut()
+        .entries
+        .push(registrant(b_pair, 3, false));
+    cell.drops = false;
+    cell.lose(third.get());
+    let stray = instance(9).as_str().to_owned();
+    attachments(&mut cell).push(stray.clone());
+    let mut reclaimed = Vec::new();
+    for _ in 0..TICKS {
+        let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+        if ends(&survey).contains(&end_of(third, false)) {
+            reclaimed = outcomes;
+            break;
+        }
+    }
+    assert!(
+        reclaimed.iter().any(advanced_end(third)),
+        "no reclaim's End within {TICKS} ticks: {reclaimed:?}"
+    );
+    attachments(&mut cell).retain(|id| *id != stray);
+    let held = cell.volume(1);
+    let ended = held.latest(third).map(|(_, entry)| entry.kind);
+    assert_eq!(ended, Some(EventKind::Ended));
+    assert!(held.records_pair_of(third) && !held.fenced(third));
+    assert!(held.live(owner).is_some());
+    let mut behind_owner = 0;
+    for _ in 0..TICKS {
+        if cell.volume(1).fenced(third) {
+            break;
+        }
+        behind_owner += usize::from(cell.volume(1).fenced(owner));
+        let refused = take_over(&cell, &table, (standby, c_pair), &local).unwrap_err();
+        assert_eq!((refused.check, refused.recovery), (Check::Unfenced, None));
+        assert_eq!(cell.shard(1), record, "no compare-and-swap");
+        if !cell.volume(1).fenced(owner) {
+            attachments(&mut cell).retain(|id| id != instance(third.get()).as_str());
+            attachments(&mut cell).push(instance(third.get()).as_str().to_owned());
+        }
+        nominated_tick(&mut cell, standby, FRESH_US);
+    }
+    assert!(behind_owner > 0, "the owner's mark never stood alone");
+    assert!(
+        cell.volume(1).deposed(third).is_some(),
+        "a mark, its pair kept"
+    );
+    take_over(&cell, &table, (standby, c_pair), &local).expect("C's takeover");
+    assert_eq!(cell.shard(1).owner, standby);
+    cell.clean();
+}

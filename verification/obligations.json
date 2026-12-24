@@ -27153,7 +27153,8 @@
         "failover::reconcile_tests::true_rows_refuse_no_binding_write_and_one_wrong_row_binds_no_entry_that_the_listing_contradicts",
         "failover::zone_loop::tests::reclaim::a_listed_instance_that_no_entry_accounts_for_holds_the_end_of_a_listed_stuck_entry",
         "failover::zone_loop::tests::reclaim::a_listed_stuck_slot_host_ends_beside_an_owner_whose_attachment_left_the_listing",
-        "failover::zone_loop::tests::reclaim::a_slot_whose_end_waits_for_an_unread_listing_holds_no_unit"
+        "failover::zone_loop::tests::reclaim::a_slot_whose_end_waits_for_an_unread_listing_holds_no_unit",
+        "failover::zone_loop::tests::takeover_set::a_lost_third_host_that_reclaim_ended_keeps_its_pair_and_holds_the_takeover_until_its_mark"
       ],
       "controls": [
         {

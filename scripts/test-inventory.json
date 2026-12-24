@@ -3471,7 +3471,8 @@
             "failover::zone_loop::tests::takeover_set::a_draining_or_lost_third_host_ends_as_reclaim_where_the_fence_s_end_alarms_foreign",
             "failover::zone_loop::tests::takeover_set::a_draining_third_host_ends_on_a_record_with_no_room_for_both_marks_and_its_release_makes_the_room",
             "failover::zone_loop::tests::takeover_set::a_draining_third_host_ends_as_reclaim_while_a_named_spare_defers_the_fence_s_end",
-            "failover::zone_loop::tests::takeover_set::a_stuck_host_with_no_instance_to_bind_alarms_binding_alone_while_no_standby_starts_the_fence"
+            "failover::zone_loop::tests::takeover_set::a_stuck_host_with_no_instance_to_bind_alarms_binding_alone_while_no_standby_starts_the_fence",
+            "failover::zone_loop::tests::takeover_set::a_lost_third_host_that_reclaim_ended_keeps_its_pair_and_holds_the_takeover_until_its_mark"
           ]
         },
         "inspect_cli": {
