@@ -343,11 +343,12 @@ fn a_parked_owner_s_unheld_entry_leaves_the_survey_as_with_no_owner_entry() {
         let steps = |run: &Run| run.tick.survey.plan().steps.clone();
         assert_eq!(steps(&reported), steps(&absent), "silent {silent:?}");
         assert!(!reported.wrote && !absent.wrote, "silent {silent:?}");
+        if silent.is_empty() {
+            assert_eq!(row(&reported), (ShardState::Protected, None));
+            assert_eq!(class(&reported.tick, Class::Silent), 1);
+            assert_eq!(class(&reported.tick, Class::Blocked), 0);
+        }
     }
-    let live = run(0, 2, &[entry], &[]);
-    assert_eq!(row(&live), (ShardState::Protected, None));
-    assert_eq!(class(&live.tick, Class::Silent), 1);
-    assert_eq!(class(&live.tick, Class::Blocked), 0);
     let mut fixture = fixture();
     for number in 1..=fixture.hosts {
         let published = if number == 2 { vec![entry] } else { vec![] };

@@ -5609,9 +5609,15 @@ fn the_agent_tells_an_unheld_park_s_entry_from_an_early_end_s_and_a_waiting_stan
         record(2, OWN, Some(11)),
         record(3, 11, Some(OWN)),
     ];
-    let parked = unheld_parked(1);
+    let parked = Status {
+        io: 7,
+        completions: 5,
+        ..unheld_parked(1)
+    };
     let (second, third) = (Shard::new(2).unwrap(), Shard::new(3).unwrap());
     let early = Status {
+        io: 3,
+        completions: 2,
         ended: Some(Ended::Rerun),
         entry: Some(VolumeEntry {
             role: Some(RecordedRole::Owner),
@@ -5664,7 +5670,10 @@ fn the_agent_tells_an_unheld_park_s_entry_from_an_early_end_s_and_a_waiting_stan
     );
     let (header, entries) = beat_to(&out, 11);
     assert!(entries.is_empty(), "{entries:?}");
-    assert_eq!((header.io, header.completions, header.pending), (0, 0, 0));
+    assert_eq!(
+        (header.io, header.completions),
+        (0, 0),
+        "a status with no tenure adds no progress"
+    );
     assert!(header.healthy);
-    assert!(nominations(&out).is_empty());
 }

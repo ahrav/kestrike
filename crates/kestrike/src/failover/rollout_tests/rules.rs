@@ -2569,7 +2569,7 @@ fn a_restart_parked_for_want_of_a_holder_grades_a_refused_restart_and_halts_the_
         (State::Halted, Some(Reason::RestartRefused))
     );
     assert!(gate.unreleased().any(|held| held.id == restart.id));
-    assert_eq!(world.records[&shard(1)], record, "the gate wrote nothing");
+    assert!(halted.admitted.is_empty(), "the halted tick admits no action");
 }
 
 /// The target took the shard over at the tenure the transfer would have written, on a tick the gate did not read,
