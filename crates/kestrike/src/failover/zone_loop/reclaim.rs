@@ -803,7 +803,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             requested,
             settle: self.bounds.config().detach_settle_us,
         };
-        match (self.reconciler).mark_deposed(gate, &witness, peers, &listings, timing) {
+        let stated = stated(&tick.view.hosts);
+        let marked =
+            (self.reconciler).mark_deposed(gate, &witness, peers, &listings, &stated, timing);
+        match marked {
             Ok(()) => {
                 self.clean.remove(&(volume, seq));
                 self.deposing.remove(&(volume, seq));
@@ -813,6 +816,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.telemetry.events.failed(ReconcileError::Conflict);
                 let entry = (volume, seq, record.shard);
                 (self.fencing(tick, true, entry, Reason::Moved), None)
+            }
+            Err(ReconcileError::RowMismatch) => {
+                self.clean.remove(&(volume, seq));
+                self.telemetry.events.failed(ReconcileError::RowMismatch);
+                (Verdict::Alarm(Reason::RowMismatch), None)
             }
             Err(error) => (self.failed(error), None),
         }

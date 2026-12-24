@@ -112,8 +112,19 @@ fn mark_with(
     rows: [(u64, &[String]); 2],
     timing: Settle,
 ) -> Result<(), ReconcileError> {
+    mark_stated(steps, witness, (peers, &[]), rows, timing)
+}
+
+fn mark_stated(
+    steps: &mut Steps,
+    witness: &Deposition,
+    (peers, stated): (&[Peer], &[Peer]),
+    rows: [(u64, &[String]); 2],
+    timing: Settle,
+) -> Result<(), ReconcileError> {
     let listings = rows.map(|(at, instances)| Listing { at, instances });
-    steps.mark_deposed(&StandbyGate::qualified(), witness, peers, &listings, timing)
+    let gate = StandbyGate::qualified();
+    steps.mark_deposed(&gate, witness, peers, &listings, stated, timing)
 }
 
 fn marked(store: &Shared) -> bool {
@@ -763,7 +774,7 @@ fn three_listings_write_no_mark() {
     let (store, mut steps, witness) = ended();
     let gate = StandbyGate::qualified();
     let listings = [15, 20, 25].map(|at| Listing { at, instances: &[] });
-    let wrote = steps.mark_deposed(&gate, &witness, &[], &listings, SETTLE);
+    let wrote = steps.mark_deposed(&gate, &witness, &[], &listings, &[], SETTLE);
     assert_eq!(
         (wrote, marked(&store)),
         (Err(ReconcileError::Conflict), false)
@@ -1168,4 +1179,128 @@ fn a_fence_step_over_a_volume_record_that_names_another_shard_refuses_foreign_vo
 /// A volume the shard record's fixture does not name.
 fn other_volume() -> VolumeId {
     VolumeId::new("vol-0d").unwrap()
+}
+
+/// The scene of a listed instance that one row alone accounts for: the owner's entry binds none and its row
+/// names an instance that holds no attachment, D holds an older ended entry that binds none, and D's row names
+/// the instance the listing shows beside the standby's. Returns the store, the steps, the rows and that listing.
+fn row_accounted() -> (Shared, Steps, [Peer; 2], [String; 2]) {
+    let (store, steps, _) = first_witness();
+    let owner = shard_record().owner;
+    rewrite_volume(&store, |volume| {
+        volume.push(EventKind::Ended, d_host(), ERA).unwrap();
+    });
+    let attached = instance_of(owner);
+    let rows = [row(owner, instance_of(b_host())), row(d_host(), attached)];
+    let listed = [attached.as_str().to_owned(), shown()[0].clone()];
+    (store, steps, rows, listed)
+}
+
+/// BIND-STATED at the fenced end's listing: a row that its host's fresh report contradicts accounts for no
+/// listed instance. An end that judges the listing over every row binds the owner's entry to its own row's
+/// instance while the listed attachment stands under the contradicted row.
+#[test]
+fn a_fenced_end_counts_no_listed_instance_by_a_row_that_a_fresh_report_contradicts() {
+    let owner = shard_record().owner;
+    let (attached, wrong) = (instance_of(owner), instance_of(b_host()));
+    let moved = InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap();
+    let mismatch = Some(ReconcileError::RowMismatch);
+    let cases: [(&str, bool, &[Peer], Option<ReconcileError>); 4] = [
+        ("no statement", true, &[], None),
+        (
+            "the row's host states the row's instance",
+            true,
+            &[row(d_host(), attached)],
+            None,
+        ),
+        (
+            "the row's host states another instance",
+            true,
+            &[row(d_host(), moved)],
+            mismatch,
+        ),
+        (
+            "the row's instance is detached",
+            false,
+            &[row(d_host(), moved)],
+            None,
+        ),
+    ];
+    let gate = StandbyGate::qualified();
+    let mut read = Vec::new();
+    for (what, shows, stated, _) in cases {
+        let (store, mut steps, rows, listed) = row_accounted();
+        let listing = if shows { &listed[..] } else { &listed[1..] };
+        let witness = witness(&mut steps, &store).unwrap();
+        let before = volume_now(&store);
+        let ended = steps.end_deposed(&gate, &witness, Some(wrong), &rows, listing, stated);
+        let held = volume_now(&store);
+        let (_, entry) = held.latest(owner).unwrap();
+        let wrote = match held == before {
+            true => None,
+            false => Some((entry.kind, entry.instance)),
+        };
+        read.push((what, ended.err(), wrote));
+    }
+    let ends = Some((EventKind::Ended, Some(wrong)));
+    let held = cases.map(|(what, .., refused)| (what, refused, ends.filter(|_| refused.is_none())));
+    assert_eq!(read, held);
+}
+
+/// BIND-STATED at the fence's mark: the end bound the owner's entry under no statement, and a report that
+/// contradicts the row behind a listed instance arrives ahead of the mark. Each of the two listings is judged
+/// over the rows that no statement contradicts, so the mark waits while either shows that instance. A mark that
+/// judges its listings over every row is written while the listed attachment stands under the contradicted row.
+#[test]
+fn a_mark_counts_no_listed_instance_by_a_row_that_a_fresh_report_contradicts() {
+    let owner = shard_record().owner;
+    let (attached, wrong) = (instance_of(owner), instance_of(b_host()));
+    let moved = InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap();
+    let mismatch = Some(ReconcileError::RowMismatch);
+    type Reading<'a> = (&'a str, [bool; 2], &'a [Peer], Option<ReconcileError>);
+    let cases: [Reading<'_>; 5] = [
+        ("no statement", [true, true], &[], None),
+        (
+            "the row's host states the row's instance",
+            [true, true],
+            &[row(d_host(), attached)],
+            None,
+        ),
+        (
+            "the row's host states another instance",
+            [true, true],
+            &[row(d_host(), moved)],
+            mismatch,
+        ),
+        (
+            "the first listing alone shows the row's instance",
+            [true, false],
+            &[row(d_host(), moved)],
+            mismatch,
+        ),
+        (
+            "the row's instance is detached in both",
+            [false, false],
+            &[row(d_host(), moved)],
+            None,
+        ),
+    ];
+    let gate = StandbyGate::qualified();
+    let mut read = Vec::new();
+    for (what, shows, stated, _) in cases {
+        let (store, mut steps, rows, listed) = row_accounted();
+        let first = witness(&mut steps, &store).unwrap();
+        let ended = steps.end_deposed(&gate, &first, Some(wrong), &rows, &listed, &[]);
+        assert_eq!(ended, Ok(()), "{what}");
+        let behind = witness(&mut steps, &store).unwrap();
+        let before = volume_now(&store);
+        let listing = |shows: bool| if shows { &listed[..] } else { &listed[1..] };
+        let listings = [(15, listing(shows[0])), (20, listing(shows[1]))];
+        let wrote = mark_stated(&mut steps, &behind, (&rows, stated), listings, SETTLE);
+        let unwritten = volume_now(&store) == before;
+        read.push((what, wrote.err(), marked(&store), unwritten));
+    }
+    let held =
+        cases.map(|(what, .., refused)| (what, refused, refused.is_none(), refused.is_some()));
+    assert_eq!(read, held);
 }

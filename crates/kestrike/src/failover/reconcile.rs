@@ -1539,6 +1539,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///
     /// BIND-STATED: where the end binds `lookup` to the owner's entry and `stated` contradicts that row
     /// ([`misstated`]), `end_deposed` returns [`ReconcileError::RowMismatch`] before the end write.
+    /// `end_deposed` also returns [`ReconcileError::RowMismatch`] when the volume record and `peers` account for
+    /// all of `listing` but removing the rows that `stated` contradicts leaves a listed instance unaccounted for
+    /// ([`fence_misstated`]).
     ///
     /// If `nameable` rejects the volume record for `witness.shard`, `end_deposed` returns
     /// [`ReconcileError::ForeignVolume`] before any write.
@@ -1629,7 +1632,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         return Err(ReconcileError::Conflict);
                     }
                     let given = lookup.filter(|_| event.instance.is_none());
-                    if given.is_some_and(|row| misstated(fenced.stated, host, row)) {
+                    let disowned = given.is_some_and(|row| misstated(fenced.stated, host, row));
+                    let (rows, listing) = (fenced.peers, fenced.listing);
+                    if disowned || fence_misstated(held, rows, listing, fenced.stated) {
                         return Err(ReconcileError::RowMismatch);
                     }
                     let next = deposed_end(held, seq, lookup).ok_or(ReconcileError::Conflict)?;
@@ -1900,6 +1905,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// this rule, so the mark waits for the detach of an instance that a listing shows again behind its gone
     /// entry. A row that [`InstanceId::new`] refuses may name any instance and refuses the mark as well.
     ///
+    /// BIND-STATED: `mark_deposed` returns [`ReconcileError::RowMismatch`] and writes no mark when the volume
+    /// record and `peers` account for all instances in either listing but removing the rows that `stated`
+    /// contradicts leaves one of that listing's instances unaccounted for ([`fence_misstated`]).
+    ///
     /// If `nameable` rejects the volume record for `witness.shard`, `mark_deposed` returns
     /// [`ReconcileError::ForeignVolume`] before any write.
     pub fn mark_deposed(
@@ -1908,6 +1917,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         witness: &Deposition,
         peers: &[Peer],
         listings: &[Listing<'_>],
+        stated: &[Peer],
         timing: Settle,
     ) -> Result<(), ReconcileError> {
         let record = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
@@ -1937,6 +1947,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             (listings.iter()).all(|listing| recorded(held, peers, listing.instances, instance));
         if !settled(timing, first.at, second.at) || !clean {
             return Err(ReconcileError::Conflict);
+        }
+        let doubted =
+            |listing: &Listing<'_>| fence_misstated(held, peers, listing.instances, stated);
+        if listings.iter().any(doubted) {
+            return Err(ReconcileError::RowMismatch);
         }
         let mut next = held.clone();
         if held.events.len() >= MAX_EVENTS {
@@ -3725,6 +3740,21 @@ pub(crate) fn end_misstated(
 fn uncontradicted(rows: &[Peer], stated: &[Peer]) -> Vec<Peer> {
     let stands = |peer: &&Peer| !misstated(stated, peer.host, peer.instance);
     rows.iter().filter(stands).copied().collect()
+}
+
+/// BIND-STATED at the takeover fence: `fence_misstated` returns `true` when `held` and `peers` account for all of
+/// `listing` ([`unrecorded`]) but removing the rows that `stated` contradicts ([`misstated`]) leaves a listed
+/// instance unaccounted for.
+pub(crate) fn fence_misstated(
+    held: &VolumeRecord,
+    peers: &[Peer],
+    listing: &[String],
+    stated: &[Peer],
+) -> bool {
+    let trusted = uncontradicted(peers, stated);
+    trusted.len() < peers.len()
+        && !unrecorded(held, peers, listing.iter())
+        && unrecorded(held, &trusted, listing.iter())
 }
 
 /// `misstated` returns `true` when `stated` pairs `host` with a different instance or `instance` with a different host.

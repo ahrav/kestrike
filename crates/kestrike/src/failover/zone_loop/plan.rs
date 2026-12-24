@@ -2212,6 +2212,7 @@ impl<'a> Zone<'a> {
         let disowned = || {
             let row = listed().filter(|_| event.instance.is_none());
             row.is_some_and(|row| stated.misstates(owner, row.instance))
+                || reconcile::fence_misstated(volume, peers, listing, stated.rows())
         };
         match event.kind {
             EventKind::Attach if deposes && shared() => {

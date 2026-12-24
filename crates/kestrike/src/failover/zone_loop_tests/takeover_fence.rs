@@ -2982,3 +2982,90 @@ fn the_fence_of_an_ended_entry_counts_from_its_own_start_behind_a_long_held_end(
     );
     held.cell.clean();
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Restated {
+    Never,
+    AheadOfTheEnd,
+    BehindTheEnd,
+}
+
+type Fenced = (bool, bool, bool, bool, bool, bool);
+
+/// The owner's entry binds none, and the listing shows the standby's instance and one more, which the row of a
+/// host with an older ended entry that binds none accounts for. While a fresh report of that host states
+/// another instance, the row accounts for no listed instance: the plan holds the end in `Plan::mismatched`,
+/// the end and the mark write nothing, and each alarms `RowMismatch`. A fence that judges the listing over
+/// every row ends the owner's entry on its own row's instance and marks it while the listed attachment stands.
+#[test]
+fn the_fence_counts_no_listed_instance_by_a_row_that_its_host_s_report_contradicts() {
+    use super::first_binding::run_stray;
+    use super::reclaim::rebind;
+    use crate::failover::records::ERA;
+    let fence = |restated: Restated| -> Fenced {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let older = free_host(&cell, &[]);
+        let stray = run_stray(&mut cell);
+        rebind(&cell, owner, None);
+        plant_volume(&cell, 1, |held| {
+            held.push(EventKind::Ended, older, ERA).unwrap();
+        });
+        let active = cell.shard(1).active;
+        cell.fixture.world.detach(active, instance(owner.get()));
+        cell.fixture.world.attach(active, instance(older.get()));
+        if restated == Restated::AheadOfTheEnd {
+            cell.fixture.stated.insert(older.get(), stray);
+        }
+        let end = Step::End {
+            shard: Shard::new(1).unwrap(),
+            host: owner,
+        };
+        let release = |outcome: &Outcome| {
+            let step = matches!(outcome.step, Step::ReleaseAttach { host, .. } if host == owner);
+            step && outcome.verdict == Verdict::Alarm(Reason::RowMismatch)
+        };
+        let ended = |cell: &Cell| {
+            let held = cell.volume(1);
+            let latest = held.latest_entry(owner);
+            latest.is_some_and(|(_, entry)| entry.kind == EventKind::Ended)
+        };
+        let (mut seen, mut vetoes, mut surveys) = (Vec::new(), 0, 0);
+        for _ in 0..100 {
+            let at = cell.now_us;
+            let live = !ended(&cell);
+            let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+            surveys += usize::from(live);
+            vetoes += usize::from(survey.plan().mismatched.contains(&end));
+            seen.push((at, outcomes));
+            if restated == Restated::BehindTheEnd && ended(&cell) {
+                cell.fixture.stated.insert(older.get(), stray);
+            }
+            if marked(&cell.volume(1), owner) {
+                break;
+            }
+        }
+        let listed = cell.listed(1);
+        assert!(listed.contains(&instance(older.get()).as_str().to_owned()));
+        (
+            ended(&cell),
+            marked(&cell.volume(1), owner),
+            first_at(&seen, end_alarmed(owner, Reason::RowMismatch)).is_some(),
+            first_at(&seen, release).is_some(),
+            vetoes == surveys,
+            first_at(&seen, end_alarmed(owner, Reason::Fence)).is_some(),
+        )
+    };
+    let read = [
+        Restated::Never,
+        Restated::AheadOfTheEnd,
+        Restated::BehindTheEnd,
+    ]
+    .map(fence);
+    let held: [Fenced; 3] = [
+        (true, true, false, false, false, false),
+        (false, false, true, false, true, true),
+        (true, false, false, true, false, false),
+    ];
+    assert_eq!(read, held);
+}
