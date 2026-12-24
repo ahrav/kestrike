@@ -2040,6 +2040,10 @@ fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
         every: true,
         names: Vec::new(),
     };
+    let long = |bytes: u64| usize::try_from(bytes).map_or(true, |bytes| bytes > CITED_BYTES);
+    if fs::symlink_metadata(path).is_ok_and(|status| long(status.len())) {
+        return Ok(every);
+    }
     let text = read(path)?;
     if text.len() > CITED_BYTES || crate::text::lone_return(&text).is_some() {
         return Ok(every);
@@ -3088,6 +3092,7 @@ fn failover_line(attributes: &[String]) -> Option<&'static str> {
 }
 
 const OTHER_FILE: &str = " without one #[path] this check resolves to the keeper's file";
+const OTHER_SPELLING: &str = " names a module in another spelling than libtest lists";
 
 /// `path_mount` checks the keeper's `mod` item when `file` has a nonstandard module path. It
 /// returns `beside`'s judgment of the item's other attributes where exactly one attribute is a
@@ -3235,7 +3240,7 @@ fn may_keep(path: &Path) -> bool {
 struct Loads {
     files: BTreeMap<String, (String, &'static str)>,
     unread: Option<String>,
-    calls: Vec<(String, String, String, bool)>,
+    calls: BTreeSet<(String, String, String, bool)>,
 }
 
 impl Loads {
@@ -3253,6 +3258,8 @@ impl Loads {
 fn beside(file: &str) -> &str {
     file.rsplit_once('/').map_or("", |(above, _)| above)
 }
+
+const SCOPE_VISITS: usize = 4096;
 
 fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
     let mut found = Loads::default();
@@ -3282,7 +3289,15 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
         if !items.moved {
             scopes.push((&items.lines[..], &items.call, &items.listed, own, named));
         }
+        let mut visits = 0_usize;
         while let Some((lines, call, listed, joins, named)) = scopes.pop() {
+            visits += 1;
+            if visits > SCOPE_VISITS {
+                return Err(fault(format!(
+                    "{}: the path attributes of its inline modules give more than {SCOPE_VISITS} scopes to walk",
+                    directory.join(&file).display()
+                )));
+            }
             let calls = call
                 .iter()
                 .map(|name| (name.clone(), false))
@@ -3290,11 +3305,11 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
             for (name, listed) in calls {
                 found
                     .calls
-                    .push((named.clone(), file.clone(), name.clone(), listed));
+                    .insert((named.clone(), file.clone(), name.clone(), listed));
                 if joins != named {
                     found
                         .calls
-                        .push((joins.clone(), file.clone(), name, listed));
+                        .insert((joins.clone(), file.clone(), name, listed));
                 }
             }
             for line in lines {
@@ -3684,6 +3699,12 @@ impl Split {
                 continue;
             };
             let own = listed_path(file);
+            if prefix
+                .split("::")
+                .any(|segment| listed_name(unraw(segment)) != segment)
+            {
+                problems.push(text!("the prefix ", *prefix, " of ", shown, OTHER_SPELLING));
+            }
             let placed = item
                 .module
                 .as_ref()

@@ -3800,6 +3800,35 @@ fn a_keeper_file_mounted_through_path_that_does_not_read_is_the_fault_of_each_ru
 }
 
 #[test]
+fn a_holder_whose_conditional_paths_give_more_scopes_than_the_walk_s_bound_is_the_rule_s_fault() {
+    let nested = |depth: usize| {
+        let open = "#[cfg_attr(loom, path = \"moved\")]\nmod inner {\n".repeat(depth);
+        format!("{open}{}", "}\n".repeat(depth))
+    };
+    let mut found = Vec::new();
+    for depth in [11, 12] {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join("mod.rs"), "#[cfg(test)]\nmod holder;\n");
+        let holder = net.join("holder.rs");
+        fs::write(&holder, nested(depth)).expect("the file is written");
+        let keeper = format!("#[cfg(test)]\n{KEEPER}");
+        fs::write(net.join("stale_tests.rs"), keeper).expect("the file is written");
+        let fault = super::net_unit_cited(&scratch.loaded())
+            .err()
+            .map(|error| shown(&[super::problem_of(&error)]).join(""));
+        let expected = (depth == 12).then(|| {
+            format!(
+                "unexpected {}: the path attributes of its inline modules give more than 4096 scopes to walk",
+                holder.display()
+            )
+        });
+        found.push((depth, fault == expected, fault));
+    }
+    assert!(found.iter().all(|(_, held, _)| *held), "{found:#?}");
+}
+
+#[test]
 fn a_keeper_in_a_file_whose_name_keeps_r_hash_keeps_no_test() {
     let scratch = Top::new();
     let net = with_net(&scratch);
@@ -6001,9 +6030,10 @@ fn defines(path: &Path, name: &str) -> bool {
 #[test]
 fn each_listed_item_macro_of_the_cache_crate_is_defined_with_no_mod_token() {
     let source = top().join(super::SOURCE);
+    let exempt = super::exempt(&source).expect("the sources read");
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (name, cited) in super::ITEM_MACROS {
-        let alone = cited_alone(&source, name).expect("the sources read");
+        let alone = exempt.contains(&name);
         let defining: Vec<&str> = cited
             .iter()
             .copied()
@@ -6042,7 +6072,7 @@ fn a_listed_item_macro_keeps_its_exemption_by_the_tokens_of_each_source_file() {
         Option<&'static str>,
         bool,
     );
-    let rows: [Row; 46] = [
+    let rows: [Row; 48] = [
         (
             "a definition with no mod in a cited file",
             &[(CITED, QUIET)],
@@ -6052,6 +6082,18 @@ fn a_listed_item_macro_keeps_its_exemption_by_the_tokens_of_each_source_file() {
         (
             "a definition with a mod in a cited file",
             &[(CITED, b"macro_rules! labels { () => { mod stale; }; }\n")],
+            None,
+            false,
+        ),
+        (
+            "a definition with a parenthesis for its body in a cited file",
+            &[(CITED, b"macro_rules! labels ( () => {}; );\n")],
+            None,
+            true,
+        ),
+        (
+            "a definition with a bracket for its body and a mod in it",
+            &[(CITED, b"macro_rules! labels [ () => { mod stale; }; ];\n")],
             None,
             false,
         ),
@@ -6933,6 +6975,53 @@ fn a_keeper_in_a_module_named_by_a_reserved_word_is_read_by_its_bare_name() {
     );
 }
 
+fn routed_keeper(loaded: &Loaded, file: &'static str, prefix: &'static str) -> Vec<String> {
+    let library: Vec<(&str, &str)> = super::FAILOVER_LIBRARY
+        .into_iter()
+        .chain([(file, prefix)])
+        .collect();
+    let split = super::Split {
+        library: library.leak(),
+        ..super::FAILOVER
+    };
+    let mut named = super::library_named(loaded);
+    named.insert(Text::from(format!("{prefix}a_case")));
+    let placed = super::Placed {
+        named,
+        loom: super::loom_named(loaded),
+        ..Default::default()
+    };
+    let routing = split
+        .routing(loaded, &placed)
+        .expect("the sources read")
+        .expect("the root holds its unit_test!");
+    shown(&routing.problems)
+}
+
+#[test]
+fn a_library_prefix_in_another_spelling_than_libtest_lists_is_a_problem() {
+    const FILE: &str = "type.rs";
+    let other = format!(
+        "the prefix failover::type:: of crates/kestrike/src/failover/{FILE}{}",
+        super::OTHER_SPELLING
+    );
+    let rows = [
+        ("#[cfg(test)]\nmod r#type;\n", "failover::r#type::", vec![]),
+        ("mod r#type;\n", "failover::type::", vec![other]),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (line, prefix, problems) in rows {
+        let scratch = Top::new();
+        let failover = with_module(&scratch, "failover");
+        append_to(&failover.join("mod.rs"), line);
+        let keeper = format!("{KEEPER}#[test]\nfn a_case() {{}}\n");
+        fs::write(failover.join(FILE), keeper).expect("the file is written");
+        found.push((prefix, routed_keeper(&scratch.loaded(), FILE, prefix)));
+        expected.push((prefix, problems));
+    }
+    assert_eq!(found, expected);
+}
+
 #[test]
 fn a_keeper_in_an_inline_module_of_a_file_named_by_a_reserved_word_stands_in_the_module_it_keeps() {
     const FILE: &str = "type.rs";
@@ -6942,28 +7031,7 @@ fn a_keeper_in_an_inline_module_of_a_file_named_by_a_reserved_word_stands_in_the
     let keeper = format!("#[cfg(test)]\nmod tests {{\n{KEEPER}}}\n");
     fs::write(failover.join(FILE), keeper).expect("the file is written");
     let loaded = scratch.loaded();
-    let read = |prefix: &'static str| {
-        let library: Vec<(&str, &str)> = super::FAILOVER_LIBRARY
-            .into_iter()
-            .chain([(FILE, prefix)])
-            .collect();
-        let split = super::Split {
-            library: library.leak(),
-            ..super::FAILOVER
-        };
-        let mut named = super::library_named(&loaded);
-        named.insert(Text::from(format!("{prefix}a_case")));
-        let placed = super::Placed {
-            named,
-            loom: super::loom_named(&loaded),
-            ..Default::default()
-        };
-        let routing = split
-            .routing(&loaded, &placed)
-            .expect("the sources read")
-            .expect("the root holds its unit_test!");
-        shown(&routing.problems)
-    };
+    let read = |prefix: &'static str| routed_keeper(&loaded, FILE, prefix);
     let other_place = format!(
         "the unit_test! of crates/kestrike/src/failover/{FILE}{}",
         super::OTHER_PLACE
