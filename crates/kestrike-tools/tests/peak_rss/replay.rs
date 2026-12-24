@@ -301,7 +301,6 @@ pub(super) fn outcome(case: &Case) -> Object {
         .args(case.words.iter().map(|word| at(word)))
         .current_dir(&dir)
         .env_clear();
-    // The launcher's build takes the entries of `launcher::kept`.
     command
         .envs(launcher::kept(&["PATH"], std::env::vars_os()))
         .envs(homes())
