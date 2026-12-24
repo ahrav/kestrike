@@ -171,6 +171,7 @@ pub enum Refusal {
     Absent(PhaseName),
     Rows { measure: &'static str, count: usize },
     Mismatched { phase: PhaseName, count: usize },
+    Mutation { line: usize, op: Op },
 }
 
 impl fmt::Display for Refusal {
@@ -185,6 +186,16 @@ impl fmt::Display for Refusal {
                 write!(
                     f,
                     "{measure} counts {count} rows, above the limit of one measure"
+                )
+            }
+            Refusal::Mutation { line, op } => {
+                let word = match op {
+                    Op::Invalidate => "an invalidate",
+                    _ => "a replace",
+                };
+                write!(
+                    f,
+                    "line {line} holds {word}, and the workload holds no composition"
                 )
             }
             Refusal::Mismatched { phase, count } => {
@@ -215,6 +226,19 @@ fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verd
     }
     if !workload.seeds().contains(&header.seed()) {
         return Err(Refusal::Seed);
+    }
+    if workload.composition().is_none() {
+        let mut line = 1;
+        for phase in samples.phases() {
+            line += 1;
+            for row in phase.rows() {
+                line += 1;
+                if matches!(row.op(), Op::Invalidate | Op::Replace) {
+                    return Err(Refusal::Mutation { line, op: row.op() });
+                }
+            }
+            line += 1;
+        }
     }
     for phase in samples.phases() {
         let mismatched = |row: &&Row| row.outcome() == Outcome::Mismatched;
@@ -284,7 +308,7 @@ fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verd
     tally.quantile("fill-latency-p99", P99, steady, &fills);
     tally.throughput("hit-throughput", saturation, || hits(saturation))?;
     tally.throughput("fill-throughput", load, || acked(load))?;
-    tally.restarted(workload, restart, span_end)?;
+    tally.restarted(workload, (load, restart), span_end)?;
     tally.refilled(workload, load, refill)?;
     Ok(Verdict {
         kind: workload.kind().to_owned(),
@@ -297,12 +321,22 @@ fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verd
 
 fn acknowledged(restart: &Phase, span_end: u128, population: u64) -> HashMap<u64, u64> {
     let mut filled: HashMap<u64, u64> = HashMap::new();
-    let inside = |fill: &&Row| u128::from(fill.end_us()) <= span_end && fill.key() < population;
-    for fill in acked(restart).filter(inside) {
-        let end = filled.entry(fill.key()).or_insert(fill.end_us());
-        *end = (*end).min(fill.end_us());
+    let written = restart
+        .rows()
+        .iter()
+        .filter(|row| wrote(row, span_end, population));
+    for write in written {
+        let end = filled.entry(write.key()).or_insert(write.end_us());
+        *end = (*end).min(write.end_us());
     }
     filled
+}
+
+fn wrote(row: &Row, span_end: u128, population: u64) -> bool {
+    matches!(row.op(), Op::Fill | Op::Replace)
+        && row.outcome() == Outcome::Acked
+        && u128::from(row.end_us()) <= span_end
+        && row.key() < population
 }
 
 fn gets(phase: &Phase) -> impl Iterator<Item = &Row> {
@@ -425,7 +459,7 @@ impl Tally {
     fn restarted(
         &mut self,
         workload: &Workload,
-        restart: &Phase,
+        (load, restart): (&Phase, &Phase),
         span_end: u128,
     ) -> Result<(), Refusal> {
         let command = restart
@@ -440,37 +474,51 @@ impl Tally {
             .filter(|row| row.op() == Op::Fill && within(row))
             .count();
         self.counted("origin-load", fetched)?;
-        let filled = acknowledged(restart, span_end, population);
-        let recovered = || {
-            hits(restart)
-                .filter(|hit| within(hit) && hit.key() < population)
-                .filter(|hit| {
-                    filled
-                        .get(&hit.key())
-                        .is_none_or(|&end| end >= hit.end_us())
-                })
-        };
-        self.counted("first-recovered-hit", recovered().count())?;
-        let value = match recovered().map(|hit| hit.end_us()).min() {
-            Some(end) => u128::from(end - command),
-            None => {
-                self.notes.push(format!(
-                    "first-recovered-hit: phase restart holds no recovered hit within {span_s} s of \
-                     command_us; the line reads restart_span_s"
-                ));
-                span_s * MICROS
-            }
-        };
+        let loaded = acked(load).filter(|fill| fill.key() < population).count() as u64;
+        if workload.composition().is_some() && loaded > population {
+            self.notes.push(format!(
+                "first-recovered-hit: phase load holds {loaded} acknowledged fills of the {population} \
+                 keys below population_objects, so the file holds the rows of more than one unit; a \
+                 row states no unit, and under a composition a replace on one unit would take away \
+                 a recovered hit of another unit's key, so the line is left out"
+            ));
+        } else {
+            let written = restart
+                .rows()
+                .iter()
+                .filter(|row| wrote(row, span_end, population));
+            self.counted("first-recovered-hit", written.count())?;
+            let filled = acknowledged(restart, span_end, population);
+            let recovered = || {
+                hits(restart)
+                    .filter(|hit| within(hit) && hit.key() < population)
+                    .filter(|hit| {
+                        filled
+                            .get(&hit.key())
+                            .is_none_or(|&end| end >= hit.end_us())
+                    })
+            };
+            self.counted("first-recovered-hit", recovered().count())?;
+            let value = match recovered().map(|hit| hit.end_us()).min() {
+                Some(end) => u128::from(end - command),
+                None => {
+                    self.notes.push(format!(
+                        "first-recovered-hit: phase restart holds no recovered hit within {span_s} s of \
+                         command_us; the line reads restart_span_s"
+                    ));
+                    span_s * MICROS
+                }
+            };
+            self.lines.push(Line::clamped(
+                "first-recovered-hit",
+                Unit::MicrosAsSeconds,
+                value,
+                value,
+                value,
+            ));
+        }
         let inside = restart.rows().iter().any(within);
         let load = fetched as u128;
-        let name = "first-recovered-hit";
-        self.lines.push(Line::clamped(
-            name,
-            Unit::MicrosAsSeconds,
-            value,
-            value,
-            value,
-        ));
         if !inside {
             let rows = restart.rows().len();
             self.notes.push(format!(
