@@ -305,6 +305,8 @@ fn the_store_runbook_case_reads_the_fifth_cell_of_a_row_behind_an_escaped_pipe()
     assert_eq!(sent(fourth), Ok(BTreeSet::new()));
     let plain = "| `a` | page | x | first | [RB-store](RB-store.md) |\n";
     assert_eq!(sent(plain), alarm("a"));
+    let empty = "| `a` | page | x | first ||\n";
+    assert_eq!(sent(empty), Ok(BTreeSet::new()));
     let short = "| `a` | page | x \\| y | first |\n";
     assert_eq!(
         sent(short),

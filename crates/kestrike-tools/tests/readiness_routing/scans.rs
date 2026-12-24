@@ -52,7 +52,12 @@ static DEVIATION: LazyLock<Value> = LazyLock::new(|| {
 /// whose byte before is no backslash and trims white space from each cell, so `\|` stays inside its
 /// cell, inside a code span too.
 pub(super) fn cells_of(line: &str) -> Vec<String> {
-    let inner = text::strip_str(line).trim_matches('|');
+    let row = text::strip_str(line);
+    let row = row.strip_prefix('|').unwrap_or(row);
+    let inner = match row.strip_suffix('|') {
+        Some(inner) if !inner.ends_with('\\') => inner,
+        _ => row,
+    };
     let bytes = inner.as_bytes();
     let (mut cells, mut start) = (Vec::new(), 0);
     for (at, byte) in bytes.iter().enumerate() {
