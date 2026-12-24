@@ -280,8 +280,12 @@ suspect listed twice as one job. A suspect line that a kill cut short has
 no newline: `confirm` does not read it, and the next sweep of the root
 removes it before it lists anything. A sweep appends a line under the
 list's exclusive lock, which it holds until the line is synced or cut
-away again, and `confirm` reads the list under its shared lock, so
-`confirm` counts only lines that outlasted their append. Each waits up
+away again. Where the cut fails as well, the sweep ends held and its
+error says that the partial line may stay. `confirm` takes the list's shared lock, syncs the list and
+the directory that holds it and
+measures its whole lines, then releases the lock and reads those lines,
+so `confirm` counts only lines that outlasted their append and are
+synced, and its read of a long list keeps no sweep's append waiting. Each waits up
 to five seconds for the other's lock and then ends held. Once it holds
 the lock, each requires `suspects.jsonl` to give the file it opened and
 ends held where the name gives another file. A run in progress at the kill whose
@@ -1287,11 +1291,17 @@ merge and a rerun take paths as their arguments. The run creates each
 one's output file by its name in a directory it holds, which is
 `control/`, the run's directory or a finding's staged directory, starts
 the process in that directory through the handle, and reads the file's
-length, its counts line and its first line through the descriptor it
-created. An output file whose last link is removed counts as past the
+length, its counts line, its first line, the control's counters line,
+the merge's attempts and a finding's `stderr.tail` through the file it
+created, whatever file its name gives by then. A start reads the output
+of a killed run's worker by its name. An output file whose last link is removed counts as past the
 output bound. Once a worker or the merge has ended, the run compares
-`runs/N` beneath the root with the run directory it holds, and once a
+`runs/N` beneath the root with the run directory it holds, which must be
+the directory the run created, and once a
 rerun has ended, `failures/ID.tmp` with the staged directory it holds.
+Behind each of these comparisons it opens the process's artifact
+directory (`wK`, `merge`, `w` or `rerun`) by its name and requires the
+directory it created for the process.
 Another entry at the name ends the run with exit 4: the process's files
 stay where it wrote them, and nothing is counted, filed, adopted or
 renamed. Each comparison reads the name at one moment, so a name that is
@@ -1304,20 +1314,44 @@ again behind the bundle's read ahead of the staged directory's creation,
 each earlier read must stand: its name gives the same file, or stays
 vacant where intake found none. A change ends the run with exit 4 with
 nothing counted, staged or removed, and the next start files the set
-that stands. A rerun's verdict reads the rerun's claim and bundle under
-the same rule. The cleanup of a filed failure removes a second hard link
-of a file it removes from the artifact directory.
+that stands in a worker's or the merge's directory. The control's files
+are the exception: the next start's control removes `control/` with
+`control/w` in it, so copy `control/` aside before the next start to
+keep the files of a control whose intake ended this way. A rerun's verdict reads the rerun's claim and bundle under
+the same rule, whatever key the rerun gave. A rerun's process starts in
+the staged directory, so once it has ended intake reads the staged
+input, bundle and claim again: a file whose bytes differ from the ones
+intake staged, and a file at a name intake left vacant, end the run with
+exit 4 with no verdict stored and nothing published. A failure is
+counted as a repeat only where, at its admission, each earlier read
+still stands and its artifact directory still stands at its name. The cleanup of a filed failure removes a second hard link
+of a file it removes from the artifact directory, where that link gives
+the status the first removal left and the size and modification time
+that intake read for it.
 
 `findings.jsonl` is a regular file with one link. A FIFO, a symlink or a
 second hard link at its name ends the run with exit 4 and leaves the
 entry as it is, and so does a last record without its newline that
 passes 16 MiB. A publication trims and appends through one open of the
 list, and ends the run with exit 4 where the name gives another file
-behind its append. A start's repair trims, reads and appends through one
-such open, and the control's judgment reads through one. Where a
-publication ends with another entry at `failures/ID` than the directory
-intake staged, each later failure of that key in the run ends its
-intake with exit 4, with its files kept and no repeat counted.
+behind its append. Ahead of the append it compares `failures/ID` beneath
+the base with the staged directory once more, so a `failures/` that left
+its name during the rename gets no line. A start's repair trims, reads and appends through one
+such open, or, where it finds no list, through the open that creates the
+list for its first line, and the control's judgment reads through one. A publication
+renames `failures/ID.tmp` only while that name gives the directory intake
+staged. Where a
+publication ends unsynced and `failures/ID` gives another entry than the
+directory intake staged, each later failure of that key in the run ends
+its intake with exit 4 while a directory stands at that name, with its
+files kept and no repeat counted. Once the name is vacant, the next
+failure of the key is staged and published as a first failure. A staging
+that ends with an error ahead of its publication holds later failures of
+its key the same way while a directory stands at `failures/ID`. A
+directory at `failures/ID` is the key's stored failure only where its
+`record.json` is a whole record of that key: on any other directory at
+that name a failure of the key ends its intake with exit 4, with its
+files kept and no repeat counted, as a start's repair ends on it.
 
 A run goes through these steps:
 
@@ -1614,10 +1648,18 @@ input open and write to it, so the copies stay in `corpus.intake/` until
 the run's workers have ended. The run then compares each again, removes
 one that still holds the failing input's bytes and moves one with other
 bytes back into the corpus, under the generated name of its directory
-where a newer file holds its name. A file that a killed run left in
+where a newer file holds its name. A run holds at most 256 such copies
+at once: an intake that meets a further file with the input's bytes,
+read where it stands in the corpus, ends
+the run with exit 4 with that file in the corpus and the worker's files
+kept, and the next start files them as a repeat. A further file of the
+input's length with other bytes stays in the corpus and ends nothing. The intake of a merge's
+directory and of a killed run's directories runs with no worker, so it
+settles its copies behind each filing. A file that a killed run left in
 `corpus.intake/` goes back into the corpus under its own name at the
-next intake that removes a failing input. Where the corpus holds a file
-of that name, that intake ends the run with exit 4 and both files stay.
+next start, ahead of the corpus count, and at the next intake that
+removes a failing input. Where the corpus holds a file
+of that name, the start or that intake ends the run with exit 4 and both files stay.
 Triage a finding as
 [the simulation guide](../../docs/agents/simulation.md#triage-a-fuzz-finding)
 says.
