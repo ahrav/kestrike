@@ -729,7 +729,9 @@ fn a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_
         }
         return;
     }
-    let spawned = |end: &str| ExactChild::spawn(&id, &[(END, end)]).expect("the child starts");
+    let spawned = |end: &str| {
+        ExactChild::spawn(&id, &[(END, std::ffi::OsStr::new(end))]).expect("the child starts")
+    };
     let mut children = ENDS.map(spawned);
     let until = Instant::now() + EXPIRY;
     let parked = children.each_mut().map(|child| {

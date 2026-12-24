@@ -297,8 +297,6 @@ pub(crate) enum Elsewhere {
     Clear,
     /// A read gap leaves a root possible at a walked position.
     Unread,
-    /// The slot index that `block::verified` checked the block against, with the root's format ID or the block's
-    /// refusal.
     Found(Slot, Result<FormatId, Undecodable>),
 }
 
