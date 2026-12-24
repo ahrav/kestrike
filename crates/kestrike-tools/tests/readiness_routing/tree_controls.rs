@@ -13,7 +13,7 @@ use super::scans::{
 };
 use super::tree::{
     ALARMS, OVER_THE_INDEX, SEALED, STORE_RUNBOOK, ids, index_path, inputs, journal_judged, lists,
-    paging_procedures, part_judged, route_guides, routed_rows, routing, shared,
+    paging_procedures, part_judged, route_guides, routed_rows, routing, sent_to, shared,
 };
 use crate::readiness_words::{document, hand, table_lines};
 
@@ -292,6 +292,23 @@ fn the_store_runbook_case_reads_each_route_guide_a_listing_names_in_sorted_order
     assert_eq!(
         route_guides(vec![unnamed]),
         Err(format!("{RUNBOOKS}RB-route-\u{fffd}.md: no UTF-8 name"))
+    );
+}
+
+#[test]
+fn the_store_runbook_case_reads_the_fifth_cell_of_a_row_behind_an_escaped_pipe() {
+    let sent = |text: &str| sent_to(text, "RB-store.md", "guide.md");
+    let alarm = |id: &str| Ok(BTreeSet::from([id.to_owned()]));
+    let fifth = "| `a` | page | x \\| y | first | [RB-store](RB-store.md) |\n";
+    assert_eq!(sent(fifth), alarm("a"));
+    let fourth = "| `a` | page | x \\| y | [RB-store](RB-store.md) | none |\n";
+    assert_eq!(sent(fourth), Ok(BTreeSet::new()));
+    let plain = "| `a` | page | x | first | [RB-store](RB-store.md) |\n";
+    assert_eq!(sent(plain), alarm("a"));
+    let short = "| `a` | page | x \\| y | first |\n";
+    assert_eq!(
+        sent(short),
+        Err("guide.md: the line of a holds no fifth cell".to_owned())
     );
 }
 

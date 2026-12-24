@@ -221,8 +221,6 @@ pub(super) fn guides(entries: &[Value]) -> Result<Guides<'_>, String> {
     Ok(guides)
 }
 
-/// `decision_cells` strips the line, trims leading and trailing `|` characters and splits at each
-/// remaining `|`. It returns `None` unless exactly one line matches.
 pub(super) fn decision_cells(text: &str, alarm: &str) -> Option<Vec<String>> {
     let lines: Vec<&str> = table_lines(text)
         .into_iter()
@@ -232,13 +230,7 @@ pub(super) fn decision_cells(text: &str, alarm: &str) -> Option<Vec<String>> {
     let [line] = lines[..] else {
         return None;
     };
-    Some(
-        text::strip_str(line)
-            .trim_matches('|')
-            .split('|')
-            .map(|cell| text::strip_str(cell).to_owned())
-            .collect(),
-    )
+    Some(cells_of(line))
 }
 
 fn first_read(text: &str, alarm: &str) -> String {

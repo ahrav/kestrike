@@ -334,6 +334,20 @@ pub(super) fn route_guides(names: Vec<OsString>) -> Result<Vec<String>, String> 
     Ok(guides)
 }
 
+pub(super) fn sent_to(text: &str, runbook: &str, path: &str) -> Result<BTreeSet<String>, String> {
+    let mut sent = BTreeSet::new();
+    for (alarm, line) in table_lines(text) {
+        let cells = cells_of(line);
+        let procedure = cells
+            .get(4)
+            .ok_or_else(|| format!("{path}: the line of {alarm} holds no fifth cell"))?;
+        if links(procedure).iter().any(|(file, _)| file == runbook) {
+            sent.insert(alarm);
+        }
+    }
+    Ok(sent)
+}
+
 fn store_runbook(read: &Read) -> Result<(), String> {
     let routing = routing()?;
     let words = hand(&routing, SENT, "sent")?;
@@ -352,16 +366,7 @@ fn store_runbook(read: &Read) -> Result<(), String> {
     let mut sent = BTreeSet::new();
     for guide in &route_guides(names)? {
         let path = format!("{RUNBOOKS}{guide}");
-        let text = read_or_refuse(read, &path)?;
-        for (alarm, line) in table_lines(&text) {
-            let piece = line
-                .split('|')
-                .nth(5)
-                .ok_or_else(|| format!("{path}: the line of {alarm} holds no sixth piece"))?;
-            if links(piece).iter().any(|(file, _)| file == runbook) {
-                sent.insert(alarm);
-            }
-        }
+        sent.extend(sent_to(&read_or_refuse(read, &path)?, runbook, &path)?);
     }
     let asked = ids(member(words, "ids")?)?;
     assert!(asked.is_subset(&sent), "{asked:?} lies outside {sent:?}");
