@@ -606,3 +606,44 @@ fn a_successor_of_a_gate_whose_displacement_owes_its_halt_raises_it_once() {
         "a record that leaves the displacement out releases the displaced transfer"
     );
 }
+
+#[test]
+fn a_paid_displacement_covers_the_owner_change_read_at_its_halt_and_a_third_host_halts_takeover() {
+    for third in [false, true] {
+        let (mut world, mut gate, action) = admitted();
+        world.omitted.push(shard(1));
+        assert_eq!(read(&mut gate, &mut world), (None, 1));
+        world.omitted.clear();
+        let withdrawn = waiting(&world, Some(kept(&action, ExitStatus::Withdrawn, 0)));
+        leave(&mut world, withdrawn);
+        world.later(20);
+        serve(&mut world, action.shard.2, Some(Ended::Takeover));
+        assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
+        world.later(1);
+        assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
+        if third {
+            let record = world.records.get_mut(&shard(1)).unwrap();
+            record.owner = host(4);
+            record.attempts += 1;
+            record.standby = None;
+            let record = *record;
+            world.entries.insert(shard(1), serving_entry(&record));
+            world.renew(host(4));
+        }
+        world.later(1);
+        tick(&mut gate, &mut world, vec![Command::Resume]);
+        let expected = match third {
+            true => (Some(Reason::Takeover), 1),
+            false => (None, 1),
+        };
+        for _ in 0..3 {
+            assert_eq!(
+                (gate.halt(), gate.unreleased().count()),
+                expected,
+                "a third host {third}"
+            );
+            world.later(1);
+            tick(&mut gate, &mut world, Vec::new());
+        }
+    }
+}

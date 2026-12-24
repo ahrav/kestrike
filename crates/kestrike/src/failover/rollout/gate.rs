@@ -2829,6 +2829,20 @@ impl Gate {
     ) -> Option<Shard> {
         if self.halt == Some(Reason::Takeover) {
             for admitted in &mut self.actions {
+                let (shard, generation, attempts) = admitted.action.shard;
+                let source = (admitted.action.host, generation, attempts);
+                let read = observation.shard(shard).and_then(|fact| fact.record);
+                let moved = read.filter(|record| {
+                    admitted.progress == Progress::Unverified
+                        && admitted.latched.owes()
+                        && record.owner != source.0
+                        && self.owners.get(&shard) == Some(&source)
+                });
+                if let Some(record) = moved {
+                    let tenure = (record.owner, record.generation, record.attempts);
+                    self.owners.insert(shard, tenure);
+                    self.kept.remove(&shard);
+                }
                 admitted.latched.pay();
             }
         }
