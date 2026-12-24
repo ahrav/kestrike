@@ -3,7 +3,7 @@
 use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -236,12 +236,23 @@ fn regular_bytes(path: &OsStr) -> Option<Vec<u8>> {
 }
 
 fn opened_bytes(mut file: File) -> Option<Vec<u8>> {
-    if !file.metadata().ok()?.is_file() {
+    let data = source_bytes(&mut file, File::metadata)?;
+    close(file).ok()?;
+    Some(data)
+}
+
+/// `source_bytes` returns the bytes `source` reads to its end where `metadata` reports a regular
+/// file, and `None` where the metadata read or a read fails. The reader and the metadata read are
+/// arguments, so a case hands in a reader whose bytes differ from the file its metadata describes.
+fn source_bytes<S: Read>(
+    source: &mut S,
+    metadata: impl FnOnce(&S) -> io::Result<Metadata>,
+) -> Option<Vec<u8>> {
+    if !metadata(source).ok()?.is_file() {
         return None;
     }
     let mut data = Vec::new();
-    file.read_to_end(&mut data).ok()?;
-    close(file).ok()?;
+    source.read_to_end(&mut data).ok()?;
     Some(data)
 }
 

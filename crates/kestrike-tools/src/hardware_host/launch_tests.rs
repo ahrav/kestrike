@@ -9,7 +9,7 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::thread;
@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use super::{RevisionError, git_revision, git_revision_until, mappings_facts};
 use crate::environ::Environ;
+use crate::fis_controller::MAPPINGS_BYTES;
 use crate::hardware_host::probe::{DIRECTORY, alone, chosen, finished, program, start_modes};
 use crate::hardware_host::within::{BOUND, fifo, partner, released};
 use crate::json::{self, Text, Value};
@@ -771,6 +772,68 @@ fn a_read_judges_the_object_it_opened_while_the_name_changes() {
     assert!(
         none > 0 && bytes > 0,
         "the reads met {none} null devices and {bytes} regular files within {BOUND:?}"
+    );
+}
+
+/// `sized` writes a record of two lines, 31 bytes, to `<scratch>/m` and extends it with zero
+/// bytes to `len` bytes; the extension holds no data block.
+fn sized(scratch: &Scratch, len: usize) -> PathBuf {
+    let path = scratch.0.join("m");
+    fs::write(&path, b"format=4\nnvme.bdf=0000:00:1e.0\n").expect("written");
+    let record = fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("the record opens");
+    let len = u64::try_from(len).expect("a length fits 64 bits");
+    crate::hit_gate::test_support::sparse(&record, len);
+    path
+}
+
+/// A record of exactly [`MAPPINGS_BYTES`] bytes gives its facts: the format and the function of
+/// its two lines, and the digest `sha256sum` prints for those lines followed by zero bytes to
+/// that length.
+#[test]
+fn a_mappings_file_at_the_byte_limit_gives_its_facts() {
+    let scratch = Scratch::new("launch-at-limit");
+    let path = sized(&scratch, MAPPINGS_BYTES);
+    assert_eq!(
+        facts(path.as_os_str()).expect("facts"),
+        format!(
+            r#"{{"path":{},"sha256":"38c0bbd1685ff653544bf9b2caadfdb3edfdecd487b8007fdc9fab582b13b821","format":"4","functions":["0000:00:1e.0"],"volume":null,"address":null}}"#,
+            quoted(path.as_os_str())
+        )
+    );
+}
+
+/// The same record one byte longer than [`MAPPINGS_BYTES`] is refused: the reader gives no facts
+/// of it.
+#[test]
+fn a_mappings_file_one_byte_past_the_limit_is_refused() {
+    let scratch = Scratch::new("launch-past-limit");
+    let path = sized(&scratch, MAPPINGS_BYTES + 1);
+    assert_eq!(mappings_facts(path.as_os_str()), None);
+}
+
+/// The metadata read describes a regular file of nine bytes. A reader that returns those nine
+/// bytes gives them; a reader that returns one byte more than that size, or one byte fewer, is
+/// refused.
+#[test]
+fn a_reader_that_returns_more_bytes_than_its_descriptor_reported_is_refused() {
+    let scratch = Scratch::new("launch-count");
+    let path = scratch.0.join("m");
+    fs::write(&path, b"format=4\n").expect("written");
+    let described = fs::File::open(&path).expect("the described file opens");
+    let read = |mut bytes: &[u8]| super::source_bytes(&mut bytes, |_| described.metadata());
+    assert_eq!(read(b"format=4\n"), Some(b"format=4\n".to_vec()));
+    assert_eq!(
+        read(b"format=4\nx"),
+        None,
+        "one byte more than the reported size"
+    );
+    assert_eq!(
+        read(b"format=4"),
+        None,
+        "one byte fewer than the reported size"
     );
 }
 
