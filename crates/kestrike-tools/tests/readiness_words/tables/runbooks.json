@@ -1410,7 +1410,7 @@
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "3", "field": "Deviation"}],
    "in": ["A `watermark.tmp` of `soak-store` with the first cause is such a cut file, a file of a watermark format that the binary does not read, or a whole watermark whose layout or whose `watermark` beside it the sweep's proof refuses.",
-          "A whole `watermark.tmp` that a build of either watermark format the binary reads left between its link and its rename prints no kept line: the sweep removes it beside a `watermark` that loads."]},
+          "A whole `watermark.tmp` that a build of either watermark format the binary reads left between its link and its rename prints no kept line where the sweep removes it: a record's table beside a `watermark` that loads, and a conversion's table beside a `watermark` that holds its marks in its slot count, each once the `watermark` is written back and synced."]},
   {"case": "a_committed_text_sends_a_watermark_of_an_unread_format_version_to_its_writer_and_to_no_restore",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"section": "## The soak's inputs, refusals and verdict"}],

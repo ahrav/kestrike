@@ -1373,7 +1373,9 @@ What the read does not see:
     `watermark.tmp` of `soak-store` with the first cause is such a cut file, a file of a watermark format that
     the binary does not read, or a whole watermark whose layout or whose `watermark` beside it the sweep's proof
     refuses. A whole `watermark.tmp` that a build of either watermark format the binary reads left between its
-    link and its rename prints no kept line: the sweep removes it beside a `watermark` that loads. Every
+    link and its rename prints no kept line where the sweep removes it: a record's table beside a `watermark`
+    that loads, and a conversion's table beside a `watermark` that holds its marks in its slot count, each once
+    the `watermark` is written back and synced. Every
     other cause or read (a file of another user or of two names, a symbolic link, a directory, a FIFO, a socket,
     a special file, another spelling of a staging name) is an entry that no write of the tool leaves: send the
     evidence to `{escalation_owner}` as well, and go on. `kestrike-soak` prints the same line behind

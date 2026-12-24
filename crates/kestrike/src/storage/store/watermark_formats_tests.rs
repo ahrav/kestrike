@@ -2112,6 +2112,11 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
     let observed = encoded3(&marks, 70);
     let mut excess = marks.clone();
     excess[1].2 = Observed::Unnamed(2, u32::MAX);
+    let mut unadopted = marks.clone();
+    assert!(
+        unadopted[3].1.adopted.take().is_some(),
+        "the fourth mark adopted a checkpoint"
+    );
     let mut torn = recorded.clone();
     torn[WIDE + 20] ^= 1;
     let mut later = recorded.clone();
@@ -2139,6 +2144,12 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
             "seventy slots that hold observations beside the format 2 log of these marks in seventy slots",
             observed,
             watermark(&marks).encoded(70),
+            false,
+        ),
+        (
+            "seventy slots beside a format 2 log of these marks with one adopted checkpoint gone",
+            converted.clone(),
+            watermark(&unadopted).encoded(70),
             false,
         ),
         (
