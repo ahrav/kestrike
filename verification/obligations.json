@@ -1169,7 +1169,7 @@
     {
       "id": "a-owner-default-build-refuses-every-invocation",
       "property": "P13; production-gate-closed; lab-only-qualification; OWNER-REFUSAL",
-      "transition": "kestrike-owner, built with no lab cfg, started with an empty environment in an empty state directory under seven command lines: two that name that directory behind a role word and run or init, the three a lab build answers (init --config FILE, reset --config FILE and build), run alone, and no argument",
+      "transition": "kestrike-owner, built with no lab cfg, started with an empty environment in an empty state directory under ten command lines: two that name that directory behind a role word and run or init, the three a lab build answers (init --config FILE, reset --config FILE and build), run alone, the three that ask for the version (--version, -V and run --version), and no argument",
       "invariant": "a default build of the owner program refuses every invocation: it exits 2 with its one refusal line on standard error and nothing on standard output, the word build among the invocations, so no default build prints a build's print or answers a word of the lab module, and the state directory it was started in and named stays empty",
       "job": "workspace",
       "tests": [
