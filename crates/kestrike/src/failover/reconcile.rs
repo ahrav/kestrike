@@ -58,8 +58,6 @@
 //!   after the caller's last request for the instance, both omitting it, while the shard record names the
 //!   witness's `(g, owner, E)`, standby and active volume. The mark leaves the entry ended with its pair, and
 //!   reclaim reads the entry behind the mark (`VolumeRecord::latest_entry`) once the new owner drops the pair.
-//!   [`mark_room`] requires a row and a sequence number for each mark owed, with capacity for at least one mark
-//!   even when [`marks_owed`] is zero.
 //! - GONE-AFTER-CLEAN-LISTINGS: [`Reconciler::release_attach`] records an ended entry gone only for two listings at
 //!   least the settle time apart, both at least the settle time after the caller's last attach or detach request for
 //!   the instance, both omitting it; a gone entry's host may attach again (ATTACH-AFTER-GONE). The caller meets the
@@ -2167,13 +2165,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if !settled(timing, first.at, second.at) || !clean {
             return Err(ReconcileError::Conflict);
         }
-        let mut next = held.clone();
-        if held.events.len() >= MAX_EVENTS {
-            let both = [first.instances, second.instances];
-            let leaves = mark_sheds(held, owner, Some(instance), &both);
-            next.events.drain(leaves.ok_or(ReconcileError::Conflict)?);
-        }
-        (next.push(EventKind::Detach, owner, entry.era)).ok_or(ReconcileError::Conflict)?;
+        let both = [first.instances, second.instances];
+        let leaves = |gone| unlisted(gone, Some(instance), &both);
+        let next = with_mark(held, (owner, entry.era), leaves).ok_or(ReconcileError::Conflict)?;
         self.client.replace(&read, next)?;
         Ok(())
     }
@@ -4277,42 +4271,60 @@ fn mark_drops(
     shed.map(|at| at..at + 1)
 }
 
-/// `mark_room` requires a sequence number and a row for each mark owed.
+fn with_mark(
+    held: &VolumeRecord,
+    (host, era): (Host, u32),
+    leaves: impl Fn(InstanceId) -> bool,
+) -> Option<VolumeRecord> {
+    let mut next = held.clone();
+    if held.events.len() >= MAX_EVENTS {
+        next.events.drain(mark_drops(held, host, leaves)?);
+    }
+    next.push(EventKind::Detach, host, era)?;
+    Some(next)
+}
+
 pub(crate) fn mark_room(
     held: &VolumeRecord,
-    (standby, owner): (Host, Host),
+    (standby, host): (Host, Host),
     own: Option<InstanceId>,
     peers: &[Peer],
     listing: &[String],
 ) -> bool {
-    let owed: Vec<Option<InstanceId>> = marks_owed(held, standby).collect();
-    let displaced = |gone: InstanceId| Some(gone) == own || owed.contains(&Some(gone));
+    let bare = |live: Host| live == host && held.enrolled(host).is_none();
     let leaves = |gone: InstanceId| {
-        displaced(gone) || (omits(listing, Some(gone)) && !admits(held, peers, gone))
+        Some(gone) == own || (omits(listing, Some(gone)) && !admits(held, peers, gone))
     };
-    let run = held.leading_run(leaves);
-    let free = |&at: &usize| at >= run && held.events[at].instance.is_some_and(leaves);
-    let marks = owed.len().max(1);
-    let sheds = run + held.removable_gone(owner).filter(free).count();
-    let room = MAX_EVENTS.saturating_sub(held.events.len()) + sheds;
-    usize::try_from(u32::MAX - held.next).is_ok_and(|numbers| numbers >= marks) && room >= marks
+    marks_fit(held, |live| live == standby || bare(live), leaves)
 }
 
-/// `marks_owed` yields one takeover-fence entry (`Some(id)` or `None`) per host other than `standby` whose latest
-/// event in `held` is a live attach, or an ended entry that a recorded pair pins. `mark_room` requires a slot and a
-/// sequence number for each such host, with a minimum of one of each.
-pub(crate) fn marks_owed(
+/// Each owed mark must fit in `held` after all preceding owed marks.
+pub(crate) fn marks_fit(
     held: &VolumeRecord,
-    standby: Host,
-) -> impl Iterator<Item = Option<InstanceId>> + '_ {
-    let owed = move |event: &&AttachmentEvent| {
-        let latest = held.latest(event.host).map(|(seq, _)| seq) == Some(event.seq);
-        let pinned = || held.pinned(event.host, event.seq).is_some();
-        let marked =
-            event.kind == EventKind::Attach || (event.kind == EventKind::Ended && pinned());
-        event.host != standby && latest && marked
-    };
-    held.events.iter().filter(owed).map(|event| event.instance)
+    exempt: impl Fn(Host) -> bool,
+    leaves: impl Fn(InstanceId) -> bool,
+) -> bool {
+    let mut next = held.clone();
+    let mut owed = Vec::new();
+    for entry in &mut next.events {
+        let latest = held.latest(entry.host).map(|(seq, _)| seq) == Some(entry.seq);
+        let pinned = || held.pinned(entry.host, entry.seq).is_some();
+        let marked = match entry.kind {
+            EventKind::Attach => true,
+            EventKind::Ended => entry.instance.is_some() && pinned(),
+            EventKind::Detach | EventKind::Force | EventKind::Gone => false,
+        };
+        if latest && marked && !exempt(entry.host) {
+            entry.kind = EventKind::Ended;
+            owed.push((entry.host, entry.era, entry.instance));
+        }
+    }
+    let leaves =
+        |gone: InstanceId| owed.iter().any(|&(.., bound)| bound == Some(gone)) || leaves(gone);
+    owed.iter().all(|&(host, era, _)| {
+        let marked = with_mark(&next, (host, era), leaves);
+        marked.map(|marked| next = marked).is_some()
+    })
 }
 
 pub(crate) fn standby_listed(

@@ -1866,3 +1866,229 @@ fn a_gone_entry_between_its_host_s_ended_entry_and_its_mark_is_no_shed_candidate
         assert_eq!(Closed::of(&before, other, &bounds), closed, "{row}");
     }
 }
+
+struct Set {
+    front: Vec<AttachmentEvent>,
+    others: Vec<(Host, EventKind, bool)>,
+    behind: Vec<AttachmentEvent>,
+    owner: EventKind,
+    len: usize,
+    numbers: Option<u32>,
+}
+
+impl Set {
+    fn of(others: &[Host], len: usize) -> Self {
+        let live = |&host: &Host| (host, EventKind::Attach, true);
+        Self {
+            front: Vec::new(),
+            others: others.iter().map(live).collect(),
+            behind: Vec::new(),
+            owner: EventKind::Attach,
+            len,
+            numbers: None,
+        }
+    }
+
+    fn stored(&self) -> Shared {
+        use crate::failover::evidence::Pair;
+        use crate::failover::records::attachment_key;
+        let store = world();
+        let owner = shard_now(&store).owner;
+        rewrite_volume(&store, |volume| {
+            let shift = self.front.len() as u32;
+            (volume.pairs.iter_mut()).for_each(|pair| pair.attach += shift);
+            volume.events.splice(0..0, self.front.iter().copied());
+            volume.next = 0;
+            for entry in &mut volume.events {
+                (entry.seq, volume.next) = (volume.next, volume.next + 1);
+            }
+            for (at, &(host, kind, paired)) in self.others.iter().enumerate() {
+                let seq = volume.push(EventKind::Attach, host, ERA).unwrap();
+                let entry = volume.events.last_mut().unwrap();
+                (entry.kind, entry.instance) = (kind, Some(instance_of(host)));
+                let mut exhid = b_pair().exhid.bytes();
+                exhid[0] ^= at as u8 + 1;
+                let pair = Pair {
+                    key: attachment_key(seq).unwrap(),
+                    exhid: crate::failover::identity::Exhid::new(exhid).unwrap(),
+                };
+                let pair = RecordedPair {
+                    host,
+                    pair,
+                    attach: seq,
+                };
+                volume.pairs.extend(paired.then_some(pair));
+            }
+            let own = volume.events.iter_mut().find(|entry| entry.host == owner);
+            own.unwrap().kind = self.owner;
+            if self.owner == EventKind::Ended {
+                let own = volume.events.iter_mut().find(|entry| entry.host == owner);
+                own.unwrap().instance = Some(instance_of(owner));
+                volume.push(EventKind::Detach, owner, ERA).unwrap();
+            }
+            for entry in &self.behind {
+                volume.push(entry.kind, entry.host, entry.era).unwrap();
+                volume.events.last_mut().unwrap().instance = entry.instance;
+            }
+            while volume.events.len() < self.len {
+                volume.push(EventKind::Detach, d_host(), ERA).unwrap();
+            }
+            volume.next = self.numbers.map_or(volume.next, |left| u32::MAX - left);
+        });
+        store
+    }
+}
+
+fn generated(n: u64) -> Host {
+    Host::new(shard_record().owner.get() + GENERATED + n).unwrap()
+}
+
+#[test]
+fn the_room_holds_exactly_where_each_owed_mark_lands_behind_the_ones_ahead_of_it() {
+    use crate::failover::reconcile::mark_room;
+    use EventKind::{Attach, Detach, Ended, Gone};
+    let (owner, b, e) = (shard_record().owner, b_host(), generated(1));
+    let (x, y) = (generated(2), generated(3));
+    let gone = |host: Host| event(Gone, host, Some(instance_of(host)));
+    let bare = |host: Host| event(Detach, host, None);
+    let set = Set::of;
+    let entry = |kind, paired| Set {
+        others: vec![(b, kind, paired)],
+        ..set(&[], 15)
+    };
+    let front = |others: &[Host]| Set {
+        front: vec![gone(x), bare(x)],
+        ..set(others, 16)
+    };
+    let behind = |rows: &[AttachmentEvent]| Set {
+        behind: rows.to_vec(),
+        ..set(&[b], 16)
+    };
+    let left = |numbers| Set {
+        numbers: Some(numbers),
+        ..set(&[b], 6)
+    };
+    let rows: Vec<(&str, Set, Vec<(Host, bool)>)> = vec![
+        ("one mark at 15", set(&[], 15), vec![(owner, true)]),
+        ("one mark at 16", set(&[], 16), vec![(owner, false)]),
+        (
+            "two marks at 14",
+            set(&[b], 14),
+            vec![(owner, true), (b, true)],
+        ),
+        (
+            "two marks at 15",
+            set(&[b], 15),
+            vec![(owner, false), (b, false)],
+        ),
+        (
+            "three marks at 13",
+            set(&[b, e], 13),
+            vec![(owner, true), (b, true), (e, true)],
+        ),
+        (
+            "three marks at 14",
+            set(&[b, e], 14),
+            vec![(owner, false), (b, false), (e, false)],
+        ),
+        (
+            "a run of two and two marks",
+            front(&[b]),
+            vec![(owner, true), (b, true)],
+        ),
+        (
+            "a run of two and three marks",
+            front(&[b, e]),
+            vec![(owner, false), (b, false), (e, false)],
+        ),
+        (
+            "two gone entries of one host behind its detach",
+            behind(&[bare(x), gone(x), gone(x)]),
+            vec![(owner, false), (b, false)],
+        ),
+        (
+            "a gone entry of each of two hosts",
+            behind(&[gone(x), gone(y)]),
+            vec![(owner, true), (b, true)],
+        ),
+        (
+            "an attach with no pair",
+            entry(Attach, false),
+            vec![(owner, false), (b, true)],
+        ),
+        (
+            "an ended entry with its pair",
+            entry(Ended, true),
+            vec![(owner, false)],
+        ),
+        (
+            "an ended entry with no pair",
+            entry(Ended, false),
+            vec![(owner, true)],
+        ),
+        (
+            "an attach with no pair behind the owner's mark at 16",
+            Set {
+                owner: Ended,
+                len: 16,
+                ..entry(Attach, false)
+            },
+            vec![(b, true)],
+        ),
+        (
+            "one number for two marks",
+            left(1),
+            vec![(owner, false), (b, false)],
+        ),
+        (
+            "two numbers for two marks",
+            left(2),
+            vec![(owner, true), (b, true)],
+        ),
+    ];
+    let gate = StandbyGate::qualified();
+    let end = |steps: &mut Steps, store: &Shared, host: Host| {
+        let live = witness_of(steps, store, host).unwrap();
+        let lookup = (host == owner).then(|| instance_of(owner));
+        steps.end_deposed(&gate, &live, lookup, &[], &shown())
+    };
+    for (row, set, rooms) in rows {
+        let held = volume_now(&set.stored());
+        assert_eq!(held.events.len(), set.len, "{row}");
+        for &(host, room) in &rooms {
+            let own = (host != owner).then(|| instance_of(host));
+            let found = mark_room(&held, (c_host(), host), own, &[], &shown());
+            assert_eq!(found, room, "{row}: {host:?}");
+            let store = set.stored();
+            let ended = end(&mut steps(&store), &store, host);
+            assert_eq!(ended.is_ok(), room, "{row}: {host:?}: {ended:?}");
+            assert_eq!(volume_now(&store) == held, !room, "{row}: {host:?}");
+        }
+        if rooms.iter().any(|&(_, room)| !room) {
+            continue;
+        }
+        for turned in [false, true] {
+            let store = set.stored();
+            let mut steps = steps(&store);
+            let mut hosts: Vec<Host> = rooms.iter().map(|&(host, _)| host).collect();
+            for &host in &hosts {
+                assert_eq!(end(&mut steps, &store, host), Ok(()), "{row}: {host:?}");
+            }
+            let ended = volume_now(&store);
+            hosts.retain(|&host| ended.records_pair_of(host));
+            if turned {
+                hosts.reverse();
+            }
+            for host in hosts {
+                let witness = witness_of(&mut steps, &store, host).unwrap();
+                let shown = shown();
+                let wrote = mark(&mut steps, &witness, [(15, &shown), (20, &shown)], SETTLE);
+                assert_eq!(wrote, Ok(()), "{row}: {host:?}, turned {turned}");
+                assert!(
+                    volume_now(&store).deposed(host).is_some(),
+                    "{row}: {host:?}"
+                );
+            }
+        }
+    }
+}
