@@ -30,7 +30,7 @@ pub use crate::net::driver::{Outcome, Refusal};
 pub(crate) struct Shell {
     pub(crate) lock: Shared<Monotonic>,
     turns: Mutex<Turns>,
-    /// Whether a call of the counters came since a turn last took the note. A NOTE WAKES NO THREAD: the call sets it and returns, and the next turn to reach its pickup takes it where the runtime's transport has a port; over a transport with none it stands untaken. A turn that finds the table no work takes no lock of the table, so no lock orders a posted note ahead of the next pickup: the note's store, the pickup's read and the exchange behind it are sequentially consistent, and the pickup that begins behind a call's store reads it by what the lock's rule AN EMPTY TURN TAKES NO LOCK states of the platform.
+    /// Whether a call of the counters came since a turn last took the note. A NOTE WAKES NO THREAD: the call sets it and returns, and the next turn to reach its pickup takes it where the runtime's transport has a port; over a transport with none it stands untaken. A turn that finds the table no work takes no lock of the table ahead of its pickup, though it can take one behind it, to publish; so no lock orders a posted note ahead of that pickup. The note's store, the pickup's read and the exchange behind it are sequentially consistent, and the promise stands by the exchange: the first exchange behind a call's store takes that call's note. It is the exchange of a pickup already under way where that pickup's read found an earlier note, since the read and the exchange are two steps, and else that of the first pickup whose read begins behind the store, which reads it by what the lock's rule AN EMPTY TURN TAKES NO LOCK states of the platform.
     noted: AtomicBool,
 }
 

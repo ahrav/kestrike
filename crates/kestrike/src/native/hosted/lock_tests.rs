@@ -1617,7 +1617,7 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
     }
 }
 
-/// AN EMPTY TURN TAKES NO LOCK, by the turn's time: a turn that answers open read its time ahead of every section whose write of the word it did not read. While the one clock read of a turn of a table with no work stands, the probe's thread closes admission, and the close returns there, since that read holds no lock. The turn then reads the word again, finds the close's write and takes its section, which answers closed. One read of the word ahead of the clock's read answers open here, with a time read behind the close's return: the polling side would hand that time to its driver, which ends a request whose deadline came behind the close, where a turn that read its time inside its section ahead of the close ends none.
+/// AN EMPTY TURN TAKES NO LOCK, by the turn's time: a turn that answers open read its time ahead of the release of a close. While the one clock read of a turn of a table with no work stands, the probe's thread closes admission, and the close returns there, since that read holds no lock. The turn then reads the word again, finds the close's write and takes its section, which answers closed. One read of the word ahead of the clock's read answers open here, with a time read behind the close's return: the polling side would hand that time to its driver, which ends a request whose deadline came behind the close, where a turn that read its time inside its section ahead of the close ends none.
 #[test]
 fn a_turn_that_read_its_time_behind_a_close_answers_closed() {
     let probe = Arc::new(Probe::default());
