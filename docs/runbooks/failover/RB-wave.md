@@ -251,6 +251,15 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   it nothing.
 - POSITIVE-RELEASE: an action leaves flight only on its verified evidence or an `Abandon`; elapsed time frees
   nothing. The slot stays held until then.
+- One unreleased action a shard: the gate admits, retries and delivers no action on a shard while another
+  action stands unreleased on it, on whatever host (`Gate::busy`). An action whose shard another host took over
+  keeps its place on the shard through the `Resume` of that change's `takeover` halt. Until its evidence or an
+  `Abandon` releases it, the gate refuses a `Handoff` of the shard from its new owner `busy`
+  ([RB-handoff](RB-handoff.md) step 2), and the wave's restart of the shard on its new owner waits in
+  `Verifying` with `busy`, as do that owner's later shards, which the wave takes behind it; the wave's other
+  hosts go on. Past `{wave_progress_us}` the older action halts the gate `progress-unverified`, where it has
+  not resumed in place. The gate's unreleased actions therefore name one owner and tenure for each shard, which
+  a rebuild requires of an action log (`Gate::rebuild`).
 - Grading (`failover/rollout/grade.rs`): a restart refusal or an unhealthy result halts (`restart-refused`,
   `withdrawal`, `load-damage`, `takeover`); a restart whose warm load is refused with a cause the cold fallback covers holds in that incarnation and reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the named checkpoint and the next restart's record names none; a missing or stale report grades `Inconclusive`, a wait that clears
   when the report arrives; an unreleased action that the gate has not read resumed in place and that stays
@@ -259,9 +268,10 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   `resumed`, `moved`, `authorization` or the refusal of the retry's admission checks, or `Verifying` while that
   refusal is a cap, the spacing, the canary or a busy host. A host is busy for a retry in two ways. Its own report
   shows an exit or a roll in progress: the gate waits in `Verifying`. Or another unreleased action of the gate
-  holds the retry's host, or the target of a handoff's retry, as its own host or as its handoff's target: the gate
-  reads `Held` with `busy` (`Gate::overlaps`). No admission leaves two unreleased actions on one host; an action
-  log that a rebuilt gate took can. Where the other action resumed in place as well, each one's retry is refused
+  holds the retry's host, or the target of a handoff's retry, as its own host or as its handoff's target, or
+  stands on the retry's shard: the gate
+  reads `Held` with `busy` (`Gate::overlaps`). No admission leaves two unreleased actions on one host or on one
+  shard; an action log that a rebuilt gate took can leave two on one host. Where the other action resumed in place as well, each one's retry is refused
   for the other and neither is released, so the hold stands until one of the two is released on its evidence or
   by an `Abandon`. The bound runs again from the retry's admission.
   With several resumed actions the gate tries each in admission order and admits the first retry whose checks
@@ -1345,8 +1355,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   that action (step 7). A `moved` that stands because the tick holds no record of the canary's shard clears by
   itself once a tick holds the record again: step 7's proof 3 fails for it, so do not abandon. While the record
   is unread the gate reads `store` and not `moved`, and this step's `store` input applies. `busy` beside `Held`
-  is the refusal of a resumed action's retry for another unreleased action of the gate on the retry's host or on
-  its handoff's target (`Gate::retry`). It clears by itself when that other action is released on its evidence.
+  is the refusal of a resumed action's retry for another unreleased action of the gate on the retry's host, on
+  its handoff's target or on its shard (`Gate::retry`). It clears by itself when that other action is released on its evidence.
   While the other action has not resumed in place, its `{wave_progress_us}` (step 3) bounds the hold: inside it
   the action reads its evidence and is released, or it resumes in place as well, or the gate halts
   `progress-unverified` on the first tick past it ([step 5](#step-5-a-halted-wave), `Gate::action_halt`).
@@ -1415,7 +1425,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Timeout:** `{wave_hold_alarm_us}`.
 - **Deviation:** the hold outlasts the bound: escalate. For `roll`, name in the escalation the owner whose entry
   reads the flag, with what the `handoff-due` row read on it. For `busy`, name the host and each
-  unreleased action that holds it (the gate's action list and each action's admission time:
+  unreleased action that holds it or stands on the retry's shard (the gate's action list and each action's admission time:
   `TBD - BLOCKS EXECUTION`, the readback the code section names), with what `entries.exit.status` reads for each
   in its owner's report. Where the other action has not resumed in place, its step 3 timeout can run past this
   step's: the escalation then says when that timeout ends, which the same readback gives. For `inventory`, name
