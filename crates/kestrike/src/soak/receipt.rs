@@ -13,8 +13,6 @@
 //!   no reader and a socket fail that open with `ENXIO`. A file under a conflicting lease fails it with
 //!   `EWOULDBLOCK`, and the break that the open starts continues after the refusal. `open_receipt` returns the
 //!   refusal immediately, so the lock holder waits for neither the lease break nor a reader on a replacement FIFO.
-//!   `open_receipt` clears `O_NONBLOCK` after a successful open, so receipt writes use blocking mode. A character
-//!   device's driver receives `O_NONBLOCK` at open.
 //! - STAGED-PUBLISH: when the receipt name is absent, `open_receipt` creates an unnamed file (`O_TMPFILE`) in the
 //!   opened parent directory, checks that file and links it at the receipt name as its last step. `linkat` fails
 //!   when an entry exists at the name. A refusal preserves existing entries.
@@ -22,26 +20,31 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
-use std::io::{self, Read};
-use std::os::fd::AsRawFd;
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
+use super::inputs::InForce;
+use super::output::{Descriptor, Threaded};
 use super::store::{Hold, Locked, STORE_DIR};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OPEN_RETRIES,
-    OwnerLock, Place, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, staged_record,
+    OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
+    staged_record,
 };
 
 impl Locked<'_> {
     /// `open_receipt` resolves every state-record lookup through the directory the owner lock holds. After those lookups and
     /// before creating the receipt, `open_receipt` verifies that the state directory's path still names the held
     /// directory. Its first open of an existing entry follows FIRST-OPEN-NONBLOCKING.
-    /// The returned [`Receipt`] truncates an existing regular file at its first nonempty write.
+    /// The returned [`Receipt`] truncates an existing regular file ahead of its first line.
     ///
     /// # Errors
     ///
+    /// - `receipt: the owner lock: <error>` when duplicating the owner lock's descriptor fails.
+    /// - `receipt: <path>: another run holds this receipt` when another open of the regular file holds its lock.
     /// - `KESTRIKE_SOAK_RECEIPT names a block device` when `path` or the opened entry is a block device.
     /// - `KESTRIKE_SOAK_RECEIPT names the <record> record` when [`placed`], [`alias`] or [`resolved`] matches the
     ///   receipt to a state record or a soak-store entry.
@@ -66,52 +69,128 @@ impl Locked<'_> {
     ///   directory of another file system` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
     ///   `EEXIST`.
-    pub fn open_receipt(&self, path: &Path) -> Result<Receipt, String> {
-        opened(path, self, self.store())
+    pub fn open_receipt(&self, path: &Path, inputs: &InForce) -> Result<Receipt, String> {
+        let share = (self.share()).map_err(|error| format!("receipt: the owner lock: {error}"))?;
+        let file = opened(path, self, self.store())?;
+        Ok(Receipt::over(
+            file,
+            Some(share),
+            inputs.receipt_line(),
+            super::SMOKE.patience,
+        ))
     }
+}
+
+#[cfg(test)]
+fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
+    let state = Locked::under(state);
+    opened(path, &state, state.store())
 }
 
 /// A `Receipt` opened on an existing regular file preserves its contents until truncation succeeds.
-#[derive(Debug)]
 pub struct Receipt {
-    file: File,
-    /// `standing` marks an existing regular file awaiting truncation.
-    standing: bool,
+    stage: Stage,
+    line: Vec<u8>,
+    patience: Duration,
 }
 
-impl io::Write for Receipt {
-    /// # Errors
-    ///
-    /// If truncation fails, `write` returns that error before writing any bytes. The next `write` with a nonempty
-    /// buffer retries truncation.
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self.standing && !bytes.is_empty() {
-            self.file.set_len(0)?;
-            self.standing = false;
+enum Stage {
+    Untouched {
+        output: Descriptor,
+        first: String,
+    },
+    Writing {
+        writer: Threaded,
+        until: Option<Instant>,
+    },
+    Ended,
+}
+
+pub(super) const LINE_LIMIT: usize = libc::PIPE_BUF;
+
+fn ended() -> io::Error {
+    io::Error::other("an earlier line of the receipt was not written whole")
+}
+
+impl Receipt {
+    pub(crate) fn over(
+        file: File,
+        lock: Option<OwnerLockShare>,
+        first: String,
+        patience: Duration,
+    ) -> Self {
+        let output = Descriptor::emptying(file, lock);
+        Self {
+            stage: Stage::Untouched { output, first },
+            line: Vec::new(),
+            patience,
         }
-        self.file.write(bytes)
+    }
+
+    fn hand(&mut self, line: Vec<u8>) -> io::Result<()> {
+        self.taken(true)?;
+        let line = String::from_utf8(line)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let (mut writer, text) = match std::mem::replace(&mut self.stage, Stage::Ended) {
+            Stage::Untouched { output, first } => {
+                (Threaded::new(output, self.patience)?, first + &line)
+            }
+            Stage::Writing { writer, .. } => (writer, line),
+            Stage::Ended => return Err(ended()),
+        };
+        let until = Some(writer.begin(text)?);
+        self.stage = Stage::Writing { writer, until };
+        Ok(())
+    }
+
+    fn taken(&mut self, wait: bool) -> io::Result<()> {
+        let (writer, until) = match &mut self.stage {
+            Stage::Untouched { .. } => return Ok(()),
+            Stage::Writing { writer, until } => (writer, until),
+            Stage::Ended => return Err(ended()),
+        };
+        let Some(deadline) = *until else {
+            return Ok(());
+        };
+        let heard = match wait {
+            true => writer.heard(deadline),
+            false => (writer.ended(deadline)).ok_or(io::ErrorKind::WouldBlock)?,
+        };
+        *until = None;
+        if heard.is_err() {
+            self.stage = Stage::Ended;
+        }
+        heard
+    }
+}
+
+impl Write for Receipt {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let end = bytes.iter().position(|&byte| byte == b'\n');
+        let taken = end.map_or(bytes.len(), |at| at + 1);
+        if taken > LINE_LIMIT.saturating_sub(self.line.len()) {
+            self.stage = Stage::Ended;
+            let long = format!("a line of the receipt passes {LINE_LIMIT} bytes");
+            return Err(io::Error::new(io::ErrorKind::InvalidData, long));
+        }
+        self.line.extend_from_slice(&bytes[..taken]);
+        if end.is_some() {
+            let line = std::mem::take(&mut self.line);
+            self.hand(line)?;
+        }
+        Ok(taken)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        if !self.line.is_empty() {
+            let open = "a line of the receipt has no line feed";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, open));
+        }
+        self.taken(false)
     }
 }
 
-#[cfg(test)]
-impl std::ops::Deref for Receipt {
-    type Target = File;
-
-    fn deref(&self) -> &File {
-        &self.file
-    }
-}
-
-#[cfg(test)]
-fn open_receipt(path: &Path, state: &OwnerLock) -> Result<Receipt, String> {
-    Locked::under(state).open_receipt(path)
-}
-
-fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<Receipt, String> {
+fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> {
     let block = "KESTRIKE_SOAK_RECEIPT names a block device";
     if std::fs::metadata(path).is_ok_and(|named| named.file_type().is_block_device()) {
         return Err(block.to_owned());
@@ -135,7 +214,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<Receipt, Strin
         pause();
     }
     let (file, staged) = match entry.open(libc::O_WRONLY | libc::O_NONBLOCK) {
-        Ok(file) => (blocking(file)?, false),
+        Ok(file) => (file, false),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if let Some(record) = entry.record(state, store, None)? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
@@ -194,6 +273,15 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<Receipt, Strin
     if let Some(record) = entry.record(state, store, scanned.as_ref())? {
         return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
     }
+    if own.is_file() {
+        file.try_lock().map_err(|error| {
+            let why = match error {
+                std::fs::TryLockError::WouldBlock => "another run holds this receipt".to_owned(),
+                std::fs::TryLockError::Error(error) => error.to_string(),
+            };
+            format!("receipt: {}: {why}", path.display())
+        })?;
+    }
     if staged {
         entry.still_parent()?;
         if let Err(error) = entry.publish(&file) {
@@ -220,19 +308,12 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<Receipt, Strin
                 Err(look) => return Err(may_stand(&look)),
             }
         }
-    } else if own.is_file() {
-        if let Some(record) = resolved(path, &own, state, store, scanned.as_ref())? {
-            return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
-        }
-        return Ok(Receipt {
-            file,
-            standing: true,
-        });
+    } else if own.is_file()
+        && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())?
+    {
+        return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
     }
-    Ok(Receipt {
-        file,
-        standing: false,
-    })
+    Ok(file)
 }
 
 struct Entry<'p> {
@@ -489,26 +570,6 @@ fn umask_of(status: &[u8]) -> io::Result<u32> {
         return Err(invalid());
     }
     Ok(mask)
-}
-
-/// `blocking` clears `O_NONBLOCK` from the open file description of `file`, which every duplicate of its
-/// descriptor shares.
-///
-/// # Errors
-///
-/// `blocking` returns `receipt: <error>` with the `fcntl` error.
-fn blocking(file: File) -> Result<File, String> {
-    let fd = file.as_raw_fd();
-    // SAFETY: `file` owns `fd` for the call's duration. `F_GETFL` reads no third argument, and `F_SETFL` reads one
-    // `int`, which `flags & !libc::O_NONBLOCK` is.
-    let cleared = unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) >= 0
-    };
-    if !cleared {
-        return Err(format!("receipt: {}", io::Error::last_os_error()));
-    }
-    Ok(file)
 }
 
 fn still_target(path: &Path, own: &Metadata) -> Result<(), String> {
