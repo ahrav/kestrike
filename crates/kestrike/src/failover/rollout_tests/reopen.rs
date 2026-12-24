@@ -3427,3 +3427,67 @@ fn a_first_rebuild_compares_the_handed_owner_behind_ticks_of_the_same_gate() {
          higher, and the record names host 3. The handoff left another tenure than the handed one"
     );
 }
+
+fn completed(world: &mut World, moved: &Action, left: ExitStatus) {
+    let entry = VolumeEntry {
+        exit: exit(moved.id, left),
+        ..departed(world.entries[&shard(1)], moved.id)
+    };
+    world.departed.push((host(1), entry));
+    named_owner(world, 3, 1);
+    target_recovered(world);
+    world.records.get_mut(&shard(1)).unwrap().standby = Some(host(1));
+}
+
+#[test]
+fn a_handoff_that_a_rebuild_ended_and_that_reads_complete_takes_no_place_of_the_handoff_cap() {
+    let one_handoff = Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0).unwrap();
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let mut replaced = rebuilt(one_handoff);
+    let command = handoff(&world, 1, 7);
+    let moved = tick(&mut replaced, &mut world, vec![command]).admitted;
+    assert_eq!(
+        pairs(&moved),
+        [(1, 1)],
+        "tick 1: under a handoff cap of one, the handoff of shard 1 from host 1 to host 3 is admitted \
+         and sent"
+    );
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(read(&halted), ALARMED, "tick 2: the store alarm latches");
+    world.inputs.store_alarm = false;
+    let mut standing = replaced.clone();
+    let mut gate = Gate::succeeding(one_handoff, &replaced);
+    assert_eq!(gate.rebuild([], [], [], None, world.now_us), Ok(()));
+    completed(&mut world, &moved[0], ExitStatus::Withdrawn);
+    world.later(20);
+    let abandon = Command::Abandon { id: moved[0].id };
+    tick(
+        &mut standing,
+        &mut world.clone(),
+        vec![abandon, Command::Resume],
+    );
+    tick(&mut gate, &mut world.clone(), vec![Command::Resume]);
+    world.later(1);
+    let transfers = [&standing, &gate].map(|gate| gate.flight(&world.observation()).transfers);
+    let next = handoff(&world, 2, 8);
+    let on_replaced = tick(&mut standing, &mut world.clone(), vec![next.clone()]);
+    let on_reopened = tick(&mut gate, &mut world, vec![next]);
+    assert_eq!(
+        (
+            transfers,
+            pairs(&on_replaced.admitted),
+            pairs(&on_reopened.admitted)
+        ),
+        ([0, 0], vec![(2, 2)], vec![(2, 2)]),
+        "tick 3: the handoff reads complete, with host 1 still reporting its exit withdrawn behind the \
+         planned withdrawal, host 3 at its own bump by a lineage recovery and host 1 as the standby. The \
+         replaced gate takes an abandon and a resume, and the gate of the reopen a resume behind a \
+         rebuild whose log leaves the handoff out. Tick 4: each gate counts no transfer in flight and \
+         admits the handoff of shard 2: {:?}, {:?}",
+        on_replaced.decisions,
+        on_reopened.decisions
+    );
+}

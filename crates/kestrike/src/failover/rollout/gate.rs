@@ -2542,24 +2542,26 @@ impl Gate {
         let mut against = false;
         let mut ended_owned = false;
         for ((admitted, backed), owned) in self.actions.iter_mut().zip(backed).zip(owned) {
-            let ended = self.began.ended.contains(&admitted.action.id.bytes());
-            if ended && target(&admitted.action).is_some() {
-                let mut standing = admitted.clone();
-                standing.progress = Progress::Unverified;
-                let read = standing.read(observation, &self.bounds, backed);
-                match read.progress {
-                    Progress::Verified { .. } => verified.push(read.action),
-                    _ => ended_owned |= owned && admitted.clean(),
+            let transfer = target(&admitted.action).is_some();
+            let ended = transfer && self.began.ended.contains(&admitted.action.id.bytes());
+            let unverified = ended || admitted.progress == Progress::Unverified;
+            let read = match ended {
+                true => Admitted {
+                    progress: Progress::Unverified,
+                    ..admitted.clone()
                 }
-            }
-            let read = admitted.read(observation, &self.bounds, backed);
-            let released = admitted.progress == Progress::Unverified
-                && matches!(read.progress, Progress::Verified { .. });
-            if released && target(&read.action).is_some() {
+                .read(observation, &self.bounds, backed),
+                false => admitted.read(observation, &self.bounds, backed),
+            };
+            let released = unverified && matches!(read.progress, Progress::Verified { .. });
+            if released && transfer {
                 verified.push(read.action);
             }
-            against |=
-                owned && admitted.progress == Progress::Unverified && read.countered(admitted);
+            if ended && !released {
+                ended_owned |= owned && admitted.clean();
+                continue;
+            }
+            against |= owned && unverified && !ended && read.countered(admitted);
             *admitted = read;
         }
         if against {
