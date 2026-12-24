@@ -110,6 +110,7 @@
 //!   naming mark it counts the ticks on which the survey's row and the step's listing agree: a naming that fails
 //!   on each tick whose row omits an attachment its step lists loses its mark at each survey and yields on none
 //!   of those ticks.
+//!   While the mark and the survey both read the correlated hold due, the mark stands on the receipt's request alone.
 //! - CALL-ROTATION: the steps run in plan order, except that the `Attach` and `Detach` steps are permuted among
 //!   their own positions, in three bands: a fresh need's attach that was never requested; then a fresh need's
 //!   retry and every detach that was never requested; then every other attach, every detach the loop requested
@@ -705,18 +706,13 @@ pub(crate) struct Staged {
 impl Staged {
     /// Whether `read`, a later survey's value, is this stage: `receipt`, `recorded`, `hold` and `kept` are equal, the
     /// two `landed` values are equal or one of them is `None`, and so are the two `health` values.
-    /// When both stages have `hold` set, `stands` compares the receipt's request, attempt, phase, `held` and
-    /// `released`.
+    /// When both stages have `hold` set, `stands` compares the receipt's request alone.
     fn stands(&self, read: &Self) -> bool {
-        let (request, attempt, phase, [held, released, _]) = self.receipt;
-        let (of, at, in_phase, [was_held, was_released, _]) = read.receipt;
-        let latch = (request, attempt, phase, held, released, self.hold)
-            == (of, at, in_phase, was_held, was_released, read.hold);
-        if !latch || self.hold {
-            return latch;
+        if self.hold && read.hold {
+            return self.receipt.0 == read.receipt.0;
         }
-        let records =
-            (self.receipt, self.recorded, self.kept) == (read.receipt, read.recorded, read.kept);
+        let records = (self.receipt, self.recorded, self.hold, self.kept)
+            == (read.receipt, read.recorded, read.hold, read.kept);
         let landed = self.landed.is_none() || read.landed.is_none() || self.landed == read.landed;
         let health = self.health.is_none() || read.health.is_none() || self.health == read.health;
         records && landed && health
