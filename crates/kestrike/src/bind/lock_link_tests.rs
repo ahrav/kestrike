@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -341,6 +341,30 @@ fn the_device_lock_pins_a_standing_lock_file_by_the_module_s_bounded_open() {
         (overflow, taken, acquired.checked_sub(read)),
         (Ok(()), Ok(()), Some(2)),
         "(the overflow user ID's read, the device lock taken, the acquisition's opens beyond that read)"
+    );
+}
+
+/// A device lock file that an acquisition makes reads mode `0o600`, the mode the opener hands its exclusive
+/// create through the bind module's bounded open, and a second acquisition finds it at that mode. A create
+/// that handed the kernel another mode, or none, reads otherwise here; the standing case of the lock
+/// directory holds the made file within `0o600` and so admits `0o200`.
+#[test]
+fn a_device_lock_file_reads_mode_0600_as_made() {
+    let fixture = Fixture::new(4096);
+    let locks = device_locks(&fixture);
+    let entry = locks.join(format!("{BDF}.lock"));
+    let absent = fs::symlink_metadata(&entry).is_err();
+    let read = |taken: io::Result<()>| {
+        let mode = fs::metadata(&entry).map(|found| found.mode() & 0o7777);
+        taken.and(mode).map_err(|error| error.kind())
+    };
+    let made = read(DeviceLock::acquire(&locks, BDF).map(drop));
+    let found = read(DeviceLock::acquire(&locks, BDF).map(drop));
+    drop(fixture);
+    assert_eq!(
+        (absent, made, found),
+        (true, Ok(0o600), Ok(0o600)),
+        "(no entry stood at the name, the lock file as made, the lock file as a second acquisition found it)"
     );
 }
 
