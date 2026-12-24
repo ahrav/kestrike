@@ -78,7 +78,7 @@ recovery by a fresh host that this section states does not hold: a survey that s
 step and no step of the shard's enrollment, and a takeover whose step 1 reads the name refuses. The two
 counts read no shard name of a volume's record (`need_of`), so both can stay counted meanwhile. The park
 takes a parked status where its incarnation's role read or its own first role read returned the two records
-so, and the agent's silence rule sets aside a process whose parked status the agent took
+so, and the agent's silence rule sets that process aside while the agent holds that status
 ([RB-handoff](RB-handoff.md#an-active-volume-whose-record-names-another-shard) gives the reads and the act).
 `need-fresh` fires for its shard, beside `owner-attach-ended` from the
 recovery route, while `E` is above 0 and the record names no standby, one the loop reads lost (its host's verdict

@@ -817,7 +817,8 @@ differ from the paragraph above:
   `host/incarnation.rs`). Where neither read does, as for a name that lands behind the park's first role
   read, the park takes none and publishes nothing, and the health bit follows
   [the rule of a park that publishes nothing](RB-blocker.md#what-the-code-does).
-- The agent sets a status of phase `Parked` aside from its silence rule (HOST-HEALTH in `host/agent.rs`). So
+- The agent sets that parked status, which holds no entry, aside from its silence rule (`healthy` in
+  `host/agent.rs`). So
   a parked process whose parked status the agent took does not turn the host's health bit false by its
   silence. The park publishes that status while its role reads return a volume record that names another
   shard or fail on a usable store client.
