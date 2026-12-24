@@ -1674,6 +1674,37 @@ fn an_absent_trace_is_refused_in_the_words_of_its_style() {
 }
 
 #[test]
+fn a_trace_whose_values_find_no_room_is_refused_by_its_path() {
+    let scratch = Scratch::new("read-room");
+    let file = scratch.0.join("t.itf.json");
+    let items = vec!["0"; 4096].join(",");
+    fs::write(&file, format!(r#"{{"states":[{items}]}}"#)).expect("the trace is written");
+    let held = fs::metadata(&file).expect("the trace has a status").len();
+    let limit = usize::try_from(held).expect("the length fits a usize") + 1;
+    let read = |trace: &Trace, style| read_trace(&file, trace, style, &mut crate::fixtures::close);
+    let refusal = format!(
+        "{}: the parsed trace does not fit in memory",
+        file.display()
+    );
+    for (trace, style) in [
+        (seeded("t", 0), Style::Record),
+        (seeded("t", 0).declared(0), Style::Format),
+        (seeded("t", 0).unreadable(), Style::Record),
+        (seeded("t", 0), KEPT),
+        (seeded("t", 0), Style::RecipeWithTraceCount),
+    ] {
+        let refused = crate::heap::limited(limit, || read(&trace, style));
+        assert_eq!(
+            refused.map(|(_, mode)| mode),
+            Err(refusal.clone()),
+            "{style:?}"
+        );
+        let taken = read(&trace, style);
+        assert!(taken.is_ok(), "{style:?}: {:?}", taken.err());
+    }
+}
+
+#[test]
 fn a_read_past_or_short_of_the_given_size_is_refused() {
     use super::write::sized;
 
