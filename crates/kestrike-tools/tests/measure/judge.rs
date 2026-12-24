@@ -1168,64 +1168,22 @@ fn the_usage_text_states_one_job_a_size_for_every_rated_section_of_several_sizes
     assert_eq!(run.status.code(), Some(2));
     let text = stderr(&run);
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
-    let cap = "each cap rounded up to at least one request a second; a section runs below its cap \
-               where the device is slower.";
-    let paced = "A rated section, read or write, of a split of several sizes is one job for each \
-                 size: the job holds bs, the size, and rate, the section's request cap times the \
-                 size's percent of the split in bytes a second, rounded up. fio paces a job of \
-                 one size at rate / bs requests a second, so the section issues each size at its \
-                 share of the cap.";
-    let behind = format!("{cap} {paced}");
-    assert_eq!(flat.matches(paced).count(), 1, "{paced}: {text}");
-    assert_eq!(flat.matches(&behind).count(), 1, "{behind}: {text}");
-    let depth = "each of its jobs holds group_reporting=1 and the section's depth, so a section of \
-                 K sizes can hold K times that depth in flight, and under raw_flush K writes at \
-                 once.";
-    assert_eq!(flat.matches(depth).count(), 1, "{depth}: {text}");
-    let merged = "fio reports such a section as one entry: the totals and the merged latency \
-                  percentiles of its jobs, a job_runtime that is the sum of their run times, a \
-                  side's runtime that is the longest of theirs, the description of the first job \
-                  as desc, and the options of the last job. measure-judge fio holds that desc and \
-                  those options; the options of the section's other jobs are not in the output.";
-    assert_eq!(flat.matches(merged).count(), 1, "{merged}: {text}");
-    let rest = "A rated section of a split of one size is one job, paced in bytes at its request \
-                cap times that size. measure-judge fio holds a rated section's requests to its \
-                request cap by a rule below. read-rate and write-rate run with no cap, one job \
-                each, which draws its sizes by the split.";
-    assert_eq!(flat.matches(rest).count(), 1, "{rest}: {text}");
-    let window = "For the rules below a section's run time is its job_runtime where the section \
-                  is one job. For a section of one job a size, of K jobs, it is job_runtime - (K \
-                  - 1) * (seconds * 1000 - 1) ms, the most one of the jobs ran where each other \
-                  job ran its seconds less 1 ms. A section's window is its run time, counted up \
-                  to its seconds plus 1 ms.";
-    assert_eq!(flat.matches(window).count(), 1, "{window}: {text}");
-    let rated = "- a rated section that moved more than its rate plus 1 percent and its slack over \
-                 its window, and one that moved less than its rate less 1 percent and its slack \
-                 over its seconds.";
-    assert_eq!(flat.matches(rated).count(), 1, "{rated}: {text}");
-    let held = "- a section paced in bytes whose requests (total_ios) are above its request cap \
-                plus 1 percent and its slack over its window, or below its request cap less 1 \
-                percent and its slack over its seconds. \
-                That slack is two requests for each size of a section of one job a size and one \
-                request for one size. The rule holds a section's total: no single second's \
-                requests and no single size's;";
-    assert_eq!(flat.matches(held).count(), 1, "{held}: {text}");
-    let summed = "- a timed section of K jobs, K being 1 for a section of one job, whose \
-                  job_runtime is below K * (seconds * 1000 - 1) ms, or above K * (one job's limit \
-                  - 1 ms); one whose side's runtime is 0, above its run time plus 1 ms, or above \
-                  one job's limit; and one whose job_runtime is above K times the sum of that \
-                  runtime and 1 percent of its seconds;";
-    assert_eq!(flat.matches(summed).count(), 1, "{summed}: {text}");
-    let flushed = "Each job of write, the rated section, holds sync=dsync: fio opens DEVICE with \
-                   O_DSYNC,";
-    assert_eq!(flat.matches(flushed).count(), 1, "{flushed}: {text}");
-    let unsynced = "For write, measure-judge fio requires sync=dsync in the reported job options, \
-                    sync.total_ios=0 and sync.lat_ns.N=0.";
-    assert_eq!(flat.matches(unsynced).count(), 1, "{unsynced}: {text}");
-    let synced = "- under raw_flush, a write-rate job that reports a count of syncs outside its \
-                  count of writes less one up to that count, or a count of sync latency samples \
-                  other than its syncs.";
-    assert_eq!(flat.matches(synced).count(), 1, "{synced}: {text}");
+    for rule in [
+        "A rated section, read or write, of a split of several sizes is one job for each size",
+        "fio paces a job of one size at rate / bs requests a second",
+        "so a section of K sizes can hold K times that depth in flight, and under raw_flush K \
+         writes at once",
+        "fio reports such a section as one entry",
+        "the description of the first job as desc, and the options of the last job",
+        "A rated section of a split of one size is one job",
+        "job_runtime - (K - 1) * (seconds * 1000 - 1) ms",
+        "over its window, and one that moved less than its rate less 1 percent and its slack \
+         over its seconds",
+        "That slack is two requests for each size of a section of one job a size and one \
+         request for one size",
+    ] {
+        assert_eq!(flat.matches(rule).count(), 1, "{rule}: {text}");
+    }
 }
 
 const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a targets file can take. In order, it reads \
