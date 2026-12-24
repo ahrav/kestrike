@@ -268,7 +268,7 @@
       "inputs": [
         [
           "tenure.qnt",
-          "991ce7b02881ed635fc7288f13dd70edd9a5179cd82fa78121c16dbb5a731591"
+          "ae22b44ddaa247981d6523af15d2f6035c7d8c0a24c9c6ae98373797e8b0f438"
         ],
         [
           "case.qnt",
@@ -840,7 +840,7 @@
     },
     "tenure.qnt": {
       "properties": [],
-      "sha256": "991ce7b02881ed635fc7288f13dd70edd9a5179cd82fa78121c16dbb5a731591"
+      "sha256": "ae22b44ddaa247981d6523af15d2f6035c7d8c0a24c9c6ae98373797e8b0f438"
     },
     "visit.qnt": {
       "properties": [
@@ -894,13 +894,13 @@
   "recorded": {
     "again": {
       "blobs": {
-        "quint/tenure.qnt": "7339332bab7c50bf4b069e2927175453fed0197a"
+        "quint/tenure.qnt": "dbc69a9e84d1953a460559e74f567de000b92f2b"
       },
       "changed": [
         "quint/tenure_fixtures.py"
       ],
-      "command": "the frozen runner and verifier of the head's commit over quint/tenure.qnt and the 23 traces of commit, with quint/tenure_fixtures.py written from the lines of crates/kestrike-tools/tests/tenure_fixtures_program_recorded.json: the runner's input texts of tenure-replay and the verifier's properties of tenure.qnt",
-      "commit": "238fcde27c5899b05b180f89d83d75b48062ef71",
+      "command": "the frozen runner and verifier of the head's commit over quint/tenure.qnt and the 23 traces of commit, with quint/tenure_fixtures.py written from the lines of crates/kestrike-tools/tests/tenure_fixtures_program_recorded.json: the runner's input texts of tenure-replay and the verifier's properties of tenure.qnt Taken again over commit, where the model's text changed: each row holds the digests and blobs that follow from that text and from the 23 traces written again for it, set from the tool's listing and the files of commit, and every other part of each row stands as it was recorded over 238fcde27c5899b05b180f89d83d75b48062ef71.",
+      "commit": "87788ef3b8cf19924cf5dfb9ad75e1a396b45a52",
       "paths": [
         "crates/kestrike/src/failover/tenure_replay_fixtures",
         "quint/tenure.qnt",

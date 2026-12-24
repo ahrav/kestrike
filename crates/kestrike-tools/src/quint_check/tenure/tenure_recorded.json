@@ -1181,7 +1181,7 @@
 ["tenure-replay", ["cargo", "test", "-p", "kestrike", "--lib", "--", "--ignored", "--exact", "failover::tenure_replay_tests::generated_tenure_traces_replay", "--nocapture"]]
 ],
  "inputs": [
-["tenure-typecheck", [["tenure.qnt", "991ce7b02881ed635fc7288f13dd70edd9a5179cd82fa78121c16dbb5a731591"], ["case.qnt", "80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219"]]],
+["tenure-typecheck", [["tenure.qnt", "ae22b44ddaa247981d6523af15d2f6035c7d8c0a24c9c6ae98373797e8b0f438"], ["case.qnt", "80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219"]]],
 ["tenure-safety", [["tenure.qnt", "582a98a005b7594ef3cc527979801373ea4fdf83192d9b83d5a5efc06f6a8e2a"], ["case.qnt", "80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219"]]],
 ["tenure-OneActiveVolumePerShard", [["tenure.qnt", "72c3f48c4691069f11b6ccf8d23a9c1bd752913d12bd0f37927a3e4ddee06b45"], ["case.qnt", "80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219"]]],
 ["tenure-NoEpochReuse", [["tenure.qnt", "d83abbe13f335944ce423fdf33b71bc6f42debb0ccf8b1d481dd404b81e5e093"], ["case.qnt", "80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219"]]],
