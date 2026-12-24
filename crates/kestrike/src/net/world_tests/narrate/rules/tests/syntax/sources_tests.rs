@@ -174,8 +174,10 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// The reader ends its read where the corpus would differ from what the
 /// build compiles and the module map would not say so: a plain
 /// declaration outside the root with no file, gated on `test` or not; a
-/// macro of a followed file that can declare a module, in item position
-/// or with a `mod` in its input; each `include!` of a followed file that
+/// macro of a followed file that can declare a module, in item position,
+/// with a `mod` in its input, or by a definition that writes the `mod`
+/// and is called inside a function, where the call's input writes none;
+/// each `include!` of a followed file that
 /// the scan records, whatever its key: one that climbs past every `..` of
 /// the file's own key and so is joined to a file under the root, one of a
 /// file beside it, one of a file that a declaration of the same file
@@ -184,8 +186,10 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// whose key outside it differs with how its file is loaded, in a source
 /// that spells the attribute with a space; an inline module of a file
 /// under the root whose `path` takes its children from outside it, where a
-/// macro beside its plain child can declare a file that no key names, and
-/// one whose `path` is absolute, with a macro alone below it; a
+/// macro beside its plain child can declare a file that no key names, one
+/// whose `path` is absolute, with a macro alone below it, and one below an
+/// inline module with no `path`, whose children stand outside the root
+/// only where a `path` loads the file; a
 /// file outside the root that one declaration loads by a `path` and
 /// another, under the other side of a `cfg`, by its name; a path out of
 /// the root that writes a `..` behind a name, past a directory that no
@@ -204,15 +208,21 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// a file stands under the directory of the
 /// child's name, which the module map reads, and under the directory
 /// beside the child, which the compiler reads; a link at a file or at a
-/// directory on the way, and at the package's directory, which a key that
-/// leaves the package does not name; and a file that is no text. A reader
+/// directory on the way, at the package's directory, which a key that
+/// leaves the package does not name, and at the first directory below the
+/// workspace's root, which a key to a file at that root does not name;
+/// and a file that is no text. A reader
 /// that passed any of them by would return a corpus. The scan judges that
 /// corpus with no failure for each but two: for the include of a file
 /// beside the followed one and for the include of a file that the same
 /// file declares, the module map fails with a text of its own, and the
 /// reader ends at every recorded include by one rule. A reader that ended
 /// only at an include joined to a file under the root returns a corpus
-/// for the last three includes.
+/// for the last three includes, one that read a macro's definition as
+/// declaring nothing returns one for the definition, one that asked of an
+/// inline module under the lookup by name alone returns one for the module
+/// below the pathless one, and one that held the directories from the
+/// second on returns one for a link at the first.
 #[test]
 fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let ghost = format!("{}mod ghost;\n", raises("entry"));
@@ -220,6 +230,10 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let opaque = format!("{}declare!();\n", raises("entry"));
     let hidden = format!(
         "{}fn f() {{ declare! {{ mod hidden; }} }}\n",
+        raises("entry")
+    );
+    let defined = format!(
+        "{}macro_rules! declare {{ ($name:ident) => {{ mod $name; }} }}\nfn f() {{ declare!(hidden); }}\n",
         raises("entry")
     );
     let climbs = format!("{}include!(\"../../../loose.rs\");\n", raises("entry"));
@@ -240,6 +254,7 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
         raises("entry")
     );
     let rooted = "#[path = \"/benches\"]\nmod held {\n    declare! { mod hidden; }\n}\n";
+    let below = "mod outer {\n    #[path = \"../..\"]\n    mod held {\n        declare! { mod hidden; }\n    }\n}\n";
     let ungated = format!("{}mod tests;\n", raises("entry"));
     let omitted = raises("tests");
     // A file under the root that the corpus filter omits, and that no gate
@@ -268,7 +283,7 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     );
     let macros =
         "../benches/tool/entry.rs: a macro of a file outside the source root can declare a module";
-    let rows: [(&[(&str, &str)], &str); 20] = [
+    let rows: [(&[(&str, &str)], &str); 22] = [
         (
             &[(ENTRY, &ghost)],
             "../benches/tool/entry.rs:2:5: module ghost names no file outside the source root",
@@ -279,6 +294,7 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
         ),
         (&[(ENTRY, &opaque)], macros),
         (&[(ENTRY, &hidden)], macros),
+        (&[(ENTRY, &defined)], macros),
         (
             &[(ENTRY, &climbs), ("crates/app/src/loose.rs", &loose)],
             "../benches/tool/entry.rs: a file outside the source root holds an include, of loose.rs",
@@ -314,6 +330,10 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
         (
             &[("crates/app/src/bin/tool.rs", rooted)],
             "bin/tool.rs:2:5: an inline module of a file under the source root takes its children from outside it",
+        ),
+        (
+            &[("crates/app/src/part.rs", below)],
+            "part.rs:3:9: an inline module of a file under the source root takes its children from outside it",
         ),
         (
             &[(ENTRY, &both)],
@@ -390,15 +410,26 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     );
     // Under a `test` gate the same declaration is the followed file's own
     // test module, which the corpus filter omits as it does under the root:
-    // a reader that ended at every omitted key would refuse it.
+    // a reader that ended at every omitted key would refuse it, and one that
+    // followed the declarations of the omitted file would end at its
+    // child, which the filter omits and no gate of its own holds out.
     let gated_tests = format!("{}#[cfg(test)]\nmod tests;\n", raises("entry"));
+    let helped = format!("{}mod helper;\n", raises("tests"));
     let root = workspace(&[
         (ENTRY, &gated_tests),
-        ("crates/app/benches/tool/tests.rs", &omitted),
+        ("crates/app/benches/tool/tests.rs", &helped),
+        ("crates/app/benches/tool/tests/helper.rs", &omitted),
     ]);
     let gated_end = refusal(&root);
     fs::remove_dir_all(&root).unwrap();
     assert_eq!(gated_end, None);
+    // A declaration that no build compiles is not followed: a reader that
+    // followed it would end at a module with no file.
+    let unbuilt = format!("{}#[cfg(any())]\nmod ghost;\n", raises("entry"));
+    let root = workspace(&[(ENTRY, &unbuilt)]);
+    let unbuilt_end = refusal(&root);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(unbuilt_end, None);
     let root = workspace(&[]);
     let (far, held) = (root.join(FAR), root.join("crates/other/held.rs"));
     fs::rename(&far, &held).unwrap();
@@ -438,6 +469,26 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
         package,
         Some(format!(
             "{app}: a symbolic link on the way to the source root"
+        ))
+    );
+    // A link at the first directory below the workspace's root, which a key
+    // to a file at that root does not name either: the compiler reads the
+    // file beside the link's target. A reader that held the directories
+    // from the second on returns a corpus with the file at the root.
+    let top = raises("top");
+    let to_root = "#[path = \"../../../../top.rs\"]\nmod top;\n";
+    let root = workspace(&[("crates/app/src/bin/tool.rs", to_root), ("top.rs", &top)]);
+    let (crates, aside) = (root.join("crates"), root.join("aside/crates"));
+    fs::create_dir(root.join("aside")).unwrap();
+    fs::rename(&crates, &aside).unwrap();
+    symlink(&aside, &crates).unwrap();
+    let first = refusal(&root);
+    fs::remove_dir_all(&root).unwrap();
+    let crates = crates.display();
+    assert_eq!(
+        first,
+        Some(format!(
+            "{crates}: a symbolic link on the way to the source root"
         ))
     );
 }
