@@ -11,7 +11,9 @@
  * reset handshake and the admin queue. The first word of the command line
  * names how the stand-in answers and so which error path the probe takes;
  * the second is the number of resets the device takes, and a reset beyond
- * that number gets no answer.
+ * that number gets no answer. A third word, `mute`, makes the device answer
+ * no register read once the admin queue's address is written: the driver's
+ * reset reads the device's state first, so it writes no second reset.
  *
  * The device holds an address from the driver's write of it until a reset
  * the device takes, and lets go of it nowhere else. The program prints, one
@@ -111,8 +113,15 @@ struct device {
 	bool resetting;
 	/* A reset the device gave no answer to, until the driver takes the request back. */
 	bool ignoring;
-	/* The last read request the device answered. */
+	/* The last read request the device took, answered or not. */
 	uint32_t answered;
+	/* The device answers no register read once the admin queue's address is written. */
+	bool mute;
+	/*
+	 * The response address of a read request the device took and did not
+	 * answer, zero where it holds none.
+	 */
+	uint64_t unanswered;
 	/* The admin commands the device has taken since its last reset. */
 	uint32_t taken;
 	/* The device completes no command it takes from here on. */
@@ -175,7 +184,9 @@ static bool reserved(uint64_t address)
 /*
  * The addresses the device holds, zero where it holds none: the submission
  * queue's, the completion queue's, the event queue's, the read response's,
- * the host information's and the debug area's.
+ * the host information's and the debug area's. The device holds the read
+ * response's by its register and, where the driver cleared that, by a
+ * request it took and did not answer.
  */
 static void held(const struct device *d, uint64_t out[HELD])
 {
@@ -183,6 +194,9 @@ static void held(const struct device *d, uint64_t out[HELD])
 	out[1] = address(d, REG_ACQ_BASE);
 	out[2] = address(d, REG_AENQ_BASE);
 	out[3] = address(d, REG_MMIO_RESP);
+	if (out[3] == 0) {
+		out[3] = d->unanswered;
+	}
 	out[4] = d->host_info;
 	out[5] = d->debug_area;
 }
@@ -272,6 +286,7 @@ static void reset(struct device *d)
 		d->debug_area = 0;
 		d->taken = 0;
 		d->quiet = false;
+		d->unanswered = 0;
 		d->resetting = true;
 		store(d, REG_DEV_STS, DEV_STS_READY | DEV_STS_RESET_IN_PROGRESS);
 	} else if (!asked && d->resetting) {
@@ -287,6 +302,12 @@ static void reset(struct device *d)
  * and a request number in its low half, and the device writes the register,
  * its value and then the number to the response buffer, whose number the
  * driver polls.
+ *
+ * A mute device takes a request that comes behind the driver's write of the
+ * admin queue's address and writes no response. It holds the address the
+ * response would go to until a reset it takes: the driver's timeout takes
+ * no request back, and a later write of the address register does not reach
+ * a request the device took before.
  */
 static void read_less(struct device *d)
 {
@@ -299,6 +320,10 @@ static void read_less(struct device *d)
 		return;
 	}
 	d->answered = request;
+	if (d->mute && address(d, REG_AQ_BASE) != 0) {
+		d->unanswered = (uint64_t)(uintptr_t)response;
+		return;
+	}
 	value = reg <= PAGE - sizeof(value) ? load(d, reg) : 0;
 	memcpy(response + 2, &reg, sizeof(reg));
 	memcpy(response + 4, &value, sizeof(value));
@@ -451,9 +476,14 @@ int main(int argc, char **argv)
 	pthread_t thread;
 	int rc;
 
-	if (argc != 3) {
-		return refused("usage: silent|no-queues|no-rss|no-debug-area-answer|no-event-queue RESETS");
+	if (argc != 3 && argc != 4) {
+		return refused(
+			"usage: silent|no-queues|no-rss|no-debug-area-answer|no-event-queue RESETS [mute]");
 	}
+	if (argc == 4 && strcmp(argv[3], "mute") != 0) {
+		return refused("the third word is not mute");
+	}
+	device.mute = argc == 4;
 	if (strcmp(argv[1], "no-queues") == 0) {
 		device.admin = ADMIN_NO_QUEUES;
 	} else if (strcmp(argv[1], "no-rss") == 0) {

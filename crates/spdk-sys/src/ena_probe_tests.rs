@@ -23,7 +23,7 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::string::{String, ToString};
+use std::string::String;
 
 use crate::registry_tests::linked;
 use crate::{COMMIT_PATCHES, INSTALL_PATCHES};
@@ -49,17 +49,19 @@ struct Reading {
     reserved_behind_the_reset: u32,
 }
 
-/// Runs the program at `binary` over the stand-in `stand_in`, whose device
-/// takes `resets` resets, and returns its reading.
-fn reading(binary: &Path, stand_in: &str, resets: u32) -> Reading {
+/// Runs the program at `binary` over the stand-in `stand_in` with the words
+/// `answer`, which state how its device meets a second reset, and returns
+/// its reading.
+fn reading(binary: &Path, stand_in: &str, answer: &[&str]) -> Reading {
     let run = Command::new(binary)
-        .args([stand_in, &resets.to_string()])
+        .arg(stand_in)
+        .args(answer)
         .output()
         .unwrap();
     let printed = String::from_utf8(run.stdout).unwrap();
     assert!(
         run.status.success(),
-        "{stand_in}, {resets} of the two resets taken: {:?}: {printed}{}",
+        "{stand_in} {answer:?}: {:?}: {printed}{}",
         run.status,
         String::from_utf8_lossy(&run.stderr)
     );
@@ -82,13 +84,16 @@ fn reading(binary: &Path, stand_in: &str, resets: u32) -> Reading {
 
 /// One error path of the probe: the stand-in that takes the probe there, the
 /// error the path returns, and the addresses the device holds at the return
-/// where it took the reset ahead of the frees (`held`) and where it gave
-/// that reset no answer (`kept`). `held` is also, either way, the count of
-/// the zones the device held at the last reset it took that the path leaves
-/// reserved: the read response's alone, on a path that does not free it. At
-/// the reset that opens the probe the device holds that address and no
-/// other, and where it took the second reset the one address it still holds
-/// is that one.
+/// where it took the reset ahead of the frees (`held`) and where it took no
+/// second reset (`kept`).
+///
+/// `held` is the read response's address alone, on a path that does not
+/// free its zone, and is so also the count of the zones the device held at
+/// the reset it took that the path leaves reserved. `kept` is every address
+/// the driver wrote, the read response's among them on every path: that
+/// zone is freed only behind a reset that completed. The device holds it
+/// from ahead of the reset that opens the probe, so where it took no second
+/// reset, the one zone it held at the last reset it took is reserved.
 struct Row {
     stand_in: &'static str,
     error: i32,
@@ -137,7 +142,7 @@ const ROWS: [Row; 5] = [
         stand_in: "silent",
         error: -19,
         held: 0,
-        kept: 4,
+        kept: 5,
     },
     Row {
         stand_in: "no-queues",
@@ -161,7 +166,7 @@ const ROWS: [Row; 5] = [
         stand_in: "no-event-queue",
         error: -12,
         held: 0,
-        kept: 2,
+        kept: 3,
     },
 ];
 
@@ -170,10 +175,18 @@ const ROWS: [Row; 5] = [
 /// reserved zone: the reset stands ahead of the frees. Where the device
 /// takes the reset, it holds no address of freed memory at the probe's
 /// return, and each zone it held at the reset is freed but the read
-/// response's on the two paths that leave it allocated. Where the device
-/// gives the reset no answer, it still holds every address and the driver
-/// has freed none of that memory. Either way the probe returns the path's
-/// own error.
+/// response's on the paths that leave it allocated. Where the device gives
+/// the reset no answer, it still holds every address and the driver has
+/// freed none of that memory, the read response among it.
+///
+/// The third answer is the device that answers no register read behind the
+/// driver's write of the admin queue's address. The driver's reset reads
+/// the device's state first, so it writes no second reset, and the device
+/// holds the read response's address by the request it took and did not
+/// answer, whatever the driver writes to the address register behind that.
+/// The driver has freed nothing the device holds there either.
+///
+/// Under each answer the probe returns the path's own error.
 ///
 /// A driver that writes no reset on a path, or frees ahead of the reset,
 /// reads as freed addresses the device holds. One that frees behind a reset
@@ -183,7 +196,10 @@ const ROWS: [Row; 5] = [
 /// reads as zones still reserved at the return. One that frees the host
 /// information or the debug area where its command ran into the timeout,
 /// ahead of the reset, reads as a freed address the device holds: the
-/// device took the command.
+/// device took the command. One that frees the read response behind a
+/// reset that did not complete reads as that zone freed where the device
+/// holds its address by a request it did not answer, and as that zone not
+/// reserved where the device gave the reset no answer.
 #[test]
 fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
     if INSTALL_PATCHES != Some(COMMIT_PATCHES) {
@@ -196,19 +212,23 @@ fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
     }
     let binary = linked("ena_probe.o", "ena-probe", None);
     for row in ROWS {
-        for (resets, held) in [(2, row.held), (1, row.kept)] {
+        for (answer, seen, taken, held, reserved) in [
+            (&["2"][..], 2, 2, row.held, row.held),
+            (&["1"][..], 2, 1, row.kept, 1),
+            (&["2", "mute"][..], 1, 1, row.kept, 1),
+        ] {
             assert_eq!(
-                reading(&binary, row.stand_in, resets),
+                reading(&binary, row.stand_in, answer),
                 Reading {
                     probe: row.error,
-                    resets_seen: 2,
-                    resets_taken: resets,
+                    resets_seen: seen,
+                    resets_taken: taken,
                     freed_at_a_reset: 0,
                     held_at_the_return: held,
                     freed_at_the_return: 0,
-                    reserved_behind_the_reset: row.held,
+                    reserved_behind_the_reset: reserved,
                 },
-                "the stand-in {} whose device takes {resets} of the two resets",
+                "the stand-in {} with the words {answer:?}",
                 row.stand_in
             );
         }
