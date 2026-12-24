@@ -300,6 +300,7 @@ pub struct Tenure<'a, P: Platform, D> {
     pub(super) named: Option<Read<ShardRecord>>,
 }
 
+/// `Enrollment::read` carries the version committed by the acknowledged shard write.
 #[derive(Debug, Clone)]
 pub(crate) struct Enrollment(Enrolled);
 
@@ -1546,10 +1547,8 @@ fn split(refused: &restart::Refused) -> Exit {
 ///
 /// - a deposing or superseding record, and a coverage page a later tenure fenced, end `Deposed`;
 /// - a failed record read and a step-1 record of the restart rerun as `Rerun(Records)`;
-/// - the coverage refusals that recur on every rerun park as `Refused`, the page cap that the record checks refuse
-///   ahead of the bump among them;
-/// - every other refusal ends the incarnation as `Rerun(Unactivated)`, and the next role read finds the record's
-///   current `E`.
+/// - the coverage refusals that recur on every rerun park as `Refused`. A `PageCap` refusal in the pre-bump record
+///   checks parks as `Refused`.
 pub(super) fn fresh_exit(refused: &fresh::Refused, volume: VolumeId) -> Exit {
     if let Some(retirement) = refused.retirement(volume) {
         return Exit::Retire(retirement.target);
@@ -1569,6 +1568,7 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
         F::Retention { original, .. } => fresh_class(original, outer),
         F::Deposed | F::Superseded => Exit::Deposed,
         F::Records(_) | F::Restart | F::Reach(_) => Exit::Rerun(Rerun::Records),
+        F::PastLimit(_) => Exit::Refused(Refusal::Fresh(outer.clone())),
         F::Fence(withdraw) => fenced(FenceRefused::Fence(*withdraw)),
         F::Fencing(refusal) => fenced(FenceRefused::Fencing(*refusal)),
         // The page cap the record checks refused is the fence's `PageCap` ahead of the bump, and parks as it does.
@@ -1632,6 +1632,7 @@ pub(crate) fn single_exit(
             Coverage::Sequence => rerun,
         },
         C::Volume(_)
+        | C::PastLimit(_)
         | C::Exhausted(_)
         | C::SuffixOnly
         | C::Origin
