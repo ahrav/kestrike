@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::capture::{self, Halt};
 use crate::cli::Retire;
 use crate::state::{Root, State};
-use crate::{build, instance, signal, snapshot, state};
+use crate::{build, file, instance, signal, snapshot, state};
 
 /// All root listings succeeded, or `campaign dispose` exited 0.
 pub const EXIT_DONE: u8 = 0;
@@ -51,7 +51,9 @@ struct Moved {
 /// parser, when `state.json` names no copy, when the copy names `build`,
 /// or when [`build::verify_recorded`] returns an error.
 fn moved(dir: &Path, build: &str, instance: &str) -> Result<Moved, String> {
-    let state = state::load(dir)?;
+    file::existing_private_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let state =
+        state::stored(dir)?.ok_or_else(|| format!("{} is missing", state::path(dir).display()))?;
     let digest = state
         .assignment
         .as_deref()
@@ -157,14 +159,22 @@ fn listed(moved: &Moved) -> (Value, bool) {
         .map(|(campaign, root)| {
             let dir = state::roots(&moved.dir).join(campaign);
             let listing = snapshot::confirmed(&dir)
-                .and_then(|confirmed| snapshot::listing(&program, &dir, confirmed, Halt::OnStop));
+                .and_then(|confirmed| snapshot::listing(&program, &dir, confirmed, Halt::OnStop))
+                .and_then(|(_, listing)| {
+                    let shaped =
+                        listing["findings"].is_array() && listing["release_blockers"].is_array();
+                    shaped.then_some(listing).ok_or_else(|| {
+                        "campaign findings printed no findings and release_blockers arrays"
+                            .to_owned()
+                    })
+                });
             let mut row = json!({
                 "campaign": campaign,
                 "confirmation": root.confirmation.name(),
                 "pending": root.pending,
             });
             match listing {
-                Ok((_, listing)) => row["listing"] = listing,
+                Ok(listing) => row["listing"] = listing,
                 Err(error) => {
                     complete = false;
                     row["error"] = json!(error);

@@ -191,21 +191,27 @@ fn check(state: &State) -> Result<(), String> {
     Ok(())
 }
 
-pub fn load(state: &Path) -> Result<State, String> {
+/// `stored` returns `Ok(None)` when `state.json` is absent and
+/// `Ok(Some(state))` when the decoded `State` passes `check`.
+pub fn stored(state: &Path) -> Result<Option<State>, String> {
     let path = path(state);
     match crate::file::read(&path, BOUND) {
-        Ok(None) => Ok(State {
-            format: 1,
-            ..State::default()
-        }),
+        Ok(None) => Ok(None),
         Ok(Some(bytes)) => {
             let loaded: State = serde_json::from_slice(&bytes)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             check(&loaded).map_err(|error| format!("{}: {error}", path.display()))?;
-            Ok(loaded)
+            Ok(Some(loaded))
         }
         Err(error) => Err(format!("{}: {error}", path.display())),
     }
+}
+
+pub fn load(state: &Path) -> Result<State, String> {
+    Ok(stored(state)?.unwrap_or(State {
+        format: 1,
+        ..State::default()
+    }))
 }
 
 /// Replaces `state.json` with `value`, refusing an encoding past

@@ -99,25 +99,31 @@ publisher. A usage error exits 64.
 retire lists or resolves the findings of the roots of build ID that
 this instance created, other than the current root and a root marked
 deleting, while the runner keeps running. Both forms take no lock of
-the state directory. They read the instance id, state.json and the
+the state directory. They check that the state directory is private to
+this user, read the instance id, state.json and the
 stored copy of the assignment that state.json names, and check the
 build's record, archive and binary; they exit 2, with one line on
-standard error and nothing written, when one of these fails, when
+standard error and no disposition written, when one of these fails, when
 state.json names no copy, or when the copy names build ID, so the host
 has not moved to another build. Without --root, retire prints those
 roots, each with its confirmation, its pending flag and the listing
 its build's `campaign findings` printed, and writes nothing; it exits
-0, or 1 when the listing of a root failed, which names that root with
-the error. With --root CAMPAIGN --finding FINDING, retire exits 2
+0, 1 when the listing of a root failed, which names that root with
+the error, or 2 when the document could not be written to standard
+output. With --root CAMPAIGN --finding FINDING, retire exits 2
 unless CAMPAIGN is one of those roots; it then runs the build's
 `campaign dispose` once on that root's confirm/state, with the
 disposition resolved and the evidence `the assignment moved to build`
 followed by the build the copy names, and passes on both output
-streams. It exits 0 when dispose exited 0, 12 when dispose refused the
+streams of a dispose that exited by itself. It exits 0 when dispose
+exited 0, 12 when dispose refused the
 call (its exit 2), 13 when another process holds the lock of
-confirm/state (3), 14 when dispose holds (4), and 10, with a line that
+confirm/state (3), 14 when dispose holds (4), ahead of its write or
+behind it, and 10, with a line that
 names the cause, when dispose ended in any other way, so the outcome
-of the write is unknown. A usage error of retire exits 64.
+of the write is unknown; where retire ended dispose at its wait or a
+stop, or gave up on its output, it prints that line alone. A usage
+error of retire exits 64.
 
 SIM_HOST_METADATA=HOST:PORT names the instance metadata service; unset, it
 is 169.254.169.254:80. A simulation host leaves it unset.

@@ -72,9 +72,7 @@ impl Fixture {
         );
         let program = build::campaign(&state, &build);
         std::fs::create_dir_all(build::archive(&state, &build)).expect("the build's directory");
-        std::fs::write(&program, &script).expect("the stand-in campaign");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-            .expect("its mode");
+        crate::file::script(&program, &script);
         std::fs::write(build::archive(&state, &build).join("build"), record)
             .expect("the build record");
         let recorded = json!({"format": 1, "commit": "c".repeat(40), "build": build,
@@ -228,11 +226,18 @@ fn a_root_of_another_instance_is_neither_listed_nor_disposed() {
     fixture.confirm_state(&foreign);
     let (ended, out, _) = fixture.run(None);
     assert_eq!(ended, Ok(0));
+    let document: Value = serde_json::from_str(&out).expect("the document parses");
     assert_eq!(
-        listed_campaigns(&out),
-        [key('b', INSTANCE)],
+        document["roots"],
+        json!([{"campaign": key('b', INSTANCE), "confirmation": "idle", "pending": false,
+                "listing": {"findings": [], "release_blockers": []}}]),
         "a listing that names the root of {ELSEWHERE} would offer a root this instance did \
-         not create"
+         not create, and a root with no confirm state and no confirmed line holds no finding"
+    );
+    assert_eq!(
+        fixture.started(),
+        Vec::<String>::new(),
+        "a root with no confirm state starts no findings child"
     );
     let (ended, out, _) = fixture.run(Some((&foreign, "f1")));
     let refusal = ended.expect_err("a root recorded under another instance id");
@@ -413,7 +418,7 @@ fn a_state_without_its_current_member_is_refused_and_a_null_current_lists_the_bu
     refused(
         &fixture,
         &key('1', INSTANCE),
-        "current",
+        "missing field `current`",
         "an absent current is read as null, so the current root passes for an old one",
     );
     fixture.remove();
@@ -616,4 +621,142 @@ fn each_end_of_dispose_gives_its_exit_and_both_streams_are_passed_on() {
         assert_eq!(fixture.started(), [call], "{end}: dispose starts once");
         fixture.remove();
     }
+}
+
+#[test]
+fn a_dispose_that_cannot_start_exits_10_and_names_the_failed_start() {
+    let fixture = Fixture::new("retire-no-start", NO_FINDINGS);
+    let campaign = key('1', INSTANCE);
+    fixture.record(
+        Some(&fixture.copy),
+        None,
+        &[root('1', INSTANCE, &fixture.build)],
+    );
+    fixture.confirm_state(&campaign);
+    let program = build::campaign(&fixture.state, &fixture.build);
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644))
+        .expect("no execute bit");
+    let (ended, out, err) = fixture.run(Some((&campaign, "f1")));
+    assert_eq!(
+        ended,
+        Ok(10),
+        "a refusal with exit 2 would say that the build's files failed their check"
+    );
+    assert_eq!(out, "");
+    assert!(
+        err.starts_with("sim-host retire: campaign dispose did not start: ")
+            && err.ends_with("; the outcome of the write is unknown\n")
+            && err.lines().count() == 1,
+        "one line names the failed start: {err}"
+    );
+    assert_eq!(fixture.started(), Vec::<String>::new());
+    fixture.remove();
+}
+
+#[test]
+fn a_root_whose_confirmed_lines_have_no_confirm_state_is_named_with_the_count() {
+    let fixture = Fixture::new("retire-count", NO_FINDINGS);
+    let campaign = key('1', INSTANCE);
+    fixture.record(
+        Some(&fixture.copy),
+        None,
+        &[root('1', INSTANCE, &fixture.build)],
+    );
+    let confirm = fixture.state.join("roots").join(&campaign).join("confirm");
+    std::fs::create_dir_all(&confirm).expect("the root's confirm directory");
+    std::fs::write(confirm.join("confirmed"), "2").expect("a count of two lines");
+    let (ended, out, _) = fixture.run(None);
+    assert_eq!(
+        ended,
+        Ok(1),
+        "an exit 0 would report a root as holding no finding whose confirm state is lost"
+    );
+    let document: Value = serde_json::from_str(&out).expect("the document parses");
+    let error = format!(
+        "{} is missing and confirm counts 2 lines",
+        confirm.join("state").display()
+    );
+    assert_eq!(
+        document["roots"],
+        json!([{"campaign": campaign, "confirmation": "idle", "pending": false,
+                "error": error}]),
+        "a count read as 0 would give the root the listing of no finding"
+    );
+    assert_eq!(fixture.started(), Vec::<String>::new());
+    fixture.remove();
+}
+
+#[test]
+fn a_listing_without_its_two_arrays_is_an_error_of_its_root() {
+    let (bare, null) = ("1".repeat(32), "2".repeat(32));
+    let listing = r#"{"findings":[{"id":"f1","resolved":true}],"release_blockers":[]}"#;
+    let body = format!(
+        "case \"$3\" in *{bare}*) echo '{{}}';; \
+         *{null}*) echo '{{\"findings\":null,\"release_blockers\":[]}}';; \
+         *) echo '{listing}';; esac"
+    );
+    let fixture = Fixture::new("retire-shape", &body);
+    let roots = ['1', '2', '3'].map(|digit| root(digit, INSTANCE, &fixture.build));
+    fixture.record(Some(&fixture.copy), None, &roots);
+    for digit in ['1', '2', '3'] {
+        fixture.confirm_state(&key(digit, INSTANCE));
+    }
+    let (ended, out, _) = fixture.run(None);
+    assert_eq!(
+        ended,
+        Ok(1),
+        "an exit 0 would pass a document without findings for a listing of no finding"
+    );
+    let document: Value = serde_json::from_str(&out).expect("the document parses");
+    let error = "campaign findings printed no findings and release_blockers arrays";
+    let row = |digit: char| json!({"campaign": key(digit, INSTANCE), "confirmation": "idle", "pending": false});
+    let (mut first, mut second, mut third) = (row('1'), row('2'), row('3'));
+    first["error"] = json!(error);
+    second["error"] = json!(error);
+    third["listing"] = serde_json::from_str(listing).expect("the valid listing");
+    assert_eq!(document["roots"], json!([first, second, third]));
+    fixture.remove();
+}
+
+#[test]
+fn a_state_directory_that_others_can_write_is_refused_and_starts_no_child() {
+    let fixture = Fixture::new("retire-shared", NO_FINDINGS);
+    let campaign = key('1', INSTANCE);
+    fixture.record(
+        Some(&fixture.copy),
+        None,
+        &[root('1', INSTANCE, &fixture.build)],
+    );
+    fixture.confirm_state(&campaign);
+    let (ended, _, _) = fixture.run(None);
+    assert_eq!(ended, Ok(0), "the fixture passes every other check");
+    let listed = fixture.started();
+    std::fs::set_permissions(&fixture.state, std::fs::Permissions::from_mode(0o770))
+        .expect("a group-writable state directory");
+    refused(
+        &fixture,
+        &campaign,
+        "is writable by its group or other users",
+        "a binary under a directory that another user can write is started",
+    );
+    assert_eq!(
+        fixture.started(),
+        listed,
+        "no child starts from the shared directory"
+    );
+    fixture.remove();
+}
+
+#[test]
+fn a_directory_without_state_json_is_refused_by_the_files_path() {
+    let fixture = Fixture::new("retire-no-state", NO_FINDINGS);
+    let missing = format!("{} is missing", fixture.state.join("state.json").display());
+    refused(
+        &fixture,
+        &key('1', INSTANCE),
+        &missing,
+        "a directory that is no runner's state reads as a host with no copy in force",
+    );
+    assert_eq!(fixture.started(), Vec::<String>::new());
+    fixture.remove();
 }
