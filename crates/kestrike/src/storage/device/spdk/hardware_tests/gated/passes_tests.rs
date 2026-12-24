@@ -367,6 +367,10 @@ fn armed<T: Send>(
         "the lane's start left its hook on the tenure's thread: {tenured:?}"
     );
     let done = done.unwrap_or_else(|why| panic!("{why}: {tenured:?}"));
+    assert!(
+        device.killed.get(),
+        "the tenure ended ahead of the kill: the wire took no poll behind the client's end: {tenured:?}"
+    );
     Ran {
         tenured,
         done,
@@ -1020,12 +1024,24 @@ fn an_invalidation_under_a_held_pass_whose_lane_runs_is_acknowledged_and_stands_
         Scene::of(instant),
         |remote, seen| {
             let held = held(seen.dir, instant)?;
+            let resident = read(remote, &acts, gone)?;
             let replied = remote.call(invalidate)?.replied;
-            Ok((held, replied, answered(seen.dir, Want::Record)?))
+            let missed = read(remote, &acts, gone)?;
+            let after = answered(seen.dir, Want::Record)?;
+            Ok((held, resident, replied, missed, after))
         },
     );
-    let (held, replied, after) = ran.done;
+    let (held, resident, replied, missed, after) = ran.done;
+    assert_eq!(
+        resident,
+        Some(acts.content(gone, acts.issued(gone))),
+        "key {gone} ahead of its invalidation"
+    );
     assert_eq!(replied, Replied::Acked);
+    assert_eq!(
+        missed, None,
+        "the acknowledged invalidation removed key {gone} under the hold"
+    );
     assert!(held_at(&after, instant), "{after:?}");
     assert_eq!(
         (after.removal, after.acked),
@@ -1372,9 +1388,22 @@ fn a_hold_s_record_whose_publication_fails_is_told_once_and_tried_no_further_whi
                     // The hold stands through twenty of the owner's looks, and an ask above the answered number
                     // through twenty more.
                     std::thread::sleep(Duration::from_micros(20 * ASK_PERIOD_US));
-                    let hits = hits(remote, &acts)?;
-                    let later = ask_for(dir, &base, 1, Want::Record)?;
+                    // The ask behind the failure is a release, whose effect needs no record: the device is handed
+                    // a unit of the held pass only once the owner did what the ask wants. The hits and the count
+                    // of publications are read behind that, and behind twenty more of the owner's looks.
+                    let handed = seen.units();
+                    let later = ask_for(dir, &base, 1, Want::Release)?;
+                    let begun = Reading::now();
+                    while seen.units() == handed {
+                        if begun.elapsed() > SPAN {
+                            return Err(
+                                "the owner did not release the pass behind the failure".to_owned()
+                            );
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                     std::thread::sleep(Duration::from_micros(20 * ASK_PERIOD_US));
+                    let hits = hits(remote, &acts)?;
                     let left = Record::read(dir, &base, 1)?.ok_or("no record stands")?;
                     let tried = seen.tried.load(Ordering::Acquire);
                     Ok((asked, hits, later, left, tried))
@@ -1404,7 +1433,8 @@ fn a_hold_s_record_whose_publication_fails_is_told_once_and_tried_no_further_whi
                     asked.map(|asked| asked + 1)
                 ),
                 (ASKED, asked, Some(later)),
-                "the answer to the ask for the pass stands, and the ask behind the failure gets none: {left:?}"
+                "the answer to the ask for the pass stands, and the ask behind the failure, whose want the owner \
+                 did, gets none: {left:?}"
             );
             assert!(!hits.is_empty(), "the pattern keeps a key's first fill");
             for (key, bytes) in hits {
@@ -1416,6 +1446,53 @@ fn a_hold_s_record_whose_publication_fails_is_told_once_and_tried_no_further_whi
                 );
             }
         },
+    );
+}
+
+#[test]
+fn an_ask_for_a_pass_whose_answer_fails_its_publication_lets_one_pass_go_and_none_behind_it() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    // Over an inline lane a lane instant holds nothing, so the pass let go publishes and comes back idle while
+    // its ask stands unanswered: the answer is the tenure's first publication of its record, which fails.
+    let scene = Scene {
+        inline: true,
+        fails_from: Some(1),
+        ..Scene::of(Instant::PublishSubmitted)
+    };
+    // The case reads the store through a client of its own, opened on this thread, which holds the lock.
+    let mut store = crate::soak::gated_client(&setup.lock).unwrap();
+    let ran = armed(&setup, &mut rig, &mut doubled, scene, move |_, seen| {
+        let (client, (shard, ..)) = &mut store;
+        let mut named = || {
+            let read = client.read::<ShardRecord>(Key::Shard(*shard));
+            let read = read.map_err(|error| format!("the store's read: {error:?}"))?;
+            Ok::<_, String>(read.value().checkpoint)
+        };
+        let first = named()?.ok_or("the tenure's first Publish")?;
+        ask_for(seen.dir, &based(seen.dir), 1, Want::Pass)?;
+        let begun = Reading::now();
+        while named()? == Some(first) {
+            if begun.elapsed() > SPAN {
+                return Err("the pass let go did not publish".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The ask stands above the answered number through twenty of the owner's looks behind its pass.
+        std::thread::sleep(Duration::from_micros(20 * ASK_PERIOD_US));
+        Ok((first, named()?, seen.tried.load(Ordering::Acquire)))
+    });
+    let (first, last, tried) = ran.done;
+    assert_eq!(
+        last.map(|last| (last.session, last.capture)),
+        Some((first.session, first.capture + 1)),
+        "the ask's want is done once: one pass is let go, and none behind it while the ask stands"
+    );
+    assert_eq!(
+        tried, 1,
+        "no publication is tried behind the answer that failed"
     );
 }
 
@@ -1529,6 +1606,73 @@ fn checkpoint(capture: u32) -> NamedCheckpoint {
         capture,
         units: 1,
     }
+}
+
+#[test]
+fn a_record_s_checkpoint_states_each_member_of_the_named_checkpoint_it_is_made_from() {
+    let raw = NamedCheckpoint {
+        slot: 2,
+        session: 17,
+        capture: 9,
+        units: 3,
+    };
+    assert_eq!(
+        serde_json::to_value(Checkpoint::from(raw)).unwrap(),
+        serde_json::json!({"slot": 2, "session": 17, "capture": 9, "units": 3})
+    );
+}
+
+#[test]
+fn a_release_outside_a_hold_at_the_stage_leaves_the_idle_hold_and_frees_an_owed_pass_of_its_stage()
+{
+    let _unhooked = Unhooked;
+    let mut pass = Pass::of(Some(Instant::WalkDone)).unwrap();
+    pass.install();
+    let [first, second] = [1, 2].map(|capture| Checkpoint::from(checkpoint(capture)));
+    // Ahead of the tenure's first Publish a release holds nothing back, and an ask for a pass stands.
+    assert!(pass.wanted(Want::Release, || unreachable!()));
+    assert!(
+        !shown(Stage::Idle, 0) && !shown(Stage::WalkDone, 0),
+        "the pass of the tenure's first Publish runs free"
+    );
+    assert!(
+        !pass.wanted(Want::Pass, || Some(first)),
+        "no pass is let go ahead of the first Publish"
+    );
+    // Under the idle hold a release is done and leaves that hold in its own answer.
+    assert!(shown(Stage::Idle, 1));
+    assert!(pass.wanted(Want::Release, || unreachable!()));
+    assert!(pass.passing(None).held, "a release leaves the idle hold");
+    // Beside a pass that is owed and has not ended its walk: a second ask is done and lets none go, and a
+    // release takes the hold of that pass's stage away.
+    assert!(pass.wanted(Want::Pass, || Some(first)));
+    assert!(
+        pass.wanted(Want::Pass, || unreachable!()),
+        "an ask beside an owed pass is done"
+    );
+    assert!(pass.wanted(Want::Release, || unreachable!()));
+    assert!(
+        !pass.wanted(Want::Pass, || unreachable!()),
+        "an ask beside an owed, released pass stands"
+    );
+    assert!(
+        !shown(Stage::Idle, 1) && !shown(Stage::WalkDone, 1),
+        "the released pass holds nowhere"
+    );
+    assert!(pass.wanted(Want::Release, || unreachable!()));
+    assert!(
+        !shown(Stage::WalkDone, 1) && !pass.passing(None).reached,
+        "a release repeated beside a released pass holds it nowhere and leaves no mark of a hold"
+    );
+    // The released pass published: the idle pass is held again, and the next ask's pass holds at its stage.
+    assert!(shown(Stage::Idle, 2));
+    assert!(pass.wanted(Want::Pass, || Some(second)));
+    assert!(!shown(Stage::Idle, 2));
+    assert!(
+        shown(Stage::WalkDone, 2),
+        "the next pass holds at its stage"
+    );
+    assert!(pass.passing(None).reached);
 }
 
 /// The stages of a pass that holds at none of them, each shown beside `published`.

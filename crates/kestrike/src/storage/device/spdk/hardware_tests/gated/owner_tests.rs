@@ -2523,7 +2523,31 @@ fn a_loaded_record_s_first_write_keeps_another_writer_s_entry_at_its_name_and_th
     let planted = identity(&foreign);
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _drivers) = rig(&arena);
-    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    // Each write of the loaded record, with its form and whether the publisher refused it for the entry that
+    // stands at the record's name.
+    let returned = std::sync::Mutex::new(Vec::new());
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+        let written = put(dir, name, bytes, form);
+        if name == "cell-loaded.1" {
+            let refused = written.as_ref().is_err_and(state::replaced);
+            returned.lock().unwrap().push((form, refused));
+        }
+        written
+    };
+    let run = Run {
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        *returned.lock().unwrap(),
+        [(Put::First, true)],
+        "one first write of the loaded record, refused for the entry at its name: {tenured:?}"
+    );
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.starts_with("cell-loaded.1: ")),
+        "the start is refused for the loaded record's write: {tenured:?}"
+    );
     assert_eq!(
         identity(&foreign),
         planted,
