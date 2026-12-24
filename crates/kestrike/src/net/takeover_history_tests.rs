@@ -282,8 +282,6 @@ enum Event {
         tenure: Tenure,
         cut: CutId,
     },
-    /// `high_water` holds the client's route at the reply's admission for `Cut` and `Failed`, and at the GET's end for
-    /// every other answer.
     Read {
         n: u8,
         tenure: Tenure,
@@ -571,19 +569,16 @@ impl Event {
                 script.in_tenure(Some(*tenure));
                 script.by_client(Some(CLIENT));
                 let (key, lengths) = (KeyId(*n), (METADATA, BODY));
-                match answer {
-                    Answer::Unanswered(_) => {}
-                    Answer::Hit(..)
-                    | Answer::Unreadable(_)
-                    | Answer::Cut(..)
-                    | Answer::Failed(..)
-                    | Answer::Missing
-                    | Answer::Refused
-                    | Answer::Receipt => script.observe_next(Acceptance {
-                        high_water: *high_water,
-                        accepted: true,
-                    }),
-                }
+                let observed = Acceptance {
+                    high_water: *high_water,
+                    accepted: true,
+                };
+                let lookup = |script: &mut Script, outcome: Outcome, label| {
+                    if outcome.is_answer() {
+                        script.observe_next(observed);
+                    }
+                    script.lookup(key, outcome, label)
+                };
                 let lost = Outcome::Damaged(Failure::Lost);
                 let delivered: Option<(Label, Outcome, &[u8])> = match answer {
                     Answer::Hit(label, bytes) => Some((*label, Outcome::Complete, bytes)),
@@ -596,12 +591,12 @@ impl Event {
                     }
                     Answer::Failed(label, bytes) => Some((*label, lost, bytes)),
                     Answer::Missing => {
-                        script.lookup(key, Outcome::Missing, None);
+                        lookup(script, Outcome::Missing, None);
                         None
                     }
                     Answer::Refused | Answer::Receipt => {
                         let refused = Outcome::NoInformation(NoInformation::Refused);
-                        script.lookup(key, refused, None);
+                        lookup(script, refused, None);
                         None
                     }
                     Answer::Unanswered(decider) => {
@@ -613,12 +608,12 @@ impl Event {
                                 panic!("object {n}: an owner's reply recorded as none")
                             }
                         };
-                        script.lookup(key, Outcome::NoInformation(ended), None);
+                        lookup(script, Outcome::NoInformation(ended), None);
                         None
                     }
                 };
                 if let Some((label, outcome, bytes)) = delivered {
-                    let op = script.lookup(key, Outcome::Hit, Some(label));
+                    let op = lookup(script, Outcome::Hit, Some(label));
                     script.deliver_sized(op, key, label, lengths, outcome, bytes.to_vec());
                 }
                 script.by_client(None);
@@ -1566,7 +1561,11 @@ impl World {
         let raised = (self.routes).observe(self.shard, HolderFrame { tenure, kind });
         let expected = match kind {
             FrameKind::Ready => HighWater::Bound(tenure),
-            _ => HighWater::Candidate(tenure),
+            FrameKind::Candidate | FrameKind::Invalid => HighWater::Candidate(tenure),
+            FrameKind::Retired => HighWater::Dark {
+                generation: tenure.generation,
+                epoch: tenure.epoch,
+            },
         };
         assert_eq!(raised, Some(expected));
     }
@@ -2085,16 +2084,25 @@ fn a_get_its_client_ended_with_no_reply_is_no_read_before_a_damage_row() {
     world.damage_outside_reads();
 }
 
+fn answers_behind_damage() -> [(Answer, bool); 8] {
+    let (label, whole) = (first(1), content(1, first(1)));
+    [
+        (Answer::Hit(label, whole.clone()), true),
+        (Answer::Unreadable(label), true),
+        (Answer::Cut(label, Vec::new()), true),
+        (Answer::Failed(label, whole), true),
+        (Answer::Missing, true),
+        (Answer::Refused, true),
+        (Answer::Receipt, false),
+        (Answer::Unanswered(Decider::Wait), false),
+    ]
+}
+
 #[test]
-fn a_receipt_or_an_unanswered_get_behind_a_damage_row_is_no_second_read_and_a_refusal_is() {
+fn a_receipt_or_an_unanswered_get_behind_a_damage_row_is_no_second_read_and_an_answer_is() {
     let tenure = Tenure { g: 3, a: 10 };
     let between = "damage on unit 7 lies between two reads of one tenure";
-    let answers: [fn() -> Answer; 3] = [
-        || Answer::Receipt,
-        || Answer::Unanswered(Decider::Wait),
-        || Answer::Refused,
-    ];
-    for (kind, answer) in answers.into_iter().enumerate() {
+    for (kind, (answer, reads)) in answers_behind_damage().into_iter().enumerate() {
         let mut world = World::new(4, false);
         (world.events).extend((1..=4).map(|n| missed(n, tenure)));
         world.events.push(Event::Damaged { unit: 7 });
@@ -2102,17 +2110,17 @@ fn a_receipt_or_an_unanswered_get_behind_a_damage_row_is_no_second_read_and_a_re
             n: 1,
             tenure,
             high_water: Some(tenure),
-            answer: answer(),
+            answer,
         });
         let premise = std::panic::AssertUnwindSafe(|| world.damage_outside_reads());
         let judged = std::panic::catch_unwind(premise);
-        match kind {
-            2 => {
-                let refusal = judged.expect_err("a refusal behind the damage row is a second read");
+        match reads {
+            true => {
+                let refusal = judged.expect_err("an answer behind the damage row is a second read");
                 let said = refusal.downcast_ref::<String>().map(String::as_str);
-                assert_eq!(said, Some(between));
+                assert_eq!(said, Some(between), "answer {kind}");
             }
-            _ => assert!(judged.is_ok(), "answer {kind}: the premise passes"),
+            false => assert!(judged.is_ok(), "answer {kind}: the premise passes"),
         }
     }
 }
@@ -4941,6 +4949,7 @@ fn a_get_that_ended_with_no_byte_joins_as_no_reply_as_a_found_object_or_as_a_ref
             let dropped = matches!(answer, Answer::Unanswered(Decider::Session));
             assert!(dropped, "the unsent GET joins as no reply");
             let events = world.events.len();
+            let rows = world.history(None).rows().len();
             let high_water = world.high_water();
             let row = admitted.then(|| Surfaced::reserve(&mut world.events, high_water));
             let get = GetRecord::new(RequestId::from_wire(1), (1, &[first(1)]), c);
@@ -4956,21 +4965,32 @@ fn a_get_that_ended_with_no_byte_joins_as_no_reply_as_a_found_object_or_as_a_ref
             let found = matches!(answer, Answer::Cut(label, bytes) if *label == first(1) && bytes.is_empty());
             assert_eq!(found, admitted, "{arm}");
             assert!(unanswered || found || matches!(answer, Answer::Refused));
-            let exported = world.history(None);
-            let lookup = exported.rows().last().expect("the GET's exported row");
+            if found {
+                return;
+            }
             let no_reply = match decided_by {
                 Decider::Wait => NoInformation::TimedOut,
                 Decider::Cancel => NoInformation::Cancelled,
                 Decider::Session => NoInformation::Dropped,
                 Decider::Owner => NoInformation::Refused,
             };
-            if !found {
-                assert_eq!(
-                    (lookup.outcome, lookup.acceptance.is_some()),
-                    (Some(Outcome::NoInformation(no_reply)), replied),
-                    "{arm}: the exported lookup"
-                );
-            }
+            let exported = world.history(None);
+            let [lookup] = &exported.rows()[rows..] else {
+                panic!("{arm}: the GET left the history as no single lookup");
+            };
+            let acceptance = replied.then_some(Acceptance {
+                high_water,
+                accepted: true,
+            });
+            assert_eq!(
+                (lookup.key(), lookup.outcome, lookup.acceptance),
+                (
+                    Some(KeyId(1)),
+                    Some(Outcome::NoInformation(no_reply)),
+                    acceptance
+                ),
+                "{arm}: the exported lookup"
+            );
         });
         if replied {
             assert_eq!(violated(world.judged()), (Obligation::History, below));
@@ -5203,7 +5223,7 @@ fn a_start_sent_again_and_admitted_under_a_later_route_is_judged_at_that_route()
         assert_eq!(c.read_all(world).len(), 4);
         let mut get = c.ask(1, &[first(1)]);
         let wire = c.client.get_wire(get.id).expect("a live GET");
-        let received = c.owner.report().received;
+        let frames = c.owner.report().get_frames;
         let (mut starts, mut data) = (Vec::new(), Vec::new());
         for _ in 0..4_000 {
             if starts.len() == 2 {
@@ -5223,12 +5243,12 @@ fn a_start_sent_again_and_admitted_under_a_later_route_is_judged_at_that_route()
         }
         assert!(
             starts.len() == 2 && !data.is_empty(),
-            "premise: C sent the reply's START and DATA twice"
+            "premise: C sent its START twice and a DATA"
         );
         assert_eq!(
-            c.owner.report().received,
-            received + 1,
-            "premise: C received the GET once and sent its START again unasked"
+            c.owner.report().get_frames,
+            frames + 1,
+            "premise: C took the GET once and sent its START again unasked"
         );
         let mut admit = |world: &mut World, c: &mut Serving<'_>, start: &[u8], planted: bool| {
             c.net.borrow_mut().inject(0, start);
@@ -5419,6 +5439,39 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
             ),
         }
     }
+}
+
+#[test]
+fn an_owner_s_error_leaves_the_history_with_the_route_of_the_get_s_end() {
+    let below = "a client accepted a response tagged below its high-water";
+    let mut world = World::new(4, false);
+    let later = serve_taken(&mut world, c_host(), |world, c, _| {
+        assert_eq!(c.read_all(world).len(), 4);
+        let high_water = world.high_water();
+        let admitted = Surfaced::reserve(&mut world.events, high_water);
+        let later = world.outrank();
+        let cut_short = Fetched::Incomplete(Status::OwnerUnavailable);
+        let got = (cut_short, content(1, first(1)), Decider::Owner);
+        c.record(world, 1, &[first(1)], got, Some(admitted));
+        later
+    });
+    let history = world.history(None);
+    let receipt = history.rows().last().expect("the receipt's lookup");
+    let observed = Acceptance {
+        high_water: Some(later),
+        accepted: true,
+    };
+    assert_eq!(
+        (receipt.outcome, receipt.acceptance),
+        (
+            Some(Outcome::NoInformation(NoInformation::Refused)),
+            Some(observed)
+        )
+    );
+    let Err(Verdict::Violation(violation)) = check_clients(&history) else {
+        panic!("the history passed the client judgment");
+    };
+    assert_eq!((violation.rule, violation.op), (below, receipt.op));
 }
 
 #[test]
