@@ -762,6 +762,16 @@ fn the_capture_refuses_each_unrepresented_address_word() {
         ("inet 10.0.1.5/24 scope global ens6 eth0", "label"),
         ("inet 10.0.1.5/24 scope global ens6x", "label"),
         ("inet 10.0.1.5/24 scope global foo", "label"),
+        ("inet 10.0.1.5/33 scope global ens6", "addresses"),
+        ("inet 10.0.1.5/x scope global ens6", "addresses"),
+        ("inet 10.0.1.5 scope global ens6", "addresses"),
+        ("inet ten.0.1.5/24 scope global ens6", "addresses"),
+        ("inet default scope global ens6", "addresses"),
+        (
+            "inet 10.0.1.5/33 scope global deprecated ens6",
+            "deprecated",
+        ),
+        ("inet 10.0.1.5/33 ens6", "scope"),
     ];
     for (words, detail) in refused {
         set(&format!("3: ens6    {words}"));

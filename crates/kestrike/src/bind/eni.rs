@@ -2256,6 +2256,9 @@ fn address(line: &str, netdev: &str) -> Result<Option<String>, EniError> {
     if !global {
         return Err(EniError::Unverifiable("scope"));
     }
+    if !address.contains('/') || network(&address).is_none() {
+        return Err(malformed());
+    }
     if let Some(broadcast) = broadcast {
         let _ = write!(address, " brd {broadcast}");
     }
