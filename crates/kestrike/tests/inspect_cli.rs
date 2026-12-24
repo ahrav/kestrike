@@ -19,6 +19,13 @@ use std::time::{Duration, Instant};
 const BODY: &[u8] = include_bytes!("../src/storage/record/fixtures/body.rec");
 /// The record unit and the chunk length the fixture was written under.
 const UNIT: usize = 4096;
+const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
+  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
+  a window that starts at 0 and holds the first 32768 bytes has its two root slots read
+  exit 0: a record found, every record valid and, where the root slots are read, one whole
+  exit 1: a record failed, no record found, or the root slots read and none whole
+  exit 2: a usage, open, size, read or write error
+";
 
 #[path = "../src/scratch.rs"]
 mod scratch;
@@ -55,14 +62,9 @@ fn status(output: &Output) -> Option<i32> {
     output.status.code()
 }
 
-/// The arguments that scan `image` with the fixture's chunk length.
+/// The arguments that scan the whole of `image`.
 fn scan(image: &Path) -> Output {
-    inspect(&[
-        "--image".as_ref(),
-        image.as_os_str(),
-        "--chunk-len".as_ref(),
-        "4096".as_ref(),
-    ])
+    inspect(&["--image".as_ref(), image.as_os_str()])
 }
 
 /// A verified image at a path whose bytes are not UTF-8 is read through
@@ -88,10 +90,6 @@ fn a_non_utf8_image_path_is_read_unchanged_and_verifies() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Each documented exit class has its own case: a verified image and an empty
-/// window exit 0, a corrupted candidate exits 1, and a missing path, a
-/// directory, a character device, a range past the image's end and malformed
-/// textual arguments, each with its own message, exit 2.
 #[test]
 fn every_exit_class_is_reached_by_a_deterministic_case() {
     let dir = scratch("exits");
@@ -101,12 +99,10 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
     let empty = inspect(&[
         "--image".as_ref(),
         image.as_os_str(),
-        "--chunk-len".as_ref(),
-        "4096".as_ref(),
         "--range".as_ref(),
         "0:0".as_ref(),
     ]);
-    assert_eq!(status(&empty), Some(0), "an empty window verifies");
+    assert_eq!(status(&empty), Some(1), "an empty window holds no record");
 
     let corrupted = dir.join("corrupted.img");
     let mut bytes = golden();
@@ -135,8 +131,6 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
     let past = inspect(&[
         "--image".as_ref(),
         image.as_os_str(),
-        "--chunk-len".as_ref(),
-        "4096".as_ref(),
         "--range".as_ref(),
         "0:8192".as_ref(),
     ]);
@@ -148,18 +142,11 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
     );
     let non_utf8 = OsStr::from_bytes(b"\xff");
     for args in [
-        vec!["--image".as_ref(), image.as_os_str()],
+        vec![],
+        vec!["--range".as_ref(), "0:0".as_ref()],
         vec![
             "--image".as_ref(),
             image.as_os_str(),
-            "--chunk-len".as_ref(),
-            non_utf8,
-        ],
-        vec![
-            "--image".as_ref(),
-            image.as_os_str(),
-            "--chunk-len".as_ref(),
-            "4096".as_ref(),
             "--range".as_ref(),
             non_utf8,
         ],
@@ -167,7 +154,7 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
             "--image".as_ref(),
             image.as_os_str(),
             "--chunk-len".as_ref(),
-            "four".as_ref(),
+            "4096".as_ref(),
         ],
         vec![non_utf8, image.as_os_str()],
         vec!["--image".as_ref()],
@@ -179,8 +166,6 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
         vec![
             "--image".as_ref(),
             image.as_os_str(),
-            "--chunk-len".as_ref(),
-            "4096".as_ref(),
             "--range".as_ref(),
             range.as_ref(),
         ]
@@ -210,12 +195,7 @@ fn a_writerless_fifo_is_refused_without_blocking() {
     assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
     let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
         .env_clear()
-        .args([
-            "--image".as_ref(),
-            fifo.as_os_str(),
-            "--chunk-len".as_ref(),
-            "4096".as_ref(),
-        ])
+        .args(["--image".as_ref(), fifo.as_os_str()])
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -236,6 +216,589 @@ fn a_writerless_fifo_is_refused_without_blocking() {
         "{stderr}"
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_report_that_standard_output_refuses_exits_2_and_names_the_write() {
+    let dir = scratch("full-output");
+    let image = dir.join("golden.img");
+    fs::write(&image, golden()).unwrap();
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("premise: /dev/full opens for writing");
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .args(["--image".as_ref(), image.as_os_str()])
+        .stdout(full)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(status(&output), Some(2), "{stderr}");
+    assert!(stderr.contains(": writing the report of "), "{stderr}");
+    assert_eq!(fs::read(&image).unwrap(), golden());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
+    let dir = scratch("unwritable-output");
+    let image = dir.join("golden.img");
+    fs::write(&image, golden()).unwrap();
+    assert_eq!(
+        status(&scan(&image)),
+        Some(0),
+        "premise: the image scans to exit 0"
+    );
+    let report = dir.join("report");
+    fs::write(&report, b"").unwrap();
+    let read_only = fs::File::open(&report).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .args(["--image".as_ref(), image.as_os_str()])
+        .stdout(read_only)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        status(&output),
+        Some(2),
+        "a standard output open for reading alone: {stderr}"
+    );
+    assert!(stderr.contains(": writing the report of "), "{stderr}");
+
+    let full = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("premise: /dev/full opens for writing")
+    };
+    let absent = dir.join("absent.img");
+    let refusals: [(&str, Vec<&OsStr>); 3] = [
+        ("a usage error", vec!["--bogus".as_ref()]),
+        (
+            "an open error",
+            vec!["--image".as_ref(), absent.as_os_str()],
+        ),
+        ("a sizing error", vec!["--image".as_ref(), dir.as_os_str()]),
+    ];
+    for (name, args) in refusals {
+        let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .env_clear()
+            .args(args)
+            .stderr(full())
+            .output()
+            .unwrap();
+        assert_eq!(
+            status(&refused),
+            Some(2),
+            "{name} whose diagnostic /dev/full refuses: {refused:?}"
+        );
+        assert_eq!(refused.stdout, b"", "{name}");
+    }
+    let both = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .args(["--image".as_ref(), image.as_os_str()])
+        .stdout(full())
+        .stderr(full())
+        .output()
+        .unwrap();
+    assert_eq!(
+        status(&both),
+        Some(2),
+        "a report and its diagnostic that /dev/full refuses: {both:?}"
+    );
+
+    let many = dir.join("many.img");
+    fs::write(&many, golden().repeat(64)).unwrap();
+    let whole = scan(&many);
+    let lines = String::from_utf8_lossy(&whole.stdout);
+    let ahead = lines.find("\nscanned ").expect("a summary line");
+    assert!(
+        ahead > 8192,
+        "premise: the record lines of 64 records pass the writer's 8,192-byte buffer: {ahead}"
+    );
+    let sink = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .args(["--image".as_ref(), many.as_os_str()])
+        .stdout(full())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&sink.stderr);
+    assert_eq!(
+        status(&sink),
+        Some(2),
+        "a record line that /dev/full refuses: {stderr}"
+    );
+    assert!(stderr.contains(": writing the report of "), "{stderr}");
+    assert_eq!(fs::read(&image).unwrap(), golden());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = scratch("output-limit");
+    let image = dir.join("golden.img");
+    fs::write(&image, golden()).unwrap();
+    let report = dir.join("report");
+    let limited = |script: &str, words: &[&OsStr], out: fs::File| {
+        Command::new("/bin/sh")
+            .env_clear()
+            .current_dir(&dir)
+            .args(["-c", script, "sh"])
+            .args(words)
+            .stdout(out)
+            .output()
+            .unwrap()
+    };
+    let created = fs::File::create(&report).unwrap();
+    let premise = limited("ulimit -f 0; echo report", &[], created);
+    assert_eq!(
+        premise.status.signal(),
+        Some(libc::SIGXFSZ),
+        "premise: a write at the limit ends a process by the limit's signal: {premise:?}"
+    );
+    let words: [&OsStr; 3] = [
+        OsStr::new(env!("CARGO_BIN_EXE_kestrike-inspect")),
+        "--image".as_ref(),
+        image.as_os_str(),
+    ];
+    let opened = fs::OpenOptions::new().write(true).open(&report).unwrap();
+    let output = limited("ulimit -f 0; exec \"$@\"", &words, opened);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(status(&output), Some(2), "{output:?}");
+    assert!(stderr.contains(": writing the report of "), "{stderr}");
+    assert_eq!(fs::read(&report).unwrap(), b"");
+    let unused = fs::File::open(&report).unwrap();
+    let refused = limited("ulimit -f 0; exec \"$@\" 2>>report", &words[..1], unused);
+    assert_eq!(status(&refused), Some(2), "{refused:?}");
+    assert_eq!(fs::read(&report).unwrap(), b"");
+    assert_eq!(fs::read(&image).unwrap(), golden());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Image V represents the start of a volume: root blocks at 0 and 4,096, zeros to 32,768, then three
+/// checkpoint units, two delta blocks and three objects, each padded to whole units. The first object
+/// states a chunk length of 8,192 bytes and every other record 4,096.
+mod volume {
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::path::PathBuf;
+
+    use kestrike::storage::Crc32c;
+
+    use super::{BODY, SCAN_USAGE, UNIT, golden, inspect, scan, scratch, status};
+
+    const ROOT_A: &[u8] = include_bytes!("../src/sim/fixtures/root-empty-range-v8004.block");
+    const ROOT_B: &[u8] = include_bytes!("../src/sim/fixtures/root-one-block-range-v8004.block");
+    const CHECKPOINT: &[u8] = include_bytes!("../src/storage/recovery/fixtures/checkpoint-1.slot");
+    const DELTA: &[u8] = include_bytes!("../src/storage/recovery/fixtures/delta-1.blocks");
+    const MIXED: &[u8] = include_bytes!("../src/storage/record/fixtures/mixed.rec");
+    const BOUNDARY: &[u8] = include_bytes!("../src/storage/record/fixtures/boundary.rec");
+
+    /// `ROOTS` measures the root area's length in bytes.
+    const ROOTS: usize = 32_768;
+    /// Each tuple lists the record offset, chunk length, and record kind, in that order.
+    const RECORDS: [(usize, u32, &str); 8] = [
+        (ROOTS, 4096, "checkpoint-unit"),
+        (ROOTS + UNIT, 4096, "checkpoint-unit"),
+        (ROOTS + 2 * UNIT, 4096, "checkpoint-unit"),
+        (ROOTS + 3 * UNIT, 4096, "delta-block"),
+        (ROOTS + 4 * UNIT, 4096, "delta-block"),
+        (ROOTS + 5 * UNIT, 8192, "object"),
+        (ROOTS + 6 * UNIT, 4096, "object"),
+        (ROOTS + 8 * UNIT, 4096, "object"),
+    ];
+
+    fn body_at_8192() -> Vec<u8> {
+        let mut record = BODY.to_vec();
+        record[80..84].copy_from_slice(&8192u32.to_le_bytes());
+        record[12..16].fill(0);
+        let crc = Crc32c::detect().checksum(&record[..116]);
+        record[12..16].copy_from_slice(&crc.to_le_bytes());
+        record
+    }
+
+    fn image_v() -> Vec<u8> {
+        let mut image = [ROOT_A, ROOT_B].concat();
+        image.resize(ROOTS, 0);
+        for part in [CHECKPOINT, DELTA, &body_at_8192(), MIXED, BOUNDARY] {
+            image.extend_from_slice(part);
+            image.resize(image.len().next_multiple_of(UNIT), 0);
+        }
+        assert_eq!(
+            image.len(),
+            ROOTS + 10 * UNIT,
+            "premise: the fixtures fill ten units"
+        );
+        image
+    }
+
+    fn written(name: &str, bytes: &[u8]) -> (PathBuf, PathBuf) {
+        let dir = scratch(&format!("volume-{name}"));
+        let image = dir.join("volume.img");
+        fs::write(&image, bytes).unwrap();
+        (dir, image)
+    }
+
+    fn word<'a>(line: &'a str, label: &str) -> &'a str {
+        let (_, rest) = line
+            .split_once(&format!(" {label} "))
+            .unwrap_or_else(|| panic!("no {label} in {line}"));
+        rest.split(' ').next().unwrap()
+    }
+
+    fn records(stdout: &str) -> Vec<&str> {
+        stdout
+            .lines()
+            .filter(|line| line.starts_with("record at "))
+            .collect()
+    }
+
+    const MIXED_AT: usize = ROOTS + 6 * UNIT;
+    const WHOLE_ROOTS: &str = "roots: slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3; \
+         slot B at 4096 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3";
+    const NO_ROOTS: &str = "roots: slot A at 0 not whole (invalid); \
+         no slot B: no block from 4096 to 16384 records its offset as its unit";
+    const UNREAD_ROOTS: &str = "roots: not read: the window leaves out bytes of [0, 32768)";
+
+    fn scanned(name: &str, bytes: &[u8], range: Option<&str>) -> (Option<i32>, String) {
+        let (dir, image) = written(name, bytes);
+        let mut args: Vec<&OsStr> = vec!["--image".as_ref(), image.as_os_str()];
+        if let Some(range) = range {
+            args.extend::<[&OsStr; 2]>(["--range".as_ref(), range.as_ref()]);
+        }
+        let output = inspect(&args);
+        assert_eq!(
+            fs::read(&image).unwrap(),
+            bytes,
+            "the image keeps its bytes"
+        );
+        let _ = fs::remove_dir_all(&dir);
+        (status(&output), String::from_utf8(output.stdout).unwrap())
+    }
+
+    fn closing(stdout: &str) -> Vec<&str> {
+        stdout
+            .lines()
+            .skip(1)
+            .skip_while(|line| line.starts_with("record at "))
+            .collect()
+    }
+
+    fn assert_closing(stdout: &str, summary: &str, roots: &str) {
+        assert_closing_labels(
+            stdout,
+            summary,
+            roots,
+            &["unseen:", "authority:", "mapper:"],
+        );
+    }
+
+    fn assert_closing_labels(stdout: &str, summary: &str, roots: &str, labels: &[&str]) {
+        let closing = closing(stdout);
+        assert_eq!(closing[..2], [summary, roots], "{stdout}");
+        let seen: Vec<&str> = closing[2..]
+            .iter()
+            .map(|line| line.split(' ').next().unwrap())
+            .collect();
+        assert_eq!(seen, labels, "{stdout}");
+    }
+
+    #[test]
+    fn a_usage_error_prints_what_the_scan_reads_and_what_each_exit_shows() {
+        let refused = inspect(&[]);
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            format!("kestrike-inspect: --image is required; {SCAN_USAGE}")
+        );
+        assert_eq!(refused.stdout, b"");
+        assert_eq!(status(&refused), Some(2));
+    }
+
+    #[test]
+    fn each_exit_the_usage_states_is_the_status_of_a_scan_it_describes() {
+        let refused = inspect(&[]);
+        let usage = String::from_utf8_lossy(&refused.stderr);
+        let stated: Vec<&str> = usage
+            .lines()
+            .filter(|line| line.starts_with("  exit "))
+            .collect();
+        assert_eq!(
+            stated,
+            [
+                "  exit 0: a record found, every record valid and, where the root slots are read, one whole",
+                "  exit 1: a record failed, no record found, or the root slots read and none whole",
+                "  exit 2: a usage, open, size, read or write error",
+            ]
+        );
+
+        let whole = image_v();
+        let mut failed = image_v();
+        failed[ROOTS + 9 * UNIT] ^= 0xff;
+        let mut rootless = image_v();
+        rootless[..ROOTS].fill(0);
+        let cases: [(&str, &[u8], Option<i32>); 5] = [
+            (
+                "a record found, every record valid, one root slot whole",
+                &whole,
+                Some(0),
+            ),
+            (
+                "a record found and valid, the root slots not read",
+                &golden(),
+                Some(0),
+            ),
+            ("a record failed", &failed, Some(1)),
+            ("no record found", &vec![0; ROOTS + UNIT], Some(1)),
+            ("the root slots read and none whole", &rootless, Some(1)),
+        ];
+        for (name, image, expected) in cases {
+            let (status, stdout) = scanned("stated-exit", image, None);
+            assert_eq!(status, expected, "{name}: {stdout}");
+        }
+
+        assert_eq!(status(&refused), Some(2), "a usage error");
+        let dir = scratch("volume-stated-exit-2");
+        for path in [dir.join("absent.img"), dir.clone()] {
+            assert_eq!(
+                status(&scan(&path)),
+                Some(2),
+                "an open or size error: {path:?}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_image_of_zeros_exits_1_with_no_record_and_no_whole_root() {
+        let (status, stdout) = scanned("zeros", &vec![0; ROOTS + 10 * UNIT], None);
+        assert_closing(
+            &stdout,
+            "scanned [0, 73728) read-only: 18 units, 0 records found, 0 valid, 0 failed",
+            NO_ROOTS,
+        );
+        assert_eq!(status, Some(1), "zeros hold no record: {stdout}");
+    }
+
+    #[test]
+    fn whole_roots_over_no_record_exit_1() {
+        let mut image = image_v();
+        image[ROOTS..].fill(0);
+        let (status, stdout) = scanned("roots-alone", &image, None);
+        assert_closing(
+            &stdout,
+            "scanned [0, 73728) read-only: 18 units, 0 records found, 0 valid, 0 failed",
+            WHOLE_ROOTS,
+        );
+        assert_eq!(
+            status,
+            Some(1),
+            "whole roots stand over no record: {stdout}"
+        );
+    }
+
+    #[test]
+    fn valid_records_behind_a_zeroed_root_area_exit_1() {
+        let mut image = image_v();
+        image[..ROOTS].fill(0);
+        let (status, stdout) = scanned("records-alone", &image, None);
+        assert_closing(
+            &stdout,
+            "scanned [0, 73728) read-only: 16 units, 8 records found, 8 valid, 0 failed",
+            NO_ROOTS,
+        );
+        assert_eq!(status, Some(1), "no root slot is whole: {stdout}");
+    }
+
+    fn lost_record_exits_0(name: &str, damage: impl Fn(&mut [u8])) {
+        let (_, whole) = scanned(&format!("{name}-whole"), &image_v(), None);
+        let mut image = image_v();
+        damage(&mut image[MIXED_AT..MIXED_AT + 2 * UNIT]);
+        let (status, stdout) = scanned(name, &image, None);
+        let lost = format!("record at {MIXED_AT} ");
+        let expected: Vec<&str> = whole
+            .lines()
+            .skip(1)
+            .filter(|line| !line.starts_with(&lost))
+            .map(|line| match line.starts_with("scanned ") {
+                true => {
+                    "scanned [0, 73728) read-only: 17 units, 7 records found, 7 valid, 0 failed"
+                }
+                false => line,
+            })
+            .collect();
+        assert_eq!(
+            whole.lines().count(),
+            expected.len() + 2,
+            "premise: image V's report holds the record's line: {whole}"
+        );
+        assert_eq!(
+            stdout.lines().skip(1).collect::<Vec<_>>(),
+            expected,
+            "the report loses the record's line and counts 7: {stdout}"
+        );
+        assert_closing(
+            &stdout,
+            "scanned [0, 73728) read-only: 17 units, 7 records found, 7 valid, 0 failed",
+            WHOLE_ROOTS,
+        );
+        assert_eq!(status, Some(0), "{stdout}");
+    }
+
+    #[test]
+    fn a_record_with_its_first_byte_flipped_is_not_found_and_the_scan_exits_0() {
+        lost_record_exits_0("first-byte", |record| record[0] ^= 0xff);
+    }
+
+    #[test]
+    fn a_record_with_its_first_unit_zeroed_is_not_found_and_the_scan_exits_0() {
+        lost_record_exits_0("first-unit", |record| record[..UNIT].fill(0));
+    }
+
+    #[test]
+    fn a_zeroed_record_is_not_found_and_the_scan_exits_0() {
+        lost_record_exits_0("zeroed", |record| record.fill(0));
+    }
+
+    #[test]
+    fn an_empty_window_and_a_window_with_no_unit_exit_1() {
+        for (range, summary) in [
+            (
+                "0:0",
+                "scanned [0, 0) read-only: 0 units, 0 records found, 0 valid, 0 failed",
+            ),
+            (
+                "1:4096",
+                "scanned [1, 4096) read-only: 0 units, 0 records found, 0 valid, 0 failed",
+            ),
+        ] {
+            let (status, stdout) = scanned("empty-window", &image_v(), Some(range));
+            assert_closing(&stdout, summary, UNREAD_ROOTS);
+            let unseen = closing(&stdout)[2];
+            assert!(
+                !unseen.contains("root"),
+                "the roots line alone speaks of the root slots: {unseen}"
+            );
+            assert_eq!(
+                status,
+                Some(1),
+                "the window {range} holds no record: {stdout}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_half_written_over_fails_at_its_chunk_and_the_report_adds_the_failed_line() {
+        const BOUNDARY_AT: usize = ROOTS + 8 * UNIT;
+        let mut image = image_v();
+        image[BOUNDARY_AT + UNIT..].copy_from_slice(&MIXED[120..120 + UNIT]);
+        let (status, stdout) = scanned("half-written", &image, None);
+        let half = records(&stdout)[7];
+        assert!(
+            half.starts_with(&format!("record at {BOUNDARY_AT} "))
+                && half.ends_with(
+                    " chunk-crcs [c97ed40e e2060004] \
+                     failed chunk 1 bytes [69632, 73728) stored-crc e2060004 computed-crc 4078a52a"
+                ),
+            "the record fails at its second chunk, in labeled words: {half}"
+        );
+        assert_closing_labels(
+            &stdout,
+            "scanned [0, 73728) read-only: 17 units, 8 records found, 7 valid, 1 failed",
+            WHOLE_ROOTS,
+            &["unseen:", "failed:", "authority:", "mapper:"],
+        );
+        let closing = closing(&stdout);
+        assert!(
+            closing[3].contains("a record the cache freed keeps its bytes")
+                && closing[3].contains("cannot tell it from a damaged record in service"),
+            "{}",
+            closing[3]
+        );
+        assert_eq!(status, Some(1), "{stdout}");
+    }
+
+    #[test]
+    fn a_whole_older_record_at_a_record_s_place_reads_valid_and_the_scan_exits_0() {
+        let mut image = image_v();
+        image[MIXED_AT..MIXED_AT + 2 * UNIT].copy_from_slice(BOUNDARY);
+        let (status, stdout) = scanned("older-record", &image, None);
+        assert_closing(
+            &stdout,
+            "scanned [0, 73728) read-only: 16 units, 8 records found, 8 valid, 0 failed",
+            WHOLE_ROOTS,
+        );
+        let replaced = records(&stdout)[6];
+        assert!(
+            replaced.starts_with(&format!("record at {MIXED_AT} metadata 10 body 8062 "))
+                && replaced.ends_with(" valid"),
+            "the place holds the other record's lengths and reads valid: {replaced}"
+        );
+        assert!(!stdout.contains("verified"), "{stdout}");
+        let unseen = closing(&stdout)[2];
+        for words in [
+            "no index",
+            "lost its header",
+            "a whole older record that reads valid",
+            "replaced or freed",
+            "a valid record was checked under the chunk length its line prints",
+            "a volume read holds an object to the volume's own length",
+            "an earlier one of the volume at rest",
+        ] {
+            assert!(unseen.contains(words), "unseen: lacks {words:?}: {unseen}");
+        }
+        assert_eq!(status, Some(0), "{stdout}");
+    }
+
+    #[test]
+    fn image_v_exits_0_and_each_line_prints_its_own_chunk_length() {
+        let (dir, image) = written("v", &image_v());
+        let output = scan(&image);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            status(&output),
+            Some(0),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let seen: Vec<(usize, u32, &str, bool)> = records(&stdout)
+            .iter()
+            .map(|line| {
+                (
+                    word(line, "at").parse().unwrap(),
+                    word(line, "chunk-len").parse().unwrap(),
+                    word(line, "kind"),
+                    line.ends_with(" valid"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            RECORDS.map(|(at, chunk_len, kind)| (at, chunk_len, kind, true)),
+            "{stdout}"
+        );
+
+        let refused = inspect(&[
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--chunk-len".as_ref(),
+            "4096".as_ref(),
+        ]);
+        assert_eq!(status(&refused), Some(2));
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            format!("kestrike-inspect: unknown argument --chunk-len; {SCAN_USAGE}")
+        );
+        assert_eq!(refused.stdout, b"");
+        assert_eq!(
+            fs::read(&image).unwrap(),
+            image_v(),
+            "the image keeps its bytes"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
@@ -380,7 +943,7 @@ mod clock_probe {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
-    use super::{inspect, scratch, status};
+    use super::{SCAN_USAGE, inspect, scratch, status};
 
     const MARKER: u64 = 0xD15C;
 
@@ -1362,14 +1925,12 @@ mod clock_probe {
             assert_eq!(status(&output), Some(2), "{args:?}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),
-                format!(
-                    "kestrike-inspect: unknown argument {named}; give --image <path> --chunk-len <bytes> [--range <start>:<end>]\n"
-                ),
+                format!("kestrike-inspect: unknown argument {named}; {SCAN_USAGE}"),
                 "{args:?}"
             );
             assert_eq!(output.stdout, b"", "{args:?}");
         };
-        unknown(&["--chunk-len", "4096", "clock-probe"], "clock-probe");
+        unknown(&["--range", "0:0", "clock-probe"], "clock-probe");
         for first in [
             "clock-probes",
             "clock-probe=",

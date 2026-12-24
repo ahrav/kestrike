@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 56 |
+| Revision | 57 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -70,7 +70,9 @@
   yields its slot: where the entry binds no instance, or its recorded pair is under a key that is neither the
   entry's own nor a spent one, or where the host holds no live attach, the plan reads the host as failed for the
   slot, as a host that reads lost does (`drained` and `Zone::slot_failed`), and reserves the slot for another
-  host, or for the live named standby alone; the attach stays live with no end from that rule. An attach with
+  host, or for the live named standby alone where the loop does not read that standby silent; a named standby
+  the loop reads silent (SILENT-STANDBY in `failover/zone_loop/plan.rs`) is no incumbent, and the slot then goes
+  to another host the plan accepts; the attach stays live with no end from that rule. An attach with
   no enrolled pair that binds no instance is ended once it is in the planner's stuck set, with the instance
   `{directory_file}` lists for its host bound to it, where no attach or ended entry of the record binds that
   instance and the volume's attachment listing admits the directory's rows (`Zone::ends`;

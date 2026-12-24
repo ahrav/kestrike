@@ -14,7 +14,7 @@
 use super::super::device::BlockWrite;
 use super::super::record::{Crc32c, RunningCrc};
 use super::sector::{WriteId, stamp, stamped};
-#[cfg(test)]
+use super::{ROOT_AREA, UNIT_BYTES};
 use crate::failover::records::MAX_ROOT_UNIT;
 
 pub(crate) const MAGIC: [u8; 8] = *b"IMGCMETA";
@@ -505,4 +505,97 @@ pub(crate) fn field<const N: usize>(block: &[u8], at: usize) -> [u8; N] {
     let mut bytes = [0; N];
     bytes.copy_from_slice(&block[at..at + N]);
     bytes
+}
+
+/// `Ok` contains the format ID, writer generation, and role sequence, in that order.
+pub(crate) type RootRead = Result<(FormatId, u64, u64), Undecodable>;
+
+/// Candidate root block lengths are positive multiples of [`UNIT_BYTES`] up to [`MAX_ROOT_UNIT`].
+const ROOT_LENGTHS: usize = (MAX_ROOT_UNIT / UNIT_BYTES) as usize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Roots {
+    /// Slot A, the block at byte 0.
+    pub(crate) a: RootRead,
+    pub(crate) b: [Option<RootRead>; ROOT_LENGTHS],
+}
+
+impl Roots {
+    pub(crate) fn whole(&self) -> bool {
+        self.a.is_ok() || self.b.iter().flatten().any(Result::is_ok)
+    }
+}
+
+pub(crate) fn roots(crc: Crc32c, area: &[u8; ROOT_AREA]) -> Roots {
+    let unit = UNIT_BYTES as usize;
+    let recorded = |at: usize| {
+        let head = &area[at..at + UNITS_AT];
+        let len = u32::from_le_bytes(field(head, UNIT_AT)) as usize;
+        let admitted = head[..VERSION_AT] == MAGIC
+            && len != 0
+            && len.is_multiple_of(unit)
+            && len <= MAX_ROOT_UNIT as usize;
+        admitted.then_some(len)
+    };
+    let judge = |at: usize, len: usize, index: u64| {
+        let block = &area[at..at + len];
+        let write = match u16::from_le_bytes(field(block, VERSION_AT)) {
+            SECTORED => BlockWrite::Sealed,
+            _ => BlockWrite::Atomic,
+        };
+        verified(crc, block, write, index)
+    };
+    let len = recorded(0).unwrap_or(unit);
+    let a = judge(0, len, 0);
+    let b = std::array::from_fn(|n| {
+        let at = (n + 1) * unit;
+        let stands = match a {
+            Ok(_) => at == len,
+            Err(_) => recorded(at) == Some(at),
+        };
+        stands.then(|| judge(at, at, 1))
+    });
+    Roots { a, b }
+}
+
+impl std::fmt::Display for Roots {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let slot = |f: &mut std::fmt::Formatter<'_>, name: &str, at: u64, read: &RootRead| {
+            write!(f, "slot {name} at {at} ")?;
+            match *read {
+                Ok((format, generation, sequence)) => {
+                    f.write_str("whole block format ")?;
+                    for byte in format.0 {
+                        write!(f, "{byte:02x}")?;
+                    }
+                    write!(f, " generation {generation} sequence {sequence}")
+                }
+                Err(Undecodable::Invalid) => f.write_str("not whole (invalid)"),
+                Err(Undecodable::Unsupported { version }) => write!(
+                    f,
+                    "version {version:#06x} of another encoding, crc holds, another role"
+                ),
+                Err(Undecodable::Foreign { version }) => {
+                    write!(f, "version {version:#06x} of another encoding, crc holds")
+                }
+                Err(Undecodable::ForeignLayout) => f.write_str("not whole (foreign layout)"),
+            }
+        };
+        slot(f, "A", 0, &self.a)?;
+        let mut found = false;
+        for (n, read) in (1..).zip(&self.b) {
+            if let Some(read) = read {
+                f.write_str("; ")?;
+                slot(f, "B", n * UNIT_BYTES, read)?;
+                found = true;
+            }
+        }
+        if found {
+            return Ok(());
+        }
+        write!(
+            f,
+            "; no slot B: no block from {UNIT_BYTES} to {MAX_ROOT_UNIT} records its offset as its unit"
+        )
+    }
 }
