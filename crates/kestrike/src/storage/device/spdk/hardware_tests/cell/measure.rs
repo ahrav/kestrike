@@ -20,8 +20,7 @@ use super::super::AbortOnUnwind;
 use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{
-    Bound, Sessions, bound, cell_arena, drawn, finish, held_dir, no_iommu_allowed, reported,
-    state_of, unbound,
+    Bound, Lent, bound, cell_arena, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
 };
 use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::ops::Pattern;
@@ -1541,7 +1540,7 @@ pub(crate) fn tenures_by<T>(
     early: bool,
     custody: &mut Option<OwnerLock>,
     unbound: impl FnOnce(Environment) -> Result<(), String>,
-    drive: impl FnOnce(&Tenures<'_>, (&mut OwnerLock, Environment)) -> Result<(T, Stopped), Untenured>,
+    drive: impl FnOnce(&Tenures<'_>, (Lent<'_>, Environment)) -> Result<(T, Stopped), Untenured>,
 ) -> Result<(T, Stopped), Untenured> {
     if !inside(clock_us(), of.limit_us) {
         let late = "the limit passed ahead of the first tenure".to_owned();
@@ -1561,7 +1560,7 @@ pub(crate) fn tenures_by<T>(
     if let Err(why) = custody_begun(of.state, of.boot, early) {
         return Err(why.behind(unbound(env)));
     }
-    let ended = drive(of, (&mut lock, env));
+    let ended = drive(of, (Lent::of(&mut lock), env));
     let ended = custody_ended(of.state, of.boot, early, ended);
     if let Ok((_, Stopped::Unproven(_))) = &ended {
         *custody = Some(lock);
@@ -1570,6 +1569,7 @@ pub(crate) fn tenures_by<T>(
 }
 
 /// `None` indicates that the drive transferred the owner lock to another holder.
+#[cfg(test)]
 pub(crate) type Driven<T> = (Option<OwnerLock>, Result<(T, Stopped), Untenured>);
 
 pub(crate) fn tenure_dir(
@@ -1588,6 +1588,7 @@ pub(crate) fn tenure_dir(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn closed<T>(
     state: &Path,
     boot: &str,
@@ -1603,14 +1604,14 @@ pub(crate) fn closed<T>(
 fn driven<T>(
     of: &Tenures<'_>,
     io: &mut Option<serde_json::Value>,
-    (lock, env): (&mut OwnerLock, Environment),
+    (mut lock, env): (Lent<'_>, Environment),
     run: impl FnOnce(&mut Bound<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
 ) -> Result<(T, Stopped), Untenured> {
     let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));
     // In the binding file's head form `held` is the path of the lock's descriptor, and `recover_held_store` resolves every name of the recovery in the directory the lock holds, whatever the lock's state path names by then. In the start form `held` is the lock's state path.
-    let held = binding::held_state(lock);
-    let recovered = match held == lock.0.state_dir() {
+    let held = binding::held_state(lock.lock());
+    let recovered = match held == lock.lock().0.state_dir() {
         true => recover_store(&held),
         false => recover_held_store(&held),
     };
@@ -1624,7 +1625,7 @@ fn driven<T>(
     let guard = AbortOnUnwind;
     let unwound = super::said::Deferred::begin();
     let mut bench = Bound {
-        sessions: Sessions::new(lock),
+        sessions: lock.sessions(),
         env: &env,
         arena: &arena,
         serial: of.binding.serial().to_owned(),
@@ -1653,7 +1654,7 @@ fn driven<T>(
     let advance = last.map_or(Advance::Passed, |last| {
         let tries = usize::try_from(last).map_or(usize::MAX, |last| last.saturating_add(2));
         let timely = || inside(clock_us(), of.limit_us);
-        advanced(|| drawn(lock), timely, last, tries)
+        advanced(|| lock.drawn(), timely, last, tries)
     });
     let stopped = stopped(finish(env, arena), advance);
     Ok((ran, stopped))

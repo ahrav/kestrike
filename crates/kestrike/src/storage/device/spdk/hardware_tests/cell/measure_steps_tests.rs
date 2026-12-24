@@ -5364,7 +5364,7 @@ fn the_tenures_carry_each_refusal_with_the_environment_s_end_and_the_stop_with_t
         ),
         (
             tenures,
-            "    let ended = drive(of, (&mut lock, env));\n    let ended = custody_ended(of.state, of.boot, early, ended);\n",
+            "    let ended = drive(of, (Lent::of(&mut lock), env));\n    let ended = custody_ended(of.state, of.boot, early, ended);\n",
         ),
         (
             driven,
@@ -5377,7 +5377,7 @@ fn the_tenures_carry_each_refusal_with_the_environment_s_end_and_the_stop_with_t
         ),
         (
             driven,
-            "        advanced(|| drawn(lock), timely, last, tries)\n",
+            "        advanced(|| lock.drawn(), timely, last, tries)\n",
         ),
         (
             driven,
@@ -5659,7 +5659,7 @@ fn a_tenure_refused_behind_its_bind_ends_its_environment_once_through_the_end_it
             Err("the stand-in's end".to_owned())
         };
         let undriven = |_: &Tenures<'_>,
-                        _: (&mut OwnerLock, crate::native::Environment)|
+                        _: (super::device::Lent<'_>, crate::native::Environment)|
          -> Result<(u8, Stopped), Untenured> {
             panic!("the drive ran behind a refusal: {what}")
         };

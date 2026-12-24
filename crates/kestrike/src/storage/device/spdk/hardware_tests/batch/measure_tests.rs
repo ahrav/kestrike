@@ -345,8 +345,8 @@ fn each_stretch_runs_over_the_rig_of_the_cell_s_bench() {
     let over = "    fn over<C: FnMut() -> Option<u64>>(";
     let standing = body(STANDING_BENCH, over, end);
     assert!(standing.contains("(self.sessions.drawn,self.started)=(authorities,started);ended"));
-    assert!(standing.contains("lock:&*self.sessions.lock,"));
-    assert!(standing.contains("->Result<(),Cut>{self.stopped()?;letmutrig=Spdk{"));
+    assert!(standing.contains("let(lock,authorities)=self.sessions.lent();letmutrig=Spdk{lock,"));
+    assert!(standing.contains("->Result<(),Cut>{self.stopped()?;let(lock,authorities)="));
     assert_eq!(body(OWN, over, end), standing);
     assert_eq!(OWN.matches(over).count(), 1, "one bench of the module");
     let guard = "    pub(crate) fn stopped(&self) -> Result<(), Cut> {";

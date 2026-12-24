@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::super::binding::{Binder, Check, Record, RecordStep, Recorded, spawn_quiet};
-use super::super::device::unmarked;
+use super::super::device::{Lent, unmarked};
 use super::super::measure_steps_tests::{freed, made_host};
 use super::super::owner::{Cut, KEEPING, KEPT, keep_store, recover_store};
 use super::super::owner_tests::{Scratch, scripted, shape};
@@ -94,7 +94,7 @@ fn driven_under(
     };
     let mut io = None;
     let mut lock = lock;
-    let drive = || driven(&of, &mut io, (&mut lock, env), |_| (), |_| None);
+    let drive = || driven(&of, &mut io, (Lent::of(&mut lock), env), |_| (), |_| None);
     let (ended, _) = scripted(Vec::new(), observe, drive);
     ended
 }
