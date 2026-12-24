@@ -310,12 +310,7 @@ pub fn label_pending(
             LabelState::Committed => false,
         },
     };
-    if read.shard != shard
-        || Target::of(read) != target
-        || read.attempts == 0
-        || read.reach == Reach::Shared
-        || !admitted
-    {
+    if !labels(read, shard, target) || !admitted {
         return Err(TenureRefusal::Target);
     }
     Ok(ShardRecord {
@@ -347,12 +342,7 @@ pub fn label_committed(
             LabelState::Committed => false,
         },
     };
-    if read.shard != shard
-        || Target::of(read) != target
-        || read.attempts == 0
-        || read.reach == Reach::Shared
-        || !admitted
-    {
+    if !labels(read, shard, target) || !admitted {
         return Err(TenureRefusal::Target);
     }
     Ok(ShardRecord {
@@ -362,6 +352,13 @@ pub fn label_committed(
         }),
         ..*read
     })
+}
+
+fn labels(read: &ShardRecord, shard: Shard, target: Target) -> bool {
+    read.shard == shard
+        && Target::of(read) == target
+        && read.attempts != 0
+        && read.reach != Reach::Shared
 }
 
 /// `cleared` returns `true` when `after` names no checkpoint, cut 0 and no suffix at `named`'s generation, `named`'s
