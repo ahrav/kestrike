@@ -1953,11 +1953,9 @@ impl<'a> Zone<'a> {
         let (seq, host) = (volume.live_attaches()).find(|&(_, host)| {
             reclaimable(record, host) && end_ready(volume, host).is_some() && !waits(host)
         })?;
-        let reported = need_of(records, |host| self.lost(host));
+        let lost = |host| self.lost(host) || self.silent(records) == Some(host);
+        let reported = need_of(records, lost);
         let need = reported.or_else(|| self.displaced(records).map(|_| Need::Standby))?;
-        if reported.is_none() && self.incumbent(records, ends).is_none() {
-            return None;
-        }
         let mut freed = records.clone();
         let entry = freed
             .active

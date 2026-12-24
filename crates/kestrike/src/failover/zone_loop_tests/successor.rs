@@ -683,3 +683,29 @@ fn an_enrolled_successor_that_never_waits_yields_its_slot_behind_the_bound() {
     assert_eq!((named, slot), (Some(silent), Some(silent)));
     assert!(cell.volume(1).enrolled(successor).is_some());
 }
+
+#[test]
+fn a_second_successor_replaces_a_first_that_never_waits_beside_a_silent_standby() {
+    let (mut cell, silent, first) = succeeding(9);
+    cell.fixture.stopped.insert((first.get(), 1));
+    let (mut ended, mut second) = (None, None);
+    for at in 0..30 {
+        let (survey, named, _) = tick(&mut cell);
+        let steps = kinds(&survey);
+        assert!(!steps.contains(&("designate", first)), "tick {at}");
+        if steps.contains(&("end", first)) {
+            ended = ended.or(Some(at));
+        }
+        if named != Some(silent) {
+            second = named;
+            break;
+        }
+    }
+    assert_eq!(ended, Some(12), "the survey that takes the first's slot");
+    let second = second.expect("the record names a second successor");
+    assert_ne!(second, first);
+    assert!(cell.volume(1).live(first).is_none());
+    let (survey, named, slot) = tick(&mut cell);
+    assert_eq!(state_of(survey.plan(), 1), PROTECTED);
+    assert_eq!((named, slot), (Some(second), Some(second)));
+}
