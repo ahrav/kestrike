@@ -51,6 +51,13 @@ pub(super) const CARRIED: &str = "a `](` whose `[` stands in another cell of its
      read opens and closes a link's text in one cell and one paragraph, since a page \
      shows the parentheses of a `](` whose `[` it reads in another";
 
+pub(super) const CODED: &str = "a link on a line that a page can read as a line of an indented code block: the \
+     line's text stands behind a tab, or four or more columns behind the text of its \
+     innermost list item and its quote marks, and the line above it leaves no \
+     paragraph open; a Markdown document that the word tables read sets such a text \
+     in a fenced block, since a page shows a link form of a code block with its \
+     parentheses";
+
 pub(super) const DEEP: &str = "a link whose parentheses nest more than 32 pairs of parentheses; a Markdown \
      document that the word tables read nests at most 32 pairs in a link's \
      parentheses, since a page reads no link at a deeper pair and can close the `[` \
@@ -136,6 +143,107 @@ struct Fence {
     indent: usize,
 }
 
+/// `Above` tracks whether a paragraph is open after the preceding line.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Above {
+    /// The preceding line is blank, a heading, a thematic break or a fenced block's end, or the
+    /// document starts here.
+    #[default]
+    Closed,
+    /// The preceding line holds a paragraph's text.
+    Text,
+    /// The preceding line is a table's line, a line that [`closed`] ends or a line that
+    /// [`Items::coded`] reports.
+    Unsure,
+}
+
+/// `open` holds the content column of list items that a page holds open at the line, in rising
+/// order, counted from behind the last quote mark of `quotes` and the one space that can follow
+/// it. `quotes` holds the byte offset of each quote mark that opens the preceding line.
+#[derive(Default)]
+struct Items {
+    quotes: Vec<usize>,
+    open: Vec<usize>,
+    above: Above,
+}
+
+impl Items {
+    /// `coded` returns `true` where a page can read the text of `line` as an indented code
+    /// block's line, and updates `quotes` and `open` to `line`, a line outside a fenced block.
+    ///
+    /// Quote marks that differ from the preceding line's close every item, as does a tab ahead
+    /// of the text. Text closes each item whose content column lies right of it. A list mark
+    /// followed by text opens an item if the mark is a bullet or has number 1, `above` is
+    /// `Above::Closed`, the line closes an item, or the mark is inside an item opened on the same
+    /// line. The text is code where it stands four or more columns behind its innermost
+    /// container, unless `above` is `Above::Text`, the quote marks match the preceding line's
+    /// and the line holds no list mark and no further quote mark.
+    fn coded(&mut self, line: &str) -> bool {
+        let bytes = line.as_bytes();
+        let (mut at, mut quotes) = (0, Vec::new());
+        loop {
+            let spaces = run(&bytes[at..], b' ');
+            if spaces > 3 || bytes.get(at + spaces) != Some(&b'>') {
+                break;
+            }
+            quotes.push(at + spaces);
+            at += spaces + 1;
+            at += usize::from(bytes.get(at) == Some(&b' '));
+        }
+        let moved = quotes != self.quotes;
+        if moved {
+            self.open.clear();
+            self.quotes = quotes;
+        }
+        if line[at..].trim_matches([' ', '\t']).is_empty() {
+            return false;
+        }
+        let indent = run(&bytes[at..], b' ');
+        let kept = self.open.len();
+        self.open.retain(|&content| content <= indent);
+        let mut free = self.open.len() < kept || self.above == Above::Closed;
+        let (mut text, mut column) = (at + indent, indent);
+        let mut gap = indent - self.open.last().copied().unwrap_or(0);
+        let (mut marked, mut opening) = (false, true);
+        while gap <= 3 && bytes.get(text) != Some(&b'\t') {
+            let rest = &line[text..];
+            let (width, quote) = match item(rest) {
+                _ if rest.starts_with('>') => (1, true),
+                Some(width) if !breaks(rest.as_bytes()) => (width, false),
+                _ => break,
+            };
+            let spaces = run(&bytes[text + width..], b' ');
+            let behind = bytes.get(text + width + spaces);
+            if !quote && behind != Some(&b'\t') && (spaces == 0 || behind.is_none()) {
+                break;
+            }
+            let pad = match (quote, spaces) {
+                (true, _) | (false, 5..) => spaces.min(1),
+                (false, spaces) => spaces,
+            };
+            opening &= !quote && (free || interrupts(rest, width));
+            if opening {
+                self.open.push(column + width + pad);
+                free = true;
+            }
+            marked = true;
+            (text, column) = (text + width + spaces, column + width + spaces);
+            gap = spaces - pad;
+        }
+        if bytes.get(text) == Some(&b'\t') {
+            self.open.clear();
+            return true;
+        }
+        let rest = &line[text..];
+        let continues = self.above == Above::Text
+            && !moved
+            && !marked
+            && !rest.starts_with('>')
+            && content(rest).is_none();
+        gap > 3 && !continues
+    }
+}
+
 /// `shown` returns `Ok` when `text` passes the reader's visibility and delimiter checks, with the
 /// byte range of each link destination outside code spans and fenced blocks and of each fence's
 /// info string, in rising order. `text` ends its lines with line feeds.
@@ -164,6 +272,7 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
     let mut fence: Option<Fence> = None;
     let mut width: Option<usize> = None;
     let mut brackets = Brackets::default();
+    let mut items = Items::default();
     let mut veils = Vec::new();
     let mut start = 0;
     for (index, line) in lines.iter().enumerate() {
@@ -176,6 +285,7 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
             }
             continue;
         }
+        let coded = items.coded(line);
         if let Some(open) = opens(line).map_err(refused)? {
             let info = open.indent + open.length;
             if info < line.len() {
@@ -184,6 +294,7 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
             fence = Some(open);
             width = None;
             brackets = Brackets::default();
+            items.above = Above::Closed;
             continue;
         }
         let blank = line.trim_matches([' ', '\t']).is_empty();
@@ -204,13 +315,15 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         let tabled = width.or(header).is_some() || delimiter(line).is_some();
         let (marks, text) = quotes(line, brackets.first.is_none());
         let text = text.trim_start_matches([' ', '\t']);
-        let parted = brackets
-            .first
-            .as_ref()
-            .is_some_and(|first| tabled || !continues(text, &marks, first));
+        let parted = (brackets.coded && !coded)
+            || brackets
+                .first
+                .as_ref()
+                .is_some_and(|first| tabled || !continues(text, &marks, first));
         if parted {
             brackets.carried = brackets.open;
         }
+        brackets.coded = coded;
         let quoted = !marks.is_empty();
         if parted || (brackets.first.is_none() && !text.is_empty()) {
             brackets.first = Some(marks);
@@ -230,6 +343,14 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         if quoted && closed(text) {
             brackets.first = None;
         }
+        items.above =
+            if marks_alone(line) || matches!(begins, Some(Begins::Heading | Begins::Break)) {
+                Above::Closed
+            } else if coded || tabled || closed(text) {
+                Above::Unsure
+            } else {
+                Above::Text
+            };
         if marks_alone(line) {
             width = None;
         } else if let Some(cells) = delimiter(line) {
@@ -274,28 +395,25 @@ fn begins(line: &str) -> Option<Begins> {
     if (1..=6).contains(&hashes) && (spaced(hashes) || hashes == bytes.len()) {
         return Some(Begins::Heading);
     }
-    let mut inked = bytes.iter().filter(|byte| !matches!(byte, b' ' | b'\t'));
-    if let Some(mark @ (b'*' | b'-' | b'_')) = inked.next()
-        && inked.clone().all(|byte| byte == mark)
-        && inked.count() >= 2
-    {
+    if breaks(bytes) {
         return Some(Begins::Break);
     }
-    let digits = bytes
-        .iter()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    let marker = match bytes {
-        [b'-' | b'*' | b'+', ..] => 1,
-        _ if (1..=9).contains(&digits)
-            && rest[..digits].trim_start_matches('0') == "1"
-            && matches!(bytes.get(digits), Some(b'.' | b')')) =>
-        {
-            digits + 1
-        }
-        _ => return None,
-    };
+    let marker = item(rest).filter(|&width| interrupts(rest, width))?;
     (spaced(marker) && !rest[marker..].trim_matches([' ', '\t']).is_empty()).then_some(Begins::Item)
+}
+
+/// A thematic break holds three or more of one of `*`, `-` and `_` among blanks and tabs.
+fn breaks(bytes: &[u8]) -> bool {
+    let mut inked = bytes.iter().filter(|byte| !matches!(byte, b' ' | b'\t'));
+    let Some(mark @ (b'*' | b'-' | b'_')) = inked.next() else {
+        return false;
+    };
+    inked.clone().all(|byte| byte == mark) && inked.count() >= 2
+}
+
+/// `text` starts with a `width`-byte list mark.
+fn interrupts(text: &str, width: usize) -> bool {
+    width == 1 || text[..width - 1].trim_start_matches('0') == "1"
 }
 
 /// `marks_alone` returns `true` where a page reads `line` as a blank line of a quote: quote
@@ -529,6 +647,7 @@ struct Brackets {
     carried: usize,
     fresh: bool,
     quoted: bool,
+    coded: bool,
     first: Option<Vec<usize>>,
 }
 
@@ -601,6 +720,9 @@ fn prose(
                     }
                     brackets.dead = brackets.open;
                 } else if next == Some(&b'(') {
+                    if brackets.coded {
+                        return Err(CODED);
+                    }
                     let close = destination(line, at + 2)?;
                     if tabled && (at + 2..close).any(|at| separates(bytes, at)) {
                         return Err(DIVIDED);

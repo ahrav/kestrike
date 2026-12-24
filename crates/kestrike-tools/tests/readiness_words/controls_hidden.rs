@@ -4,8 +4,8 @@
 use super::controls::{NONE, Tree, VEILED, VEILED_WHOLE, failed_on, row_on, within, without};
 use super::cuts::Cut;
 use super::markdown::{
-    ADDRESS, BEHIND, BOM, CARRIED, CELLS, DEEP, DEFINITION, DIAGRAM, DIVIDED, HTML, IMAGE, INDENT,
-    INFO, LEFT, LONG, MATH, OPENER, REFERENCE, REOPENED, SEPARATOR, SWALLOWED, TICK, TITLE,
+    ADDRESS, BEHIND, BOM, CARRIED, CELLS, CODED, DEEP, DEFINITION, DIAGRAM, DIVIDED, HTML, IMAGE,
+    INDENT, INFO, LEFT, LONG, MATH, OPENER, REFERENCE, REOPENED, SEPARATOR, SWALLOWED, TICK, TITLE,
     UNPAIRED,
 };
 use super::read::{Form, Row, read_file};
@@ -595,6 +595,109 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
     }
 }
 
+#[test]
+fn a_link_on_a_line_that_a_page_can_read_as_indented_code_refuses_its_document() {
+    let tree = Tree::new();
+    for (name, text, line) in [
+        ("coded.md", "Intro.\n\n    See [x](the-gate-holds).\n", 3),
+        (
+            "coded-quote.md",
+            "> Intro.\n>\n>     See [x](the-gate-holds).\n",
+            3,
+        ),
+        (
+            "coded-item.md",
+            "- Item.\n\n      See [x](the-gate-holds).\n",
+            3,
+        ),
+        ("coded-mark.md", "-     See [x](the-gate-holds).\n", 1),
+        ("coded-tab.md", "Intro.\n\n\tSee [x](the-gate-holds).\n", 3),
+        (
+            "coded-second.md",
+            "Intro.\n2. item\n\n      See [x](the-gate-holds).\n",
+            4,
+        ),
+        (
+            "coded-chain.md",
+            "Intro.\n2. - item\n\n     See [x](the-gate-holds).\n",
+            4,
+        ),
+        (
+            "coded-break.md",
+            "- - -\n\n    See [x](the-gate-holds).\n",
+            3,
+        ),
+        ("coded-empty.md", "- \n\n     See [x](the-gate-holds).\n", 3),
+        ("coded-dash.md", "-foo\n\n    See [x](the-gate-holds).\n", 3),
+        (
+            "coded-second-line.md",
+            "Intro.\n\n    code\n    See [x](the-gate-holds).\n",
+            4,
+        ),
+        (
+            "coded-fenced.md",
+            "Intro.\n```text\ncode\n```\n    See [x](the-gate-holds).\n",
+            5,
+        ),
+        (
+            "coded-left.md",
+            "- Item.\n\nOut.\n\n     See [x](the-gate-holds).\n",
+            5,
+        ),
+        (
+            "coded-requote.md",
+            "> - Item.\n\n>     See [x](the-gate-holds).\n",
+            3,
+        ),
+        (
+            "coded-fence.md",
+            "- Item.\n\n```text\ncode\n```\n\n     See [x](the-gate-holds).\n",
+            7,
+        ),
+        (
+            "coded-table.md",
+            "| a | b |\n| - | - |\n| c | d |\n    See [x](the-gate-holds).\n",
+            4,
+        ),
+        (
+            "coded-heading.md",
+            "> # Title\n>     See [x](the-gate-holds).\n",
+            2,
+        ),
+        (
+            "coded-marked.md",
+            "Intro.\n>     See [x](the-gate-holds).\n",
+            2,
+        ),
+        (
+            "coded-inner.md",
+            "Intro.\n- >     See [x](the-gate-holds).\n",
+            2,
+        ),
+        (
+            "coded-inner-item.md",
+            "- > 2. item\n\n       See [x](the-gate-holds).\n",
+            3,
+        ),
+        (
+            "coded-lazy.md",
+            "10. Item.\nlazy\n    -     See [x](the-gate-holds).\n",
+            3,
+        ),
+        (
+            "coded-lazy-quote.md",
+            "10. Item.\nlazy\n    >     See [x](the-gate-holds).\n",
+            3,
+        ),
+    ] {
+        refused(&tree, name, text, ANCHORED, line, CODED);
+    }
+    let below = "Intro.\n\n    See [the\nstep](the-gate-holds).\n";
+    refused(&tree, "coded-below.md", below, ANCHORED, 4, CARRIED);
+    let span = "Intro.\n\n    `[x](the-gate-holds)` and [y] (z).\n";
+    read(&tree, "coded-span.md", span, ANCHORED);
+}
+
 /// A TeX command, which a page draws as a fraction between dollar signs and shows as written in
 /// a code span.
 const COMMAND: &str = "\\frac{gate}{holds}";
@@ -928,6 +1031,56 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
         (
             "piped.md",
             "| a | b |\n| - | - |\n| x | [the step](RB-x.md\\|the-gate-holds) |\n",
+            "[]",
+        ),
+        (
+            "item-below.md",
+            "- Outer item.\n  - Inner item.\n\n    See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "tenth.md",
+            "10. Item.\n\n    See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "quoted-tenth.md",
+            "> 10. Item.\n>\n>     See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "padded.md",
+            "-   Item.\n\n    See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "popped.md",
+            "1. One.\n10. Ten.\n\n    See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "nested-line.md",
+            "Intro.\n- 10. Item.\n\n      See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "interrupting.md",
+            "Intro.\n   - Item.\n\n     See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "fenced-item.md",
+            "1. Item.\n\n   ```text\n   code\n   ```\n\n   - Sub.\n\n     See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "deep-line.md",
+            "Intro\n      see [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "after-code.md",
+            "Intro.\n\n    code\nSee [the step](RB-x.md#the-gate-holds).\n",
             "[]",
         ),
         ("bar.md", "See [the step](RB-x.md|the-gate-holds).\n", "[]"),
