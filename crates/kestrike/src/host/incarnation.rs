@@ -1086,9 +1086,12 @@ where
         gates, started, records, plane, bounds, periods,
     ));
     if let Some((config, headroom)) = capture {
-        let policy =
-            CapturePolicy::new(config, now_us.saturating_mul(1_000), budget).map_err(uncaptured)?;
+        // The engine budget retains its original value if policy creation or installation fails.
+        let mut charged = *budget;
+        let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), &mut charged)
+            .map_err(uncaptured)?;
         duties.set_capturing(policy, headroom).map_err(uncaptured)?;
+        *budget = charged;
     }
     if let Some(deadline) = roll {
         duties.set_rolling(deadline);
@@ -1508,6 +1511,10 @@ pub enum Incarnated<S, L, Z, T> {
 /// hand over as [`begin`] states, a bring-up that ended short hands over as [`settle`] states, and a
 /// serving tenure hands over the status its last turn left unpublished; each that fails on every try comes back
 /// in [`Ending::unpublished`].
+///
+/// If the capture side list holds fewer than `min(n_max, slot_bound)` entries
+/// ([`CaptureConfig::covers_snapshot`]), `incarnate` refuses the open before [`begin`] with fault
+/// `capture SideList` and returns the client and transport as it does for refused periods.
 pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z>(
     (gate, standby): (&HostGate, StandbyGate),
     incarnation: Composition<'_, 's, 'a, 'm, 'l, P, C, T, S, L, R, K>,
