@@ -126,6 +126,7 @@ fn reports_beside_the_verdict() -> Result<(), String> {
         assert_eq!(load.cause, Some(LoadCause::Saved));
         let clocked = RefusedLoad {
             cause: Some(LoadCause::Clock),
+            class: Some(crate::failover::report::ClockClass::WriterOrder),
             ..load
         };
         let place = (
@@ -135,6 +136,8 @@ fn reports_beside_the_verdict() -> Result<(), String> {
         );
         let status = held_load_status(place, (&unbrought.exit, Some(clocked)), no_attempt(), 0)
             .expect("a held final status");
+        let carried = status.entry.expect("the held status's entry");
+        assert_eq!(carried.encode().map(|_| ()), Ok(()), "the entry encodes");
         let link = crate::host::link::Link::default();
         assert!(link.status.publish(status), "the cell takes the status");
         unbrought.unpublished = Some(Box::new(status));
@@ -493,6 +496,27 @@ fn the_cold_fallback_record_reaches_only_the_entries_of_a_cold_open_behind_its_d
             "{other:?}: a cold open that is not behind the record's drop"
         );
     }
+    // A record of the cause `clock` is none: the fallback drops behind `saved` and `limit` alone, so the recorder
+    // keeps nothing of it and the cold successor's entry names no refusal and encodes.
+    let mut clocked = no_attempt();
+    clocked.fell_back(LoadRefusal::Unrestorable, LoadCause::Clock, dropped);
+    let (entry, installed) = live_entry(world, clocked);
+    assert_eq!(installed, 0, "the incarnation opens cold");
+    assert_eq!(
+        (entry.load_refusal, entry.load_cause, entry.clock_class),
+        (None, None, None),
+        "a cold open behind a recording of the cause clock"
+    );
+    assert_eq!(entry.encode().map(|_| ()), Ok(()));
+    let mut limited = no_attempt();
+    limited.fell_back(LoadRefusal::Limits, LoadCause::Limit, dropped);
+    let (entry, _) = live_entry(world, limited);
+    assert_eq!(
+        (entry.load_refusal, entry.load_cause, entry.clock_class),
+        (Some(LoadRefusal::Limits), Some(LoadCause::Limit), None),
+        "control: a record of the cause limit behind the same drop reaches the entry"
+    );
+    assert_eq!(entry.encode().map(|_| ()), Ok(()));
     let entry = cold_entry(world, status);
     assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
 }

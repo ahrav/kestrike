@@ -27,7 +27,7 @@ pub const EXIT_STATE: u8 = 4;
 /// `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms.
 pub const EXIT_INCOMPLETE: u8 = 5;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler build\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n       kestrike-reconciler build\n";
 
 /// `report` ignores stderr write errors so the caller retains control of the exit code.
 pub fn report(message: fmt::Arguments<'_>) {
@@ -45,18 +45,47 @@ pub enum Command {
     /// Reads the zone's volume listing once and prints the zone loop's verdict for each listed volume. It opens
     /// neither the state directory nor the store table.
     Verdict { config: PathBuf },
+    Check {
+        config: PathBuf,
+        candidate: PathBuf,
+        prior: Option<PathBuf>,
+    },
     /// Prints the build this program runs: the SHA-256 of its executable and the format set it declares, as
     /// `kestrike::failover::rollout::print` states the text. It reads no configuration and no file a configuration
     /// names, opens neither the state directory nor the store table, and sends no request.
     Build,
 }
 
+fn check(args: &[String]) -> Result<Command, String> {
+    let (config, candidate, prior) = match args {
+        [flag, config, second, candidate] if flag == "--config" && second == "--candidate" => {
+            (config, candidate, None)
+        }
+        [flag, config, second, candidate, third, prior]
+            if flag == "--config" && second == "--candidate" && third == "--prior" =>
+        {
+            (config, candidate, Some(prior))
+        }
+        _ => {
+            return Err(
+                "expected `--config <file> --candidate <file>` and an optional `--prior <file>` after check"
+                    .to_owned(),
+            );
+        }
+    };
+    Ok(Command::Check {
+        config: PathBuf::from(config),
+        candidate: PathBuf::from(candidate),
+        prior: prior.map(PathBuf::from),
+    })
+}
+
 /// The command `args`, the arguments after the program name, name.
 ///
 /// # Errors
 ///
-/// A message naming an unknown command, stating that `build` takes no argument, or stating the expected
-/// `--config <file>` for any other refused shape.
+/// A message naming an unknown command, stating what `check` expects after it, stating that `build` takes no
+/// argument, or stating the expected `--config <file>` for any other refused shape.
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let Some(command) = args.first() else {
         return Err("expected `--config <file>` after the command".to_owned());
@@ -65,6 +94,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "init" => |config| Command::Init { config },
         "run" => |config| Command::Run { config },
         "verdict" => |config| Command::Verdict { config },
+        "check" => return check(&args[1..]),
         "build" => {
             return match &args[1..] {
                 [] => Ok(Command::Build),
