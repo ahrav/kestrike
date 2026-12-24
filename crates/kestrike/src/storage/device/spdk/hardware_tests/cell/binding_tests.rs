@@ -2364,20 +2364,25 @@ fn pinned<'r>(recipe: &'r str, file: &str) -> &'r str {
     pin
 }
 
-fn git_in(root: &std::path::Path, words: &[&str]) -> std::process::Output {
+fn git_command(root: &std::path::Path, words: &[&str]) -> std::process::Command {
     let mut git = std::process::Command::new("git");
     for (name, _) in std::env::vars_os() {
         if name.as_encoded_bytes().starts_with(b"GIT_") {
             git.env_remove(name);
         }
     }
-    git.arg("-C")
+    git.args(["-c", "core.useReplaceRefs=false", "-C"])
         .arg(root)
         .args(words)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_NO_REPLACE_OBJECTS", "1");
-    output_quiet(&mut git).expect("git starts")
+    git
+}
+
+fn git_in(root: &std::path::Path, words: &[&str]) -> std::process::Output {
+    output_quiet(&mut git_command(root, words)).expect("git starts")
 }
 
 fn shallow(root: &std::path::Path) -> bool {
@@ -2439,6 +2444,152 @@ fn a_clone_of_depth_one_reads_as_shallow_and_its_source_as_whole() {
     assert!(!shallow(&source));
 }
 
+/// `start_held` returns `Ok(true)` where `root` is the top level of a repository that holds the
+/// commit `start`, and `Ok(false)` when the commit check fails in a shallow repository.
+fn start_held(root: &std::path::Path, start: &str) -> Result<bool, String> {
+    let shown = root.display();
+    let top = git_in(root, &["rev-parse", "--show-toplevel"]);
+    if !top.status.success() {
+        let said = String::from_utf8_lossy(&top.stderr);
+        return Err(format!("{shown}: git reads no top level: {said}"));
+    }
+    let named = top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout);
+    let named = PathBuf::from(std::ffi::OsString::from_vec(named.to_vec()));
+    let same = match (std::fs::canonicalize(&named), std::fs::canonicalize(root)) {
+        (Ok(named), Ok(root)) => named == root,
+        _ => false,
+    };
+    if !same {
+        return Err(format!(
+            "{shown} is not the top level of its repository, which is {}",
+            named.display()
+        ));
+    }
+    let held = git_in(root, &["cat-file", "-e", &format!("{start}^{{commit}}")]);
+    if held.status.success() {
+        return Ok(true);
+    }
+    if shallow(root) {
+        return Ok(false);
+    }
+    let said = String::from_utf8_lossy(&held.stderr);
+    Err(format!(
+        "the whole clone at {shown} holds no commit {start}: {said}"
+    ))
+}
+
+fn told(root: &std::path::Path, words: &[&str]) -> String {
+    let told = git_in(root, words);
+    assert!(
+        told.status.success(),
+        "{words:?}: {}",
+        String::from_utf8_lossy(&told.stderr)
+    );
+    String::from_utf8(told.stdout)
+        .expect("git answers in UTF-8")
+        .trim_end()
+        .to_owned()
+}
+
+fn committed(root: &std::path::Path, message: &str) -> String {
+    let identity = [
+        "-c",
+        "user.name=cell",
+        "-c",
+        "user.email=cell@example.invalid",
+    ];
+    let commit = ["commit", "--quiet", "--allow-empty", "-m", message];
+    told(root, &[&identity[..], &commit[..]].concat());
+    told(root, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn the_start_commit_is_asked_of_the_root_s_own_repository_and_a_whole_clone_holds_it() {
+    let scratch = Scratch::new();
+    let source = scratch.path().join("source");
+    std::fs::create_dir(&source).expect("the source directory");
+    told(&source, &["init", "--quiet"]);
+    let first = committed(&source, "the first commit of the source");
+    let second = committed(&source, "the second commit of the source");
+    let tree = told(&source, &["rev-parse", &format!("{second}^{{tree}}")]);
+    assert_eq!(start_held(&source, &first), Ok(true));
+    assert_eq!(start_held(&source, &second), Ok(true));
+    for (absent, why) in [
+        (tree.as_str(), "a tree"),
+        (&"0123456789".repeat(4), "no object"),
+    ] {
+        let refused = start_held(&source, absent).expect_err(why);
+        assert!(refused.contains("holds no commit"), "{why}: {refused}");
+    }
+    let nested = source.join("nested");
+    std::fs::create_dir(&nested).expect("the nested directory");
+    let refused = start_held(&nested, &first).expect_err("a directory below the top level");
+    assert!(refused.contains("is not the top level"), "{refused}");
+    let url = format!("file://{}", source.display());
+    told(
+        scratch.path(),
+        &["clone", "--quiet", "--depth", "1", &url, "clone"],
+    );
+    let clone = scratch.path().join("clone");
+    assert_eq!(start_held(&clone, &second), Ok(true));
+    assert_eq!(start_held(&clone, &first), Ok(false));
+}
+
+#[test]
+fn the_cell_s_git_reads_fetch_no_missing_object_and_follow_no_replacement() {
+    let scratch = Scratch::new();
+    let source = scratch.path().join("source");
+    std::fs::create_dir(&source).expect("the source directory");
+    told(&source, &["init", "--quiet"]);
+    std::fs::write(source.join("file"), "held by the source\n").expect("the file");
+    told(&source, &["add", "file"]);
+    let first = committed(&source, "the commit that holds the file");
+    let blob = told(&source, &["rev-parse", &format!("{first}:file")]);
+    let second = committed(&source, "the commit that replaces the first");
+    told(&source, &["config", "uploadpack.allowFilter", "true"]);
+    told(
+        &source,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    let url = format!("file://{}", source.display());
+    let partial = ["clone", "--quiet", "--no-checkout", "--filter=blob:none"];
+    told(scratch.path(), &[&partial[..], &[&url, "clone"]].concat());
+    let clone = scratch.path().join("clone");
+    let missing = git_in(&clone, &["cat-file", "-e", &blob]);
+    assert!(
+        !missing.status.success(),
+        "the read fetched the blob from the clone's promisor remote"
+    );
+    assert!(git_in(&source, &["cat-file", "-e", &blob]).status.success());
+    let parent = |commit: &str| told(&source, &["rev-parse", &format!("{commit}^{{tree}}")]);
+    let own = parent(&first);
+    told(&source, &["replace", &first, &second]);
+    told(&source, &["config", "core.useReplaceRefs", "true"]);
+    assert_eq!(parent(&first), own, "the read followed the replacement");
+    let command = git_command(&source, &["status"]);
+    let words: Vec<&std::ffi::OsStr> = command.get_args().collect();
+    assert_eq!(
+        words,
+        [
+            std::ffi::OsStr::new("-c"),
+            std::ffi::OsStr::new("core.useReplaceRefs=false"),
+            std::ffi::OsStr::new("-C"),
+            source.as_os_str(),
+            std::ffi::OsStr::new("status"),
+        ]
+    );
+    for name in ["GIT_NO_LAZY_FETCH", "GIT_NO_REPLACE_OBJECTS"] {
+        let set = command
+            .get_envs()
+            .find(|(key, _)| *key == std::ffi::OsStr::new(name));
+        assert_eq!(
+            set.and_then(|(_, value)| value),
+            Some(std::ffi::OsStr::new("1")),
+            "{name}"
+        );
+    }
+}
+
 /// The test skips shallow clones because their history may omit the recipe's `start` commit.
 #[test]
 fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
@@ -2447,10 +2598,13 @@ fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
         .find_map(|line| line.strip_prefix("start="))
         .expect("the recipe names its start");
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let held = git_in(&root, &["cat-file", "-e", &format!("{start}^{{commit}}")]);
-    if !held.status.success() && shallow(&root) {
-        eprintln!("the shallow clone holds no start commit {start}");
-        return;
+    match start_held(&root, start) {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("the shallow clone holds no start commit {start}");
+            return;
+        }
+        Err(refused) => panic!("{refused}"),
     }
     let blob = |path: &str| {
         let shown = git_in(

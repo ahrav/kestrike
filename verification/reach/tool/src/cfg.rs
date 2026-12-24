@@ -1,13 +1,15 @@
 //! The tool's build model for `cfg`, `cfg_attr` and test attributes: a
 //! non-test build of the crate, which treats every option of [`FALSE`] and
 //! the predicate `feature = "measure"` as false and every other option as
-//! unknown.
+//! unknown. A raw identifier names the option, the key or the operator of
+//! its word, and `r#true` and `r#false` name options.
 //!
 //! Invariant: `gated` returns true only when the attributes exclude the item
 //! from every such build. An unknown predicate leaves the item eligible for
 //! inclusion; another attribute can still exclude it.
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use syn::ext::IdentExt;
 use syn::{Attribute, Meta, Path};
 
 /// The configuration options the build model treats as false.
@@ -42,7 +44,9 @@ fn names(path: &Path) -> Vec<String> {
 
 fn gates(names: &[String], arguments: Option<&TokenStream>) -> bool {
     match (names, arguments) {
-        ([name], Some(predicate)) if name == "cfg" => evaluate(&trees(predicate)) == Some(false),
+        ([name], Some(predicate)) if name == "cfg" => {
+            evaluate(whole(&trees(predicate))) == Some(false)
+        }
         ([name], Some(arguments)) if name == "cfg_attr" => applies_gate(arguments),
         ([.., name], _) => name == "test",
         _ => false,
@@ -96,22 +100,32 @@ fn applies_gate(arguments: &TokenStream) -> bool {
         })
 }
 
+fn whole(predicate: &[TokenTree]) -> &[TokenTree] {
+    match predicate {
+        [rest @ .., TokenTree::Punct(comma)] if comma.as_char() == ',' => rest,
+        _ => predicate,
+    }
+}
+
 fn evaluate(predicate: &[TokenTree]) -> Option<bool> {
     match predicate {
-        [TokenTree::Ident(name)] => match name.to_string().as_str() {
-            "false" => Some(false),
-            "true" => Some(true),
-            name if FALSE.contains(&name) => Some(false),
-            _ => None,
-        },
+        [TokenTree::Ident(name)] => {
+            let literal = name.unraw() == *name;
+            match name.unraw().to_string().as_str() {
+                "false" if literal => Some(false),
+                "true" if literal => Some(true),
+                name if FALSE.contains(&name) => Some(false),
+                _ => None,
+            }
+        }
         [
             TokenTree::Ident(name),
             TokenTree::Punct(equals),
             TokenTree::Literal(literal),
-        ] if name == "feature"
+        ] if name.unraw() == "feature"
             && equals.as_char() == '='
             && syn::parse_str::<syn::LitStr>(&literal.to_string())
-                .is_ok_and(|value| value.value() == "measure") =>
+                .is_ok_and(|value| value.suffix().is_empty() && value.value() == "measure") =>
         {
             Some(false)
         }
@@ -122,7 +136,7 @@ fn evaluate(predicate: &[TokenTree]) -> Option<bool> {
                 .iter()
                 .map(|argument| evaluate(argument))
                 .collect();
-            match name.to_string().as_str() {
+            match name.unraw().to_string().as_str() {
                 "all" if values.contains(&Some(false)) => Some(false),
                 "all" if values.iter().all(|value| *value == Some(true)) => Some(true),
                 "any" if values.contains(&Some(true)) => Some(true),

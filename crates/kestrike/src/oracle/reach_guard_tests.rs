@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::guard_tests::{ends_in_name, string_value, tokens};
+use super::guard_tests::{ends_in_name, raw_identifier, string_value, tokens};
 
 const FAMILIES: [&str; 3] = ["storage", "net", "failover"];
 
@@ -47,7 +47,8 @@ const FALSE: [&str; 8] = [
 const MEASURE: &str = "feature = \"measure\"";
 
 /// `measure_read` collapses `feature = "measure"` to [`MEASURE`] so `evaluate` can match it as a
-/// single token.
+/// single token, and gives `r#true` and `r#false` back their `r#`, so `evaluate` reads each as
+/// an option's name.
 fn measure_read<'a>(text: &'a str, tokens: Vec<&'a str>) -> Vec<&'a str> {
     let mut read = Vec::with_capacity(tokens.len());
     let mut at = 0;
@@ -57,6 +58,10 @@ fn measure_read<'a>(text: &'a str, tokens: Vec<&'a str>) -> Vec<&'a str> {
         {
             read.push(MEASURE);
             at += 3;
+        } else if matches!(tokens[at], "true" | "false") && raw_identifier(text, tokens[at]) {
+            let start = tokens[at].as_ptr().addr() - text.as_ptr().addr();
+            read.push(&text[start - 2..start + tokens[at].len()]);
+            at += 1;
         } else {
             read.push(tokens[at]);
             at += 1;
@@ -221,7 +226,9 @@ fn evaluate(predicate: &[&str]) -> Option<bool> {
 /// `]`, excludes its item.
 fn gates(attribute: &[&str]) -> bool {
     match attribute {
-        ["cfg", "(", predicate @ .., ")"] => evaluate(predicate) == Some(false),
+        ["cfg", "(", predicate @ .., ",", ")"] | ["cfg", "(", predicate @ .., ")"] => {
+            evaluate(predicate) == Some(false)
+        }
         ["cfg_attr", "(", inner @ .., ")"] => {
             let parts = arguments(inner);
             parts.split_first().is_some_and(|(predicate, applied)| {

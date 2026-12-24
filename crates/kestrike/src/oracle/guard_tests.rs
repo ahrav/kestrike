@@ -264,6 +264,17 @@ fn block_comment_end(source: &str, mut at: usize) -> usize {
     bytes.len()
 }
 
+const RAW_HASHES: usize = 255;
+
+/// `token` must be a subslice of `source`. `raw_identifier` returns whether `r#` stands
+/// immediately before `token` in `source`.
+pub(crate) fn raw_identifier(source: &str, token: &str) -> bool {
+    let start = token.as_ptr().addr().checked_sub(source.as_ptr().addr());
+    start
+        .and_then(|start| source.get(..start))
+        .is_some_and(|ahead| ahead.ends_with("r#"))
+}
+
 /// `token` must be a subslice of `source`. After `token`, `string_value` expects `=` followed by a
 /// string literal, past white space and comments, and decodes a plain literal with its escapes or a
 /// raw literal. `string_value` returns `None` if either expected lexeme is missing or decoding fails.
@@ -294,6 +305,9 @@ pub(crate) fn string_value(source: &str, token: &str) -> Option<String> {
 fn decoded(literal: &str) -> Option<String> {
     if let Some(raw) = literal.strip_prefix('r') {
         let hashes = raw.len() - raw.trim_start_matches('#').len();
+        if hashes > RAW_HASHES {
+            return None;
+        }
         let body = raw.get(hashes..)?.strip_prefix('"')?;
         let body = body.strip_suffix("#".repeat(hashes).as_str())?;
         return body.strip_suffix('"').map(str::to_owned);
@@ -323,8 +337,9 @@ fn decoded(literal: &str) -> Option<String> {
                 loop {
                     match chars.next()? {
                         '}' => break,
-                        '_' => {}
-                        digit => digits.push(digit),
+                        '_' if !digits.is_empty() => {}
+                        digit if digit.is_ascii_hexdigit() => digits.push(digit),
+                        _ => return None,
                     }
                 }
                 (1..=6).contains(&digits.len()).then_some(())?;

@@ -24,7 +24,7 @@ use std::path::Path;
 use super::chaos::{ADMITTED_MAX, Attempt, CATALOG, Candidate, DECLINED, Disposition, Point, Row};
 use crate::clients_closed_tests::string_fields;
 use crate::oracle::guard_tests::{
-    UNTERMINATED, attribute_names_path, sources, string_value, tokens,
+    UNTERMINATED, attribute_names_path, raw_identifier, sources, string_value, tokens,
 };
 
 /// The chaos module's file, exempt from the import rules because it
@@ -428,15 +428,56 @@ fn home_violations(tokens: &[&str], functions: &[Function<'_>]) -> Vec<String> {
 /// `source`. A `true` result means the predicate is false when the build
 /// disables both `test` and the `measure` feature.
 pub(crate) fn excludes_non_test(source: &str, predicate: &[&str]) -> bool {
-    let each = |piece: &[&str]| excludes_non_test(source, piece);
+    weighed(source, whole(predicate), Some(false)) == Some(false)
+}
+
+/// `predicate` must contain the tokens inside `cfg(..)` as slices of
+/// `source`. A `true` result means the predicate is false in every build
+/// that disables `test`, with the `measure` feature on or off.
+pub(crate) fn excludes_without_test(source: &str, predicate: &[&str]) -> bool {
+    weighed(source, whole(predicate), None) == Some(false)
+}
+
+fn whole<'t, 'a>(predicate: &'t [&'a str]) -> &'t [&'a str] {
     match predicate {
-        ["test"] => true,
-        [feature, "=", "\"\""] if *feature == "feature" => {
-            string_value(source, feature).as_deref() == Some("measure")
+        [rest @ .., ","] => rest,
+        _ => predicate,
+    }
+}
+
+/// `weighed` evaluates `predicate` with `test` disabled. `measure` supplies the `measure`
+/// feature's truth value; `None` leaves that value unknown.
+fn weighed(source: &str, predicate: &[&str], measure: Option<bool>) -> Option<bool> {
+    let parts = |inner| -> Vec<Option<bool>> {
+        let each = |piece| weighed(source, piece, measure);
+        arguments(inner).into_iter().map(each).collect()
+    };
+    match predicate {
+        ["test"] => Some(false),
+        [literal @ ("true" | "false")] if !raw_identifier(source, literal) => {
+            Some(*literal == "true")
         }
-        ["all", "(", inner @ .., ")"] => arguments(inner).into_iter().any(each),
-        ["any", "(", inner @ .., ")"] => arguments(inner).into_iter().all(each),
-        _ => false,
+        [feature, "=", "\"\""]
+            if *feature == "feature"
+                && string_value(source, feature).as_deref() == Some("measure") =>
+        {
+            measure
+        }
+        ["all", "(", inner @ .., ")"] => match parts(inner) {
+            values if values.contains(&Some(false)) => Some(false),
+            values if values.iter().all(|value| *value == Some(true)) => Some(true),
+            _ => None,
+        },
+        ["any", "(", inner @ .., ")"] => match parts(inner) {
+            values if values.contains(&Some(true)) => Some(true),
+            values if values.iter().all(|value| *value == Some(false)) => Some(false),
+            _ => None,
+        },
+        ["not", "(", inner @ .., ")"] => match parts(inner).as_slice() {
+            [value] => value.map(|value| !value),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -552,6 +593,14 @@ pub(crate) fn item_end(source: &str, tokens: &[&str], from: usize) -> (usize, bo
 /// attribute to its end; and the count of those ranges that [`item_end`]
 /// flags.
 pub(crate) fn test_only(source: &str, tokens: &[&str]) -> (Vec<Range<usize>>, usize) {
+    left_out(source, tokens, excludes_non_test)
+}
+
+pub(crate) fn left_out(
+    source: &str,
+    tokens: &[&str],
+    excludes: fn(&str, &[&str]) -> bool,
+) -> (Vec<Range<usize>>, usize) {
     let attribute = |i: usize| tokens.get(i) == Some(&"#") && tokens.get(i + 1) == Some(&"[");
     let (mut out, mut open) = (Vec::new(), 0);
     let mut i = 0;
@@ -567,7 +616,7 @@ pub(crate) fn test_only(source: &str, tokens: &[&str]) -> (Vec<Range<usize>>, us
             // an attribute the file leaves unclosed.
             let close = closing(tokens, i + 1);
             if let ["cfg", "(", predicate @ .., ")"] = &tokens[i + 2..close] {
-                excluded |= excludes_non_test(source, predicate);
+                excluded |= excludes(source, predicate);
             }
             i = close + 1;
         }
@@ -1149,6 +1198,7 @@ fn only_the_measure_feature_joins_test_in_leaving_an_item_out() {
         assert_eq!(open, 0, "{predicate}");
         ranges.len()
     };
+    let marked = |marks: usize| format!("feature = r{0}\"measure\"{0}", "#".repeat(marks));
     for predicate in [
         "test",
         "feature = \"measure\"",
@@ -1162,6 +1212,18 @@ fn only_the_measure_feature_joins_test_in_leaving_an_item_out() {
         "any(test, feature = r\"measure\")",
         "any(test, feature = \"meas\\x75re\")",
         "any(test, feature /* a */ = \"measure\")",
+        "test,",
+        "feature = \"measure\",",
+        "any(test, feature = \"measure\",),",
+        "not(not(feature = \"measure\"))",
+        "not(not(test))",
+        "not(any(unix, not(test)))",
+        "all(unix, not(not(test)))",
+        "false",
+        "any()",
+        "feature = \"\\u{6_d}easure\"",
+        "feature = \"\\u{6d_}easure\"",
+        marked(255).as_str(),
     ] {
         assert_eq!(skipped(predicate), 1, "{predicate}");
     }
@@ -1173,6 +1235,20 @@ fn only_the_measure_feature_joins_test_in_leaving_an_item_out() {
         "feature = \"\\u{000006d}easure\"",
         "not(feature = \"measure\")",
         "unix",
+        "not(test)",
+        "not(any(test, feature = \"measure\"))",
+        "not(unix)",
+        "any(unix, test)",
+        "true",
+        "all()",
+        "r#true",
+        "not(r#true)",
+        "not(r#false)",
+        "test,,",
+        "feature = \"\\u{_6d}easure\"",
+        "feature = \"\\u{+6d}easure\"",
+        "feature = \"\\u{6d\"",
+        marked(256).as_str(),
     ] {
         assert_eq!(skipped(predicate), 0, "{predicate}");
     }
@@ -1530,39 +1606,114 @@ fn the_measure_table_of_the_scan_is_the_manifest_s_table_and_a_change_of_it_is_r
     assert_ne!(measure_table(&weakened), table);
 }
 
+/// `measure_gaps` reports textual deviations from the expected `kestrike` features table and
+/// path dependency declaration.
+fn measure_gaps(own: &str, dependents: &[(&str, &str)]) -> Vec<String> {
+    let mut gaps = Vec::new();
+    let headed = |line: &&str| line.trim() == "[features]";
+    if own.lines().filter(headed).count() == 1 {
+        let table: Vec<&str> = (own.lines().skip_while(|line| !headed(line)).skip(1))
+            .take_while(|line| !line.trim_start().starts_with('['))
+            .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+            .collect();
+        if table != ["measure = [\"dep:serde\", \"dep:serde_json\"]"] {
+            gaps.push(format!("the crate's features table holds {table:?}"));
+        }
+    } else {
+        gaps.push("the crate's manifest holds no one features table".to_owned());
+    }
+    for (name, text) in dependents {
+        for line in text.lines() {
+            let named = line.trim_start();
+            let takes = named.starts_with("kestrike =") || named.contains("dependencies.kestrike]");
+            let forwards = line.contains("kestrike/measure") || line.contains("kestrike?/measure");
+            if forwards || takes && line != "kestrike = { path = \"../kestrike\" }" {
+                gaps.push(format!("{name}: {line}"));
+            }
+        }
+    }
+    gaps
+}
+
 #[test]
 fn the_feature_measure_is_the_manifest_s_one_feature_and_no_default_or_dependent_enables_it() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let manifest = std::fs::read_to_string(crates.join("kestrike/Cargo.toml")).unwrap();
-    let head = "\n[features]\n";
-    assert_eq!(manifest.matches(head).count(), 1);
-    let table = manifest.split_once(head).expect("the features table").1;
-    let table = table.split_once("\n\n").map_or(table, |(table, _)| table);
-    assert_eq!(
-        table, "measure = [\"dep:serde\", \"dep:serde_json\"]",
-        "a default feature or a second feature that names measure builds the product binaries with it"
-    );
     let mut dependents = Vec::new();
     for entry in std::fs::read_dir(&crates).unwrap() {
-        let path = entry.unwrap().path().join("Cargo.toml");
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        for line in text.lines() {
-            let named = line.trim_start();
-            if named.starts_with("kestrike =") || named.contains("dependencies.kestrike]") {
-                dependents.push(line.to_owned());
-            }
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Ok(text) = std::fs::read_to_string(entry.path().join("Cargo.toml"))
+            && name != "kestrike"
+        {
+            dependents.push((name, text));
         }
     }
-    assert!(
-        !dependents.is_empty(),
-        "no manifest under crates/ takes the crate"
+    let taking = dependents
+        .iter()
+        .filter(|(_, text)| text.lines().any(|line| line.starts_with("kestrike =")))
+        .count();
+    assert!(taking > 0, "no manifest under crates/ takes the crate");
+    let read: Vec<(&str, &str)> = dependents
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    assert_eq!(
+        measure_gaps(&manifest, &read),
+        Vec::<String>::new(),
+        "a default feature, a second feature that names measure or a dependent that asks for \
+         it builds the product binaries with it"
     );
-    for line in &dependents {
+}
+
+#[test]
+fn each_manifest_form_that_enables_measure_is_a_gap_of_its_own() {
+    const OWN: &str = "[package]\nname = \"kestrike\"\n\n[features]\nmeasure = [\"dep:serde\", \"dep:serde_json\"]\n\n[dependencies]\nlibc = \"0.2\"\n";
+    const TAKES: &str = "[dependencies]\nkestrike = { path = \"../kestrike\" }\n";
+    assert_eq!(measure_gaps(OWN, &[("taker", TAKES)]), Vec::<String>::new());
+    let own = |from: &str, to: &str| {
+        assert_eq!(OWN.matches(from).count(), 1, "{from}");
+        OWN.replace(from, to)
+    };
+    let entry = "measure = [\"dep:serde\", \"dep:serde_json\"]\n";
+    for manifest in [
+        own(entry, &format!("{entry}\ndefault = [\"measure\"]\n")),
+        own(
+            entry,
+            &format!("{entry}\n# the build's own\nwide = [\"measure\"]\n"),
+        ),
+        own(entry, &format!("default = [\"measure\"]\n{entry}")),
+        own(entry, "measure = [\"dep:serde\"]\n"),
+        own("[features]\n", "[lints]\n"),
+        own("[dependencies]\n", "[features]\n"),
+    ] {
+        let gaps = measure_gaps(&manifest, &[("taker", TAKES)]);
+        assert_eq!(gaps.len(), 1, "{manifest}: {gaps:?}");
+        assert!(gaps[0].starts_with("the crate's "), "{gaps:?}");
+    }
+    for (dependent, line) in [
+        (
+            format!("{TAKES}\n[features]\nmeasure = [\"kestrike/measure\"]\n"),
+            "measure = [\"kestrike/measure\"]",
+        ),
+        (
+            format!("{TAKES}\n[features]\n\nwide = [\n    \"kestrike?/measure\",\n]\n"),
+            "    \"kestrike?/measure\",",
+        ),
+        (
+            "[dependencies]\nkestrike = { path = \"../kestrike\", features = [\"measure\"] }\n"
+                .to_owned(),
+            "kestrike = { path = \"../kestrike\", features = [\"measure\"] }",
+        ),
+        (
+            "[dependencies.kestrike]\npath = \"../kestrike\"\n".to_owned(),
+            "[dependencies.kestrike]",
+        ),
+    ] {
         assert_eq!(
-            line, "kestrike = { path = \"../kestrike\" }",
-            "each dependent takes the crate with no feature"
+            measure_gaps(OWN, &[("taker", TAKES), ("other", &dependent)]),
+            [format!("other: {line}")],
+            "{dependent}"
         );
     }
 }
