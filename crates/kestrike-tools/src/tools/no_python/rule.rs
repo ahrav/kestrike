@@ -647,14 +647,19 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   Behind a repetition's mark, and as the first piece of a repetition, `as` renames each
 ///   word that may end the path there as the source spells it. The first piece of a
 ///   repetition reads the words that may end the path ahead of the repetition; a word, `::`,
-///   a comma, a `*`, a brace and a parameter leave none of them, and a repetition that may stand no
-///   time, with the mark `?` or `*`, keeps them beside what its pieces leave, through
-///   repetitions that stand one behind the other or one inside another. A repetition that
-///   may stand more than once with no separator puts its first piece directly behind its
-///   last, so an `as` that opens one renames the words that its pieces leave as well. The
-///   reader expands no macro: it reads which spelled words may stand last.
+///   a comma, a `*`, a brace and a parameter leave none of them, and a repetition that may
+///   stand no time, with the mark `?` or `*`, keeps them beside what its pieces leave,
+///   through repetitions that stand one behind the other or one inside another. A repetition
+///   that may stand more than once with no separator puts its first piece directly behind
+///   its last, so an `as` that opens one renames the words that its pieces leave as well.
+///   The reader expands no macro: it reads which spelled words may stand last.
 ///   The reader ends a `use` at a `$(` of any other form, a separator of two other pieces as
-///   `=>` among them, and a rename behind it passes. Names are compared by their bytes, and
+///   `=>` among them, and a rename behind it passes. The keyword `use` opens an import. A
+///   name `r#use` and a parameter `$use` open none, so a cast by such a name is no rename;
+///   inside an import, behind the keyword with no `;` between, the pieces behind such a word
+///   are read as a `use` with no repetition is read, up to the first piece that such a `use`
+///   does not hold, and there a parameter ahead of `as` brings its word. Names are compared
+///   by their bytes, and
 ///   a name spelled with a byte above 127, which the compiler may compose to another spelling,
 ///   counts as any name. The path may open with `::`, with a type in angle brackets, as
 ///   `<Runner as Tool>::PROGRAM`, or in a macro's text with `$crate`, and hold a generic list
@@ -777,6 +782,9 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     let mut named = Vec::new();
     // The index behind the last `use` that was read, so that each is read once.
     let mut read = 0;
+    // Whether a piece stands in an import, behind the keyword `use` with no `;` between, and
+    // the index behind the last piece that the second reading of an import has read.
+    let (mut import, mut plain) = (false, 0_usize);
     // The words that may end the path of a `use` with a repetition, and for each open
     // repetition what its `)` restores with the name behind an `as` that opens it, as the arm
     // of `use` holds them. Both serve every `use` of the source and are charged to the room as
@@ -791,8 +799,12 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             // as well: `$(`, pieces that are read as the import's own, the `)` that closes the
             // `(`, a separator or none, and the mark, as `repeats` reads them. The reader
             // passes a repetition of that form and reads on, and ends the `use` at the `(` of
-            // any other group: it expands nothing.
-            Piece::Word(b"use") if index >= read => {
+            // any other group: it expands nothing. The keyword opens the import. A name
+            // `r#use` and a parameter `$use` open none: outside an import an `as` behind such
+            // a word is a cast or stands in a qualified path. Inside an import whose walk
+            // ended ahead of such a word, the walk is taken up at it.
+            Piece::Word(b"use") if index >= read && (import || keyword(index)) => {
+                import = true;
                 read = index + 1;
                 // Whether the `use` holds a repetition, the index of the mark that ended one
                 // last, the index of the `(` that opened one last, and how many braces of the
@@ -816,9 +828,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 entered.clear();
                 while let Some(piece) = at(read) {
                     match (piece, at(read - 1), at(read + 1)) {
-                        // The keyword `use` opens an import of its own, which is read from
-                        // there. A name spelled `r#use` and a parameter `$use` are pieces of
-                        // this import as any other name and parameter.
+                        // Inside the walk of an import the keyword `use` alone opens an import
+                        // of its own, which is read from there. A name spelled `r#use` and a
+                        // parameter `$use` are pieces of this import as any other name and
+                        // parameter.
                         (Piece::Word(b"use"), ..) if keyword(read) => break,
                         // In a `use` with a repetition, a parameter ahead of `as` names no
                         // name that the source brings.
@@ -920,6 +933,28 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                     read += 1;
                 }
             }
+            // The pieces behind a name `r#use` and behind a parameter `$use` inside the walk
+            // of an import are read a second time, as a `use` with no repetition is read:
+            // words, `::`, commas, braces, `*` and `$`, up to the first other piece. There a
+            // parameter ahead of `as` brings its word, inside a repetition as outside one.
+            // Each second reading starts behind the one before it.
+            Piece::Word(b"use") if import && index >= plain => {
+                plain = index + 1;
+                while let Some(piece) = at(plain) {
+                    match (piece, at(plain - 1), at(plain + 1)) {
+                        (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to))) => {
+                            kept(&mut renamed, (from, to), &mut room)?;
+                        }
+                        (
+                            Piece::Word(_) | Piece::Mark(b':' | b',' | b'{' | b'}' | b'*' | b'$'),
+                            ..,
+                        ) => {}
+                        _ => break,
+                    }
+                    plain += 1;
+                }
+            }
+            Piece::Mark(b';') => import = false,
             // `'static` names a lifetime and declares nothing. The word `mut` behind `static`
             // is the keyword where the source spells it plain: `r#mut` is the declaration's
             // name.

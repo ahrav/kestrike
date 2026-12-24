@@ -1704,23 +1704,65 @@ fn a_name_and_a_parameter_spelled_use_end_no_use_that_holds_them() {
     }
 }
 
-/// A parameter `$use` ahead of `as` inside a repetition of a `use` brings no name, as any
-/// other parameter there, so the start by the new name draws no line though a constant of
-/// the source is named `r#use` and names the interpreter. A reader that ends the walk at the
-/// parameter's word and reads a new import from there takes the word for a name and refuses
-/// the source. The other two sources hold a cast outside every `use`, by the constant and
-/// by a parameter. Each draws its line, written by hand: outside the walk of a `use` the
-/// reader takes a word `use` for the keyword whatever stands ahead of it, and so reads the
-/// cast as a rename.
+/// Behind a name `r#use` and behind a parameter `$use` inside an import, a parameter ahead
+/// of `as` brings its word, inside a repetition as outside one. In the first import the
+/// parameter `$use` itself stands ahead of `as`, beside a constant `r#use`; in the second a
+/// parameter `$P` stands behind the name `r#use`, beside a constant `P`; in the third it
+/// stands behind a `}` that the `use` did not open, in a `use` with a repetition. Each start
+/// draws its line, written by hand, and none with the values of the two constants changed
+/// about. A reader that reads no piece of an import a second time passes all three starts.
 #[test]
-fn a_parameter_spelled_use_brings_no_name_in_a_repetition_of_a_use() {
+fn a_parameter_ahead_of_as_brings_its_word_behind_a_word_use_that_is_no_keyword() {
+    for (constant, import, name) in [
+        ("r#use", "use crate::bins::{$($use as TOOL),+};", "TOOL"),
+        ("P", "use crate::{$(r#use::$P as T),+};", "T"),
+        (
+            "P",
+            "let _ = stringify!(use $($m)* $use Self},} $P as T);",
+            "T",
+        ),
+    ] {
+        let (source, start) = started(constant, ["python3", "git"], import, name);
+        assert_eq!(launched(&source), [start], "{import}");
+        let (source, _) = started(constant, ["git", "python3"], import, name);
+        assert_eq!(launched(&source), [] as [&str; 0], "{import}");
+    }
+}
+
+/// The keyword `use` opens an import, and a name `r#use` and a parameter `$use` open none.
+/// The first four texts hold no import where the word stands: a cast by the name, a cast by
+/// the parameter, a cast of a path through the name, and a qualified path behind an import
+/// that its `;` ended. None draws a line, though the constant names the interpreter: a
+/// reader that reads a rename behind every word `use` refuses all four. In the last four
+/// the word stands inside an import whose walk ended ahead of it, at a repetition whose
+/// separator is two pieces or at a group with no mark, and the rename behind it counts: each
+/// start draws its line, written by hand. In the last of them the rename stands behind a
+/// repetition of its own, which the walk taken up at the name reads: a reader that opens a
+/// walk at the keyword alone passes that start.
+#[test]
+fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
     let values = ["python3", "git"];
-    let import = "use crate::bins::{$($use as TOOL),+};";
-    let (source, _) = started("r#use", values, import, "TOOL");
-    assert_eq!(launched(&source), [] as [&str; 0], "{import}");
-    for cast in ["let _ = r#use as TOOL;", "let _ = $use as TOOL;"] {
-        let (source, start) = started("r#use", values, cast, "TOOL");
-        assert_eq!(launched(&source), [start], "{cast}");
+    for (constant, text, name) in [
+        ("r#use", "let _ = r#use as TOOL;", "TOOL"),
+        ("r#use", "let _ = $use as TOOL;", "TOOL"),
+        ("P", "let _ = r#use::P as T;", "T"),
+        (
+            "P",
+            "use a::b;\n        let _ = <r#use::P as T>::run();",
+            "T",
+        ),
+    ] {
+        let (source, _) = started(constant, values, text, name);
+        assert_eq!(launched(&source), [] as [&str; 0], "{text}");
+    }
+    for (constant, text) in [
+        ("r#use", "use crate::{$($m)=>+, r#use as T};"),
+        ("P", "use crate::{$(r#use::$P as T)=>+};"),
+        ("P", "let _ = stringify!(use a::b $(x) r#use::P as T);"),
+        ("P", "use crate::{$($m)=>+, r#use::P$(::$n)? as T};"),
+    ] {
+        let (source, start) = started(constant, values, text, "T");
+        assert_eq!(launched(&source), [start], "{text}");
     }
 }
 
