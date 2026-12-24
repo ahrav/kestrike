@@ -4,6 +4,7 @@ use super::inputs::peers;
 use super::inputs_tests::inputs_of;
 use super::recover::{
     Reached, Recovery, Role, Sources, Tenure, fresh_exit, recover, restart_exit, role,
+    uncompletable, uncompletable_status,
 };
 use super::{Exit, HostGate, Inputs, Refusal, Rerun};
 use crate::failover::admission::AdmissionError;
@@ -1675,7 +1676,10 @@ fn a_restart_admits_the_attach_of_each_peer_it_is_given() {
 /// or entries do not decode and a `C_page` below the encoded empty page park, the latter also where the fresh path's
 /// record checks refuse it ahead of the bump, a restart's named checkpoint that the layout cannot hold parks with no
 /// recovery target, an unresolved page and a failed page read hold or rerun, and a fresh refusal whose retention
-/// release failed takes the exit of the refusal it wraps.
+/// release failed takes the exit of the refusal it wraps. Of the restart's refusals that park, the park of a record
+/// that no host can complete on is that of the named checkpoint and of the page cap alone: every other one, the
+/// other refusals of the coverage fence among them, gives its park no status, as does the fresh path's refusal of
+/// the page cap.
 #[test]
 fn each_refusal_maps_to_the_one_exit_its_class_names() {
     let at = Target::of(&shard_record(4));
@@ -1765,6 +1769,12 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         Check::Named,
         Check::PastLimit(crate::failover::restart::tests::past_limit(4)),
     ];
+    let on_the_record = [
+        Check::Coverage(FenceRefused::Fencing(page_cap)),
+        Check::Named,
+    ];
+    let holder = *inputs().holder();
+    let key = (&holder, inputs().shard(), crate::host::link::tests::run(2));
     for check in restart_parks {
         let unbumped = matches!(check, Check::Local(_) | Check::Named | Check::PastLimit(_));
         let recovery = (!unbumped).then_some(at);
@@ -1776,7 +1786,21 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         let exit = restart_exit(&refused);
         assert_eq!(exit, parked(&check), "{check:?}");
         assert!(exit.parks(), "{check:?}");
+        let published = uncompletable_status(key, &exit, &RecoveryStatus::NO_ATTEMPT, 0).is_some();
+        assert_eq!(
+            (uncompletable(&exit), published),
+            (
+                on_the_record.contains(&check),
+                on_the_record.contains(&check)
+            ),
+            "{check:?}: whether the park publishes the refusal and ends on a repaired record"
+        );
     }
+    let fresh_cap = Exit::Refused(Refusal::Fresh(fresh::Check::PageCap));
+    assert!(
+        !uncompletable(&fresh_cap),
+        "the fresh path's refusal parks in the fresh role"
+    );
 
     let volume = inputs().holder().volume;
     let wrapped = |original: fresh::Check| fresh::Check::Retention {

@@ -36,14 +36,7 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   reads a declared failure and can take the shard over once (HOST-HEALTH in `host/agent.rs`).
 - A **park** (`Exit::Retire`, `Exit::Refused`, `Exit::Retired`) keeps the process running with no device,
   rereading its role; it leaves when its role changes, when a role read fails on a withdrawn store client
-  (`Rerun::Records`) or on a stop request (`host/exit.rs`). A park that publishes a parked status does not set
-  the health bit false: the agent's silence rule exempts a status of phase `Parked` (`healthy` in
-  `host/agent.rs`). A park behind a served tenure publishes one. A park with no served tenure publishes one in
-  three cases: a request to retire of a fresh acquisition or of a bring-up short of live, another shard's name
-  on the owned active volume, and a restart's refusal of a shard record that no host can complete on. Every
-  other park with no served tenure publishes nothing behind its `Starting` status: once that status is older
-  than `RESTART_GRACE_US` the agent reads the process silent, and the health bit false where the shard record
-  names a standby on another host.
+  (`Rerun::Records`) or on a stop request (`host/exit.rs`). A parked process does not set the health bit false.
   A restart parked on a shard record that no host can complete on publishes a parked status with the entry of
   its refusal every status period, so its host's health bit stays true and the host stays nameable for its
   other shards; that park also leaves when its record passes both of the restart's last record checks again

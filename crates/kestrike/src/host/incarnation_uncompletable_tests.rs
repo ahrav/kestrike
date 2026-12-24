@@ -20,7 +20,8 @@ use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
 /// The two grounds on which a shard record is one that no host can complete on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ground {
-    /// The record names a checkpoint at the volume layout's slot count, a slot the layout does not hold.
+    /// The record names an earlier capture of its session at the volume layout's slot count, a slot the layout
+    /// does not hold.
     Named,
     /// The record's page cap lies one byte below the encoded empty coverage page.
     PageCap,
@@ -55,7 +56,9 @@ impl Ground {
         }
     }
 
-    /// Plants this ground's defect on the shard record of `store`.
+    /// Plants this ground's defect on the shard record of `store`. The named checkpoint becomes the capture before
+    /// the one the warm volume's record names, at the layout's slot count: the medium holds the record's own
+    /// capture, which a repair can name as a later one.
     fn plant(self, store: &Shared) {
         let volume = Key::Volume(inputs().holder().volume);
         let item = store.0.borrow().current(&volume).cloned().unwrap();
@@ -66,6 +69,7 @@ impl Ground {
                 Self::Named => ShardRecord {
                     checkpoint: Some(NamedCheckpoint {
                         slot: slots,
+                        capture: named.capture - 1,
                         ..named
                     }),
                     ..record
@@ -79,19 +83,15 @@ impl Ground {
     }
 
     /// Repairs this ground on the shard record of `store`, with the record's owner and its attempt count left as
-    /// they stand. The page cap reads again as the warm volume's record holds it. The named checkpoint becomes
-    /// the next capture of the same session at the slot and the unit count the warm volume's record names: the
-    /// host's store client reads the same capture under another slot as a checkpoint regression and fails the
-    /// read, so a repair of the name is a later capture that the layout holds.
+    /// they stand: the page cap and the named checkpoint read again as the warm volume's record holds them. The
+    /// repaired name is a later capture than the planted one, at the slot where the medium holds it: the host's
+    /// store client reads the capture it last read under another slot as a checkpoint regression and fails the
+    /// read, so no repair of the name keeps the capture.
     fn repair(self, store: &Shared) {
         let sound = shard_now(&World::warm(false).store);
-        let later = |held: NamedCheckpoint| NamedCheckpoint {
-            capture: held.capture + 1,
-            ..held
-        };
         rewrite(store, |record| match self {
             Self::Named => ShardRecord {
-                checkpoint: sound.checkpoint.map(later),
+                checkpoint: sound.checkpoint,
                 ..record
             },
             Self::PageCap => ShardRecord {
@@ -264,7 +264,7 @@ fn control_an_owner_that_publishes_nothing_and_parks_nowhere_reads_its_host_unhe
 }
 
 /// The rule of the two grounds reaches no other park with no served tenure: a restart parked on a record that
-/// names suffixes and no checkpoint publishes nothing behind its `Starting` status, as before, so its host reads
+/// names suffixes and no checkpoint publishes nothing behind its `Starting` status, so its host reads
 /// unhealthy past the restart grace and its agent nominates nobody. The case of the unheld park, which reads the
 /// same, stands with the driver's cases.
 #[test]
@@ -421,27 +421,32 @@ fn the_park_of_a_restart_refused_on_such_a_record_publishes_the_entry_of_its_ref
 }
 
 /// A record repaired at the same owner and epoch ends the park, and the next incarnation runs the restart. Each
-/// row plants its grounds on the warm volume's record and repairs some of them in the first call of the park,
-/// with the record's owner and attempt count left as they stand. Where the repair leaves the record one that
-/// both checks pass, the park's next role read ends it `Rerun::RoleChanged`: the park hands back no parked
-/// status and leaves none in the cell, and the next incarnation of the volume runs the restart, which bumps and
-/// acquires its tenure. Where one
-/// ground still stands, the park goes on to its stop and still publishes. The calls of the park read the cell
-/// and take nothing from it, so a status the wake left there would still stand behind the incarnation.
+/// row plants its grounds on the warm volume's record and repairs some of them, with the record's owner and
+/// attempt count left as they stand: in the caller's stop, so the park's first role read returns the repaired
+/// record, or in the first call of the park, so its second does. Where the repair leaves the record one that
+/// both checks pass, that read ends the park `Rerun::RoleChanged`, with no call of the park where it is the
+/// first: the park hands back no parked status and leaves none in the cell, and the next incarnation of the
+/// volume runs the restart, which bumps, acquires its tenure and opens warm over the checkpoint the record
+/// names. Where one ground still stands, the park goes on to its stop and still publishes the status it began
+/// with, which keeps the check its restart refused. The calls of the park read the cell and take nothing from
+/// it, so a status the wake left there would still stand behind the incarnation.
 #[test]
 fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_incarnation_runs_the_restart()
  {
     use Ground::{Named, PageCap};
     let changed = Exit::Rerun(Rerun::RoleChanged);
-    // The grounds planted, the grounds repaired in the first call of the park, and how the park ends.
-    let rows: [(&[Ground], &[Ground], &Exit); 4] = [
-        (&[Named], &[Named], &changed),
-        (&[PageCap], &[PageCap], &changed),
-        (&[Named, PageCap], &[Named], &Exit::Stopped),
-        (&[Named, PageCap], &[PageCap], &Exit::Stopped),
+    // The grounds planted, the grounds repaired, whether the repair runs in the caller's stop and not in the first
+    // call of the park, and how the park ends.
+    let rows: [(&[Ground], &[Ground], bool, &Exit); 6] = [
+        (&[Named], &[Named], false, &changed),
+        (&[PageCap], &[PageCap], false, &changed),
+        (&[Named], &[Named], true, &changed),
+        (&[PageCap], &[PageCap], true, &changed),
+        (&[Named, PageCap], &[Named], false, &Exit::Stopped),
+        (&[Named, PageCap], &[PageCap], false, &Exit::Stopped),
     ];
-    for (planted, repaired, left) in rows {
-        let row = (planted, repaired);
+    for (planted, repaired, at_stop, left) in rows {
+        let row = (planted, repaired, at_stop);
         let (world, link) = (uncompletable(planted[0]), Link::default());
         for ground in &planted[1..] {
             ground.plant(&world.store);
@@ -452,12 +457,18 @@ fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_inca
         let (behind, found) = (world.store.clone(), RefCell::new(Vec::new()));
         let mut read = || {
             found.borrow_mut().push(*link.status.hold());
-            if found.borrow().len() == 1 {
+            if found.borrow().len() == 1 && !at_stop {
                 repaired.iter().for_each(|ground| ground.repair(&behind));
             }
         };
+        let (ahead, fixed) = (world.store.clone(), repaired.to_vec());
+        let stopping: Box<dyn FnMut()> = match at_stop {
+            true => Box::new(move || fixed.iter().for_each(|ground| ground.repair(&ahead))),
+            false => Box::new(|| {}),
+        };
         let drive = Drive {
             log: log.clone(),
+            stopping,
             park: &mut read,
             park_calls: 2,
             ..Drive::plain()
@@ -479,7 +490,11 @@ fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_inca
         );
         let parked = Some(parked_on(planted[0], 100));
         let woken = *left == changed;
-        let calls = if woken { 2 } else { 4 };
+        let calls = match (woken, at_stop) {
+            (true, true) => 0,
+            (true, false) => 2,
+            (false, _) => 4,
+        };
         assert_eq!(
             found.take(),
             vec![parked; calls],
@@ -514,16 +529,12 @@ fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_inca
             ),
             "{row:?}: the next incarnation's restart bumps and acquires its tenure"
         );
-        // The repaired name stands in for a later capture, which the medium does not hold: the tenure of that row
-        // holds on its warm load. The repaired page cap leaves the record's own checkpoint, which opens warm.
-        if planted[0] == PageCap {
-            assert!(
-                matches!(ending.open, Opening::Warm(..)) && ending.exit == Exit::Stopped,
-                "{row:?}: the open ended {:?} and the incarnation {:?}",
-                ending.open,
-                ending.exit
-            );
-        }
+        assert!(
+            matches!(ending.open, Opening::Warm(..)) && ending.exit == Exit::Stopped,
+            "{row:?}: the open ended {:?} and the incarnation {:?}",
+            ending.open,
+            ending.exit
+        );
     }
 }
 
@@ -613,6 +624,55 @@ fn the_park_over_such_a_record_takes_another_shard_s_name_at_its_first_read_and_
         assert!(
             ending.unpublished.is_none() && link.status.take().is_none(),
             "{row:?}: no status comes back unpublished, and the cell holds none behind the park"
+        );
+    }
+}
+
+/// The park that takes another shard's name withdraws the status it began with, so what it hands back states
+/// whether the cell took the name's status. The cell takes the status of the refusal as the park begins. The
+/// link side holds the cell from the park's first role read on, which returns the name, so the cell takes no
+/// publication of the name's status, and the stop is set in the first call of the park. The park hands the
+/// name's status back as one the cell did not take, for its caller to hand over. A park that kept the first
+/// status's acceptance would hand it back as taken, and its caller would hand nothing over.
+#[test]
+fn the_park_hands_the_name_s_status_back_unpublished_where_the_cell_took_the_refusal_s_alone() {
+    use crate::storage::store::sim::{Point as At, hooked};
+    for ground in [Ground::Named, Ground::PageCap] {
+        let (shard, holder) = (inputs().shard(), *inputs().holder());
+        let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+        let world = uncompletable(ground);
+        name_lands(&world.store, holder.volume, another);
+        let link: &'static Link = Box::leak(Box::default());
+        let holds = move || std::mem::forget(link.status.hold());
+        let store = hooked(
+            &world.store,
+            Key::Volume(holder.volume),
+            At::AfterRead,
+            holds,
+        );
+        let mut client = Client::open(store, MemLog::default()).unwrap();
+        let stop = AtomicBool::new(false);
+        let (left, published) = super::super::parked(
+            &HostGate::qualified(),
+            (
+                &inputs(),
+                &link.status,
+                Some(parked_on(ground, 100)),
+                Some(parked_bare()),
+            ),
+            (super::super::Parking::Restart, true),
+            &mut client,
+            &stop,
+            |_| {
+                stop.store(true, Ordering::Release);
+                true
+            },
+        );
+        assert_eq!(left, Exit::Stopped, "{ground:?}");
+        assert_eq!(
+            published,
+            Some((parked_bare(), false)),
+            "{ground:?}: the status the park hands back, and whether the cell took it"
         );
     }
 }
