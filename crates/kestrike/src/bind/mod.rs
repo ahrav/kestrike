@@ -276,8 +276,6 @@ pub(crate) mod fixture;
 #[cfg(test)]
 mod fixture_tests;
 #[cfg(test)]
-mod function_left_tests;
-#[cfg(test)]
 mod fuse_base_tests;
 mod group;
 #[cfg(test)]

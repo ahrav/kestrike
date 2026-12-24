@@ -4015,3 +4015,7 @@ pub(super) fn unescaped(path: &str) -> Option<Cow<'_, Path>> {
     }
     Some(Cow::Owned(PathBuf::from(OsString::from_vec(bytes))))
 }
+
+#[cfg(test)]
+#[path = "function_left_tests.rs"]
+mod function_left_tests;

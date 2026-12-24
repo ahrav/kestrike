@@ -1,5 +1,5 @@
-use super::attachment_change_tests::{ROOT, SYSFS, V2, World, X};
-use super::host::Host;
+use crate::bind::attachment_change_tests::{ROOT, SYSFS, V2, World, X};
+use crate::bind::host::Host;
 
 fn left_only_under_a_whole_listing(left: impl Fn(&Host, &str) -> bool) {
     let mut world = World::new();
