@@ -54,6 +54,10 @@ const SEED: u64 = 0x5EED_3102;
 /// The libtest ID of the case whose linked start parks its polling thread for good, under which a child process runs its body, so the parked thread ends with that process.
 const IN_REACH: &str = "native::hosted::runtime_tests::a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_its_lock";
 
+/// The libtest IDs of the two cases of a start whose claim of its recorded function is refused, under which a child process runs each body: a start that parks where it is to be refused keeps its polling thread to that process's end.
+const UNBOUND: &str = "native::hosted::runtime_tests::a_start_whose_recorded_interface_stands_on_its_kernel_driver_is_refused_with_no_native_step";
+const UNOPENED: &str = "native::hosted::runtime_tests::a_start_whose_function_s_config_refuses_its_open_is_refused_with_no_native_step";
+
 /// The notice a thread writes where it parks for a start whose network function is in reach, as the bind's runbook quotes it.
 const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
 
@@ -471,6 +475,10 @@ struct Scripted {
     function: Option<u16>,
     /// The acquisition stage that refuses in each start on the public start's path, where a case sets one.
     refuses: Option<bringup::Stage>,
+    /// The driver the scripted host shows the recorded network function bound to in each start, where a case sets one: unset, `vfio-pci`.
+    driver: Option<&'static str>,
+    /// Whether the scripted network function of each start refuses its open.
+    unopenable: bool,
 }
 
 impl Scripted {
@@ -482,6 +490,8 @@ impl Scripted {
             recorded: Arc::default(),
             function: None,
             refuses: None,
+            driver: None,
+            unopenable: false,
         }
     }
 
@@ -498,9 +508,21 @@ impl Scripted {
         fail: Option<bringup::Stage>,
         plant: Option<Plant>,
     ) -> Result<Runtime, StartError> {
+        self.start_with(config, fail, plant, || {})
+    }
+
+    /// [`start`](Self::start) with `on_polling_thread` run on the start's polling thread ahead of its stages, where a case sets what a park of that thread tells.
+    fn start_with(
+        &self,
+        config: Config,
+        fail: Option<bringup::Stage>,
+        plant: Option<Plant>,
+        on_polling_thread: impl FnOnce() + Send + 'static,
+    ) -> Result<Runtime, StartError> {
         let (gate, reached) = (Arc::clone(&self.gate), Arc::clone(&self.reached));
         let recorded = Arc::clone(&self.recorded);
         let function = self.function;
+        let (driver, unopenable) = (self.driver, self.unopenable);
         // The scripted stages hold the ring's bound and the reserve they are given to the configuration's own.
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
@@ -510,8 +532,11 @@ impl Scripted {
             *recorded.lock().unwrap_or_else(PoisonError::into_inner) = counted;
             script.fail.set(fail);
             script.function.set(function);
+            script.driver.set(driver);
+            script.unopenable.set(unopenable);
             script.sized.set(Some(sized));
             PLANT.set(plant);
+            on_polling_thread();
             Box::new(move |_| gate.pass())
         })
     }
@@ -919,7 +944,11 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
         ) {
             continue;
         }
-        let scene = Scripted::new();
+        // A start refused in its environment's stage holds no port of its function, so it returns only over a function that reads bus mastering off: this row scripts that register.
+        let scene = Scripted {
+            function: (stage == bringup::Stage::Environment).then_some(QUIET),
+            ..Scripted::new()
+        };
         let refused = scene.start(config(), Some(stage), None).err();
         let Some(StartError::Stage(refusal)) = refused else {
             panic!("{stage:?} refuses the start: {refused:?}");
@@ -990,6 +1019,85 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
     let steps = scene.steps();
     let function = (steps.clears(), steps.function());
     assert_eq!(function, (0, Some(QUIET)), "the port's own stop");
+}
+
+/// A start of `refusing`, whose claim of its recorded network function is to be refused, and then a start of the same process with nothing scripted. The first runs on a thread of its own, since a start that goes on to its stages can park. It is refused as its mappings', with no stage called and no attempt at a clear, and it leaves the process's one start unspent, so the second comes up. Returns the scripted function's command register as the first start's stages left it.
+fn refused_at_its_claim(refusing: Scripted, what: &str) -> Option<u16> {
+    let latch = refusing.latch;
+    let scene = Arc::new(refusing);
+    let (told, ended) = mpsc::channel();
+    let (starter, parks) = (Arc::clone(&scene), told.clone());
+    let start = thread::spawn(move || {
+        // This runs on the polling thread, where a park writes its notice.
+        let on_polling_thread = move || {
+            crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                let _ = parks.send(Err(why.to_owned()));
+            })));
+        };
+        // The port's attach refuses where a start gets to it, as it does for a function the environment holds no port of.
+        let attach = Some(bringup::Stage::PortAttach);
+        let started = starter.start_with(config(), attach, None, on_polling_thread);
+        let _ = told.send(Ok(started.map(drop)));
+    });
+    let ended = ended.recv_timeout(PROMPT);
+    let started = match ended.expect("the start returns or its polling thread parks") {
+        Ok(started) => started,
+        Err(notice) => panic!("{what}: the start went on to its stages and parked: {notice}"),
+    };
+    start.join().expect("a start that returned ends its thread");
+    match started.err() {
+        Some(StartError::Config(error)) => assert_eq!(error.field(), "mappings", "{what}"),
+        other => panic!("{what}: refused as the configuration's: {other:?}"),
+    }
+    let steps = scene.steps();
+    assert_eq!(steps.read(), (0, 0), "{what}: no stage is called");
+    assert_eq!(steps.clears(), 0, "{what}: no attempt at a clear");
+    let unspent = !latch.load(Ordering::Acquire);
+    assert!(unspent, "{what}: the process's one start is unspent");
+    let corrected = Scripted {
+        latch,
+        ..Scripted::new()
+    };
+    let runtime = corrected.start(config(), None, None);
+    drop(runtime.unwrap_or_else(|error| panic!("{what}: the corrected start: {error:?}")));
+    steps.function()
+}
+
+/// A start whose recorded network interface does not stand on `vfio-pci` is refused where it claims the function, ahead of its bring-up: the record is this boot's, and the function at its address stands on the kernel's driver, as a release leaves it that restored the driver and then failed to remove its record. The start is refused as its mappings', no stage is called, the function's command register is as it stood, and the process's one start is unspent, so a start over the function back on `vfio-pci` comes up in the same process.
+///
+/// The case rejects a start that goes by the recorded address alone: it probes, is refused at its port's attach, and then clears the bus mastering of a function that another driver serves.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_recorded_interface_stands_on_its_kernel_driver_is_refused_with_no_native_step() {
+    crate::exact_child::run(UNBOUND, Duration::from_secs(120), || {
+        let unbound = Scripted {
+            driver: Some("ena"),
+            ..Scripted::new()
+        };
+        let left = refused_at_its_claim(unbound, "an interface on its kernel driver");
+        assert_eq!(left, Some(LIVE), "the function's register is as it stood");
+    });
+}
+
+/// A start whose recorded function's `config` refuses its open is refused where it claims the function, ahead of its bring-up, as its mappings': no stage is called, nothing parks, and the process's one start is unspent, so a start over a function that opens comes up in the same process.
+///
+/// The case rejects a start that opens the function only where it ends: it probes first, and then parks for a refusal that stood before its environment's initialization.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_function_s_config_refuses_its_open_is_refused_with_no_native_step() {
+    crate::exact_child::run(UNOPENED, Duration::from_secs(120), || {
+        let unopened = Scripted {
+            unopenable: true,
+            ..Scripted::new()
+        };
+        refused_at_its_claim(unopened, "a function whose `config` refuses its open");
+    });
 }
 
 /// A linked start whose network function's clear is not shown does not return, and keeps the lock of its mappings' directory: on the public start's own path, over a function whose command register reads all zeroes, a start refused at its port's attach makes its one attempt at the clear behind a release that ran to its end, and its polling thread then parks for good with the notice of a function in reach. The caller's `start` waits on that thread and gets no refusal, and no other holder takes the lock. The same start over a function whose clear reads back returns its refusal and gives the lock back.

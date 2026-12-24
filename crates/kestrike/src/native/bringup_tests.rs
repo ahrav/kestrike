@@ -227,6 +227,10 @@ pub(super) struct Script {
     pub(super) unopenable: Cell<bool>,
     /// Whether the scripted network function has no `reset` entry where a hosted start opens it for its clear, where a case sets it: its `config` stands, so its command register can still be cleared and read back.
     pub(super) resetless: Cell<bool>,
+    /// The driver the scripted host shows the recorded network function bound to, where a case sets one: unset, the function stands on `vfio-pci`, as a completed bind leaves it.
+    pub(super) driver: Cell<Option<&'static str>>,
+    /// Whether the scripted environment holds no port at the recorded address, where a case sets it: the start is then shown to control no function.
+    pub(super) unheld: Cell<bool>,
     log: RefCell<Vec<Step>>,
     /// The stages the caller's stage was told are reached, in order.
     reached: RefCell<Vec<Stage>>,
@@ -1227,7 +1231,17 @@ pub(super) fn hosted_started(
     counts: &Counts,
     at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
 ) -> Ran {
-    let latch = process_latch();
+    hosted_started_in(process_latch(), given, prepare, counts, at_ready)
+}
+
+/// [`hosted_started`] in the scripted process whose latch is `latch`, which a case shares between the starts of one process.
+pub(super) fn hosted_started_in(
+    latch: &'static AtomicBool,
+    given: Given<'_>,
+    prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
+    counts: &Counts,
+    at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
+) -> Ran {
     let reserve = move || Reservation::of(latch);
     hosted::started(given, reserve, bench(latch, prepare), counts, at_ready)
 }

@@ -298,7 +298,7 @@ struct Shown {
     contained: u32,
 }
 
-/// What a case keeps of the scripted process its start's polling thread builds: the count of the steps its script records, and its supervisor; and what it gives that process: the command register its scripted network function reads from the environment's stage on, where the case sets one, whether that function refuses the open a start makes for its clear, and whether it has no `reset` entry by then.
+/// What a case keeps of the scripted process its start's polling thread builds: the count of the steps its script records, and its supervisor; and what it gives that process: the command register its scripted network function reads from the environment's stage on, where the case sets one, whether that function refuses the open a start makes for its clear, whether it has no `reset` entry by then, and whether the scripted environment holds no port at the recorded address.
 #[derive(Default)]
 struct Scene {
     steps: OnceLock<Arc<Steps>>,
@@ -306,6 +306,7 @@ struct Scene {
     function: Option<u16>,
     unopenable: bool,
     resetless: bool,
+    unheld: bool,
 }
 
 impl Scene {
@@ -360,8 +361,31 @@ fn run_start(
     counts: &[Option<Free>],
     ready: bool,
 ) -> Shown {
+    run_given(Scene::default(), step, state, peer, script, counts, ready)
+}
+
+/// [`run_start`] with `scene` as what the case gives the scripted process.
+fn run_given(
+    scene: Scene,
+    step: &str,
+    state: &Path,
+    peer: &str,
+    script: (Option<Stage>, Option<Plant>),
+    counts: &[Option<Free>],
+    ready: bool,
+) -> Shown {
     let (kind, start) = start_of(step, state, peer);
-    run_in(kind, &start, &held(state), script, counts, ready)
+    let (scene, state) = (Arc::new(scene), held(state));
+    let inventory = mappings(false);
+    run_scene(
+        &scene,
+        (kind, &start),
+        &state,
+        &inventory,
+        script,
+        counts,
+        ready,
+    )
 }
 
 /// [`run_start`] for the start `kind` of `start`'s words, with `state` as
@@ -428,6 +452,7 @@ fn run_scene(
             process.script.function.set(scene.function);
             process.script.unopenable.set(scene.unopenable);
             process.script.resetless.set(scene.resetless);
+            process.script.unheld.set(scene.unheld);
             scene.keep(process);
             Hooks::default()
         }
@@ -847,6 +872,8 @@ struct Parked {
     stood: bool,
     /// How often it had opened the scripted network function for a clear of its bus mastering.
     clears: usize,
+    /// The scripted function's command register as the start's stages left it where they dropped, ahead of the park: the polling thread ends, and its stages with it, before the starter parks.
+    command: Option<u16>,
 }
 
 /// How a start ended that a rule may park.
@@ -892,6 +919,7 @@ fn started_over(
             let _ = parks.send(Ended::Parked(Parked {
                 stood: end.exists(),
                 clears: seen.clears(),
+                command: seen.left(),
             }));
         })));
         let (start, inventory) = ((kind, &words), mappings(false));
@@ -1172,13 +1200,14 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
     });
 }
 
-/// A failed start that ends behind its environment's probe of the network function and stops no port: what it is, its script, the counts it reads, the stage its end record names as refused and as held, and what its line for the error stream names of the refusal.
+/// A failed start that ends behind its environment's probe of the network function and stops no port: what it is, its script, the counts it reads, the stage its end record names as refused and as held, what its line for the error stream names of the refusal, and whether its environment holds a port at the recorded address, which shows the start to control its function.
 type Unstopped = (
     &'static str,
     (Option<Stage>, Option<Plant>),
     Vec<Option<Free>>,
     [&'static str; 2],
     &'static str,
+    bool,
 );
 
 /// The failed starts that end behind the environment's probe with no port stopped. The port's attach refuses as a whole under the script, which runs no driver: the two attach histories differ in the port's own error they plant, a native step's behind the driver's configure and a qualification's ahead of it. A third attach refusal has its release run the registration's undo, with no port to stop, and then hold at the arena, whose unmap the kernel refuses: an undo shows nothing of a port. The registration is refused with its cleanup failed too, so the environment counts it and its finish holds. The environment's own refusal is its initialization's, which does not say whether its probe ran.
@@ -1195,6 +1224,7 @@ fn unstopped() -> [Unstopped; 5] {
             attached.clone(),
             ["PortAttach", "none"],
             "Native(\"mtu\", -22)",
+            true,
         ),
         (
             "a start refused at registration whose environment's finish holds",
@@ -1202,6 +1232,7 @@ fn unstopped() -> [Unstopped; 5] {
             vec![free(10), free(9), free(9), free(10)],
             ["Registration", "EnvironmentFinish"],
             "Registration(",
+            true,
         ),
         (
             "an attach refused at the port's qualification",
@@ -1209,6 +1240,7 @@ fn unstopped() -> [Unstopped; 5] {
             attached,
             ["PortAttach", "none"],
             "Capability(\"offloads\")",
+            true,
         ),
         (
             "an environment whose initialization failed",
@@ -1216,6 +1248,7 @@ fn unstopped() -> [Unstopped; 5] {
             vec![free(10), free(9), free(10)],
             ["Environment", "none"],
             "Init(",
+            false,
         ),
         (
             "an attach refused whose release holds at the arena behind the undo",
@@ -1223,6 +1256,7 @@ fn unstopped() -> [Unstopped; 5] {
             no_share(free(10), free(6), free(10)).to_vec(),
             ["PortAttach", "ArenaRelease"],
             "PortAttach(",
+            true,
         ),
     ]
 }
@@ -1242,9 +1276,15 @@ fn failed_and_held(state: &Path) -> [String; 3] {
 )]
 #[test]
 fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_and_returns() {
-    for (history, script, counts, [failed, held], named) in unstopped() {
+    for (history, script, counts, [failed, held], named, port) in unstopped() {
         let state = scratch("unstopped");
-        let shown = run_start("start-fail", &state, UNROUTED, script, &counts, true);
+        // A start whose environment holds no port at the address is shown to control no function: it returns only over a function that reads bus mastering off, which this row scripts, and it writes nothing.
+        let scene = Scene {
+            function: (!port).then_some(QUIET),
+            unheld: !port,
+            ..Scene::default()
+        };
+        let shown = run_given(scene, "start-fail", &state, UNROUTED, script, &counts, true);
         assert!(!shown.ok && !shown.reported, "{history}");
         assert_eq!(
             failed_and_held(&state),
@@ -1263,9 +1303,9 @@ fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_
     }
 }
 
-/// The same failed starts over a network function whose clear cannot be shown do not return: each makes its attempt at its end record, which names the stage that refused and the stage that held, and then parks, behind one attempt at the clear. A command register that reads all zeroes refuses the clear ahead of its write. A register whose only set bit is bus-master enable takes a clear that writes zero, whose read-back proves nothing. A function whose open is refused takes no write at all. Its control is a function that has lost its `reset` entry alone: its command register still opens, so its clear reads back and the start returns. A start whose state directory takes no record parks all the same. And a start refused behind an attached port whose own stop the function refused the same way holds its release at the port's stop, and parks behind the same one attempt.
+/// The same failed starts over a network function whose clear cannot be shown do not return: each makes its attempt at its end record, which names the stage that refused and the stage that held, and then parks, behind one attempt at the clear. A command register that reads all zeroes refuses the clear ahead of its write. A register whose only set bit is bus-master enable takes a clear that writes zero, whose read-back proves nothing. A function that has lost its `reset` entry alone is the control: its command register still opens, so its clear reads back and the start returns. A start whose environment holds no port at the recorded address is shown to control no function and writes nothing: one refused at its port's attach, and one whose initialization failed, each over a function that reads bus mastering on, park with the register as it stood. A start whose state directory takes no record parks all the same. And a start refused behind an attached port whose own stop the function refused the same way holds its release at the port's stop, and parks behind the same one attempt.
 ///
-/// The case rejects a start that returns where the clear is not shown; a park ahead of the end record's attempt, and one only behind a published record; a write taken as the proof with no read-back; a function that cannot be opened read as one with nothing to clear; a clear that needs more of the function than its command register; and a rule that returns once a port attached.
+/// The case rejects a start that returns where the clear is not shown; a park ahead of the end record's attempt, and one only behind a published record; a write taken as the proof with no read-back; a clear that needs more of the function than its command register; a write to a function that no port of the start holds, by its recorded address or by its driver's name; and a rule that returns once a port attached.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1274,11 +1314,12 @@ fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_
 fn a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record() {
     crate::exact_child::run(UNSHOWN, DEADLINE, || {
         let start = "start-fail";
-        for (history, script, counts, [failed, held], _) in unstopped() {
+        for (history, script, counts, [failed, held], _, _) in unstopped() {
             let state = scratch("unshown");
             let parked = parked_over(Some(0), false, start, &state, UNROUTED, script, &counts);
             assert!(parked.stood, "{history}: the end record stands at the park");
             assert_eq!(parked.clears, 1, "{history}: one attempt at the clear");
+            assert_eq!(parked.command, Some(0), "{history}: the register");
             assert_eq!(
                 failed_and_held(&state),
                 [failed, held, "false"],
@@ -1286,30 +1327,65 @@ fn a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record() 
             );
             let _ = std::fs::remove_dir_all(&state);
         }
-        let [(_, script, counts, [failed, held], _), ..] = unstopped();
+        let [(_, script, counts, [failed, held], _, _), ..] = unstopped();
         let state = scratch("unshown-zero-write");
         let alone = Some(BUS_MASTER);
         let parked = parked_over(alone, false, start, &state, UNROUTED, script, &counts);
         assert!(parked.stood, "a clear that writes zero");
         assert_eq!(parked.clears, 1, "a clear that writes zero");
+        assert_eq!(parked.command, Some(0), "a clear that writes zero");
         assert_eq!(failed_and_held(&state), [failed, held, "false"]);
         let _ = std::fs::remove_dir_all(&state);
 
-        let state = scratch("unshown-unopened");
-        let unopenable = Scene {
-            unopenable: true,
+        let state = scratch("unshown-unheld");
+        let unheld = Scene {
+            unheld: true,
             ..Scene::default()
         };
-        let ended = started_over(unopenable, false, start, &state, UNROUTED, script, &counts);
+        // The port's attach refuses as it does for a function the environment holds no port of.
+        let unidentified = Some(Plant::Attach(PortError::Identity));
+        let identity = (Some(Stage::PortAttach), unidentified);
+        let ended = started_over(unheld, false, start, &state, UNROUTED, identity, &counts);
         let Ended::Parked(parked) = ended else {
-            panic!("a function that refuses its open: the start ended in place of parking");
+            panic!("a function no port of the start holds: the start ended in place of parking");
         };
-        assert!(parked.stood, "a function that refuses its open");
-        assert_eq!(parked.clears, 1, "a function that refuses its open");
-        assert_eq!(failed_and_held(&state), [failed, held, "false"]);
+        assert!(parked.stood, "a function no port of the start holds");
+        assert_eq!(parked.clears, 1, "a function no port of the start holds");
+        assert_eq!(parked.command, Some(LIVE), "no port, so no write");
+        assert_eq!(failed_and_held(&state), ["PortAttach", "none", "false"]);
         let _ = std::fs::remove_dir_all(&state);
 
-        // The control of the row above: the clear needs the function's command register alone.
+        let state = scratch("unshown-uninitialized");
+        let unheld = Scene {
+            unheld: true,
+            ..Scene::default()
+        };
+        let uninitialized = (Some(Stage::Environment), None);
+        let three = [free(10), free(9), free(10)];
+        let ended = started_over(
+            unheld,
+            false,
+            start,
+            &state,
+            UNROUTED,
+            uninitialized,
+            &three,
+        );
+        let Ended::Parked(parked) = ended else {
+            panic!(
+                "a failed initialization over a live function: the start ended in place of parking"
+            );
+        };
+        assert!(parked.stood, "a failed initialization over a live function");
+        assert_eq!(
+            parked.clears, 1,
+            "a failed initialization over a live function"
+        );
+        assert_eq!(parked.command, Some(LIVE), "no port, so no write");
+        assert_eq!(failed_and_held(&state), ["Environment", "none", "false"]);
+        let _ = std::fs::remove_dir_all(&state);
+
+        // The control of the clear's access: it needs the function's command register alone.
         let state = scratch("shown-resetless");
         let resetless = Scene {
             resetless: true,
