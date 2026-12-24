@@ -58,7 +58,7 @@ fn outcome_rows(rows: &[Row]) -> Vec<&Row> {
 /// offending line and form on each rewrite.
 #[test]
 fn a_committed_row_fails_on_a_runbook_that_keeps_its_sentence_in_an_attribute_or_a_link_s_title() {
-    let committed = read_file(&top().join(ACTIVATION)).expect("the runbook reads");
+    let committed = read_file(&top(), ACTIVATION.as_ref()).expect("the runbook reads");
     let table = table("RB-activation").unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
     let rows = outcome_rows(table.rows());
     for case in [
