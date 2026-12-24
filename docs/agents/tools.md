@@ -4275,7 +4275,8 @@ under: GCC searches
 the headers `native/bindings.h` reaches. Seven headers of the install stand outside the digest:
 the C sources under `native/` reach them and `bindings.h` does not. They are `bus_driver.h`,
 `bus_pci_driver.h`, `dev_driver.h`, `rte_bus_pci.h`, `rte_pci.h` and `rte_tailq.h`, which
-`native/registry.c` reaches, and `spdk/log.h`, which `native/shim.c` and `native/log.c` reach.
+`native/registry.c` and `native/ena_probe.c` reach, and `spdk/log.h`, which `native/shim.c` and
+`native/log.c` reach.
 A change to one of the seven changes no record's header digest. The digest's set stays as it is,
 since another set gives every install's record another digest.
 `select_tests::the_guide_names_each_header_the_shim_reaches_outside_the_header_digest` of

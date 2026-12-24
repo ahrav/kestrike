@@ -132,7 +132,8 @@
 //! sanitizer reports name their frames, which `shim_tests` requires. Under the
 //! sanitized configuration every shim and probe compiles with address
 //! sanitizer and frame pointers, the install's `asan` library gives way to
-//! the Rust sanitizer runtime, the registry probes carry the target and
+//! the Rust sanitizer runtime, the registry probes and the ENA probe tests'
+//! program carry the target and
 //! sanitizer flags, and the crate compiles with `cfg(spdk_sys_asan)`, under
 //! which `shim_tests` runs a child that reads a header from a one-byte
 //! allocation and requires the sanitizer's report to name the shim.
@@ -282,6 +283,9 @@ extern crate std;
 mod layout_table {
     include!(concat!(env!("SPDK_SYS_GENERATED"), "/layout_table.rs"));
 }
+
+#[cfg(test)]
+mod ena_probe_tests;
 
 #[cfg(test)]
 mod generated_tests;

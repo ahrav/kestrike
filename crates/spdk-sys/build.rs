@@ -1,6 +1,6 @@
 //! Links the pinned SPDK install and its bundled DPDK statically and compiles
-//! the C shims and the registry tests' probe program against the same headers
-//! and flags.
+//! the C shims, the registry tests' probe program and the ENA probe tests'
+//! program against the same headers and flags.
 //!
 //! Discovery reads only the install's static pkg-config metadata, from
 //! `SPDK_PKG_CONFIG_PATH` (default `/usr/local/lib/pkgconfig`). Every SPDK and
@@ -92,8 +92,8 @@
 //! Under an ASan install every shim and probe compiles with address
 //! sanitizer and frame pointers, the `asan` system library the install's
 //! metadata names is dropped because the Rust sanitizer runtime supplies it,
-//! the registry probes carry the target and sanitizer flags, and the crate
-//! compiles with `cfg(spdk_sys_asan)`.
+//! the registry probes and the ENA probe tests' program carry the target and
+//! sanitizer flags, and the crate compiles with `cfg(spdk_sys_asan)`.
 //!
 //! With `SPDK_SYS_BINDINGS_ONLY` naming an install record of a target other
 //! than the build host, the build does none of this: it emits that record's
@@ -396,7 +396,8 @@ fn main() {
     println!("cargo::rustc-link-search=native={}", out.display());
     println!("cargo::rustc-link-lib=static=spdk_sys_shim");
     println!("cargo::rustc-link-search=native={}", libdir.display());
-    // The registry tests link their probes with the rustc that builds this crate.
+    // The registry tests and the ENA probe tests link their programs with
+    // the rustc that builds this crate.
     let rustc = env::var("RUSTC").unwrap_or_else(|_| fail("RUSTC is unset"));
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
 }
@@ -609,8 +610,9 @@ fn emit_ena_statistics(marked: bool) {
 }
 
 /// Emits what a build under `sanitizer` compiles with: `cfg(spdk_sys_asan)`
-/// for a sanitized install, and the registry probes' target and sanitizer
-/// flags. A bindings-only build takes `sanitizer` from the record it names,
+/// for a sanitized install, and the target and sanitizer flags of the
+/// registry probes and of the ENA probe tests' program. A bindings-only build
+/// takes `sanitizer` from the record it names,
 /// so it reads the code the record's own build compiles.
 fn emit_sanitizer(target: &str, sanitizer: Option<&str>) {
     println!("cargo::rustc-check-cfg=cfg(spdk_sys_asan)");
@@ -631,10 +633,15 @@ const REGISTRY_SOURCE: &str = "registry.c";
 /// The registry tests' probe program, compiled beside the shims to
 /// `OUT_DIR/probe.o` outside the shim archive.
 const PROBE_SOURCE: &str = "probe.c";
+/// The ENA probe tests' program, compiled to `OUT_DIR/ena_probe.o` outside
+/// the shim archive. It reads the PCI bus object as the registry query does
+/// and compiles with the same size.
+const ENA_PROBE_SOURCE: &str = "ena_probe.c";
 
-/// Starts every source but [`REGISTRY_SOURCE`], reads the PCI bus object's
-/// size while they compile, then starts the registry source and archives
-/// every object but the probe's. Per-function and per-object sections let
+/// Starts every source that reads no size of the PCI bus object, reads that
+/// size while they compile, then starts [`REGISTRY_SOURCE`] and
+/// [`ENA_PROBE_SOURCE`] with it and archives every object but the two test
+/// programs'. Per-function and per-object sections let
 /// the final link drop unused shims, and `-pipe` overlaps each source's
 /// assembly with its compilation. Compiler stderr becomes cargo warnings
 /// only when every source compiles.
@@ -680,10 +687,13 @@ fn compile_shim(
         .collect();
     let mut failure = None;
     match pci_bus_size(bus) {
-        Ok(size) => compiles.push(compile(
-            REGISTRY_SOURCE,
-            Some(format!("-DSPDK_SYS_PCI_BUS_SIZE={size}")),
-        )),
+        Ok(size) => {
+            let size = format!("-DSPDK_SYS_PCI_BUS_SIZE={size}");
+            compiles.extend(
+                [REGISTRY_SOURCE, ENA_PROBE_SOURCE]
+                    .map(|source| compile(source, Some(size.clone()))),
+            );
+        }
         Err(reason) => failure = Some(reason),
     }
     let mut objects = Vec::new();
@@ -701,7 +711,7 @@ fn compile_shim(
                 failure.get_or_insert_with(|| format!("running cc on native/{source}: {e}"));
             }
         }
-        if source != PROBE_SOURCE {
+        if source != PROBE_SOURCE && source != ENA_PROBE_SOURCE {
             objects.push(object);
         }
     }
@@ -768,9 +778,9 @@ impl Digest {
     }
 }
 
-/// The flags the registry tests' probe links with: the target, and under
-/// a sanitizer its `-Zsanitizer` flag, so the probe carries the
-/// configuration the archives were built for.
+/// The flags the registry tests' probe and the ENA probe tests' program link
+/// with: the target, and under a sanitizer its `-Zsanitizer` flag, so each
+/// carries the configuration the archives were built for.
 fn probe_flags(target: &str, sanitizer: Option<&str>) -> Vec<String> {
     iter::once(format!("--target={target}"))
         .chain(sanitizer.map(|sanitizer| format!("-Zsanitizer={sanitizer}")))
