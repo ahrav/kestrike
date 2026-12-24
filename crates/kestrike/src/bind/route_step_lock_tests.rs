@@ -5,7 +5,8 @@
 //! ROUTE-STEP: a replay of the ENI's network state takes the lock last,
 //! behind its owner lock and the ENI's device lock, holds it from ahead of
 //! its route read to behind its last route command, and acquires no lock
-//! under it. A second holder waits and goes on once the first lets go.
+//! under it. A replay that cannot take it runs no route read. A second
+//! holder waits and goes on once the first lets go.
 //!
 //! The cases probe each regular file of the fixture's state directory and
 //! device lock directory for a lock, so a lock the replay held on any
@@ -20,7 +21,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::binder::{BindError, Binder};
+use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
 use super::fixture::{
     Action, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, lock_requests,
@@ -32,6 +33,9 @@ use super::replay_control::ahead_of;
 /// command of its route batch.
 const LAST_ROUTE: &str =
     "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6";
+/// The last command of the address batch a replay of the fixture's record
+/// runs ahead of the route-step lock.
+const LAST_ADDRESS: &str = "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6";
 /// The bound of the second holder's wait and of the wait for it. Both end
 /// at once in a run that goes as the case states.
 const HELD: Duration = Duration::from_secs(60);
@@ -132,6 +136,42 @@ fn a_failed_bind_s_rollback_holds_the_route_step_lock_as_a_release_does() {
         (true, taken_last()),
         "(the bind fails at its driver step, the locked entries ahead of the route-step lock, at the route \
          read, at the last route command and behind the bind)"
+    );
+}
+
+/// A replay that cannot take the route-step lock fails its `network` step
+/// behind the addresses: it makes no route read, runs no route command and
+/// keeps the record. A directory stands at the lock's entry, which no
+/// acquisition opens as a lock file.
+#[test]
+fn a_release_that_cannot_take_the_route_step_lock_fails_its_network_step_ahead_of_the_route_read() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind succeeds");
+    let entry =
+        fs::create_dir(fixture.device_locks().join(ROUTE_STEP_LOCK)).map_err(|error| error.kind());
+    binder.kernel.runs.borrow_mut().clear();
+    let answer = binder.release(&[]);
+    let runs = binder.kernel.runs.borrow();
+    let failed = matches!(
+        &answer,
+        Err(BindError::Step {
+            step: "network",
+            error: Some(_),
+            ..
+        })
+    );
+    assert_eq!(
+        (
+            entry,
+            failed,
+            mappings_path(&fixture.state_dir()).exists(),
+            runs.last().map(String::as_str),
+            runs.iter().any(|run| run == ROUTE_READ[0]),
+        ),
+        (Ok(()), true, true, Some(LAST_ADDRESS), false),
+        "(the directory made at the lock's entry, the release fails at its network step, the record kept, \
+         the last command run, a route read among the commands): {answer:?} behind {runs:?}"
     );
 }
 

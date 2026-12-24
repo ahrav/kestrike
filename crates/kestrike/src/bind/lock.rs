@@ -180,10 +180,6 @@ const LOCK_MODE: u32 = 0o600;
 /// The flags an owner lock's entry is opened with: the open follows no final link and waits on no FIFO.
 const LOCK_FLAGS: libc::c_int = libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
 
-fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
-    locked(lock_entry(path, mode)?)
-}
-
 /// Opens the lock entry at `path`, making it with `mode` where none stands. The open follows no final link and waits on no FIFO.
 fn lock_entry(path: &Path, mode: u32) -> io::Result<File> {
     OpenOptions::new()
@@ -649,9 +645,7 @@ impl DeviceLock {
                 format!("device lock address {bdf:?} is not a canonical PCI address"),
             ));
         }
-        let held = lock_directory(dir, owner)?;
-        let path = format!("/proc/thread-self/fd/{}/{bdf}.lock", held.as_raw_fd());
-        let file = lock_file(Path::new(&path), 0o600)?;
+        let file = locked(lock_directory_entry(dir, &format!("{bdf}.lock"), owner)?)?;
         Ok(Self { _file: file })
     }
 
@@ -672,15 +666,17 @@ impl DeviceLock {
     }
 }
 
-/// Opens the device lock directory `dir` for a caller whose effective user is `owner`, making it where the first
-/// open fails, and holds the opened directory to the checks of [`DeviceLock::acquire`]. A lock of the directory
-/// opens its entry through the returned descriptor.
+/// Opens the entry `name` of the device lock directory `dir` for a caller whose effective user is `owner`. It opens
+/// `dir`, making it where the first open fails, holds the opened directory to the checks of [`DeviceLock::acquire`],
+/// and opens the entry through that descriptor's `/proc/thread-self/fd` path, making it with mode `0o600` where none
+/// stands. Each lock of the directory takes its lock on the file this returns, so each opens its entry in the checked
+/// directory.
 ///
 /// # Errors
 ///
-/// Those [`DeviceLock::acquire`] lists from the read of `/proc/sys/kernel/overflowuid` to the refusal of the
-/// directory's type, mode or owner, in that order.
-fn lock_directory(dir: &Path, owner: u32) -> io::Result<File> {
+/// Those [`DeviceLock::acquire`] lists from the read of `/proc/sys/kernel/overflowuid` to the entry's open, in that
+/// order.
+fn lock_directory_entry(dir: &Path, name: &str, owner: u32) -> io::Result<File> {
     if owner == overflow_uid()? {
         return Err(OverflowUserRefusal::error(
             Path::new(OVERFLOW_UID),
@@ -718,7 +714,8 @@ fn lock_directory(dir: &Path, owner: u32) -> io::Result<File> {
             ),
         ));
     }
-    Ok(held)
+    let path = format!("/proc/thread-self/fd/{}/{name}", held.as_raw_fd());
+    lock_entry(Path::new(&path), 0o600)
 }
 
 /// ROUTE-STEP: the host's route-step lock, held as long as the open file it was taken on.
@@ -730,10 +727,10 @@ pub(super) struct RouteStepLock {
 impl RouteStepLock {
     /// Takes the route-step lock in `dir`, the device lock directory, and waits while another holder has it.
     ///
-    /// `acquire` holds `dir` to the checks of [`DeviceLock::acquire`], with the owner of `/proc/thread-self` as the
-    /// expected owner, makes a missing directory as that function does, and opens the entry [`ROUTE_STEP_LOCK`]
-    /// through the checked directory's `/proc/thread-self/fd` path. The caller's duties toward `dir`, the directories
-    /// above it and the lock entry are the ones `DeviceLock::acquire` states.
+    /// `acquire` opens its entry, [`ROUTE_STEP_LOCK`], as [`DeviceLock::acquire`] opens a device's: in a directory
+    /// held to that function's checks, with the owner of `/proc/thread-self` as the expected owner, made where it is
+    /// missing, and through the checked directory's `/proc/thread-self/fd` path. The caller's duties toward `dir`,
+    /// the directories above it and the lock entry are the ones `DeviceLock::acquire` states.
     ///
     /// # Errors
     ///
@@ -741,12 +738,7 @@ impl RouteStepLock {
     /// other than its interruption by a signal.
     pub(super) fn acquire(dir: &Path) -> io::Result<Self> {
         let owner = fs::metadata("/proc/thread-self")?.uid();
-        let held = lock_directory(dir, owner)?;
-        let entry = format!(
-            "/proc/thread-self/fd/{}/{ROUTE_STEP_LOCK}",
-            held.as_raw_fd()
-        );
-        let file = waited(lock_entry(Path::new(&entry), 0o600)?)?;
+        let file = waited(lock_directory_entry(dir, ROUTE_STEP_LOCK, owner)?)?;
         Ok(Self { _file: file })
     }
 }
