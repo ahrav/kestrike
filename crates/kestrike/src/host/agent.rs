@@ -730,11 +730,14 @@ impl Agent {
                         .is_some_and(|target| entry.tenure == held_tenure(target))
                     && (entry.held_restart() || entry.held_unsent() || entry.held_load())
             }
+            None if status.phase == Phase::Standby && entry.tenure.is_some() => {
+                entry.waiting_takeover()
+            }
             None => status.phase == Phase::Parked || entry.tenure.is_none(),
         };
         let waiting = status.phase != Phase::Standby
             || (status.tenure.is_none()
-                && entry.tenure.is_none()
+                && (entry.tenure.is_none() || entry.waiting_takeover())
                 && entry.serving.is_none()
                 && matches!(
                     entry.role,

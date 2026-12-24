@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 35 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, `holds.operator` is recorded as the run last read it, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -50,9 +50,16 @@ one read of step 2 that shows the eight: the record comparison and the count can
 
 `StandbySilent` is the row of a shard that serves while the host of its named standby, which the loop reads live,
 has sealed no wait entry for the shard inside the loop's bound (SILENT-STANDBY in `failover/zone_loop/plan.rs`).
-The loop gives the role to another host. The row carries the blocker `StandbySilent` from the first such tick until
-the record names another standby, in place of the enrollment's blocker and of the owner's or the standby's hold
-(`ShardPlan::name_silent` in `failover/zone_loop/plan.rs`). It reads `Enrolling` where the plan names a host for the
+The loop gives the role to another host. The row carries the blocker `StandbySilent` on each tick that reads the
+standby silent, in place of the enrollment's blocker and of the owner's hold (`ShardPlan::name_silent` in
+`failover/zone_loop/plan.rs`). The reading is each tick's own: the blocker leaves on the tick that accepts a report
+with the wait entry, on a tick that cannot judge the owner's or the standby's host, and once the record names
+another standby. The loop counts no silence while the owner's last report reads `health` `unhealthy`
+(`ZoneLoop::silent` in `failover/zone_loop/silent.rs`), and the host of a held owner seals that reading while its
+synced record names the standby (HOST-HEALTH in `host/agent.rs`), so a held owner's row reads as it does beside a
+waiting standby, with `RestartHeld` where its restart holds. The blocker of the successor's enrollment stays
+behind `StandbySilent`, as the `DeviceFailureHold` of the host that holds the census slot does, and the row's
+`host` names that host. The row reads `Enrolling` where the plan names a host for the
 shard's census slot and `StandbySilent` where it names none. `StandbyUnhealthy` is that last row for the loop's
 second reason: the host of the named standby has read `health` `unhealthy` on its last three accepted reports, so it
 nominates no takeover. The row carries the same blocker, and each sentence of this runbook on `StandbySilent` holds
@@ -131,7 +138,17 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   refusal route first, with either displayed value. On a fresh admitted tick apply any stop the reads already
   show. Where the hold then reads false, end this pass and run step 1 again. Read each shard record
   of the zone strongly consistent ([reading a store record](README.md#reading-a-store-record)), decode it with
-  `kestrike-record 'shard#<shard>'` and compare its `owner:`, `active:` and `generation:` lines with the baseline. For the
+  `kestrike-record 'shard#<shard>'` and compare its `owner:`, `active:` and `generation:` lines with the baseline. For
+  each row whose `blocker` reads `StandbySilent`, read also two host reports
+  ([reading a host report](README.md#reading-a-host-report)), since that blocker stands in place of the owner's
+  hold and of the enrollment's blocker. In the last report of the host that record names owner, read the entry
+  of the shard and its active volume: a held restart shows there as `entries.phase` held and `entries.ended`
+  `held` with `entries.recovery.store` `unknown`, check `bump` and next `hold`, and, in a repetition before a
+  later batch, a device-failure hold shows as [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold) reads
+  it. The loop counts no silence while the owner's report reads `health` `unhealthy`, which a held owner's host
+  seals, so this read finds a hold only in a report whose health reading has yet to follow its entry. In each
+  repetition read as well the last report of the row's `host`, where the row prints one, for a device-failure
+  hold on the shard's active volume: that host holds the census slot of the standby's successor. For the
   checkpoint, read that the record names one: a serving owner publishes a new checkpoint with each capture, so a
   checkpoint later than the baseline's is the expected reading and no difference. Then read the volume record of
   each record's active volume (`volume#<volume id>`, strongly consistent, decoded by
@@ -143,7 +160,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`
   and
   `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`,
-  join the two listings by volume id, and find in the joined listing the active volume of each record of
+  join them by volume id with the form of
+  [joining the zone's two volume listings](README.md#joining-the-zones-two-volume-listings), and find in the joined listing the active volume of each record of
   `Shared` or `Attached` reach, the volume the record names now, and the device of a record of `Instance` reach
   where the listing holds a row for it. Read each as the loop does (`volume_health` in
   `failover/zone_loop/evidence.rs`): state `in-use` or `available` with a status check of `ok` reads available,
@@ -221,7 +239,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   and no `VolumeImpaired`: for a start or a step in flight over the volume the plan makes the work idle, keeps
   the enrollment's state and supplies `ControlPlaneUnavailable` where the enrollment gave no blocker, and work
   that is already idle gets no such mark (`assess` in `failover/zone_loop/plan.rs`). The lost count leaves the
-  volume out and `zones.volumes.unknown` of the sealed status alone counts it. The row gives the way on: a row in another state than the eight by the list
+  volume out and `zones.volumes.unknown` alone counts it, which `status.json` prints as `part.volumes.unknown`. The row gives the way on: a row in another state than the eight by the list
   below, as `VolumeImpaired` to [an impaired volume](RB-hold-device.md#an-impaired-volume) and
   `RetirementRequested` to [RB-retirement](RB-retirement.md); every other row, as `Protected`, `Initial`,
   `Enrolling`, `NoCandidate`, `Closed`, `StandbyUnknown`, `StandbySilent`, `StandbyUnhealthy` or `OwnerUnknown`, to
@@ -243,7 +261,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   repetition before a later batch, a row whose `blocker` reads `DeviceFailureHold` stops the return
   ([RB-hold-device](RB-hold-device.md#step-d1-read-the-hold)), and so does a shard of `Instance` reach that an
   earlier batch started whose owner's report holds no entry for it: read a later report, and open
-  [RB-blocker](RB-blocker.md) for the shard where the entry stays missing. A listing that fails or is cut short
+  [RB-blocker](RB-blocker.md) for the shard where the entry stays missing. So does a row whose `blocker` reads
+  `StandbySilent` where the owner's entry or the last report of the row's `host` shows a device-failure hold on
+  the shard's active volume, as the Action reads them. A listing that fails or is cut short
   shows no volume's state: read it again before step 3 or, in the repetition of step 5's precondition, before
   the clearing, and open [RB-control-plane](RB-control-plane.md) where it keeps failing. A shard row in another
   state than the eight stops
@@ -269,10 +289,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     then run step 2 again on a tick that read the shard.
   - `Initial`: the record reads `E = 0`, or the store holds no record of the shard and the census no slot for
     it; escalate to `{escalation_owner}` with the row.
-  - One of the eight states with the blocker `RestartHeld`: a restart of the shard holds on an ownership write of
-    unknown outcome, which may still commit. The planner shows the held restart as that blocker on a `Protected`
-    row, and on a row of the enrolling states that carries no blocker of its own (`assess` in
-    `failover/zone_loop/plan.rs`), so the state alone does not show it. Open
+  - One of the eight states with the blocker `RestartHeld`, or a row with the blocker `StandbySilent` whose
+    owner's report holds the held restart's entry the Action reads: a restart of the shard holds on an
+    ownership write of unknown outcome, which may still commit. The planner shows the held restart as the
+    blocker `RestartHeld` on a `Protected` row, and on a row of the enrolling states that carries no blocker of
+    its own (`assess` in `failover/zone_loop/plan.rs`), so the state alone does not show it. Open
     [RB-unknown-write](RB-unknown-write.md), and run step 2 again when it ends.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
@@ -576,7 +597,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `failover/zone_loop/plan.rs`), so such a row does not show an owner that came to hold since its batch was
   verified. A row whose named standby the loop reads silent carries `StandbySilent` in place of each of them
   (`ShardPlan::name_silent`), in state `StandbySilent`, `StandbyUnhealthy` or `Enrolling`: that blocker shows neither host held, and
-  the clearing is what lets the loop reserve and attach the standby's successor. Nor do the rows give the standby's read. The named standby's `SelfSuspect` is the last part of the
+  the clearing is what lets the loop reserve and attach the standby's successor. For such a row this repetition
+  reads the last report of the row's `host`, where the row prints one, as step 2's Action does: a device-failure
+  hold of that host on the shard's active volume holds the precondition open, as the blocker
+  `DeviceFailureHold` does. Nor do the rows give the standby's read. The named standby's `SelfSuspect` is the last part of the
   same host-side blocker: the plan sets it where the shard holds no held restart and its owner entry no hold,
   and it reaches the row behind the enrollment's own blocker as the owner's hold does (`Zone::host_side` and
   `assess`), so a row with a blocker of its own does not show a named standby that suspects itself. A row with
@@ -635,6 +659,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     first three: the loop can read lost an owner that a later batch starts, with its returned standby short of a
     quorum, and step 4 reads the entries of the hosts a batch starts. `DeviceFailureHold` stops a repetition
     before a later batch, and `RestartHeld` every repetition, by step 2's Deviation.
+  - A row whose `blocker` reads `StandbySilent` beside a last report of the row's `host` that shows a
+    device-failure hold on the shard's active volume: the hold is the successor's, and the blocker stands in
+    its place. Open [RB-hold-device](RB-hold-device.md).
   - An owner entry that does not stand at the record's tenure, or that falls short of a completed recovery and
     `serving`, held or failed: the precondition is not met, whatever its row reads.
     Judge the entry as step 4's Deviation does.

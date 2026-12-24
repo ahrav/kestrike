@@ -432,8 +432,14 @@ fn a_delayed_report_of_another_boot_stamps_once_and_the_live_boot_stamps_again()
         reports.silence(host(1), START + 20 * S),
         silence(true, 10 * S)
     );
+    assert_eq!(
+        reports.gap_us(host(1)),
+        Some(9 * S),
+        "the live boot's advance"
+    );
     intake(&mut reader, &mut reports, &old, START + 20 * S);
     assert_eq!(reports.silence(host(1), START + 20 * S), silence(true, 0));
+    assert_eq!(reports.gap_us(host(1)), None, "the stale boot's report");
     intake(&mut reader, &mut reports, &live.seal(2_002), START + 30 * S);
     assert_eq!(
         reports.silence(host(1), START + 30 * S),
@@ -1756,7 +1762,11 @@ fn a_report_that_promotes_no_boot_stamps_its_wait_entries() {
     let mut risen = waiting(1, 1..=1);
     risen.writer.boot = [0x5c; 16];
     reports.accepted(risen, BootAdmission::Kept { slot: 1 }, START + S);
-    assert_eq!(reports.latest(host(1)).map(|held| held.sequence), Some(1));
+    let held = reports.latest(host(1)).map(|held| held.writer.boot);
+    let first = report(1, 1).writer.boot;
+    assert_eq!(held, Some(first), "the first boot's report stays held");
+    let unstamped = silence(false, S);
+    assert_eq!(reports.silence(host(1), START + S), unstamped);
     assert_eq!(waited(&reports, 1), Some(START + S));
     assert_eq!(reports.taken_us(host(1)), Some(START + S));
     let repeat = waiting(1, 1..=1);
@@ -1775,7 +1785,7 @@ fn a_wait_stamp_leaves_by_its_age_behind_the_host_s_last_report_alone() {
     use crate::failover::report::MAX_ENTRIES;
     let bound = 93 * S;
     let mut reports = ReportMemory::default();
-    reports.track(&directory(1, 1), START);
+    reports.track(&directory(2, 1), START);
     reports.accepted(waiting(1, 0..=0), BootAdmission::New { slot: 0 }, START);
     let kept = BootAdmission::Kept { slot: 0 };
     reports.accepted(waiting(2, 1..=MAX_ENTRIES), kept, START + TICK);
@@ -1786,6 +1796,11 @@ fn a_wait_stamp_leaves_by_its_age_behind_the_host_s_last_report_alone() {
     reports.accepted(waiting(3, 1..=1), kept, START + bound);
     reports.expire_waits(bound);
     assert_eq!(waited(&reports, 0), Some(START), "at the bound");
+    let other = BootAdmission::New { slot: 0 };
+    reports.accepted(report(2, 1), other, START + bound + 1);
+    reports.expire_waits(bound);
+    assert_eq!(reports.taken_us(host(2)), Some(START + bound + 1));
+    assert_eq!(waited(&reports, 0), Some(START), "behind host 2's report");
     reports.accepted(waiting(4, 1..=1), kept, START + bound + 1);
     assert_eq!(waited(&reports, 0), Some(START), "until the caller expires");
     reports.expire_waits(bound);
