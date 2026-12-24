@@ -265,8 +265,10 @@ fn member(text: &str) -> Result<String, String> {
 /// The structs `header` declares, each with its members' types and names,
 /// in the header's order, read through one closed form: `typedef struct
 /// <name> {`, members of [`member`]'s form, and `} <name>;`. Names the first
-/// struct or member of another form, and any `struct`, `union` or `enum`
-/// outside it.
+/// struct or member of another form and, outside the structs, the first
+/// statement of another form than the text there has: its directives, each
+/// with the lines it continues on, which [`stated`] reads; the two lines of
+/// the linkage block; and a prototype of a name of [`EXPORTS`].
 fn declared(header: &str) -> Result<Structs, String> {
     let code = uncommented(header);
     let mut pieces = code.split("typedef struct ");
@@ -283,16 +285,25 @@ fn declared(header: &str) -> Result<Structs, String> {
         let members = body.split(';').map(str::trim).filter(stated).map(member);
         structs.push((name.to_owned(), members.collect::<Result<_, _>>()?));
     }
-    let word = |byte: char| !(byte.is_ascii_alphanumeric() || byte == '_');
-    let foreign = |kind: &&str| {
-        outside
-            .iter()
-            .any(|text| text.split(word).any(|w| w == *kind))
-    };
-    match ["struct", "union", "enum"].into_iter().find(foreign) {
-        Some(word) => Err(format!("a `{word}` outside the structs' one form")),
-        None => Ok(structs),
-    }
+    let mut continued = false;
+    let code = outside.join("\n");
+    let statements = code.lines().filter(|line| {
+        let directive = continued || line.trim_start().starts_with('#');
+        continued = directive && line.ends_with('\\');
+        !directive && !["extern \"C\" {", "}"].contains(line)
+    });
+    let words: Vec<&str> = statements.flat_map(str::split_whitespace).collect();
+    let text = words.join(" ");
+    let other = text.split(';').map(str::trim).find(|statement| {
+        let call = statement.strip_suffix(')');
+        let call = call.and_then(|call| call.split_once('('));
+        let call = call.filter(|(_, list)| !list.contains(['(', ')']));
+        let call = call.and_then(|(ahead, _)| ahead.split_once(' '));
+        let exported = call.is_some_and(|(result, name)| named(result) && EXPORTS.contains(&name));
+        !(statement.is_empty() || exported)
+    });
+    let other = other.map(|other| format!("a statement of another form: `{other}`"));
+    other.map_or(Ok(structs), Err)
 }
 
 /// `structs` with each member's name alone, its type left out.
@@ -1187,9 +1198,10 @@ mod pins {
     }
 
     /// Each closed form refuses what stands outside it: a row, a line of
-    /// `nm` and a directive of another form, and a member or a struct of
-    /// the header that is of another form; and a member the header gains
-    /// has no committed row.
+    /// `nm` and a directive of another form, a member or a struct of the
+    /// header that is of another form, and a statement outside the structs
+    /// that is no prototype of one exported call; and a member the header
+    /// gains has no committed row.
     #[test]
     fn control_each_closed_form_refuses_what_stands_outside_it() {
         let pool = "struct kestrike_pool size 12 alignment 4";
@@ -1243,16 +1255,18 @@ mod pins {
             let refused = declared(&header.replacen(member, other, 1)).expect_err(other);
             assert!(refused.contains("of another form"), "{other}: {refused}");
         }
-        for kind in ["struct", "union", "enum"] {
-            let outside = format!("{header}\n{kind} planted;\n");
-            let refused = format!("a `{kind}` outside the structs' one form");
-            assert_eq!(declared(&outside), Err(refused));
+        for other in [
+            "struct planted",
+            "static const uint32_t KESTRIKE_PLANTED = 5",
+            "typedef uint32_t kestrike_planted",
+            "%:define KESTRIKE_PLANTED 5",
+            "uint32_t kestrike_planted(void)",
+            "uint32_t kestrike_version",
+            "uint32_t kestrike_version(void), planted(void)",
+        ] {
+            let refused = format!("a statement of another form: `{other}`");
+            assert_eq!(declared(&format!("{header}\n{other};\n")), Err(refused));
         }
-        let named = format!("{header}\nvoid kestrike_enumerate(void);\n");
-        assert!(
-            declared(&named).is_ok(),
-            "a name that holds `enum` is no enumeration"
-        );
         let more = header.replacen(member, &format!("{member}\tuint32_t spare;\n"), 1);
         let more = declared(&more).expect("a member of the closed form");
         assert_ne!(more, committed().1);
