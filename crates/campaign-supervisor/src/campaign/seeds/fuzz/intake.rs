@@ -225,19 +225,33 @@ impl<'a> Failure<'a> {
         self
     }
 
-    fn output<T>(&self, read: impl FnOnce(&Opened) -> Option<T>) -> Option<T> {
-        match self.log {
-            Some(log) => read(log),
-            None => {
-                let mut log = self.name.to_owned();
-                log.push(".stderr");
-                read(&self.beside.opened(&log).ok().flatten()?)
-            }
-        }
+    /// `output` applies `read` to the process's output: the log the run handed in, or the entry
+    /// `<name>.stderr` beside the artifact directory. If that lookup finds no entry, `output`
+    /// returns `Ok(None)`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Held`] when the entry fails to open or `read` fails.
+    fn output<T>(&self, read: impl FnOnce(&Opened) -> io::Result<T>) -> Result<Option<T>, Error> {
+        let mut name = self.name.to_owned();
+        name.push(".stderr");
+        let failed = |error: Unreadable| unread(&name, &error);
+        let opened;
+        let log = match self.log {
+            Some(log) => log,
+            None => match self.beside.opened(&name).map_err(failed)? {
+                Some(found) => {
+                    opened = found;
+                    &opened
+                }
+                None => return Ok(None),
+            },
+        };
+        read(log).map(Some).map_err(|error| failed(error.into()))
     }
 
-    fn tail(&self) -> Vec<u8> {
-        self.output(tail_of).unwrap_or_default()
+    fn tail(&self) -> Result<Vec<u8>, Error> {
+        Ok(self.output(tail_of)?.unwrap_or_default())
     }
 
     /// `reported` returns the place and the error type of the report
@@ -245,17 +259,25 @@ impl<'a> Failure<'a> {
     /// reports from the tail of its output. A merge's inner processes
     /// share one output, so it reads a merge's reports from the output's
     /// start up to `BOUNDS.output`.
-    fn reported(&self, file: &OsStr) -> Option<&(String, String)> {
-        let reports = self.reports.get_or_init(|| {
-            let output = if self.name == OsStr::new("merge") {
-                self.output(|log| opening(log, BOUNDS.output).ok())
-            } else {
-                self.output(tail_of)
-                    .map(|tail| String::from_utf8_lossy(&tail).into_owned())
-            };
-            output.map_or_else(BTreeMap::new, |output| report::paired(&output))
-        });
-        reports.get(file.to_str()?)
+    ///
+    /// # Errors
+    ///
+    /// As [`Failure::output`].
+    fn reported(&self, file: &OsStr) -> Result<Option<&(String, String)>, Error> {
+        let reports = match self.reports.get() {
+            Some(reports) => reports,
+            None => {
+                let output = if self.name == OsStr::new("merge") {
+                    self.output(|log| opening(log, BOUNDS.output))?
+                } else {
+                    let tail = self.output(tail_of)?;
+                    tail.map(|tail| String::from_utf8_lossy(&tail).into_owned())
+                };
+                let paired = output.map_or_else(BTreeMap::new, |output| report::paired(&output));
+                self.reports.get_or_init(|| paired)
+            }
+        };
+        Ok(file.to_str().and_then(|file| reports.get(file)))
     }
 
     fn standing(&self) -> Result<(), Error> {
@@ -346,12 +368,15 @@ struct Evidence {
 const PLACED: [&str; 3] = ["libfuzzer: crash", "libfuzzer: timeout", "libfuzzer: leak"];
 
 impl Evidence {
-    fn placed(&mut self, failure: &Failure<'_>) {
-        if !PLACED.contains(&self.key.as_str()) {
-            return;
-        }
+    /// # Errors
+    ///
+    /// As [`Failure::reported`].
+    fn placed(&mut self, failure: &Failure<'_>) -> Result<(), Error> {
         let own = self.input.as_deref();
-        if let Some((place, error)) = own.and_then(|input| failure.reported(input)) {
+        let Some(input) = own.filter(|_| PLACED.contains(&self.key.as_str())) else {
+            return Ok(());
+        };
+        if let Some((place, error)) = failure.reported(input)? {
             let fixed = format!("{} in : {error}", self.key);
             let mut room = KEY_BOUND.saturating_sub(fixed.chars().map(escaped).sum());
             let fits = |character: &char| {
@@ -363,6 +388,7 @@ impl Evidence {
             let place: String = place.chars().take_while(fits).collect();
             self.key = key(&format!("{} in {place}: {error}", self.key)).to_owned();
         }
+        Ok(())
     }
 
     fn capture(&mut self, name: &OsStr, identity: Option<Identity>) {
@@ -1549,7 +1575,7 @@ impl Session<'_> {
         pen: Option<(&Arc<Pen>, &Slot)>,
     ) -> Result<Filed, Error> {
         let mut found = evidence(&failure.artifacts, failure.killed, failure.memory)?;
-        found.placed(failure);
+        found.placed(failure)?;
         if let Some(input) = found.input.clone() {
             let vanished = || held(io::ErrorKind::NotFound.into());
             let (bytes, identity) = artifact(&failure.artifacts, &input)?.ok_or_else(vanished)?;
@@ -1796,8 +1822,9 @@ impl Session<'_> {
             record["untracked"] = json!(build.untracked);
         }
         let bytes = serde_json::to_vec(&record).expect("the record encodes");
+        let tail = failure.tail()?;
         staged
-            .replace(&entry("stderr.tail"), &failure.tail())
+            .replace(&entry("stderr.tail"), &tail)
             .and_then(|()| staged.replace(&entry("record.json"), &bytes))
             .map_err(held)?;
         Ok((rerun, record, staged))

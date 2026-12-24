@@ -5807,6 +5807,58 @@ fn a_crash_with_no_frame_in_its_output_keeps_libfuzzer_crash() {
 }
 
 #[test]
+fn a_failed_open_or_read_of_the_output_holds_the_filing_and_gives_no_kind_key() {
+    use crate::step::{Outcome, Script, Step};
+
+    session!(case, plan, worker, session);
+    let output = |name: &str| {
+        let place = format!("in kestrike::a::{name} /src/a.rs:606:22");
+        reported(OVERREAD, &[FIRST[0], &place, FIRST[2]]).replace("crash-b567", "crash-1")
+    };
+    let placed = |name: &str| AT_FIRST.replace("first", name);
+    let scripted = |name: &str, nth| {
+        let artifacts = left(&session, name, &[("crash-1", name)]);
+        std::fs::write(
+            session.directory.join(format!("{name}.stderr")),
+            output(name),
+        )
+        .unwrap();
+        crate::step::install(Some(Script {
+            nth,
+            ..Default::default()
+        }));
+        let filed = filed(&session, &artifacts);
+        (filed, crate::step::install(None).unwrap().reached)
+    };
+    let (clean, reached) = scripted("clean", None);
+    assert_eq!(clean.unwrap().key, placed("clean"));
+    let mut output_held = 0;
+    for step in [Step::Open, Step::Read] {
+        for nth in 0..reached.iter().filter(|at| **at == step).count() {
+            let name = format!("{step:?}_{nth}").to_lowercase();
+            let fault = (step, nth, Outcome::Errno(libc::EIO));
+            match scripted(&name, Some(fault)).0 {
+                Ok(filed) => assert_eq!(filed.key, placed(&name)),
+                Err(Error::Held(text)) if text.contains(&format!("{name}.stderr")) => {
+                    output_held += 1;
+                }
+                Err(_) => {}
+            }
+            let stored = plan.root.join("failures").join(id(&placed(&name)));
+            if let Ok(tail) = std::fs::read_to_string(stored.join("stderr.tail")) {
+                assert_eq!(tail, output(&name), "{name}: the stored end of the output");
+            }
+        }
+    }
+    assert_eq!(
+        output_held, 4,
+        "a new key reads the output for its place and for its stored end, and the open and \
+         the read of each hold one filing"
+    );
+    assert_eq!(count(&plan.root, "libfuzzer: crash"), None);
+}
+
+#[test]
 fn a_place_key_cuts_its_place_and_keeps_its_error_type() {
     session!(case, plan, worker, session);
     let long = format!("in kestrike::{}::first /src/a.rs:606:22", "a".repeat(300));

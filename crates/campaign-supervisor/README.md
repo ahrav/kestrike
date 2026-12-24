@@ -1738,7 +1738,10 @@ none there every frame is unnamed. A report with no named frame outside
 the runtimes, or with no error type, keeps the kind key. So does an
 `oom-` file, whose report prints a heap profile in place of the failing
 stack, and a `crash-`, `timeout-` or `leak-` file that no report in the
-bytes read names, whichever file of its directory it is. A root that an
+bytes read names, whichever file of its directory it is. A failure
+whose output file is absent keeps the kind key too. An output that
+fails to open or to read holds the filing: no key is counted, the
+failure's files stay, and the next start files them. A root that an
 earlier `campaign` wrote keeps its `libfuzzer: crash` key with its count
 and directory, and a later crash whose report names a place files beside
 it. Such a root holds a leak under `libfuzzer: other artifact`, and a
