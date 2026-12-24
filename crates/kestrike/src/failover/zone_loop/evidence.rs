@@ -706,9 +706,13 @@ impl InstanceMemory {
         }
     }
 
-    /// After the caller reports `ended_us`, [`gap_origin`] returns the start of the next read's freshness window.
-    pub fn ended(&mut self, ended_us: u64) {
-        if let Some(last) = &mut self.last {
+    /// Keeps the first `ended_us` reported for the tick of the last complete listing. [`gap_origin`] then returns
+    /// the start of the next read's freshness window.
+    pub fn ended(&mut self, tick: u64, ended_us: u64) {
+        if let Some(last) = &mut self.last
+            && last.tick == tick
+            && last.ended_us.is_none()
+        {
             last.ended_us = Some(ended_us);
         }
     }
@@ -928,9 +932,13 @@ impl VolumeMemory {
         }
     }
 
-    /// After the caller reports `ended_us`, [`gap_origin`] returns the start of the next read's freshness window.
-    pub fn ended(&mut self, ended_us: u64) {
-        if let Some(last) = &mut self.last {
+    /// Keeps the first `ended_us` reported for the tick of the last complete listing. [`gap_origin`] then returns
+    /// the start of the next read's freshness window.
+    pub fn ended(&mut self, tick: u64, ended_us: u64) {
+        if let Some(last) = &mut self.last
+            && last.tick == tick
+            && last.ended_us.is_none()
+        {
             last.ended_us = Some(ended_us);
         }
     }

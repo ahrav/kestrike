@@ -302,7 +302,7 @@ mean read time, for a tick whose `complete.store` reads true: the overrun
 line's duration, which also holds the directory read, both listings and the
 seal, divided by that tick's count of store reads.
 
-The run prints three lines on standard error about a tick's timing. Each
+The run prints four lines on standard error about a tick's timing. Each
 stands apart from the `status_schema=<n>` line, which a run prints once, on
 standard output, ahead of its first status line.
 
@@ -314,11 +314,15 @@ standard output, ahead of its first status line.
   the publish of the tick's status files and the print of its lines, which
   follow the reading `ended_us`, took `<p>`. That time counts as the tick's
   own as well.
+- `tick <n> made no progress for <s> us, longer than one read's deadline and one tick period (<b> us), so its listings count from its start`:
+  two of the tick's marks of progress stood `<s>` apart, and the run
+  reports no end for the tick.
 - `tick started <n> us after the previous one, more than 2 tick periods (<g> us)`,
   then the words on a previous tick that ran over and on the restart: the
   tick started outside the listing gap of the one before. `<n>` counts from
   the previous tick's start or, behind a tick that ran over, from one tick
-  period before the end the run reported for it. The zone's
+  period before the end the run reported for it; a tick that printed the
+  line on no progress counts from its start. The zone's
   dwells, absence counts and error runs start again from this tick's
   listings, and every host's answered window restarts.
 
@@ -328,8 +332,11 @@ continues the dwells and runs of the previous complete listing when it is
 read at most `LISTING_GAP_TICKS` (2) tick periods behind that listing or,
 behind a tick that ran over, at most one tick period behind that tick's
 end, and at or after that end. The run reports each tick's end to the loop
-(`ZoneLoop::ended`): the reading it takes behind the tick's publish and the
-print of its lines, ahead of its wait. A tick's own length therefore leaves
+with the tick's number (`ZoneLoop::ended`): the reading it takes behind
+the tick's publish, the print of its lines and the line on a slow publish,
+ahead of its wait. An end for another tick than the last complete
+listing's changes nothing, and a second end for one tick changes nothing.
+A tick's own length therefore leaves
 its listing inside the gap. A zone whose every tick runs over prints the first line on every tick
 and the second on none, and its loss evidence grows from tick to tick. A
 loop that stood still between two ticks prints the second line: for more
@@ -338,13 +345,22 @@ starts stand more than two tick periods apart behind one that did not. A
 failed listing and one that names a row in two forms restart the dwells
 and runs at once, whatever the times.
 
-The loop cannot tell a tick's reads from a standstill inside the tick. A
-host that suspends, or a process that is stopped, between a tick's start
-and the end of its publish reads as an overrun: the run prints the first
-line, and the listing behind that tick continues the dwells and runs. A
+The run tells a tick that worked from one that stood still by the tick's
+marks of progress. It reads the loop's clock behind each store read and
+each listing, answered or failed, behind the publish and behind the print
+of the tick's lines, and keeps the longest time between two readings of
+the tick. A tick whose longest time is at most one listing's deadline
+(10 s) and one tick period reports its end: 3,001 reads of 7 ms do, and a
+read that fails at its deadline does. A tick whose longest time is above
+that bound prints the fourth line and reports no end, as a host that
+suspends or a process that is stopped for an hour between two reads
+gives. Its listing then keeps the bound of two tick periods from the
+tick's start: at a `tick_us` of 10 s or less the next listing restarts the
+dwells and runs and the next tick prints the gap line, and at a longer
+`tick_us` it does where it is read more than two tick periods behind that
+start. A standstill at or under the bound reads as the tick's own time: a
 dwell gains at most two tick periods across such a tick and a count one
-listing. Only the deadlines of the tick's reads bound it, by their sum,
-which is 3,001 s of store deadlines for 1,000 shards.
+listing.
 
 The answered window of the hosts' report reads keeps the bound it had: a
 tick that starts more than two tick periods after the start of the one
@@ -358,6 +374,10 @@ longer than two periods a dwell therefore takes longer than its configured
 time: a stopped dwell of 300 s at the default `tick_us` spans 15 pairs of
 listings, 315 s of ticks of 21 s. A count (`absent_ticks`, `loss_ticks`)
 takes one listing a tick, so it takes its number of ticks at any length.
+A listing's time on the loop's clock is its tick's start, whenever inside
+the tick the listing answered. A dwell can therefore read longer than the
+state stood, by at most the time the listing that began it took to answer,
+10 s at the most.
 
 The loop seals one status a tick, so ticks that run over stretch every
 alarm window that counts statuses: a window of six reports

@@ -606,9 +606,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    pub fn ended(&mut self, ended_us: u64) {
-        self.instances.ended(ended_us);
-        self.volumes.ended(ended_us);
+    pub fn ended(&mut self, tick: u64, ended_us: u64) {
+        self.instances.ended(tick, ended_us);
+        self.volumes.ended(tick, ended_us);
     }
 
     fn admit(

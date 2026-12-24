@@ -33,7 +33,7 @@ fn second_health(ended_us: Option<u64>, second_us: u64) -> Option<Health> {
     let mut memory = VolumeMemory::new(&bounds());
     memory.observe(Ok(&erring()), 1, START).unwrap();
     if let Some(ended_us) = ended_us {
-        memory.ended(ended_us);
+        memory.ended(1, ended_us);
     }
     memory.observe(Ok(&erring()), 2, second_us).unwrap();
     memory.health(volume(1), 2)
@@ -44,7 +44,7 @@ fn second_absence(ended_us: Option<u64>, second_us: u64) -> InstanceEvidence {
     let zone = directory(1, 1);
     memory.observe(&zone, Ok(&[]), 1, START).unwrap();
     if let Some(ended_us) = ended_us {
-        memory.ended(ended_us);
+        memory.ended(1, ended_us);
     }
     memory.observe(&zone, Ok(&[]), 2, second_us).unwrap();
     memory.evidence(host(1), 2)
@@ -122,10 +122,10 @@ fn a_failed_or_two_form_listing_behind_a_reported_end_restarts_the_run_and_the_c
     for listing in [Err(Unlisted), Ok(&two_forms[..])] {
         let mut memory = VolumeMemory::new(&bounds());
         memory.observe(Ok(&erring()), 1, START).unwrap();
-        memory.ended(ended);
+        memory.ended(1, ended);
         assert_eq!(memory.observe(listing, 2, ended), Err(Unlisted));
         assert_eq!(memory.health(volume(1), 2), None);
-        memory.ended(third);
+        memory.ended(2, third);
         memory.observe(Ok(&erring()), 3, third).unwrap();
         assert_eq!(memory.health(volume(1), 3), Some(Health::Impaired));
     }
@@ -138,10 +138,10 @@ fn a_failed_or_two_form_listing_behind_a_reported_end_restarts_the_run_and_the_c
     for listing in [Err(Unlisted), Ok(&two_forms[..])] {
         let mut memory = InstanceMemory::new(&bounds());
         memory.observe(&zone, Ok(&[]), 1, START).unwrap();
-        memory.ended(ended);
+        memory.ended(1, ended);
         assert_eq!(memory.observe(&zone, listing, 2, ended), Err(Unlisted));
         assert_eq!(memory.evidence(host(1), 2), InstanceEvidence::Unlisted);
-        memory.ended(third);
+        memory.ended(2, third);
         memory.observe(&zone, Ok(&[]), 3, third).unwrap();
         let once = InstanceEvidence::Absent { ticks: 1 };
         assert_eq!(memory.evidence(host(1), 3), once);
@@ -160,7 +160,7 @@ fn a_dwell_over_ticks_that_ran_over_grows_by_two_tick_periods_a_pair_of_listings
     memory.observe(&zone, Ok(&[stopped()]), 1, now_us).unwrap();
     for tick in 2..=16 {
         now_us += 100 * S;
-        memory.ended(now_us);
+        memory.ended(tick - 1, now_us);
         memory
             .observe(&zone, Ok(&[stopped()]), tick, now_us)
             .unwrap();
@@ -171,7 +171,7 @@ fn a_dwell_over_ticks_that_ran_over_grows_by_two_tick_periods_a_pair_of_listings
         300 * S,
         "the default stopped dwell"
     );
-    memory.ended(now_us + 100 * S);
+    memory.ended(16, now_us + 100 * S);
     now_us += 100 * S + TICK;
     memory.observe(&zone, Ok(&[stopped()]), 17, now_us).unwrap();
     assert_eq!(
@@ -179,12 +179,12 @@ fn a_dwell_over_ticks_that_ran_over_grows_by_two_tick_periods_a_pair_of_listings
         320 * S,
         "a rest of one tick period"
     );
-    memory.ended(now_us + S);
+    memory.ended(17, now_us + S);
     now_us += TICK;
     memory.observe(&zone, Ok(&[stopped()]), 18, now_us).unwrap();
     assert_eq!(stopped_us(&memory, 18), 330 * S, "a tick inside its period");
     now_us += 11 * S;
-    memory.ended(now_us);
+    memory.ended(18, now_us);
     memory.observe(&zone, Ok(&[stopped()]), 19, now_us).unwrap();
     assert_eq!(stopped_us(&memory, 19), 341 * S, "an overrun below the cap");
 }
@@ -231,7 +231,7 @@ impl Service {
         let survey = (fixture.zone).survey(Ok(directory), &mut fixture.world, self.now_us);
         let count = reads(&fixture.world).len();
         let ended_us = self.now_us + count as u64 * self.read_us;
-        fixture.zone.ended(ended_us);
+        fixture.zone.ended(fixture.zone.ticks, ended_us);
         let tick_us = fixture.zone.bounds.config().tick_us;
         self.now_us = ended_us.max(self.now_us + tick_us) + rest_us;
         (survey, count)
@@ -342,4 +342,25 @@ fn the_end_of_a_tick_whose_listing_failed_leaves_the_next_listing_the_first_of_i
     assert_eq!(health(&third, 1), Some(Health::Impaired), "a run of one");
     let (fourth, _) = service.tick(0);
     assert_eq!(health(&fourth, 1), Some(Health::Lost), "a run of two");
+}
+
+#[test]
+fn an_end_for_another_tick_or_a_second_end_that_differs_changes_nothing() {
+    let ended = START + 21_007 * MS;
+    let reported = |ends: &[(u64, u64)], second_us: u64| {
+        let mut memory = VolumeMemory::new(&bounds());
+        memory.observe(Ok(&erring()), 1, START).unwrap();
+        for &(tick, ended_us) in ends {
+            memory.ended(tick, ended_us);
+        }
+        memory.observe(Ok(&erring()), 2, second_us).unwrap();
+        memory.health(volume(1), 2)
+    };
+    let (lost, impaired) = (Some(Health::Lost), Some(Health::Impaired));
+    assert_eq!(reported(&[(1, ended)], ended), lost, "the listing's tick");
+    assert_eq!(reported(&[(2, ended)], ended), impaired, "a later tick");
+    assert_eq!(reported(&[(0, ended)], ended), impaired, "an earlier tick");
+    let hour = START + 3_600 * S;
+    assert_eq!(reported(&[(1, ended), (1, hour)], ended), lost, "the first");
+    assert_eq!(reported(&[(1, ended), (1, hour)], hour), impaired);
 }

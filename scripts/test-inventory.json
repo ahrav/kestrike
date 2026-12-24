@@ -1937,6 +1937,7 @@
             "failover::zone_loop::tests::long_tick::under_ticks_that_ran_over_a_host_s_absence_count_grows_and_its_answered_window_restarts",
             "failover::zone_loop::tests::long_tick::a_loop_that_stood_still_past_the_bound_between_ticks_restarts_the_error_run",
             "failover::zone_loop::tests::long_tick::the_end_of_a_tick_whose_listing_failed_leaves_the_next_listing_the_first_of_its_run",
+            "failover::zone_loop::tests::long_tick::an_end_for_another_tick_or_a_second_end_that_differs_changes_nothing",
             "failover::zone_loop::tests::loss::a_call_without_lookups_earns_no_credit",
             "failover::zone_loop::tests::loss::a_call_without_lookups_judges_no_view_complete_beside_an_unnamed_volume",
             "failover::zone_loop::tests::loss::a_census_slot_without_its_shard_record_breaks_the_run",
@@ -7042,7 +7043,9 @@
             "runs::a_run_that_ends_publishes_no_later_status_and_a_running_one_publishes_each_tick",
             "verdicts::a_complete_read_prints_its_lines_on_standard_output_alone_exits_0_and_leaves_no_entry",
             "verdicts::an_incomplete_read_in_another_zone_with_another_loss_run_names_both_and_exits_5",
-            "long_ticks::ticks_longer_than_two_tick_periods_read_an_error_volume_lost_on_its_second_listing"
+            "long_ticks::ticks_longer_than_two_tick_periods_read_an_error_volume_lost_on_its_second_listing",
+            "long_ticks::a_tick_of_3_001_reads_of_7_ms_continues_the_error_run",
+            "long_ticks::a_tick_that_stood_still_between_two_reads_restarts_the_error_run"
           ]
         }
       }

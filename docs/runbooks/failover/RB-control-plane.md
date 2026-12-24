@@ -931,8 +931,10 @@
 - **Timeout:** two tick periods (`tick_us`, default 10 s). A first tick that takes longer than two tick periods
   delays the `status_schema=<n>` line and the first status line past this timeout. While the unit stays active
   that delay is no failure of the restart: wait the time that
-  [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives for the zone's tick, its two
-  listings and one store read plus three for each shard, before reading a Deviation. No step stops, repairs or
+  [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives for the zone's tick: its two
+  listings, one store read of the census, and for each shard three reads, four where its record names a spare,
+  five at most and one where the store holds no shard record, with the added reads that section lists under
+  their conditions, before reading a Deviation. No step stops, repairs or
   starts the unit on that delay alone.
 - **Deviation:** it exits again with the same status, or two runs in a row end by exit 1, by another status
   outside 2 to 4 or by a signal, whether or not the two match: stop the unit
@@ -999,19 +1001,28 @@ accepted status on the evaluator's receive clock. The row reads `zones.tick`, th
 survey the sealed status holds, sealed ahead of that tick's publish; `tick`, `part.tick` and `overran` of the
 `status.json` that the same publish wrote describe the same tick. The row shows that a status came late or has not come. A tick
 that ran over, a loop that stood still, a stopped or restarting unit and a status that did not reach the
-evaluator all read so. Two lines of the unit's journal tell an overrun from a gap. Both stand apart from the
+evaluator all read so. Four lines of the unit's journal tell an overrun, a slow publish, a standstill inside a tick and a gap apart. Each stands apart from the
 `status_schema=<n>` line, which a run prints once ahead of its first status line.
 
 - `tick <n> took <d> us, longer than tick_us (<t> us)`: an overrun. The tick published its status late by its
   own length. Its evidence stands, and the loop's dwells and error runs go on across it. The line shows the
-  tick's length and no cause: slow reads, many reads, a suspended host and a stopped process inside the tick all
-  print it.
+  tick's length and no cause: slow reads and many reads print it, and a tick that stood still prints it beside
+  the line on no progress.
+- `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)`: a slow publish. The
+  publish of the tick's status files and the print of its lines took `<p>` behind the tick's reads, and the
+  status came late by that time, whatever the reads took. The tick's evidence stands, and the dwells and error
+  runs go on across it. The line gives the sum of the publish and the print.
+- `tick <n> made no progress for <s> us, longer than one read's deadline and one tick period (<b> us), so its listings count from its start`:
+  a standstill inside a tick. The host suspended, the process was stopped, or one read, publish or print
+  blocked, for `<s>` between two of the tick's marks of progress. The run counts that tick's listings from the
+  tick's start, and the next tick prints the gap line where it starts more than two tick periods behind that
+  start.
 - `tick started <n> us after the previous one, more than 2 tick periods (<g> us)`, then the words on a previous
   tick that ran over and on the restart: a gap. The tick started past the bound behind the one before, whatever
   held the loop between the two, and the zone's dwells, absence counts and error runs started again at that tick.
 
-Both lines can stand in one span of the journal. Record a gap line and its escalation first, then read the
-overrun lines.
+The four can stand in one span of the journal. Record a gap line or a line on no progress and its escalation
+first, then read the others.
 
 An overrun of an active unit is by itself no ground for a stop, a start or a repair. This section reads only. It
 gives no start and no repair: each of those is step 3's, behind that step's read of step R1's evidence
@@ -1022,11 +1033,14 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
 `status.json`, as step 1 reads them.
 
 - The unit is not active: step 1 routes it. `status-absent` fires 40 s behind this row for the same silence.
-- The unit is active and its last lines of the two are overrun lines: the zone's ticks run long. Record each
+- The unit is active and its last lines of the four are overrun lines: the zone's ticks run long. Record each
   line's `<d>`, and the document's `ended_us - observed_us`, `overran`, `complete` and count of shard rows.
   On a document whose `complete.store` reads true and whose rows hold no `Unobserved` state, `<d>` divided by
-  one plus three times that count is an upper reading of the mean store read's time, since `<d>` holds the two
-  listings as well ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)).
+  the tick's count of store reads is an upper reading of the mean store read's time, since `<d>` holds the two
+  listings as well. Count one read for the census, one for each shard whose row reads `Initial` and three for
+  each other shard: 1,000 shards with records make 3,001 reads, and 1,000 new shards 1,001
+  ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives the added reads, which this
+  count leaves out, so the tick made at least as many).
   A document that admitted no directory goes by step 1's Deviation. `complete.store` false, or a `store-unread`
   ticket beside this one: the store fails reads, [RB-store-degraded](RB-store-degraded.md) step 1.
   `complete.instances` or `complete.volumes` false: step 2. `complete.store`, `complete.instances` and
@@ -1036,10 +1050,18 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   `status-absent` beside these lines of an active unit: compare each `<d>` with that row's 60 s. A `<d>` above
   it explains the row; a shorter one leaves step 1's reads of the seal and the delivery to do.
   Leave the unit running.
-- The unit is active and the journal holds a gap line: the host or the process stood still. Record the line and
-  escalate to `{escalation_owner}`. A volume in state `error` and an instance's dwell count again from the tick
-  that printed the line.
-- The unit is active, prints a status line each tick period and neither of the two lines: the status does not
+- The unit is active and the journal holds a line on a slow publish, on the tick of the late status or the one
+  ahead of it: the tick's reads ended and its publish or its print took long, so the status came late with no
+  overrun line and no gap line. Record each line's `<p>` beside the document's `ended_us - observed_us`, which
+  can read a short tick. The publish writes the status files into `{state_dir}` and the print writes the unit's
+  standard output and standard error: escalate to `{escalation_owner}` with the lines. The row fires again on
+  each status that comes more than its window behind the one before: add the repeats to that escalation. Leave
+  the unit running.
+- The unit is active and the journal holds a gap line or a line on no progress: the host or the process stood
+  still, between two ticks under a gap line alone and inside the tick that printed the line on no progress.
+  Record the lines and escalate to `{escalation_owner}`. A volume in state `error` and an instance's dwell count
+  again from the tick that printed the gap line.
+- The unit is active, prints a status line each tick period and none of the four lines: the status does not
   reach the evaluator, step 1's Deviation on a fresh `status.json` beside a row that still fires.
 
 The row assumes the default `tick_us` of 10 s: its window is two such periods. A zone whose `tick_us` is above
