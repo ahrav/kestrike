@@ -30,6 +30,7 @@ enum Case {
     UnusableSymbolizer,
     Uninstrumented,
     RefusedEnvelope,
+    ReplacedRows,
     UnmeasuredThirdBuild,
     UnmeasuredFourthBuild,
     MissingControl,
@@ -139,6 +140,11 @@ fn suite(fx: &Fixture, case: Case) {
 }
 
 fn run(fx: &Fixture, case: Case) -> (Run, Value) {
+    let env = setup(fx, case);
+    attempt(fx, &env, case == Case::Pass)
+}
+
+fn setup(fx: &Fixture, case: Case) -> [(&'static str, OsString); 9] {
     let sanitized = case != Case::Unsanitized;
     fx.native(sanitized, sanitized && case != Case::Uninstrumented);
     if case != Case::MissingRuntime {
@@ -173,12 +179,16 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value) {
     }
     suite(fx, case);
     symbolizer(fx, case != Case::UnusableSymbolizer);
+    if case == Case::ReplacedRows {
+        let other = format!("{}Archive: {}  libother.a\n", fx.rows(), "0".repeat(64));
+        fx.replace_rows_before("qualified-envelope asan", &other);
+    }
     let code = match case {
         Case::CutRun => "143",
         Case::FailedControl => "101",
         _ => "0",
     };
-    let env: [(&str, OsString); 9] = [
+    [
         ("STUB_LIST", fx.lane.path("stub-list.txt").into()),
         ("STUB_IGNORED", fx.lane.path("stub-ignored.txt").into()),
         ("STUB_RUN", fx.lane.path("stub-run.txt").into()),
@@ -188,7 +198,10 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value) {
         ("STUB_SYSROOT", fx.lane.path("sysroot").into()),
         ("GITHUB_RUN_ATTEMPT", "3".into()),
         ("GITHUB_RUN_ID", "70".into()),
-    ];
+    ]
+}
+
+fn attempt(fx: &Fixture, env: &[(&'static str, OsString)], credited: bool) -> (Run, Value) {
     let mut command = fx.command(&["asan"]);
     // The workspace lane exports both profile values to this test's process. The command removes
     // the inherited pair, so the values the stand-in Cargo dumps are the lane's own export.
@@ -197,7 +210,7 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value) {
         .env_remove("CARGO_PROFILE_DEV_DEBUG")
         .envs(env.iter().cloned());
     let lane = fx.lane.run_within(command, TWO_MINUTES);
-    let credit = fx.credit("asan", i32::from(case != Case::Pass), &env);
+    let credit = fx.credit("asan", i32::from(!credited), env);
     (lane, credit)
 }
 
@@ -259,6 +272,21 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
         Regex::new("^(GCC|clang)")
             .unwrap()
             .is_match(string(member(envelope, "native"), "compilers"))
+    );
+    assert_eq!(
+        [
+            string(member(envelope, "native"), "archives_sha256"),
+            string(member(&receipt, "inputs"), "native-archive-rows.txt"),
+        ],
+        [fx.rows_digest(), fx.rows_digest()]
+    );
+    assert_eq!(
+        string(member(envelope, "native"), "archives"),
+        fx.archives_digest()
+    );
+    assert!(
+        matches!(&credit, Value::Object(credit) if credit.get("unprotected").is_none()),
+        "{credit:?}"
     );
     let runtime = member(envelope, "runtime");
     assert_eq!(string(runtime, "sha256"), hexdigest(ARCHIVE));
@@ -453,6 +481,18 @@ fn refuses(case: Case, failure: &str, codes: &[&str]) {
     let (lane, credit) = run(&fx, case);
     assert_ne!(lane.code, Some(0), "{failure}: {lane:?}");
     refusal_codes(&credit, codes, failure);
+    if case == ReplacedRows {
+        let other = fx.lane.read("other-rows.txt");
+        contains(
+            &lane.stderr,
+            &format!(
+                "qualified-envelope: the archive rows in {} have the SHA-256 {}, and the run measured {}\n",
+                fx.lane.path("evidence/native-archive-rows.txt").display(),
+                hexdigest(other.as_bytes()),
+                fx.rows_digest()
+            ),
+        );
+    }
     if fx.lane.path("evidence/failure.txt").try_exists().unwrap() {
         contains(&fx.lane.read("evidence/failure.txt"), failure);
     }
@@ -474,7 +514,7 @@ fn refuses(case: Case, failure: &str, codes: &[&str]) {
     }
     if matches!(
         case,
-        RefusedEnvelope | UnmeasuredThirdBuild | UnmeasuredFourthBuild
+        RefusedEnvelope | ReplacedRows | UnmeasuredThirdBuild | UnmeasuredFourthBuild
     ) {
         contains(&fx.lane.read("evidence/failure.txt"), failure);
         assert!(
@@ -529,6 +569,43 @@ fn the_asan_lane_refuses_an_unsanitized_install_a_missing_runtime_a_refused_enve
     ] {
         refuses(case, failure, codes);
     }
+}
+
+#[test]
+fn the_asan_envelope_is_refused_over_rows_replaced_behind_the_lane_s_measurement() {
+    refuses(Case::ReplacedRows, REFUSED_ENVELOPE, &MID);
+}
+
+#[test]
+fn an_asan_attempt_carries_no_file_of_the_attempt_before_it() {
+    let fx = Fixture::new();
+    let env = setup(&fx, Case::Pass);
+    let (lane, credit) = attempt(&fx, &env, true);
+    success(&lane);
+    refusal_codes(&credit, &[], "the first attempt");
+    std::fs::remove_file(fx.lane.path(RUNTIME)).expect("the runtime is removed");
+    let (lane, credit) = attempt(&fx, &env, false);
+    assert_eq!(lane.code, Some(1), "{lane:?}");
+    refusal_codes(&credit, &EARLY, "a refused attempt behind a credited one");
+    contains(
+        &fx.lane.read("evidence/failure.txt"),
+        "no address sanitizer runtime",
+    );
+    assert!(
+        !fx.lane
+            .path("evidence/qualified.json")
+            .try_exists()
+            .unwrap(),
+        "the refused attempt wrote no envelope"
+    );
+    assert_eq!(
+        member(&parsed(&fx.lane.read("evidence/receipt.json")), "qualified"),
+        &Value::Null
+    );
+    fx.write(RUNTIME, ARCHIVE);
+    let (lane, credit) = attempt(&fx, &env, true);
+    success(&lane);
+    refusal_codes(&credit, &[], "a good attempt behind a refused one");
 }
 
 #[test]

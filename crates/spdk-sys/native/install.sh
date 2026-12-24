@@ -79,7 +79,9 @@
 # record without its lineage, so run it before `record` when the headers
 # change; `record` refuses a record whose header digest is other than the
 # install's. An install without build.txt carries no controlled build, and
-# `record` refuses it.
+# `record` refuses it, as it refuses a build.txt that resolves, through a
+# link, outside the resolved PREFIX and one of more than 1 MiB, the bound
+# under which the crate's build reads that record.
 # `build.txt` must contain the exact line `Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT` with both pins expanded.
 #
 # `measure` writes DIR/native-archives.txt, the `sha256sum` listing of
@@ -92,7 +94,10 @@
 # accepts the DPDKBUILD_FLAGS line with ` -Dplatform=v2` appended), `Compilers` (the
 # `.comment` entries of every static archive in LIBDIR), `Configure` (the
 # configure text's sha256) and one `Archive` line per static archive in
-# LIBDIR.
+# LIBDIR. It also writes DIR/native-archive-rows.txt, the `Archive` lines in
+# output order with one line feed after each line. The SHA-256 of that file
+# is the `archives_sha256` of an artifact reference (docs/agents/ci.md, the
+# QEMU lane).
 #
 # `normalize` prints each target LINE with its first `-I` token other than
 # `-Inative` replaced by `-I<includedir>`, one per line.
@@ -126,6 +131,9 @@ NEOVERSE_V3="0x41 0xd84"
 NEOVERSE_V3_PLATFORM=-Dplatform=v2
 # LISTED holds the bytes of `LISTED` in crates/kestrike-tools/src/tools/native_install/prefix.rs.
 LISTED=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._+-
+# The most bytes of an install's build record that `record` reads, 1 MiB: `RECORD_BYTES_MAX` of native/select.rs,
+# under which the crate's build reads the same record.
+RECORD_BYTES_MAX=1048576
 CONFIGURE=(--without-shared --disable-tests --disable-unit-tests --disable-examples --disable-apps
   --without-crypto --without-fuse --without-uring --without-rdma --without-vhost --without-virtio
   --without-vfio-user --without-idxd --without-iscsi-initiator --without-xnvme --without-nvme-cuse
@@ -177,7 +185,7 @@ build_inputs() {
 }
 
 measure() (
-  local libdir=$1 includedir=$2 dir=$3 patchset inputs configure archives compilers
+  local libdir=$1 includedir=$2 dir=$3 patchset inputs configure archives compilers rows staged
   { grep '^#define SPDK_CONFIG_' "$includedir/spdk/config.h" \
       && grep '^#define RTE_MACHINE ' "$includedir/rte_build_config.h"; } \
     > "$dir/native-configure.txt" || die "the install records no configure settings"
@@ -192,8 +200,13 @@ measure() (
   compilers=$( (cd -P -- "$libdir" && readelf -p .comment ./*.a 2>/dev/null) | sed -n 's/^ *\[ *[0-9]*\] *//p' \
     | LC_ALL=C sort -u | paste -sd';') || die "measuring the static archives in $libdir"
   [ -n "$compilers" ] || die "the native archives name no compiler"
-  printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Compilers: $compilers" "Configure: $configure"
-  sed 's/^/Archive: /' <<<"$archives"
+  rows=$(sed 's/^/Archive: /' <<<"$archives") || die "composing the archive rows of $libdir failed"
+  # If native-archive-rows.txt is a symlink, the rename replaces the symlink and preserves the target's contents.
+  staged=$dir/native-archive-rows.txt.staged
+  { rm -f -- "$staged" && (set -o noclobber && printf '%s\n' "$rows" > "$staged") \
+    && mv -fT -- "$staged" "$dir/native-archive-rows.txt"; } \
+    || { rm -f -- "$staged"; die "writing $dir/native-archive-rows.txt failed"; }
+  printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Compilers: $compilers" "Configure: $configure" "$rows"
 )
 
 normalize_include_root() {
@@ -214,6 +227,7 @@ normalize_include_root() {
 record() (
   local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots libs sanitizer install line
   local recorded scratch measured sources source headers patchset status=0 new= text answer configured
+  local root resolved snapshot
   local digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
   # When `held` is nonempty, `record` requires `prefix` to name the directory the build installed into before
@@ -221,14 +235,26 @@ record() (
   [ -z "$held" ] || [ "$("${TOOL[@]}" identity "$prefix")" = "$held" ] \
     || die "$prefix no longer names the directory the build installed into"
   [ -f "$build" ] || die "$prefix holds no $build; only the controlled build writes a lineage"
+  # The record is the prefix's own, as the crate's build holds it (`Held` of native/select.rs): `build` resolves,
+  # each link followed, to a file under the resolved prefix.
+  root=$(realpath -e -- "$prefix") && resolved=$(realpath -e -- "$build") || die "resolving $build"
+  [[ $resolved == "${root%/}"/* ]] \
+    || die "$build resolves to $resolved, outside the resolved prefix $root; record reads the record of the prefix's own build"
   [ -z "$written" ] || cmp -s -- "$build" "$written" || die "$build holds other bytes than this build wrote"
   # Where `build` calls `record`, `record` reads the Source line and the lineage from `written`, the file the
   # build wrote in its scratch tree, and compares the install's `build` with it here and before its write.
   text=${written:-$build}
+  # Both searches below read one snapshot of the record, of the bound's bytes and one more at the most, with each
+  # NUL mapped to SOH as `build_inputs` maps it: a longer record is refused ahead of them. The snapshot reaches
+  # each search through a pipe, so no file of it is made ahead of the tool's check of the scratch directory.
+  snapshot=$(head -c $((RECORD_BYTES_MAX + 1)) -- "$text" | tr '\0' '\1' && echo .) || die "reading $build"
+  snapshot=${snapshot%.}
+  [ "$(printf %s "$snapshot" | wc -c)" -le "$RECORD_BYTES_MAX" ] \
+    || die "$build holds more than $RECORD_BYTES_MAX bytes; the controlled build writes about ten kilobytes"
   # The one Source line select.rs (lineage) requires of a record.
-  sources=$(grep -c '^Source: ' "$text") || [ $? -eq 1 ] || die "reading $build"
+  sources=$(printf '%s\n' "$snapshot" | grep -c '^Source: ') || [ $? -eq 1 ] || die "reading $build"
   [ "$sources" -eq 1 ] || die "$build names its Source $sources times; the controlled build writes one"
-  source=$(grep '^Source: ' "$text") || die "reading $build"
+  source=$(printf '%s\n' "$snapshot" | grep '^Source: ') || die "reading $build"
   [[ $source == "Source: "?* ]] || die "$build names an empty Source"
   [ "$source" = "Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT" ] \
     || die "$build names \`$source\`, not the pinned SPDK $SPDK_COMMIT and DPDK $DPDK_COMMIT"

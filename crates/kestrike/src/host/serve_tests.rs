@@ -279,7 +279,7 @@ fn resident_units(storage: &Storage<TestPlatform>) -> Vec<u64> {
 }
 
 /// The device unit of the slot `storage`'s index binds `key` to, through a lookup, or `None` when it misses.
-fn bound_unit(storage: &Storage<TestPlatform>, key: &[u8; 32]) -> Option<u64> {
+pub(crate) fn bound_unit(storage: &Storage<TestPlatform>, key: &[u8; 32]) -> Option<u64> {
     let mut reader = storage.register().expect("a registration");
     let lease = reader.lookup(key, 4, &mut WorkBudget::new(1 << 16)).ok()?;
     let mut facts = Vec::new();
@@ -715,7 +715,7 @@ fn unbrought_reading(
     (exit, kind, outcome)
 }
 
-pub(super) fn custody_reading<'a>(
+pub(crate) fn custody_reading<'a>(
     custody: &Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
 ) -> (&'static str, Option<MetadataOutcome>) {
     match custody {
@@ -914,7 +914,7 @@ fn a_bring_up_driven_turn_by_turn_ends_where_bring_up_ends() {
     for (case, pinned) in [
         (Case::Warm, (15, 0, 1)),
         (Case::Fresh, (8, 3, 1)),
-        (Case::Damaged, (9, 0, 1)),
+        (Case::Damaged, (10, 0, 1)),
         (Case::Unrecorded, (3, 0, 1)),
     ] {
         let (whole, target) = bring_up_case(case, Drive::Whole);
@@ -1823,7 +1823,7 @@ fn a_cold_restart_after_an_unconfirmed_fresh_tenure_formats_and_reaches_live() {
         assert_eq!(exit, Exit::Rerun(Rerun::Unactivated), "commit {commit}");
         assert!(matches!(device, Release::Driver(_)), "commit {commit}");
         drop(device);
-        assert!(!local.refused, "commit {commit}: the retention released");
+        assert!(!local.refused, "commit {commit}: nothing is retained");
         assert_eq!(fresh_tests::shard_now(&store).attempts, 1);
         assert!(
             control.accepted(Operation::Write) > 0,
@@ -2319,6 +2319,7 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
         let load = RefusedLoad {
             refusal,
             cause: entry.load_cause,
+            class: entry.clock_class,
             retention: entry.retention,
             served: 0,
         };

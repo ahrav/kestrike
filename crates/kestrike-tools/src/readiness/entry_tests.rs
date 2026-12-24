@@ -10,7 +10,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use super::{GUIDE, check_entry, check_rehearsal, read_index};
+use super::{GUIDE, check_entry, check_rehearsal, entry_place, fields, read_index};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{MAX_DEPTH, Object, Value};
 use crate::measurement_frame::Sources;
@@ -2211,4 +2211,510 @@ fn a_runbook_item_of_another_kind_and_a_junk_entry_are_refused() {
         "a_runbook_item_of_another_kind_and_a_junk_entry_are_refused",
         1,
     );
+}
+
+/// `paged` checks the entry of the recorded row `the_index_is_judged_from_the_bytes_its_pin_covers 1`
+/// with `stored` as its status over the recorded page, in which `edit` replaces `from` with `to`.
+fn paged(planted: &Planted, [from, to]: [&str; 2], stored: &str) -> Result<Option<Text>, Refusal> {
+    let rows = rows();
+    let row = named(&rows, "the_index_is_judged_from_the_bytes_its_pin_covers 1");
+    laid(&planted.root, row);
+    let Value::Array(entries) = member(row.args, "entries") else {
+        panic!("{}: the entries are a list", row.name);
+    };
+    let mut entry = object(entries.first(), row.name).clone();
+    entry.insert("status", Value::String(Text::from(stored)));
+    let body = word(tree().get("body"), "the body");
+    let page = body.replace(from, to);
+    assert_eq!(page == body, from == to, "the page holds {from:?}");
+    let file = word(entry.get("file"), row.name);
+    fs::write(planted.root.join(file), page).expect("the page is written");
+    let mut sources = built(&planted.root, &planted.tools);
+    check_entry(
+        &Value::Object(entry),
+        None,
+        &planted.root,
+        || Ok(None),
+        |_, _, _| panic!("a DRAFT entry reads no sections list"),
+        &mut Seen::default(),
+        &mut sources,
+    )
+    .map(|(why, _)| why)
+}
+
+const STATUS_ROW: &str = "| Status | x |";
+
+/// A wrong implementation that compares no cell passes the first two rows, one that refuses every
+/// cell other than the stored status refuses the row of `x`, and one that reads a `Status` row of
+/// any table refuses the last row, whose page opens with another header. A reader of the one
+/// spelling `| Status | <cell> |` passes the four padded rows, and one that reads every line up
+/// to the next empty line refuses the page whose table ends at a fence.
+#[test]
+fn a_page_whose_status_cell_names_another_status_than_its_entry_stores_is_refused() {
+    let planted = planted();
+    let refused = |row: &str, cell: &str, stored: &str| {
+        let refusal = paged(&planted, [STATUS_ROW, row], stored).expect_err("the page is refused");
+        assert_eq!(refusal.kind(), Kind::Refused, "{row:?} over {stored}");
+        assert_eq!(
+            refusal.sentence().to_string(),
+            format!(
+                "malformed runbook index: runbook RB-hold-device's page states the status {cell} \
+                 and its index entry stores {stored}"
+            ),
+            "{row:?}"
+        );
+    };
+    refused("| Status | DRAFT |", "DRAFT", "VERIFIED");
+    let limited = "VERIFIED WITH LIMITATIONS";
+    refused(
+        "| Status | VERIFIED WITH LIMITATIONS |",
+        limited,
+        "VERIFIED",
+    );
+    for row in [
+        "| Status | VERIFIED |",
+        "| Status | VERIFIED | ",
+        "| Status | VERIFIED |\t",
+        "| Status |\tVERIFIED |",
+        "| Status | VERIFIED\t|",
+        "| Status | VERIFIED",
+    ] {
+        refused(row, "VERIFIED", "DRAFT");
+    }
+    for row in [
+        "| Status | DRAFT |",
+        "| Status |\tDRAFT\t| ",
+        "| Status | x |",
+        "| Status | `VERIFIED` |",
+        "| Status | VERIFIED until rehearsed |",
+        "```\n| Status | VERIFIED |\n```",
+    ] {
+        assert_eq!(
+            paged(&planted, [STATUS_ROW, row], "DRAFT"),
+            Ok(None),
+            "{row:?}"
+        );
+    }
+    let equal = paged(&planted, [STATUS_ROW, "| Status | VERIFIED |"], "VERIFIED");
+    let sentence = equal.expect_err("a later rule refuses the entry");
+    let later = "is verified without the sha256 of its action source crates/kestrike/src/config.rs";
+    assert!(
+        sentence.sentence().to_string().ends_with(later),
+        "{sentence}"
+    );
+    let unheaded = [
+        "| Row | Content |\n| --- | --- |\n| Owner | x |\n| Revision | x |\n| Status | x |",
+        "| Row | Contents |\n| --- | --- |\n| Owner | x |\n| Revision | x |\n| Status | VERIFIED |",
+    ];
+    assert_eq!(paged(&planted, unheaded, "DRAFT"), Ok(None));
+}
+
+/// The entry is the verified one of a recorded row that passes. Each slip keeps the first line the
+/// recorded rows hold for its rule, and its place is worked by hand. A place that names the first
+/// entry of the slip's id fails the first slip, whose list holds the passing entry ahead of it.
+#[test]
+fn a_place_names_each_slip_of_a_recorded_rehearsal_behind_its_first_line() {
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a_verified_entry_needs_a_met_tabletop_rehearsal_with_its_paths 11",
+    );
+    let Value::Array(entries) = member(row.args, "entries") else {
+        panic!("{}: the entries are a list", row.name);
+    };
+    let passing = object(entries.first(), row.name);
+    let name = Text::from("RB-hold-device");
+    let defined = ["rb-hold-device", "rb-hold-store"]
+        .map(str::to_owned)
+        .into();
+    assert_eq!(fields(&name, passing), Ok(()));
+    assert_eq!(check_rehearsal(&name, passing, &defined), Ok(()));
+    let placed = |entries: &[&Object], refusal: &Refusal| {
+        let entries: Vec<Value> = entries
+            .iter()
+            .map(|entry| Value::Object((*entry).clone()))
+            .collect();
+        entry_place(&entries, refusal).map(|place| place.to_string())
+    };
+    let mut revised = passing.clone();
+    revised.insert("verified_revision", Value::String(Text::from("46")));
+    let refusal = fields(&name, &revised).expect_err("a Revision row is no commit");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "malformed runbook index: runbook RB-hold-device verified_revision is neither null nor a \
+         commit"
+    );
+    assert_eq!(
+        placed(&[passing, &revised], &refusal).as_deref(),
+        Some(
+            "entries[1].verified_revision holds '46', where it takes null or the commit the \
+             rehearsal ran at, 40 digits of 0-9 and a-f, which the runbook's Revision row is not"
+        )
+    );
+    let mut undigested = passing.clone();
+    let Some(Value::Object(rehearsal)) = undigested.get_mut("rehearsal") else {
+        panic!("{}: the entry records a rehearsal", row.name);
+    };
+    rehearsal.remove("record_sha256");
+    let refusal = check_rehearsal(&name, &undigested, &defined).expect_err("a key is absent");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "malformed runbook index: runbook RB-hold-device rehearsal is neither null nor ['author', \
+         'date', 'executor', 'record_sha256', 'result']"
+    );
+    assert_eq!(
+        placed(&[&undigested], &refusal).as_deref(),
+        Some("entries[0].rehearsal lacks the key 'record_sha256'")
+    );
+    assert_eq!(placed(&[passing], &refusal), None);
+    let other = Refusal::refused(Text::from("malformed runbook index: another rule"));
+    assert_eq!(placed(&[&revised, &undigested], &other), None);
+}
+
+/// `stepped` checks the verified entry of a recorded row that passes, with `status`, the
+/// limitations `limited` and the paths `more` beside its own two, over the recorded body with
+/// `steps` behind it. Where `fresh` holds, the entry records the digest of the page as written,
+/// as a rehearsal of that page does. It returns whether the entry reads a stale reason.
+fn stepped(
+    planted: &Planted,
+    status: &str,
+    limited: &[&str],
+    more: &[&str],
+    steps: &str,
+    fresh: bool,
+) -> Result<bool, Refusal> {
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a_verified_entry_needs_a_met_tabletop_rehearsal_with_its_paths 11",
+    );
+    let Value::Array(entries) = member(row.args, "entries") else {
+        panic!("{}: the entries are a list", row.name);
+    };
+    let texts = |texts: &[&str]| {
+        let texts = texts.iter().map(|text| Value::String(Text::from(*text)));
+        Value::Array(texts.collect())
+    };
+    laid(&planted.root, row);
+    let mut entry = object(entries.first(), row.name).clone();
+    entry.insert("status", Value::String(Text::from(status)));
+    entry.insert("limitations", texts(limited));
+    let paths = [&["rb-hold-device", "rb-hold-store"], more].concat();
+    entry.insert("paths", texts(&paths));
+    let page = format!("{}{steps}", word(tree().get("body"), "the body"));
+    if fresh {
+        let digest = crate::python::hexdigest(page.as_bytes());
+        entry.insert("verified_sha256", Value::String(Text::from(digest)));
+    }
+    let file = word(entry.get("file"), row.name);
+    fs::write(planted.root.join(file), page).expect("the page is written");
+    let mut sources = built(&planted.root, &planted.tools);
+    check_entry(
+        &Value::Object(entry),
+        None,
+        &planted.root,
+        || Ok(None),
+        |_, _, _| panic!("the page links no section of the README"),
+        &mut Seen::default(),
+        &mut sources,
+    )
+    .map(|(why, _)| why.is_some())
+}
+
+const STEPS: &str = "\n### Step 1: Read\n\n### Step 2: Act\n";
+const LIMITED: (&str, [&str; 1]) = (
+    "VERIFIED WITH LIMITATIONS",
+    ["the release path is unrehearsed"],
+);
+
+/// The page holds two step headings and the entry's own paths name neither. A rule that holds
+/// every verified status to the steps refuses the entry with limitations, one that reads the
+/// first step alone passes the entry whose paths name it, and one that runs ahead of the digest
+/// refuses the row whose steps were added after its digest was recorded. The last page holds a
+/// heading of level three that opens with another word, beside a lettered step and a step whose
+/// label holds a hyphen: a rule that takes every anchor that opens with `step` asks for all
+/// three, and one that takes a label of letters and one digit alone leaves the third out.
+#[test]
+fn a_plain_verified_entry_whose_paths_leave_out_a_step_heading_is_refused() {
+    let planted = planted();
+    let left = |steps: &str| {
+        Err(Refusal::refused(Text::from(format!(
+            "malformed runbook index: runbook RB-hold-device reads VERIFIED and its paths leave \
+             out the steps {steps} of docs/runbooks/failover/hold-device.md: a rehearsal that \
+             leaves a step unexercised records VERIFIED WITH LIMITATIONS"
+        ))))
+    };
+    let stepped = |status, limited: &[&str], more: &[&str], steps, fresh| {
+        stepped(&planted, status, limited, more, steps, fresh)
+    };
+    let (plain, both) = ("VERIFIED", ["step-1-read", "step-2-act"]);
+    assert_eq!(stepped(plain, &[], &[], "", false), Ok(false));
+    let neither = left("['step-1-read', 'step-2-act']");
+    assert_eq!(stepped(plain, &[], &[], STEPS, true), neither);
+    let second = left("['step-2-act']");
+    assert_eq!(stepped(plain, &[], &["step-1-read"], STEPS, true), second);
+    assert_eq!(stepped(plain, &[], &both, STEPS, true), Ok(false));
+    assert_eq!(stepped(LIMITED.0, &LIMITED.1, &[], STEPS, true), Ok(false));
+    assert_eq!(stepped(plain, &[], &[], STEPS, false), Ok(true));
+    let titled = "\n### Steps of a rollback\n\n### Step G2: Act\n\n### Step P-2: Close\n";
+    let labelled = left("['step-g2-act', 'step-p-2-close']");
+    assert_eq!(stepped(plain, &[], &[], titled, true), labelled);
+    let hyphened = left("['step-p-2-close']");
+    assert_eq!(
+        stepped(plain, &[], &["step-g2-act"], titled, true),
+        hyphened
+    );
+    let labels = ["step-g2-act", "step-p-2-close"];
+    assert_eq!(stepped(plain, &[], &labels, titled, true), Ok(false));
+}
+
+/// `held` is the refusal of the plain `VERIFIED` entry of [`stepped`] over a page whose line
+/// `number`, counted from 1, looks like a step heading and is none; `line` is that line's text as
+/// the refusal quotes it.
+fn held(number: usize, line: &str) -> Result<bool, Refusal> {
+    Err(Refusal::refused(Text::from(format!(
+        "malformed runbook index: runbook RB-hold-device reads VERIFIED, and line {number} of \
+         docs/runbooks/failover/hold-device.md looks like a step heading that the check counts \
+         as none: {line}. The check counts a line that opens with `### Step` and a label of \
+         letters, digits and hyphens that holds a digit, outside fenced blocks and comments: \
+         write a step so and reword any other line. An entry that reads VERIFIED WITH \
+         LIMITATIONS is taken over such a page"
+    ))))
+}
+
+/// Each page stands behind the recorded body of 23 lines and opens with an empty line, so its
+/// first step is line 25, and the entry's paths name that step alone. On each held page a second
+/// step, or a line written as one, stands where the scan of the page's headings does not read a
+/// step: behind a quote marker with two blanks, behind a list marker, below a run of backticks
+/// in a raw HTML block, below a fence that a list item opens at two columns and closes at four,
+/// under emphasis marks, with a label of no digit, in lower case, under four hashes, with a
+/// hyphen behind the word, in a comment, and in a fence as an example. A rule that counts the
+/// steps the scan reads takes each of those entries as
+/// naming every step, and one that looks for the literal `### Step` behind a marker passes the
+/// first. The controls hold a comment and a first-column fence with no such line and a heading
+/// that names a step behind other words: a rule that holds every comment, every fence or every
+/// heading with the word refuses them.
+#[test]
+fn a_plain_verified_entry_is_held_over_a_line_that_looks_like_a_step_heading_and_is_none() {
+    let planted = planted();
+    let first = ["step-1-read"];
+    let plain = |steps: &str| stepped(&planted, "VERIFIED", &[], &first, steps, true);
+    let page = |rest: &str| format!("\n### Step 1: Read\n\n{rest}\n");
+    let rows = [
+        ("> ###  Step 2: Act", 27, "'> ###  Step 2: Act'"),
+        ("- ### Step 2: Act", 27, "'- ### Step 2: Act'"),
+        (
+            "<pre>\n```\n</pre>\n\n### Step 2: Act",
+            31,
+            "'### Step 2: Act'",
+        ),
+        (
+            "- run:\n\n  ```\n  command\n    ```\n\n### Step 2: Act",
+            33,
+            "'### Step 2: Act'",
+        ),
+        ("### **Step 2**: Act", 27, "'### **Step 2**: Act'"),
+        ("### Step A: Act", 27, "'### Step A: Act'"),
+        ("### step 2: Act", 27, "'### step 2: Act'"),
+        ("#### Step 2: Act", 27, "'#### Step 2: Act'"),
+        ("## Step 2: Restore", 27, "'## Step 2: Restore'"),
+        ("# Step 2: Restore", 27, "'# Step 2: Restore'"),
+        ("### S**te**p 2: Act", 27, "'### S**te**p 2: Act'"),
+        ("### Step-down of a host", 27, "'### Step-down of a host'"),
+        ("<!--\n### Step 2: Act\n-->", 28, "'### Step 2: Act'"),
+        ("```\n### Step 9: Example\n```", 28, "'### Step 9: Example'"),
+    ];
+    let read: Vec<_> = rows.iter().map(|(rest, ..)| plain(&page(rest))).collect();
+    let asked: Vec<_> = rows.iter().map(|(_, at, line)| held(*at, line)).collect();
+    assert_eq!(read, asked);
+    let nested = page("- run:\n\n  ```\n  command\n    ```\n\n### Step 2: Act");
+    let limited = stepped(&planted, LIMITED.0, &LIMITED.1, &first, &nested, true);
+    assert_eq!(limited, Ok(false));
+    let noted = page("<!-- a note -->\n\n```\ncommand\n```\n\n### Before step 2");
+    assert_eq!(plain(&noted), Ok(false));
+    let linked = page("See [step 1](#step-1-read) and [the next](RB-x.md#step-2-act).\n\n## Steps");
+    assert_eq!(plain(&linked), Ok(false));
+    let fenced = page("```\ncommand\n```\n\n### Step 2: Act");
+    let both = ["step-1-read", "step-2-act"];
+    assert_eq!(
+        stepped(&planted, "VERIFIED", &[], &both, &fenced, true),
+        Ok(false)
+    );
+    let second = plain(&fenced).expect_err("the second step is left out");
+    let sentence = second.sentence().to_string();
+    assert!(
+        sentence.contains("leave out the steps ['step-2-act']"),
+        "{sentence}"
+    );
+}
+
+/// `committed` reads each runbook of the checkout's `docs/runbooks/failover/`, every Markdown
+/// file there but the README, as its name and its text, in the order of the names.
+fn committed() -> Vec<(String, String)> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover");
+    let mut pages = Vec::new();
+    for found in fs::read_dir(&folder).expect("the runbooks' directory is read") {
+        let name = found
+            .expect("an entry of the directory is read")
+            .file_name();
+        let name = name.to_str().expect("a runbook's name is UTF-8").to_owned();
+        if name.ends_with(".md") && name != "README.md" {
+            let text = fs::read_to_string(folder.join(&name)).expect("a runbook is read");
+            pages.push((name, text));
+        }
+    }
+    pages.sort();
+    pages
+}
+
+/// The anchor of each line of `page` that opens with `### Step `, worked apart from the scan: the
+/// heading's text in lower case, each space as a hyphen and every mark other than a letter, a
+/// digit, `-` and `_` left out, as the README writes a path. It holds for a page whose step
+/// headings differ and hold no link.
+fn written_steps(page: &str) -> Vec<String> {
+    page.lines()
+        .filter_map(|line| line.strip_prefix("### "))
+        .filter(|words| words.starts_with("Step "))
+        .map(|words| {
+            let kept = |mark: &char| mark.is_alphanumeric() || matches!(mark, '-' | '_' | ' ');
+            let slug: String = words.trim().to_lowercase().chars().filter(kept).collect();
+            slug.replace(' ', "-")
+        })
+        .collect()
+}
+
+/// `recorded_over` runs the step rule on a plain `VERIFIED` entry of `paths` over `page`.
+fn recorded_over(page: &str, paths: &[String]) -> Result<(), Refusal> {
+    let paths = paths
+        .iter()
+        .map(|path| Value::String(Text::from(path.as_str())));
+    let mut entry = Object::new();
+    entry.insert("paths", Value::Array(paths.collect()));
+    let (name, file) = (Text::from("RB-page"), Text::from("the page"));
+    let status = Value::String(Text::from("VERIFIED"));
+    super::unexercised(&name, &entry, &status, page, &file)
+}
+
+/// Each committed runbook is read from the directory, so a page added later is held to the rule:
+/// every line of it that looks like a step heading is a step the rule counts, and the steps the
+/// rule counts are the lines written `### Step `, each of which a record must name. A rule that
+/// holds a page for a fence off the first column refuses `RB-orphan-cleanup.md`, whose fence
+/// opens and closes at two columns, and one that counts no step behind such a fence takes the
+/// record without a later step. The case names each page whose records read otherwise.
+#[test]
+fn a_full_record_of_each_committed_runbook_passes_the_step_rule() {
+    let pages = committed();
+    let orphan = pages
+        .iter()
+        .find(|(name, _)| name == "RB-orphan-cleanup.md");
+    let (_, orphan) = orphan.expect("the directory holds RB-orphan-cleanup.md");
+    assert!(written_steps(orphan).len() > 1, "the page holds its steps");
+    let mut wrong = Vec::new();
+    for (name, page) in &pages {
+        let written = written_steps(page);
+        if let Err(refusal) = recorded_over(page, &written) {
+            wrong.push(format!("{name}: {}", refusal.sentence()));
+        }
+        for (at, step) in written.iter().enumerate() {
+            let mut others = written.clone();
+            others.remove(at);
+            let named = format!("leave out the steps ['{step}'] of the page");
+            match recorded_over(page, &others) {
+                Err(refusal) if refusal.sentence().to_string().contains(&named) => {}
+                other => wrong.push(format!("{name} without {step}: {other:?}")),
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+const HEADED: &str =
+    "| Row | Content |\n| --- | --- |\n| Owner | x |\n| Revision | x |\n| Status | x |";
+
+fn page_refused(planted: &Planted, edit: [&str; 2], cell: &str, stored: &str) {
+    let refusal = paged(planted, edit, stored).expect_err("the page is refused");
+    assert_eq!(refusal.kind(), Kind::Refused, "{edit:?} over {stored}");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        format!(
+            "malformed runbook index: runbook RB-hold-device's page states the status {cell} and \
+             its index entry stores {stored}"
+        ),
+        "{edit:?}"
+    );
+}
+
+#[test]
+fn a_status_row_is_read_behind_a_row_with_no_outer_pipe_or_with_a_leading_blank() {
+    let planted = planted();
+    for loose in ["Note | x |", " | Note | x |", "| Note | x", "Note | x"] {
+        let rows = format!("{loose}\n| Status | VERIFIED |");
+        page_refused(&planted, [STATUS_ROW, &rows], "VERIFIED", "DRAFT");
+    }
+    for row in [
+        "Status | VERIFIED |",
+        " | Status | VERIFIED |",
+        "Status | VERIFIED",
+        "| Status | VERIFIED | x |",
+        "| Status | VERIFIED\u{b} |",
+        "| Status |\u{c}VERIFIED |",
+        "|\u{b}Status\u{c}| VERIFIED |",
+    ] {
+        page_refused(&planted, [STATUS_ROW, row], "VERIFIED", "DRAFT");
+    }
+    for rows in [
+        "| Status \\| VERIFIED |",
+        "| Status | | VERIFIED |",
+        "| Status |",
+        "\n| Status | VERIFIED |",
+        " \t\n| Status | VERIFIED |",
+        "~~~\n| Status | VERIFIED |\n~~~",
+        "   ```\n| Status | VERIFIED |\n   ```",
+        "## Next\n| Status | VERIFIED |",
+        "## Next\n| Row | Content |\n| --- | --- |\n| Status | VERIFIED |",
+    ] {
+        let read = paged(&planted, [STATUS_ROW, rows], "DRAFT");
+        assert_eq!(read, Ok(None), "{rows:?}");
+    }
+}
+
+#[test]
+fn each_status_row_of_the_header_is_compared_with_the_entry() {
+    let planted = planted();
+    let second = "| Status | DRAFT |\n| Status | VERIFIED |";
+    page_refused(&planted, [STATUS_ROW, second], "VERIFIED", "DRAFT");
+    let first = "| Status | VERIFIED |\n| Status | DRAFT |";
+    page_refused(&planted, [STATUS_ROW, first], "DRAFT", "VERIFIED");
+    page_refused(&planted, [STATUS_ROW, first], "VERIFIED", "DRAFT");
+    let other = "| Status | x |\n| Status | VERIFIED |";
+    page_refused(&planted, [STATUS_ROW, other], "VERIFIED", "DRAFT");
+    let equal = "| Status | DRAFT |\n| Status | x |\n| Status | DRAFT |";
+    assert_eq!(paged(&planted, [STATUS_ROW, equal], "DRAFT"), Ok(None));
+}
+
+#[test]
+fn a_header_line_with_no_outer_pipe_or_with_blanks_around_it_opens_the_table() {
+    let planted = planted();
+    for header in [
+        "| Row | Content\n| --- | --- |",
+        "| Row | Content | \n| --- | --- |",
+        "| Row | Content |\n| --- | --- |\t",
+        "Row | Content\n--- | ---",
+        " | Row | Content |\n | :-- | --: |",
+    ] {
+        let page = format!("{header}\n| Owner | x |\n| Revision | x |\n| Status | VERIFIED |");
+        page_refused(&planted, [HEADED, &page], "VERIFIED", "DRAFT");
+    }
+    for header in [
+        "| Row |\n| --- |",
+        "| Row | Content |\n| --- |",
+        "| Row | Content |\n| Owner | x |",
+    ] {
+        let page = format!("{header}\n| Owner | x |\n| Revision | x |\n| Status | VERIFIED |");
+        assert_eq!(
+            paged(&planted, [HEADED, &page], "DRAFT"),
+            Ok(None),
+            "{header:?}"
+        );
+    }
 }

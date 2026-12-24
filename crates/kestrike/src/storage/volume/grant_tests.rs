@@ -2,6 +2,9 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+#[path = "grant_shape_tests.rs"]
+mod shape;
+
 use super::super::device::sim::{Mode, QuiesceMode, SimConfig, SimControl, StatusForm, Unwind};
 use super::super::device::{IO_UNIT, PoolKind, RefusalReason, SECTOR, SubmitRefusal};
 use super::super::ledger::EngineBudget;
