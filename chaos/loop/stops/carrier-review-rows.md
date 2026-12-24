@@ -1,13 +1,14 @@
-# Stop: the follow of the chaos carrier's review rows changes frozen files and three ledger texts, and the fifteen runs of record go stale
+# Stop: the follow of the chaos carrier's review rows changes frozen files and ledger texts, and the fifteen runs of record go stale
 
 Receipts of record on `main`, read at `af7b4df165763786bbd7984b4aa8011c8bb70280` on
 2026-12-24. Three requests, each its own answer:
 
 1. Name the run and receipt pairs a session may retire, fifteen pairs with 34 receipts,
    for one make of those runs under new run ids.
-2. Approve or refuse each of the three ledger texts below, which is the choice between
-   options 1 and 2. The edit of the invariant row's `oracle` is asked on its own, since
-   `chaos/approval-policy.md` keeps a change to an invariant row for the owner.
+2. Approve or refuse each of the first three ledger texts below, which is the choice
+   between options 1 and 2. The edit of the invariant row's `oracle` is asked on its own,
+   since `chaos/approval-policy.md` keeps a change to an invariant row for the owner. The
+   fourth item below stands under the ruling Q550.
 3. Say how the make treats the fence `ks-no-workflow-file-push`, whose `stale-probe`
    finding stands on `main`: a ruling that accepts the finding for this make, or the
    approval of a probe that clears it. The ruling Q415 covered the make of 17 December
@@ -70,10 +71,18 @@ receipts bind by each row's digest:
 - `oracle` of the invariant row `ks-no-fill-admitted-after-close` gains one sentence: a
   break of the row under a scripted history fails every run of that history, so the
   sweep lists the history under `no_pass` and the run reads invalid and never broken,
-  and such a run is read by hand.
+  and such a run is read by hand;
+- by the ruling Q550, made in the owner's place on 24 December 2026, the same row's
+  `oracle` says when a double admission ends under the row's rule text, and its
+  `control.how` names the history `k9-placement-judged-open` as the k9 check's control
+  for a granted placement, of which the ledger counts no run. With them the check
+  `closed_admits_nothing` of `crates/kestrike/src/net/world_tests/histories/keyops.rs`
+  begins the fill of the second key behind either answer to the publication. The entry
+  of 2026-12-24T18:14Z of `chaos/loop/log.md` records the ruling and its runs.
 
-No other field of a row changes, and no status, invariant, control, check, judge rule,
-harness step, run, receipt or claim. No judge reads any of the three fields. The chaos
+No other field of a row changes, and no status, judge rule, harness step, run, receipt
+or claim. The one check that changes is the one Q550 names, and the row's structured
+control stays the K5 one. No judge reads any of the changed fields. The chaos
 judges, the harness and the validator call none of the changed functions of
 `fixtures/quint.rs`, `fixtures/write.rs` and `process.rs`; the files stand in their build
 digest because the tools share one library. The launcher starts each chaos tool, and its
@@ -139,12 +148,12 @@ stay in the tree until the commit of step 5.
    The fifteen runs are made again under new run ids on the builds that "When the
    receipts of record are made again" states, behind the session's fence check, and the
    fifteen pairs above leave the tree in the commit that adds their replacements. The
-   three ledger texts ride with that make at no further run. Each remade receipt is read
+   ledger texts ride with that make at no further run. Each remade receipt is read
    against the verdict of the receipt it replaces. Undo: revert the merge, which makes
    every receipt written under the changed build stale in turn, and restore the retired
    pairs from the commit before their removal.
-2. **The Rust and launcher change lands as in option 1, and the three ledger texts
-   wait.** The rows keep a credit to the delegate that the stop note contradicts, a
+2. **The Rust and launcher change lands as in option 1, and the first three ledger
+   texts wait.** The rows keep a credit to the delegate that the stop note contradicts, a
    sentence on the cgroup count that the harness does not bear out, and an oracle that
    leaves out how a break under a scripted history reads; no verdict depends on any of
    the three. The fifteen runs are made again all the same. Undo: as option 1.
@@ -157,6 +166,6 @@ stay in the tree until the commit of step 5.
 ## Recommendation
 
 Option 1, since one make then serves every change. The diff is the sitting's to approve.
-The fifteen pairs, the three ledger texts and the workflow fence are the owner's to
-answer, or the named delegate's, apart from the sitting. Filing this note retires no
+The fifteen pairs, the first three ledger texts and the workflow fence are the owner's
+to answer, or the named delegate's, apart from the sitting. Filing this note retires no
 pair, starts no run and lets no session edit a frozen path on a pushed tip.
