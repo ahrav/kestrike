@@ -740,7 +740,8 @@ impl Agent {
                     Some(RecordedRole::Standby | RecordedRole::Unrecorded)
                 ));
         let own = tenure && waiting && (entry.volume, entry.shard) == (status.volume, status.shard);
-        own.then_some(entry)
+        // An entry whose cause and class the codec cannot carry would refuse the seal of every entry beside it.
+        (own && entry.classed()).then_some(entry)
     }
 
     /// Whether `status` is a final status that [`hand_over`](super::recover::hand_over) gives the agent for a
