@@ -60,10 +60,17 @@ caller's statement that a later owner took the volume, and rule 5 rests on that 
 open that answers no key with a hit and whose reason code is its owner's code of such a start, and it fails
 every other refused open and every accepted one. The fixture owner's code is StaleSession, which the volume's
 attach gives where a root on the medium stands at or above the open's session; a session store that was lost
-gives the same code. The gated owner's codes are Recovery::Waits, where the shard record names another host
-its owner and this host in no role;
-Exit::Retired, where it names another volume; Exit::Retire restart::Check::NotHolding, where another pair holds
-the device or is registered; and MetadataOutcome::StaleSession. A start whose shard record names its host the
+gives the same code. The attach validates the root pair ahead of that comparison, so a pair that its
+validation refuses gives that refusal's code, whatever sessions its roots hold, and fails rule 5. The gated
+owner's role read judges the bound volume's record ahead of the shard record's hosts. Its codes are
+Recovery::Waits, where that volume's record reads provisioning or fresh under a shard record that names
+another volume, or the shard record names that volume, another host its owner and this host in no role;
+Exit::Retired, where that volume's record names another shard, reads retired or deleted, or reads active under
+a shard record that names another volume; Exit::Retire restart::Check::NotHolding, where the restart's first
+Report is an observation that refuses the own pair as the holder of a type 2 reservation: another pair holds
+the device or is registered, more pairs are registered than the records account for, or the own pair is
+absent, does not hold, stands in two entries or holds under another reservation type; and
+MetadataOutcome::StaleSession. A start whose shard record names its host the
 standby ends Exit::Stopped, the code of a start that was stopped, and fails rule 5, also where a later owner
 took the volume. A
 store error (StoreError::...) and a device that nobody holds, as behind a reboot of the instance
@@ -73,20 +80,24 @@ generation than the open record's, so that the record's session stands below tha
 the ledger holds no such line or the record states no generation. A refused open of the fixture owner
 records the session its open drew. A refused open of the gated owner records the generation g and the session
 g * 2^32 + 2E of the tenure that the shard record named when the start read its role, and null for both where
-the start read no shard record or read E = 0.
+the start read no shard record, read E = 0 or E above 2^31 - 2, or read a generation of 2^32 - 1 or above.
 A return is judged at the first start behind the change. A store that is new over a used medium reads
 MetadataOutcome::StaleSession at each start whose session stands at or below the highest root on the medium,
 and its first start above that root opens cold: where that root stands at the session of the store's first
 start, that start is refused and the second opens cold. A gated cell's own commands make
-two returns. A store directory that is removed is such a new store. A store
+two returns, and each reads order unshown: the store they seed stands at generation 1 and they flip no tenure,
+so the ledger they write holds no line of a later generation. A store directory that is removed is such a new
+store. A store
 directory that is set back to an earlier copy of itself is accepted by the store, which compares its records
 with nothing outside the directory, and the next start opens where the copy's records lead it: a warm open
 meets no refusal that marks the return, and a cold open is held to the roots on the medium as a new store's
 is. A takeover, a flip and a foreign holder need a writer of the store or of the device's reservation
 that a gated cell has not got.
 The control arm drops the event's rule and keeps the event's inputs. A control pass of a successor shows
-rules 1 to 3 over the successor's own answers: a stale hit by the successor, at a version that the former owner
-filled and then invalidated, is rule 6's to find, and the control arm leaves it unjudged.
+rules 1 to 3 over the successor's own answers. A stale hit by the successor, at a version that the former owner
+filled and then invalidated, fails rule 1 in both arms where a later fill of the key stands on the former's
+ledger or the successor's; where none stands, the hit is rule 6's to find, and the control arm leaves it
+unjudged.
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
 limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
