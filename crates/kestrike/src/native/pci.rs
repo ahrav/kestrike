@@ -184,6 +184,16 @@ impl Command {
         Ok(Self::over(config))
     }
 
+    /// Opens the command register over the file `config` of `dir` for reading alone: an access that reads the register and takes no write, for the cases of a clear that fails at its write.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of opening `config`.
+    #[cfg(test)]
+    pub(crate) fn read_only(dir: &Path) -> io::Result<Self> {
+        Ok(Self::over(File::open(dir.join("config"))?))
+    }
+
     fn over(config: File) -> Self {
         Self {
             config,

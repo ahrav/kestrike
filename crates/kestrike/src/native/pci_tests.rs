@@ -10,6 +10,14 @@ use crate::bind::Host;
 /// A scratch function directory, an entry of the crate's checked scratch base, whose `config` is 256 bytes with the command register `command` and, when `capabilities` is `Some(flr)`, a power-management capability then a PCI Express capability whose function-level-reset bit is `flr`.
 pub(super) struct Dir(pub(super) PathBuf);
 
+/// The command register of the scripted function in `dir`: the two bytes at offset 4 of its `config` and no byte more, so the read ends on a backing that has no end. `None` where they cannot be read.
+pub(super) fn command_at(dir: &Path) -> Option<u16> {
+    let config = fs::File::open(dir.join("config")).ok()?;
+    let mut bytes = [0; 2];
+    config.read_exact_at(&mut bytes, 4).ok()?;
+    Some(u16::from_le_bytes(bytes))
+}
+
 /// Writes into `dir` the `config` and the write-only `reset` of a scripted function, as [`Dir::new`] describes them.
 fn function_files(dir: &Path, command: u16, capabilities: Option<bool>) {
     let mut config = [0u8; 256];
@@ -41,8 +49,7 @@ impl Dir {
 
     /// The command register, or `None` where the fixture's `config` cannot be read: for a reader that must not unwind, as a drop.
     pub(super) fn command_read(&self) -> Option<u16> {
-        let config = fs::read(self.0.join("config")).ok()?;
-        Some(u16::from_le_bytes([*config.get(4)?, *config.get(5)?]))
+        command_at(&self.0)
     }
 
     /// Writes `command` as the command register, as a function does whose register changes under its driver.

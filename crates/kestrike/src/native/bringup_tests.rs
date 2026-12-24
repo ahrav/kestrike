@@ -232,6 +232,10 @@ pub(super) struct Script {
     pub(super) driver: Cell<Option<&'static str>>,
     /// Whether the scripted environment holds no port at the recorded address, where a case sets it: the start is then shown to control no function.
     pub(super) unheld: Cell<bool>,
+    /// Whether the access a hosted start claims to the scripted function's command register takes no write, where a case sets it: the register reads, and a clear through that access fails at its write. The scripted port's own access is another one, and writes.
+    pub(super) unwritable: Cell<bool>,
+    /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
+    pub(super) physical: Cell<bool>,
     log: RefCell<Vec<Step>>,
     /// The stages the caller's stage was told are reached, in order.
     reached: RefCell<Vec<Stage>>,
@@ -516,7 +520,15 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::Registration) {
             return Err(refused(RegistrationStep::Mode));
         }
-        assert_eq!(policy, config().dma);
+        // The physical-address posture is the host's, and the start's own words admit it.
+        let physical = self.script.physical.get();
+        let admitted = DmaPolicy {
+            allow_no_iommu: physical,
+        };
+        assert_eq!(policy, admitted);
+        if physical {
+            self.fake.physical();
+        }
         let unfinished = Plant::Late(ReleaseStage::EnvironmentFinish);
         if self.script.plants(Plant::RetainedRegistration) || self.script.plants(unfinished) {
             let cleanup = Call::ExtmemUnregister;
@@ -902,7 +914,14 @@ impl Stages<TestPlatform> for Scripted {
         }
         // The production claim over the scratch host. Its opener alone is the script's: the judged open refuses a scratch file, so the scripted function's file-backed register stands in its place.
         let function = self.pci.0.clone();
-        let open = |_: &Host, _: &str| Command::file_backed(&function);
+        let unwritable = self.script.unwritable.get();
+        let open = |_: &Host, _: &str| {
+            if unwritable {
+                Command::read_only(&function)
+            } else {
+                Command::file_backed(&function)
+            }
+        };
         self.claimed = Some(claim(&self.host.0, mappings, open)?);
         Ok(())
     }
