@@ -18258,7 +18258,6 @@ fn a_lock_file_whose_open_would_block_is_an_open_error_and_no_held_lock() {
     use super::exercise::FILL_RESERVE;
     use std::io::ErrorKind;
     use std::os::fd::AsRawFd;
-    const F_SETSIG: libc::c_int = 10;
     let cell = Cell::new(Opened::Warm);
     let (dir, base) = (cell.dir(), &cell.exercise.base);
     let mut mem = Mem::new();
@@ -18267,14 +18266,10 @@ fn a_lock_file_whose_open_would_block_is_an_open_error_and_no_held_lock() {
     let mut opened = std::fs::OpenOptions::new();
     let leased = opened.write(true).open(dir.join(LIFECYCLE)).unwrap();
     let fd = leased.as_raw_fd();
-    // SAFETY: `fd` is this test's open descriptor, and each command takes integer arguments.
-    let set = unsafe {
-        let signal = libc::fcntl(fd, F_SETSIG, libc::SIGURG);
-        (signal, libc::fcntl(fd, libc::F_SETLEASE, libc::F_WRLCK))
-    };
-    if set != (0, 0) {
-        let refused = std::io::Error::last_os_error();
-        eprintln!("skipped: the file system gives no lease on the lock file: {refused}");
+    let granted = crate::lease::granted(&leased, libc::F_WRLCK);
+    let granted = granted.unwrap_or_else(|refused| panic!("the lock file's lease: {refused}"));
+    if !granted {
+        eprintln!("skipped: the file system gives no lease on the lock file");
         return;
     }
     let blocked = lifecycle(dir).map(drop).map_err(|error| error.kind());
