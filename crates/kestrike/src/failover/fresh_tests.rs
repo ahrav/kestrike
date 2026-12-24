@@ -2673,7 +2673,7 @@ fn a_served_poll_after_a_fresh_activation_withdraws_once_the_own_entry_left_the_
             &holder(),
             target,
             own(),
-            Err(NotSole::Unreadable),
+            Err(crate::storage::PolledRefusal::UNREADABLE),
             &reads,
             sent_at
         ),

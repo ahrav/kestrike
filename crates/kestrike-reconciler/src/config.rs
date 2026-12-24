@@ -22,6 +22,7 @@ use serde::Deserialize;
 
 use crate::directory::{self, DirectoryError, LayoutFile, Object};
 use crate::file::{self, Access, FileError};
+use crate::state::LockedState;
 
 pub const FORMAT: u32 = 1;
 pub const LIMIT: u64 = 64 << 10;
@@ -45,7 +46,12 @@ pub struct Service {
     pub(crate) status_key: StatusKey,
     /// The validated zone configuration; its `directory` is the fleet directory file's path.
     pub(crate) bounds: ZoneBounds,
+    /// `inputs` pairs each path with its configuration field and a function that maps `file::holder` failures to
+    /// `ConfigError`, starting with the configuration file (`None`).
+    pub(crate) inputs: [Input; 3],
 }
+
+type Input = (Option<&'static str>, PathBuf, fn(FileError) -> ConfigError);
 
 impl Service {
     /// The state directory, an absolute path.
@@ -57,6 +63,96 @@ impl Service {
     pub fn bounds(&self) -> &ZoneBounds {
         &self.bounds
     }
+
+    /// `outside` rejects an input file in the directory held by `state`.
+    pub fn outside(&self, state: &LockedState) -> Result<(), ConfigError> {
+        for (field, path, unread) in &self.inputs {
+            let held = file::holder(path).map_err(unread)?;
+            if held.iter().any(|directory| state.holds(*directory)) {
+                return Err(ConfigError::InState(*field, self.state.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn times(&self) -> String {
+        let ZoneConfig {
+            owner,
+            report_period_us,
+            tick_us,
+            stopped_dwell_us,
+            impaired_dwell_us,
+            attach_settle_us,
+            attach_stuck_us,
+            detach_settle_us,
+            debt_max_us,
+            enroll_stuck_us,
+            create_settle_us,
+            standby_target_us,
+            create_backoff_us,
+            create_backoff_max_us,
+            attach_window_us,
+            zone: _,
+            name: _,
+            replacement: _,
+            directory: _,
+            controller: _,
+            fresh_periods: _,
+            silent_periods: _,
+            absent_ticks: _,
+            loss_ticks: _,
+            replacements_inflight_max: _,
+            create_attempts_max: _,
+            enroll_inflight_max: _,
+            attach_starts_per_window: _,
+            host_hold: _,
+            standbys_per_host_max: _,
+            population_cap: _,
+            writes_per_tick: _,
+            calls_per_tick: _,
+        } = self.bounds.config();
+        let listed = |times: &[(&str, u64)]| {
+            let each = times
+                .iter()
+                .map(|(name, us)| format!("{name}={us} ({})", seconds(*us)));
+            Vec::from_iter(each).join(", ")
+        };
+        let fields = listed(&[
+            ("report_period_us", *report_period_us),
+            ("tick_us", *tick_us),
+            ("stopped_dwell_us", *stopped_dwell_us),
+            ("impaired_dwell_us", *impaired_dwell_us),
+            ("attach_settle_us", *attach_settle_us),
+            ("attach_stuck_us", *attach_stuck_us),
+            ("detach_settle_us", *detach_settle_us),
+            ("debt_max_us", *debt_max_us),
+            ("enroll_stuck_us", *enroll_stuck_us),
+            ("create_settle_us", *create_settle_us),
+            ("standby_target_us", *standby_target_us),
+            ("create_backoff_us", *create_backoff_us),
+            ("create_backoff_max_us", *create_backoff_max_us),
+            ("attach_window_us", *attach_window_us),
+        ]);
+        let windows = listed(&[
+            ("fresh", self.bounds.fresh_us()),
+            ("silent", self.bounds.silent_us()),
+            ("fence", self.bounds.fence_us()),
+        ]);
+        format!(
+            "times in force, in microseconds and in seconds: {fields}; windows: {windows}; owner, in the owners' \
+             unit: window={}, report_deadline={}, report_period={}, clock_error={}",
+            owner.window, owner.report_deadline, owner.report_period, owner.clock_error
+        )
+    }
+}
+
+fn seconds(us: u64) -> String {
+    let (whole, fraction) = (us / 1_000_000, us % 1_000_000);
+    if fraction == 0 {
+        return format!("{whole} s");
+    }
+    let digits = format!("{fraction:06}");
+    format!("{whole}.{} s", digits.trim_end_matches('0'))
 }
 
 #[derive(Debug)]
@@ -78,6 +174,7 @@ pub enum ConfigError {
     StatusKey(FileError),
     /// The status key file holds something other than 64 lowercase hexadecimal digits and an optional newline.
     StatusKeyDigits,
+    InState(Option<&'static str>, PathBuf),
 }
 
 impl fmt::Display for ConfigError {
@@ -99,6 +196,17 @@ impl fmt::Display for ConfigError {
             Self::StatusKey(error) => write!(f, "status key file: {error}"),
             Self::StatusKeyDigits => {
                 f.write_str("status key file: expected 64 lowercase hexadecimal digits")
+            }
+            Self::InState(field, state) => {
+                match field {
+                    Some(field) => write!(f, "configuration field {field:?}: its file")?,
+                    None => f.write_str("configuration file: it")?,
+                }
+                let state = state.display();
+                write!(
+                    f,
+                    " stands in the state directory {state}, which the service writes"
+                )
             }
         }
     }
@@ -233,6 +341,26 @@ fn status_key(path: &Path) -> Result<StatusKey, ConfigError> {
     Ok(StatusKey::derive(&key))
 }
 
+fn parse(path: &Path) -> Result<ConfigFile, ConfigError> {
+    let bytes = file::read(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
+    let format = file::format(&bytes).map_err(|error| ConfigError::Syntax(error.to_string()))?;
+    if format != FORMAT {
+        return Err(ConfigError::Format(format));
+    }
+    serde_json::from_slice(&bytes).map_err(|error| ConfigError::Syntax(error.to_string()))
+}
+
+/// `target` can return the configured `directory` path even when that path is unreadable.
+///
+/// # Errors
+///
+/// Like [`load`], `target` propagates errors from parsing the entire `ConfigFile`, including fields other than
+/// `zone` and `directory`.
+pub fn target(path: &Path) -> Result<(Zone, PathBuf), ConfigError> {
+    let parsed = parse(path)?;
+    Ok((Zone(parsed.zone), parsed.directory))
+}
+
 /// The service the configuration file at `path` describes.
 ///
 /// # Errors
@@ -245,13 +373,7 @@ fn status_key(path: &Path) -> Result<StatusKey, ConfigError> {
 /// then the zone listings, which refuse a zone `name` that does not extend the region's name in the shape of an AWS
 /// zone name ([`ConfigError::Value`] for `name`).
 pub fn load(path: &Path) -> Result<Service, ConfigError> {
-    let bytes = file::read(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
-    let format = file::format(&bytes).map_err(|error| ConfigError::Syntax(error.to_string()))?;
-    if format != FORMAT {
-        return Err(ConfigError::Format(format));
-    }
-    let parsed: ConfigFile =
-        serde_json::from_slice(&bytes).map_err(|error| ConfigError::Syntax(error.to_string()))?;
+    let parsed = parse(path)?;
     let config = |service| kestrike_aws::Config::new(service, &parsed.region);
     let (Some(dynamodb), Some(ec2)) = (config(kestrike_aws::DYNAMODB), config(kestrike_aws::EC2))
     else {
@@ -299,6 +421,17 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
     }
     let bounds = config.validate().map_err(ConfigError::Zone)?;
     let status_key = status_key(&parsed.status_key)?;
+    let directory_file: fn(FileError) -> ConfigError =
+        |error| ConfigError::Directory(DirectoryError::File(error));
+    let inputs: [Input; 3] = [
+        (None, path.to_owned(), ConfigError::File),
+        (Some("directory"), parsed.directory.clone(), directory_file),
+        (
+            Some("status_key"),
+            parsed.status_key.clone(),
+            ConfigError::StatusKey,
+        ),
+    ];
     let service = Service {
         state: parsed.state,
         dynamodb,
@@ -308,6 +441,7 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
         writer,
         status_key,
         bounds,
+        inputs,
     };
     crate::aws::listings(&service).ok_or(ConfigError::Value("name"))?;
     Ok(service)
