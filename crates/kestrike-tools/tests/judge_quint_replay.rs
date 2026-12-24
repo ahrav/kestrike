@@ -5463,8 +5463,38 @@ fn a_whole_fixture_row_with_an_altered_verdict_fails_the_replay() {
             let stderr = format!("judge {credits}: stderr: ");
             let named = |line: &&String| line.starts_with(&stderr) && line.contains(&sentence);
             assert!(found.iter().any(|line| named(&line)), "{found:?}");
+            let row = short
+                .rows
+                .iter()
+                .find(|row| row.word == "judge" && alone(row));
+            let row = row.expect("the document holds the row");
+            let declaration = declaration();
+            let laid = Laid::new(&declaration.registry, &declaration.names);
+            let given = started(row, &short, &prepared(&short.fixture), &laid);
+            assert_eq!(given.status, Some(1), "{given:?}");
+            uncredited(&given);
         },
     );
+}
+
+fn uncredited(given: &Given) {
+    let read = |file: &str| {
+        let text = given.written.get(file);
+        let text = text.unwrap_or_else(|| panic!("the tool wrote no {file}"));
+        match json::parse_unique(text) {
+            Ok(Value::Object(held)) => held,
+            other => panic!("{file} is no JSON object: {other:?}"),
+        }
+    };
+    let (report, receipt) = (read("evidence/report.json"), read("evidence/receipt.json"));
+    assert_eq!(report.get("credited"), Some(&Value::Bool(false)));
+    let Some(Value::Object(selection)) = receipt.get("selection") else {
+        panic!("the receipt holds no selection: {receipt:?}");
+    };
+    assert_eq!(selection.get("credited"), Some(&Value::Bool(false)));
+    let none = Value::Integer(Integer::from(0u64));
+    assert_eq!(receipt.get("executions"), Some(&none));
+    assert_eq!(receipt.get("executed"), Some(&Value::Array(Vec::new())));
 }
 
 /// `shard_logs` computes `case_logs_sha256` by hashing the concatenated lowercase hexadecimal
@@ -5502,9 +5532,7 @@ fn a_session_reach_log_below_its_floor_is_refused_by_the_judge() {
                             reach-witnessRestart: the violation's trace holds 4 states labelled \
                             ['1', '2', '3', '4'], not states 1 to N in order with 11 < N <= 4\n";
             assert_eq!((given.status, given.stderr.as_str()), (Some(1), sentence));
-            let report = given.written.get("evidence/report.json");
-            let report = report.expect("the judge writes its report");
-            assert!(report.contains("\"credited\": false"), "{report}");
+            uncredited(&given);
         },
     );
 }
