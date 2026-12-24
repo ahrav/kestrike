@@ -752,6 +752,28 @@ fn volume_gauges_reclaim_outcomes_and_closed_causes_count_once_each() {
     }
 }
 
+#[test]
+fn a_marked_host_counts_under_the_entry_behind_its_mark() {
+    let counted = |volume: &VolumeRecord| {
+        let shards = [(
+            row(1, ShardState::Protected, None),
+            Some(records(1, volume.clone(), vec![])),
+        )];
+        let a = build(&[], &shards, &mut Memory::default(), &wide(), 5).attaches;
+        (a.ended_paired, a.ended_unpaired, a.gone)
+    };
+    let mut held = v3();
+    held.push(EventKind::Detach, host(13), 0).unwrap();
+    assert!(held.deposed(host(13)).is_some(), "premise: 13 is marked");
+    assert_eq!(counted(&held), (1, 0, 1), "marked beside its pair");
+    held.pairs.retain(|pair| pair.host != host(13));
+    assert_eq!(counted(&held), (0, 1, 1), "marked with its pair dropped");
+    let mut events = held.events.iter_mut();
+    let entry = events.find(|event| event.host == host(13) && event.kind == EventKind::Ended);
+    entry.unwrap().kind = EventKind::Gone;
+    assert_eq!(counted(&held), (0, 0, 2), "marked with its entry gone");
+}
+
 /// A volume holding more recorded pairs than the pair cap reads its pairs beside the cap, and the part seals and
 /// accepts with both values unchanged.
 #[test]
