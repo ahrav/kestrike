@@ -14286,6 +14286,42 @@ fn home_base_refuses_the_home_directory_bound_at_its_own_tmp() {
 }
 
 #[test]
+fn the_start_form_s_path_rule_refuses_an_owner_the_overflow_user_id_cannot_be_told_from() {
+    use super::measure::owner_apart;
+    assert!(owner_apart(1000, Some("65534\n")));
+    let refused = [
+        (65534, Some("65534\n")),
+        (1000, Some("0\n")),
+        (0, Some("0\n")),
+        (1000, None),
+        (1000, Some("65534")),
+        (1000, Some("\n")),
+        (1000, Some("+65534\n")),
+        (1000, Some("4294967296\n")),
+    ];
+    for (owner, overflow) in refused {
+        assert!(!owner_apart(owner, overflow), "{owner} {overflow:?}");
+    }
+    let body = |form: &'static str| {
+        let from = &form[form.find("\npub(crate) fn private_state_dir(").unwrap()..];
+        let body = &from[from.find("{\n").unwrap() + 2..];
+        &body[..body.find("\n}\n").unwrap()]
+    };
+    let guarded = concat!(
+        "    let overflow = fs::read_to_string(\"/proc/sys/kernel/overflowuid\").ok();\n",
+        "    if !super::measure::owner_apart(owner, overflow.as_deref()) {\n",
+        "        return Err(state.to_owned());\n",
+        "    }\n",
+        "    bind::private_state_dir(state, owner)",
+    );
+    assert_eq!(body(include_str!("binding_start.rs")), guarded);
+    if include_str!("binding.rs") != include_str!("binding_start.rs") {
+        let head = "    bind::private_state_dir(state, owner)";
+        assert_eq!(body(include_str!("binding.rs")), head);
+    }
+}
+
+#[test]
 fn a_private_scratch_candidate_the_admission_refuses_is_removed_with_its_tree_and_no_link_followed()
 {
     let candidate = Scratch::new();

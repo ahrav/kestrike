@@ -992,6 +992,10 @@ pub(crate) fn serial_normal(serial: &str) -> String {
 /// `private_state_dir` checks that only root or `owner` can write `state` or its ancestors or retarget a link on
 /// the way to it. The error names an entry that breaks the rule.
 pub(crate) fn private_state_dir(state: &Path, owner: u32) -> Result<(), PathBuf> {
+    let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid").ok();
+    if !super::measure::owner_apart(owner, overflow.as_deref()) {
+        return Err(state.to_owned());
+    }
     bind::private_state_dir(state, owner)
 }
 

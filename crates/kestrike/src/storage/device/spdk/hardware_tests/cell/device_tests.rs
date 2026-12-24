@@ -458,13 +458,19 @@ impl BuildScratch {
             return left;
         }
         let own = (self.device, self.inode);
-        let removed = match std::fs::symlink_metadata(&self.path) {
-            Ok(named) if (named.dev(), named.ino()) == own => {
-                std::fs::remove_dir(&self.path).map_err(|error| error.to_string())
+        let holder = Self::located(&within(&self.root).join(".."));
+        let removed = holder.and_then(|holder| {
+            let name = self.path.file_name().unwrap_or_default();
+            let named = within(&holder).join(name);
+            let meta = std::fs::symlink_metadata(&named)?;
+            match (meta.dev(), meta.ino()) == own {
+                true => std::fs::remove_dir(&named),
+                false => Err(std::io::Error::other(
+                    "the name holds another entry, which stays",
+                )),
             }
-            Ok(_) => Err("the name holds another entry, which stays".to_owned()),
-            Err(error) => Err(error.to_string()),
-        };
+        });
+        let removed = removed.map_err(|error| error.to_string());
         let at = self.path.display();
         left.extend(removed.err().map(|why| format!("{at}: {why}")));
         left
@@ -656,6 +662,22 @@ fn a_dropped_scratch_removes_its_tree_and_its_own_name_and_neither_opens_nor_lis
     let bound = super::binding_tests::Bound::on("nvme");
     let root = bound.state.parent().unwrap().to_owned();
     unlinked(&root, || drop(bound));
+}
+
+#[test]
+fn a_dropped_scratch_whose_parent_took_another_name_is_removed_there_and_no_entry_at_its_old_path()
+{
+    let outer = BuildScratch::new();
+    let (first, second) = (outer.path().join("first"), outer.path().join("second"));
+    std::fs::create_dir(&first).unwrap();
+    let scratch = BuildScratch::made(&first, "cell-store");
+    let old = scratch.path().to_owned();
+    std::fs::rename(&first, &second).unwrap();
+    std::fs::create_dir_all(&old).unwrap();
+    drop(scratch);
+    assert!(old.is_dir(), "the entry at the root's old path stays");
+    let none = Vec::<std::ffi::OsString>::new();
+    assert_eq!(listed(&second), none, "the root is removed where it stands");
 }
 
 /// Running this test alone in the child isolates its descriptor allocations from other tests.
