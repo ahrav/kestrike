@@ -1239,6 +1239,10 @@ fn state_of(pid: u32) -> Option<char> {
 }
 
 /// `ended` tests whether `wait` can report the child's exit.
+/// `ended` requires state `Z`, the third field of `stat`, and a thread
+/// count of 1, the twentieth field.
+/// The kernel shows `Z` once the leader thread ends, and a wait reports the
+/// exit once every other thread of the group has ended.
 fn ended(stat: &str) -> bool {
     let Some((_, fields)) = stat.rsplit_once(") ") else {
         return false;
@@ -1290,6 +1294,13 @@ fn unreaped() -> usize {
     UNREAPED.lock().unwrap().len()
 }
 
+/// After `pidfd_send_signal` returns `EPERM`, `finish`,
+/// the drop during unwinding after `kill` panics, and a plain drop each wait [`GRACE`] for a child that keeps running.
+/// Each cleanup leaves that child in [`UNREAPED`].
+/// After each of the `finish` and `kill` cases, the next start reaps the child once it has exited.
+/// After a refused kill, `finish` returns [`Outcome::Stalled`] when the child exits within [`GRACE`].
+/// When `wait4` and `waitid` return `EPERM`, `reap_unreaped` keeps an exited child in [`UNREAPED`].
+/// The calling thread retains the seccomp filters until it exits.
 #[test]
 fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
     let id = "child::tests::a_cleanup_behind_a_refused_kill_returns_inside_its_bound";
