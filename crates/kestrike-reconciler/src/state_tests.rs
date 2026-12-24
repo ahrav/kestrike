@@ -39,6 +39,9 @@ impl Drop for Counted {
 }
 
 /// A spawn copies the descriptor table, and the copy holds each open state directory's `flock` until the child's exec.
+/// So the call forks while no [`Counted`] lives. Its caller holds no `Counted` and joins no thread that is inside
+/// the call while it holds one, since the call waits for that drop. The call panics where a `Counted` still lives
+/// 60 s after it took `SPAWNING`.
 pub(crate) fn spawned(command: &mut Command) -> io::Result<Output> {
     spawned_noting(command, || ())
 }
