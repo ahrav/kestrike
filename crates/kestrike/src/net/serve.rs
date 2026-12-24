@@ -16,7 +16,7 @@
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
 //! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, so the caller's reads back every live GET record. At that count a GET the namespace has room for is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
-//! - A PARKED answer is a reply-ring entry that names its GET frame's wire request, key and session and no record. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. The core starts none on a timer. It stages as every reply does, under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake or at the session's retirement changes no request.
+//! - A PARKED answer identifies only its frame's wire request, key and session in the peer's reply ring. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. [`ServeCore::answer_read`] queues one for a request that waits on its read. The core starts none on a timer. It stages under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake, at the chunk or read end that ends its wait on its read, or at the session's retirement changes no request.
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Fresh admission clears the row and advances the watermark; session retirement clears both.
 //! - Bounded idle work: every request with a frame to send has its ready bit set; each unended request's due time is at most its deadline and, while it waits on receipt, its retry time, an ended request's due time is `u64::MAX`, and `tick_due_us` is at most every due time; a slot's ended bit is set exactly while it holds an ended request; a reply round runs only while a ring entry is queued, and a peer's busy bit is set exactly while its ring queues an entry, so a round jumps from an empty ring to the next peer whose ring queues one. A poll with no ready bit set reads only the ready count, a poll whose ready requests have nothing to send clears each of their bits once, and a data round visits a request whose peer is out of pacing tokens at most once per poll; a tick before its bound returns at once, and otherwise visits only requests whose due time has passed, which includes every request whose deadline or retry is due; a drain release visits only ended requests whose holding bit is clear, since an ended request keeps a chunk exactly while its holding bit is set; a reap visits only requests whose holding bit is set, which every request keeping a passed or ended chunk a device reads has, and a reap with no holding bit set reads only the holder count.
 
@@ -85,7 +85,7 @@ pub struct ServeConfig {
     /// call's datagrams, handles up to `OwnerConfig::batch * MAX_PACKED_GETS` GET frames. A peer's ring drops none of
     /// that step's replies when the step starts with the ring empty and `replies` is at least the replies that peer's
     /// frames in the step can draw: refusals, replays, PUT replies and one queued PARKED answer for each parked
-    /// request, of which one peer may hold `FollowConfig::peer_followers`. Start does not check this.
+    /// request, of which one peer may hold `FollowConfig::peer_followers`.
     pub replies: u32,
     /// The longest a request may run, in microseconds, whatever duration its GET names.
     pub max_wait_us: u64,
@@ -1454,7 +1454,7 @@ impl ServeCore {
                 "a read holds at most a slot's rows of backing buffers"
             ),
         }
-        if !serve.awaits_read() {
+        if serve.answered_us != 0 && !serve.awaits_read() {
             self.end_read_wait(serve, now_us);
         }
         self.mark(id);
@@ -2820,7 +2820,7 @@ impl ServeCore {
     }
 }
 
-/// What became of the PARKED answer to one GET frame of a parked request.
+/// `Answer` records the outcome of a single frame's PARKED reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Answer {
     /// The peer's ring took a new answer.
