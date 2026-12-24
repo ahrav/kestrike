@@ -1287,6 +1287,10 @@ fn non_utf8_paths_and_valid_requests_pass_argument_validation() {
 
 const MOVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the wait for the binary's process, which runs on the host, is bounded with host time"
+)]
 fn move_kept(cwd: &std::path::Path, state: &OsStr) -> (Option<i32>, String, String) {
     use std::io::Read;
     use std::process::Stdio;
@@ -1459,6 +1463,10 @@ fn move_kept_prints_each_name_escaped_on_one_line_for_a_directory_named_with_a_l
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the case binds a socket of the host's file system as the entry the binary moves"
+)]
 fn move_kept_ends_at_0_inside_its_deadline_over_an_empty_file_a_fifo_with_no_writer_a_socket_a_directory_and_a_link()
  {
     use std::os::unix::fs::{DirBuilderExt, symlink};
@@ -1501,8 +1509,7 @@ fn move_kept_ends_at_0_inside_its_deadline_over_an_empty_file_a_fifo_with_no_wri
             "round {round}: a move that opens an entry for data waits on the FIFO's writer: {out}"
         );
         assert!(
-            out.contains(&format!(", bytes 0, "))
-                && out.contains(&format!(", sha256 {EMPTY_SHA256}\n")),
+            out.contains(", bytes 0, ") && out.contains(&format!(", sha256 {EMPTY_SHA256}\n")),
             "round {round}: a move that reads the type as stat prints it reads `regular empty file`: {out}"
         );
         assert!(
