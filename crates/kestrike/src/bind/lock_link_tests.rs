@@ -19,7 +19,8 @@ use std::time::Duration;
 
 use super::fixture::{BDF, Fixture, data_opened, make_fifo, release};
 use super::fixture_tests::readable_within;
-use super::lock::{DeviceLock, OwnerLock};
+use super::held_directory::CALLS;
+use super::lock::{DeviceLock, OwnerLock, overflow_uid};
 use super::replay_control::ahead_of;
 
 /// What one `acquire` did at a lock path that holds a link to `target`.
@@ -261,6 +262,33 @@ fn a_lock_file_whose_mode_withholds_reading_is_taken_at_either_lock_path() {
         (first, second),
         ([Ok(()); 2], [Err(io::ErrorKind::WouldBlock); 2]),
         "([the device lock, the owner lock] taken, a second acquisition of each while the first is held)"
+    );
+}
+
+/// The device lock pins a lock entry that stands by the bind module's own bounded open. Beside the opens of
+/// the overflow user ID's read, which the case counts by a read of its own, an acquisition of a standing lock
+/// file makes two of those opens on the calling thread, worked by hand from the two lookups of the entry: its
+/// pin, and the open of the regular file through the pin. A pin made through the standard library's open
+/// leaves one. No FIFO at the name shows that wrong form on a GNU target, where such a pin keeps `O_PATH`
+/// either way: the standard library clears from its custom flags what the C library's access mask holds, and
+/// under a mask that holds `O_PATH` the pin would be an open for reading.
+#[test]
+fn the_device_lock_pins_a_standing_lock_file_by_the_module_s_bounded_open() {
+    let fixture = Fixture::new(4096);
+    let locks = device_locks(&fixture);
+    fs::write(locks.join(format!("{BDF}.lock")), "").unwrap();
+    CALLS.set(0);
+    let overflow = overflow_uid().map(drop).map_err(|error| error.kind());
+    let read = CALLS.replace(0);
+    let taken = DeviceLock::acquire(&locks, BDF)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let acquired = CALLS.replace(0);
+    drop(fixture);
+    assert_eq!(
+        (overflow, taken, acquired.checked_sub(read)),
+        (Ok(()), Ok(()), Some(2)),
+        "(the overflow user ID's read, the device lock taken, the acquisition's opens beyond that read)"
     );
 }
 
