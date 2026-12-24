@@ -5030,6 +5030,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         self.admission = Admission::Draining(stage);
         if open {
+            #[cfg(test)]
+            super::owner_drain_tests::left_open();
             self.put.stop_fills(
                 &mut self.requests,
                 &mut self.serve,

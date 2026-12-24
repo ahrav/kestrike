@@ -52,6 +52,7 @@ const READ_COMMANDS: StartRefusal = StartRefusal::Attach(AttachError::ReadComman
 struct Kept {
     refused: Cell<Option<StartRefusal>>,
     drained: Cell<bool>,
+    begun: Cell<Option<u32>>,
 }
 
 fn composed(
@@ -71,12 +72,15 @@ fn composed_with(
     each: impl FnMut(&mut Option<TestDuties<'_>>),
 ) -> (Requested, Rc<Kept>) {
     let kept = Rc::new(Kept::default());
+    crate::net::owner_drain_tests::reset_drains();
     let (probe, next) = (Rc::clone(&kept), Rc::clone(at));
     let left = probed(
         move |turn: Turn<'_, '_>| {
             NOW.set(turn.now);
             if let Some(refused) = turn.duties.start_refused() {
                 probe.refused.set(Some(refused));
+                let begun = crate::net::owner_drain_tests::drains_begun();
+                probe.begun.set(probe.begun.get().or(Some(begun)));
             }
             probe
                 .drained
@@ -155,6 +159,7 @@ fn a_requested_restart_whose_next_composition_is_refused_resumes_before_any_drai
     assert_eq!(left.resumed, Some(Resume::Store));
     assert_eq!(left.status, Some(ExitStatus::Resumed(Resume::Store)));
     assert!(!left.drained && !kept.drained.get(), "a drain stage");
+    assert_eq!(kept.begun.get(), Some(0), "a drain begun inside a turn");
     assert!(left.admission_open && left.session_kept);
     assert_eq!(left.filled, Some(true));
     assert_eq!(left.exit, Exit::Stopped);
@@ -238,6 +243,10 @@ fn a_composition_changed_between_the_check_and_the_stop_resumes_the_restart_at_t
         left.drained,
         "the first admission passed and the restart drained"
     );
+    assert!(
+        kept.begun.get().is_some_and(|begun| begun >= 1),
+        "the drain the restart began ahead of the refusal"
+    );
     assert_eq!(kept.refused.get(), Some(READ_COMMANDS));
     assert_eq!(left.resumed, Some(Resume::Store));
     assert_eq!(left.status, Some(ExitStatus::Resumed(Resume::Store)));
@@ -293,6 +302,7 @@ fn a_composition_whose_own_code_unwinds_refuses_the_restart_and_the_tenure_serve
     assert_eq!(kept.refused.get(), Some(StartRefusal::Unwound));
     assert_eq!(left.resumed, Some(Resume::Store));
     assert!(!left.drained && !kept.drained.get(), "a drain stage");
+    assert_eq!(kept.begun.get(), Some(0), "a drain begun inside a turn");
     assert!(left.admission_open && left.session_kept);
     assert_eq!(left.filled, Some(true));
     assert_eq!(left.exit, Exit::Stopped);
@@ -387,6 +397,7 @@ fn a_next_composition_with_no_reader_record_for_the_owner_is_refused_before_any_
     assert_eq!(refused.stage(), "register");
     assert_eq!(left.resumed, Some(Resume::Store));
     assert!(!left.drained && !kept.drained.get(), "a drain stage");
+    assert_eq!(kept.begun.get(), Some(0), "a drain begun inside a turn");
     assert!(left.admission_open && left.session_kept);
     assert_eq!(left.filled, Some(true));
     assert_eq!(left.exit, Exit::Stopped);
@@ -416,6 +427,7 @@ fn a_next_composition_that_departs_from_the_host_gate_s_shape_is_refused_before_
     assert_eq!(refused.stage(), "attach");
     assert_eq!(left.resumed, Some(Resume::Store));
     assert!(!left.drained && !kept.drained.get(), "a drain stage");
+    assert_eq!(kept.begun.get(), Some(0), "a drain begun inside a turn");
     assert!(left.admission_open && left.session_kept);
     assert_eq!(left.exit, Exit::Stopped);
 }
@@ -435,6 +447,7 @@ fn a_bound_roll_starts_only_under_a_composition_its_admission_passes() {
     assert_eq!(kept.refused.get(), Some(READ_COMMANDS));
     assert_eq!((left.started, left.resumed), (None, None));
     assert!(!left.drained && !kept.drained.get(), "a drain stage");
+    assert_eq!(kept.begun.get(), Some(0), "a drain begun inside a turn");
     assert_eq!(left.exit, Exit::Stopped);
     let (left, kept) = composed_with(
         (restart_request, never),
@@ -466,6 +479,7 @@ struct History {
     session: Cell<Option<u64>>,
     at_resume: Cell<Option<(u64, u64)>>,
     drained: Cell<bool>,
+    begun: Cell<Option<u32>>,
     marked: Cell<Option<Marked>>,
     starts: Cell<u32>,
 }

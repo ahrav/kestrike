@@ -57,6 +57,22 @@ pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
     out
 }
 
+thread_local! {
+    static LEFT_OPEN: Cell<u32> = const { Cell::new(0) };
+}
+
+pub(crate) fn left_open() {
+    LEFT_OPEN.with(|cell| cell.set(cell.get() + 1));
+}
+
+pub(crate) fn drains_begun() -> u32 {
+    LEFT_OPEN.with(Cell::get)
+}
+
+pub(crate) fn reset_drains() {
+    LEFT_OPEN.with(|cell| cell.set(0));
+}
+
 /// The status a refused PUT BEGIN answers, or `None` when the owner grants it authority.
 fn begin_status(scene: &mut Scene<'_, '_>, slot: u16, name: u8) -> Option<Status> {
     let begin = scene.frame(1, Kind::PutBegin, request(slot, 1), name, |_| {});
