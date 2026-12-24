@@ -198,9 +198,13 @@ Beside the section, three rules hold:
   (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
   `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
-  A pass prints nothing and exits 0. `main` can hold a finding, which a run at a tip above it prints
-  too: compare the run's output with the same command's at the base, as the pre-push hook does,
-  which prints such a finding marked `on the base as well` and passes it. At a tip with a contract, shared inputs are the
+  A pass prints nothing and exits 0. `main` can hold a finding, which a run at a tip above it
+  that leaves its cause in place prints too. Compare the run's output with the same command's at
+  the push's base, the ref's commit on the remote or, for a new ref, the tip's merge base with
+  `origin/main`: the tip passes where each line it prints stands in the base's output. The
+  pre-push hook compares the same way, prints such a finding marked `on the base as well` and
+  passes it. While a finding stands the validator compares no claim, so neither comparison shows
+  whether the claim is current. At a tip with a contract, shared inputs are the
   tools crate's sources and build inputs and the files in the harness and judge digests, including the launcher, manifests, lockfile,
   Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked claim `chaos/READINESS.md`, and
   run, receipt and fixture data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`,

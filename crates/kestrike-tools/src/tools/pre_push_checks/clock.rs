@@ -1,4 +1,4 @@
-//! The clock a bounded wait of the tool reads and pauses on, so a test advances time itself.
+//! `Clock` supplies timing for bounded waits and row-end reports, so a test advances time itself.
 
 use std::thread;
 use std::time::{Duration, Instant};

@@ -163,7 +163,10 @@ codeset, such as ISO-8859-1, holds that codeset's bytes: the check ends with `ca
 exit 2 where those bytes are no UTF-8, and reports `stale-claim` where they decode to other text. A render that finds a problem prints its findings, exits
 nonzero and leaves the committed claim as it was. The second command prints nothing for a current
 claim. Where `main` itself holds a finding, the second command prints it at a tip above `main`
-as well and exits 1: compare its output with the same command's at the base. The pre-push hook's tool `pre-push-checks` runs it as
+that leaves its cause in place, and exits 1. The tip then passes where each line it prints stands
+in the same command's output at the push's base: the ref's commit on the remote or, for a new
+ref, the tip's merge base with `origin/main`. While a finding stands the validator compares no
+claim, so equal outputs say nothing about the claim. The pre-push hook's tool `pre-push-checks` runs it as
 [the pre-push checks](ci.md#pre-push-checks) describe.
 
 A `row-changed-after-run` or `stale-receipt` finding stays after a new render: a
