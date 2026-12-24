@@ -647,7 +647,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let a = &self.authority;
         let own = a.machine.token();
         let entries = match (a.polled, own) {
-            (Ok((.., count)), Some(_)) => &a.entries[..count],
+            (Some((_, Ok((.., count)))), Some(_)) => &a.entries[..count],
             _ => &[],
         };
         let mut before = None;

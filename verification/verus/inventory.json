@@ -1,6 +1,6 @@
 {
   "sources": {
-    "crates/kestrike/src/storage/volume/authority.rs": "2216e5220df37b9c9085771f9035d5f564307a1c5d3508cf356ec56f9a4a7ed7",
+    "crates/kestrike/src/storage/volume/authority.rs": "715667b8685e7f622654a47aa483bfc2b0c5f9b4af47b56277e17ec7c0986f57",
     "crates/kestrike/src/failover/window.rs": "8883948aac246a955c102b7fd537cbb583806c39140a6c8aae23b0f4eba3dc0a",
     "crates/kestrike/src/failover/assignment.rs": "d69eaab789db1ebb71e6955d46d57991b538ef1006b8c432afa031bf3b72b64f",
     "crates/kestrike/src/failover/record.rs": "a00f796b3f67735881b13f7ec40155c81cb1ec5178bbd6914c660ddeabbb9fd6",
