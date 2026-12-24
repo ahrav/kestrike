@@ -103,6 +103,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   rollback while one of those runs has recorded neither completion nor rollback, nor its abandonment. The hold
   also stays set if the read fails or cannot rule out such a run. Where this
   run recorded a hold as relied on, record this rollback as this run's end, as step 1 of RB-zone-hold records it.
+  A restore of a refused edit after which the run goes on is not the run's end and ends no claim; record that
+  run's end only where the execution goes no further.
 - **Evidence:** the version, and the three things the Action records; where this run goes on under an inherited
   hold, also its execution, the `zone` read and that it relies on the hold from that read on, recorded before
   this run releases the directory
