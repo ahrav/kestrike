@@ -1755,6 +1755,7 @@ fn entries(cell: &Cell) -> usize {
 #[test]
 fn a_host_loss_storm_designates_every_shard_within_the_in_flight_and_start_rate_bounds() {
     let mut cell = Cell::with(12, 9, true, config_of(9).validate().unwrap());
+    cell.fixture.waiting = true;
     let config = cell.bounds.config().clone();
     let mut starts = Vec::new();
     let mut check = |cell: &mut Cell, ticks: usize, done: fn(&Cell) -> bool| {
@@ -3233,7 +3234,11 @@ fn a_full_record_sheds_its_oldest_unlisted_gone_entry_for_the_candidates_attach(
     let recording = |step: &Step| matches!(step, Step::RecordAttach { .. });
     let candidate = candidate_of(&cell.planned(recording));
     let gone = 40..40 + MAX_EVENTS as u64 - 1;
+    let owner = cell.shard(1).owner;
     plant_volume(&cell, 1, |held| {
+        let seq = held.live(owner).unwrap();
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = Some(instance(owner.get()));
         for n in gone.clone() {
             let seq = held.push(EventKind::Attach, host(n), ERA).unwrap();
             let event = held.events.iter_mut().find(|event| event.seq == seq);

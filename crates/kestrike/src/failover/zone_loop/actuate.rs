@@ -191,6 +191,9 @@
 //!   When an enrolled host passes the binding check, the attach step returns `(Verdict::Advance, None)` and `designate`
 //!   names the host standby. The binding check compares the host's live entry with its directory instance, and an
 //!   entry with a matching instance or `None` passes.
+//!   The record step waits `Reason::RowUnlisted` where `record_standby` returns `ReconcileError::RowUnlisted`. That
+//!   refusal precedes every store write of the step, so the step returns its write to the tick's budget.
+//!   `Step::End` returns one write to the tick's budget for `Wait(Unlisted)` and `Alarm(Binding)`.
 //!   When the replacement receipt records the shard's named spare as created at the generation after the shard
 //!   record's, the attach step waits `Moved` ahead of its census read (SPARE-CLOSES-ATTACH in
 //!   `failover::reconcile`).
@@ -235,7 +238,7 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
-    next_generation, pending, unissuable,
+    next_generation, peers, pending, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
@@ -277,6 +280,8 @@ pub enum Reason {
     /// `record_standby` returned `Conflict`. Possible causes include an unfenced generation and a volume at its attach
     /// limit. A `Conflict` from the reread after its write leaves the attach entry recorded.
     OwnerNotReady,
+    /// `record_standby` propagates `RowUnlisted` from `standby_successor` before writing.
+    RowUnlisted,
     /// [`Population::admit`] refused the reservation.
     Population(PopulationRefusal),
     /// The survey holds no accepted report of the host, no directory entry of it, or no records of the shard.
@@ -298,6 +303,8 @@ pub enum Reason {
     /// host's live entry binds no instance and the end has none to bind to it, because the directory lists no
     /// entry for the host or an attach or ended entry of the record binds the instance it lists (END-BINDS). The
     /// plan refuses such an end and holds no step for it (`Plan::refused`).
+    /// BIND-LISTED: `ZoneLoop::end` returns `Alarm(Binding)` where `Reconciler::end_attach_bound` returns
+    /// `ReconcileError::RowUnlisted`.
     Binding,
     /// The host's accepted report names a binary era below [`MIN_ERA`].
     Era,
@@ -433,6 +440,7 @@ pub(super) fn verdict_of(error: ReconcileError) -> Verdict {
         ) => Verdict::Alarm(Reason::Withdrawn),
         ReconcileError::Population(refusal) => Verdict::Wait(Reason::Population(refusal)),
         ReconcileError::Held => Verdict::Wait(Reason::Held),
+        ReconcileError::RowUnlisted => Verdict::Wait(Reason::RowUnlisted),
         other => Verdict::Alarm(Reason::Step(other)),
     }
 }
@@ -754,7 +762,7 @@ fn writes(step: &Step) -> bool {
 fn due(view: &ZoneView, (shard, volume): (Shard, VolumeId)) -> bool {
     let listed = view.shards.iter().any(|held| held.shard == shard);
     match records(view, shard) {
-        Some(held) => held.record.active != volume,
+        Some(held) => held.record.active != volume && held.record.storable(),
         None => !listed,
     }
 }
@@ -838,16 +846,21 @@ pub(super) struct Tick<'a> {
     pub(super) ended: BTreeSet<(Shard, Host)>,
     pub(super) fresh: BTreeMap<VolumeId, Vec<String>>,
     pub(super) named: BTreeSet<Shard>,
+    /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
+    pub(super) silent: &'a BTreeSet<Shard>,
 }
 
 impl Tick<'_> {
     /// The loss evidence a reservation or a release of `shard`'s census entry takes for `host`: the host reads
-    /// `Lost`, the survey's records of the shard show that it yields the slot (DRAIN-YIELDS, `plan::drained`), or
-    /// this call ended its attach of the shard's active volume.
+    /// `Lost`, the survey's records of the shard show that it yields the slot (DRAIN-YIELDS, `plan::drained`),
+    /// the survey read it as the shard's silent standby (SILENT-STANDBY), or this call ended its attach of the
+    /// shard's active volume.
     fn lost(&self, shard: Shard, host: Host) -> bool {
         let held = records(self.view, shard);
         let yields = held.is_some_and(|held| drained(self.view, held, host));
-        lost(self.view, host) || yields || self.ended.contains(&(shard, host))
+        let named = held.is_some_and(|held| held.record.standby == Some(host));
+        let silent = named && self.silent.contains(&shard);
+        lost(self.view, host) || yields || silent || self.ended.contains(&(shard, host))
     }
 }
 
@@ -872,7 +885,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
     /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, the verdict of a
     /// [`ReconcileError::Conflict`] for each enrollment step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
-    /// `Plan::capped` and an `Alarm(Fence)` for each `Detach` in `Plan::relisted`.
+    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, an `Alarm(Fence)` for each
+    /// `ReleaseAttach` in `Plan::unlisted` whose fence stands at or past its deadline (`ZoneLoop::unlisted`), and an
+    /// `Alarm(Fence)` for each owner in `Plan::nominated` whose held `End` reaches or exceeds its fence deadline
+    /// (`ZoneLoop::held_ends`).
     ///
     /// # Errors
     ///
@@ -904,6 +920,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             ended: BTreeSet::new(),
             fresh: BTreeMap::new(),
             named: BTreeSet::new(),
+            silent: survey.silent(),
         };
         let config = self.bounds.config();
         let mut budget = Budget {
@@ -1037,6 +1054,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Some(reason) => Verdict::Alarm(reason),
                 None => self.failed(ReconcileError::Conflict),
             };
+            self.count(step, verdict, None, None);
+            lines.push(Outcome {
+                step,
+                verdict,
+                reply: None,
+                reclaim: None,
+                replaced: None,
+            });
+        }
+        let unlisted = survey.plan().unlisted.iter().copied();
+        let mut overdue: Vec<Step> = unlisted
+            .filter(|&step| self.unlisted(&tick, step))
+            .collect();
+        let ended = |step| {
+            let mut done = outcomes.iter().flatten();
+            done.any(|outcome| outcome.step == step && outcome.verdict == Verdict::Advance)
+        };
+        let held = self.held_ends(&tick, &survey.plan().nominated);
+        overdue.extend(held.into_iter().filter(|&step| !ended(step)));
+        for step in overdue {
+            let verdict = Verdict::Alarm(Reason::Fence);
             self.count(step, verdict, None, None);
             lines.push(Outcome {
                 step,
@@ -1788,6 +1826,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Step::End { shard, host } => {
                 budget.writes -= 1;
                 let (verdict, reclaim) = self.end(gate, tick, shard, host);
+                // `ZoneLoop::end` returns both verdicts ahead of its store write, so the tick keeps this write.
+                if matches!(
+                    verdict,
+                    Verdict::Wait(Reason::Unlisted) | Verdict::Alarm(Reason::Binding)
+                ) {
+                    budget.return_write();
+                }
                 (verdict, None, reclaim)
             }
             Step::Detach { shard, host } => {
@@ -1887,7 +1932,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(false) => return (Verdict::Wait(Reason::OwnerNotReady), false),
             Err(error) => return (self.failed(error.into()), false),
         }
-        let unbound = view.directory.peers();
+        let unbound = peers(view.directory.hosts().iter());
         let binding = Binding {
             instance: entry.instance,
             unbound: &unbound,
@@ -1903,6 +1948,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(ReconcileError::Conflict) => {
                 self.telemetry.events.failed(ReconcileError::Conflict);
                 (Verdict::Wait(Reason::OwnerNotReady), false)
+            }
+            Err(ReconcileError::RowUnlisted) => {
+                // BIND-LISTED refuses ahead of every store write of the step, so the tick keeps this write.
+                *writes = writes.saturating_add(1);
+                (self.failed(ReconcileError::RowUnlisted), false)
             }
             Err(error) => (self.failed(error), false),
         }
@@ -1924,7 +1974,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(read) => read.into_value(),
             Err(error) => return (self.failed(error.into()), None),
         };
-        let shared = tenure.reach == Reach::Shared;
+        let shared = tenure.reach == Reach::Shared && tenure.storable();
         if Target::of(&tenure) != target || tenure.active != volume || !shared {
             return (Verdict::Wait(Reason::Moved), None);
         }

@@ -84,7 +84,8 @@ fn an_owner_unit_runs_the_subcommand_in_the_binary_s_form_and_the_exact_case_in_
             launch,
             "/x/kestrike-measure",
             (owner, Started::Binary),
-        );
+        )
+        .unwrap();
         let at = binary
             .iter()
             .position(|said| said == "/x/kestrike-measure")
@@ -96,7 +97,8 @@ fn an_owner_unit_runs_the_subcommand_in_the_binary_s_form_and_the_exact_case_in_
             launch,
             "/x/kestrike-test",
             (owner, Started::Case),
-        );
+        )
+        .unwrap();
         let at = case
             .iter()
             .position(|said| said == "/x/kestrike-test")
@@ -111,10 +113,101 @@ fn an_owner_unit_runs_the_subcommand_in_the_binary_s_form_and_the_exact_case_in_
         assert_eq!(case[at + 1..], libtest.map(str::to_owned), "{owner}");
         assert_eq!(binary[..at], case[..at], "{owner}");
     }
-    let unnamed = "storage::device::spdk::hardware_tests::cell::commands::paired";
-    assert_eq!(lane(unnamed, Started::Binary), [unnamed.to_owned()]);
-    assert!(chosen(&words(&[unnamed])).is_err());
     assert_eq!(started(), Started::Case);
+}
+
+#[test]
+fn a_binary_start_refuses_by_name_a_case_that_no_subcommand_runs() {
+    let launch = (&[][..], &[][..]);
+    for sub in Subcommand::ALL {
+        let case = sub.case_name();
+        assert_eq!(
+            lane(&case, Started::Binary),
+            Ok(vec![sub.word().to_owned()])
+        );
+        assert_eq!(lane(&case, Started::Case), Ok(units::libtest_lane(&case)));
+    }
+    let cell = "storage::device::spdk::hardware_tests::cell";
+    assert!(chosen(&words(&[&format!("{cell}::commands::paired")])).is_err());
+    for unnamed in [
+        format!("{cell}::commands::paired"),
+        format!("{cell}::commands::owner "),
+        format!("{cell}::commands"),
+        "owner".to_owned(),
+        String::new(),
+    ] {
+        let refusal = format!("{unnamed} is the case of no subcommand of kestrike-measure");
+        assert_eq!(
+            lane(&unnamed, Started::Binary),
+            Err(refusal.clone()),
+            "{unnamed:?}"
+        );
+        let launched = units::cased_words(
+            "unit",
+            1,
+            launch,
+            "/x/kestrike-measure",
+            (&unnamed, Started::Binary),
+        );
+        assert_eq!(launched, Err(refusal), "{unnamed:?}");
+        assert_eq!(
+            lane(&unnamed, Started::Case),
+            Ok(units::libtest_lane(&unnamed))
+        );
+    }
+}
+
+const USAGE: &str = "storage::device::spdk::hardware_tests::cell::subcommands_tests::the_usage_path_at_a_file_size_limit_exits_with_the_list_s_status_and_by_no_signal";
+const USAGE_ROLE: &str = "KESTRIKE_CELL_CASE_USAGE";
+
+#[test]
+fn the_usage_path_at_a_file_size_limit_exits_with_the_list_s_status_and_by_no_signal() {
+    use std::os::unix::process::CommandExt;
+    if std::env::var_os(USAGE_ROLE).is_some() {
+        super::subcommands::listed(&list(), LISTED);
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let scratch = super::owner_tests::Scratch::new();
+    for limited in [false, true] {
+        let said = scratch.path().join(format!("stderr-{limited}"));
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", USAGE, "--test-threads=1"])
+            .env(USAGE_ROLE, "1")
+            .stderr(std::fs::File::create_new(&said).unwrap());
+        // SAFETY: the closure runs in the forked child ahead of its exec. It calls `signal`, the calls of
+        // `masked`, and `setrlimit`, whose `none` lives through the call; on Linux each is one system call or a
+        // signal-set operation that takes no lock and allocates nothing.
+        unsafe {
+            command.pre_exec(move || {
+                if !limited {
+                    return Ok(());
+                }
+                if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+                super::tools_tests::masked(libc::SIG_UNBLOCK, libc::SIGXFSZ)?;
+                let none = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                match libc::setrlimit(libc::RLIMIT_FSIZE, &raw const none) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                }
+            })
+        };
+        let limit = std::time::Duration::from_secs(120);
+        let ran = super::units_tests::ran_within("the usage path", command, false, limit);
+        let (status, _) = ran.unwrap_or_else(|ran| panic!("{limited}: {}", String::from(ran)));
+        assert_eq!(status.code(), Some(LISTED), "{limited}: {status:?}");
+        let said = std::fs::read_to_string(&said).unwrap();
+        let expected = match limited {
+            true => String::new(),
+            false => format!("{}\n", list()),
+        };
+        assert_eq!(said, expected, "{limited}");
+    }
 }
 
 #[test]
@@ -224,10 +317,19 @@ fn the_binary_s_entry_exits_with_the_list_s_status_and_start_submits_its_unit_in
     let main: String = main.split_whitespace().collect();
     assert_eq!(
         main,
+        "matchentered(std::env::args_os()){Ok(sub)=>sub.run(),Err((list,status))=>listed(&list,status),}"
+    );
+    let listed = between(
+        include_str!("subcommands.rs"),
+        "pub(crate) fn listed(list: &str, status: i32) -> ! {\n",
+        "\n}\n",
+    );
+    let listed: String = listed.split_whitespace().collect();
+    assert_eq!(
+        listed,
         concat!(
-            "matchentered(std::env::args_os()){Ok(sub)=>sub.run(),Err((list,status))=>{",
             "let_ignored=super::tools::limits_as_errors();super::said::entered();",
-            "super::said::written(&list);std::process::exit(status)}}"
+            "super::said::written(&list);std::process::exit(status)"
         )
     );
     let commands = include_str!("commands.rs");
