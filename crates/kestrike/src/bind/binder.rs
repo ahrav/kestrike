@@ -523,6 +523,45 @@ impl Untrusted {
             fault,
         }
     }
+
+    /// The line of the refusal for an operator: the entry the walk refused, quoted with its bytes outside
+    /// UTF-8 escaped, and what the walk read there. An entry the walk could not open is looked at once more,
+    /// and one that the look finds absent reads `names no entry`, so a mistyped path is told from a path the
+    /// rule of owner refuses. "This user" is the owner the walk's [`Trusted`] was read for. Two readers of the
+    /// walk print this line: the hosted start for its directories and `kestrike-inspect bind-record` for its
+    /// state directory.
+    pub(crate) fn line(&self) -> String {
+        let entry = &self.path;
+        match self.fault {
+            PathFault::Proc => format!(
+                "{entry:?} is an entry of a proc file system, which names another directory to another process"
+            ),
+            PathFault::Unread => {
+                let absent = |error: io::Error| error.kind() == io::ErrorKind::NotFound;
+                if fs::symlink_metadata(entry).is_err_and(absent) {
+                    return format!("{entry:?} names no entry");
+                }
+                format!(
+                    "{entry:?} is to stand: it could not be opened, or its file system's type, owner and mode could not be read"
+                )
+            }
+            PathFault::FileSystem(kind) => format!(
+                "{entry:?} is to stand on a local file system type: its file system's type reads {kind:#x}"
+            ),
+            PathFault::Owner(owner) => format!(
+                "{entry:?} is to be owned by root or this user: its owner reads user {owner}"
+            ),
+            PathFault::Overflow(owner) => format!(
+                "{entry:?} is to be owned by root or this user: its owner reads user {owner}, the kernel's overflow user ID, which an unmapped user shows"
+            ),
+            PathFault::Writable(mode) => format!(
+                "{entry:?} is to be writable by root and this user alone: its mode reads {mode:04o}"
+            ),
+            PathFault::Unresolved => format!(
+                "{entry:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows"
+            ),
+        }
+    }
 }
 
 /// `StateDirFault` says why [`prepare_state_dir`] refused a path.

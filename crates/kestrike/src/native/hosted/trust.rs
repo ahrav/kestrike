@@ -8,7 +8,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::bind::{Host, Mappings, PathFault, Trusted};
+use crate::bind::{Host, Mappings, Trusted};
 
 /// The rule of trust one step holds its directories, its records and the
 /// mappings file to: root and the step's user, each only where it differs
@@ -43,40 +43,7 @@ pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result
     let mounts = host.proc_mounts();
     let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
     let admitted = trusted.canonical_outside_proc(directory, &mounts);
-    admitted.map_err(|refused| {
-        let entry = refused.path;
-        match refused.fault {
-            PathFault::Proc => format!(
-                "{entry:?} is an entry of a proc file system, which names another directory to another process"
-            ),
-            PathFault::Unread => no_entry(&entry).unwrap_or_else(|| {
-                format!(
-                    "{entry:?} is to stand: it could not be opened, or its file system's type, owner and mode could not be read"
-                )
-            }),
-            PathFault::FileSystem(kind) => format!(
-                "{entry:?} is to stand on a local file system type: its file system's type reads {kind:#x}"
-            ),
-            PathFault::Owner(owner) => format!(
-                "{entry:?} is to be owned by root or this user: its owner reads user {owner}"
-            ),
-            PathFault::Overflow(owner) => format!(
-                "{entry:?} is to be owned by root or this user: its owner reads user {owner}, the kernel's overflow user ID, which an unmapped user shows"
-            ),
-            PathFault::Writable(mode) => format!(
-                "{entry:?} is to be writable by root and this user alone: its mode reads {mode:04o}"
-            ),
-            PathFault::Unresolved => format!(
-                "{entry:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows"
-            ),
-        }
-    })
-}
-
-fn no_entry(entry: &Path) -> Option<String> {
-    let absent = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
-    let absent = std::fs::symlink_metadata(entry).is_err_and(absent);
-    absent.then(|| format!("{entry:?} names no entry"))
+    admitted.map_err(|refused| refused.line())
 }
 
 /// Refuses `entry`, the canonical path of an admitted directory joined

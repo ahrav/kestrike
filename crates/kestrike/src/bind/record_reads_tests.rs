@@ -219,8 +219,17 @@ fn a_state_directory_outside_the_owner_s_alone_is_refused_ahead_of_the_record() 
     assert_eq!(
         lines(&fixture, &asked(&fixture, VOLUME, BDF, None), unread),
         [format!(
-            "record: refused: {dir:?} fails the state directory's check of owner, mode and file system"
+            "record: refused: {dir:?} is to be writable by root and this user alone: its mode reads 0770"
         )]
+    );
+    // A path that holds nothing is told from a path the rule of owner refuses: a line that named the rule for
+    // both would send a mistyped directory to the escalation a refused one takes.
+    fs::set_permissions(&dir, Permissions::from_mode(0o700)).expect("the mode is narrowed");
+    let absent = dir.join("absent");
+    let nowhere = Asked::new(absent.clone(), VOLUME, BDF, None).expect("the arguments are in form");
+    assert_eq!(
+        lines(&fixture, &nowhere, unread),
+        [format!("record: refused: {absent:?} names no entry")]
     );
     let relative = Asked::new("run".into(), VOLUME, BDF, None).expect("the arguments are in form");
     assert_eq!(

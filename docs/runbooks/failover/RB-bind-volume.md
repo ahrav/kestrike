@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 44 |
+| Revision | 45 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -513,8 +513,9 @@ statements, and what does not:
   address given gets the controller's `driver` and `override` lines, and a recorded ENI its two lines only for the
   ENI given; a record of another volume, address, boot or instance, and a record of an ENI alone, get one line and
   no read of a device; a record that lacks a field, one its group can write and an absent one get `record: unread:`
-  or `record: none:` and no further read; a state directory its group can write and a relative one get
-  `record: refused:`; and a device read that answers as passed its bound gets its
+  or `record: none:` and no further read; a state directory its group can write, an absent one and a relative one
+  get `record: refused:`, the first with the mode the check read and the second with `names no entry`; and a device
+  read that answers as passed its bound gets its
   `no answer inside the read's bound` line, with the reads behind it made. The word ran 16 times on one aarch64 host
   (Linux 6.12, GNU coreutils 8.32) as an unprivileged user, over scratch directories and a scratch record in the
   writer's form that named that host's own NVMe controller. For that record it printed the `record:` line,
@@ -525,12 +526,19 @@ statements, and what does not:
   record's path, which it did not open for its bytes, for a directory with no record and for a relative directory,
   the `record:` line of each; and for a missing option, a volume, an address and an ENI outside their forms and a
   bare word it exited 2 with one line on standard error. Those 16 runs were of the word's first form, which read a
-  device's entry with no look at the mount table. In its present form it ran 10 times on that kind of host, as that
+  device's entry with no look at the mount table. In its second form it ran 10 times on that kind of host, as that
   user, over scratch directories and that scratch record. It printed the same four lines for that record and, where
   an ENI was given, `record: names no ENI: no read of its device` behind them; its one line for another volume and
   for another address; `record: unread: Format("nvme.bdf")` for the record with a second address line of another
   value; `record: none:` for a directory with no record; and `record: refused:` for an absent directory and for one
-  its group can write; 2 runs with an argument outside its form exited 2. It ran 0 times as root, 0 times beside a
+  its group can write; 2 runs with an argument outside its form exited 2. In that form a `record: refused:` line
+  named the check and no reading. In its present form, which says what the check read, it ran 9 times on an
+  aarch64 host of 96 CPUs (Linux 6.12), as an unprivileged user in a user namespace that maps that user alone,
+  over a scratch record of that kind. It printed the same four lines for that record; `record: refused:` with
+  `names no entry` for three absent directories, `/run/kestrike` among them; with `its mode reads 0770` for a
+  directory its group can write; with user 65534 and the words of the overflow user ID, at `/home`, for a directory
+  below it; with the type it read for a directory of sysfs; with `is to stand:` for a path below a regular file;
+  and its line for a relative directory. It ran 0 times as root, 0 times beside a
   running bind, 0 times behind a bind, 0 times under a mount over a device's entry and 0 times for a device whose
   lock a driver write held, so no run shows a `driver:` line that ends in `/vfio-pci`, a cover's `unread:` line or a
   read that passed its bound on a host.
@@ -1535,9 +1543,14 @@ What the read does not see:
     it, ahead of every read. Each other line is a read's, and the word exits 0 behind them. `record: refused:` with
     a path: the state directory is no absolute path, or it or a directory above it fails the check the tool holds
     its own state directory to, of owner, mode and file system; the word read no record, since the second shell's
-    working directory can differ from the tool's and another user could have written the entry. `record: none:`: the
-    directory held no record at that read, and the read shows no device's state: a bind refused behind its count
-    removes its record, and a block size it set can stand behind such a refusal (What the code does).
+    working directory can differ from the tool's and another user could have written the entry. The line says what
+    the check read at the path it names. `names no entry`: the path holds nothing, as a directory typed otherwise
+    than the command's does; hold `--state-dir` to the command as run and make the read again, and where the
+    directory is the command's own, the line is the read's output. Any other ending names the owner, the mode or
+    the file system's type that the check read at that path, or says that the path could not be opened or
+    resolved. `record: none:`: the directory held no record at that read, and the read shows no device's state: a
+    bind refused behind its count removes its record, and a block size it set can stand behind such a refusal (What
+    the code does).
     `record: unread:` with the reader's refusal: the word reads the record through the tool's own reader, and that
     reader refused it, as it refuses an entry that is no regular file, one above the tool's bound for a record
     (`MAPPINGS_BYTES`, 3276766), one that another user than root or the caller owns or that its group or others can

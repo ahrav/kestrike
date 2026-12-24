@@ -129,21 +129,14 @@ pub fn record_reads(
         Err(error) => return said(out, &format!("record: refused: the caller's user: {error}")),
     };
     let walked = Trusted::read(owner)
-        .map_err(|_| dir.to_owned())
+        .map_err(|error| format!("the rule of owner: {error}"))
         .and_then(|owners| match owners.canonical(dir) {
             Ok(_) => Ok(owners),
-            Err(refused) => Err(refused.path),
+            Err(refused) => Err(refused.line()),
         });
     let owners = match walked {
         Ok(owners) => owners,
-        Err(path) => {
-            return said(
-                out,
-                &format!(
-                    "record: refused: {path:?} fails the state directory's check of owner, mode and file system"
-                ),
-            );
-        }
+        Err(line) => return said(out, &format!("record: refused: {line}")),
     };
     let trusted = |entry: &fs::Metadata| owners.admits(entry.uid()) && entry.mode() & 0o022 == 0;
     let held = match HeldDirectory::open(dir) {
