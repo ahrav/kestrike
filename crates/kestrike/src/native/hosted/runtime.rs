@@ -660,6 +660,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// #     Ok(_) => panic!("a budget of no byte held the entries' debit"),
 /// # }
 /// #
+/// // This program catches no panic of `start`: the section "Panics" says what such a panic
+/// // shows, and that the process is then to stay alive.
 /// let runtime: Runtime = match start(config) {
 ///     Ok(runtime) => runtime,
 ///     Err(StartError::Config(ConfigError::Mappings(cause))) => {

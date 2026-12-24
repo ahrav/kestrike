@@ -225,9 +225,17 @@ pub enum StartError<E> {
     Arena(ArenaFailure),
     /// The environment's initialization failed. A failure behind a started
     /// EAL leaves the EAL started: the arena's release is safe, since
-    /// nothing registered it, and the process is to exit. The release
+    /// nothing registered it, and a later start needs a fresh process.
+    /// Where the network function may have been probed, a direct caller
+    /// does not let the process exit until the function's writes are
+    /// proved stopped or the device is contained from outside. The release
     /// report then covers the arena alone, and the pages the EAL holds
-    /// become free at the process's exit, not at the arena's release. A
+    /// become free at the process's exit, not at the arena's release. Such
+    /// a failure can stand behind the EAL's probe of the network function,
+    /// which turns the function's bus mastering on, and this release stops
+    /// no function: neither the failure nor a cleanup at the process's
+    /// exit proves the device's writes stopped.
+    /// A
     /// refused configuration ([`EnvError::Config`]) started nothing and
     /// leaves the process's one environment unspent.
     Environment(EnvError),
