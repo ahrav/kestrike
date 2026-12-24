@@ -72,7 +72,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   repeated read under the directory lock, if this run goes on under an inherited hold, record the claim and
   read it back through the search as step 1 of RB-zone-hold states, before releasing the lock (for a failed
   read-back, follow the stop in that step): beside the
-  three things in this step's Evidence, name this execution and record the `zone` and `version` just read
+  three things in this step's Evidence, name this execution and record the `zone` and `version` just read, the
+  time of that read under the lock,
   and that this run relies on the hold from that read on. The run that set
   an inherited hold can clear it only if the read of other runs' Evidence under the lock in step 1 of
   RB-zone-hold shows none of their claims still stands. That step
@@ -108,7 +109,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Evidence:** the version, and the three things the Action records; where this run goes on under an inherited
   hold, also its execution, the `zone` read and that it relies on the hold from that read on, recorded before
   this run releases the directory
-  lock, and, at this step's rollback, this run's end; where this run set the hold, also its own reason for
+  lock, and, at this step's rollback (not a restore of a refused edit after which the run goes on),
+  this run's end; where this run set the hold, also its own reason for
   the hold, as step 1 of RB-zone-hold records it. If this run recorded reliance, record any abandonment here
   as step 1 of RB-zone-hold states; name the later record or reading showing that no host started in step 3
   still awaits step 4's verification and no step's read or write is open.

@@ -77,10 +77,11 @@ hold.
   Evidence under this step before it releases the lock, also where it writes no flag: beside the three things,
   it gives its execution a name unique among the runs that relied on any hold of this zone and records the
   `zone` and
-  `version` it read and that it relies on the hold from that
+  `version` it read, the time of that read under the lock, and that it relies on the hold from that
   read on. Use the runbook being run, the names of this step's two persons at the execution's first read
   under the lock and the time recorded for that read as the execution's name on every claim; if they do not
-  distinguish it, leave the hold set, release the lock and stop.
+  distinguish it (as when another relying run of that runbook for this zone records the same two names and the
+  same time at its first read under the lock), leave the hold set, release the lock and stop.
   Before releasing the lock, the run uses the same search in `{evidence_store}` as for a clear, by
   `zone` starting at the directory `version` it read (inclusive). Several claims can have that `zone` and
   `version`; only the one among the returned claims at that `zone` and `version` that names this execution
@@ -131,7 +132,9 @@ hold.
   which reads the hold under the lock by this Action.
   A recorded pause or stop that names a point of resumption is none of the three, and the claim stands
   under it. A recorded stop that names no point of resumption is none of the three either: only the three
-  records end a claim. Where the write records for the set or attempted set leave the starting `version`
+  records end a claim. If a record shows that after a recorded end the same execution made a claim or went on,
+  the two persons about to clear the hold leave it set.
+  Where the write records for the set or attempted set leave the starting `version`
   unknown, that search in
   `{evidence_store}` cannot be
   completed, any Evidence for this zone from that `version` (inclusive) onward cannot be read, or a record
@@ -182,7 +185,8 @@ hold.
   own reason here, where a later run reads it as the hold's reason. A run that clears an inherited hold records
   what showed that the reason's event had ended.
   A run that relies on an inherited hold records here that it relies on the hold from its read on, with its
-  execution and the `zone` and `version` it read, and later its end: its completion or its rollback, naming
+  execution and the `zone` and `version` it read, and later its end: its completion or its rollback (not a
+  restore of a refused edit after which the run goes on), naming
   the same execution. Before it
   releases the lock, that run uses the Action's search in `{evidence_store}` to read back only the claim for
   that `zone` and directory `version` that names this execution and whose time shows it was recorded at
