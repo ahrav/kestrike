@@ -13,8 +13,8 @@ use super::sent::tracks_an_unrelated_root;
 const REFUSED: &str = "holds what may be an AWS account number";
 const LEAK: &str = r#"{"account": 123456789012}"#;
 const HOSTED: &str = "holds what may be an absolute path or a user's number";
-const PLACED: &str = r#"{"commands": {"sweep": ["--root", "/mnt/roots/run"]}}"#;
-const NUMBERED: &str = r#"{"cgroup_root": "user-1001.slice/campaign"}"#;
+const PLACED: &str = r#"{"commands": {"sweep": ["--root", "/@worker/run"]}}"#;
+const NUMBERED: &str = r#"{"identity": {"uid": "1001"}}"#;
 
 /// `contract` commits a chaos contract with its validator and judges' test as stubs, and returns it.
 pub fn contract(repository: &Repository) -> String {
@@ -256,6 +256,30 @@ fn a_merge_passes_a_parent_s_old_record_and_fails_on_a_record_of_its_own() {
             "a_merge_passes_a_parent_s_old_record_and_fails_on_a_record_of_its_own",
         ),
         &[("BASE", &base), ("MERGED", &merged), ("EDITED", &edited)],
+    );
+}
+
+/// A record that a commit puts back is new where no parent holds it, though the history behind the base
+/// does.
+#[test]
+fn a_record_put_back_behind_its_removal_fails_as_a_new_one() {
+    if let Some(row) = child() {
+        let head = row.get("HEAD");
+        assert_eq!(pushed(), [at("chaos/runs/old/run.json", &head, HOSTED)]);
+        return;
+    }
+    let (repository, _) = fixture("host-values-put-back");
+    contract(&repository);
+    repository.commit(&[("chaos/runs/old/run.json", PLACED)]);
+    repository.git(&["rm", "-q", "--", "chaos/runs/old/run.json"]);
+    let base = repository.commit(&[]);
+    let head = repository.commit(&[("chaos/runs/old/run.json", PLACED)]);
+    repository.in_child(
+        &id(
+            module_path!(),
+            "a_record_put_back_behind_its_removal_fails_as_a_new_one",
+        ),
+        &[("BASE", &base), ("HEAD", &head)],
     );
 }
 

@@ -482,6 +482,20 @@ fn a_record_with_an_absolute_path_or_a_user_s_number_in_any_field_holds_a_value_
         r#"{"identity": {"uid": 1001}}"#,
         r#"{"identity": {"name": "a", "gid": 1001}}"#,
         r#"["/mnt/archive"]"#,
+        r#"{"root": "/@worker/run"}"#,
+        r#"{"commands": {"sweep": {"root": "/@worker/run"}}}"#,
+        r#"{"commands": [["campaign", "/@worker/run"]]}"#,
+        r#"{"root": "/+run"}"#,
+        r#"{"root": "/<run>"}"#,
+        r#"{"root": "/ run"}"#,
+        r#"{"root": "/\u00e9/run"}"#,
+        r#"{"error": "cannot read '/@worker/run'"}"#,
+        r#"{"commands": ["--root=/@worker/run"]}"#,
+        r#"{"error": "at:/@worker/run"}"#,
+        r#"{"uid": "1000"}"#,
+        r#"{"identity": {"name": "a", "uid": "1000"}}"#,
+        r#"{"identity": [1, [{"uid": "1000"}]]}"#,
+        r#"{"identity": {"gid": " 1000\n"}}"#,
     ] {
         assert!(host_value(text), "{text}");
     }
@@ -501,6 +515,11 @@ fn a_record_with_a_number_or_a_slash_of_another_kind_holds_no_value_of_the_host(
         r#"{"output": "superuser-12 and multi-user/1"}"#,
         r#"{"started": "2026-12-17T21:28:41Z", "run_id": "reach-live-1217b"}"#,
         r#"{"root": "/mnt/archive""#,
+        r#"{"link": "https://example.com/@worker/run"}"#,
+        r#"{"links": [{"link": "http://[::1]:80/@worker/run"}]}"#,
+        r#"{"next": "1000", "counts": {"runs": ["1000", 1000]}}"#,
+        r#"{"kind": "user", "1000": 1}"#,
+        r#"{"user": "", "uid": "1000 runs", "gid": null}"#,
     ] {
         assert!(!host_value(text), "{text}");
     }

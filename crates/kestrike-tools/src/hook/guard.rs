@@ -274,13 +274,13 @@ pub fn record_values(text: &str) -> Option<Vec<Text>> {
     Some(found)
 }
 
-/// An absolute path is one or more `/` with a name behind them, where the text starts or behind a space, a
-/// quote, an opening bracket or another mark that ends a word, or a text of `/` alone. Behind `:` two
-/// slashes open the host of a URL, and any other count opens a path. A user's number is digits behind
-/// `user`, `uid` or `gid` and one of `-`, `@` and `=`.
+/// A text that starts with `/` is an absolute path. Inside a text one opens at a `/` behind a space, a
+/// quote, an opening bracket or another mark that ends a word, with any character but a space behind its
+/// slashes. Behind `:` two slashes open the host of a URL, and any other count opens a path. A user's
+/// number is digits behind `user`, `uid` or `gid` and one of `-`, `@` and `=`.
 static HOST_VALUE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(
-        r#"(?:\A|[\s"'`=,;|&(\[{])/+[\w.~-]|:(?:/|/{3,})[\w.~-]|\A/+\z|(?i:\b(?:user|e?[ug]id)[-@=][0-9])"#,
+        r#"\A/|[\s"'`=,;|&(\[{]/+[^\s/]|:(?:/|/{3,})[^\s/]|(?i:\b(?:user|e?[ug]id)[-@=][0-9])"#,
     )
 });
 
@@ -288,18 +288,25 @@ static HOST_VALUE: LazyLock<Regex> = LazyLock::new(|| {
 const USER_KEYS: [&str; 5] = ["uid", "euid", "gid", "egid", "user"];
 
 /// `host_value` holds when a key or a string of the JSON document `text`, at any depth, holds a match of
-/// [`HOST_VALUE`], or a key of [`USER_KEYS`] names an integer. It is false for a text that is no JSON
-/// document.
+/// [`HOST_VALUE`], or a key of [`USER_KEYS`] names an integer or a decimal string. It is false for a text
+/// that is no JSON document.
 pub fn host_value(text: &str) -> bool {
     let mut pending: Vec<Value> = parse_members(text).into_iter().collect();
     while let Some(value) = pending.pop() {
         match value {
             Value::Array(items) => {
+                let user = |key: &Text| USER_KEYS.iter().any(|name| *key == *name);
                 let numbered = |pair: &[Value]| {
                     matches!(pair, [Value::String(key), Value::Integer(_)]
-                        if USER_KEYS.iter().any(|name| *key == *name))
+                        if user(key))
                 };
-                if items.windows(2).any(numbered) {
+                // An object reads as its keys and values in turn, so a key stands at each even place, and
+                // a string behind a value is the next key.
+                let spelled = |pair: &[Value; 2]| {
+                    matches!(pair, [Value::String(key), Value::String(value)]
+                        if user(key) && decimal(value))
+                };
+                if items.windows(2).any(numbered) || items.as_chunks().0.iter().any(spelled) {
                     return true;
                 }
                 pending.extend(items);
@@ -309,6 +316,11 @@ pub fn host_value(text: &str) -> bool {
         }
     }
     false
+}
+
+fn decimal(value: &Text) -> bool {
+    let digits = value.strip();
+    !digits.is_empty() && digits.as_bytes().iter().all(u8::is_ascii_digit)
 }
 
 /// `account_number` holds when `value` holds 12 ASCII digits with no ASCII letter or digit beside them, so a

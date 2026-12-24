@@ -5596,9 +5596,10 @@ digest is no match, or three groups of 4 joined by `-` with no ASCII letter,
 digit or `-` beside them. The tool also refuses a pushed commit's new record,
 one that no parent of the commit holds at its path, when a key or a string of
 it holds an absolute path or a user's number, or when `uid`, `euid`, `gid`,
-`egid` or `user` names an integer. An absolute path starts the text or stands
-behind a space, a quote, an opening bracket or another mark that ends a word;
-the host of a URL is none. A user's number is digits behind `user`, `uid` or
+`egid` or `user` names an integer or a decimal string. A text that starts with
+`/` is an absolute path, whatever stands behind the slash. Inside a text a path
+opens at a `/` behind a space, a quote, an opening bracket or another mark that
+ends a word; the host of a URL is none. A user's number is digits behind `user`, `uid` or
 `gid` and one of `-`, `@` and `=`, as in `user-1001.slice`. A record that a
 merge takes from one of its parents is not new, and a commit that puts a
 removed record back adds a new one. Every Git command of the tool reads the original
