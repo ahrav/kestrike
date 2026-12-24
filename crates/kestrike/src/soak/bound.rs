@@ -635,7 +635,7 @@ pub fn soak_bound<W: Write>(
     };
     let inputs = (reservations, serving);
     guarded(receipt, config.patience, |guard, receipt| {
-        let lines = (&*line, reach, receipt);
+        let lines = (&*line, receipt);
         bound_run(&lock, config, &bound, opened, inputs, lines, guard)
     })
     .map(|failure| failure.map(|failure| (failure, reach)))
@@ -660,7 +660,7 @@ fn bound_run<W: Write>(
     bound: &BoundConfig,
     (nvme, reach, opened, claim): StoreOpened,
     (reservations, serving): (Option<ReservationLimits>, Bounds),
-    receipt: (&str, Reach, W),
+    receipt: (&str, W),
     guard: &mut Option<Serving>,
 ) -> Outcome {
     let claim = claimed(&Host::system(), &nvme, claim)?;
@@ -881,7 +881,7 @@ pub fn soak_status(
     match outcome {
         Ok(None) => (0, None),
         Ok(Some((failure, reach))) => {
-            let lines = failure_lines(&failure, reach);
+            let lines = failure_lines(&failure, failure.remedy(reach));
             let diagnostic = match failure {
                 SoakFailure::Receipt { .. } => format!(
                     "{lines}\nkestrike-soak: the receipt {} lacks lines of this run, and where this run could not empty the file it still holds an earlier run's",
@@ -895,10 +895,9 @@ pub fn soak_status(
     }
 }
 
-fn failure_lines(failure: &SoakFailure, reach: Reach) -> String {
+fn failure_lines(failure: &SoakFailure, act: &str) -> String {
     format!(
-        "kestrike-soak: {failure:?}\nkestrike-soak: cause: {failure}\nkestrike-soak: remedy: {}",
-        failure.remedy(reach)
+        "kestrike-soak: {failure:?}\nkestrike-soak: cause: {failure}\nkestrike-soak: remedy: {act}"
     )
 }
 
@@ -1222,7 +1221,7 @@ pub(super) fn drive<N: Native, P: Platform, W: Write>(
         config,
         under,
         bound,
-        (DRIVEN, Reach::Shared, receipt),
+        (DRIVEN, receipt),
     )
 }
 
@@ -1250,7 +1249,7 @@ fn drive_under<N: Native, P: Platform, W: Write>(
     config: SoakConfig,
     (serving, session, records): (Bounds, Session, Option<&mut Renewal<'_>>),
     bound: &BoundConfig,
-    receipt: (&str, Reach, W),
+    receipt: (&str, W),
 ) -> Result<(Outcome, Watchdog), String> {
     let clock = Box::new(crate::storage::BootClock::default());
     let authority = tenure(serving, session, disk.own(), clock, records.as_deref());
@@ -1362,7 +1361,7 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     config: SoakConfig,
     (authority, mut records): (ServingAuthority, Option<&mut Renewal<'_>>),
     run: Duration,
-    (first, reach, receipt): (&str, Reach, W),
+    (first, receipt): (&str, W),
 ) -> (Outcome, SpdkDisk<'l, N>) {
     if let Err(refused) = shape_admitted(storage, arena, &disk) {
         return (Err(refused), disk);
@@ -1389,13 +1388,13 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     soak.begin(first, records.as_deref_mut());
     let ended = soaked(soak, run, records);
     let Closed::Drained(volume) = ended.closed else {
-        parked(ended.failure, reach, "the volume's stop stayed unproven")
+        parked(ended.failure, "the volume's stop stayed unproven")
     };
     let disk = match volume.release_driver() {
         Ok((_proof, disk)) => disk,
         Err(kept) => {
             let _kept = kept;
-            parked(ended.failure, reach, "the quiesced volume kept its driver")
+            parked(ended.failure, "the quiesced volume kept its driver")
         }
     };
     (Ok(ended.failure), disk)
@@ -1403,11 +1402,17 @@ fn run<'l, N: Native, P: Platform, W: Write>(
 
 const NO_FAILURE: &str = "kestrike-soak: the soak recorded no failure ahead of this park";
 
-fn parked(failure: Option<SoakFailure>, reach: Reach, why: &str) -> ! {
+const PARK_ACT: &str = "this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, and escalate with these lines";
+
+pub(super) fn park_lines(failure: Option<SoakFailure>) -> String {
     match failure {
-        Some(failure) => complain(failure_lines(&failure, reach)),
-        None => complain(NO_FAILURE),
+        Some(failure) => failure_lines(&failure, PARK_ACT),
+        None => format!("{NO_FAILURE}\nkestrike-soak: remedy: {PARK_ACT}"),
     }
+}
+
+fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
+    complain(park_lines(failure));
     hold(why)
 }
 

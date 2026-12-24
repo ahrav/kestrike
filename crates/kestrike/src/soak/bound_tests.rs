@@ -390,16 +390,20 @@ fn a_stop_that_stays_unproven_parks_the_run_when_standard_error_cannot_be_writte
     );
 }
 
+const PARK_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, and escalate with these lines";
+
 #[test]
-fn a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_act_ahead_of_the_park_s_notice() {
+fn a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_the_park_s_act_ahead_of_the_park_s_notice()
+ {
     crate::exact_child::run(
-        "soak::bound_tests::a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_act_ahead_of_the_park_s_notice",
+        "soak::bound_tests::a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_the_park_s_act_ahead_of_the_park_s_notice",
         Duration::from_secs(120),
         || {
-            use std::os::fd::AsRawFd;
+            use std::os::fd::{AsFd, AsRawFd};
             let dir = state("park-lines");
             let log = dir.join("standard-error");
             let file = fs::File::create(&log).unwrap();
+            let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
             // SAFETY: `file` keeps the source descriptor open during `dup2`; the redirection affects descriptor 2
             // in the child process.
             assert_eq!(unsafe { libc::dup2(file.as_raw_fd(), 2) }, 2);
@@ -410,24 +414,56 @@ fn a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_act_ahead_of_t
                 })));
                 silent_gate_outcome(IMPATIENT)
             });
+            let held = park.recv_timeout(Duration::from_secs(60));
+            // SAFETY: `saved` is a live descriptor this case owns, and `dup2` repoints descriptor 2 at it.
+            assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
             assert_eq!(
-                park.recv_timeout(Duration::from_secs(60)),
+                held,
                 Ok("the volume's stop stayed unproven".to_owned()),
                 "premise: the run parks at its volume's close"
             );
             assert!(!run.is_finished(), "premise: the run parked");
             let printed = fs::read_to_string(&log).unwrap();
             remove(&dir);
-            let expected = "kestrike-soak: NeverServing\n\
-                kestrike-soak: cause: the serving authority never reached Serving, so the volume admitted no fill and no read\n\
-                kestrike-soak: remedy: this run proves nothing about the volume, which admitted no fill and no read: run the soak again\n\
-                kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\n";
+            let expected = format!(
+                "kestrike-soak: NeverServing\n\
+                 kestrike-soak: cause: the serving authority never reached Serving, so the volume admitted no fill and no read\n\
+                 {PARK_ACT}\n\
+                 kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\n"
+            );
             assert!(
-                printed.ends_with(expected),
-                "the failure's three lines, then the park's notice: {printed}"
+                printed.ends_with(&expected),
+                "the failure, its cause and the park's act, then the park's notice: {printed}"
+            );
+            assert!(
+                !printed.contains("run the soak again") && !printed.contains("run again"),
+                "a parked run prints no act that says to run again: {printed}"
             );
         },
     );
+}
+
+#[test]
+fn a_park_s_lines_hold_the_park_s_act_behind_a_failure_of_any_act_and_behind_no_recorded_failure() {
+    use super::bound::park_lines;
+    use crate::storage::MetadataOutcome;
+    assert_eq!(
+        park_lines(None),
+        format!("kestrike-soak: the soak recorded no failure ahead of this park\n{PARK_ACT}")
+    );
+    let zeroing = SoakFailure::Metadata {
+        outcome: MetadataOutcome::FormatMismatch,
+    };
+    let restore = SoakFailure::Metadata {
+        outcome: MetadataOutcome::StaleSession,
+    };
+    let rerun = SoakFailure::Interrupted;
+    for failure in [rerun, zeroing, restore, no_space(), SoakFailure::Untracked] {
+        assert_eq!(
+            park_lines(Some(failure)),
+            format!("kestrike-soak: {failure:?}\nkestrike-soak: cause: {failure}\n{PARK_ACT}")
+        );
+    }
 }
 
 #[test]
@@ -3036,7 +3072,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
             Some(
                 "kestrike-soak: Inconclusive\n\
                  kestrike-soak: cause: the soak could not go on: its ledger was full at its next operation, or its close found no way to read a published key back within its patience\n\
-                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which it stopped: run the soak again"
+                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which it stopped: run the soak again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write"
                     .to_owned()
             )
         )
