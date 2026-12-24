@@ -2837,8 +2837,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::Stale`] when its shard read after the attach event names another generation, volume or
     /// owner.
     /// Other errors come from the store client, [`Reconciler::provision`] and [`Reconciler::record_attach`]. Two
-    /// results read [`StoreError::Unknown`] in place of their own kind: an unavailable reread behind a refused
-    /// write-back, and a write-back the store rejects or denies, after which the successor write can still commit.
+    /// results read [`StoreError::Unknown`] in place of their own kind: an unavailable or undecodable reread behind
+    /// a refused write-back, and a write-back the store rejects or denies, after which the successor write can still
+    /// commit.
     /// A `Store` error can accompany a committed successor write: the creation's errors follow that write, and
     /// the settle of an unknown reply can end in one while the write commits. A rerun of the step, and not the
     /// error's kind, settles the outcome.
@@ -2901,13 +2902,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let shard = read.value().shard;
         match self.client.replace(read, *read.value()) {
             Ok(_) => Err(ReconcileError::Retry),
-            Err(StoreError::Refused(Refusal::Condition)) => {
+            Err(refused @ (StoreError::Refused(Refusal::Condition) | StoreError::Codec(_))) => {
                 let moved = self.client.read::<ShardRecord>(Key::Shard(shard)).map_err(
                     |error| match error {
-                        StoreError::Unavailable => StoreError::Unknown,
+                        StoreError::Unavailable | StoreError::Codec(_) => StoreError::Unknown,
                         other => other,
                     },
                 )?;
+                if matches!(refused, StoreError::Codec(_)) && moved == *read {
+                    return Err(StoreError::Unknown.into());
+                }
                 match successor.started(moved.value()) {
                     true => self.create_successor(shard, successor),
                     false => outrun(moved.value(), evidence),
@@ -3143,6 +3147,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let read = read.as_ref().map_err(|&error| error)?;
         let record = self.client.read::<ShardRecord>(Key::Shard(shard));
         let record = record.as_ref().map_err(|&error| error)?;
+        if !record.value().storable() {
+            return Err(ReconcileError::Conflict);
+        }
         let retired = read.value().state >= VolumeState::Retired;
         if record.value().active == volume || (!retired && named(record.value(), volume)) {
             return Err(ReconcileError::Named);
@@ -3219,6 +3226,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let volume = request.volume;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        if !record.value().storable() {
+            return Err(ReconcileError::Conflict);
+        }
         if record.value().active == volume {
             return Err(ReconcileError::Named);
         }
@@ -3506,6 +3516,7 @@ fn standby_tenure(tenure: &ShardRecord, volume: VolumeId, host: Host) -> bool {
         && tenure.active == volume
         && tenure.owner != host
         && tenure.attempts > 0
+        && tenure.storable()
 }
 
 fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), ReconcileError> {
@@ -3516,10 +3527,10 @@ fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), ReconcileError
     Ok(())
 }
 
-/// Returns [`ReconcileError::SingleReach`] for a record of `Instance` or `Attached` reach.
 fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
     match record.reach {
-        Reach::Shared => Ok(()),
+        Reach::Shared if record.storable() => Ok(()),
+        Reach::Shared => Err(ReconcileError::Conflict),
         Reach::Instance | Reach::Attached => Err(ReconcileError::SingleReach),
     }
 }
