@@ -1,5 +1,5 @@
-//! Each case lays one evidence directory that holds every declared case, starts `pins` and
-//! `derive` on it and then `judge`, which writes into it.
+//! Each case lays one evidence directory with every case of a run or of a shard, starts `pins`
+//! and `derive` on it and then `judge`, which writes into it.
 
 use std::collections::BTreeMap;
 
@@ -131,7 +131,9 @@ fn passed(before: &BTreeMap<String, String>, run: Variables, indexes: &[usize]) 
 }
 
 fn whole(name: &'static str, lay: Lay) -> Scenario {
-    refused(name, 0, "", lay)
+    let mut scenario = refused(name, 0, "", lay);
+    scenario.completion = "completed";
+    scenario
 }
 
 /// `words` starts `pins` and `derive` on the scenario's evidence, and then `judge`.

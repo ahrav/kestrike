@@ -1,5 +1,6 @@
-//! [`refusals`] lists evidence that the judge refuses, each with the exit code, the completion and
-//! the reason that `judge`, `pins` and `derive` report for it.
+//! [`identities`], [`records`], [`cases`], [`joins`] and [`shards`] list evidence that the judge
+//! refuses, each with the exit code, the completion and the reason that `judge`, `pins` and
+//! `derive` report for it.
 
 use std::os::unix::fs::symlink;
 use std::path::Path;
