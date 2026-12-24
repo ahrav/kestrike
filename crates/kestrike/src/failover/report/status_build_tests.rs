@@ -569,6 +569,7 @@ fn each_survey_state_fixes_its_class_or_defers_to_the_entry() {
         (ShardState::NoCandidate, None),
         (ShardState::Closed, None),
         (ShardState::StandbyUnknown, None),
+        (ShardState::StandbySilent, None),
         (ShardState::OwnerUnknown, None),
         (ShardState::VolumeImpaired, Some(Class::Blocked)),
         (ShardState::LossUnconfirmed, Some(Class::Blocked)),
@@ -1325,6 +1326,28 @@ fn a_served_shard_past_its_standby_target_takes_a_row() {
         "back within its target"
     );
     assert_eq!(tick(true, &mut memory, 20), vec![past(0)]);
+    assert_eq!(tick(true, &mut memory, 26), vec![past(6)]);
+    let mut status = row(1, ShardState::NoCandidate, Some(9));
+    status.overdue = true;
+    let refused = owner_entry(1, |entry| entry.refusal = Some(REFUSALS[0]));
+    let shards = [(status, Some(records(1, v3(), vec![refused])))];
+    let part = build(&hosts, &shards, &mut memory, &wide(), 27);
+    let recovering = ExceptionRow {
+        shard: shard(1),
+        class: Class::Recovering,
+        standby: Standby::Past,
+        age_us: 0,
+    };
+    assert_eq!(
+        part.rows,
+        vec![recovering],
+        "the row of a refusal tick is aged from that tick"
+    );
+    assert_eq!(
+        tick(true, &mut memory, 30),
+        vec![past(0)],
+        "the served row behind a refusal tick starts a new age"
+    );
     let enrolling = ShardState::Enrolling {
         need: Need::Standby,
         phase: EnrollPhase::Reserved,
