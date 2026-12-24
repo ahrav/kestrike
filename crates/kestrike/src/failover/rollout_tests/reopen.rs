@@ -2892,16 +2892,16 @@ fn a_refusal_read_of_a_standing_handoff_behind_its_target_s_ownership_halts_on_t
 #[test]
 fn a_handoff_that_completes_in_each_order_of_its_reports_halts_nothing_and_verifies() {
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    enum Order {
-        ExitFirst,
-        RecoveryFirst,
-        RecordFirst,
+    enum First {
+        Exit,
+        Recovery,
+        Record,
     }
-    let orders = [Order::ExitFirst, Order::RecoveryFirst, Order::RecordFirst];
+    let orders = [First::Exit, First::Recovery, First::Record];
     let gates = [(false, false), (true, false), (true, true)];
     for order in orders {
         for (halted, kept) in gates {
-            let name = format!("{order:?}, halted {halted}, kept {kept}");
+            let name = format!("{order:?} first, halted {halted}, kept {kept}");
             let (mut world, mut gate, [first, _]) = match halted {
                 true => two_sent(World::new(), kept),
                 false => two_handoffs(World::new()),
@@ -2915,9 +2915,9 @@ fn a_handoff_that_completes_in_each_order_of_its_reports_halts_nothing_and_verif
             record.owner = host(3);
             record.attempts += 1;
             match order {
-                Order::ExitFirst => world.departed.push((host(1), left)),
-                Order::RecoveryFirst => target_recovered(&mut world),
-                Order::RecordFirst => {}
+                First::Exit => world.departed.push((host(1), left)),
+                First::Recovery => target_recovered(&mut world),
+                First::Record => {}
             }
             world.later(20);
             let written = tick(&mut gate, &mut world, Vec::new());
@@ -2930,9 +2930,9 @@ fn a_handoff_that_completes_in_each_order_of_its_reports_halts_nothing_and_verif
                  higher, host 3's own bump, and host 3 reports that tenure's completed lineage recovery"
             );
             match order {
-                Order::ExitFirst => target_recovered(&mut world),
-                Order::RecoveryFirst => world.departed.push((host(1), left)),
-                Order::RecordFirst => {
+                First::Exit => target_recovered(&mut world),
+                First::Recovery => world.departed.push((host(1), left)),
+                First::Record => {
                     world.departed.push((host(1), left));
                     target_recovered(&mut world);
                 }
