@@ -598,7 +598,7 @@ impl<'a> Builder<'a> {
         let pinned = volume.pairs.iter().filter(|held| ended(held.attach));
         a.ended_paired = a.ended_paired.saturating_add(pinned.count() as u32);
         for host in volume.hosts_with_attach_event() {
-            match volume.latest(host) {
+            match volume.latest_entry(host) {
                 Some((seq, event)) if event.kind == EventKind::Ended => {
                     if volume.pinned(host, seq).is_none() {
                         count_one(&mut a.ended_unpaired);
