@@ -411,3 +411,58 @@ fn an_unreleased_gate_is_retained_behind_a_failed_wait_and_behind_its_second_bou
         assert!(killed.success(), "premise: the case ends gate {pid}");
     }
 }
+
+#[test]
+fn a_gate_whose_poll_s_pause_is_refused_takes_no_signal_and_the_refusal_is_returned() {
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const ID: &str = "hardware::target_tests::\
+        a_gate_whose_poll_s_pause_is_refused_takes_no_signal_and_the_refusal_is_returned";
+    static KILLS: AtomicUsize = AtomicUsize::new(0);
+    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::enters_alone(ID, Duration::from_secs(60)) {
+        return;
+    }
+    let gate = || {
+        Command::new("/bin/sleep")
+            .arg("600")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let (unreleased, mut released) = (gate(), gate());
+    let kept = [unreleased.id(), released.id()];
+    let signals = crate::sys::Signals::open().unwrap();
+    crate::sys::tests::answered_each(&[libc::SYS_clock_nanosleep, libc::SYS_kill], |data| {
+        if libc::c_long::from(data.nr) == libc::SYS_kill {
+            KILLS.fetch_add(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(-i64::from(libc::EPERM))
+    });
+    let bound = Duration::from_secs(5);
+    let refused = super::controller::unreleased(unreleased, bound).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        crate::sys::tests::retained(),
+        kept[..1],
+        "a gate whose poll met a refused pause is retained"
+    );
+    let refused = super::controller::supervised(&mut released, &signals, bound, bound).unwrap_err();
+    assert_eq!(refused.raw_os_error(), Some(libc::EPERM), "{refused}");
+    assert_eq!(
+        KILLS.load(Ordering::SeqCst),
+        0,
+        "a refused pause sends a gate a signal ahead of its grace"
+    );
+    for pid in kept {
+        assert_eq!(crate::sys::exited(pid).ok(), Some(false), "gate {pid} runs");
+        let killed = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success(), "premise: the case ends gate {pid}");
+    }
+}

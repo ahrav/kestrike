@@ -1516,7 +1516,7 @@ impl HeldDir {
     /// `command` starts its child in the held directory.
     pub(crate) fn spawn_leader(
         &self,
-        command: impl Into<sys::Passed>,
+        command: sys::Passed,
     ) -> Result<std::process::Child, sys::Unstarted> {
         sys::spawn_leader_held(command, self.0.try_clone()?)
     }

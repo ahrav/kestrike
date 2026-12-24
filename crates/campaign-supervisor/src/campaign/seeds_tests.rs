@@ -3,6 +3,7 @@
 //! by `CAMPAIGN_CGROUP_ROOT`, where each thread's pen is created.
 
 use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
 
 use super::pen_tests::Delegation;
 use super::*;

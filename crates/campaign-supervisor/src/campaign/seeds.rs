@@ -173,7 +173,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -888,7 +888,7 @@ fn passing(
     program: &Program,
     environment: &[(std::ffi::OsString, Option<std::ffi::OsString>)],
 ) -> crate::sys::Passed {
-    let mut command = crate::sys::Passed::from(Command::new(start));
+    let mut command = crate::sys::Passed::new(start);
     program.carry(&mut command);
     command.env_clear();
     for (key, value) in environment {

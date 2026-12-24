@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use super::run::{Failure, OUTPUT_BOUND, Stderr, execute_by, run};
 use crate::store::fixture::{Case, processes};
 
-fn shell(script: &str) -> Command {
-    let mut command = Command::new("/bin/sh");
+fn shell(script: &str) -> crate::sys::Passed {
+    let mut command = crate::sys::Passed::new("/bin/sh");
     command.args(["-c", script]);
     command
 }
@@ -136,26 +136,14 @@ fn a_deadline_past_the_clock_s_range_is_refused_before_the_child_starts() {
         Ok(command.spawn()?)
     };
     let deadline = Some(Duration::MAX);
-    let refused = execute_by(
-        start,
-        shell("exit 0").into(),
-        Stderr::Capture,
-        deadline,
-        None,
-    );
+    let refused = execute_by(start, shell("exit 0"), Stderr::Capture, deadline, None);
     assert!(
         matches!(&refused, Err(Failure::Io(error)) if error.kind() == std::io::ErrorKind::InvalidInput),
         "{refused:?}"
     );
     assert_eq!(starts.get(), 0, "the refusal reaches no start");
     let deadline = Some(Duration::from_secs(10));
-    let ran = execute_by(
-        start,
-        shell("exit 0").into(),
-        Stderr::Capture,
-        deadline,
-        None,
-    );
+    let ran = execute_by(start, shell("exit 0"), Stderr::Capture, deadline, None);
     assert!(ran.is_ok_and(|ran| ran.status.success()));
     assert_eq!(
         starts.get(),
@@ -183,7 +171,7 @@ fn a_handed_back_child_s_unread_output_is_closed_ahead_of_the_stop_s_wait() {
     let began = Instant::now();
     let failed = execute_by(
         start,
-        shell("while echo full; do :; done").into(),
+        shell("while echo full; do :; done"),
         Stderr::Capture,
         None,
         None,
@@ -202,4 +190,44 @@ fn a_handed_back_child_s_unread_output_is_closed_ahead_of_the_stop_s_wait() {
         [0; 0],
         "the stopped child is reaped"
     );
+}
+
+#[test]
+fn a_refused_pause_ends_a_capture_and_its_interruption_stop_goes_on_to_the_group_kill() {
+    const ID: &str = "archive::run_tests::\
+        a_refused_pause_ends_a_capture_and_its_interruption_stop_goes_on_to_the_group_kill";
+    let _processes = processes();
+    if !crate::store::fixture::enters_alone(ID, Duration::from_secs(60)) {
+        return;
+    }
+    let case = Case::new();
+    let noted = case.root.join("pid");
+    let context = super::command::Context::open().unwrap();
+    let (seen, limit) = (noted.clone(), Instant::now() + Duration::from_secs(30));
+    let stopped = move || {
+        let pid = fs::read_to_string(&seen).ok()?.trim().parse::<u32>().ok()?;
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit(") ").next()?.starts_with('T').then_some(())
+    };
+    crate::sys::tests::answered(libc::SYS_clock_nanosleep, move |_| {
+        while stopped().is_none() && Instant::now() < limit {
+            std::thread::yield_now();
+        }
+        Some(-i64::from(libc::EPERM))
+    });
+    let script = format!("echo $$ > {noted:?}; kill -STOP $$");
+    let failed = super::run::execute(shell(&script), Stderr::Capture, None, Some(&context));
+    assert!(
+        matches!(&failed, Err(Failure::Io(error)) if error.raw_os_error() == Some(libc::EPERM)),
+        "{failed:?}"
+    );
+    let child: u32 = fs::read_to_string(&noted).unwrap().trim().parse().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while crate::sys::exited(child).is_ok_and(|exited| !exited) {
+        assert!(
+            Instant::now() < deadline,
+            "the stopped child {child} outlives the stop's group kill"
+        );
+        std::thread::yield_now();
+    }
 }

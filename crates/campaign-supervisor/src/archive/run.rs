@@ -1,6 +1,5 @@
 use std::io::{self, Read};
 use std::process::{Child, ExitStatus, Stdio};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::sys;
@@ -63,11 +62,11 @@ impl std::fmt::Display for Failure {
 /// wait is left unreaped.
 #[cfg(test)]
 pub(super) fn run(
-    command: std::process::Command,
+    command: sys::Passed,
     stderr: Stderr,
     deadline: Option<Duration>,
 ) -> Result<Ran, Failure> {
-    execute(command.into(), stderr, deadline, None)
+    execute(command, stderr, deadline, None)
 }
 
 #[derive(Debug)]
@@ -103,13 +102,13 @@ impl std::fmt::Display for Unsuccessful {
 /// when [`ExitStatus::success`] returns `false`, regardless of captured
 /// stdout.
 pub(crate) fn output(
-    command: impl Into<sys::Passed>,
+    command: sys::Passed,
     directory: Option<&std::path::Path>,
     deadline: Duration,
 ) -> Result<Vec<u8>, Unsuccessful> {
     let ran = execute_by(
         |command| sys::spawn_leader(command, directory),
-        command.into(),
+        command,
         Stderr::Capture,
         Some(deadline),
         None,
@@ -238,7 +237,8 @@ fn capture(
         } else {
             let remaining =
                 deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-            thread::sleep(remaining.map_or(pause, |remaining| pause.min(remaining)));
+            sys::pause(remaining.map_or(pause, |remaining| pause.min(remaining)))
+                .map_err(Failure::Io)?;
             pause = (pause * 2).min(LAST_POLL);
         }
     }
@@ -286,8 +286,11 @@ fn stop(mut child: Child) {
 fn stop_archiving(mut child: Child) {
     let _ = sys::terminate_child(&mut child);
     let deadline = Instant::now() + Duration::from_secs(1);
-    while sys::exited(child.id()).is_ok_and(|exited| !exited) && Instant::now() < deadline {
-        thread::sleep(FIRST_POLL);
+    while sys::exited(child.id()).is_ok_and(|exited| !exited) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || sys::pause(FIRST_POLL.min(left)).is_err() {
+            break;
+        }
     }
     let _ = sys::kill_group(child.id());
     stop(child);
