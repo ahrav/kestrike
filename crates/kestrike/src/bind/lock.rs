@@ -193,7 +193,7 @@ fn locked(file: File) -> io::Result<File> {
 ///
 /// [`directory`](Self::directory) identifies the directory whose `bind.lock` entry this lock opened.
 ///
-/// ONE-OWNER: the lock excludes another `acquire` while the directory's `bind.lock` entry names the locked
+/// ONE-STATE-OWNER: the lock excludes another `acquire` while the directory's `bind.lock` entry names the locked
 /// file. LOCK-NAME: After locking, `acquire` checks whether the entry still names the locked file.
 /// Operators must keep `bind.lock` in place and pointing to the locked
 /// file while a holder may run. If the entry disappears or names another file, the next `acquire` can lock a
