@@ -27,7 +27,8 @@ use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Child, Stdio};
+use std::time::Duration;
 
 pub use left::LEFT;
 pub use range::{chain, gained, ranged};
@@ -43,12 +44,14 @@ pub use tree::{
 use tree::{STALL, full};
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
+use crate::environ::Environ;
 use crate::git::{caller_environ, git_spawned};
 use crate::hook::Failure;
 #[cfg(target_os = "linux")]
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};
 use crate::text::{Text, escaped};
+use crate::tools::record_places::top::{LEVEL, Launch};
 
 const USAGE: &str = "usage: no-python [-h] (--staged | --pushed | --commit COMMIT [--since BASE])";
 
@@ -114,6 +117,10 @@ fn help() -> String {
          parent: a path that ends in .sh, or a file whose first line opens with #! and a word\n\
          and holds a piece that ends in sh, cut at white space, /, = and quote marks. A\n\
          commit with no parent is read by its tree alone.\n\n\
+         The tool reads the repository Git finds from the working directory. From a working\n\
+         directory at or below the checkout's top, Git's search ends at that top, and the tool\n\
+         exits 2 where the top stands below another repository's top level, as a copy of the\n\
+         tree that holds no .git entry inside another checkout does.\n\n\
          Exit 0 with one line on standard output for each tree read. Exit 1 with one line on\n\
          standard error for each fault. Exit 2 with one line on standard error where Git fails\n\
          or gives no sign for {} seconds, where a reply of Git has another form than the tool\n\
@@ -133,6 +140,30 @@ fn help() -> String {
          --since BASE     with --commit, read each commit of its first-parent chain above BASE\n",
         STALL.as_secs()
     )
+}
+
+pub(crate) fn started(environ: &Environ, args: &[&str], piped: bool) -> io::Result<Child> {
+    git_spawned(environ, |git| {
+        let input = if piped { Stdio::piped() } else { Stdio::null() };
+        git.args(STORED)
+            .args(args)
+            .envs(SETS)
+            .stdin(input)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+}
+
+pub(crate) fn unlaunched(launch: &Launch) -> Option<String> {
+    unlaunched_within(launch, STALL)
+}
+
+pub(crate) fn unlaunched_within(launch: &Launch, limit: Duration) -> Option<String> {
+    launch.refused(|given| {
+        let start = |args: &[&str], piped: bool| started(given, args, piped);
+        output_within(&start, &LEVEL, limit).ok()
+    })
 }
 
 /// `tips` returns the local object id of each ref line of `input`, the lines Git writes to a
@@ -242,7 +273,7 @@ fn verdicts(
 /// tree has no verdict, with one line on standard error, or the command line is refused, with
 /// the usage line and the refusal there. The help goes to standard output with exit 0. It
 /// returns 120 where a write to a stream fails.
-pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let fail = |text: &str, code: u8| emit(stderr.as_fd(), text).map_or(120, |()| code);
     if let Err(error) = catch_file_size_signal() {
@@ -288,19 +319,14 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     if let Err(sentence) = refuse_ignored_sigchld() {
         return refused(&sentence);
     }
-    let environ = caller_environ();
-    let start = |args: &[&str], piped: bool| {
-        git_spawned(&environ, |git| {
-            let input = if piped { Stdio::piped() } else { Stdio::null() };
-            git.args(STORED)
-                .args(args)
-                .envs(SETS)
-                .stdin(input)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            Ok(())
-        })
+    let launch = match Launch::new(top, caller_environ()) {
+        Ok(launch) => launch,
+        Err(sentence) => return refused(&sentence),
     };
+    if let Some(sentence) = unlaunched(&launch) {
+        return refused(&sentence);
+    }
+    let start = |args: &[&str], piped: bool| started(launch.environ(), args, piped);
     // One room holds the fault lines of every tree of the run, each with the words that name
     // its tree in the text below.
     let mut room = FOUND;

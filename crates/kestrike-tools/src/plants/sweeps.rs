@@ -96,7 +96,7 @@ impl Run<'_> {
             argv: &argv,
             what: &what,
             cwd,
-            env: env.unwrap_or(self.inputs.env()),
+            env: env.unwrap_or(self.inputs.given()),
             session: false,
             work: self.work(),
         };
