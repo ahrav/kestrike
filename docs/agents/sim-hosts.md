@@ -625,15 +625,19 @@ probe runs, the previous copy stays in force and `assignment_error` reads
 as before. With no copy in force, as at a first start, the runner stays
 in phase `blocked` and starts its stint when the verdict arrives. A
 refused pair is not probed again while the runner keeps its verdict.
-When a stint composes, the runner keeps the verdict of the pair it would
+When a stint composes, whether or not it finds a usable build, the
+runner keeps the verdict of the pair it would
 put in force and of the pair in force and drops every other, and a copy
 that takes force drops the verdict of the pair that left force. A pair
 whose verdict was dropped is probed again when the documents name it
-again. A
+again. A pair that the documents leave and name again between two
+stints keeps its verdict, since it is the pair the next stint would put
+in force. A
 fetch that returns for a build, with or without an error, drops that
-build's verdicts, since it
-may have replaced the tree they judged, and a restart forgets every
-verdict. After a restart the pair of the copy
+build's verdicts and its retry wait, since it
+may have replaced the tree they judged, and it marks a probe of that
+build that still runs, whose result is then dropped. A restart forgets
+every verdict. After a restart the pair of the copy
 that `state.json` names counts as admitted without a probe while its
 build is on disk as that copy's commit records it. A probe that
 returns after the runner's pair changed, to another build or another
@@ -694,10 +698,19 @@ wait. A fetched build is [probed](#the-profile-probe) when
 its fetch returns and adopted at the next stint that starts after the
 probe admits it. It stays the runner's choice while `current.json` names
 a build that is not on disk; a newer build that is on disk, or whose
-fetch returns first, takes its place. A fetched build whose pair is
-refused while `current.json` names another build is forgotten at that
-stint, and the next store pass removes its directory under the rule of
-[Snapshots and root deletion](#snapshots-and-root-deletion). A new
+fetch returns first, takes its place. The runner forgets the fetched
+build at the stint in which `current.json` names another build id and
+either that build is usable, so the stint selects it, or the fetched
+build's pair is refused, whichever build the stint selects and whether
+or not the fetched build's `record.json` still reads. The next store
+pass removes a forgotten build's directory under the rule of
+[Snapshots and root deletion](#snapshots-and-root-deletion). A
+`current.json` that names the fetched build's id under another binary
+digest names no other build: the refused pair stays named, and the
+installed binary stays the runner's choice until the fetch of the named
+binary returns. A fetched build whose probe gives no verdict stays the
+runner's choice and is asked again each stint, since a probe without a
+verdict says nothing of the build. A new
 commit on `main` reaches a host within two stints when the download and
 the probe finish within the stint that read it.
 
@@ -719,11 +732,15 @@ Each stint the runner:
 1. Reads the assignment as above, and starts the store pass, a fetch and
    a [profile probe](#the-profile-probe) on their own threads. With no
    assignment in force, it records phase `blocked` and tries again after
-   60 seconds, or when a fetch adopts a build or a probe returns a
-   verdict.
+   60 seconds. Every `blocked` wait, with or without a copy in force,
+   ends early when a fetch returns a build or a probe returns a verdict
+   during it, and the next stint builds its copy with them.
 2. Checks that `builds/<build>/` holds the assigned build and binary; when
    it does not, it records phase `blocked` and tries again after one
-   stint length. The current root stays current.
+   stint length. The current root stays current. A runner that restarts
+   with a stored copy whose build has left the disk waits this way, and
+   the fetch and the probe of the build `current.json` names end the
+   wait.
 3. Resumes the current root when its recorded instance id equals this
    host's, its build, name and counts equal the assignment's, its confirm
    slot count equals `--confirm-slots`, and fewer than three stints in a
@@ -952,8 +969,12 @@ disk.
 After it has read `current.json` once, the runner deletes every
 `builds/<build>/` directory that no remaining root names and that is
 neither the assigned build, the build of the stored copy, the last
-fetched build nor the build being fetched, and every `.fetch-*` directory
-no fetch is using. It leaves an entry under `builds/` whose name is no
+fetched build, the build being fetched nor the build a running profile
+probe asks, and every `.fetch-*` directory
+no fetch is using. A poll that ends a store pass first takes a read of
+the documents that has returned, so the pass keeps the build that read
+names; a read that returns in a later poll can name a build the pass
+removed, which is then fetched again. It leaves an entry under `builds/` whose name is no
 SHA-256. A removal that fails, or a listing of `assignments/` or `builds/`
 that fails, is named under `cleanup_error` and tried again at the next
 pass; a failed listing removes nothing from that directory in that pass.
@@ -1825,7 +1846,11 @@ record with phase `stopped` is the last one stored, after the final
 snapshot upload. A stop whose local write of the `stopped` record fails
 makes no final put, so the last stored record stays. The `stopped`
 record of a planned stop holds a `reason` of `null`, and that of a
-runner that ends on an error holds the error.
+runner that ends on an error holds the error. A record written between
+the stop's start and the `stopped` record, as the one a stopped
+`confirm` writes when it ends, keeps the phase and the reason the
+runner had when the stop began, in a planned stop and in an error stop
+alike.
 
 `sweep_overdue` is true while the running sweep has lasted longer than
 the assignment's `stint` plus its `wall` plus 300 seconds on the runner's

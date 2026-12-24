@@ -367,6 +367,18 @@ pub const CASES: &[(&str, fn())] = &[
         a_paused_runner_keeps_its_stored_record_fresh,
     ),
     (
+        "a_record_written_inside_a_planned_stop_keeps_the_pauses_phase_and_reason",
+        a_record_written_inside_a_planned_stop_keeps_the_pauses_phase_and_reason,
+    ),
+    (
+        "a_record_written_inside_an_error_stop_keeps_the_pauses_phase_and_reason",
+        a_record_written_inside_an_error_stop_keeps_the_pauses_phase_and_reason,
+    ),
+    (
+        "a_restart_whose_stored_build_left_the_disk_sweeps_once_a_build_is_usable",
+        a_restart_whose_stored_build_left_the_disk_sweeps_once_a_build_is_usable,
+    ),
+    (
         "the_stopped_record_is_stored_after_the_final_snapshot_upload",
         the_stopped_record_is_stored_after_the_final_snapshot_upload,
     ),
@@ -7259,6 +7271,133 @@ fn a_paused_runner_keeps_its_stored_record_fresh() {
         code == Some(2) && reasons.contains(&json!("phase stopped")),
         "status names the phase with no cause: {printed:#}"
     );
+}
+
+/// The 2.5-second put of the root's `status.json` holds the stop's last
+/// upload open, so the record written when the confirm ends stands that
+/// long before the `stopped` record replaces it.
+fn paused_beside_a_confirm(case: &Case) -> (Running, Value) {
+    let build = case.build("one");
+    case.assign(&build, &["a"], 3);
+    case.script("sweep.suspects", "1");
+    case.script("sweep.codes", "0 3");
+    case.script("confirm.ms", "60000");
+    let mut runner = case.start();
+    case.wait_on(&mut runner, "a running confirm", |case| {
+        !case.events("confirm", "start").is_empty()
+    });
+    let campaign = arg(&case.events("sweep", "start")[0], "--campaign");
+    case.script(&format!("aws.delay.roots_{campaign}_status.json"), "2500");
+    case.wait_on(&mut runner, "the pause behind the failed sweep", |case| {
+        case.health_now()["phase"] == "waiting"
+    });
+    let paused = case.health_now();
+    assert_eq!(
+        paused["reason"],
+        "campaign sweep exited 3: campaign sweep: a scripted failure with code 3"
+    );
+    assert_eq!(case.events("confirm", "exit"), Vec::<Value>::new());
+    (runner, paused)
+}
+
+fn record_behind_the_confirm(case: &Case, runner: &mut Running) -> Value {
+    loop {
+        let record = case.health_now();
+        if record["exits"]["confirm"].is_number() && record["phase"] != "stopped" {
+            return record;
+        }
+        let child = runner.0.as_mut().expect("a running child");
+        let ended = child.try_wait().expect("the runner's status").is_some();
+        assert!(
+            !ended,
+            "no record stands between the confirm's end and the stopped record: {record:#}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn a_record_written_inside_a_planned_stop_keeps_the_pauses_phase_and_reason() {
+    let case = Case::new("stop-inside-pause");
+    let (mut runner, paused) = paused_beside_a_confirm(&case);
+    signal(&runner, libc::SIGTERM);
+    let between = record_behind_the_confirm(&case, &mut runner);
+    let (output, _) = exited(runner);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        (&between["phase"], &between["reason"]),
+        (&json!("waiting"), &paused["reason"]),
+        "the record behind the confirm's end names the pause: {between:#}"
+    );
+    let stopped = case.health();
+    assert_eq!(
+        (&stopped["phase"], &stopped["reason"]),
+        (&json!("stopped"), &Value::Null),
+        "{stopped:#}"
+    );
+}
+
+fn a_record_written_inside_an_error_stop_keeps_the_pauses_phase_and_reason() {
+    let case = Case::new("error-inside-pause");
+    let (mut runner, paused) = paused_beside_a_confirm(&case);
+    let block = case.state().join(".state.json.staged");
+    fs::create_dir(&block).expect("a directory blocks the state replacement");
+    let between = record_behind_the_confirm(&case, &mut runner);
+    let (output, _) = exited(runner);
+    fs::remove_dir(&block).expect("the block is removed");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        (&between["phase"], &between["reason"]),
+        (&json!("waiting"), &paused["reason"]),
+        "the record behind the confirm's end names the pause, not the error: {between:#}"
+    );
+    let stopped = case.health();
+    let reason = stopped["reason"].as_str().expect("the error stop's reason");
+    assert_eq!(stopped["phase"], "stopped");
+    assert_ne!(stopped["reason"], paused["reason"]);
+    let printed = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        printed.contains(&format!("sim-host run: {reason}\n")),
+        "the stopped record names the error the runner printed: {reason:?} in {printed:?}"
+    );
+}
+
+fn a_restart_whose_stored_build_left_the_disk_sweeps_once_a_build_is_usable() {
+    let case = Case::new("blocked-restart");
+    let first = case.build("one");
+    case.assign(&first, &["a"], 3_600);
+    let runner = case.start();
+    case.wait_for("the first sweep", |case| {
+        !case.events("sweep", "start").is_empty()
+    });
+    runner.kill();
+    wait_unlocked(&case.state().join("runner.lock"));
+    case.wait_for("the orphaned children to end", all_children_ended);
+    fs::remove_dir_all(sim_host::build::dir(&case.state(), &first)).expect("the build leaves");
+    let second = case.build("two");
+    case.script(&format!("aws.delay.builds_{second}_archive.tar"), "1500");
+    case.assign(&second, &["a"], 60);
+    let mut runner = case.start();
+    case.wait_on(&mut runner, "the blocked wait", |case| {
+        case.health_now()["phase"] == "blocked"
+    });
+    let blocked = case.health_now();
+    assert_eq!(
+        blocked["stint_seconds"], 3_600,
+        "the stored copy is in force and sets the wait: {blocked:#}"
+    );
+    case.wait_on(&mut runner, "a sweep of the new copy", |case| {
+        case.events("sweep", "start").len() >= 2
+    });
+    let sweep = &case.events("sweep", "start")[1];
+    assert_eq!(
+        (arg(sweep, "--for"), arg(sweep, "--archive")),
+        (
+            "60".to_owned(),
+            case.archive(&second).to_string_lossy().into_owned()
+        ),
+        "the wait ends once the new build is fetched and its pair admitted"
+    );
+    stop(runner);
 }
 
 /// After a stop signal during a sweep, one put of the record follows the
