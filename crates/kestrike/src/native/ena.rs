@@ -861,6 +861,7 @@ impl<'e> EnaPort<'e> {
     ///
     /// If either check fails (proof of stop or matching registration), `close` returns [`Unclosed::Refused`] with ownership of the port.
     /// A nonzero native close status yields [`Unclosed::Failed`] with a `Native` error recording the `close` step and status. Native release is uncertain, so a later device may take the port ID. Both native outcomes consume the port handle.
+    /// A failed driver close drops the port inside `close`: that drop makes no native call and gives up the port's claim of its PCI address while the native state is unknown.
     pub fn close(self, undone: &Unregistered<'_>) -> Result<(), Unclosed<'e>> {
         if self.state != State::Stopped || !undone.undid(self.registration) {
             return Err(Unclosed::Refused(Box::new(self)));
