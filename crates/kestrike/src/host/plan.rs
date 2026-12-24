@@ -12,10 +12,11 @@
 //!   addresses and the hugepage directory it was built from, and [`Plan::dataplane`] reads those and takes no
 //!   configuration again, so the bring-up starts on no port the plan did not judge.
 //! - KEYS-NAMED: a refusal carries what the refusing constructor returned, in that constructor's own words,
-//!   beside the configuration keys whose values the plan handed it ([`Refused`]). Where the plan's own joining
-//!   arithmetic refuses, the words are the plan's: a value that passes its type, a prefix that leaves the volume
-//!   no payload unit for the allocator's bound, a warm load's guard above the plan's own limit, and a
-//!   reservation report above the storage driver's largest command.
+//!   beside the configuration keys whose values the plan handed it ([`Refused`]). Where the plan itself
+//!   refuses, the words are the plan's: a configuration that lists its host as one without an IOMMU and, in
+//!   the plan's joining arithmetic, a value that passes its type, a prefix that leaves the volume no payload
+//!   unit for the allocator's bound, a warm load's guard above the plan's own limit, and a reservation report
+//!   above the storage driver's largest command.
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
 //!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`] and the prefix floor of the records'
 //!   layout. The plan adds the arithmetic that joins them, each step checked, and restates no range. The storage
@@ -32,7 +33,10 @@
 //! shape's own ([`AttachShape::EBS`]). No run on a device has shown that an attach admits them; the storage's
 //! own constructors, its engine budget and the gate's comparison of the shape are what a build checks. The
 //! recovery's I/O share is the whole host's, for a host of one owner. The storage is sized for a base page of
-//! 4 KiB, and on a host of another page size the storage's initialization refuses.
+//! 4 KiB, and on a host of another page size the storage's initialization refuses. The plan turns back every
+//! configuration that sets `no_iommu`, since the DMA policy it builds admits no host without an IOMMU. That
+//! takes a listed host that has an IOMMU with it. The refusal is lifted in the change that carries the rule of
+//! the boot's mark into the owner's start path.
 //! [`Plan::of`] judges the storage's initialization charge against the engine budget and not the warm attach's
 //! charge. The terms of that charge that follow from the plan's sizing, its entry cap and its payload units,
 //! are bounded with them by the engine budget and the guard's limit, below the start's budget by arithmetic
@@ -95,6 +99,8 @@ const RESERVATIONS: [&str; 1] = ["registrant_max"];
 const WIRE: [&str; 2] = ["port", "client"];
 /// The key the endpoint's peers are counted from, a peer for each `client.<n>`.
 const CLIENTS: [&str; 1] = ["client"];
+/// The key that lists the host as one without an IOMMU.
+const NO_IOMMU: [&str; 1] = ["no_iommu"];
 
 /// The inclusive metadata length cap of an object.
 const METADATA_CAP: usize = 64;
@@ -339,13 +345,20 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// In this order, each with the keys it names (KEYS-NAMED): the sizing keys for a layout, a storage
-    /// configuration, an index or an engine charge its constructor refuses; the reservation pool's key for a
-    /// report above the storage driver's largest command, in the plan's words, and for arena pools
-    /// [`BufferConfig::validate`] refuses, which no value of that key reaches behind the first; the clients' key
-    /// for an endpoint shape [`EndpointConfig::validate`] refuses; and the wire's keys for a port or a client
-    /// address [`Wire::new`] refuses.
+    /// In this order, each with the keys it names (KEYS-NAMED): the `no_iommu` key for a configuration that sets
+    /// it, in the plan's words; the sizing keys for a layout, a storage configuration, an index or an engine
+    /// charge its constructor refuses; the reservation pool's key for a report above the storage driver's
+    /// largest command, in the plan's words, and for arena pools [`BufferConfig::validate`] refuses, which no
+    /// value of that key reaches behind the first; the clients' key for an endpoint shape
+    /// [`EndpointConfig::validate`] refuses; and the wire's keys for a port or a client address [`Wire::new`]
+    /// refuses.
     pub fn of(config: &Config, recovery: CpuSet) -> Result<Self, Refused> {
+        // The DMA policy of `dataplane` admits no host without an IOMMU, so the plan turns back the
+        // configuration that lists its host as one, and keeps nothing of the key.
+        if config.no_iommu {
+            let words = "no host without an IOMMU is admitted yet";
+            return Err(refused(&NO_IOMMU)(words.to_owned()));
+        }
         let sizing = refused(&SIZING);
         let words = |words: &str| sizing(words.to_owned());
         let body = usize::try_from(config.object_bytes);
@@ -512,8 +525,8 @@ impl Plan {
 
     /// The dataplane's configuration: the plan's pools on 2 MiB pages of node 0, the port and the clients'
     /// addresses the wire's constructor judged, the hugepage directory of the plan's configuration, and a DMA
-    /// policy that admits no host without an IOMMU. The configuration's `no_iommu` key is not read: a
-    /// configuration that sets it plans, and the policy built here still admits no such host.
+    /// policy that admits no host without an IOMMU. No plan stands for a configuration that sets `no_iommu`
+    /// ([`Plan::of`] refuses it), so the policy is closed for every plan.
     ///
     /// # Errors
     ///

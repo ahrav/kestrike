@@ -241,6 +241,30 @@ fn a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key() {
     assert_eq!(refusal(&crowded), (vec!["client"], words));
 }
 
+/// A configuration that lists its host as one without an IOMMU is refused with that key and the plan's words,
+/// ahead of the sizing: the same configuration with a volume its metadata prefix fills is refused for the key
+/// and not for the sizing. With the key unset the configuration plans, and its dataplane's DMA policy admits
+/// no host without an IOMMU.
+#[test]
+fn a_host_listed_without_an_iommu_is_refused_with_its_key() {
+    let unlisted = configured();
+    assert!(!unlisted.no_iommu);
+    let plan = planned(&unlisted).expect("a host that is not listed plans");
+    let dataplane = plan.dataplane().expect("node 0");
+    assert!(!dataplane.dma.allow_no_iommu);
+    let listed = Config {
+        no_iommu: true,
+        ..configured()
+    };
+    let words = "no host without an IOMMU is admitted yet".to_owned();
+    assert_eq!(refusal(&listed), (vec!["no_iommu"], words.clone()));
+    let filled = Config {
+        volume_bytes: 720 * IO_UNIT as u64,
+        ..listed
+    };
+    assert_eq!(refusal(&filled), (vec!["no_iommu"], words));
+}
+
 /// A registrant bound whose report passes the storage driver's largest command is refused in the plan's
 /// words, with the key the reservation pool is sized from and ahead of the arena. A report takes 64 bytes for
 /// each registrant and two rows more: 4,094 registrants take 262,144 bytes, the driver's 256 KiB to the byte,
