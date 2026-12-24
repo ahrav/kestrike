@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::thread;
@@ -269,6 +270,29 @@ impl Drop for Unwritable<'_> {
     }
 }
 
+const CAP_DAC_OVERRIDE: libc::c_ulong = 1;
+
+/// A process with effective `CAP_DAC_OVERRIDE` can bypass mode 0500 to unlink directory entries.
+/// When the effective UID is 0, the child drops `CAP_DAC_OVERRIDE` from its bounding set before
+/// `exec`.
+pub(super) fn bound_by_the_mode(command: &mut Command) {
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    // SAFETY: between fork and `execve`, the closure makes one raw system call, which takes no
+    // lock and allocates nothing, and reads errno through `last_os_error` on its failure.
+    unsafe {
+        command.pre_exec(|| {
+            let drop = libc::c_ulong::try_from(libc::PR_CAPBSET_DROP).unwrap_or_default();
+            if libc::syscall(libc::SYS_prctl, drop, CAP_DAC_OVERRIDE, 0, 0, 0) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
 fn shape(path: &Path) -> (String, u64, Option<PathBuf>) {
     let entry =
         fs::symlink_metadata(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
@@ -289,7 +313,7 @@ const NOT_UNLINKED: &str =
 pub(super) fn assert_stop_keeps_an_entry_it_cannot_unlink(
     lane: &Lane,
     evidence: &Path,
-    command: Command,
+    mut command: Command,
     kind: Left,
 ) {
     let row = format!("{kind:?}");
@@ -297,6 +321,7 @@ pub(super) fn assert_stop_keeps_an_entry_it_cannot_unlink(
     made(evidence);
     kind.plant(&kept, &exit, "0\n");
     let planted = shape(&exit);
+    bound_by_the_mode(&mut command);
     let (status, stdout, stderr) = {
         let _held = Unwritable::new(evidence);
         stopped_in_the_lock_digest(lane, command, &row)
@@ -320,11 +345,12 @@ pub(super) fn assert_stop_keeps_an_entry_it_cannot_unlink(
 pub(super) fn assert_stop_sends_no_byte_to_a_fifo_it_cannot_unlink(
     lane: &Lane,
     evidence: &Path,
-    command: Command,
+    mut command: Command,
 ) {
     let exit = evidence.join("exit.txt");
     made(evidence);
     fifo(&exit);
+    bound_by_the_mode(&mut command);
     let mut reader = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
