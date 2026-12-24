@@ -126,8 +126,9 @@ use crate::storage::warm_sim::{
 };
 use crate::storage::write_guard::{self, Guarded};
 use crate::storage::{
-    CacheVersion, CommandToken, DeviceStatus, EngineBudget, IO_UNIT, LoadRefusal, MetadataOutcome,
-    Operation, Readiness, ServingAuthority, Storage, WorkBudget,
+    CacheVersion, CommandToken, DELTA_REPLAY_PLANT, DeltaReplayPlant, DeviceStatus, EngineBudget,
+    IO_UNIT, LoadRefusal, MetadataOutcome, Operation, Readiness, ServingAuthority, Storage,
+    WorkBudget,
 };
 
 use super::ShardRoutes;
@@ -140,8 +141,10 @@ use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, entries};
 use super::requests::RequestId;
 
 mod alarm_histories;
+mod closed_end;
 pub(crate) mod cycles;
 mod deposed_commands;
+mod failed_tail;
 #[warn(clippy::disallowed_methods, clippy::disallowed_types)]
 pub(crate) mod fleet;
 mod gameday_export;
@@ -149,6 +152,7 @@ pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
 mod pair_histories;
+mod readmitted;
 mod report_match;
 mod second_load;
 mod stale_owner;
@@ -1564,7 +1568,7 @@ impl World {
     /// The shard record's generation, volume, checkpoint, cut and ancestry, and the media's metadata prefix.
     fn evidence(&self) -> (crate::storage::warm_sim::Manifest, Vec<u8>) {
         self.fixture_only("evidence");
-        let prefix = crate::storage::warm_sim::PREFIX as usize * IO_UNIT;
+        let prefix = crate::storage::warm_sim::prefix() as usize * IO_UNIT;
         let manifest = crate::storage::warm_sim::manifest(&self.records);
         (manifest, self.a.media.borrow()[..prefix].to_vec())
     }
@@ -2605,6 +2609,8 @@ type FleetDuties<'w> = crate::host::Duties<
     TestPlatform,
 >;
 
+const SUFFIX_STEP: u64 = 6;
+
 /// The suffix bounds of a tenure's suffix open: the World's own (`Serving::open_suffix`) and a fleet tenure's serving
 /// duties take the same bounds.
 fn suffix_bounds() -> crate::storage::checkpoint::SuffixBounds {
@@ -2615,7 +2621,7 @@ fn suffix_bounds() -> crate::storage::checkpoint::SuffixBounds {
             oldest_ns: 1 << 40,
             uncertified: 16,
         },
-        step: 2,
+        step: SUFFIX_STEP,
         margin: 5,
     }
 }
@@ -3137,6 +3143,29 @@ impl<'w> Serving<'w> {
         records: &Shared,
         bounds: crate::storage::checkpoint::SuffixBounds,
     ) -> bool {
+        self.open_suffix_over(records, bounds, &[])
+    }
+
+    fn open_certifying(&self, records: &Shared, ends: &[(u64, u64)]) -> bool {
+        self.open_suffix_over(records, suffix_bounds(), ends)
+    }
+
+    fn open_suffix_over(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &[(u64, u64)],
+    ) -> bool {
+        let opened = self.open_suffix_refusal(records, bounds, ends);
+        opened.unwrap_or_else(|refused| panic!("the suffix reservation: {refused:?}"))
+    }
+
+    fn open_suffix_refusal(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &[(u64, u64)],
+    ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
         use crate::storage::checkpoint::{PossiblyNamed, WriteRefused, open_suffix};
         let mut host = store_client(records);
         let key = crate::storage::store::Key::Shard(self.shard);
@@ -3151,17 +3180,17 @@ impl<'w> Serving<'w> {
             &mut host,
             &mut possible,
             (read, own),
-            (self.storage, &[]),
+            (self.storage, ends),
             bounds,
         )
         .0;
         match opened {
             Ok((_, opened)) => {
                 assert!(opened, "a recorded suffix opens the tenure's log");
-                true
+                Ok(true)
             }
-            Err(WriteRefused::Chain) => false,
-            Err(refused) => panic!("the suffix reservation: {refused:?}"),
+            Err(WriteRefused::Chain) => Ok(false),
+            Err(refused) => Err(refused),
         }
     }
 
@@ -3434,8 +3463,12 @@ thread_local! {
 
 impl Grounds {
     fn over(storage: Storage<TestPlatform>) -> Self {
+        Self::reading(storage, IO_UNIT as u32)
+    }
+
+    fn reading(storage: Storage<TestPlatform>, read_len: u32) -> Self {
         use crate::storage::volume_fixture::{BUFFER, pools_maintained};
-        let maintenance = (MAINTENANCE.get(), 4096);
+        let maintenance = (MAINTENANCE.get(), read_len);
         Self {
             storage,
             buffers: pools_maintained(
@@ -3453,7 +3486,22 @@ impl Grounds {
             fencer: fleet::owners::FencerClock::default(),
         }
     }
+
+    fn shared(share: crate::storage::HostShare) -> Self {
+        let read = u64::from(FLEET_READ_BLOCKS) * IO_UNIT as u64;
+        let roles = u64::from(share.owners.max(fleet::ROLES_MAX));
+        let admitted = share.bytes / roles >= read + IO_UNIT as u64;
+        let read_len = if admitted { read } else { IO_UNIT as u64 };
+        Self::reading(
+            crate::storage::warm_sim::storage_shared(1, share),
+            read_len as u32,
+        )
+    }
 }
+
+const FLEET_READ_BLOCKS: u32 = 4;
+
+const _: () = assert!(SUFFIX_STEP.div_ceil(FLEET_READ_BLOCKS as u64) == 2);
 
 struct Pools<'g> {
     receive: super::packet::PacketPool<'g>,
@@ -6728,6 +6776,28 @@ fn refusal(run: impl FnOnce()) -> String {
         Ok(message) => *message,
         Err(payload) => (*payload.downcast::<&str>().expect("a message")).to_owned(),
     }
+}
+
+/// The message of the failure that `run` ends in while the replay's planted defect `plant` is armed on this thread,
+/// where every warm load of this harness replays; a `run` that returns gives the message that it passed. The plant
+/// is cleared when `run` ends, by its failure as by its return.
+///
+/// # Panics
+///
+/// When the panic of `run` carries no message.
+fn failure_under(plant: DeltaReplayPlant, run: impl FnOnce()) -> String {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            DELTA_REPLAY_PLANT.with(|cell| cell.set(None));
+        }
+    }
+    refusal(|| {
+        let _cleared = Cleared;
+        DELTA_REPLAY_PLANT.with(|cell| cell.set(Some(plant)));
+        run();
+        panic!("the history passes under the replay's plant {plant:?}");
+    })
 }
 
 /// [`check_moving`] refuses a `Slow` divisor of 0 or 1, an `Honest` error of 19 µs (above `tau`, granule 20 µs) and an
