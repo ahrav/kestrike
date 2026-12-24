@@ -2138,17 +2138,17 @@ read a shard record of single reach (`Reach::Instance` or `Reach::Attached`), an
 and the record's reach again. `Check::PastLimit` has the class `records` with no store label as well, and its owner
 process parks: the shard record's cut or a suffix end lies past `2^32 - 1`, one past this build's last LSN, and the
 record is stored in format 5, 6 or 7 (`kestrike-record 'shard#<shard>'` prints that number in its `format:` line,
-[reading a store record](README.md#reading-a-store-record)). A process that parks keeps the status it published at its
-start, so no report entry carries this refusal: identify the shard by its stored format. The restart and the fresh
-acquisition of this build refuse such a record before any write and any device command, a single-reach sequence as
-`SingleReachCheck::PastLimit`, and each rerun parks again; a nominated standby's takeover refuses it the same way and
-stays in its wait. The shard serves again under an artifact that writes shard formats 5 to 7, and the act that starts
-the parked owner under it is `TBD - BLOCKS EXECUTION` ([RB-rollback](RB-rollback.md) states the park).
-`Local::Ended` on a planned transfer's target is the transfer to an ended target: the
-named owner parks and a third host recovers the shard through a fresh attach (`need-fresh` and `owner-attach-ended`,
-read in the recovery and standby-capacity guides). Repairing a host-local record: `TBD - BLOCKS EXECUTION`. Retain the
-volume. Do not wait for an owner entry: a parked host-local refusal supplies none. Escalate to `{escalation_owner}`
-with the evidence already read, as listed at the end of this section.
+[reading a store record](README.md#reading-a-store-record)). This parked owner keeps the empty entry field of the
+status it published at its start, so no owner report entry carries this refusal: identify the shard by its stored
+format. The restart and the fresh acquisition of this build refuse such a record before any write and any device
+command, a single-reach sequence as `SingleReachCheck::PastLimit`, and each rerun parks again; a nominated standby's
+takeover refuses it the same way and stays in its wait. The shard serves again under an artifact that writes shard
+formats 5 to 7, and the act that starts the parked owner under it is `TBD - BLOCKS EXECUTION`
+([RB-rollback](RB-rollback.md) states the park). `Local::Ended` on a planned transfer's target is the transfer to an
+ended target: the named owner parks and a third host recovers the shard through a fresh attach (`need-fresh` and
+`owner-attach-ended`, read in the recovery and standby-capacity guides). Repairing a host-local record:
+`TBD - BLOCKS EXECUTION`. Retain the volume. Do not wait for an owner entry: a parked host-local refusal supplies
+none. Escalate to `{escalation_owner}` with the evidence already read, as listed at the end of this section.
 
 On a shared-reach restart, `Local::Unreadable` is a failure of the host-local read, not of a store read.
 Of the eight `restart::Local` variants, this is the one that ends `Rerun::Records`. The command that shows an
