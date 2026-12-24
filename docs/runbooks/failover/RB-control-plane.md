@@ -405,7 +405,8 @@
   content; read, print or copy no part
   of the file. The `-L` reads the file that the run opened: the loader opens the file through a final link,
   and a `stat` that does not follow one reads the link's own mode, 777, as a key file that others can read.
-  Where that reading fails, record the metadata as not read. Where the path that `directory` names differs
+  Where that reading fails, record the metadata as not read. Where the line holds a path that differs from
+  that value, record both paths, attach no reading to the run's line and route by the line alone. Where the path that `directory` names differs
   from `{directory_file}`, say so in the evidence
   and attach no reading of `{directory_file}` to the run's line. Read the two change times of `{config}`
   last, behind the value and the file's metadata, with the two `stat` commands of the comparison with the
@@ -521,7 +522,16 @@
     line with the usage text under it is a command-line error: the unit's `ExecStart` is not the shipped one.
     This step repairs no unit file; keep the unit stopped and escalate to `{escalation_owner}` with the line.
     Each repair below needs `{approver}`, who checks the change against the journal's error and the file as
-    found.
+    found. A `directory file: <path>: ...` or `status key file: <path>: ...` line holds the refused file's path
+    behind its label, behind the path of `{config}` or, where the file's path failed to read behind the state
+    directory's lock, with no path of `{config}` ahead of it. A repair of either file acts only where that path
+    equals the value of `directory` or `status_key` that `{config}` holds now and the path the repair names.
+    Equal paths show that the names agree: the path rule and the second reading of the cases below stay in
+    force. Where the paths differ, or the line holds no path, repair neither file, keep the unit stopped and
+    escalate to `{escalation_owner}` and `{escalation_security}` with the line and both paths; a line of a
+    build that prints no path is such a line. A `the path is not absolute` line holds no path and names a value
+    of `{config}`, as step 2 states. The report that a line on a readable key file owes is owed for the path
+    the line names, also where `{config}` names another file now.
     - `configuration file: ...`, `configuration field ...` or `zone configuration refused: ...`, a refused
       `{config}`: keep a copy of the file as found, change only the field, owner or mode the error names, and
       start; the copy put back undoes the repair, and the service reads the file only at a start. A
@@ -535,7 +545,8 @@
       `zone configuration refused: ...` line carries the name of the first check of the zone's values that
       failed (`ConfigRefusal`), which is not always a field of `{config}`, and behind the name the requirement
       of that check, with each field between backquotes and each fixed bound by its value, as
-      ``zone configuration refused: TickFloor: `tick_us` must be at least 1000``. `Zero(<field>)`, `FreshPeriods`,
+      ``zone configuration refused: TickFloor: `tick_us` must be at least 1000``; behind `Bounds(...)` or
+      `Layout(...)` it holds the nested refusal, behind `owner` or `replacement`. `Zero(<field>)`, `FreshPeriods`,
       `LossTicks`, `TickFloor`, `DetachSettle`, `CreateAttempts`, `HostHold`, `PopulationCap` and `PairCap` each name one
       field; `PairCap` is the owners' `registrant_max` below 3, and `TickFloor` is a `tick_us` below 1000, a
       period written in another unit than microseconds, whose repair writes the intended period in
@@ -545,7 +556,8 @@
       file's shard count, so the line names a directory file that lists no shard, and no change of `{config}`
       repairs it. Every other name states a relation between two or more values, such as `Tick` (`tick_us`
       above `report_period_us`), `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
-      `Overflow`, `Bounds(...)` and `Layout(...)`. The line states the relation, and neither it nor this host
+      `Overflow`, `Bounds(...)` and `Layout(...)`. The line states the relation, or the nested refusal, and
+      neither it nor this host
       says which
       of the values is the wrong one. A line of that kind, and a `Zero(PopulationCap)` beside a `{config}` with
       no `population_cap`, have no repair in this step: keep the unit stopped and escalate to
