@@ -2416,8 +2416,8 @@ and closes on one line, and it refuses:
   indented block.
 
 The reader reads no indented code block as code, and it refuses a link on each line that a page
-can read as a line of one. For that it keeps the content column of each list item that a page
-holds open. An item opens at a list mark with text behind it where a page opens one whatever
+can read as a line of one. For that it keeps the content column of list items, each of which a
+page holds open as well. An item opens at a list mark with text behind it where a page opens one whatever
 stands above: at a bullet or the number 1, at another number below a line that leaves no
 paragraph open (a blank line, a heading, a thematic break, a fenced block's end) or on a line
 that closes an item, and inside an item that the same line opens. An item closes at a line

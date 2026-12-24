@@ -53,10 +53,9 @@ pub(super) const CARRIED: &str = "a `](` whose `[` stands in another cell of its
 
 pub(super) const CODED: &str = "a link on a line that a page can read as a line of an indented code block: the \
      line's text stands behind a tab, or four or more columns behind the text of its \
-     innermost list item and its quote marks, and the line above it leaves no \
-     paragraph open; a Markdown document that the word tables read sets such a text \
-     in a fenced block, since a page shows a link form of a code block with its \
-     parentheses";
+     innermost list item and its own marks, and the line continues no paragraph; a \
+     Markdown document that the word tables read sets such a text in a fenced block, \
+     since a page shows a link form of a code block with its parentheses";
 
 pub(super) const DEEP: &str = "a link whose parentheses nest more than 32 pairs of parentheses; a Markdown \
      document that the word tables read nests at most 32 pairs in a link's \
