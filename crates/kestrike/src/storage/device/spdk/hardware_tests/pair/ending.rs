@@ -10,7 +10,7 @@ use crate::storage::{Disk, QuiesceStatus};
 
 /// If elapsed time exceeds `patience` while the stop remains unconfirmed, [`connect::hold`] parks the thread to
 /// keep the driver, registration, and arena live.
-pub(super) fn disabled<N: Native>(disk: &mut SpdkDisk<'_, N>, patience: Duration) {
+pub(in super::super) fn disabled<N: Native>(disk: &mut SpdkDisk<'_, N>, patience: Duration) {
     let stopping = Instant::now();
     while disk.quiesce() != QuiesceStatus::Stopped {
         if stopping.elapsed() > patience {

@@ -244,10 +244,7 @@ fn pick_each<N: Native>(disk: &mut SpdkDisk<'_, N>, count: usize) -> Vec<Complet
 /// Quiesces `disk` until it proves the controller disabled.
 #[cfg(test)]
 fn stop<N: Native>(disk: &mut SpdkDisk<'_, N>) {
-    let start = Instant::now();
-    while disk.quiesce() != QuiesceStatus::Stopped {
-        assert!(start.elapsed() < PATIENCE, "the controller disabled");
-    }
+    pair::ending::disabled(disk, PATIENCE);
 }
 
 /// Undoes `registration` after `disk` stopped, then detaches the controller.
@@ -693,8 +690,8 @@ fn the_spdk_driver_meets_the_disk_contract() {
     let (lock, env) = bound();
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let (registration, mut disk) = start(&lock, &env, &arena);
-    let guard = AbortOnUnwind;
-    // SAFETY: `guard` aborts the process on an unwind out of the contract, before the arena unmaps or any buffer the controller may write is reacquired.
+    let guard = ParkOnUnwind;
+    // SAFETY: `guard` parks the thread on an unwind out of the contract, before the arena unmaps or any buffer the controller may write is reacquired.
     unsafe {
         super::super::disk_contract::meets_the_disk_contract(&mut disk, &arena, observe, || {
             std::thread::sleep(Duration::from_micros(10));
@@ -879,13 +876,13 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
     let (lock, env) = bound();
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let (registration, mut disk) = start(&lock, &env, &arena);
-    let guard = AbortOnUnwind;
+    let guard = ParkOnUnwind;
     let pause = || std::thread::sleep(Duration::from_micros(10));
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos() as u64;
-    // SAFETY: `guard` aborts the process on an unwind out of the contract, before the arena unmaps or any buffer the controller may write is reacquired.
+    // SAFETY: `guard` parks the thread on an unwind out of the contract, before the arena unmaps or any buffer the controller may write is reacquired.
     let expectation =
         unsafe { super::super::persistence_contract::before_stop(&mut disk, &arena, nonce, pause) }
             .unwrap();
@@ -1452,7 +1449,7 @@ fn pins() -> String {
 /// finds the commands outstanding, register reads certify the disable with
 /// every buffer and the lease held until then, and the proof ends each
 /// outstanding command once, its write's outcome unknown. A failed stop
-/// keeps every buffer by aborting the process.
+/// keeps every buffer by parking the thread.
 #[test]
 #[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding() {
@@ -1477,8 +1474,8 @@ fn stop_with(reads: u64, writes: u64) {
     let mut table = CommandTable::new(disk, &arena, depth, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)
         .unwrap();
-    // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
-    let guard = AbortOnUnwind;
+    // Declared after the table, so an unwind parks before the table returns a buffer the controller may still access.
+    let guard = ParkOnUnwind;
     let tokens = dispatch_of(&mut table, &arena, reads, writes);
     let mut out = Vec::with_capacity(tokens.len());
     for (i, token) in tokens.iter().enumerate() {
@@ -1579,8 +1576,8 @@ fn injected_read<'a>(
         .driver()
         .inject(OPC_READ, do_not_submit, 2_000_000, 1, INTERNAL_ERROR);
     assert_eq!(rc, 0, "SPDK installs the injection");
-    // Held while the read is at the device, so an unwind aborts before its buffer returns.
-    let guard = AbortOnUnwind;
+    // Held while the read is at the device, so an unwind parks before its buffer returns.
+    let guard = ParkOnUnwind;
     let token = dispatch_of(&mut table, arena, 1, 0)[0];
     let evidence = table.evidence(token).unwrap();
     eprintln!(
@@ -1753,7 +1750,7 @@ fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
 /// `begin` runs, at the entry of the stall the case plants ahead of the proof and behind the lines the stop
 /// wrote ahead of it: it times the planted stall alone, whatever time standard error took for those lines,
 /// and no hang ahead of the stall. The stall hands the begun watchdog into a place declared behind the
-/// guard, so an unwind joins it, which runs its containment to its return, ahead of the guard's abort.
+/// guard, so unwinding joins the watchdog and lets containment finish before the guard parks.
 #[cfg(test)]
 fn stall_escalates<B, N, W, R>(
     supervisor: &Arc<crate::native::ControllerSupervisor<W, R>>,
@@ -1773,9 +1770,9 @@ fn stall_escalates<B, N, W, R>(
         reserve(supervisor.clone()).expect("the watchdog's worker starts ahead of the bind");
     let (bound, arena) = bind();
     let (mut registration, mut table) = attach(&bound, &arena);
-    // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
-    let guard = AbortOnUnwind;
-    // Declared after the guard, so an unwind joins a begun watchdog ahead of the guard's abort.
+    // Declared after the table, so an unwind parks before the table returns a buffer the controller may still access.
+    let guard = ParkOnUnwind;
+    // Declared after the guard, so an unwind joins a begun watchdog ahead of the guard's park.
     let begun = std::rc::Rc::new(std::cell::RefCell::new(None));
     let tokens = dispatch_of(&mut table, &arena, READS, WRITES);
     let mut out = Vec::with_capacity(tokens.len());
@@ -2193,7 +2190,7 @@ fn faulted(
     .map_err(|(error, _)| error)
     .unwrap();
     open_polled(&mut volume, 1 << 20);
-    let guard = AbortOnUnwind;
+    let guard = ParkOnUnwind;
     let (key, payload) = ([7u8; 32], bytes(40 + 2 * 16384 + 5, 7));
     drop(publish(&storage, &mut volume, &key, 40, &payload));
     eprintln!("fis: ready for the fault, timeout_io_us {timeout_io_us}");
@@ -2333,7 +2330,7 @@ fn wait_for(mark: &str, abandoned: &str, deadline: Instant) -> bool {
 fn settle(
     volume: SpdkVolume<'_, '_, '_>,
     registration: ArenaRegistration<'_>,
-    guard: AbortOnUnwind,
+    guard: ParkOnUnwind,
 ) {
     shut(volume, registration);
     drop(guard);
@@ -2474,7 +2471,7 @@ fn restored_write<'s>(
 fn stop_under_fault(
     mut volume: SpdkVolume<'_, '_, '_>,
     registration: ArenaRegistration<'_>,
-    guard: AbortOnUnwind,
+    guard: ParkOnUnwind,
 ) {
     // The witness needs the read outstanding when the disable began: the first call must find it pending, `Draining`
     // as `stop_outstanding` requires, or `Unproven`, which this row also accepts so a refused disable parks below.
