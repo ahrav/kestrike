@@ -1018,13 +1018,17 @@ impl FileLog {
         self.dir.placed(&self.name)
     }
 
+    /// The log's load of `pinned`, the entry [`pinned`](Self::pinned) returned, with no sweep and no write:
+    /// the watermark the file holds, and whether the file is of another format than this build writes, which
+    /// a reload converts.
     #[cfg(any(test, kestrike_lab))]
-    pub(crate) fn loaded(&self, pinned: &File) -> io::Result<Watermark> {
+    pub(crate) fn loaded(&self, pinned: &File) -> io::Result<(Watermark, bool)> {
         let owner = owner()?;
-        decoded(
-            &crate::bind::reopened_regular(&self.name, pinned, false)?,
-            owner,
-        )
+        let file = crate::bind::reopened_regular(&self.name, pinned, false)?;
+        let bytes = read_log(&file, |meta| private(meta, owner))?;
+        let (mark, _, _, version) =
+            Watermark::decode_slots(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+        Ok((mark, version != FORMAT))
     }
 
     pub fn entry(&self) -> io::Result<std::fs::Metadata> {

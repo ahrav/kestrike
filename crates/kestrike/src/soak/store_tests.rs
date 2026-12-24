@@ -4784,6 +4784,67 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_stagi
     );
 }
 
+/// An entry at the watermark's displaced name beside a watermark of the other format that holds no mark: the
+/// image a stop between the move and the exchange of a conversion leaves ahead of the first shard's create,
+/// with the conversion's own file at the displaced name. The next open converts the watermark, the
+/// conversion refuses over the entry, and both opens refuse the store for that entry alone. The reset's
+/// order removes the entry ahead of the local records, so the reset refuses the plan with nothing removed
+/// and names the displaced name. Beside a watermark of the format this build writes, which no open
+/// converts, the same entry refuses no plan: the reset completes, and the next run is a first run. Where the
+/// look's load of that watermark fails at the lookup of the log's user, the look reads no format and refuses
+/// the plan over the entry, as over a watermark the open converts.
+#[test]
+fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_entry_a_conversion_of_the_watermark_refuses_over()
+ {
+    use crate::storage::store::OWNER_ERRNO;
+
+    let displaced = "the displaced name \"watermark.displaced\" of its watermark";
+    let converted = Watermark::default().encode().unwrap();
+    let own = converted.clone();
+    let interrupted = move |state: &Path, store: &Path| {
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        fs::remove_file(store.join("watermark")).unwrap();
+        staged(&store.join("watermark"), &unmarked_format_3());
+        let displaced = store.join("watermark.displaced");
+        staged(&displaced, &own);
+        displaced
+    };
+    plan_refused(
+        "reset-plan-displaced",
+        interrupted,
+        displaced,
+        (
+            "the displaced name \"watermark.displaced\" holds an entry",
+            true,
+        ),
+    );
+    let (state, mut lock) = shardless("reset-plan-displaced-unconverted");
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    staged(&store.join("watermark.displaced"), &converted);
+    let stood = [names(&store), names(&state)];
+    OWNER_ERRNO.set(Some(libc::ENOENT));
+    let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+    assert_eq!(OWNER_ERRNO.take(), None, "the look's load ran the lookup");
+    let ended = ended.unwrap_err();
+    assert!(
+        ended.contains(displaced) && ended.contains("so nothing is removed"),
+        "{ended}"
+    );
+    assert!(!removal, "the refused plan reached no removal");
+    assert_eq!([names(&store), names(&state)], stood, "every entry stands");
+    assert_eq!(
+        emptied(&mut lock, &[]),
+        Ok(3),
+        "beside a watermark no open converts: the entry, the local record and the log"
+    );
+    assert_eq!(names(&store), [""; 0]);
+    let first = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
+    drop(lock);
+    remove(&state);
+}
+
 /// A staging entry that the sweep of the store's records keeps, under the exact staging name of a record a
 /// first run creates: a cut one of the shard record's, and a cut one of the first coverage page's where no
 /// page stands. The session's create of that record cannot link its staging name over the entry and answers
