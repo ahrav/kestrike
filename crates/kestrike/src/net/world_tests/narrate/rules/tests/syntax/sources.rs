@@ -27,7 +27,9 @@
 //! key of a source under `src`; the read ends at each `include!` that the
 //! scan records in a followed file and at each macro of one that can
 //! declare a module; and a file outside `src` that the corpus filter
-//! omits stands in no map.
+//! omits stands in no map. The read ends where the map over `src` alone
+//! did not settle its dead routes, so the reader takes no source as dead
+//! that the map has not proved dead.
 //! The corpus filter, the scan's rule for test files, omits a file by its
 //! name, outside `src` as under it; the reader reads such a file outside
 //! `src` and does not follow its declarations, and it parses such a file
@@ -170,7 +172,14 @@ fn read_from(workspace: &Path, src: &Path) -> Vec<(String, String)> {
     // its module map drops as dead.
     let kept: Vec<&(String, String)> = files.iter().filter(|(path, _)| !excluded(path)).collect();
     let parses = of_each(&kept, |path, text| vec![index::parse(path, text)]);
-    let built = Corpus::of(parses, &files, false).modules;
+    let of_src = Corpus::of(parses, &files, false);
+    // A map that gave up before its dead set held has proved no source dead.
+    assert!(
+        of_src.settled(),
+        "the module map over the {} sources of the source root did not settle its dead routes",
+        kept.len()
+    );
+    let built = of_src.modules;
     let parsed: Vec<&(String, String)> = files
         .iter()
         .filter(|(_, text)| text.contains("path"))

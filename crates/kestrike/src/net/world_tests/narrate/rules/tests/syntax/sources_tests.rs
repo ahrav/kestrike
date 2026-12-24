@@ -644,6 +644,50 @@ fn a_source_that_no_build_compiles_asks_nothing_of_the_reader() {
     assert_eq!(found, rows.map(|(_, judged)| judged));
 }
 
+/// The reader ends its read where the module map over the root did not
+/// settle its dead routes, since the sources such a map drops are not
+/// proved dead. In this tree the dead set never holds. The root declares
+/// `a` under a known-false `cfg` and `x` by its name; `a.rs` takes `x.rs`
+/// by a `path` and, first in the map's order, owns it while `a.rs` is
+/// live; `x.rs` declares `c`, which names `x/c.rs` only where `x.rs` is
+/// loaded by its name; a known-false declaration of the root names
+/// `x/c.rs` too; and `x/c.rs` includes `a.rs`. So `x/c.rs` is dead while
+/// `a.rs` owns `x.rs`, `a.rs` is dead while no live file includes it, and
+/// `x/c.rs` is live again once the root owns `x.rs`: the dead set goes
+/// from none to `x/c.rs`, to all three, to `a.rs` and `x/c.rs`, to `a.rs`
+/// and to none again. The scan's own corpus of these sources records that
+/// failure, and the reader ends at it by its own text. A reader that took
+/// the last round's set as proved returns a corpus.
+#[test]
+fn the_reader_ends_where_the_map_over_the_root_does_not_settle() {
+    let lib = format!(
+        "{}#[cfg(any())]\nmod a;\nmod x;\n#[cfg(any())]\n#[path = \"x/c.rs\"]\nmod c;\n",
+        raises("lib")
+    );
+    let planted: [(&str, &str); 5] = [
+        ("crates/app/src/lib.rs", &lib),
+        ("crates/app/src/a.rs", "#[path = \"x.rs\"]\nmod x;\n"),
+        ("crates/app/src/x.rs", "mod c;\n"),
+        ("crates/app/src/x/c.rs", "include!(\"../a.rs\");\n"),
+        ("crates/app/src/bin/tool.rs", "fn main() {}\n"),
+    ];
+    let root = workspace(&planted);
+    let sources = super::read_within(&root.join("crates/app/src"));
+    fs::remove_dir_all(&root).unwrap();
+    let failures = Corpus::new(&sources, false).scan().failures;
+    assert!(
+        failures.contains(&"dead module routes did not stabilize".to_owned()),
+        "{failures:?}"
+    );
+    assert_eq!(
+        judged(&planted),
+        Err(
+            "the module map over the 5 sources of the source root did not settle its dead routes"
+                .to_owned()
+        )
+    );
+}
+
 /// A `test` gate on a declaration holds for the file it loads and for each
 /// file loaded below that one. A followed file declares a helper under
 /// `#[cfg(test)]`, and a plain `mod tests;`, in the helper or in a module

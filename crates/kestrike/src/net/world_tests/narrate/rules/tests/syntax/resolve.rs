@@ -11,6 +11,10 @@ use std::sync::atomic::Ordering::Relaxed;
 #[path = "resolve_tests.rs"]
 mod tests;
 
+/// The failure of a corpus whose dead module routes did not hold within
+/// its rounds.
+const UNSETTLED: &str = "dead module routes did not stabilize";
+
 #[derive(Default, Debug)]
 pub(in super::super) struct Report {
     pub(in super::super) rules: BTreeSet<String>,
@@ -125,7 +129,7 @@ impl Corpus {
                 break (map.labels, map.inactive, map.roots, errors);
             }
             if rounds > files.len() {
-                errors.push("dead module routes did not stabilize".into());
+                errors.push(UNSETTLED.into());
                 break (map.labels, map.inactive, map.roots, errors);
             }
             dead = next;
@@ -327,6 +331,12 @@ impl Corpus {
             corpus.prune();
         }
         corpus
+    }
+
+    /// Whether the dead module routes held within the rounds of the read,
+    /// so that each file the corpus drops as dead is proved dead.
+    pub(super) fn settled(&self) -> bool {
+        !self.module_errors.iter().any(|error| error == UNSETTLED)
     }
 
     /// Files whose chains end at separate crate roots name separate items.
