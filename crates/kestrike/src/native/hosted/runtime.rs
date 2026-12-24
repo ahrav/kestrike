@@ -31,6 +31,7 @@ use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
 use std::mem::ManuallyDrop;
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -280,6 +281,34 @@ fn in_reach(
 /// The notice of a thread that parks for a start [`in_reach`] answered for: the one line it writes ahead of parking, the polling thread of a start nobody watches and the client program's starter alike.
 pub(crate) const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
 
+/// The polling thread's half of a hold its start's own caller pays: it arms the hold where the start ended with its network function in reach, by [`in_reach`].
+pub(crate) struct Owed(Arc<AtomicBool>);
+
+/// The starter's half of that hold. Where the polling thread armed it, the thread that drops this parks for good with [`HELD_IN_REACH`] as its notice, and so keeps the process, its memory and its locks.
+///
+/// THE HOLD OUTLIVES AN UNWIND: the hold is paid where this value drops, which a starter's straight line and an unwind of it both reach. A starter declares it ahead of its runtime's start, so it drops behind the runtime, whose own drop joins the polling thread that arms it. The drop is a load of the flag and the hold, and nothing in it can panic.
+pub(crate) struct StarterHold(Arc<AtomicBool>);
+
+/// The two halves of one hold: the polling thread's, which a starter gives its start's [`Rig`], and the starter's own.
+pub(crate) fn starter_hold() -> (Owed, StarterHold) {
+    let armed = Arc::new(AtomicBool::new(false));
+    (Owed(Arc::clone(&armed)), StarterHold(armed))
+}
+
+impl Owed {
+    fn arm(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for StarterHold {
+    fn drop(&mut self) {
+        if self.0.load(Ordering::SeqCst) {
+            hold(HELD_IN_REACH);
+        }
+    }
+}
+
 /// What the polling thread tells its starter, once: the bring-up stages' times where the driver stands over the lent transport, or why the start gave no runtime.
 pub(crate) type Told = Result<Vec<(bringup::Stage, u64)>, StartError>;
 
@@ -336,7 +365,7 @@ pub(crate) fn spawn(
     }
 }
 
-/// What a start's polling thread works with, built on that thread: the bring-up's stages, the arena's platform, the supervisor, the bound devices, the lock of their state directory where the start took one, the transport the thread lends its driver, and the start's observer.
+/// What a start's polling thread works with, built on that thread: the bring-up's stages, the arena's platform, the supervisor, the bound devices, the lock of their state directory where the start took one, the transport the thread lends its driver, the start's observer, and the thread's half of the hold where the start's caller pays it.
 pub(crate) struct Rig<S, P> {
     pub(crate) stages: S,
     pub(crate) platform: P,
@@ -345,6 +374,8 @@ pub(crate) struct Rig<S, P> {
     pub(crate) guard: Option<OwnerLock>,
     pub(crate) wire: Wire,
     pub(crate) observer: Box<dyn Observer>,
+    /// The polling thread's half of the hold the start's own caller pays where the start ends with its network function in reach; `None` for a start with no such caller, whose polling thread then parks itself.
+    pub(crate) hold: Option<Owed>,
     /// What a case runs on the polling thread between two turns, with the time the thread waits to.
     #[cfg(test)]
     pub(crate) between: Box<dyn FnMut(u64)>,
@@ -373,11 +404,6 @@ pub(crate) trait Observer {
 
     /// Behind the release, with the environment's native log where the stages kept it for their caller.
     fn released(&mut self, _native_log: Option<String>) {}
-
-    /// Behind [`released`](Self::released), where the start ended with its network function in reach, by [`in_reach`], a refused start and a stop alike. The default holds the calling thread, the start's polling thread, for good, with [`HELD_IN_REACH`] as its notice: the start or the stop that waits on that thread does not return, no refusal and no report leaves the runtime, and the thread keeps the lock of the mappings' directory. An observer that returns takes the hold for its starter, which owes it behind what it does first.
-    fn in_reach(&mut self) {
-        hold(HELD_IN_REACH);
-    }
 }
 
 /// The observer of a start nobody watches.
@@ -431,6 +457,7 @@ where
         guard: Some(guard),
         wire: Wire::Port,
         observer: Box::new(()),
+        hold: None,
         #[cfg(test)]
         between: Box::new(|_| {}),
         #[cfg(test)]
@@ -674,12 +701,15 @@ where
     let in_reach = in_reach(probed, &release, || {
         Stages::<P>::stop_function(&mut rig.stages)
     });
+    if in_reach {
+        // THE HOLD OUTLIVES AN UNWIND: owed from here on, directly behind the reading and ahead of every call of the observer's, which can unwind. A starter that pays the hold itself finds it armed wherever it drops its half. A start with no such starter is held here, for good, with the lock of the mappings' directory in this frame: the start or the stop that waits on this thread does not return, and no refusal and no report leaves the runtime.
+        match &rig.hold {
+            Some(owed) => owed.arm(),
+            None => hold(HELD_IN_REACH),
+        }
+    }
     // The release ran, or holds: the stages' native log, where they kept one, goes to the start's observer ahead of what the thread tells.
     (timed.observer).released(Stages::<P>::native_log(&mut rig.stages));
-    if in_reach {
-        // The default holds this thread here, for good, with the lock of the mappings' directory in this frame; an observer that returns has taken the hold for its starter.
-        (timed.observer).in_reach();
-    }
     let failed = match body {
         Ok(Ok(())) => None,
         Ok(Err(failed)) => Some(failed),

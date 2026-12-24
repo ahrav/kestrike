@@ -1337,8 +1337,6 @@ struct Seen {
     took: Option<Duration>,
     /// The environment's native log, where the stages kept it and the release has run or holds.
     native: Option<String>,
-    /// Whether the start ended with its network function in reach, as the runtime's polling thread read it where the bring-up's call returned.
-    in_reach: bool,
 }
 
 /// COUNTS: the second count, read at the first call, by whichever thread asks first.
@@ -1381,11 +1379,6 @@ impl Observer for Probe {
 
     fn released(&mut self, native_log: Option<String>) {
         shared(&self.seen).native = native_log;
-    }
-
-    /// The program's starter holds the process itself, behind its attempt at the end record, so the polling thread goes on to tell it how the start ended.
-    fn in_reach(&mut self) {
-        shared(&self.seen).in_reach = true;
     }
 }
 
@@ -1620,7 +1613,10 @@ fn failed_at(refused: &StartError) -> String {
 /// the end record, with the stage that refused and the stage that held,
 /// comes first, and the calling thread then parks for good whether or not
 /// that attempt published the record, as the supervisor parks a thread
-/// asked to contain, so the process keeps that memory and its locks.
+/// asked to contain, so the process keeps that memory and its locks. An
+/// unwind of the calling thread behind such a start parks it as well,
+/// with no attempt at the end record: a panic of a count, or of
+/// `at_ready`.
 /// Every other start returns: one known to have ended ahead of its
 /// environment's native initialization, one whose port's stop is proven,
 /// and one whose clear read back. Where such a start's release held it
@@ -1651,6 +1647,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     // RECORDS: the program holds its locks itself, to its process's exit, so the rig gets the mappings read under them and no lock.
     let mappings = mappings.clone();
+    // THE HOLD OUTLIVES AN UNWIND: this thread pays the hold of a start that ends with its network function in reach, and its half of that hold stands ahead of the runtime's start, so it drops behind the runtime on every way out of this call, an unwind among them. The runtime's stop, and its drop in an unwind, join the polling thread, which arms the hold.
+    let (owed, pays) = runtime::starter_hold();
     let rig = move |_: &Config| {
         let bench = bench();
         bench.placed?;
@@ -1662,6 +1660,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             guard: None,
             wire: bench.wire,
             observer: Box::new(probe),
+            hold: Some(owed),
             #[cfg(test)]
             between: bench.between,
             #[cfg(test)]
@@ -1733,10 +1732,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     let record = end.record(&times);
     let published = record.publish(state, END);
-    // RECORDS: the attempt at the end record comes first, so the exercise reads which stage refused and which held where that attempt published the record. Where the runtime read the start's network function as in reach, the process then stays alive behind that attempt, whether or not it published the record, as under containment: the device may still reach memory of the environment's, and an exit would hand that memory back. The reading is the runtime's own, made on the polling thread where the bring-up's call returned, for a start that stopped as for one that was refused.
-    if seen.in_reach {
-        hold(runtime::HELD_IN_REACH);
-    }
+    // RECORDS: the attempt at the end record comes first, so the exercise reads which stage refused and which held where that attempt published the record. Where the runtime read the start's network function as in reach, the process then stays alive behind that attempt, whether or not it published the record, as under containment: the device may still reach memory of the environment's, and an exit would hand that memory back. The reading is the runtime's own, made on the polling thread where the bring-up's call returned, for a start that stopped as for one that was refused; the polling thread armed this thread's half of the hold there, and the half parks the thread where it drops.
+    drop(pays);
     let line = |(Unserved::Unready(line) | Unserved::Failed(line))| line;
     let mut unsaid: Vec<String> = unserved.into_iter().map(line).collect();
     unsaid.extend(published.as_ref().err().cloned());

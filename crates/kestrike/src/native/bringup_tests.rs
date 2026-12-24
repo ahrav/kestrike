@@ -1315,6 +1315,7 @@ pub(super) fn hosted_start(
             // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.
             wire: hosted::runtime::Wire::Silent,
             observer: Box::new(()),
+            hold: None,
             between,
             crossed: Box::new(|_, _| {}),
         })
