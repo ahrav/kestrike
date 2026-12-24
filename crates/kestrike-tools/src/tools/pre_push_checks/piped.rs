@@ -26,6 +26,8 @@ const CHUNK: usize = 1 << 16;
 
 const SENT_WAIT: Duration = Duration::from_secs(1);
 
+const UNWRITTEN: &str = "its output was not written to standard output";
+
 /// `Kept` holds the parts of a row's output with a line [`parse_summaries`] reads, up to `bound`
 /// bytes. A line feed ends a part; `failed` processes any trailing bytes as the final part.
 /// [`parse_summaries`] passes over every line of a dropped part, so the kept parts give the
@@ -152,11 +154,8 @@ impl Piped {
     ) -> io::Result<(Self, PipeWriter)> {
         let (pipe, writer) = io::pipe()?;
         let (sender, chunks) = mpsc::sync_channel::<Vec<u8>>(PASS / CHUNK);
-        let forwarder = thread::Builder::new().spawn(move || {
-            let forward =
-                |sent: Result<(), Exit>, chunk: Vec<u8>| sent.and_then(|()| write(&chunk));
-            chunks.into_iter().fold(Ok(()), forward)
-        })?;
+        let forwarder = thread::Builder::new()
+            .spawn(move || chunks.into_iter().try_for_each(|chunk| write(&chunk)))?;
         let piped = Self {
             pipe,
             kept: Kept::new(usize::try_from(READ_BYTES).unwrap_or(usize::MAX)),
@@ -211,8 +210,10 @@ impl Piped {
             (Some(chunk), Some(sender)) => sender.try_send(chunk),
             _ => Ok(()),
         };
-        if let Err(TrySendError::Full(chunk)) = sent {
-            self.held = Some(chunk);
+        match sent {
+            Err(TrySendError::Full(chunk)) => self.held = Some(chunk),
+            Err(TrySendError::Disconnected(_)) => self.kept.refuse(UNWRITTEN.to_owned()),
+            Ok(()) => {}
         }
         self.held.is_none()
     }
@@ -420,6 +421,11 @@ mod tests {
         piped.close(&mut Stepped(Duration::ZERO));
         assert_eq!(piped.sent(), Err(STREAM_FAILED));
         assert_eq!(*calls.lock().expect("the case holds no lock"), 1);
+        assert!(
+            piped.kept.parts.as_bytes().is_empty() && piped.kept.open_line.is_empty(),
+            "the parts are kept no further behind the failed write"
+        );
+        assert_eq!(piped.failed(), UNWRITTEN);
     }
 
     #[test]
