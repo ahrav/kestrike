@@ -1061,10 +1061,11 @@ impl Agent {
 
     fn unheld_park(status: &Status) -> bool {
         let unheld = |entry: VolumeEntry| {
-            entry.recovery.outcome == Some(RecoveryOutcome::Refused)
+            entry.tenure.is_none()
+                && entry.recovery.outcome == Some(RecoveryOutcome::Refused)
                 && entry.recovery.check == Some(RecoveryCheck::Unheld)
         };
-        status.phase == Phase::Parked && status.tenure.is_none() && status.entry.is_some_and(unheld)
+        status.phase == Phase::Parked && Self::own_entry(status).is_some_and(unheld)
     }
 
     /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status

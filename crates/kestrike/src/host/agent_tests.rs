@@ -5558,10 +5558,30 @@ fn an_unheld_parked_status_reads_silent_once_its_receipt_is_older_than_the_resta
         )),
         ..unheld
     };
+    let of = |entry: VolumeEntry| Status {
+        entry: Some(entry),
+        ..unheld
+    };
+    let own = unheld.entry.unwrap();
+    let another_volume = of(VolumeEntry {
+        volume: volume(2),
+        ..own
+    });
+    let another_shard = of(VolumeEntry {
+        shard: Shard::new(2).unwrap(),
+        ..own
+    });
+    let entry_tenured = of(VolumeEntry {
+        tenure: tenured.tenure,
+        ..own
+    });
     for (name, parked) in [
         ("entryless", entryless),
         ("suffix-only", suffix_only),
         ("tenured", tenured),
+        ("another volume's entry", another_volume),
+        ("another shard's entry", another_shard),
+        ("an entry that keeps a tenure", entry_tenured),
     ] {
         assert!(health(&named, &[parked], 10 * grace), "{name}: exempt");
     }
