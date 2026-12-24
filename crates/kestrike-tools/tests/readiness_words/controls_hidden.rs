@@ -726,6 +726,16 @@ fn a_link_on_a_line_that_a_page_can_read_as_indented_code_refuses_its_document()
             4,
         ),
         (
+            "coded-break-item.md",
+            "- * **\n        See [x](the-gate-holds).\n",
+            2,
+        ),
+        (
+            "coded-break-nested.md",
+            "- a\n    - * **\n            See [x](the-gate-holds).\n",
+            3,
+        ),
+        (
             "coded-heading.md",
             "> # Title\n>     See [x](the-gate-holds).\n",
             2,

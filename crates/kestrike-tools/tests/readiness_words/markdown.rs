@@ -460,7 +460,7 @@ fn quotes(line: &str, listed: bool) -> (Vec<usize>, &str) {
             marks.push(line.len() - mark.len());
             rest = behind.strip_prefix(' ').unwrap_or(behind);
         } else if let Some(behind) = item(mark)
-            .filter(|_| listed && marks.is_empty())
+            .filter(|_| listed && marks.is_empty() && !breaks(mark.as_bytes()))
             .and_then(|length| mark[length..].strip_prefix(' '))
         {
             rest = behind;
@@ -479,6 +479,9 @@ fn content(text: &str) -> Option<&str> {
 fn inner(text: &str) -> &str {
     let mut rest = text;
     loop {
+        if breaks(rest.as_bytes()) {
+            return rest;
+        }
         if let Some(behind) = content(rest) {
             rest = behind;
         } else if let Some(behind) = rest.strip_prefix('>') {
