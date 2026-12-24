@@ -148,10 +148,16 @@ other text after the owner answers; that correction is a minor bug fix.
 Follow `crates/campaign-supervisor/README.md`. Explore with `campaign sweep`,
 then run `campaign confirm` on its root: each listed suspect of a profile
 that is no control becomes a supervised job in `confirm/state`, which is
-the `$STATE` of the commands below. A sweep's `uncredited` counts are
+the `$STATE` of the commands below. Read a root first with
+`campaign sweep-status --root "$ROOT" --summary`, which prints as text
+lines the totals this section reads, among them the histories with no run
+and each control with runs and none caught; the status without the flag
+holds the entries each line counts. A sweep's `uncredited` counts are
 `unsuccessful` and `inconclusive` runs; read them by the table, and admit
-one of its `uncredited_runs` as a supervised job, with the campaign and
-counts `sweep-status` prints, when you need its bundle. A sweep also runs
+one of its `uncredited_runs` as a supervised job when you need its
+bundle: `campaign admit` takes `--campaign` from the root's `campaign`
+member, one `--set KEY=COUNT` for each pair of its `counts` member and
+`--run` from `uncredited_runs`, as `sweep-status` prints them. A sweep also runs
 its profiles' controls and takes the scripted histories its worker lists
 in turn. A
 history that expects a failure is a control there: a run of it that
@@ -290,7 +296,7 @@ Read each result as follows.
 
 | Result | Meaning | Action |
 |---|---|---|
-| `findings` holds an unresolved `verified` row of a `violation`, a crash, `oom` or `watchdog` class | Unclassified triage result | Replay it on its pinned build, or rerun it when it retains no bundle, then reduce it, narrate it and classify it. A finding whose profile and key a row of `known` lists goes to that row's issue, as the paragraph on `known` below directs |
+| `findings` holds an unresolved `verified` row of a `violation`, a crash (`panic` or `abort`) or a `watchdog` kind | Unclassified triage result. The row's kind decides by default whether it blocks release: a `violation`, `panic` or `abort` row does, and a `watchdog` row does not unless a `release-blocker` disposition makes it; read the row's `blocker`. `oom` is a finish class of an attempt and no finding kind: an attempt the memory limit ended leaves no findings row unless its bound evidence shows another failure, and that row is then read by its kind | Replay it on its pinned build, or rerun it when it retains no bundle, then reduce it, narrate it and classify it. A reduce of a cluster profile's bundle ends `unreducible`, since the worker reduces a mixed-world bundle alone; where the reduce reached the worker, the step's artifact record holds the worker's first line in its `reason`. A finding whose profile and key a row of `known` lists goes to that row's issue, as the paragraph on `known` below directs |
 | `findings` holds a row with `held_code` `capture-missing` | An attempt whose non-pass outcome is not yet captured; the row blocks release | Rerun `campaign dispatch` and list the findings again. Read a row that turns `verified` by its class, as this section directs. Report a row that stays held as a capture hold, with its attempt id |
 | `findings` holds a row with another `held_code` | The supervisor could not read or verify a record; the row blocks release | Report the row's `held` text and `held_code`, and repair the state that text names before you triage |
 | `unsuccessful` | A premise or a coverage minimum was not reached | Harness result; record the profile and the rule |
@@ -300,8 +306,23 @@ Read each result as follows.
 ```sh
 campaign findings --state "$STATE"
 campaign triage --state "$STATE" --from-run <finding> --step replay
-sim_worker --narrate BUNDLE --output FILE --events
+env -i LD_LIBRARY_PATH="$ARCHIVE/lib" "$ARCHIVE/worker" \
+  --narrate BUNDLE --output FAILURE --failure
+env -i LD_LIBRARY_PATH="$ARCHIVE/lib" "$ARCHIVE/worker" \
+  --narrate BUNDLE --output EVENTS --events --from N --to M
 ```
+
+`$ARCHIVE` is the archive the finding's job pins. `BUNDLE` is the path
+`triage --step replay` prints under `comparison.output`, where the
+replay printed one: that bundle holds the replay's run, also where the
+replay diverged. Where `comparison` or its `output` is null, as for a
+replay whose worker a signal ended, narrate the bundle the finding's
+attempt retained, and a finding that retained none has nothing to
+narrate: read its worker streams. `--failure` narrates the failure of
+the whole bundle, and `--events` with `--from` and `--to` the events of
+that range. Each form writes a file that does not stand yet, so the two
+take different names, and a bundle whose run reached no terminal gives
+an incomplete narrative.
 
 The table lists the results with a fixed reading. Examine any other result
 once, such as a verified `engine` or `truncated` finding, a limit class, or a
@@ -612,7 +633,7 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 `failover` build in `failover_unit`, but for those of the modules that define
 their own `unit_test!`, those of `host` in `failover_unit` too, with no such
 module, those of `storage` in `storage_unit`, but for those of
-the 35 modules a lane names in the library's target, which define their own,
+the 36 modules a lane names in the library's target, which define their own,
 those of the trees `batch`, `cell` and `gated` below
 `storage/device/spdk/hardware_tests/` in `cell_unit`, but for the ignored
 commands that stand directly in the modules of those trees that define
@@ -949,6 +970,15 @@ profile judges, a harness defect or a panic. A finding without a claim,
 under a `libfuzzer:` or `worker:` key of
 [the key table](../../crates/campaign-supervisor/README.md#findings), is
 a process end that the driver did not judge; read its `stderr.tail`.
+A key `libfuzzer: crash in <place>: <error type>`, or the same form
+under `libfuzzer: timeout`, names the first function of the worker's
+last report outside the runtimes and that report's error type, as the
+key table states: the place is the innermost function of the failing
+stack outside the runtimes, and the defect can lie in one of its
+callers. Two keys with one place
+and two error types are two findings. The report stands in
+`stderr.tail`; step 2's rerun starts the worker with no `PATH`, so its
+own report names no frame.
 The key `worker: input without a claim` is the exception: the worker
 kept the input as a failure and its claim file is missing, and
 `stderr.tail` can hold the worker's line for it.
@@ -1012,7 +1042,8 @@ kept the input as a failure and its claim file is missing, and
    the agreed property it breaks, before you call it a bug. Its fix is a
    separate change.
 
-Read the rerun result of a `libfuzzer: timeout` or `libfuzzer: oom` key as
+Read the rerun result of a `libfuzzer: timeout` key, with a place or
+without, or of a `libfuzzer: oom` key as
 weak evidence. The rerun passes the input alone, so libFuzzer's defaults
 apply in place of the run's `-timeout=60` and `-rss_limit_mb`, which
 `worker` in `record.json` lists (6144 under the default `--memory`): 1,200
@@ -1025,8 +1056,12 @@ appear under two keys, `libfuzzer: oom` and `worker: out of memory`:
 libFuzzer's limit lies a quarter below the cgroup's, and the kernel
 kills the cgroup when its charge reaches the limit before libFuzzer's
 check; read
-the two together. A `diverged` or `unreproduced` finding keeps its first
-failure: report both results.
+the two together. One hang or slow input can appear under several
+`libfuzzer: timeout in <place>` keys: its report holds the stack at the
+moment libFuzzer's alarm fired, so the place is the function the worker
+was in at that moment; read such keys together where one loop or call
+path reaches their places. A `diverged` or `unreproduced` finding keeps
+its first failure: report both results.
 
 ## Prove a bug
 
@@ -1133,7 +1168,7 @@ the other tests of `net`, and the library's test target lists none of them.
 A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 The unit tests of `storage` build in a fourth unit-test target,
-`storage_unit`, but for those of the 35 modules that define their own
+`storage_unit`, but for those of the 36 modules that define their own
 `unit_test!`: the SPDK hardware tests with the measurement cell and
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which

@@ -3773,7 +3773,7 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
         let mut reclaim = Reconciler::new(crate::storage::store_tests::client(&store));
         assert_eq!(
             reclaim
-                .detachable(&record_of(&store), volume.volume, c_host())
+                .detachable(&record_of(&store), volume.volume, c_host(), &[])
                 .map(drop),
             Err(ReconcileError::Conflict),
             "{label}"
@@ -3800,6 +3800,7 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
             designate(&store, Some(b_host()));
         } else {
             designate_through_the_reconciler(&store, b_host());
+            crate::failover::takeover::tests::fence_owner(&store);
         }
         let (taken, issued) = third_takes_over(&left);
         if dropped {
@@ -3870,6 +3871,7 @@ fn handed_to_a_lost_target(seed: u64, released: bool) -> Result<[ShardRecord; 3]
             registry.borrow_mut().entries.clear();
         }
         designate(&volume.0, Some(b_host()));
+        crate::failover::takeover::tests::fence_owner(&volume.0);
         let (taken, issued) = third_takes_over_on(&volume, &registry);
         taken.map_err(|refused| {
             format!("B's takeover refused {refused:?} after the commands {issued:?}")

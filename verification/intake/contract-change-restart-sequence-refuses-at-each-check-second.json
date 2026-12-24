@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-restart-sequence-refuses-at-each-check-second",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of restart-sequence-refuses-at-each-check: a foreign holder validated against the reread recorded set takes the lineage arm when it is recorded for another host whose attach is live or whose ended entry the takeover fence marked (VolumeRecord::deposed), and refuses RecordedHolder without a flip when it is recorded for this host or for another host whose ended entry no fence mark stands behind, where it took the lineage arm for every pair recorded for another host.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "restart-sequence-refuses-at-each-check",
+    "reason": "The restart's case a_holder_recorded_for_an_ended_attach_holds_the_lineage_arm asserts the refusal for a holder whose attach a format-2 detach ended, and the planned-handoff and lost-reply cases keep the arm over a live holder and over the mark; the hold fails with its rule taken out."
+  }
+}

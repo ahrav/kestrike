@@ -8,11 +8,11 @@
 //! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
 //! 32-byte tag.
 //!
-//! [`SCHEMA`] 5 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
+//! [`SCHEMA`] 6 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
 //! that, a change to any of them, an appended label included, uses a new schema. The
 //! operator contract, `failover/report/contract.json`, pins the layout, each field's unit and reset identity, the
-//! label tables, the unavailable encodings, the schema-5 field set and sealed fixtures:
+//! label tables, the unavailable encodings, the schema-6 field set and sealed fixtures:
 //!
 //! - `sealed_at_us` is the writer's wall-clock reading in microseconds since the Unix epoch at the seal, or the
 //!   boot's previous stamp when the clock has stepped back below it, so a boot's stamps rise with its sequence. It
@@ -47,6 +47,9 @@
 //!   incarnation and can equal the earlier session's tenure that set `E`, and every other field but its role, phase,
 //!   exit label and recovery part reads null or unavailable, so the entry adds to no counter series. The decoder
 //!   refuses an entry of phase held beside that recovery part and a tenure in any other shape (HELD-RESTART-SHAPE).
+//! - WAITING-TARGET: a waiting standby's entry whose last attempt is a takeover carries the [`held_tenure`] of the
+//!   takeover's target `(g, owner, E)` as its tenure ([`VolumeEntry::waiting_takeover`]). That tenure is the
+//!   predecessor's, the session the takeover would preempt.
 //! - A restart held on a bump that returned `Refusal::Unsent` reports a diagnostic entry with store class
 //!   `refused` ([`VolumeEntry::held_unsent`]), and the decoder applies HELD-RESTART-SHAPE to it.
 //! - `report_age_us` is the authority's Report age on its serving clock. `checkpoint_age_us` counts from this owner
@@ -79,8 +82,11 @@
 //! - CLOSED-LABELS: every label is a byte that selects from a closed table, code 0 naming an absent or unavailable
 //!   value, and the decoder refuses any other byte. The conversions from the owner's withdrawal and refusal causes
 //!   match exhaustively over their top-level variants, so a new top-level cause compiles only with a label or an
-//!   aggregation into one; the registrant, metadata and store-class conversions match the same way. `Report` and
-//!   `Admission` aggregate their inner causes, and the recorded-holder hold, the no-holder hold and a lapsed
+//!   aggregation into one; the registrant, metadata, store-class and clock-class conversions match the same way.
+//!   An entry names a clock class exactly beside the load cause `clock`: one code holds the cause and the class, and
+//!   the encoder writes that cause with no class, and a class beside another cause or none, as the one code the
+//!   decoder refuses. `Report` and `Admission` aggregate their inner causes, and the recorded-holder hold, the
+//!   no-holder hold and a lapsed
 //!   deferral's withdrawal read `recorded-holder`, `unheld` and `unverified` with no flip request; the decoder refuses
 //!   `unverified` beside a flip request or a serving state other than `Withdrawn` or `Closed`. A hold after a deposing status keeps `conflict` or
 //!   `preempt-aborted` with no flip request, which a pending STATUS-REJUDGE and a status withdrawal followed by a
@@ -136,6 +142,7 @@ use crate::failover::records::{
 use crate::failover::retire::{Stale, Target};
 use crate::failover::serving::{self, Cause, Deposing};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
+use crate::storage::portable::ClockReason;
 use crate::storage::store::StoreError;
 use crate::storage::{
     AuthorityRefusal, AuthorityReport, LoadCause, LoadRefusal, MetadataOutcome, Readiness,
@@ -151,13 +158,13 @@ pub use headroom::{
 pub use observed::{Observed, read_defects};
 pub use recovery::{FellBack, RecoveryRefusal, RecoveryStatus};
 
-pub const SCHEMA: u16 = 5;
-pub const READS: (u16, u16) = (5, 6);
+pub const SCHEMA: u16 = 6;
+pub const READS: (u16, u16) = (6, 7);
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
-pub const ENTRY_5: usize = AUTHORITY_LEN + RECOVERY_LEN;
-pub const ENTRY_6: usize = ENTRY_5 + ENDED_EXIT;
+pub const ENTRY_6: usize = AUTHORITY_LEN + RECOVERY_LEN;
+pub const ENTRY_7: usize = ENTRY_6 + ENDED_EXIT;
 pub const ENTRY_LEN: usize = entry_len(SCHEMA);
 const ENDED_EXIT: usize = 1 + 16 + 8 + 1;
 /// Volume, shard, role, `(g, a)`, the volume-state, serving, flags, withdrawal, refusal, enumeration and watermark
@@ -182,7 +189,7 @@ const HOST_LEN: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE;
 pub(crate) const TAG_LEN: usize = 32;
 /// A flag byte, `used` (8) and `limit` (8).
 const GAUGE: usize = 17;
-pub const MAX_LEN: usize = report_len(MAX_ENTRIES, ENTRY_6);
+pub const MAX_LEN: usize = report_len(MAX_ENTRIES, ENTRY_7);
 /// The boots per host a [`Reader`] keeps a high-water for.
 pub const BOOTS: usize = 4;
 const MAGIC: &[u8; 4] = b"HRPT";
@@ -195,15 +202,15 @@ const fn report_len(entries: usize, entry: usize) -> usize {
 
 const fn entry_len(schema: u16) -> usize {
     match schema {
-        5 => ENTRY_5,
-        _ => ENTRY_6,
+        6 => ENTRY_6,
+        _ => ENTRY_7,
     }
 }
 
 const _: () = assert!(
     AUTHORITY_LEN == 189
-        && ENTRY_5 == 509
-        && ENTRY_6 == 535
+        && ENTRY_6 == 509
+        && ENTRY_7 == 535
         && HOST_LEN == 226
         && MAX_LEN == 68_786
 );
@@ -468,6 +475,12 @@ labels! {
 }
 
 labels! {
+    /// The class of the recovery clock's reason for a warm load refused with the cause `Clock`, one label per
+    /// variant of [`ClockReason`].
+    ClockClass, CLOCK_CLASSES, [MissingInput, WriterOrder, Contract, Other]
+}
+
+labels! {
     /// The sequence the last recovery attempt ran: a same-host restart, a takeover, a fresh first acquisition, or
     /// a restart that took the lineage arm and completed through it, or that the arm refused at its full-table check,
     /// its Register, its preempt, its Report #2 command or a Report #2 it refused as unreadable
@@ -493,7 +506,7 @@ labels! {
         HostId, FirstReport, NotHolding, Unobserved, Bump, Preempt, SecondReport, NotSole, Coverage, Stale,
         Restart, Predecessor, TakeOver, Unparsed, Holder, Register, SecondUnparsed, Superseded, Origin, Persist,
         EnrollWrite, EnrollRefused, Acquire, Report, Hold, Write, Read, Activation, Confirm, Named, Fencing,
-        Fence, UnresolvedPage, Release, Retention,
+        Fence, UnresolvedPage, Release, Retention, Unfenced,
     ]
 }
 
@@ -686,7 +699,8 @@ pub struct VolumeEntry {
     /// the owner nor the replacement role.
     pub role: Option<RecordedRole>,
     /// The `(g, a)` of the tenure's session; for a held restart's diagnostic entry ([`VolumeEntry::held_restart`]),
-    /// the [`held_tenure`] of the record the restart read.
+    /// the [`held_tenure`] of the record the restart read; for a waiting standby's takeover entry
+    /// ([`VolumeEntry::waiting_takeover`]), the [`held_tenure`] of its takeover's target.
     pub tenure: Option<(ShardGeneration, ActivatedEpoch)>,
     /// The state of the volume's last read record.
     pub volume_state: Option<VolumeState>,
@@ -735,6 +749,11 @@ pub struct VolumeEntry {
     pub load_refusal: Option<LoadRefusal>,
     /// `load_cause` classifies the refusal recorded in `load_refusal`.
     pub load_cause: Option<LoadCause>,
+    /// The class of the clock's reason beside the cause `Clock`, and `None` beside every other cause and beside
+    /// none. Bits 3, 4 and 7 of the flags byte hold the cause and the class as one code, which has no value for the
+    /// cause `Clock` with no class or for a class beside another cause or none: the encoder refuses both with
+    /// [`ReportError::Flag`].
+    pub clock_class: Option<ClockClass>,
     pub recovery: Recovery,
     /// The owner process's phase.
     pub phase: Option<Phase>,
@@ -1100,6 +1119,17 @@ impl From<&MetadataOutcome> for Metadata {
     }
 }
 
+impl From<ClockReason> for ClockClass {
+    fn from(reason: ClockReason) -> Self {
+        match reason {
+            ClockReason::MissingInput(_) => Self::MissingInput,
+            ClockReason::WriterOrder => Self::WriterOrder,
+            ClockReason::Contract(_) => Self::Contract,
+            ClockReason::Other(_) => Self::Other,
+        }
+    }
+}
+
 impl From<&StoreError> for StoreClass {
     fn from(error: &StoreError) -> Self {
         match error {
@@ -1242,8 +1272,8 @@ const EXITS: &[ExitStatus] = &[
     ExitStatus::Restarting(Restart::TransferUnknown),
     ExitStatus::Overtaken,
 ];
-const EXITS_5: usize = 15;
-const ENDINGS_5: usize = 8;
+const EXITS_6: usize = 15;
+const ENDINGS_6: usize = 8;
 /// The position of `status` in [`EXITS`]. The match names every status with no wildcard arm, so a new status, a
 /// nested one included, compiles only once it has a position, and the assertion below holds each listed status at
 /// its position.
@@ -1294,7 +1324,20 @@ listed! {
 
 const _: () = assert!(
     LOAD_CAUSES.len() == 3,
-    "cause codes 1 to 3 fill bits 3 and 4 of the flags byte; a fourth code would land on the spent bit, bit 5"
+    "the causes hold codes 1 to 3 and the clock's classes codes 3 to 6; a fourth cause would take the code of a class"
+);
+
+/// The first code of the cause `Clock` in the three-bit code that bits 3, 4 and 7 of the flags byte hold, bit 7 its
+/// high bit: 0 is no cause, 1 and 2 are `Saved` and `Limit`, [`CLOCK`] to 6 are the cause `Clock` with the class at
+/// each position of [`CLOCK_CLASSES`], and [`REFUSED`] names no pair.
+const CLOCK: u8 = 3;
+/// The one value of the three-bit code that stands for none of the seven pairs; the decoder refuses it.
+const REFUSED: u8 = 7;
+
+const _: () = assert!(
+    matches!(LOAD_CAUSES[CLOCK as usize - 1], LoadCause::Clock)
+        && CLOCK as usize + CLOCK_CLASSES.len() == REFUSED as usize,
+    "the cause `Clock` with its four classes fills codes 3 to 6, and code 7 stays refused"
 );
 
 /// The code of an optional label: 0 for `None`, else one past its position in `table`, or 255, which no table
@@ -1411,6 +1454,8 @@ pub fn held_tenure(read: Target) -> Option<(ShardGeneration, ActivatedEpoch)> {
 pub struct RefusedLoad {
     pub refusal: LoadRefusal,
     pub cause: Option<LoadCause>,
+    /// The class of the reason the load recorded beside the cause `Clock`; `None` beside every other cause.
+    pub class: Option<ClockClass>,
     pub retention: Option<Retention>,
     pub served: u64,
 }
@@ -1459,6 +1504,7 @@ impl VolumeEntry {
             metadata: None,
             load_refusal: None,
             load_cause: None,
+            clock_class: None,
             recovery: Recovery::UNAVAILABLE,
             phase: None,
             ended: None,
@@ -1518,11 +1564,32 @@ impl VolumeEntry {
         activated && self.recovery.refused_bump_hold() && *self == diagnostic
     }
 
-    /// An entry reports a cold fallback when `load_refusal` and `load_cause` are present and `metadata` is
-    /// `Some(Metadata::Open)`.
+    /// An entry reports a cold fallback when `load_refusal` is present, `load_cause` is a cause the fallback drops
+    /// behind ([`LoadCause::droppable`]) and `metadata` is `Some(Metadata::Open)`.
     pub fn fell_back(&self) -> Option<FellBack> {
         let (refusal, cause) = (self.load_refusal?, self.load_cause?);
-        (self.metadata == Some(Metadata::Open)).then_some(FellBack { refusal, cause })
+        let dropped = cause.droppable() && self.metadata == Some(Metadata::Open);
+        dropped.then_some(FellBack { refusal, cause })
+    }
+
+    /// Whether the entry names a clock class exactly beside the load cause `Clock`, the one pairing the code of
+    /// its flags byte holds. The encoder refuses an entry that fails it, and a seal refuses the whole report for
+    /// one such entry, so [`VolumeEntry::held_load`] and the host agent admit an entry only where this holds.
+    pub fn classed(&self) -> bool {
+        (self.load_cause == Some(LoadCause::Clock)) == self.clock_class.is_some()
+    }
+
+    /// Returns `true` when `tenure` identifies a waiting standby's takeover target (WAITING-TARGET).
+    pub fn waiting_takeover(&self) -> bool {
+        let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
+        let waiting = matches!(
+            self.role,
+            Some(RecordedRole::Standby | RecordedRole::Unrecorded)
+        ) && matches!(self.phase, None | Some(Phase::Standby));
+        activated
+            && waiting
+            && self.serving.is_none()
+            && self.recovery.kind == Some(RecoveryKind::Takeover)
     }
 
     /// Whether this is the final entry of a bring-up held on a refused warm load (HELD-LOAD): role `Owner`, a tenure
@@ -1542,6 +1609,7 @@ impl VolumeEntry {
             metadata: Some(Metadata::Unloadable),
             load_refusal: self.load_refusal,
             load_cause: self.load_cause,
+            clock_class: self.clock_class,
             retention: self.retention,
             recovery: self.recovery,
             served: Some(0),
@@ -1550,25 +1618,42 @@ impl VolumeEntry {
         };
         let bump = self.recovery.unknown_bump_hold() || self.recovery.refused_bump_hold();
         let refused = self.load_refusal.is_some() && !bump;
-        activated && refused && *self == held
+        activated && refused && self.classed() && *self == held
+    }
+
+    fn fits_6(&self) -> bool {
+        let counted = |kept: Retention| {
+            kept.installed.is_some() && kept.omitted.is_some() && kept.expired.is_none()
+        };
+        self.ended_exit.is_none() && self.witness.is_none() && self.retention.is_none_or(counted)
     }
 
     pub(crate) fn folded(self) -> Self {
+        if SCHEMA > 6 {
+            return self;
+        }
         let exit = self.exit.map(|exit| match exit.status {
-            ExitStatus::Overtaken if SCHEMA == 5 => Exit {
+            ExitStatus::Overtaken => Exit {
                 status: ExitStatus::Exited,
                 ..exit
             },
             _ => exit,
         });
-        Self { exit, ..self }
-    }
-
-    fn fits_5(&self) -> bool {
-        let counted = |kept: Retention| {
+        let ended = self.ended.map(|ended| match ended {
+            Ended::RoleChanged | Ended::Takeover => Ended::Rerun,
+            ended => ended,
+        });
+        let counted = |kept: &Retention| {
             kept.installed.is_some() && kept.omitted.is_some() && kept.expired.is_none()
         };
-        self.ended_exit.is_none() && self.witness.is_none() && self.retention.is_none_or(counted)
+        Self {
+            exit,
+            ended,
+            retention: self.retention.filter(counted),
+            ended_exit: None,
+            witness: None,
+            ..self
+        }
     }
 
     /// The entry's fixed encoding in a schema-[`SCHEMA`] report, returned only when [`VolumeEntry::decode`] accepts
@@ -1582,7 +1667,8 @@ impl VolumeEntry {
     }
 
     pub fn encode_as<const N: usize>(&self) -> Result<[u8; N], ReportError> {
-        field(self.witness != Some(false) && (N == ENTRY_6 || self.fits_5()))?;
+        field(self.witness.is_none() || self.retention.is_some())?;
+        field(self.witness != Some(false) && (N == ENTRY_7 || self.fits_6()))?;
         let bytes = entry_bytes(self);
         Self::decode_as(&bytes).map(|_| bytes)
     }
@@ -1618,7 +1704,7 @@ fn entry_bytes<const N: usize>(e: &VolumeEntry) -> [u8; N] {
 /// Writes the bytes of entry `e` over `out`, every byte of it.
 #[inline(always)]
 fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
-    const { assert!(N == ENTRY_5 || N == ENTRY_6) };
+    const { assert!(N == ENTRY_6 || N == ENTRY_7) };
     let mut w = Wire { bytes: out, at: 0 };
     w.put(e.volume.field());
     w.u32(e.shard.get());
@@ -1628,14 +1714,12 @@ fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
     w.u32(a);
     w.label(&STATES, e.volume_state);
     w.label(SERVING, e.serving);
-    let cause = code(LOAD_CAUSES, e.load_cause.as_ref()) << 3;
     w.u8(u8::from(e.withheld)
         | u8::from(e.quarantine) << 1
         | u8::from(e.flip) << 2
-        | cause
+        | cause_bits(e.load_cause, e.clock_class)
         | u8::from(e.spent) << 5
-        | u8::from(e.captures.side_list) << 6
-        | u8::from(N == ENTRY_6 && e.witness == Some(true)) << 7);
+        | u8::from(e.captures.side_list) << 6);
     w.label(WITHDRAWALS, e.withdrawal);
     w.label(REFUSALS, e.refusal);
     w.u8(index(ENUMERATIONS, &e.enumeration));
@@ -1688,7 +1772,7 @@ fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
     ] {
         w.count(time);
     }
-    w.put(retention_bytes::<N>(e.retention.as_ref()));
+    w.put(retention_bytes::<N>(e.retention.as_ref(), e.witness));
     w.gauge(e.suffix.blocks);
     w.count(e.suffix.flush_lag_us);
     w.gauge(e.recovery_io.peak);
@@ -1703,7 +1787,7 @@ fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
     }
     w.count(e.read_defects);
     w.count(e.served);
-    if N == ENTRY_6 {
+    if N == ENTRY_7 {
         let ended = e.ended_exit;
         w.label(EXITS, ended.map(|ended| ended.exit.status));
         w.put(ended.map_or([0; 16], |ended| ended.exit.operation.bytes()));
@@ -1715,6 +1799,19 @@ fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
         w.label(WITHDRAWALS, ended.and_then(|ended| ended.withdrawal));
     }
     debug_assert!(w.at == N, "the fields cover the entry");
+}
+
+/// Bits 3, 4 and 7 of the flags byte: the three-bit code of `cause` and `class`, its low two bits in bits 3 and 4
+/// and its high bit in bit 7. The cause `Clock` with no class and a class beside another cause or none have no
+/// code of their own: each writes [`REFUSED`].
+#[inline(always)]
+fn cause_bits(cause: Option<LoadCause>, class: Option<ClockClass>) -> u8 {
+    let code = match (cause, class) {
+        (Some(LoadCause::Clock), Some(class)) => CLOCK + index(CLOCK_CLASSES, &class),
+        (Some(LoadCause::Clock), None) | (_, Some(_)) => REFUSED,
+        (cause, None) => code(LOAD_CAUSES, cause.as_ref()),
+    };
+    (code & 3) << 3 | (code >> 2) << 7
 }
 
 /// For `Some(value)` at index `i`, bit `i` stores `value` and bit `i + 4` marks the flag as known. `None` encodes both
@@ -1733,7 +1830,10 @@ fn known_flags(flags: [Option<bool>; 4]) -> u8 {
 /// `Some(r)` starts with byte `1`, followed by the `first_damage` code and the big-endian counts; `None` is
 /// [`RETENTION`] zero bytes.
 #[inline(always)]
-fn retention_bytes<const N: usize>(retention: Option<&Retention>) -> [u8; RETENTION] {
+fn retention_bytes<const N: usize>(
+    retention: Option<&Retention>,
+    witness: Option<bool>,
+) -> [u8; RETENTION] {
     let mut out = [0; RETENTION];
     let Some(r) = retention else {
         return out;
@@ -1742,9 +1842,9 @@ fn retention_bytes<const N: usize>(retention: Option<&Retention>) -> [u8; RETENT
         bytes: &mut out,
         at: 0,
     };
-    w.u8(1);
+    w.u8(1 | u8::from(N == ENTRY_7 && witness == Some(true)) << 1);
     w.label(DAMAGES, r.first_damage);
-    if N == ENTRY_6 {
+    if N == ENTRY_7 {
         for count in [r.installed, r.omitted, r.expired] {
             let known = count.and_then(|count| u32::try_from(count).ok());
             w.u32(known.unwrap_or(u32::MAX));
@@ -1840,7 +1940,7 @@ impl Entries for Discard {
 ///
 /// The first failing check in layout order.
 fn decode_body(body: &[u8]) -> Result<HostReport, ReportError> {
-    let mut entries = Vec::with_capacity(MAX_ENTRIES.min(body.len() / ENTRY_5));
+    let mut entries = Vec::with_capacity(MAX_ENTRIES.min(body.len() / ENTRY_6));
     let report = decode(body, &mut entries)?;
     Ok(HostReport { entries, ..report })
 }
@@ -1871,8 +1971,8 @@ fn decode(body: &[u8], entries: &mut impl Entries) -> Result<HostReport, ReportE
         ..take_host(writer, sealed)?
     };
     match schema {
-        5 => take_entries::<ENTRY_5>(rest.as_chunks().0, entries)?,
-        _ => take_entries::<ENTRY_6>(rest.as_chunks().0, entries)?,
+        6 => take_entries::<ENTRY_6>(rest.as_chunks().0, entries)?,
+        _ => take_entries::<ENTRY_7>(rest.as_chunks().0, entries)?,
     }
     Ok(report)
 }
@@ -2115,9 +2215,9 @@ fn take_identity<const N: usize>(e: &[u8; N]) -> Result<VolumeEntry, ReportError
 /// returns at the first failing check, which leaves the fields after it as they were.
 #[inline(always)]
 fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(), ReportError> {
-    const { assert!(N == ENTRY_5 || N == ENTRY_6) };
+    const { assert!(N == ENTRY_6 || N == ENTRY_7) };
     let (exits, endings) = match N {
-        ENTRY_5 => (&EXITS[..EXITS_5], &ENDINGS[..ENDINGS_5]),
+        ENTRY_6 => (&EXITS[..EXITS_6], &ENDINGS[..ENDINGS_6]),
         _ => (EXITS, ENDINGS),
     };
     let mut f = Fields {
@@ -2133,12 +2233,15 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
     let serving = f.label(SERVING)?;
     out.serving = serving;
     let flags = f.u8();
-    let witnessed = flags >> 7 != 0;
-    flag(((N == ENTRY_6) | !witnessed) & (serving.is_some() | (flags & 0x27 == 0)))?;
-    out.witness = witnessed.then_some(true);
-    out.load_cause = match (flags >> 3) & 3 {
-        0 => None,
-        code => Some(LOAD_CAUSES[usize::from(code) - 1]),
+    let cause = (flags >> 3) & 3 | (flags >> 7) << 2;
+    flag((cause != REFUSED) & (serving.is_some() | (flags & 0x27 == 0)))?;
+    (out.load_cause, out.clock_class) = match cause {
+        0 => (None, None),
+        code if code < CLOCK => (Some(LOAD_CAUSES[usize::from(code) - 1]), None),
+        code => (
+            Some(LoadCause::Clock),
+            Some(CLOCK_CLASSES[usize::from(code - CLOCK)]),
+        ),
     };
     out.withheld = flags & 1 != 0;
     out.quarantine = flags & 2 != 0;
@@ -2251,7 +2354,7 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
             & (times.live_us.zip(times.retained_us))
                 .is_none_or(|(live, retained)| live == retained),
     )?;
-    out.retention = take_retention::<N>(&f.bytes())?;
+    (out.retention, out.witness) = take_retention::<N>(&f.bytes())?;
     let suffix = Backlog {
         blocks: f.gauge()?,
         flush_lag_us: f.count()?,
@@ -2277,7 +2380,7 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
     out.invalidations = f.gauge()?;
     out.read_defects = f.count()?;
     out.served = f.count()?;
-    if N == ENTRY_6 {
+    if N == ENTRY_7 {
         let status = f.label(EXITS)?;
         let operation: [u8; 16] = f.bytes();
         let (g, a) = (f.u32(), f.u32());
@@ -2310,13 +2413,15 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
 #[inline(always)]
 fn take_retention<const N: usize>(
     bytes: &[u8; RETENTION],
-) -> Result<Option<Retention>, ReportError> {
+) -> Result<(Option<Retention>, Option<bool>), ReportError> {
     let mut f = Fields { bytes, at: 0 };
-    let present = f.u8();
-    flag(present == 1 || (present == 0 && bytes[1..] == [0; RETENTION - 1]))?;
+    let first = f.u8();
+    let witness = (N == ENTRY_7 && first == 3).then_some(true);
+    let present = u8::from(first == 1 || witness.is_some());
+    flag(present == 1 || (first == 0 && bytes[1..] == [0; RETENTION - 1]))?;
     let first_damage = f.label(DAMAGES)?;
     let (installed, omitted, expired) = match N {
-        ENTRY_5 => (Some(f.u64()), Some(f.u64()), None),
+        ENTRY_6 => (Some(f.u64()), Some(f.u64()), None),
         _ => {
             let counts = [f.u32(), f.u32(), f.u32()];
             flag(f.u32() == 0)?;
@@ -2349,7 +2454,7 @@ fn take_retention<const N: usize>(
         slot_withheld: f.u64(),
     };
     debug_assert!(f.at == RETENTION, "the fields cover the account");
-    Ok((present == 1).then_some(retention))
+    Ok(((present == 1).then_some(retention), witness))
 }
 
 /// The sequence and pacing of one writer's sealed records, and the header and tag they share: a magic, a schema, the
@@ -2610,8 +2715,9 @@ impl Writer {
         // A label its table lacks encodes to code 255, which the decoder refuses, and every other field encodes
         // without loss, so a body the decoder accepts decodes to the report it encodes.
         decode(&bytes, &mut Discard).map_err(SealError::Field)?;
-        let carried = ENTRY_LEN == ENTRY_6 || entries.iter().all(VolumeEntry::fits_5);
-        let stated = entries.iter().all(|e| e.witness != Some(false));
+        let carried = ENTRY_LEN == ENTRY_7 || entries.iter().all(VolumeEntry::fits_6);
+        let stated = (entries.iter())
+            .all(|e| e.witness != Some(false) && (e.witness.is_none() || e.retention.is_some()));
         field(carried && stated).map_err(SealError::Field)?;
         let host = self.envelope.id.host;
         self.carried = (entries.iter())
