@@ -4945,15 +4945,13 @@ fn the_build_s_first_program_starts_with_no_caller_variable() {
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let recorder = tree.at("recorder");
     let record = tree.at("env.start");
-    fs::write(
+    script(
         &recorder,
-        format!(
+        &format!(
             "#!/bin/sh\n/usr/bin/cat /proc/self/environ > '{}'\nexec /usr/bin/env \"$@\"\n",
             record.display()
         ),
-    )
-    .expect("the recorder is written");
-    fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).expect("the mode is set");
+    );
     let start = "/usr/bin/env -i \"${fields[@]}\"";
     let recorded = format!("'{}' -i \"${{fields[@]}}\"", recorder.display());
     patch(&tree, "the recorder", start, &recorded, 2);
