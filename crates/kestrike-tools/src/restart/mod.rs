@@ -918,6 +918,8 @@ fn red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its
         launcher.env(CAPTURE, "1");
         if unterminated {
             launcher.env(UNTERMINATED, "1");
+        } else {
+            launcher.env_remove(UNTERMINATED);
         }
         let (stdout, _, report) = rerun_failed(launcher, module_path!(), NAME, START);
         assert!(
@@ -936,6 +938,16 @@ fn red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its
             );
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_uncaptured_child_case_passes_where_its_environment_sets_the_unterminated_arm_s_variable() {
+    passes_under(
+        module_path!(),
+        "red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line",
+        &["KESTRIKE_RESTART_UNCAPTURED_UNTERMINATED=1"],
+    );
 }
 
 /// The case fails where `rerun` started it and passes where libtest did: `rerun`'s message for the
