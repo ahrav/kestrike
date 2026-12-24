@@ -2110,6 +2110,8 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
         .collect();
     let (recorded, converted) = (encoded3(&marks, 80), encoded3(&unobserved, 70));
     let observed = encoded3(&marks, 70);
+    let mut excess = marks.clone();
+    excess[1].2 = Observed::Unnamed(2, u32::MAX);
     let mut torn = recorded.clone();
     torn[WIDE + 20] ^= 1;
     let mut later = recorded.clone();
@@ -2149,6 +2151,12 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
             "seventy slots beside the format 2 log of these marks in seventy-two slots",
             converted,
             watermark(&marks).encoded(72),
+            false,
+        ),
+        (
+            "a record's table whose observation holds more attempts than a shard record can",
+            encoded3(&excess, 80),
+            watermark(earlier).encode().unwrap(),
             false,
         ),
         (

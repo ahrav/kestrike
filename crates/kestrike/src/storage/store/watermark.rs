@@ -863,10 +863,12 @@ impl Staged {
         }
         let recorded = slots == staged.doubled();
         let observed = staged.marks.values().any(|mark| mark.seen.0.is_some());
-        // A conversion writes `None` for every observation.
+        let excess = |mark: &Mark| matches!(mark.seen.0, Some(Seen::Unnamed(_, attempts)) if attempts > ATTEMPTS_MAX);
+        // A conversion writes `None` for every observation. Each `Seen::Unnamed` observation in a record carries
+        // a shard record's attempt count, at most `ATTEMPTS_MAX`.
         let laid = match version == FORMAT {
             true => staged.encodes(slots, bytes),
-            false => recorded || !observed,
+            false => (recorded || !observed) && !staged.marks.values().any(excess),
         };
         if !laid {
             return Self::Unproved;
