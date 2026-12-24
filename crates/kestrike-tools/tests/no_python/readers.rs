@@ -746,15 +746,15 @@ const TIGHT: usize = 120 << 20;
 /// which the tool and its Git children start. `GLIBC_TUNABLES` and each name that opens with
 /// `MALLOC_`: an arena bound in `GLIBC_TUNABLES` overrides `MALLOC_ARENA_MAX`. `RUST_MIN_STACK`:
 /// it sizes the stack of each thread the tool starts. `LD_PRELOAD`, `LD_DEBUG` and `SHELLOPTS`:
-/// under them a preloaded library, the loader and the shell write lines of their own to
+/// under them a preloaded library, the loader or the shell can write lines of their own to
 /// standard error. Other settings of the host still reach the tool.
 ///
 /// Where glibc may make more than one arena, it can give an allocating thread an arena of its
 /// own. On a 64-bit host, as read with glibc 2.34, it asks for 128 MiB with no access, which
 /// `L` refuses, and then for 64 MiB, which `L` grants while the tool holds 57,344 KiB or less.
 /// glibc unmaps those 64 MiB again unless they start at a multiple of 64 MiB. A dev-profile
-/// build for aarch64 held about 55 MiB when they were granted, in the reading of the aarch64
-/// figures above, so less than one thread's stack remained while they stood. A stack that the
+/// build for aarch64 held about 55 MiB when its first thread started, read at the same head as the
+/// aarch64 figures above, so less than a thread's stack remained while they stood. A stack that the
 /// tool asks for in that time is refused, and the tool then ends with another sentence before
 /// it reads the blob. Where `L` refuses the 64 MiB as well, or glibc unmaps them before the
 /// tool asks for a stack, the tool reaches the blob.
