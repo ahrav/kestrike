@@ -698,3 +698,33 @@ fn the_line_of_a_probe_that_is_not_refused_holds_both_streams_as_a_receipt_keeps
     let cause = text(&ran.stderr);
     assert!(cause.contains(r"'probed\nstand-in: denied\n'"), "{cause}");
 }
+
+/// The file the watching identity makes where the fence's receipt stands as it starts.
+const STOOD: &str = "receipt.stood";
+
+/// The earlier receipt is gone when the first command starts, and not only behind the commands.
+/// The identity stand-in makes the file [`ASKED`] and, where the fence's receipt stands as it
+/// starts, the file [`STOOD`]. Behind a run over a receipt of an earlier attempt the first file
+/// stands and the second is absent: a tool that removes the earlier receipt at its endings,
+/// behind the commands, starts the identity over it. In the control the case starts the
+/// stand-in itself over the receipt the tool wrote, and the stand-in makes the second file.
+#[test]
+fn the_earlier_receipt_is_gone_when_the_identity_starts() {
+    let tree = tree("/bin/sh  watching.sh", REFUSED, EXPECT);
+    let script = format!(": > {ASKED}\n[ -e {PLACE} ] && : > {STOOD}\necho 'unix user stand-in'\n");
+    stand_in(&tree.0, "watching.sh", &script);
+    earlier(&tree.0);
+    assert_eq!(probed(&tree.0, FENCE).status.code(), Some(0));
+    assert!(tree.0.join(ASKED).exists(), "the identity started");
+    assert!(
+        !tree.0.join(STOOD).exists(),
+        "the identity started over the earlier receipt"
+    );
+    let mut control = Command::new("/bin/sh");
+    control.arg("watching.sh").current_dir(&tree.0);
+    assert!(bounded(control, RUN).status.success());
+    assert!(
+        tree.0.join(STOOD).exists(),
+        "the stand-in makes its file over a receipt that stands"
+    );
+}
