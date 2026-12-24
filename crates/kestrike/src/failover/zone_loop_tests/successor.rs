@@ -544,3 +544,32 @@ fn an_enrolled_successor_that_seals_no_wait_entry_holds_no_in_flight_unit() {
     assert!(kinds(&survey).contains(&("designate", successor)));
     assert_eq!(named, Some(successor));
 }
+
+#[test]
+fn a_standby_whose_process_never_starts_beside_an_owner_that_is_gone_or_seals_no_report_reads_protected()
+ {
+    for gone in [true, false] {
+        let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
+        let waits = (1..=6).map(|number| (number, 1));
+        cell.fixture.stopped.extend(waits);
+        cell.run_until(80, Cell::designated);
+        let record = cell.shard(1);
+        let standby = record.standby.unwrap();
+        match gone {
+            true => cell.lose(record.owner.get()),
+            false => cell.silent.push(record.owner.get()),
+        }
+        for at in 0..60 {
+            let (survey, named, slot) = tick(&mut cell);
+            assert_eq!(state_of(survey.plan(), 1), PROTECTED, "{gone}: tick {at}");
+            assert_eq!(
+                (kinds(&survey), named, slot),
+                (vec![], Some(standby), Some(standby)),
+                "{gone}: tick {at}"
+            );
+            let row = &survey.status().shards[0];
+            assert_eq!((row.overdue, cell.shard(1).owner), (false, record.owner));
+        }
+    }
+}
