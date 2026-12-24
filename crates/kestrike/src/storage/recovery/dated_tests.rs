@@ -931,15 +931,19 @@ fn a_suffix_of_the_checkpoint_s_session_with_no_block_written_leaves_the_checkpo
 }
 
 #[test]
-fn a_closed_suffix_gives_its_session_a_stamp_only_where_the_replay_reads_its_first_block() {
+fn a_suffix_closed_at_its_start_gives_its_session_no_stamp_and_a_floor_at_or_below_that_session_admits_none()
+ {
     let write = BlockWrite::Atomic;
     let rows = mixed(41);
     let stamp = stamped(SESSION);
     let units = dated_slot(write, checkpoint(CAPTURE), &rows, Some(&stamp));
     let (closed, last, own) = (READER, READER + 2, READER + 4);
     let insert = |slot: usize, session: u64| live_entry(slot, session, LIVE);
-    let written = |session: u64, lsn: u64, slot: usize| {
-        let bodies = [stamp_record(&stamp), dated_insert(&insert(slot, session))];
+    let written = |session: u64, since: u64, lsn: u64, slot: usize| {
+        let bodies = [
+            stamp_record(&stamped(since)),
+            dated_insert(&insert(slot, session)),
+        ];
         let first = Block {
             shard: shard(),
             session,
@@ -947,12 +951,22 @@ fn a_closed_suffix_gives_its_session_a_stamp_only_where_the_replay_reads_its_fir
         };
         packed_bodies(write, first, &bodies)
     };
-    let mut blocks = written(closed, 0, 700);
-    let end = blocks.len() as u64;
-    let followed = written(last, end, 701);
-    blocks.extend(followed.iter().cloned());
-    let total = blocks.len() as u64;
-    for (what, certified) in [("closed at its start", 0), ("closed above its blocks", end)] {
+    let below = written(closed, SESSION, 0, 700);
+    let end = below.len() as u64;
+    for (what, certified, since, restored) in [
+        ("closed at its start", 0, SESSION, [false; 3]),
+        (
+            "closed at its start below the floor",
+            0,
+            last,
+            [false, false, true],
+        ),
+        ("closed above its blocks", end, SESSION, [true; 3]),
+    ] {
+        let followed = written(last, since, end, 701);
+        let mut blocks = below.clone();
+        blocks.extend(followed.iter().cloned());
+        let total = blocks.len() as u64;
         let ancestry = [
             Suffix {
                 session: closed,
@@ -970,7 +984,6 @@ fn a_closed_suffix_gives_its_session_a_stamp_only_where_the_replay_reads_its_fir
         let mut decode = decoding(write, (checkpoint(CAPTURE), units.len()), own, &ancestry);
         let read = certified == end;
         if read {
-            let below: Blocks = blocks[..end as usize].to_vec();
             feed(&mut decode, 0, &below);
         }
         feed(&mut decode, end, &followed);
@@ -983,10 +996,10 @@ fn a_closed_suffix_gives_its_session_a_stamp_only_where_the_replay_reads_its_fir
         let expected: &[u64] = if read { &[] } else { &[0] };
         assert_eq!(stops, expected, "{what}");
         let rule = BootRule::of(own, Some(&here()), &slot.writers);
-        assert!(rule.covers(&slot.writers), "{what}");
+        assert_eq!(rule.covers(&slot.writers), read, "{what}");
         assert_eq!(
             [SESSION, closed, last].map(|session| rule.restores(session)),
-            [true, read, true],
+            restored,
             "{what}"
         );
         let mut all = rows.clone();

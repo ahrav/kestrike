@@ -2542,7 +2542,7 @@ pub struct SlotDecode {
 #[derive(Debug)]
 struct Stamps {
     checkpoint: (u64, StampRead),
-    /// Each row holds a replayed suffix's session, `suffix.start` when the replay range starts there, and the boot stamps read from that block.
+    /// Each row holds a suffix's session, `suffix.start` when a nonempty replay range starts there, and the boot stamps read from that block.
     suffixes: [(u64, Option<u64>, StampRead); MAX_CHAIN],
     len: usize,
     past: bool,
@@ -2583,10 +2583,11 @@ impl Stamps {
             past: false,
         };
         for (suffix, range) in ancestry.iter().zip(replayed(ancestry, cut, prefix)) {
-            if range.is_empty() {
+            if range.is_empty() && suffix.session <= checkpoint {
                 continue;
             }
-            let first = (range.start == suffix.start).then_some(suffix.start);
+            let read = !range.is_empty() && range.start == suffix.start;
+            let first = read.then_some(suffix.start);
             match stamps.suffixes.get_mut(stamps.len) {
                 Some(row) => {
                     *row = (suffix.session, first, StampRead::Unread);
