@@ -135,7 +135,21 @@ fn a_future_expiry_under_a_pending_record_fence_is_held_to_the_authority_s_sampl
 #[test]
 fn a_future_expiry_with_no_fence_reads_the_driver_s_single_reach_statement_once() {
     use crate::failover::serving::{Event, State as Serving};
-    for ends_behind_read in [true, false] {
+    struct EndsReach(crate::storage::device::sim::SimControl);
+    impl crate::storage::ServingClock for EndsReach {
+        fn now_us(&self) -> Option<u64> {
+            self.0.end_single_reach();
+            Some(0)
+        }
+    }
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Ends {
+        BehindRead,
+        InsidePass,
+        Ahead,
+    }
+    for ends in [Ends::BehindRead, Ends::InsidePass, Ends::Ahead] {
+        let ends_behind_read = ends == Ends::BehindRead;
         let (arena, storage) = (super::gate_fixture::arena(), super::gate_fixture::storage());
         let (mut volume, control, registry) =
             super::gate_fixture::attach_reserving(&storage, &arena, ServingAuthority::fixture());
@@ -153,9 +167,12 @@ fn a_future_expiry_with_no_fence_reads_the_driver_s_single_reach_statement_once(
             (Serving::PreBoundary, None, true, true),
             "premise: before the crossing with no pending fence, the driver's statement is the basis"
         );
-        match ends_behind_read {
-            true => registry.borrow_mut().reach_ends_behind_read = Some(control.clone()),
-            false => control.end_single_reach(),
+        match ends {
+            Ends::BehindRead => {
+                registry.borrow_mut().reach_ends_behind_read = Some(control.clone());
+            }
+            Ends::InsidePass => volume.set_serving_clock(Box::new(EndsReach(control.clone()))),
+            Ends::Ahead => control.end_single_reach(),
         }
         let reads = control.statement_reads();
         volume.authority_event(Event::Expire { now: u64::MAX });
@@ -165,8 +182,14 @@ fn a_future_expiry_with_no_fence_reads_the_driver_s_single_reach_statement_once(
         assert_eq!(
             (control.statement_reads() - reads, expired),
             (1, Some(if ends_behind_read { own } else { u64::MAX })),
-            "{ends_behind_read}: one read of the statement decides the basis: a statement that stood at that read \
-             holds the expiry to the own sample {own}, and one that had ended keeps the stamp as the recorded close"
+            "{ends:?}: one read of the statement, behind the deadline pass, decides the basis: a statement that \
+             stood at that read holds the expiry to the own sample {own}, and one that had ended, ahead of the \
+             dispatch or inside the pass, keeps the stamp as the recorded close"
+        );
+        assert!(
+            volume.table.single_reach().is_none()
+                && registry.borrow().reach_ends_behind_read.is_none(),
+            "{ends:?}: the statement ended in each arm, behind the counted read where the fixture ends it there"
         );
     }
 }
