@@ -205,12 +205,12 @@ fn the_identity_stands_on_a_shared_record_and_under_a_committed_label_the_roots_
 
 type Volume = fn() -> (Shared, Media);
 
-pub(crate) type Brought<'s, 'a, 'm> = BringUp<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>;
+pub(super) type Brought<'s, 'a, 'm> = BringUp<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>;
 
 /// One restart of the fixtures' first host over `world` and its bring-up. `then` takes the bring-up's result, the
 /// read the tenure named, the bring-up's storage, and the checkpoint the tenure's warm source named, which the
 /// fixture reads ahead of the bring-up as `incarnate` does: the value a caller hands the fallback.
-pub(crate) fn incarnation<R>(
+pub(super) fn incarnation<R>(
     world: (&Shared, &Control, &Media),
     then: impl FnOnce(
         &mut Brought<'_, '_, '_>,

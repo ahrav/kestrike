@@ -39,7 +39,7 @@
 //! form the case wrote ahead of that member, is taken for its rows: each of its page members states one fixed
 //! reason in the failed form, the reader's `STATELESS`, no part of it holds `page_look`, and no page value
 //! and no look of the file stands in the record. The volume's member of such a file, and of no other, holds
-//! `page_lines` with the word `first-unit-form`, between its `header` and its `parts`. A part also holds
+//! `page_lines` with the word `stateless`, between its `header` and its `parts`. A part also holds
 //! `page_look` where the samples file holds a look ahead of that part's open reading, and nowhere else: the
 //! member is copied from the file's line, `at_us`, the case's clock behind the look, and `command`, `ended`
 //! or `not ended`, and the record derives nothing of it. The case's rule stands apart from the member: behind
@@ -379,7 +379,7 @@ fn file(raw: &Raw, workload: &Workload, given: &Given) -> String {
     }
     // A volume's file whose failed page lines hold no state names its form: its parts state no reading.
     let form = match raw.stateless() {
-        true => ",\"page_lines\":\"first-unit-form\"",
+        true => ",\"page_lines\":\"stateless\"",
         false => "",
     };
     format!(

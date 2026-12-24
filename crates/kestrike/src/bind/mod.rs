@@ -277,7 +277,7 @@ mod group_hardware_tests;
 mod guest_tests;
 mod held_directory;
 #[cfg(test)]
-mod held_directory_tests;
+pub(crate) mod held_directory_tests;
 #[cfg(test)]
 mod held_sysfs_tests;
 mod host;
@@ -415,9 +415,12 @@ pub use binder::{
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
-pub(crate) use held_directory::{HeldDirectory, OPEN_RETRIES, Place};
+pub use held_directory::reaches_held;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use held_directory::reopened_regular;
+pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
 #[cfg(test)]
-pub(crate) use held_directory::{INTERRUPTED, UNREPORTED};
+pub(crate) use held_directory::{INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;

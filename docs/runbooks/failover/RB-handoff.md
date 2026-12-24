@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -35,6 +35,45 @@
   write is the point of no return.**
 - The target activates only through its own restart's acknowledged bump, at `E + 2`, and serves warm. The
   ordinary enrollment path then designates a new standby for the shard; this procedure has no standby step.
+  The planner counts the former owner for that role from its first accepted report whose entry for the volume
+  reads no standing serving machine, `entries.serving` `withdrawn` or `closed` or no serving state (DEPOSED-WAITS
+  in `failover/zone_loop/plan.rs`). The owner withdraws in the turn of its transfer write, so the report it
+  seals behind that turn reads `withdrawn` or `closed`, or holds no entry of the shard once its process has
+  ended. The planner counts the former owner on each of the three. It counts it from the first such report
+  whose advance counts for the first survey that reads the record's present tenure (`Zone::undated`): an
+  advance the loop stamps in that survey, or one behind it that follows a read of the owner's report source
+  that answered at or behind that survey, with a report, with the same report again or with no publication.
+  The present tenure is the transfer's, the new owner at `E + 1`, until a survey reads the target's bump to
+  `E + 2`, and the bump's from then on. The planner dates a former owner against that survey also where the
+  shard's exposure clock stood open ahead of the transfer.
+  So a former
+  owner whose agent sealed a report since the record's last change of owner or attempt is counted on the
+  first survey that reads that change where the loop accepts the
+  report in it; where the loop first reads the report later, with no answered read of the owner's report
+  source since that survey, the planner counts the owner from its next advance behind an answered read.
+  `status.json` shows no host's last advance, so no document shows that comparison. Read the former owner's
+  own report twice instead: note its `writer.boot` and `sequence` once the shard record shows the new owner at
+  its present attempt, and again after the target's bump to `E + 2`,
+  and count the former owner once a later report of the same `writer.boot` carries a `sequence` higher by
+  two. That count is an estimate, since the loop reads a host's latest publication alone and can pass over
+  the first of the two. The shard record's standby naming the former owner proves that the planner counted
+  it. A census entry naming it proves that a reservation exists, which another writer can have made, and
+  shows this loop's count only where the entry stands at the shard record's target and the shard row reads
+  `Enrolling` with no blocker.
+  On a tick that still holds an earlier
+  report, where no census entry of the shard names the former owner, the planner reserves another host that
+  passes its filters, and with no other live, active host the
+  shard row reads `NoCandidate` with `NoEligibleHost` until the later report arrives; where another host fails
+  a later filter the row carries that filter's blocker, `Placement`, `DeviceFailureHold`, `PerHostCap`,
+  `ControlPlaneUnavailable`, `NoEligibleHost`, `Headroom`, or `Closed` with `AttachClosed`. A census entry
+  that names the former owner keeps its place on such a tick, until the later report arrives or the planner
+  moves the entry from the host, as it does once the host reads `Lost`. At the shard record's
+  target the entry takes no step (`Zone::enroll`): the shard row reads
+  `Enrolling`, with `NoEligibleHost` where no earlier blocker of the plan stands. At an earlier target, which
+  an owner bump leaves, the entry fixes the shard's start to the former owner (`Zone::incumbent`), and the row
+  reads `NoCandidate` with `NoEligibleHost` whatever other hosts pass. Where the volume record
+  closes the former owner's attach the row reads `Closed` with `AttachClosed`, and on a full volume the
+  capacity end for its new attach waits (`Zone::crowded`).
 - A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) names no standby, since its
   record decodes only without one: it is retained by the volume-loss decision, given no standby need by
   `standbys::need` and refused by the flip with `SingleReach`, so it has no handoff target, and the loop ends,
@@ -197,7 +236,7 @@
   retired or deleted, or that step's two reads show the end of the
   attachment of the owner host and of the target, start again at step 1, under a fresh lock and read, while the
   escalation stands as that step states. An entry that only leaves the reports ends no naming, and the gate
-  refuses the handoff again. The admitted target reads `draining`
+  refuses the handoff again. The retired or deleted reading has one exception: where the gate holds an unreleased action bound to that volume on the omitted shard and no fresh report lists that shard's volume in a state that may hold a role, the reading ends the name and starts the third cause's refusal of every handoff and restart of the zone ([RB-wave](RB-wave.md) step 4), so start again only once that cause has ended. A fresh entry that may hold a role keeps the pair named, and the named-volume checks still decide the handoff. The admitted target reads `draining`
   in `{directory_file}`, read under the same lock: the handoff gives a drained host a new role. Its action stands in
   the gate, and only an approved `Abandon` releases it, whose target proof for a live host reads
   `TBD - BLOCKS EXECUTION` ([RB-wave](RB-wave.md) step 7): escalate to `{escalation_owner}`, and move the shard off
@@ -371,7 +410,12 @@
   check refuses. Read the shard record first, against the owner, the `(g, E)` and the standby step 2's action
   was admitted at: the gate refuses the retry `moved` ahead of its other checks where the record names another
   owner, tenure or standby (`Gate::retry`), and that case goes to [RB-wave](RB-wave.md) step 4's `moved` and
-  not to this route. Where the record stands as admitted and both reads hold: the action stays unreleased and
+  not to this route. Then make a third read: a shard-record read issued after the read of the gate's record
+  names step 2's owner at its `(g, E)` with its target as standby, and a record that names another owner,
+  another `(g, E)` or another standby goes to
+  [RB-wave](RB-wave.md) step 4's `moved`; a change of another field moves nothing, and a record that cannot be
+  read is no proof of a move.
+  Where the record stands as admitted and both reads hold: the action stays unreleased and
   the gate checks its retry again on each tick on which it reaches the retry, no new `Handoff` is sent, the
   retry's id below applies once the
   gate admits the retry, and the reports are read and escalated as [RB-wave](RB-wave.md) step 4 states for
