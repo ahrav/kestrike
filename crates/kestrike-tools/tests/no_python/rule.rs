@@ -710,6 +710,39 @@ fn a_start_names_the_interpreter_by_a_literal_or_by_a_constant_of_its_source() {
     assert_eq!(launched(other), [] as [&str; 0]);
 }
 
+/// A constant's type may be spelled by a macro's call in braces, and its value stands behind
+/// that group. The first source starts the interpreter by such a constant, and the second
+/// holds one whose value is the interpreter's absolute path, behind a group that holds a `=`
+/// and a `;` of its own: each line is written by hand, and with `git` as the first value the
+/// start draws none. A reader that ends the search for a constant's value at the first brace
+/// passes both. The last two sources start nothing that they show: the brace behind a
+/// function's never type, and the one behind a generic parameter of a constant's kind, open a
+/// body and no type, so the static behind the body gives the parameter `N` no value. A reader
+/// that passes each group in braces, or each one behind a `!`, takes `N` for a constant that
+/// names the interpreter and refuses them.
+#[test]
+fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_braces_spells() {
+    let start = "    Command::new(P);";
+    let typed = |value: &str| {
+        format!("const P: ty! {{ &str }} = \"{value}\";\n\nfn run() {{\n{start}\n}}\n")
+    };
+    assert_eq!(launched(&typed("python3")), [start]);
+    assert_eq!(launched(&typed("git")), [] as [&str; 0]);
+    let held = "static HOST: path! { = \"git\"; } = \"/usr/bin/python3\";";
+    assert_eq!(launched(&format!("{held}\n")), [held]);
+    let named = "static NAME: &str = \"python3\";\n\nfn run() {\n    Command::new(N);\n}\n";
+    for body in [
+        "fn stop<const N: usize>() -> ! {\n    loop {}\n}\n",
+        "fn count<const N: usize>() {\n    let _ = N;\n}\n",
+    ] {
+        assert_eq!(
+            launched(&format!("{body}{named}")),
+            [] as [&str; 0],
+            "{body}"
+        );
+    }
+}
+
 #[test]
 fn a_script_s_text_names_the_interpreter_behind_an_exec_by_its_absolute_path() {
     for literal in [

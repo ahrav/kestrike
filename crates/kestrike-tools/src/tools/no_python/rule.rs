@@ -567,7 +567,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   alone or as the last part of a path, or a constant or static of this source whose value is
 ///   such a literal, named alone or by a path. A start by a constant is refused where any
 ///   constant or static of this source under that name holds the interpreter's name, whatever
-///   path names it: module paths do not tell two constants apart. A name that a `use` renames
+///   path names it: module paths do not tell two constants apart. A constant's value is read
+///   behind a type that a macro's call in braces spells, a word, `!` and the group; a brace
+///   of another kind in the type, as that of a const argument in `Name<{ N }>`, ends the
+///   search for the value, and a start by such a constant passes. A name that a `use` renames
 ///   with `as` counts as the name it was brought from, also where the path of the `use` holds
 ///   a repetition of a macro's text, `$(..)` with a separator of one piece that is no
 ///   bracket, of `::` or none, and its mark: a rename inside it or behind it counts where the
@@ -828,22 +831,39 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 };
                 // A declaration has a `:` behind its name, which the `const` of a raw pointer's
                 // type has not. The value stands behind the first `=` outside a bracketed type,
-                // where no `;` and no `{` comes first.
-                let mut depth = 0_usize;
-                let ends = |(_, piece): &(usize, Piece<'_>)| {
-                    match piece {
-                        Piece::Mark(b'[') => depth += 1,
-                        Piece::Mark(b']') => depth = depth.saturating_sub(1),
-                        Piece::Mark(b'=' | b';' | b'{') => return depth == 0,
+                // where no `;` and no `{` comes first. A `{` directly behind a word and a `!`
+                // opens the group of a macro's call, which spells a type as any other does: the
+                // search goes on behind the `}` that closes the group, and finds no value
+                // where none closes it.
+                if !mark(name + 1, b':') {
+                    continue;
+                }
+                let (mut depth, mut end) = (0_usize, name);
+                let equals = loop {
+                    let called = depth == 0
+                        && mark(end - 1, b'!')
+                        && matches!(at(end - 2), Some(Piece::Word(_)));
+                    match at(end) {
+                        None => break None,
+                        Some(Piece::Mark(b'[')) => depth += 1,
+                        Some(Piece::Mark(b']')) => depth = depth.saturating_sub(1),
+                        Some(Piece::Mark(b'{')) if called => {
+                            let Some(behind) = group(&mut groups, &mut room, end, true)? else {
+                                break None;
+                            };
+                            end = behind;
+                            continue;
+                        }
+                        Some(Piece::Mark(b'=' | b';' | b'{')) if depth == 0 => break Some(end),
                         _ => {}
                     }
-                    false
+                    end += 1;
                 };
-                let Some(equals) = pieces[name..].iter().position(ends) else {
+                let Some(equals) = equals else {
                     continue;
                 };
-                let value = name + equals + 1;
-                if !mark(name + 1, b':') || !mark(value - 1, b'=') {
+                let value = equals + 1;
+                if !mark(equals, b'=') {
                     continue;
                 }
                 let literal = text(value).filter(|_| mark(value + 1, b';'));
