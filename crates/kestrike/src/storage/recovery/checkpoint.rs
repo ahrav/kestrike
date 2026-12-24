@@ -2139,8 +2139,7 @@ impl ReplayJob {
 
     fn judged(&self, report: &SuffixReport, checked: &[(u64, u64)]) -> BTreeSet<u64> {
         let holes = report.damage.iter().chain(&report.tails);
-        let holes =
-            holes.filter(|hole| !matches!(hole.cause, BlockHole::Unread | BlockHole::Closed));
+        let holes = holes.filter(|hole| hole.cause != BlockHole::Unread);
         let ranges = checked.iter().flat_map(|&(from, at)| from..=at);
         let rested = (holes.map(|hole| hole.lsn))
             .chain(report.other.iter().copied())

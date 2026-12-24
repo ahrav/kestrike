@@ -2485,6 +2485,34 @@ fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end
     );
 }
 
+#[test]
+fn a_suffix_is_closed_by_a_suffix_of_another_session_at_any_distance_behind_it() {
+    let (a, b) = (SESSION - 2, SESSION);
+    let rows: [([u64; 3], [bool; 3]); 3] = [
+        ([a, a, b], [true, true, false]),
+        ([a, b, b], [true, false, false]),
+        ([a, a, a], [false, false, false]),
+    ];
+    for (sessions, expected) in rows {
+        let chain: Vec<Suffix> = (0u64..)
+            .zip(sessions)
+            .map(|(at, session)| Suffix {
+                session,
+                start: 2 * at,
+                certified: 2 * at,
+                end: 2 * at + 2,
+            })
+            .collect();
+        let found: Vec<bool> = (0..chain.len())
+            .map(|level| closed(&chain, level))
+            .collect();
+        assert_eq!(
+            found, expected,
+            "sessions {sessions:?}: a suffix is closed exactly where a later suffix is of another session"
+        );
+    }
+}
+
 /// Pins what the replay does with a whole REMOVE that no correct writer produces: one in an earlier tenure's suffix
 /// whose identity carries a later tenure's session. Tenure A's suffix holds the REMOVE of X, whose identity carries the
 /// session of tenure B, the reader's; B's suffix holds the INSERT of X, whose expiry pair is present and well-formed;
