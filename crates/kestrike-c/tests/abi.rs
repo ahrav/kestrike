@@ -103,34 +103,43 @@ fn rows(table: &str) -> Result<Vec<Row>, String> {
     Ok(rows)
 }
 
-/// The width of the member that `read` borrows from its record: the member's
-/// own, with no type named beside it.
-fn width<Record, Member>(_: fn(&Record) -> &Member) -> usize {
-    size_of::<Member>()
+/// The width of the member that `read` borrows from its record and the
+/// header's spelling of its type: the member's own, with no type named
+/// beside it.
+fn own<Record, Member: Spelled>(_: fn(&Record) -> &Member) -> (usize, String) {
+    (size_of::<Member>(), Member::spelled())
 }
 
 /// Adds to `$rows` the row of the Rust record `$record` under its struct's
-/// name in the header, and behind it a row for each member named. The
-/// pattern names every member and no rest, so a later member of the record
-/// stops the build here until its row stands.
+/// name in the header, and behind it a row for each member named; and, to
+/// its second list, the record with each member's type and name as the
+/// header spells them. The pattern names every member and no rest, so a
+/// later member of the record stops the build here until its row stands.
 macro_rules! record {
     ($rows:ident, $name:literal, $record:path: $($member:ident)*) => {
         let _ = |$record { $($member: _),* }: $record| {};
         let sized = (size_of::<$record>(), align_of::<$record>());
-        $rows.push(($name.to_owned(), None, sized.0, sized.1));
+        $rows.0.push(($name.to_owned(), None, sized.0, sized.1));
+        let mut typed = Vec::new();
         $(
-            let member = Some(stringify!($member).to_owned());
+            let member = stringify!($member);
             let placed = offset_of!($record, $member);
-            let wide = width(|record: &$record| &record.$member);
-            $rows.push(($name.to_owned(), member, placed, wide));
+            let (wide, kind) = own(|record: &$record| &record.$member);
+            $rows.0.push(($name.to_owned(), Some(member.to_owned()), placed, wide));
+            typed.push(format!("{kind} {member}"));
         )*
+        $rows.1.push(($name.to_owned(), typed));
     };
 }
 
+/// The structs of the header, each with its members in order.
+type Structs = Vec<(String, Vec<String>)>;
+
 /// The layout of every record of the boundary, as this build's Rust lays it
-/// out, in the header's order.
-fn rust() -> Vec<Row> {
-    let mut rows: Vec<Row> = Vec::new();
+/// out, in the header's order; and the records with each member's type and
+/// name, as the header spells the Rust member's type.
+fn rust() -> (Vec<Row>, Structs) {
+    let mut rows: (Vec<Row>, Structs) = Default::default();
     record!(rows, "kestrike_pool", boundary::Pool: kind count buffer_len);
     record!(rows, "kestrike_peer", boundary::Peer: address port);
     record!(rows, "kestrike_client", boundary::Client:
@@ -214,34 +223,39 @@ fn header() -> String {
     fs::read_to_string(include().join("kestrike.h")).expect("the header")
 }
 
-/// The name of the member `text` declares, where it is of the one closed
-/// form: a type's one word, `const` ahead of it or not, and a name, which a
-/// `*` may stand ahead of and a count in brackets behind.
+/// The type and the name of the member `text` declares, as `<type> <name>`,
+/// where it is of the one closed form: a type's one word, `const` ahead of
+/// it or not, and a name, which a `*` may stand ahead of and a count in
+/// brackets behind. A pointer's type is spelled `<type> *` and an array's
+/// `<type>[<count>]`.
 fn member(text: &str) -> Result<String, String> {
     let words: Vec<&str> = text.split_whitespace().collect();
-    let name = match words[..] {
+    let spelled = match words[..] {
         [kind, declared] | ["const", kind, declared] if named(kind) => {
-            let name = declared.strip_prefix('*').unwrap_or(declared);
-            let counted = |count: &str| count.strip_suffix(']').and_then(number).is_some();
-            match name.split_once('[') {
-                Some((name, count)) => counted(count).then_some(name),
-                None => Some(name),
-            }
+            let kind = words[..words.len() - 1].join(" ");
+            let (star, name) = match declared.strip_prefix('*') {
+                Some(name) => (" *", name),
+                None => ("", declared),
+            };
+            let counted = |count: &str| count.strip_suffix(']').and_then(number);
+            let (name, count) = match name.split_once('[') {
+                Some((name, count)) => (name, counted(count).map(|count| format!("[{count}]"))),
+                None => (name, Some(String::new())),
+            };
+            let count = count.filter(|_| named(name));
+            count.map(|count| format!("{kind}{star}{count} {name}"))
         }
         _ => None,
     };
-    let name = name.filter(|name| named(name));
-    name.map_or_else(
-        || Err(format!("a member of another form: `{text}`")),
-        |name| Ok(name.to_owned()),
-    )
+    spelled.ok_or_else(|| format!("a member of another form: `{text}`"))
 }
 
-/// The structs `header` declares, each with its members' names, in the
-/// header's order, read through one closed form: `typedef struct <name> {`,
-/// members of [`member`]'s form, and `} <name>;`. Names the first struct or
-/// member of another form, and any `struct`, `union` or `enum` outside it.
-fn declared(header: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+/// The structs `header` declares, each with its members' types and names,
+/// in the header's order, read through one closed form: `typedef struct
+/// <name> {`, members of [`member`]'s form, and `} <name>;`. Names the first
+/// struct or member of another form, and any `struct`, `union` or `enum`
+/// outside it.
+fn declared(header: &str) -> Result<Structs, String> {
     let code = uncommented(header);
     let mut pieces = code.split("typedef struct ");
     let mut outside = vec![pieces.next().unwrap_or_default()];
@@ -270,8 +284,8 @@ fn declared(header: &str) -> Result<Vec<(String, Vec<String>)>, String> {
 }
 
 /// The structs `rows` lay out, each with its members' names, in their order.
-fn laid_out(rows: &[Row]) -> Vec<(String, Vec<String>)> {
-    let mut structs: Vec<(String, Vec<String>)> = Vec::new();
+fn laid_out(rows: &[Row]) -> Structs {
+    let mut structs: Structs = Vec::new();
     for (record, member, ..) in rows {
         match (member, structs.last_mut()) {
             (Some(member), Some((_, members))) => members.push(member.clone()),
@@ -279,6 +293,15 @@ fn laid_out(rows: &[Row]) -> Vec<(String, Vec<String>)> {
         }
     }
     structs
+}
+
+/// `structs` with each member's name alone, its type left out.
+fn names(structs: &Structs) -> Structs {
+    let name = |member: &String| member.rsplit(' ').next().unwrap_or_default().to_owned();
+    let named = |(record, members): &(String, Vec<String>)| {
+        (record.clone(), members.iter().map(name).collect())
+    };
+    structs.iter().map(named).collect()
 }
 
 /// The committed list of the names the shipped library defines as dynamic
@@ -630,7 +653,8 @@ const CALLS: [&str; 16] = [
     "int32_t kestrike_wait(kestrike_handle_token, kestrike_ticket, kestrike_taken *)",
 ];
 
-/// A type an exported item takes or returns, with the header's spelling.
+/// A type of the interface with the header's spelling: what an exported
+/// item takes or returns, and what a member of a record holds.
 trait Spelled {
     fn spelled() -> String;
 }
@@ -648,6 +672,7 @@ macro_rules! spelled {
 
 spelled! {
     u8 => "uint8_t",
+    u16 => "uint16_t",
     u32 => "uint32_t",
     i32 => "int32_t",
     u64 => "uint64_t",
@@ -663,6 +688,17 @@ spelled! {
     boundary::LendResult => "kestrike_lend_result",
     boundary::Put => "kestrike_put",
     boundary::Taken => "kestrike_taken",
+    boundary::Pool => "kestrike_pool",
+    boundary::Peer => "kestrike_peer",
+    boundary::Client => "kestrike_client",
+    boundary::Slot => "kestrike_slot",
+    boundary::Completion => "kestrike_completion",
+}
+
+impl<Element: Spelled, const COUNT: usize> Spelled for [Element; COUNT] {
+    fn spelled() -> String {
+        format!("{}[{COUNT}]", Element::spelled())
+    }
 }
 
 impl<Pointee: Spelled> Spelled for *const Pointee {
@@ -876,8 +912,8 @@ mod pins {
 
     use super::{
         EXPORTS, LANGUAGES, LAYOUT, Row, STRICT, alike, compiled, declared, defined, exported,
-        header, hosted, kept, laid_out, listing, object, printed, probe, rows, rust, shipped,
-        stated, written,
+        header, hosted, kept, laid_out, listing, names, object, printed, probe, rows, rust,
+        shipped, stated, written,
     };
 
     /// The stored plants, each beside the case of this target that reads it
@@ -910,7 +946,7 @@ mod pins {
     /// committed rows equal them too.
     #[test]
     fn every_struct_of_the_header_has_one_layout_in_rust_c_cpp_and_the_committed_rows() {
-        let rust = rust();
+        let (rust, _) = rust();
         for (compiler, language) in LANGUAGES {
             let printed = printed(compiler, &language, &[], &probe(), &[]);
             let read = rows(&printed);
@@ -925,13 +961,14 @@ mod pins {
     /// The coverage of the layout pin. The header's text, read through the
     /// one closed form of a struct and of a member, declares the structs
     /// and the members the committed rows lay out, name for name and in
-    /// order: every struct and every member has its row. The case prints
-    /// both counts.
+    /// order: every struct and every member has its row. Each member's
+    /// type, as the header spells it, is the type of the Rust record's
+    /// member of that name. The case prints both counts.
     #[test]
     fn the_committed_rows_hold_every_struct_and_member_of_the_header_s_text() {
         let declared = declared(&header()).expect("the header's structs are of the closed form");
         let pinned = laid_out(&committed());
-        let members = |structs: &[(String, Vec<String>)]| -> usize {
+        let members = |structs: &super::Structs| -> usize {
             structs.iter().map(|(_, members)| members.len()).sum()
         };
         println!(
@@ -941,8 +978,32 @@ mod pins {
             pinned.len(),
             members(&pinned)
         );
-        assert_eq!(declared, pinned);
-        assert_eq!(declared, laid_out(&rust()), "the records Rust lays out");
+        assert_eq!(names(&declared), pinned);
+        assert_eq!(
+            declared,
+            rust().1,
+            "the records Rust lays out, member by member"
+        );
+    }
+
+    /// A member retyped at an equal width reads red in the coverage case,
+    /// though no row of the layout moves: another signedness, another
+    /// pointee and an array of other elements each leave the names as they
+    /// stood and the member's type another than the Rust member's.
+    #[test]
+    fn control_a_member_retyped_at_an_equal_width_reads_red() {
+        let (header, (_, typed)) = (header(), rust());
+        for (stated, retyped) in [
+            ("\tuint32_t count;\n", "\tint32_t count;\n"),
+            ("\tconst uint8_t *key;\n", "\tconst uint32_t *key;\n"),
+            ("\tuint8_t address[4];\n", "\tuint16_t address[2];\n"),
+        ] {
+            assert!(header.contains(stated), "the header declares `{stated}`");
+            let planted = declared(&header.replacen(stated, retyped, 1));
+            let planted = planted.expect("a member retyped at an equal width");
+            assert_eq!(names(&planted), names(&typed), "{retyped}");
+            assert_ne!(planted, typed, "{retyped}");
+        }
     }
 
     /// The symbol pin. The defined dynamic symbols of the shipped library,
@@ -1007,7 +1068,7 @@ mod pins {
     /// on rows with two members' offsets exchanged and on rows one short.
     #[test]
     fn control_the_layout_comparison_fails_on_a_changed_width_and_on_exchanged_offsets() {
-        let rust = rust();
+        let (rust, _) = rust();
         let at = |record: &str, member: &str| {
             let row = |row: &Row| row.0 == record && row.1.as_deref() == Some(member);
             rust.iter().position(row).expect("the member's row")
@@ -1174,7 +1235,7 @@ mod pins {
         );
         let more = header.replacen(member, &format!("{member}\tuint32_t spare;\n"), 1);
         let more = declared(&more).expect("a member of the closed form");
-        assert_ne!(more, laid_out(&committed()));
+        assert_ne!(names(&more), laid_out(&committed()));
         for other in [
             "#undef KESTRIKE_OK",
             "#define KESTRIKE_OK (0)",

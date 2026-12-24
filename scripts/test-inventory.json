@@ -6907,6 +6907,7 @@
           "tests": [
             "pins::every_struct_of_the_header_has_one_layout_in_rust_c_cpp_and_the_committed_rows",
             "pins::the_committed_rows_hold_every_struct_and_member_of_the_header_s_text",
+            "pins::control_a_member_retyped_at_an_equal_width_reads_red",
             "pins::the_shipped_library_defines_the_committed_names_and_no_other",
             "pins::the_shipped_library_holds_the_flag_and_stays_mapped_behind_a_close",
             "pins::each_stored_plant_applies_to_the_checkout_and_has_its_row",
