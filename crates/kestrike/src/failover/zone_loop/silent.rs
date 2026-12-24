@@ -26,6 +26,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::failover::evidence::Pair;
 use crate::failover::records::{Host, Reach, VolumeId};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::evidence::HostEvidence;
@@ -36,14 +37,16 @@ use crate::storage::store::{Store, WatermarkLog};
 /// Per shard, the current run of surveys on which the evidence of SILENT-STANDBY stands.
 pub(crate) type Named = BTreeMap<Shard, Run>;
 
-/// One shard's run: its standby and active volume, the owner that the shard's record named on the run's latest
-/// survey, and the loop times of its first survey and of its latest. When a survey leaves the shard's records
-/// unread, `silent` judges `owner` and `standby` by that survey's verdicts to decide whether to keep the run.
+/// A shard starts a new run when its standby, active volume, standby's live attach sequence number, or enrolled
+/// `Pair` changes. When a survey leaves the shard's records unread, `silent` judges `owner` and `standby` by that
+/// survey's verdicts to decide whether to keep the run. `since_us` and `stood_us` are the loop times of the run's
+/// first survey and of its latest.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Run {
     owner: Host,
     standby: Host,
     volume: VolumeId,
+    enrolled: (u32, Pair),
     since_us: u64,
     stood_us: u64,
 }
@@ -115,16 +118,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let named = records.as_ref().and_then(|records| {
                 let (record, active) = (&records.record, &records.active);
                 let standby = record.standby.filter(|_| record.reach == Reach::Shared)?;
-                let enrolled = active.volume == record.active && active.enrolled(standby).is_some();
-                enrolled.then_some((records, standby))
+                let enrolled = (active.live(standby)).zip(active.enrolled(standby));
+                let enrolled = enrolled.filter(|_| active.volume == record.active)?;
+                Some((records, standby, enrolled))
             });
             let run = runs.get(&held.shard).copied();
-            let Some((records, standby)) = named else {
+            let Some((records, standby, enrolled)) = named else {
                 runs.remove(&held.shard);
                 continue;
             };
             let (holder, volume) = (records.record.owner, records.record.active);
-            let run = run.filter(|run| (run.standby, run.volume) == (standby, volume));
+            let run = run.filter(|run| {
+                (run.standby, run.volume, run.enrolled) == (standby, volume, enrolled)
+            });
             let owner = owner_of(holder);
             match (owner, verdict(standby)) {
                 (Some(HostEvidence::Live), Some(HostEvidence::Live)) => {}
@@ -144,6 +150,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 owner: holder,
                 standby,
                 volume,
+                enrolled,
                 since_us,
                 stood_us: now_us,
             };

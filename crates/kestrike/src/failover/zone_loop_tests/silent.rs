@@ -414,3 +414,49 @@ fn a_report_key_that_changes_on_a_survey_that_leaves_the_shard_unread_ends_the_r
     let past = rotated(&mut fixture, NAMED + 240 * S);
     assert_eq!(read(&past, 1), (SILENT, 1, true));
 }
+
+#[test]
+fn a_standby_that_enrolls_a_new_attach_and_pair_starts_a_new_bound() {
+    use crate::failover::records::{EventKind, ShardRecord, VolumeRecord};
+    use crate::storage::store::Key;
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    fixture.stopped.insert((3, 1));
+    for at in 0..=8 {
+        let inside = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        assert_eq!(read(&inside, 1), (PROTECTED, 0, false), "{at}0 s");
+    }
+    let mut owner = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
+    let shard = crate::net::ownership::Shard::new(1).unwrap();
+    let record = owner.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+    let held = owner
+        .read::<VolumeRecord>(Key::Volume(record.value().active))
+        .unwrap();
+    let before = (held.value().live(host(3)), held.value().enrolled(host(3)));
+    let mut ended = held.value().clone();
+    let era = ended.events[0].era;
+    let entry = ended
+        .events
+        .iter_mut()
+        .find(|event| Some(event.seq) == before.0);
+    entry.unwrap().kind = EventKind::Ended;
+    let held = owner.replace(&held, ended).unwrap();
+    let mut dropped = held.value().clone();
+    dropped.pairs.retain(|pair| pair.host != host(3));
+    let held = owner.replace(&held, dropped).unwrap();
+    let mut attached = held.value().clone();
+    attached.push(EventKind::Attach, host(3), era).unwrap();
+    let held = owner.replace(&held, attached).unwrap();
+    let pair = super::survey::standby_pair(held.value(), host(3));
+    let bounds = fixture.zone.bounds.bounds();
+    let enrolled = held.value().enroll(host(3), pair, bounds).unwrap().unwrap();
+    let after = (enrolled.live(host(3)), enrolled.enrolled(host(3)));
+    assert!(before.0 != after.0 && before.1 != after.1 && after.1.is_some());
+    owner.replace(&held, enrolled).unwrap();
+    for at in 9..=18 {
+        let inside = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        assert_eq!(read(&inside, 1), (PROTECTED, 0, false), "{at}0 s");
+    }
+    let past = tick(&mut fixture, &[], NAMED + 190 * S);
+    assert_eq!(read(&past, 1), (SILENT, 1, true));
+}
