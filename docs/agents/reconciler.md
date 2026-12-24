@@ -655,7 +655,7 @@ so is a `null` in place of any field's value.
 | `region` | The AWS region the store and EC2 clients sign for, such as `us-east-1`. |
 | `table` | The store's DynamoDB table name. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above that rate for the zone's shard count ([Store reads](#store-reads)). |
 | `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. |
-| `writer` | The nonzero host number the reconciler status names as its writer. |
+| `writer` | The nonzero host number the reconciler status names as its writer. The number is this process's own: two reconcilers that run at one time never share one, on one zone or on two, the reconcilers of the other zones on the same table among them ([Status output](#status-output)). |
 | `status_key` | The absolute path of the status key file. |
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. |
 | `directory` | The absolute path of the fleet directory file. |
@@ -730,14 +730,17 @@ milliseconds can pass every check: a `tick_us` of 10000 is admitted as
 10 ms. `init` prints one line of the times in force on standard output,
 behind the line of the watermark it recorded, and `run` prints the same
 line on standard error once its store table has opened, ahead of its first
-tick. The line states each `_us` field, a default included, in
+tick. The line opens with the zone's number and the `writer`, as
+`zone=1 writer=900;`, so that the journals of two hosts can be compared
+([Status output](#status-output)). It then states each `_us` field, a
+default included, in
 microseconds and in seconds, then the fresh, silent and fence windows the
 loop derives, in the same form, then the four `owner` times in the owners'
 unit, as the file gives them. For the fixture configuration of the crate's
 tests:
 
 ```text
-kestrike-reconciler: times in force, in microseconds and in seconds: report_period_us=10000000 (10 s), tick_us=10000000 (10 s), stopped_dwell_us=300000000 (300 s), impaired_dwell_us=180000000 (180 s), attach_settle_us=30000000 (30 s), attach_stuck_us=900000000 (900 s), detach_settle_us=300000000 (300 s), debt_max_us=900000000 (900 s), enroll_stuck_us=300000000 (300 s), create_settle_us=300000000 (300 s), standby_target_us=600000000 (600 s), create_backoff_us=60000000 (60 s), create_backoff_max_us=600000000 (600 s), attach_window_us=600000000 (600 s); windows: fresh=30000000 (30 s), silent=60000000 (60 s), fence=900000000 (900 s); owner, in the owners' unit: window=36, report_deadline=10, report_period=20, clock_error=5
+kestrike-reconciler: zone=1 writer=900; times in force, in microseconds and in seconds: report_period_us=10000000 (10 s), tick_us=10000000 (10 s), stopped_dwell_us=300000000 (300 s), impaired_dwell_us=180000000 (180 s), attach_settle_us=30000000 (30 s), attach_stuck_us=900000000 (900 s), detach_settle_us=300000000 (300 s), debt_max_us=900000000 (900 s), enroll_stuck_us=300000000 (300 s), create_settle_us=300000000 (300 s), standby_target_us=600000000 (600 s), create_backoff_us=60000000 (60 s), create_backoff_max_us=600000000 (600 s), attach_window_us=600000000 (600 s); windows: fresh=30000000 (30 s), silent=60000000 (60 s), fence=900000000 (900 s); owner, in the owners' unit: window=36, report_deadline=10, report_period=20, clock_error=5
 ```
 
 Read the line after each change of the file: a time written in
@@ -1260,6 +1263,33 @@ The files:
   `status-absent` fires meanwhile. Correct the clock against a trusted
   source and keep the verifier's replay state; within one run the writer
   stamps the higher of the wall clock and its previous stamp.
+  Give each reconciler that runs at one time a `writer` of its own. A
+  verifier looks up the status key and keeps its boots under the writer's
+  number alone, and an evaluator that follows the alarm catalog counts a
+  status row over one series, a writer and a zone, and reads a status that
+  omits a zone part of its writer as the end of that part's run. Two
+  reconcilers of two zones under one `writer` are two boots of that writer,
+  and each status of one omits the other's zone. A row that counts one
+  report then fires again on each status of its zone while its condition
+  holds, `volume-lost` once a tick for one lost volume, and a row that
+  counts more than one report fires only where that many statuses of its
+  zone arrive with none of the other reconciler's between them. Two loops
+  that keep one `tick_us` publish in turn, and the catalog's 13 rows that
+  count more than one report then stay silent for both zones,
+  `store-unread`, `shard-blocked`, `volumes-unread` and `warm-up-unended`
+  among them. Where the two
+  hold different status keys, a verifier that holds one key for the number
+  refuses every status of the other reconciler with `Tag`, and no row fires
+  for that zone, `status-absent` among them, since the evaluator has
+  accepted no status of it. A second loop on the same zone under the same
+  `writer` shares the zone's series. Both starts exit 0 and no line names
+  the fault, so compare the two hosts ahead of the second start: the first
+  line of each `run` and `init`'s line of the times open with
+  `zone=<zone> writer=<n>`, and the configuration files hold the same
+  numbers. The number is no secret: each `status.sealed` carries it in
+  clear as the 8 bytes behind its magic and schema, where a verifier reads
+  it ahead of the tag to look the key up. `status.json` holds no member
+  for it.
 
 The report source answers `Unreachable` for every host, so each active or
 draining host reads `Unknown` and a retired host reads `Lost` from its
@@ -1854,7 +1884,9 @@ On a host that takes a zone over from another host, two acts come ahead of
 the install. First stop and disable the unit on that host
 (`systemctl disable --now kestrike-reconciler` there), or show that host
 gone: the state directory's lock holds one process to one directory, and it
-keeps no second host's loop off the zone. Where step R1 of
+keeps no second host's loop off the zone. A loop that runs on there under
+the same `writer` shares the new loop's series
+([Status output](#status-output)). Where step R1 of
 `docs/runbooks/failover/RB-store-degraded.md` holds the unit of that host,
 take no zone over until the hold has ended, since the step's rollback
 enables and starts that unit. Then bring that host's `watermark`, as its

@@ -145,7 +145,7 @@ fn init(service: &Service) -> u8 {
                 std::io::stdout(),
                 "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: {}",
                 service.state().display(),
-                service.times()
+                service.opening()
             );
             cli::EXIT_OK
         }

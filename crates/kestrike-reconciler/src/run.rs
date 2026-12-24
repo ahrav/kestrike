@@ -279,7 +279,7 @@ where
     };
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
-    cli::report(format_args!("{}", service.times()));
+    cli::report(format_args!("{}", service.opening()));
     let mut unread = status::Unread::default();
     let mut refused = RefusedReports::default();
     loop {

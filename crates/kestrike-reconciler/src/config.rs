@@ -115,6 +115,12 @@ impl Service {
         Ok(())
     }
 
+    pub fn opening(&self) -> String {
+        let zone = self.bounds.config().zone.0;
+        let writer = self.writer.get();
+        format!("zone={zone} writer={writer}; {}", self.times())
+    }
+
     pub fn times(&self) -> String {
         let ZoneConfig {
             owner,

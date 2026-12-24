@@ -443,8 +443,9 @@ mod init {
         assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
         let printed = String::from_utf8(first.stdout).unwrap();
         let opens = format!(
-            "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: times in force, in \
-             microseconds and in seconds: report_period_us=10000000 (10 s), tick_us=10000000 (10 s), ",
+            "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: zone=1 writer=900; \
+             times in force, in microseconds and in seconds: report_period_us=10000000 (10 s), \
+             tick_us=10000000 (10 s), ",
             scratch.path().join("state").display()
         );
         assert!(printed.starts_with(&opens), "{printed}");
@@ -461,6 +462,32 @@ mod init {
             stderr(&second)
         );
         assert_eq!(fs::read(&watermark).unwrap(), recorded);
+    }
+
+    #[test]
+    fn init_names_its_zone_and_its_writer_ahead_of_the_times_in_force() {
+        for (zone, writer) in [(1, 900), (7, 4407), (4407, 7)] {
+            let scratch = Scratch::new(&format!("init-names-{zone}-{writer}"));
+            let config = scratch.config(|config| {
+                config["zone"] = json!(zone);
+                config["writer"] = json!(writer);
+            });
+            let listed = scratch.path().join("directory.json");
+            let mut directory = read_json(&listed);
+            directory["zone"] = json!(zone);
+            for host in directory["hosts"].as_array_mut().unwrap() {
+                host["zone"] = json!(zone);
+            }
+            fs::write(&listed, directory.to_string()).unwrap();
+            let output = command("init", &config);
+            assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            let printed = String::from_utf8(output.stdout).unwrap();
+            let opens =
+                format!("kestrike-reconciler: zone={zone} writer={writer}; times in force, in ");
+            let named = printed.lines().filter(|line| line.starts_with(&opens));
+            assert_eq!(named.count(), 1, "{printed}");
+            assert_eq!(printed.matches("writer=").count(), 1, "{printed}");
+        }
     }
 
     #[test]
@@ -1290,7 +1317,7 @@ mod runs {
         assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
         let times = (init.stdout.split_inclusive(|&byte| byte == b'\n')).next_back();
         let times = times.unwrap();
-        assert!(times.starts_with(b"kestrike-reconciler: times in force"));
+        assert!(times.starts_with(b"kestrike-reconciler: zone=1 writer=900; times in force"));
         let (mut held, mut full) = std::io::pipe().unwrap();
         let descriptor = full.as_raw_fd();
         let flags = |flags: libc::c_int| {
@@ -1353,7 +1380,7 @@ mod runs {
                     && log.contains("longer than tick_us (50000 us)"),
                 "{name}: {log}"
             );
-            let opens = "kestrike-reconciler: times in force, in microseconds and in seconds: \
+            let opens = "kestrike-reconciler: zone=1 writer=900; times in force, in microseconds and in seconds: \
                          report_period_us=50000 (0.05 s), tick_us=50000 (0.05 s), ";
             assert!(log.starts_with(opens), "{name}: {log}");
             assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
@@ -1417,6 +1444,34 @@ mod runs {
             let bytes = fs::read(&sealed).unwrap();
             assert_eq!(bytes[..4], *b"RSTS", "{}", sealed.display());
             assert_eq!(bytes[4..6], SCHEMA.to_be_bytes(), "{}", sealed.display());
+        }
+    }
+
+    #[test]
+    fn a_run_names_its_zone_and_its_writer_on_its_first_line_and_on_no_other() {
+        for writer in [900_u64, 4407] {
+            let scratch = Scratch::new(&format!("run-names-{writer}"));
+            let config = scratch.config(|config| {
+                config["tick_us"] = json!(50_000);
+                config["report_period_us"] = json!(50_000);
+                config["writer"] = json!(writer);
+            });
+            let init = command("init", &config);
+            assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+            let mut child = start(&scratch, "steady");
+            await_pause(&scratch, &mut child);
+            child.signal(libc::SIGTERM);
+            assert_eq!(exit_code(&mut child), Some(0));
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            let opens = format!("kestrike-reconciler: zone=1 writer={writer}; times in force, in ");
+            assert!(log.starts_with(&opens), "{log}");
+            assert_eq!(log.matches("writer=").count(), 1, "{log}");
+            let sealed = fs::read(scratch.path().join("state").join("status.sealed")).unwrap();
+            assert_eq!(
+                sealed[6..14],
+                writer.to_be_bytes(),
+                "the sealed header's writer"
+            );
         }
     }
 

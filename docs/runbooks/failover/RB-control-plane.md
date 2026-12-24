@@ -776,8 +776,11 @@
       of this step. The first five point the service at another store, zone or state directory, and `directory`
       and `status_key` at another directory file or key file. `writer` is the number under which a verifier
       looks up the status key and keeps its replay state
-      ([the reconciler guide](../../agents/reconciler.md#status-output)), and nothing on this host but `{config}`
-      states it. Keep the unit stopped and escalate to `{escalation_owner}`. A line
+      ([the reconciler guide](../../agents/reconciler.md#status-output)). On this host `{config}` states it,
+      the first line of each run in the journal prints it as `writer=<n>` behind `zone=<zone>`, and each
+      `status.sealed` carries it in clear. Each reconciler that runs at one time holds a number of its own, the
+      reconcilers of the other zones on the same store table among them. Keep the unit stopped and escalate to
+      `{escalation_owner}`. A line
       `configuration field "directory": its file stands in the state directory ...`, the same line for
       `"status_key"`, or `configuration file: it stands in the state directory ...` comes from `init` or `run`
       behind the state directory's lock and carries no path of `{config}` ahead of it. The line reads so
