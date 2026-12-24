@@ -1544,6 +1544,88 @@ fn a_proof_on_a_storage_whose_words_bind_no_layout_is_refused_ahead_of_the_suffi
     }
 }
 
+/// `cut_intact` and the next capture start return `NoFreeCheckpointSlot` when the bound layout holds zero delta blocks or fails `Layout::check_floor`. A subsequent fill and removal both succeed.
+#[test]
+fn a_proof_on_a_storage_whose_bound_layout_holds_no_delta_block_is_refused_and_requires_no_suffix()
+{
+    use super::super::config::StorageConfig;
+    use super::super::device::BlockWrite;
+    use super::super::publish_tests::{PAGE, storage_config, storage_from};
+    use super::super::volume_fixture::prefix_layout;
+    use crate::failover::records::{Layout, LayoutRefusal, delta_blocks};
+    use crate::storage::IO_UNIT;
+    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
+    let floor = Layout {
+        units: 16,
+        slots: 7,
+        slot_units: 1,
+        entries: 0,
+    };
+    assert_eq!(
+        (floor.check_floor(), floor.check_created()),
+        (Ok(()), Err(LayoutRefusal::NoDeltaBlock { units: 16 })),
+        "premise: the layout stands at its floor"
+    );
+    let few = Layout { slots: 2, ..floor };
+    assert_eq!(
+        (few.check_floor(), delta_blocks(&few)),
+        (Err(LayoutRefusal::TooFewSlots { slots: 2 }), 5),
+        "premise: the layout fails its floor and holds delta blocks"
+    );
+    let rows = [
+        ("at its floor", floor, false),
+        ("one more unit", Layout { units: 17, ..floor }, true),
+        ("below its floor's slots", few, false),
+        ("at the fewest slots", Layout { slots: 3, ..floor }, true),
+    ];
+    for (name, bound, proves) in rows {
+        assert_eq!(
+            bound.check_created().is_ok(),
+            proves,
+            "{name}: premise: {bound:?}"
+        );
+        let config = StorageConfig {
+            volume: crate::storage::test_volume_with(5 * IO_UNIT, bound.units, 4),
+            ..storage_config(4)
+        };
+        let index = index_config(&[4], (1, 1), 2);
+        let s = storage_from(&config, &index, TestPlatform::heap(PAGE));
+        let (own, units) = (prefix_layout(&s).units, bound.units);
+        assert_eq!(
+            own, units,
+            "{name}: premise: the layout spans the storage's metadata units"
+        );
+        completed(&s, key(1)).publish(TRIES, &mut budget()).unwrap();
+        let counter = s.start_capture(8, true, 8).unwrap();
+        assert_eq!(drain(&s).len(), 1, "{name}: premise: the pass walked");
+        s.set_attached_layout(bound).unwrap();
+        s.set_block_write(BlockWrite::Atomic).unwrap();
+        let required = || s.pool().capture_lock().unwrap().suffix.required();
+        let proof = s.cut_intact(tenure, counter).map(CutIntact::counter);
+        if proves {
+            assert_eq!(proof, Ok(counter), "{name}");
+            assert!(required(), "{name}: the proof requires the suffix");
+            continue;
+        }
+        assert_eq!(proof, Err(CaptureError::NoFreeCheckpointSlot), "{name}");
+        assert!(!required(), "{name}: the refused proof requires no suffix");
+        finish(&s, counter).unwrap();
+        assert_eq!(
+            s.start_capture(8, true, 8),
+            Err(CaptureError::NoFreeCheckpointSlot),
+            "{name}: a start behind the attach"
+        );
+        assert!(!required(), "{name}: the refused start requires no suffix");
+        let published = completed(&s, key(2)).publish(TRIES, &mut budget());
+        let published = published.unwrap_or_else(|refused| panic!("{name}: {refused:?}"));
+        let removed = s.remove(&key(2), published, TRIES, &mut budget());
+        assert!(
+            removed.is_ok(),
+            "{name}: a removal behind the refused proof: {removed:?}"
+        );
+    }
+}
+
 #[test]
 fn a_proof_ahead_of_the_attach_is_refused_and_a_cold_attach_finds_the_suffix_log_unrequired() {
     use super::super::device::sim::media;
