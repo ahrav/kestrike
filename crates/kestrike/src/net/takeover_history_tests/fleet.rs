@@ -4049,8 +4049,9 @@ struct Fleet<'c> {
     /// counts its rounds from that round.
     rerun_starts: std::collections::BTreeMap<(usize, usize), u64>,
     /// The refusals that recurred, by cell and member: an entry of `refused` that the rerun of a refused incarnation
-    /// queued, and a fresh activation's retry that was refused again. The host loop runs on for a refusal outside
-    /// this set until its next incarnation's turn, and ends over one inside it.
+    /// queued ([`Fleet::rerun_refused`]), and a fresh activation's retry, which takes the mark as it starts, ahead
+    /// of its result ([`Fleet::activate_fresh`]), so that a refusal of the retry stands marked. The host loop runs
+    /// on for a refusal outside this set until its next incarnation's turn, and ends over one inside it.
     recurred: std::collections::BTreeSet<(usize, usize)>,
     /// The checkpoint drops the store committed, in commit order, which the report's evidence carries.
     drops: Vec<Dropped>,
@@ -4097,11 +4098,15 @@ struct Fleet<'c> {
     /// round the incarnation ended, and leaves the device of the cell's volume as it is; the due round is the
     /// earliest the entry runs: the host loop gives it its turn at its first pass at or behind that round in which
     /// its host is not paused, which comes later where a recovery sweep or a takeover ahead of it in the pass
-    /// takes rounds, and a turn that finds no free tenure slot runs no incarnation. A hold recorded inside a rerun
-    /// the queue ran ([`Fleet::rerun_refused`]) is marked as a refusal that recurred ([`Fleet::recurred`]), also
-    /// where it is the process's first hold behind a rerun exit, as the hold of an activation's retry is, and
-    /// keeps no host loop open. A hold recorded at any other place, a later hold of the same process among them,
-    /// is queued as a first refusal and keeps the host loop open to its rerun's turn as [`Fleet::refused_first`]
+    /// takes rounds, and a turn that finds no free tenure slot runs no incarnation. Two paths mark a hold as a
+    /// refusal that recurred ([`Fleet::recurred`]), and a marked hold keeps no host loop open, a due retry of an
+    /// activation with no free tenure slot aside, which this doc states below.
+    /// [`Fleet::rerun_refused`] marks a hold recorded inside the incarnation that a turn of the queue ran, also
+    /// where it is the process's first hold behind a rerun exit. [`Fleet::activate_fresh`] marks an activation's
+    /// retry as it starts, ahead of its result, so a hold of that retry which is queued as the activation's next
+    /// retry stands marked, also where it is the process's first hold. Every other hold, a first activation's and
+    /// a later hold of the same process outside a turn of the queue among them, is queued as a first refusal and
+    /// keeps the host loop open to its rerun's turn as [`Fleet::refused_first`]
     /// and [`Fleet::fresh_first`] state. A held entry that its turn put back for want of a free tenure slot
     /// stays what it was: one marked as a refusal that recurred keeps the mark and keeps no host loop open, and
     /// a first refusal stays one. An activation's retry is no entry of that queue: from its due round it keeps

@@ -6151,9 +6151,11 @@ fn the_rerun_arm_queues_a_held_restart_s_next_incarnation_the_stated_rounds_behi
 
 /// A held entry that its turn puts back for want of a free tenure slot stays what it was, as the rule of the rerun
 /// arm's field states ([`Fleet::held_rerun_rounds`]): a hold recorded inside a rerun that the queue ran is a
-/// refusal that recurred and keeps no host loop open, and any other hold is a first refusal, which keeps the loop
-/// open to its rerun's turn. On a seeded fleet under the arm H3's restart of s3 at its host's return holds over
-/// the stalled device, and the arm queues its next incarnation as a first refusal, the queue's one entry. That
+/// refusal that recurred and keeps no host loop open, as is a hold of an activation's retry that is queued as
+/// its next retry, by the mark the retry took as it started ([`Fleet::activate_fresh`]), and every other hold is
+/// a first refusal, which keeps the loop open to its rerun's turn. On a seeded fleet under the arm H3's restart
+/// of s3 at its host's return holds over the stalled device, and the arm queues its next incarnation as a first
+/// refusal, the queue's one entry. That
 /// entry's turn with the host's one tenure slot taken runs no incarnation and puts the entry back unmarked, so a
 /// first refusal still stands open ([`Fleet::refused_first`]). Its next turn, on the free slot, runs the
 /// incarnation, which holds again inside the rerun the queue ran: the entry is marked ([`Fleet::recurred`]) and

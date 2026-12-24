@@ -2620,26 +2620,29 @@ fn fired_rows(report: &Report) -> std::collections::BTreeMap<String, usize> {
 
 /// The attempts a shard record consumed along `versions`, each given as its generation and its attempts, oldest
 /// first: the sum of the rises of the count from each version to the next, a version of a new generation counting
-/// from zero as a replacement's record does. It reads `None` where the count falls inside one generation. A list
-/// of no version or of one version holds no rise and reads zero.
+/// from zero as a replacement's record does. It reads `None` where the count falls inside one generation, and
+/// where the sum of the rises passes the count's range. A list of no version or of one version holds no rise and
+/// reads zero.
 fn attempts_consumed<G: PartialEq>(versions: &[(G, u32)]) -> Option<u32> {
     versions.windows(2).try_fold(0u32, |sum, pair| {
         let base = match pair[0].0 == pair[1].0 {
             true => pair[0].1,
             false => 0,
         };
-        Some(sum + pair[1].1.checked_sub(base)?)
+        sum.checked_add(pair[1].1.checked_sub(base)?)
     })
 }
 
 /// The attempts a record consumed are the rises of its count along its versions, a new generation counting from
 /// zero ([`attempts_consumed`]). Each row is worked by hand from that rule: a list that gains inside one
 /// generation, changes generation and gains again, once with the new generation's count above the last one and
-/// once below it; a list whose count falls inside one generation, which reads `None`; and the list of no version
-/// and of one version, which hold no rise. Two wrong forms fail the rows. The last count less the first reads 4
-/// where the first row consumed 8, underflows on the second and reads 1 where the count fell. A checked
-/// difference of the last count and the first, which reads no generation, reads `Some(4)`, `None` and `Some(1)`
-/// on those three rows, and `None` for the list of no version.
+/// once below it; a list whose count falls inside one generation, which reads `None`; a list whose rises sum
+/// past the count's range, which reads `None`; and the list of no version and of one version, which hold no
+/// rise. Three wrong forms fail the rows. The last count less the first reads 4 where the first row consumed 8,
+/// underflows on the second and reads 1 where the count fell. A checked difference of the last count and the
+/// first, which reads no generation, reads `Some(4)`, `None` and `Some(1)` on those three rows, and `None` for
+/// the list of no version. An unchecked sum of the rises overflows on the row past the range, and reads
+/// `Some(0)` there where it wraps.
 #[test]
 fn the_attempts_a_record_consumed_sum_its_rises_and_count_a_new_generation_from_zero() {
     // Each version as its generation and its attempts, oldest first.
@@ -2664,6 +2667,14 @@ fn the_attempts_a_record_consumed_sum_its_rises_and_count_a_new_generation_from_
         None,
         "a count that falls inside one generation"
     );
+    // Zero to the largest count is the largest count, and the new generation's 1 counts from zero as one: the
+    // sum is one past the count's range.
+    let past = [(1, 0), (1, u32::MAX), (2, 1)];
+    assert_eq!(
+        consumed(&past),
+        None,
+        "rises that sum past the count's range"
+    );
     assert_eq!(consumed(&[]), Some(0), "no version");
     assert_eq!(consumed(&[(1, 7)]), Some(0), "one version");
 }
@@ -2675,7 +2686,9 @@ fn the_attempts_a_record_consumed_sum_its_rises_and_count_a_new_generation_from_
 /// behind the start ahead of them, the verdict on the retained set with the shard's activations, the fired
 /// alarm rows, and the rules the scenario's outcome judges behind its stall rule. The attempts consumed are the
 /// rises of the count along the record's versions from the one at the stall ([`attempts_consumed`]), and read
-/// `None` where no stall is logged for the shard or the count falls inside one generation.
+/// `None` where no stall is logged for the shard, where the stall's start count passes the history's length, so
+/// that no version stands at the stall, where the count falls inside one generation, and where the sum passes
+/// the count's range.
 ///
 /// The report's credit names the first rule of the outcome that fails and no rule behind it. The last line
 /// therefore lists each rule the outcome judges behind the stall rule, to the host health rule, with the figure
@@ -2690,7 +2703,12 @@ fn rerun_figures(name: &str, report: &Report, at: usize) -> Vec<String> {
     let stalled = stalls
         .filter(|(of, ..)| *of == number)
         .map(|(_, from, _)| *from);
-    let consumed = stalled.min().and_then(|from| {
+    // The version at the stall is the one the rises count from: a start count that passes the history's length
+    // names none, and no figure is read.
+    let stalled = stalled
+        .min()
+        .filter(|from| from.saturating_sub(1) < versions.len());
+    let consumed = stalled.and_then(|from| {
         let since = versions.get(from.saturating_sub(1)..)?;
         let since: Vec<_> = (since.iter())
             .map(|version| (version.generation, version.attempts))

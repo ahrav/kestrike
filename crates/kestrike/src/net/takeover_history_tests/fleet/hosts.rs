@@ -3592,8 +3592,8 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
 }
 
 /// [`expected`] with each rule `past` names passed over where it fails ([`outcome_past`]): what the outcome reads
-/// behind those rules. No credit reads it; a case that prints a run's figures does, behind the rules its run
-/// fails.
+/// behind those rules. No credit passes a rule over: [`expected`], which every credit reads, names none. A case
+/// that prints a run's figures names the rules its run fails.
 pub(super) fn expected_past(report: &super::Report, past: &[&'static str]) -> super::Verdict {
     match outcome_past(report, past) {
         Err(broken) => broken,
