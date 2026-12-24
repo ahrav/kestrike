@@ -2447,7 +2447,8 @@ metadata ahead of the file's first token; an opener behind blanks on its line an
 never closes are refused the same way. It refuses the document with the line of a lifetime
 whose name is no identifier, as one that opens with a digit, and of a lifetime directly ahead
 of `#`: the compiler of edition 2024 refuses both, and a character literal of an emoji that
-never closes reads as the first. A document of another
+never closes reads as the first. It refuses the document with the line of a string directly behind
+one or more `#`, a guarded string, which the same edition reserves. A document of another
 kind is read as its file stands, with `\r\n` and `\r` read as `\n`.
 
 A mark of a word row or an entries row stands at a place that holds: a place with a character

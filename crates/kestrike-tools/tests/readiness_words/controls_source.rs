@@ -6,7 +6,7 @@ use kestrike_tools::text::Text;
 
 use super::controls::{NONE, Tree, VEILED, VEILED_WHOLE, failed_on, row_on, within, without};
 use super::read::read_text;
-use super::source::{FRONTMATTER, LIFETIME, PREFIXED};
+use super::source::{FRONTMATTER, LIFETIME, PREFIXED, RESERVED};
 use super::texts::joined;
 use super::{cut, document, written};
 
@@ -141,12 +141,16 @@ fn a_comment_opener_inside_a_literal_leaves_the_code_behind_it_in_the_reading() 
             "fn f() { let a = b\"//\"; if !unsettled.retires { } }\n",
         ),
         (
+            "raw-bytes.rs",
+            "fn f() { let a = br\"//\\\"; if !unsettled.retires { } }\n",
+        ),
+        (
             "character.rs",
-            "fn f() { let a = ['\"', '/', '\\'']; /* \" */ if !unsettled.retires { } }\n",
+            "fn f() { let a = ['\"', '/', '\\'']; if !unsettled.retires { } /* \" */ }\n",
         ),
         (
             "lifetime.rs",
-            "fn f<'a>(a: &'a str) { if !unsettled.retires { } } // '\n",
+            "fn f<'a>(a: &str) { if !unsettled.retires { } } // '\n",
         ),
     ] {
         tree.write(name, text.as_bytes());
@@ -237,6 +241,22 @@ fn a_rust_file_with_a_lifetime_the_compiler_refuses_is_refused_with_the_lifetime
         ),
     ] {
         let refusal = format!("line 2 opens {PREFIXED}");
+        tree.write(name, text.as_bytes());
+        assert_eq!(tree.document(name), Err(refusal.clone()), "{name}");
+        let row = tree.row(&row_on(name, "[]", &within("The_gate_holds")));
+        failed_on(name, row, &[&refusal]);
+    }
+    for (name, text) in [
+        (
+            "guarded.rs",
+            "fn f() {\n    let a = stringify!(#\"The_gate_holds\"); let gate = The_gate_holds;\n}\n",
+        ),
+        (
+            "hashes.rs",
+            "fn f() {\n    let a = stringify!(##\"The_gate_holds\"#); let gate = The_gate_holds;\n}\n",
+        ),
+    ] {
+        let refusal = format!("line 2 opens {RESERVED}");
         tree.write(name, text.as_bytes());
         assert_eq!(tree.document(name), Err(refusal.clone()), "{name}");
         let row = tree.row(&row_on(name, "[]", &within("The_gate_holds")));
@@ -441,8 +461,20 @@ fn a_mark_inside_a_literal_s_content_alone_holds_no_place_of_a_code_row() {
             "fn f() { let a = stringify!(\"note\"r\"prefix \\\" if !unsettled.retires {\"); }\n",
         ),
         (
-            "guarded.rs",
-            "fn f() { let a = stringify!(#\"if !unsettled.retires {\"); }\n",
+            "hashed.rs",
+            "fn f() { let a = stringify!(# \"if !unsettled.retires {\"); }\n",
+        ),
+        (
+            "cstring.rs",
+            "fn f() { let a = c\"if !unsettled.retires {\"; }\n",
+        ),
+        (
+            "rawbytes.rs",
+            "fn f() { let a = br#\"if !unsettled.retires {\"#; }\n",
+        ),
+        (
+            "rawc.rs",
+            "fn f() { let a = cr\"if !unsettled.retires {\"; }\n",
         ),
     ] {
         tree.write(name, text.as_bytes());
@@ -600,6 +632,7 @@ fn a_shebang_line_and_a_leading_byte_order_mark_are_no_code() {
         ),
         ("quote.rs", "#!/bin/sh \" the-gate-holds".to_owned()),
         ("marked.rs", "\u{feff}#!/bin/sh the-gate-holds".to_owned()),
+        ("bom.rs", "\u{feff}// the-gate-holds".to_owned()),
     ] {
         tree.write(name, format!("{shebang}\n{body}").as_bytes());
         let blanks = " ".repeat(shebang.chars().count());

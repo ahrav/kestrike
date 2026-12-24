@@ -194,7 +194,7 @@ impl Items {
         self.open.retain(|&content| content <= indent);
         let mut free = self.open.len() < kept || self.above == Above::Closed;
         let (mut text, mut column) = (at + indent, indent);
-        let mut gap = indent - self.open.last().copied().unwrap_or(0);
+        let mut gap = indent.saturating_sub(self.open.last().copied().unwrap_or(0));
         let (mut marked, mut opening) = (false, true);
         while gap <= 3 && bytes.get(text) != Some(&b'\t') {
             let rest = &line[text..];
@@ -219,7 +219,7 @@ impl Items {
             }
             marked = true;
             (text, column) = (text + width + spaces, column + width + spaces);
-            gap = spaces - pad;
+            gap = spaces.saturating_sub(pad);
         }
         if bytes.get(text) == Some(&b'\t') {
             self.open.clear();

@@ -12,6 +12,9 @@ use super::cuts::Reading;
 pub(super) const LIFETIME: &str = "a lifetime whose name is no identifier, which the compiler refuses; a character \
      literal of an emoji that never closes reads as one";
 
+pub(super) const RESERVED: &str =
+    "a string behind `#`, a guarded string, which edition 2024 reserves";
+
 pub(super) const PREFIXED: &str =
     "a lifetime directly ahead of `#`, a prefix that edition 2024 reserves";
 
@@ -19,11 +22,10 @@ pub(super) const FRONTMATTER: &str = "a frontmatter block; a Rust file that the 
      since the compiler reads the block as metadata";
 
 /// `code` reads each `\r\n` of `text` as `\n` and returns the text with one blank in place of
-/// each character of each comment, of a leading byte order mark and of a shebang line, and with
-/// each line feed kept. A literal's token includes its suffix. The lexer gives `#"` and `##` as
-/// one prefix token; the reader takes its `#` alone and reads on behind it, as the compiler
-/// splits that token. The mask veils each string and character literal from behind its opening
-/// quote, or behind the `r` of a raw string, through its closing quote and hashes.
+/// each character of each comment, of a leading byte order mark and of a shebang line. The
+/// mask preserves line feeds. A literal token includes its suffix. The mask veils each
+/// string and character literal starting immediately after its opening delimiter, or after the
+/// `r` of a raw string, through its closing quote and hashes.
 ///
 /// # Errors
 ///
@@ -83,6 +85,12 @@ pub(super) fn code(text: &str) -> Result<Reading, String> {
             } if !lexer::is_ident(&span[1..]) => {
                 return Err(format!(
                     "line {} opens {LIFETIME}",
+                    text[..at].matches('\n').count() + 1
+                ));
+            }
+            TokenKind::GuardedStrPrefix if text[at..].trim_start_matches('#').starts_with('"') => {
+                return Err(format!(
+                    "line {} opens {RESERVED}",
                     text[..at].matches('\n').count() + 1
                 ));
             }
