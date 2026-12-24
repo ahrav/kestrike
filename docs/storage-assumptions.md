@@ -211,7 +211,9 @@ What the repository states of a control-plane listing, by place. This record cla
   of consecutive complete observations. The constant `LISTING_GAP_TICKS` of the same file bounds the spacing of
   the run's listings on the loop's clock:
   "Dwells and error runs continue across complete listings at most `LISTING_GAP_TICKS` numbered ticks and at most"
-  that many tick periods of loop time apart. `error_run` of the same file counts an observation in the run
+  that many tick periods of loop time apart, counted from `gap_origin` of the same file: the earlier listing's
+  loop time or, where the loop's caller reported that the listing's tick ended more than one tick period after
+  it, one tick period before that end. `error_run` of the same file counts an observation in the run
   only in state `error` with a status value, and returns the run to zero at any other:
   "if condition.state != ListedVolumeState::Error || status_ok(condition.status).is_none() {".
 - `crates/kestrike/src/failover/zone_loop/replace.rs`, `replace`, holds the attach record, the attach request,
@@ -225,7 +227,8 @@ What the repository states of a control-plane listing, by place. This record cla
 No cited place states the lag or the truth of the control plane's answer behind the loss decision. The run of
 complete `error` observations is a least count of consecutive complete observations, each with a status
 value: an observation in another state or with no status value returns the count to zero.
-`LISTING_GAP_TICKS` caps the spacing of the listings inside that run on the loop's clock. Neither bounds the
+`LISTING_GAP_TICKS` caps the spacing of the listings inside that run on the loop's clock, apart from the time
+by which a tick's own reads ran over one tick period. Neither bounds the
 lag or the truth of
 the answer. On the zone loop's route a loss decision follows at least the run's least count of complete
 listings, since the loop names a volume lost only behind that run; the decision itself counts no listing: it

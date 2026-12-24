@@ -37,6 +37,7 @@
 //!   gap, loss based on a dwell or an absence count stays unknown. Retirement establishes loss, and an ended
 //!   instance establishes loss when the host meets the silence condition. A directory that names another instance
 //!   for the host restarts its dwells and its silence.
+//! - LISTING-FRESH: the tick periods of the listing gap count from [`gap_origin`] of the earlier listing.
 //! - Each tick, the caller passes its tick number and loop time to every observation, and reads the memories with
 //!   that tick number. A read of a tick without a complete listing finds instance evidence `Unlisted` and volume
 //!   health `None`, and a dwell counts up to the tick's listing. A second listing in the same tick applies contrary
@@ -68,6 +69,7 @@ use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostEntry
 
 /// Dwells and error runs continue across complete listings at most `LISTING_GAP_TICKS` numbered ticks and at most
 /// `LISTING_GAP_TICKS` tick periods of loop time apart, the later listing at no lower tick number or loop time.
+/// The tick periods count from [`gap_origin`] of the earlier listing.
 pub const LISTING_GAP_TICKS: u64 = 2;
 
 pub fn gap_origin(read_us: u64, ended_us: u64, tick_us: u64) -> u64 {

@@ -821,7 +821,7 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   runs. Leave the unit running.
 - The unit is active and the journal holds a gap line: the host or the process stood still. Record the line and
   escalate to `{escalation_owner}`. A volume in state `error` and an instance's dwell count again from the tick
-  the line names.
+  that printed the line.
 - The unit is active, prints a status line each tick period and neither of the two lines: the status does not
   reach the evaluator, step 1's Deviation on a fresh `status.json` beside a row that still fires.
 
