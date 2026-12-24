@@ -152,6 +152,8 @@ mod placement;
 pub use placement::PlacementRefusal;
 pub(crate) use placement::place;
 #[cfg(test)]
+mod outside_read_order_tests;
+#[cfg(test)]
 mod placement_tests;
 #[cfg(test)]
 mod queue_full_tick_tests;
