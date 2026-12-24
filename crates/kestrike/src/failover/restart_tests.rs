@@ -188,6 +188,30 @@ pub(crate) fn at_the_empty_page() -> std::num::NonZeroU32 {
     below_the_empty_page().checked_add(1).unwrap()
 }
 
+/// `record` with its checkpoint named again under the next capture at `slot`: a later identity than the one `record`
+/// names, which a store client that last saw `record`'s checkpoint admits on its next read.
+pub(crate) fn named_later_at(record: ShardRecord, slot: u32) -> ShardRecord {
+    ShardRecord {
+        checkpoint: record.checkpoint.map(|named| NamedCheckpoint {
+            slot,
+            capture: named.capture + 1,
+            ..named
+        }),
+        ..record
+    }
+}
+
+/// The fence of each coverage page `store` holds for the fixture shard, in page order: a run that leaves the fences
+/// of a freshly seeded store fenced no page.
+pub(crate) fn fences(store: &Shared) -> Vec<u64> {
+    let page = |page| {
+        client(store).read::<crate::failover::records::CoveragePage>(Key::Page(shard(), page))
+    };
+    (0..shard_now(store).pages.get())
+        .map(|at| page(at).unwrap().value().fence)
+        .collect()
+}
+
 pub(crate) fn holder(pair: Pair, cntlid: u16) -> Registrant {
     Registrant {
         cntlid,

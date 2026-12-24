@@ -4019,6 +4019,77 @@ fn a_takeover_judges_the_unit_count_and_makes_its_two_last_step_1_checks_in_orde
     }
 }
 
+/// C's takeover of [`shard_record`] over a shard record that a writer outside the host replaces with `replace` of
+/// it at Report #2: an exact-version write at the tenure the takeover's compare-and-swap made, behind that write,
+/// the tenure read ahead of the preempt and the preempt, and ahead of the last tenure read. `None` leaves the record
+/// as the compare-and-swap wrote it.
+fn taken_over_with(
+    replace: Option<fn(ShardRecord) -> ShardRecord>,
+) -> (Result<Restarted, Refused>, Card, Shared) {
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+    if let Some(replace) = replace {
+        let stored = store.clone();
+        card.on_second = Some(Box::new(move || rewrite(&stored, replace)));
+    }
+    let result = takeover_of(&store, c_host()).run(&mut client(&store), &stored_c(), &mut card);
+    (result, card, store)
+}
+
+/// The takeover judges the shard record of its last tenure read, the one its completion fences and reads the warm
+/// source from, by step 1's two last checks. A record put in place at the takeover's own tenure behind its
+/// compare-and-swap that names a checkpoint of a later identity at the volume layout's slot count refuses `Named`,
+/// and one whose page cap lies one byte below the encoded empty page refuses `Coverage`. Each refusal names the own
+/// tenure as the recovery hint, so the next step is C's same-host restart, follows Report #2 with no further
+/// command and leaves every coverage page at the fence it was seeded with.
+#[test]
+fn a_takeover_refuses_a_record_replaced_behind_its_compare_and_swap_ahead_of_its_completion() {
+    let outside: fn(ShardRecord) -> ShardRecord =
+        |record| restart_tests::named_later_at(record, with_c().layout.slots);
+    let narrow: fn(ShardRecord) -> ShardRecord = |record| ShardRecord {
+        page_cap: restart_tests::below_the_empty_page(),
+        ..record
+    };
+    let page_cap = Check::Coverage(FenceRefused::Fencing(
+        crate::storage::page_coverage::FencingRefusal::PageCap,
+    ));
+    let unfenced = restart_tests::fences(&restart_tests::store(shard_record(), with_c()));
+    for (replace, check) in [(outside, Check::Named), (narrow, page_cap)] {
+        let (result, card, store) = taken_over_with(Some(replace));
+        let refused =
+            result.expect_err("the last read's record is refused ahead of the completion");
+        assert_eq!(
+            (refused.check.clone(), refused.recovery),
+            (check.clone(), Some(own_target()))
+        );
+        assert!(
+            refused.restarts(),
+            "{check:?}: the next step is the restart"
+        );
+        assert_eq!(card.log, FULL, "{check:?}: no command after Report #2");
+        assert_eq!(
+            restart_tests::fences(&store),
+            unfenced,
+            "{check:?}: no coverage page is fenced"
+        );
+    }
+}
+
+/// Control of the last read's judgment: the same takeover over the record no writer replaced completes at the own
+/// tenure behind the same commands, with every coverage page fenced under its session and the checkpoint the
+/// record names as its warm source.
+#[test]
+fn control_the_same_takeover_over_the_record_unreplaced_completes() {
+    let (result, card, store) = taken_over_with(None);
+    let taken = result.expect("the takeover completes over the record its compare-and-swap wrote");
+    assert_eq!(taken.session().target(), own_target());
+    assert_eq!(card.log, FULL);
+    let fenced = vec![taken.session().get(); usize::from(shard_record().pages.get())];
+    assert_eq!(restart_tests::fences(&store), fenced);
+    assert!(taken.warm().is_some());
+}
+
 /// C's live entry in `volume` set to `kind`.
 fn c_entry_as(volume: &mut VolumeRecord, kind: EventKind) {
     let at = volume.live(c_host()).unwrap();
