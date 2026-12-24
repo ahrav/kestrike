@@ -18,15 +18,20 @@ pub(super) const GRACE: Duration = Duration::from_secs(5);
 /// read or field parsing fails, the tick sum or its product with 1_000_000_000 overflows `u64`,
 /// or `sysconf(_SC_CLK_TCK)` returns a nonpositive rate.
 fn used(id: libc::pid_t) -> Option<Duration> {
-    let stat = fs::read_to_string(format!("/proc/{id}/stat")).ok()?;
-    let (_, fields) = stat.rsplit_once(") ")?;
-    let mut ticks = 0_u64;
-    for field in fields.split(' ').skip(11).take(4) {
-        ticks = ticks.checked_add(field.parse().ok()?)?;
-    }
-    (fields.split(' ').count() >= 15).then_some(())?;
+    let stat = fs::read(format!("/proc/{id}/stat")).ok()?;
     // SAFETY: `sysconf` takes a constant name and reads no memory of the caller.
     let hertz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+    summed(&stat, hertz)
+}
+
+fn summed(stat: &[u8], hertz: u64) -> Option<Duration> {
+    let name_end = stat.iter().rposition(|byte| *byte == b')')?;
+    let fields = std::str::from_utf8(stat.get(name_end + 1..)?).ok()?;
+    let fields: Vec<&str> = fields.strip_prefix(' ')?.split(' ').collect();
+    let mut ticks = 0_u64;
+    for field in fields.get(11..15)? {
+        ticks = ticks.checked_add(field.parse().ok()?)?;
+    }
     let nanos = ticks.checked_mul(1_000_000_000)?.checked_div(hertz)?;
     Some(Duration::from_nanos(nanos))
 }
@@ -86,8 +91,10 @@ impl<'a> Work<'a> {
         let stretch = wall
             .saturating_duration_since(state.advanced)
             .saturating_sub(GRACE);
-        let counted = state.stood.saturating_add(stretch);
+        let mut counted = state.stood.saturating_add(stretch);
         if let Some(read) = (self.used)(id).filter(|read| *read > state.used) {
+            let gain = read.saturating_sub(state.used);
+            counted = state.stood.saturating_add(stretch.saturating_sub(gain));
             state.used = read;
             state.stood = counted;
             state.advanced = wall;
@@ -121,7 +128,7 @@ fn the_work_clock_counts_processor_time_and_each_stretch_past_the_grace() {
     let (read, clock) = (|_: libc::pid_t| given.get(), || wall.get());
     let work = Work::new(&read, &clock);
     let mut found = Vec::new();
-    let steps: [(u64, Option<u64>); 7] = [
+    let steps: [(u64, Option<u64>); 10] = [
         (3, None),
         (4, Some(1)),
         (12, Some(1)),
@@ -129,6 +136,9 @@ fn the_work_clock_counts_processor_time_and_each_stretch_past_the_grace() {
         (14, Some(1)),
         (19, Some(2)),
         (30, None),
+        (40, Some(20)),
+        (50, Some(60)),
+        (95, Some(100)),
     ];
     wall.set(at(1));
     found.push(work.now());
@@ -138,7 +148,36 @@ fn the_work_clock_counts_processor_time_and_each_stretch_past_the_grace() {
         given.set(used.map(Duration::from_secs));
         found.push(work.now());
     }
-    assert_eq!(found, [0, 0, 1, 4, 5, 5, 7, 18].map(at));
+    assert_eq!(found, [0, 0, 1, 4, 4, 4, 6, 17, 27, 67, 107].map(at));
+}
+
+#[test]
+fn the_processor_time_of_a_status_line_is_the_sum_of_its_four_time_fields() {
+    let line =
+        |name: &[u8], fields: &str| [&b"77 ("[..], name, &b") "[..], fields.as_bytes()].concat();
+    let fields = "S 1 77 77 0 -1 4194560 31 32 33 34 1 2 4 8 16 0 1 0";
+    let name = b"a) b \xff (c";
+    assert_eq!(
+        [
+            summed(&line(name, fields), 100),
+            summed(&line(name, fields), 1000),
+            summed(&line(name, "S 1 77 77 0 -1 4194560 31 32 33 34 1 2 4"), 100),
+            summed(
+                &line(name, "S 1 77 77 0 -1 4194560 31 32 33 34 1 x 4 8 16"),
+                100
+            ),
+            summed(&line(name, fields), 0),
+            summed(b"77 (name S 1 77", 100),
+        ],
+        [
+            Some(Duration::from_millis(150)),
+            Some(Duration::from_millis(15)),
+            None,
+            None,
+            None,
+            None,
+        ]
+    );
 }
 
 #[test]

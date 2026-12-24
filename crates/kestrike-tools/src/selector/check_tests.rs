@@ -5812,25 +5812,6 @@ fn a_keeper_another_mount_than_its_chain_loads_is_a_problem_and_keeps_no_test() 
             "client/holder.rs",
             below,
         ),
-        (
-            "client.rs",
-            "#[cfg(test)]\nmod holder;\n",
-            Some(("client/holder.rs", "#![path = \"moved\"]\nmod kept;\n")),
-            "client/kept.rs",
-            "client/holder.rs",
-            below,
-        ),
-        (
-            "client.rs",
-            "#[cfg(test)]\nmod holder;\n",
-            Some((
-                "client/holder.rs",
-                "#![cfg_attr(loom, path = \"deep/moved.rs\")]\nmod kept;\n",
-            )),
-            "client/deep/kept.rs",
-            "client/holder.rs",
-            below,
-        ),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (edited, text, written, keeper, parent, words) in rows {
@@ -5851,6 +5832,134 @@ fn a_keeper_another_mount_than_its_chain_loads_is_a_problem_and_keeps_no_test() 
         expected.push((text, ([vec![problem], missing].concat(), plant)));
     }
     assert_eq!(found, expected);
+}
+
+#[test]
+fn an_inner_path_at_the_top_of_a_module_file_is_a_path_the_check_does_not_resolve() {
+    let rows = [
+        (
+            "client/holder.rs",
+            "#![path = \"moved\"]\nmod kept;\n",
+            "client/kept.rs",
+        ),
+        (
+            "client/holder.rs",
+            "#![cfg_attr(loom, path = \"deep/moved.rs\")]\nmod kept;\n",
+            "client/deep/kept.rs",
+        ),
+        (
+            "client/holder/mod.rs",
+            "#![path = \"moved\"]\nmod kept;\n",
+            "client/kept.rs",
+        ),
+        (
+            "client/holder/mod.rs",
+            "#![path = \"../outside/moved.rs\"]\nmod kept;\n",
+            "client/outside/kept.rs",
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (holder, text, keeper) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join("client.rs"), "#[cfg(test)]\nmod holder;\n");
+        let path = net.join(holder);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+        fs::write(&path, text).expect("the file is written");
+        let (missing, plant) = stale_keeper(&scratch, &net, keeper, "c-inner");
+        found.push((holder, text, net_rules(&scratch.loaded())));
+        let problem = format!(
+            "crates/kestrike/src/net/{holder} holds a #[path] attribute this check cannot resolve, so it reads no mount of the keeper kept"
+        );
+        expected.push((holder, text, ([vec![problem], missing].concat(), plant)));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn the_readers_of_one_reading_stay_at_or_under_their_ceiling() {
+    assert_eq!(
+        [(32, 2000), (16, 2000), (4, 2000), (64, 3), (32, 0)]
+            .map(|(processors, files)| super::readers(processors, files)),
+        [16, 16, 4, 3, 0]
+    );
+}
+
+#[test]
+fn a_wide_scope_below_conditional_paths_is_the_rule_s_fault_at_the_walk_s_second_bound() {
+    let nested = |depth: usize, wide: usize| {
+        let open = "#[cfg_attr(loom, path = \"moved\")]\nmod inner {\n".repeat(depth);
+        let lines: String = (0..wide).map(|at| format!("mod leaf{at};\n")).collect();
+        format!("{open}{lines}{}", "}\n".repeat(depth))
+    };
+    let mut found = Vec::new();
+    for wide in [50, 100] {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join("mod.rs"), "#[cfg(test)]\nmod holder;\n");
+        let holder = net.join("holder.rs");
+        fs::write(&holder, nested(10, wide)).expect("the file is written");
+        let keeper = format!("#[cfg(test)]\n{KEEPER}");
+        fs::write(net.join("stale_tests.rs"), keeper).expect("the file is written");
+        let fault = super::net_unit_cited(&scratch.loaded())
+            .err()
+            .map(|error| shown(&[super::problem_of(&error)]).join(""));
+        let expected = (wide == 100).then(|| {
+            format!(
+                "unexpected {}: the scopes of its inline modules give more than 65536 mod items and paths to walk",
+                holder.display()
+            )
+        });
+        found.push((wide, fault == expected, fault));
+    }
+    assert!(found.iter().all(|(_, held, _)| *held), "{found:#?}");
+}
+
+#[test]
+fn a_file_under_another_suffix_longer_than_the_read_s_bound_is_the_rule_s_fault() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let sized = |name: &str, bytes: u64| {
+        let path = net.join(name);
+        let file = fs::File::create(&path).expect("the file is made");
+        file.set_len(bytes).expect("the length is set");
+        path
+    };
+    sized("bound.inc", 268_435_456);
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+    let over = sized("over.inc", 268_435_457);
+    let fault = super::net_unit_cited(&scratch.loaded())
+        .err()
+        .map(|error| shown(&[super::problem_of(&error)]).join(""));
+    let expected = format!("unexpected {}: over 268435456 bytes", over.display());
+    assert_eq!(fault, Some(expected));
+}
+
+#[test]
+fn a_keeper_outside_the_four_trees_is_a_problem_by_name() {
+    let scratch = Top::new();
+    assert_eq!(rule(&scratch, super::outside_keepers), [""; 0]);
+    let net = with_net(&scratch);
+    let elsewhere = net
+        .parent()
+        .expect("the source directory")
+        .join("elsewhere");
+    fs::create_dir(&elsewhere).expect("the directory is made");
+    let keeper = format!("#[cfg(test)]\n{KEEPER}#[test]\nfn a_case() {{}}\n");
+    fs::write(elsewhere.join("kept.rs"), keeper).expect("the file is written");
+    fs::write(elsewhere.join("plain.rs"), "fn a() {}\n").expect("the file is written");
+    append_to(
+        &net.join("fetch.rs"),
+        "#[cfg(test)]\n#[path = \"../elsewhere/kept.rs\"]\nmod kept;\n",
+    );
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+    assert_eq!(
+        rule(&scratch, super::outside_keepers),
+        [format!(
+            "crates/kestrike/src/elsewhere/kept.rs{}",
+            super::OUTSIDE
+        )]
+    );
 }
 
 #[test]
@@ -6073,7 +6182,7 @@ fn a_listed_item_macro_keeps_its_exemption_by_the_tokens_of_each_source_file() {
         Option<&'static str>,
         bool,
     );
-    let rows: [Row; 48] = [
+    let rows: [Row; 56] = [
         (
             "a definition with no mod in a cited file",
             &[(CITED, QUIET)],
@@ -6394,6 +6503,75 @@ fn a_listed_item_macro_keeps_its_exemption_by_the_tokens_of_each_source_file() {
             &[(
                 CITED,
                 b"macro_rules! labels { () => { const A: &str = $crate::stringify!(a); }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a cited definition whose body calls assert through a metavariable of that name",
+            &[(
+                CITED,
+                b"macro_rules! labels { ($assert:ident) => { $assert! {} }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a cited definition whose body calls stringify through a metavariable of that name",
+            &[(
+                CITED,
+                b"macro_rules! labels { ($stringify:ident) => { const A: &str = $stringify! {}; }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a cited definition whose body gives a call its group through a metavariable",
+            &[(
+                CITED,
+                b"macro_rules! labels { ($body:tt) => { helper! $body }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a cited definition whose body gives assert its group through a metavariable",
+            &[(
+                CITED,
+                b"macro_rules! labels { ($body:tt) => { const _: () = assert! $body; }; }\n",
+            )],
+            None,
+            true,
+        ),
+        (
+            "a rename of include",
+            &[(
+                "sim/holder.rs",
+                b"use core::include as pull;\npull!(\"held.inc\");\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a rename of include in a group of imports",
+            &[("sim/holder.rs", b"use core::{include as pull};\n")],
+            None,
+            false,
+        ),
+        (
+            "a directory path with a parent step above a file path",
+            &[(
+                "sim/holder.rs",
+                b"#[path = \"..\"]\nmod up {\n    #[path = \"../held.rs\"]\n    mod held;\n}\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "an inner path at the top level of a module file",
+            &[(
+                "sim/deep/mod.rs",
+                b"#![path = \"m.rs\"]\n#[path = \"../../held.rs\"]\nmod held;\n",
             )],
             None,
             false,

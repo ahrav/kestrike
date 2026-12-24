@@ -315,11 +315,6 @@ fn a_build_step_that_fails_states_its_peak_and_its_remedy_ahead_of_the_lane_s_fa
                 Some(_) => assert!(stated.starts_with(&verdict), "{shown}"),
                 None => assert_eq!(stated, verdict, "{shown}"),
             }
-            assert_eq!(
-                lines.next().map(str::to_owned),
-                Some(format!("summary: {stated}")),
-                "{shown}"
-            );
         }
         assert_eq!(
             (
@@ -337,6 +332,40 @@ fn a_build_step_that_fails_states_its_peak_and_its_remedy_ahead_of_the_lane_s_fa
             "{shown}"
         );
     }
+}
+
+#[test]
+fn a_build_step_that_fails_states_its_failure_where_the_peak_s_check_does_not_answer() {
+    let script = lane_script();
+    let (bound, step) = (body(&script, "compiler_bound"), body(&script, "step"));
+    let lane = Lane::new();
+    let (root, evidence) = (lane.path("root"), lane.path("evidence"));
+    made(&root.join("scripts"));
+    made(&evidence);
+    executable(&root.join("scripts/tool.sh"), "#!/bin/sh\nexec sleep 600\n");
+    let program = format!(
+        "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"summary: ${{1#- }}\"; }}\n\
+         EVIDENCE={}\nCOMPILER_PEAK_MIB=1\nCOMPILER_REMEDY=remedy\ncompiler_bound() {{{bound}\n}}\nstep() {{{step}\n}}\n\
+         step build-net env PEAK_RSS_RECORD=\"$EVIDENCE/build-net-peak.txt\" false\n",
+        shell_word(&evidence),
+    );
+    let mut command = bash(&lane, &program);
+    command.current_dir(&root).env("CARGO_BUILD_JOBS", "2");
+    let began = Instant::now();
+    let judged = lane.run_within(command, Duration::from_secs(300));
+    let lines: Vec<&str> = judged.stdout.lines().collect();
+    assert_eq!(
+        (&lines[1..], judged.code),
+        (
+            &[
+                "the peak record of the build-net step gave no verdict inside 30 s",
+                "build-net failed; see build-net.txt in the evidence"
+            ][..],
+            Some(1)
+        ),
+        "{judged:?}"
+    );
+    assert!(began.elapsed() >= Duration::from_secs(30), "{judged:?}");
 }
 
 /// The stand-in Cargo of the feature comparison: a `tree` call prints the file `part` of

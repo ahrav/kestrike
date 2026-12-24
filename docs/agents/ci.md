@@ -267,10 +267,11 @@ Pull requests and pushes to `main` run, in dependency order:
    that step and ahead of the next one, and the line of a figure above
    the bound names the remedy; on
    another count it states the figure and goes on. A build step whose
-   command fails, as it does where the kernel kills a compiler, states the
-   figure of its record the same way, with the remedy above the bound on
-   two workers, ahead of the line of the step's failure; a step that left
-   no record states that instead.
+   command fails, as it does where the kernel kills a compiler, prints the
+   verdict of its record in the lane's output, with the remedy above the
+   bound on two workers, ahead of the line of the step's failure; a step
+   that left no record prints that instead, and a check of the record that
+   gives no verdict inside 30 seconds prints that it gave none.
    [Runner capacity and isolation](#runner-capacity-and-isolation) states
    what the bound is for. The listing judge refuses a listing in which
    two of the library's target, `net_unit`, `failover_unit`, `storage_unit` and `cell_unit`, the crate's

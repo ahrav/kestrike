@@ -80,6 +80,7 @@ pub(super) const RULES: &[Rule] = &[
     net_unit_cited,
     failover_unit_cited,
     host_cited,
+    outside_keepers,
     storage_unit_cited,
     cell_unit_cited,
     laid_roots,
@@ -1982,12 +1983,14 @@ fn calls_outside(all: &[Entry], text: &str, body: usize) -> bool {
                     .and_then(|place| all.get(place))
                     .filter(|entry| entry.group() == scope)
             };
-            let grouped =
-                beside(Some(at + 1)).is_some_and(|next| matches!(next.kind(), Token::Group { .. }));
+            let grouped = beside(Some(at + 1)).is_some_and(|next| {
+                matches!(next.kind(), Token::Group { .. }) || word(text, next) == "$"
+            });
             let listed = beside(at.checked_sub(1)).is_some_and(|name| {
                 matches!(name.kind(), Token::Ident { .. }) && BODY_CALLS.contains(&word(text, name))
             });
-            let pathed = beside(at.checked_sub(2)).is_some_and(|sign| word(text, sign) == "::");
+            let pathed = beside(at.checked_sub(2))
+                .is_some_and(|sign| matches!(word(text, sign), "::" | "$"));
             grouped && (!listed || pathed)
         })
 }
@@ -2070,7 +2073,11 @@ fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
     let base = below.map(Path::to_string_lossy).unwrap_or_default();
     let within = |value: Option<&str>, file: bool| {
         value.is_some_and(|value| {
-            (!file || value.ends_with(".rs")) && resolved(&base, value).is_some()
+            let named = match file {
+                true => value.ends_with(".rs"),
+                false => !value.split('/').any(|name| name == ".."),
+            };
+            named && resolved(&base, value).is_some()
         })
     };
     let mut names = Vec::new();
@@ -2093,6 +2100,13 @@ fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
                 }
             }
         } else if word(&text, &all[at]) == "as" {
+            let renamed = at
+                .checked_sub(1)
+                .filter(|before| all[*before].group() == all[at].group())
+                .is_some_and(|before| is(before, "include"));
+            if renamed {
+                return Ok(every);
+            }
             let next = all
                 .get(at + 1)
                 .filter(|next| next.group() == all[at].group());
@@ -2134,7 +2148,9 @@ fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
                         true => Some(false),
                         false => mod_behind(&tokens, &text, scope, group),
                     };
-                    file.is_none_or(|file| paths.iter().any(|path| !within(path.as_deref(), file)))
+                    let top = bang && scope.is_none() && !paths.is_empty();
+                    top || file
+                        .is_none_or(|file| paths.iter().any(|path| !within(path.as_deref(), file)))
                 }
                 _ => false,
             };
@@ -2147,6 +2163,12 @@ fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
         every: false,
         names,
     })
+}
+
+const READERS: usize = 16;
+
+fn readers(processors: usize, files: usize) -> usize {
+    processors.min(READERS).min(files)
 }
 
 fn exempt(source: &Path) -> Result<Vec<&'static str>, Error> {
@@ -2166,7 +2188,6 @@ fn exempt(source: &Path) -> Result<Vec<&'static str>, Error> {
             }
         }
     }
-    files.sort();
     let next = AtomicUsize::new(0);
     let read = || {
         let mut found = Vec::new();
@@ -2178,9 +2199,12 @@ fn exempt(source: &Path) -> Result<Vec<&'static str>, Error> {
         }
         found
     };
-    let workers = thread::available_parallelism().map_or(1, NonZero::get);
+    let workers = readers(
+        thread::available_parallelism().map_or(1, NonZero::get),
+        files.len(),
+    );
     let mut found = thread::scope(|scope| {
-        let spawned: Vec<_> = (1..workers.min(files.len()))
+        let spawned: Vec<_> = (1..workers)
             .filter_map(|_| thread::Builder::new().spawn_scoped(scope, read).ok())
             .collect();
         let mut found = read();
@@ -2945,8 +2969,7 @@ struct Items {
     /// `inner_gate` records whether the file's top level holds an inner attribute that
     /// [`inner_gate`] counts.
     inner_gate: bool,
-    paths: Vec<Option<String>>,
-    moved: bool,
+    inner_path: bool,
     call: Option<String>,
     listed: Vec<&'static str>,
     lines: Vec<Line>,
@@ -2991,15 +3014,9 @@ fn cached<'a>(directory: &Path, file: &Path, parents: &'a mut Parents) -> Result
                 .collect();
             place.insert(Items {
                 inner_gate: inner_gate(&tokens, &text, &top),
-                paths: inner
+                inner_path: inner
                     .iter()
-                    .flat_map(|attribute| path_values(&tokens, &text, attribute))
-                    .collect(),
-                moved: inner.iter().any(|attribute| {
-                    attribute
-                        .first()
-                        .is_some_and(|(_, first)| unraw(word(&text, first)) == "path")
-                }),
+                    .any(|attribute| !path_values(&tokens, &text, attribute).is_empty()),
                 call: unlisted_call(&tokens, &text, &top),
                 listed: listed_calls(&tokens, &text, &top),
                 lines,
@@ -3260,6 +3277,7 @@ fn beside(file: &str) -> &str {
 }
 
 const SCOPE_VISITS: usize = 4096;
+const EXPANSIONS: usize = 65_536;
 
 fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
     let mut found = Loads::default();
@@ -3271,30 +3289,25 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
         }
         walked.insert((file.clone(), named.clone()));
         let items = cached(directory, Path::new(&file), parents)?;
+        if items.inner_path && found.unread.as_ref().is_none_or(|held| file < *held) {
+            found.unread = Some(file.clone());
+        }
         let own = beside(&file).to_owned();
-        let mut scopes = Vec::new();
-        for path in &items.paths {
-            match path.as_deref().and_then(|path| resolved(&own, path)) {
-                Some(target) => {
-                    let moved = beside(&target).to_owned();
-                    let inside = (&items.lines[..], &items.call, &items.listed);
-                    scopes.push((inside.0, inside.1, inside.2, moved.clone(), moved));
-                }
-                None if found.unread.as_ref().is_none_or(|held| file < *held) => {
-                    found.unread = Some(file.clone());
-                }
-                None => {}
-            }
-        }
-        if !items.moved {
-            scopes.push((&items.lines[..], &items.call, &items.listed, own, named));
-        }
-        let mut visits = 0_usize;
+        let mut scopes = vec![(&items.lines[..], &items.call, &items.listed, own, named)];
+        let (mut visits, mut expansions) = (0_usize, 0_usize);
         while let Some((lines, call, listed, joins, named)) = scopes.pop() {
             visits += 1;
             if visits > SCOPE_VISITS {
                 return Err(fault(format!(
                     "{}: the path attributes of its inline modules give more than {SCOPE_VISITS} scopes to walk",
+                    directory.join(&file).display()
+                )));
+            }
+            let paths: usize = lines.iter().map(|line| line.paths.len()).sum();
+            expansions = expansions.saturating_add(lines.len()).saturating_add(paths);
+            if expansions > EXPANSIONS {
+                return Err(fault(format!(
+                    "{}: the scopes of its inline modules give more than {EXPANSIONS} mod items and paths to walk",
                     directory.join(&file).display()
                 )));
             }
@@ -4016,8 +4029,25 @@ struct Census {
 }
 
 fn marked(path: &Path) -> Result<bool, Error> {
-    Ok(regular_bytes(path)?
-        .is_some_and(|bytes| std::str::from_utf8(&bytes).is_ok_and(names_unit_test)))
+    let unread = |words: String| fault(format!("{}: {words}", path.display()));
+    let mut file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|error| unread(error.to_string()))?;
+    let status = file.metadata().map_err(|error| unread(error.to_string()))?;
+    if !status.is_file() {
+        return Err(unread("no regular file".to_owned()));
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(READ_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unread(error.to_string()))?;
+    if bytes.len() as u64 > READ_BYTES {
+        return Err(unread(format!("over {READ_BYTES} bytes")));
+    }
+    Ok(std::str::from_utf8(&bytes).is_ok_and(names_unit_test))
 }
 
 fn own_unit_tests(
@@ -4183,6 +4213,40 @@ fn host_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let bound = bound_rows(loaded, HOST.target, tree);
     let listed = library_lists(loaded, HOST.target, tree);
     Ok([routing.problems, uncited, bound, listed].concat())
+}
+
+const CENSUSED: [&str; 4] = ["failover", "host", "net", "storage"];
+const OUTSIDE: &str = " defines a unit_test! outside failover, host, net and storage, the trees whose keepers this check reads";
+
+fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+    let source = loaded.top.join(SOURCE);
+    let mut files = Vec::new();
+    let mut pending = vec![source.clone()];
+    while let Some(directory) = pending.pop() {
+        for (path, kind) in listed(&directory)? {
+            let tree = directory == source
+                && CENSUSED
+                    .iter()
+                    .any(|name| path.file_name().is_some_and(|last| last == *name));
+            if kind.is_dir() && !tree {
+                pending.push(path);
+            } else if kind.is_file() && rust_file(&path) && path != source.join("mod.rs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let mut problems = Vec::new();
+    for path in files {
+        if !may_keep(&path) {
+            continue;
+        }
+        if !unit_tests(&path, &rust_source(&path)?)?.is_empty() {
+            let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
+            problems.push(text!(shown.display().to_string(), OUTSIDE));
+        }
+    }
+    Ok(problems)
 }
 
 const HARDWARE_PROFILES: &str = "scripts/hardware-profiles.json";
