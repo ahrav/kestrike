@@ -1261,6 +1261,15 @@ impl Config {
         }
     }
 
+    pub(crate) fn deposed_candidate(root: u64) -> Self {
+        let mut config = Self {
+            scenario: Scenario::DeposedCandidate,
+            ..Self::tiny(root)
+        };
+        config.shape.roles_max = 1;
+        config
+    }
+
     /// H0's loss on `small`, with the store timeout of `cell` on one write of s4's boot tenure's serving duties.
     pub(crate) fn store_unknown(root: u64, cell: hosts::Unknown) -> Self {
         Self {
@@ -1576,6 +1585,7 @@ pub(crate) struct ShardReport {
     pub(crate) unserved: Vec<(Tenure, u8)>,
     /// Each tenure of the shard that activated, with the host that restarted it, in activation order.
     pub(crate) activated: Vec<(Tenure, Host)>,
+    pub(crate) fenced_rising: Vec<Tenure>,
     /// The Reservation Reports logged on the shard's reservation table while each of its tenures served, counted once
     /// per tenure from its start: a fencer's or an overlapping tenure's Report on the same table in that interval
     /// counts too.
@@ -1713,6 +1723,7 @@ pub(crate) struct ExitRecords {
     /// once set): a capture start found no free checkpoint slot, a stage was refused for placement, or the suffix
     /// reached its handoff bound.
     pub(crate) roll_due: bool,
+    pub(crate) fenced: bool,
 }
 
 /// What the tenures' serving duties did: the closed tenures whose duties' open ended `Opened` (a tenure whose record
@@ -2349,6 +2360,7 @@ fn judge(
         let lined = (duties.lines.iter())
             .filter(|(of, _)| *of == row.shard.get())
             .all(|(_, tenure)| open.iter().any(|(logged, _)| logged == tenure));
+        open.retain(|(tenure, _)| !shard.fenced_rising.contains(tenure));
         let takes = |recovered: &Recovered| {
             let entry = (recovered.tenure, recovered.host);
             let at = open.iter().position(|logged| *logged == entry);
@@ -2905,6 +2917,7 @@ struct Cell {
     /// nothing and reaches no sweep: the retained-set check counts no activation of it (`Retention::activations`),
     /// so it asks no sweep of it.
     dropped_rising: Vec<Tenure>,
+    fenced_rising: Vec<Tenure>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
     /// Each tenure that attached, a load that did not open included.
@@ -3205,6 +3218,7 @@ impl Cell {
             pages: record.pages.get(),
             recoveries: Vec::new(),
             dropped_rising: Vec::new(),
+            fenced_rising: Vec::new(),
             unserved: Vec::new(),
             charges: Vec::new(),
             blockers: Vec::new(),
@@ -3415,8 +3429,20 @@ impl Cell {
         }
     }
 
+    pub(super) fn fenced_tenure(&self, tenure: Tenure, record: &ShardRecord) -> bool {
+        let own = (record.generation.get(), u64::from(record.attempts) * 2) == (tenure.g, tenure.a);
+        let store = self.world.records.0.borrow();
+        let item = store.current(&Key::Volume(record.active));
+        let volume = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
+        let ended = volume
+            .as_ref()
+            .and_then(|volume| volume.latest_entry(record.owner));
+        own && ended
+            .is_some_and(|(_, entry)| entry.kind == crate::failover::records::EventKind::Ended)
+    }
+
     /// The shard's current record, read with no store request.
-    fn record_read(&self) -> ShardRecord {
+    pub(super) fn record_read(&self) -> ShardRecord {
         let store = self.world.records.0.borrow();
         let item = store
             .current(&Key::Shard(self.placement.shard))
@@ -3443,6 +3469,7 @@ impl Cell {
                 version: serving.exit_seen.map(|(.., version)| version),
                 closed: (record.generation.get(), u64::from(record.attempts) * 2),
                 roll_due: (serving.duties.as_ref()).is_some_and(|duties| duties.roll_due()),
+                fenced: self.fenced_tenure(serving.tenure, &record),
             };
             self.duty_exits
                 .push((serving.tenure, exit.clone(), records));
@@ -4086,6 +4113,9 @@ struct Fleet<'c> {
     attempts: Vec<Attempt>,
     refuse_sweep: Option<u8>,
     sweep_waits: Vec<(u8, u64)>,
+    /// For this cell and object, the fleet ends the owner's entry ([`Fleet::end_owner_entry`]) and refuses the sweep
+    /// GET.
+    fence_sweep: Option<(usize, u8)>,
     /// A script selects the cell whose shard [`Fleet::fall_back`] passes to [`clear_behind_hold`].
     clock_clear: Option<usize>,
     /// The processes whose restart, takeover, standby view period or park ended with an exit that names a rerun
@@ -4376,6 +4406,7 @@ impl<'c> Fleet<'c> {
             attempts: Vec::new(),
             refuse_sweep: None,
             sweep_waits: Vec::new(),
+            fence_sweep: None,
             clock_clear: None,
             refused: std::collections::BTreeMap::new(),
             retakes: std::collections::BTreeMap::new(),
@@ -5268,6 +5299,10 @@ impl<'c> Fleet<'c> {
         if self.refuse_sweep == Some(n) && matches!(purpose, Purpose::Sweep) {
             return self.settle(at, (purpose, self.watching), Got::default());
         }
+        if self.fence_sweep == Some((at, n)) && matches!(purpose, Purpose::Sweep) {
+            self.end_owner_entry(at);
+            return self.settle(at, (purpose, self.watching), Got::default());
+        }
         let next = (self.sweep_waits.iter())
             .position(|&(of, _)| of == n && matches!(purpose, Purpose::Sweep));
         let wait_us = next.map_or(30_000_000, |next| self.sweep_waits.remove(next).1);
@@ -5290,6 +5325,23 @@ impl<'c> Fleet<'c> {
                 self.shard_of(at)
             ),
         }
+    }
+
+    fn end_owner_entry(&self, at: usize) {
+        let record = self.cells[at].record_read();
+        let key = Key::Volume(record.active);
+        let item = self.store.0.borrow().current(&key).cloned();
+        let item = item.expect("the shard's volume record");
+        let mut ended = VolumeRecord::decode(&item.value).expect("a volume record");
+        let mut events = ended.events.iter_mut();
+        let attach = events.rfind(|event| event.host == record.owner);
+        attach.expect("the owner's attach").kind = crate::failover::records::EventKind::Ended;
+        let write = Write::Exact {
+            expect: item.version,
+            value: ended.encode(),
+        };
+        let committed = Store::write(&mut self.store.clone(), &key, &write);
+        assert!(matches!(committed, Outcome::Committed(_)), "{committed:?}");
     }
 
     fn stalled(&self, at: Option<usize>, waited: &'static str) -> Stopped {
@@ -6312,6 +6364,7 @@ impl<'c> Fleet<'c> {
                             |drop: &Dropped| (drop.shard, drop.tenure) == (shard, *tenure);
                         *of == at
                             && !cell.dropped_rising.contains(tenure)
+                            && !cell.fenced_rising.contains(tenure)
                             && !self.drops.iter().any(recorded)
                     })
                     .count(),
@@ -6473,6 +6526,7 @@ impl<'c> Fleet<'c> {
                         .filter(|(of, ..)| *of == at)
                         .map(|&(_, tenure, host)| (tenure, host))
                         .collect(),
+                    fenced_rising: cell.fenced_rising.clone(),
                     reports: cell.reports,
                     waits: cell.waits.clone(),
                     wait_exits: cell.wait_exits.clone(),
