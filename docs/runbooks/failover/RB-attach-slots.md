@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -273,7 +273,7 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     bound on, counted from the first survey the loop actuated that held the standby's nomination over the
     owner's live entry, the loop also alarms `Fence` for that End on every tick on which the nomination stands
     (`ZoneLoop::held_ends` in `failover/zone_loop/reclaim.rs`), and `fence-overdue` pages:
-    [RB-retirement step F1](RB-retirement.md#step-f1-find-the-attachment-that-stops-the-fence).
+    [RB-retirement step F1](RB-retirement.md#step-f1-find-what-stops-the-fence).
   - `LiveCap`: the record holds `MAX_ATTACHED` live attaches, each of another host than the one the row judged.
     A shard record names one owner and at most one standby, so at least one of the three belongs to a host the
     record names in neither role. Read the latest event of each such host and the pair the record pins to it:

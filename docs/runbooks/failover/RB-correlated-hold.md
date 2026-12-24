@@ -42,7 +42,8 @@ While a held receipt at `Created` records the volume that the shard record names
 stands down (`flip_awaits` in `failover/zone_loop/plan.rs`): a standby that nominates a takeover waits. The release
 ends that wait, by the flip or by the abandon of the attempt behind it. So does the loss fence's own bound, where the
 running loop holds a fence of that attempt that sent no detach and the receipt holds no fence mark
-(`ZoneLoop::lapse`). Until then `replacement-held` stands, and `fence-overdue`
+(`ZoneLoop::lapse`). A build that writes no fence mark has no lapse, and no build outside the tests writes one: there
+the release alone ends the wait. Until then `replacement-held` stands, and `fence-overdue`
 pages for the owner's held end from three settle times behind the first survey that held the nomination
 ([RB-retirement step F1](RB-retirement.md#step-f1-find-what-stops-the-fence)).
 

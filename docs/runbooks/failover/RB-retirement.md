@@ -893,7 +893,9 @@ status whose count rose.
     loss flip, where a receipt is pending at `Created`, held or unheld, and the shard record names its volume spare
     (`flip_awaits` in `failover/zone_loop/plan.rs`). An awaited flip stops holding the end once the loop's own loss
     fence of that attempt passed its bound with no detach sent, while the receipt holds no fence mark
-    (`ZoneLoop::lapse`); the loop then sends the end itself.
+    (`ZoneLoop::lapse`); the loop then sends the end itself. A build that writes no fence mark has no lapse, and no
+    build outside the tests writes one: there an awaited flip holds the end until the flip, or until the abandon of
+    the attempt, which under a held receipt follows the release.
   - The owner's fence with the instance still listed: the owner's latest entry reads ended with no mark behind it, and
     the active volume lists the instance that entry binds.
   - The owner's fence with the instance gone: the same entry, and the volume's row reads and omits that instance. The
