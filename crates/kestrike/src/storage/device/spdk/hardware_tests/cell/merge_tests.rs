@@ -6817,3 +6817,73 @@ fn a_unit_whose_root_names_another_directory_takes_its_rewritten_record_in_the_d
         assert!(held.contains(&name.into()), "{name}: {held:?}");
     }
 }
+
+#[test]
+fn a_composed_unit_whose_load_started_a_refused_fill_again_merges_by_its_acknowledged_fills() {
+    let acked = (SAMPLES.lines())
+        .find(|line| line.contains("\"fill\"") && line.ends_with("\"acked\"]"))
+        .expect("a fill of the golden load");
+    let refused = acked.replacen("\"acked\"]", "\"refused\"]", 1);
+    let again = SAMPLES.replacen(acked, &format!("{refused}\n{acked}"), 1);
+    assert_eq!(again.lines().count(), SAMPLES.lines().count() + 1);
+
+    let mut pair = Pair::golden();
+    for unit in [0, 1] {
+        set(&mut pair, unit, "composition", composition());
+    }
+    let (dir, record) = pair.unit(1);
+    resampled(&dir.to_owned(), record, &again);
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    let load = &record["phases"][0]["units"];
+    let figure =
+        |unit: usize, key: &str| load[unit][key].as_u64().unwrap_or_else(|| panic!("{key}"));
+    assert_eq!(figure(1, "rows"), figure(0, "rows") + 1);
+    assert_eq!(figure(1, "acked"), figure(0, "acked"));
+    assert_eq!(figure(0, "acked"), figure(0, "rows"));
+    assert_eq!(figure(1, "fill_bytes"), figure(0, "fill_bytes"));
+    assert!(record["phases"][1]["units"][0].get("acked").is_none());
+    let merged = read(pair.run.path(), CELL_SAMPLES).expect("the merged samples");
+    assert_eq!(merged.matches(&refused).count(), 1, "the refused row stays");
+    let (exit, second) = pair.merged(None);
+    assert_eq!((exit, &second["refusal"]), (0, &Value::Null), "{second}");
+
+    let unacknowledged = "the samples file holds a fill under load that is not acknowledged";
+    let erred = SAMPLES.replacen(acked, &acked.replacen("\"acked\"]", "\"error\"]", 1), 1);
+    let (dir, record) = pair.unit(1);
+    resampled(&dir.to_owned(), record, &erred);
+    assert!(refused_of(&pair).ends_with(unacknowledged));
+
+    drop(pair);
+    let mut plain = Pair::golden();
+    let (dir, record) = plain.unit(1);
+    resampled(&dir.to_owned(), record, &again);
+    assert!(refused_of(&plain).ends_with(unacknowledged));
+}
+
+fn refused_of(pair: &Pair) -> String {
+    refused(pair, None)
+}
+
+#[test]
+fn an_invalidate_or_a_replace_outside_steady_and_restart_is_refused_by_its_phase() {
+    let header = header();
+    let closes = |phase: &str| format!("{{\"phase\":\"{phase}\",\"end_us\"");
+    for word in ["invalidate", "replace"] {
+        for phase in ["load", "saturation", "refill"] {
+            let at = SAMPLES
+                .find(&closes(phase))
+                .expect("the phase's closing line");
+            let row = format!("[7,7,7,\"{word}\",7,7,\"acked\"]\n");
+            let text = format!("{}{row}{}", &SAMPLES[..at], &SAMPLES[at..]);
+            assert_eq!(
+                parts(&text, &header).map(drop),
+                Err(format!("the samples file holds {word} under {phase}")),
+            );
+            assert_eq!(
+                super::merge::parts_of(&text, &header, true).map(drop),
+                Err(format!("the samples file holds {word} under {phase}")),
+            );
+        }
+    }
+}

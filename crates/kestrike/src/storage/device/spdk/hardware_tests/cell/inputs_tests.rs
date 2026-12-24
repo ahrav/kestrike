@@ -1845,3 +1845,26 @@ fn a_composition_holds_the_population_by_its_mean_charge_and_admits_a_tape_that_
     let plan = composed.plan("made-run-1", 1 << 26, u64::MAX);
     assert_eq!(composed.sized(&plan, &tape), Ok(plan.clone()));
 }
+
+#[test]
+fn the_stand_s_input_check_refuses_a_workload_with_a_composition_that_the_cell_s_takes() {
+    let plain = r#"{"retired_units":531,"invalidate_share":0,"replace_share":0,"attach_budget_bytes":268435456}"#;
+    for member in [COMPOSITION, plain] {
+        let scratch = Scratch::new();
+        let whole = admitted(&scratch);
+        std::fs::write(&whole["KESTRIKE_CELL_WORKLOAD"], composed(member)).unwrap();
+        let var = |name: &str| whole.get(name).cloned().map(Into::into);
+        let taken = on_low_cpus(|| cell_checked(&var).map(|checked| checked.plan.shape));
+        let taken = taken.unwrap_or_else(|why| panic!("{why}"));
+        assert!(taken.composition.is_some(), "{member}");
+        let refused = on_low_cpus(|| super::measure::checked(&var).map(drop));
+        let stand = "KESTRIKE_CELL_WORKLOAD: composition: the stand's run holds no composition";
+        assert_eq!(refused, Err(stand.to_owned()), "{member}");
+        assert!(!scratch.path().join("state").exists());
+    }
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let var = |name: &str| whole.get(name).cloned().map(Into::into);
+    let admitted = on_low_cpus(|| super::measure::checked(&var).map(drop));
+    assert_eq!(admitted, Ok(()), "a workload with no composition");
+}
