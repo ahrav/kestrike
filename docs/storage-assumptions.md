@@ -8,7 +8,7 @@ UNWRITTEN-BYTES, ROW-PER-CONTROLLER, RECORD-FORMAT, ONE-PREFIX and REGISTRATION-
 paragraphs describe, and one clause of an eighth, STORE-CONTRACT, which the paragraph behind them describes.
 The cited
 places were read at commit
-`cd86d274c4573b225009e09131c16a08b327d64c`, for the device kind `ebs`. One change adds this record,
+`f6c42c9c83348a3a0594a19ba208519c387652e0`, for the device kind `ebs`. One change adds this record,
 `docs/durability-guarantees.md` and the section of decisions that names them, so a citation of one of the three
 resolves in the tree that holds the citing text, and every other place resolves at the commit above.
 `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
