@@ -299,11 +299,17 @@ pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryErr
 /// As [`read`].
 pub fn read_keyed(path: &Path) -> Result<(Directory<ReconcilerProjection>, Keys), DirectoryError> {
     let bytes = file::read(path, LIMIT, Access::Private).map_err(DirectoryError::File)?;
-    let format = file::format(&bytes).map_err(|error| syntax(&error))?;
+    checked(&bytes)
+}
+
+pub(crate) fn checked(
+    bytes: &[u8],
+) -> Result<(Directory<ReconcilerProjection>, Keys), DirectoryError> {
+    let format = file::format(bytes).map_err(|error| syntax(&error))?;
     if format != FORMAT {
         return Err(DirectoryError::Format(format));
     }
-    let parsed: DirectoryFile = serde_json::from_slice(&bytes).map_err(|error| syntax(&error))?;
+    let parsed: DirectoryFile = serde_json::from_slice(bytes).map_err(|error| syntax(&error))?;
     let zone = Zone(parsed.zone);
     let mut hosts = Vec::with_capacity(parsed.hosts.len());
     for Object(entry) in parsed.hosts {
