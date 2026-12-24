@@ -2929,7 +2929,8 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
         (&env, &[]),
         executable,
         (OWNER_CASE, super::subcommands::Started::Case),
-    );
+    )
+    .unwrap();
     assert_eq!(words, ebs);
     let unset = ["KESTRIKE_CELL_KEYS", "KESTRIKE_CELL_EVENT"].map(str::to_owned);
     let mut unsetting = cased_words(
@@ -2938,7 +2939,8 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
         (&env, &unset),
         executable,
         (OWNER_CASE, super::subcommands::Started::Case),
-    );
+    )
+    .unwrap();
     let at = unsetting
         .iter()
         .position(|word| word == executable)
@@ -2960,7 +2962,8 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
         (&env, &[]),
         executable,
         (case, super::subcommands::Started::Case),
-    );
+    )
+    .unwrap();
     let exact = other.iter().position(|word| word == "--exact").unwrap();
     assert_eq!(other[exact + 1], case);
     assert_eq!(

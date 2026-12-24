@@ -434,6 +434,7 @@ pub(crate) fn run_words(
         executable,
         (OWNER_CASE, Started::Case),
     )
+    .expect("a case's process launches every case")
 }
 
 /// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
@@ -444,7 +445,8 @@ pub(crate) fn cased_words(
     (env, unset): (&[(String, String)], &[String]),
     executable: &str,
     (case, started): (&str, Started),
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
+    let lane = lane(case, started)?;
     let mut words = vec![
         format!("--unit={unit}"),
         "--collect".to_owned(),
@@ -460,8 +462,8 @@ pub(crate) fn cased_words(
     let unset = unset.iter();
     words.extend(unset.map(|name| format!("--property=UnsetEnvironment={name}")));
     words.push(executable.to_owned());
-    words.extend(lane(case, started));
-    words
+    words.extend(lane);
+    Ok(words)
 }
 
 /// Pass these arguments after the test executable to run only the ignored test named exactly `case`.

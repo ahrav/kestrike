@@ -8851,7 +8851,8 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
             launch,
             executable.to_str().unwrap(),
             (case, super::subcommands::Started::Case),
-        );
+        )
+        .unwrap();
         let named = executable.display().to_string();
         let lane = &words[words.iter().position(|word| *word == named).unwrap() + 1..];
         assert!(lane.iter().any(|word| word == "--nocapture"), "{lane:?}");
@@ -15086,7 +15087,9 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     let tokens = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
     let submitted = &source[source.find("\npub(crate) fn submitted(").unwrap()..];
     let submitted = tokens(&submitted[..submitted.find("\n}\n").unwrap()]);
-    let behind = &submitted[submitted.find("letran=units.run(&words);").unwrap()..];
+    let launched =
+        "letran=words.map_err(Unlaunched::Unstarted).and_then(|words|units.run(&words));";
+    let behind = &submitted[submitted.find(launched).unwrap()..];
     let ends = "letErr(unopened)=write_open(opened)else{returnOk(());};";
     let unwinding = concat!(
         "letceasing=ceasing(ran.as_ref().err(),||{letlaunch=base.launch.as_ref();units.shows(&unit,&Reader(var).path(\"\")?,ordinal,launch)});",
