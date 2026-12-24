@@ -3653,10 +3653,13 @@ impl Gate {
                 Some(reason) => return (State::Verifying, Some(reason)),
                 None => {}
             }
+            if self.withholds(observation) {
+                return (State::Held, Some(Reason::Store));
+            }
             if let Some(started) = self.wave.as_mut() {
                 started.done.push(color);
             }
-            return self.done(observation);
+            return (State::Done, None);
         }
         if observation.now_us >= authorization.until_us {
             return (State::Held, Some(Reason::Authorization));
