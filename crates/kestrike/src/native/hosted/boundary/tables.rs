@@ -1,16 +1,17 @@
-//! The boundary's token tables: the runtimes a C caller started, each with the one handle its first handle call makes, its loans and the completions a caller took and has not released, under one lock.
+//! The boundary's token tables: the runtimes a C caller started, each with its loans and the completions a caller took and has not released, under one lock, and beside them the one handle each runtime's first handle call makes, in a place of its own that a lookup reads with no lock.
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE LOCK, HELD FOR A LOOKUP ALONE: every function here takes the lock, reads or changes a slot, or reserves the room of one, and returns what it found. No call of a handle, no stop, no drop of a loan or of a completion and no copy of a caller's bytes runs under it: the caller acts on what a function returned, with the lock released, and a value a function cannot place is handed back for its drop there. So a call whose result is placed behind its work takes the lock twice: a lend that the handle gives a loan (the handle's lookup, then the loan's place), a write whose loan stands in its place (the loan out, then back), a take or a wait that finds a completion (the lookup, then the kept place) and a start that comes up (the room of its slot, then the slot). A lend that the handle refuses, as busy or stopped, a write whose token names no loan in its place, a take or a wait that finds no completion and a start refused behind its preparation take it once, as every other call that reaches its lookup does. A call refused ahead of its lookup, for its out-parameter or another argument, a start refused ahead of its preparation, and the version's call take it not at all.
-//! - A TOKEN NAMES ONE RUNTIME OR NOTHING: a token is a slot's index and that slot's generation, and a slot is never used again, since a handle a caller was given lives until the process exits. The first generation is 1, so the all-zero token names nothing, and a token that names no slot, or a slot at another generation, is refused.
+//! - ONE LOCK, HELD FOR A LOOKUP ALONE: every function here but [`resolve`] takes the lock, reads or changes a slot, or reserves the room of one, and returns what it found. No call of a handle, no stop, no drop of a loan or of a completion and no copy of a caller's bytes runs under it: the caller acts on what a function returned, with the lock released, and a value a function cannot place is handed back for its drop there. So a call whose result is placed behind its work takes the lock twice: a write whose loan stands in its place (the loan out, then back) and a start that comes up (the room of its slot, then the slot). A call that places or takes one thing takes it once: a lend that the handle gives a loan, a write whose token names no loan in its place, a put, a loan's release, a take or a wait that finds a completion, a completion's release, the handle's call, a stop and a start refused behind its preparation. A call that reads its handle and places nothing takes it not at all: a get, an invalidate, a cancel, the clock, the counters, a lend that the handle refuses, as busy or stopped, and a take or a wait that finds no completion. Neither does a call refused ahead of its lookup, for its out-parameter or another argument, a start refused ahead of its preparation, or the version's call.
+//! - A TOKEN NAMES ONE RUNTIME OR NOTHING: a token is a slot's index and that slot's generation, and a slot is never used again, since a handle a caller was given lives until the process exits. A slot's generation is its index plus one, so the first generation is 1 and the all-zero token names nothing, and a token that names no slot, or a slot at another generation, is refused.
 //! - A RUNTIME IS SPENT ONCE: [`spend`] takes the runtime out of its slot, so a second stop, and a handle asked of a stopped runtime, find none. A handle a caller was given stays: completions, the clock and the counters are read through it behind the stop.
-//! - A HANDLE IS KEPT FROM ITS FIRST TOKEN: a slot holds no handle until [`handle`] first gives its token, so a runtime that is stopped with no handle given keeps no handle behind its stop: its shell goes with the runtime, and the slot's places stand empty. That first call makes the one handle of the slot, which lives as long as the process, and a lookup copies a reference to it out under the lock.
+//! - A HANDLE IS KEPT FROM ITS FIRST TOKEN: a slot has no handle until [`handle`] first gives its token, so a runtime that is stopped with no handle given keeps no handle behind its stop: its shell goes with the runtime, and the slot's places stand empty. That first call makes the one handle of the slot, which lives as long as the process.
+//! - A GIVEN HANDLE IS READ WITH NO LOCK: [`handle`] writes a slot's handle once, under the lock, into the place of the slot's index among the segments of [`GIVEN`], and [`resolve`] reads that place through two cells that are each written once, and takes no lock. A place is never cleared and a segment stands as long as the process, so a lookup finds no handle or the slot's one handle, whole. A lookup holds the token's generation to the slot's index, which A TOKEN NAMES ONE RUNTIME OR NOTHING makes the slot's own generation.
 //! - BOUNDED BY THE ENTRIES: a runtime's loans and its kept completions each have one place for each entry of its configuration, prepared at its start. A loan and a taken completion each hold one entry of the handle's table, so neither can outnumber its places, and no call allocates for one. [`prepare`] reserves and fills the places, and reserves the room of the runtime's slot, ahead of the start's native bring-up and under the start's reservation, behind the hosted start's checks, which alone judge the count of entries. On aarch64 Linux `size_of` gives 68 bytes for a loan's place, a record of 64 and its place in the free list of 4, and 128 bytes for a kept completion's place: 196 bytes an entry, beside the entry's own buffer. They are process heap outside the runtime's budget: `dataplane.engine_bytes` limits what the hosted start charges, and these places are the boundary's own, prepared ahead of that start's table and charged to nothing. A preparation the allocator refuses keeps nothing, and its start is refused with no port started. [`admit`] then moves the places into the slot and allocates nothing: under the start's reservation no other preparation and no other admission runs between a start's preparation and its admission, so the slot's room stands as it was reserved. The boundary's own construction so leaves the interval in which the port is up; the hosted start's own allocations for each entry behind the port's start remain. A loan's place holds one loan at each generation of its record, 0 through 2^64 - 2, so it retires only behind 2^64 - 1 loans of its own, which no run reaches, and the loans' places stay as many as the entries. A runtime that came up keeps its places allocated, empty or not, until the process ends, also behind a stop with no handle asked; a start that returns a refusal behind its preparation drops them as it returns, and a start that holds its caller keeps them with the process.
 //! - A LOAN'S TOKEN NAMES ONE LOAN OR NOTHING: [`Loans`] numbers a loan by its place and the count of the loans that place held before it, from 1, so the all-zero token names nothing and a spent token names nothing again, also once its place holds a later loan. A loan that one call works on stands out of its place for that call, and no second call takes it meanwhile.
 //! - A COMPLETION IS KEPT UNDER ITS TICKET: [`Kept`] holds a taken completion in the place of its ticket's entry, under that ticket's generation, until that ticket releases it, once.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::super::{Completion, Handle, Lent, Runtime, Ticket};
 use super::abi::{HandleToken, LoanToken, RuntimeToken};
@@ -106,8 +107,6 @@ struct Slot {
     generation: u64,
     /// The runtime, until its stop spends it.
     runtime: Option<Runtime>,
-    /// The runtime's one handle, which every handle token of the slot names: none until the first call that gives its token, and kept for the process's life from then.
-    handle: Option<&'static Handle>,
     loans: Loans<Lent>,
     kept: Kept<Completion>,
 }
@@ -123,6 +122,32 @@ fn lock() -> MutexGuard<'static, Vec<Slot>> {
 fn named(slots: &mut [Slot], slot: u32, generation: u64) -> Option<&mut Slot> {
     let slot = slots.get_mut(usize::try_from(slot).ok()?)?;
     (slot.generation == generation).then_some(slot)
+}
+
+/// The count of [`GIVEN`]'s segments. Segment `k` holds `2^k` places, those of the slots `2^k - 1` through `2^(k + 1) - 2`, so the segments hold a place for every slot but `u32::MAX`, which is given no handle.
+const SEGMENTS: usize = 32;
+
+/// One segment of [`GIVEN`]: a place for each of its slots, written once, with that slot's handle.
+type Segment = Box<[OnceLock<&'static Handle>]>;
+
+/// The handles given, each in the place of its slot's index. A GIVEN HANDLE IS READ WITH NO LOCK: [`handle`] makes a segment with the first handle of its slots and writes each place once, both under the lock, and [`resolve`] reads with none.
+static GIVEN: [OnceLock<Segment>; SEGMENTS] = [const { OnceLock::new() }; SEGMENTS];
+
+/// The generation of the slot at index `slot`, as A TOKEN NAMES ONE RUNTIME OR NOTHING states it.
+fn slot_generation(slot: u32) -> u64 {
+    u64::from(slot) + 1
+}
+
+/// The segment of `slot` among [`GIVEN`]'s and the slot's place in it; `None` for the slot `u32::MAX` alone, whose segment would be a thirty-third.
+fn place(slot: u32) -> Option<(usize, usize)> {
+    let segment = (u64::from(slot) + 1).ilog2();
+    // The segment's first slot, which is the count of the places in the segments ahead of it.
+    let first = 1_u32.checked_shl(segment)? - 1;
+    let within = slot.checked_sub(first)?;
+    Some((
+        usize::try_from(segment).ok()?,
+        usize::try_from(within).ok()?,
+    ))
 }
 
 /// The places of one runtime's loans and kept completions, prepared ahead of its start's native bring-up: what [`prepare`] makes and [`admit`] moves into the runtime's slot.
@@ -149,11 +174,10 @@ pub(super) fn admit(runtime: Runtime, places: Places) -> RuntimeToken {
     let mut slots = lock();
     // The hosted start gives a process one runtime and the crate's own cases a few, so the slots' count fits a token's word.
     let slot = u32::try_from(slots.len()).expect("the runtimes of one process fit a token's slot");
-    let generation = u64::from(slot) + 1;
+    let generation = slot_generation(slot);
     slots.push(Slot {
         generation,
         runtime: Some(runtime),
-        handle: None,
         loans,
         kept,
     });
@@ -167,19 +191,27 @@ pub(super) fn spend(token: RuntimeToken) -> Option<Runtime> {
         .take()
 }
 
-/// The token of the handle of the runtime `token` names; `None` for a token that names no runtime, a stopped one among them. The first call for a runtime makes its one handle, which is kept from then on.
+/// The token of the handle of the runtime `token` names; `None` for a token that names no runtime, a stopped one among them, and for the slot `u32::MAX`, which has no place. The first call for a runtime makes its one handle and writes it into the slot's place, which keeps it from then on; the first handle of a segment's slots makes that segment.
 pub(super) fn handle(token: RuntimeToken) -> Option<HandleToken> {
     let RuntimeToken { slot, generation } = token;
     let mut slots = lock();
     let found = named(&mut slots, slot, generation)?;
     let runtime = found.runtime.as_ref()?;
-    (found.handle).get_or_insert_with(|| Box::leak(Box::new(runtime.handle())));
+    let (segment, within) = place(slot)?;
+    let places = (GIVEN.get(segment)?)
+        .get_or_init(|| (0..1_usize << segment).map(|_| OnceLock::new()).collect());
+    (places.get(within)?).get_or_init(|| Box::leak(Box::new(runtime.handle())));
     Some(HandleToken { slot, generation })
 }
 
-/// The handle `token` names, for one call of it behind the lock's release; `None` for a token that names none: a slot whose handle no call was given among them.
+/// The handle `token` names, for one call of it; `None` for a token that names none: a slot whose handle no call was given among them. A GIVEN HANDLE IS READ WITH NO LOCK: the call reads the slot's place alone.
 pub(super) fn resolve(token: HandleToken) -> Option<&'static Handle> {
-    named(&mut lock(), token.slot, token.generation)?.handle
+    let HandleToken { slot, generation } = token;
+    if generation != slot_generation(slot) {
+        return None;
+    }
+    let (segment, within) = place(slot)?;
+    (GIVEN.get(segment)?.get()?.get(within)?.get()).copied()
 }
 
 /// Holds `lent` among the loans of the handle `token` names and returns its token, or hands it back where the token names no handle or no place is free.
@@ -235,4 +267,27 @@ pub(super) fn release(token: HandleToken, ticket: Ticket) -> Option<Completion> 
     let mut slots = lock();
     let kept = &mut named(&mut slots, token.slot, token.generation)?.kept;
     kept.release(ticket.entry, ticket.generation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SEGMENTS, place};
+
+    /// The places are the slots in order: segment `k` starts at the slot `2^k - 1` and holds `2^k` places, so a slot's place lies within its segment and no two slots share one. The slot `u32::MAX` alone has none.
+    #[test]
+    fn each_slot_but_the_last_has_a_place_of_its_own_within_its_segment() {
+        let segments = u32::try_from(SEGMENTS).expect("the segments' count fits a word");
+        let borders = (0..segments).flat_map(|segment| {
+            let first = (1_u32 << segment) - 1;
+            [first.saturating_sub(1), first, first + 1]
+        });
+        for slot in (0..4_096).chain(borders).chain([u32::MAX - 1]) {
+            let (segment, within) = place(slot).expect("a slot below the last has a place");
+            assert!(segment < SEGMENTS, "slot {slot}");
+            assert!(within < 1_usize << segment, "slot {slot}");
+            let within = u64::try_from(within).expect("a place's index fits a word");
+            assert_eq!((1_u64 << segment) - 1 + within, u64::from(slot));
+        }
+        assert_eq!(place(u32::MAX), None);
+    }
 }
