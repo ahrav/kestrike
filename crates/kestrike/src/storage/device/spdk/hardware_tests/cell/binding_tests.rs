@@ -744,7 +744,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     }
 }
 
-/// Callers strip comments and literal contents from `code`. Each `ExactChild::spawn` or `ExactChild::spawn_under` reference must be a call whose last argument is `&[]` or contains `child_env(` after whitespace removal. `direct_child_starts` returns violations.
+/// Callers strip comments and literal contents from `code`. Each `ExactChild::spawn` or `ExactChild::spawn_under` reference must be a call whose last argument, after whitespace removal, is `&[]` or the whole call `child_env(..).as_slice()`, optionally prefixed by `super::tools_tests::`. `direct_child_starts` returns violations.
 fn direct_child_starts(code: &str) -> Vec<String> {
     let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
     let name = concat!("ExactChild", "::spawn");
@@ -768,7 +768,20 @@ fn direct_child_starts(code: &str) -> Vec<String> {
         }
         let env = arguments.iter().rev().find(|argument| !argument.is_empty());
         let called = behind.starts_with('(') && end.is_some();
-        let through = env.is_some_and(|env| *env == "&[]" || env.contains("child_env("));
+        let adapted = |env: &str| {
+            let call = env.strip_prefix("super::tools_tests::").unwrap_or(env);
+            let inner = call.strip_prefix("child_env(");
+            let inner = inner.and_then(|rest| rest.strip_suffix(").as_slice()"));
+            let mut depth = 0_i32;
+            inner.is_some_and(|inner| {
+                let open = inner.chars().all(|c| {
+                    depth += i32::from("([{".contains(c)) - i32::from(")]}".contains(c));
+                    depth >= 0
+                });
+                open && depth == 0
+            })
+        };
+        let through = env.is_some_and(|env| *env == "&[]" || adapted(env));
         if !(called && through) {
             let shown = end.map_or(call.len(), |end| head + end + 1);
             direct.push(call[..shown].to_owned());
@@ -780,7 +793,7 @@ fn direct_child_starts(code: &str) -> Vec<String> {
 
 #[test]
 fn each_child_a_shared_file_of_the_cell_starts_takes_its_environment_through_child_env() {
-    let rows: [(&str, &[&str]); 9] = [
+    let rows: [(&str, &[&str]); 14] = [
         ("let child = ExactChild::spawn(ID, &[]).unwrap();", &[]),
         ("ExactChild::spawn(id, child_env(env).as_slice())", &[]),
         (
@@ -807,6 +820,28 @@ fn each_child_a_shared_file_of_the_cell_starts_takes_its_environment_through_chi
         (
             "ExactChild::spawn(a, &[]); ExactChild::spawn(b, c)",
             &["ExactChild::spawn(b,c)"],
+        ),
+        (
+            "ExactChild::spawn(id, my_child_env(env).as_slice())",
+            &["ExactChild::spawn(id,my_child_env(env).as_slice())"],
+        ),
+        (
+            "ExactChild::spawn(id, { child_env(env); raw })",
+            &["ExactChild::spawn(id,{child_env(env);raw})"],
+        ),
+        (
+            "ExactChild::spawn(id, child_env(a).into_iter().chain(raw).collect::<Vec<_>>().as_slice())",
+            &[
+                "ExactChild::spawn(id,child_env(a).into_iter().chain(raw).collect::<Vec<_>>().as_slice())",
+            ],
+        ),
+        (
+            "ExactChild::spawn_under(program, &WORDS, id, child_env(env).iter().as_slice())",
+            &["ExactChild::spawn_under(program,&WORDS,id,child_env(env).iter().as_slice())"],
+        ),
+        (
+            "ExactChild::spawn_under(program, &WORDS, id, other::child_env(env).as_slice())",
+            &["ExactChild::spawn_under(program,&WORDS,id,other::child_env(env).as_slice())"],
         ),
     ];
     for (code, direct) in rows {
