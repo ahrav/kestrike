@@ -37,7 +37,8 @@ pub(crate) enum Plant {
     ShardRereadBeforeVolume,
     /// Step 1 accepts a shard record that names another owner or another active volume.
     NoDeposition,
-    /// Step 2 skips its two last checks: of the named checkpoint against the layout and of the page cap.
+    /// The restart skips its two checks of a record it could not complete on, of the named checkpoint against the
+    /// layout and of the page cap, at step 2 and on the lineage arm's last shard read.
     NoPreflight,
 }
 
