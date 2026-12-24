@@ -390,14 +390,12 @@ struct Sent<'a, 'b, P> {
     /// Whether `complete_loss` admitted the step's survey (LOSS-NEEDS-EVIDENCE).
     evidenced: bool,
     overran: bool,
-    returned_us: Option<u64>,
 }
 
 impl<P: Provider> Sent<'_, '_, P> {
-    fn ahead(&mut self) -> Option<u64> {
-        let read = self.budget.in_tick().ok();
-        self.overran = read.is_none();
-        read
+    fn ahead(&mut self) -> bool {
+        self.overran = self.budget.in_tick().is_err();
+        !self.overran
     }
 }
 
@@ -409,11 +407,10 @@ impl<P: Provider> Provider for Sent<'_, '_, P> {
         if !self.evidenced {
             return Err(CreateError::Unknown);
         }
-        let Some(ahead_us) = self.ahead() else {
+        if !self.ahead() {
             return Err(CreateError::Unknown);
-        };
+        }
         let created = self.provider.create(token, layout);
-        self.returned_us = Some(self.budget.behind(ahead_us));
         self.reply = Some(created.map(|_| ()));
         created
     }
@@ -423,11 +420,10 @@ impl<P: Provider> Provider for Sent<'_, '_, P> {
     }
 
     fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
-        let Some(ahead_us) = self.ahead() else {
+        if !self.ahead() {
             return Err(SettleError::Unread);
-        };
+        }
         let settled = self.provider.settle(token, layout);
-        self.returned_us = Some(self.budget.behind(ahead_us));
         self.settled = Some(settled);
         match settled {
             Ok(None) if !self.confirms => Err(SettleError::Unconfirmed),
@@ -1061,12 +1057,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             confirms,
             evidenced,
             overran: false,
-            returned_us: None,
         };
         let admitted = (receipt.request, receipt.attempt);
         let (created, wrote) = (self.reconciler).create_attempt(gate, admitted, others, &mut sent);
         let (reply, settled) = (sent.reply, sent.settled);
-        let (overran, returned_us) = (sent.overran, sent.returned_us);
+        let overran = sent.overran;
         if reply.is_none() && settled.is_none() {
             budget.return_call();
             if !wrote {
@@ -1096,7 +1091,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let create = Create {
                 request: receipt.request,
                 attempt: receipt.attempt,
-                last_us: returned_us.unwrap_or(now_us),
+                last_us: now_us,
                 failures,
                 counted: raised || prior,
                 empty: settled == Some(Ok(None)),
