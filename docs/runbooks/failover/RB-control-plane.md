@@ -662,9 +662,12 @@
     directory's lock, with no path of `{config}` ahead of it. A repair of either file acts only where that path
     equals the value of `directory` or `status_key` that `{config}` holds now and the path the repair names.
     Equal paths show that the names agree: the path rule and the second reading of the cases below stay in
-    force. Where the paths differ, or the line holds no path, repair neither file, keep the unit stopped and
-    escalate to `{escalation_owner}` and `{escalation_security}` with the line and both paths; a line of a
-    build that prints no path is such a line. A `the path is not absolute` line holds no path and names a value
+    force. Where the paths differ, repair neither file, keep the unit stopped and
+    escalate to `{escalation_owner}` and `{escalation_security}` with the line and both paths. A line of a
+    build that prints no path, as `directory file: <error>`, names the file by its label alone: a repair then
+    acts on the file that `{config}` names for that label, and only where step 2's comparison shows `{config}`
+    unchanged since the start of the run that printed the line. Where the comparison does not show that, the
+    line is one whose paths differ. A `the path is not absolute` line holds no path and names a value
     of `{config}`, as step 2 states. The report that a line on a readable key file owes is owed for the path
     the line names, also where `{config}` names another file now.
     - `configuration file: ...`, `configuration field ...` or `zone configuration refused: ...`, a refused

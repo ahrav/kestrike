@@ -833,8 +833,9 @@ built before the lock binds no name, so it and a newer runner do not
 exclude each other under two state directories. A `sim-host` that names
 the lock by the text of `SIM_HOST_METADATA` and one that names it by the
 address share a name where the variable is unset, or where its text is
-the address's own form and names another address than the default, as
-`127.0.0.1:<port>`. Under any other text of the variable the two builds
+the address's own form, is no IPv4-mapped address and names another
+address than the default, as `127.0.0.1:<port>`. Under any other text of
+the variable the two builds
 name two locks: stop every runner of the instance before a runner of the
 other build starts, on an upgrade and on a rollback alike.
 

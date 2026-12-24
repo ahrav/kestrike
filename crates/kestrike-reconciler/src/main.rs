@@ -69,15 +69,7 @@ fn main() -> ExitCode {
         Command::Init { config } => (config, init),
         Command::Run { config } => (config, run),
         Command::Verdict { config } => (config, verdict),
-        Command::Help => {
-            let _ = writeln!(
-                std::io::stdout(),
-                "{}guide: {} (in the source repository)",
-                cli::USAGE,
-                cli::GUIDE
-            );
-            return ExitCode::from(cli::EXIT_OK);
-        }
+        Command::Help => return ExitCode::from(help()),
     };
     let service = match config::load(&config) {
         Ok(service) => service,
@@ -87,6 +79,26 @@ fn main() -> ExitCode {
         }
     };
     ExitCode::from(serve(&service))
+}
+
+fn help() -> u8 {
+    use std::os::fd::AsFd;
+    let text = format!(
+        "{}guide: {} (in the source repository)\n",
+        cli::USAGE,
+        cli::GUIDE
+    );
+    let written = kestrike::soak::limits_as_errors()
+        .and_then(|()| std::io::stdout().as_fd().try_clone_to_owned())
+        .map(std::fs::File::from)
+        .and_then(|mut out| out.write_all(text.as_bytes()));
+    match written {
+        Ok(()) => cli::EXIT_OK,
+        Err(error) => {
+            cli::report(format_args!("the help text: {error}"));
+            cli::EXIT_OPEN
+        }
+    }
 }
 
 fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> u8 {

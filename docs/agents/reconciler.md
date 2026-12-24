@@ -21,8 +21,10 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
 ```
 
 `kestrike-reconciler --help`, or `-h`, prints the usage and this guide's
-path on standard output and exits 0. A word behind either is a refused
-command line.
+path on standard output and exits 0, or 1 where standard output refuses
+the text. A word behind either, other than `--version` or `-V`, is a
+refused command line: `--help --version` prints the version, since the
+version word is answered ahead of the parse.
 
 - `init` validates the configuration and every file it names, creates the
   state directory with mode 0700 when it is absent (its parent must exist),
@@ -522,9 +524,15 @@ Two readings wait on a tick that leaves a shard unread:
   finds no kept volume and counts none lost, so the row can fire again
   for the same volume. A loss that begins while the directory file stands
   refused pages only once the file is admitted again, on the
-  `loss_ticks`-th complete listing in a row behind it; until then the
-  tickets `sources-unread`, `instances-unread` and `volumes-unread` are
-  the sign. Each start of the service counts a volume's
+  `loss_ticks`-th complete listing in a row behind it. The tickets
+  `sources-unread`, `instances-unread` and `volumes-unread` each need six
+  statuses in a row, so they are the sign of a refusal that lasts six
+  statuses. A shorter refusal raises none of the three, and the page
+  follows on the `loss_ticks`-th complete listing behind it. A refusal
+  that alternates with admitted ticks raises none of them and no page:
+  each tick admitted behind a refused one reads the lost volume's shard
+  `VolumeImpaired`, and `shard-blocked` fires on the third such status.
+  Each start of the service counts a volume's
   `error` observations from its own first complete listing, so a run
   counts none lost until its `loss_ticks`-th complete listing in a row.
   The firing ends, and the volume pages again, where the evaluator
@@ -560,7 +568,7 @@ shard.
 | Code | Meaning |
 | --- | --- |
 | 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, `--version` printed a recorded revision, or `--help` or `-h` printed the usage. |
-| 1 | `--version` of a build that recorded no revision, or a version text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
+| 1 | `--version` of a build that recorded no revision, or a version text or a help text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
 | 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or an input file stands in the state directory (`init`, `run`). For `check`: the candidate failed a check of the directory file, the file it is compared with failed one, or the loop's succession rule refuses the candidate behind that file. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |

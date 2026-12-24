@@ -622,6 +622,29 @@ mod init {
         }
     }
 
+    #[test]
+    fn help_exits_1_and_names_the_help_text_where_standard_output_refuses_it() {
+        for word in ["--help", "-h"] {
+            let full = fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
+                .arg(word)
+                .stdout(full)
+                .output()
+                .unwrap();
+            assert_eq!(
+                (refused.status.code(), stderr(&refused).as_str()),
+                (
+                    Some(1),
+                    "kestrike-reconciler: the help text: No space left on device (os error 28)\n"
+                ),
+                "{word}"
+            );
+        }
+    }
+
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
     /// usage names each command on a line of its own.
     #[test]
