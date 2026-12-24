@@ -27,7 +27,7 @@ const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial 
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a file's bytes; the scan holds the opened image to the stated value ahead of its first line
   exit 0: a record found, every record valid and, where the root slots are read, one whole
   exit 1: a record failed, no record found, or the root slots read and none whole
-  exit 2: a usage, open, size, read or write error, or an image that is not the stated one
+  exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that is the image
 ";
 
 #[path = "../src/scratch.rs"]
@@ -601,7 +601,7 @@ mod volume {
             [
                 "  exit 0: a record found, every record valid and, where the root slots are read, one whole",
                 "  exit 1: a record failed, no record found, or the root slots read and none whole",
-                "  exit 2: a usage, open, size, read or write error, or an image that is not the stated one",
+                "  exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that is the image",
             ]
         );
 
@@ -1266,6 +1266,134 @@ mod opened {
             "{twice:?}"
         );
         assert_eq!(status(&twice), Some(2));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+mod streams {
+    use std::ffi::OsStr;
+    use std::fs::{self, File, OpenOptions};
+    use std::path::Path;
+    use std::process::{Command, Output, Stdio};
+
+    use super::{golden, scratch, status};
+
+    fn appending(path: &Path) -> File {
+        OpenOptions::new().append(true).open(path).unwrap()
+    }
+
+    fn launched(image: &Path, more: &[&str], out: Stdio, err: Stdio) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .env_clear()
+            .args(["--image".as_ref(), image.as_os_str()])
+            .args(more.iter().map(OsStr::new))
+            .stdout(out)
+            .stderr(err)
+            .output()
+            .unwrap()
+    }
+
+    fn refusal(stream: &str, image: &Path) -> String {
+        format!(
+            "kestrike-inspect: {stream} is the image {image:?}: the scan writes no line to its image\n"
+        )
+    }
+
+    #[test]
+    fn a_standard_output_that_is_the_image_ends_2_ahead_of_every_write() {
+        let dir = scratch("streams-output");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        fs::hard_link(&image, dir.join("second-name.img")).unwrap();
+        let both_ways = || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&image)
+                .unwrap()
+        };
+        let cases: [(&str, File); 3] = [
+            (
+                "opened for reading and writing, as `1<>` opens it",
+                both_ways(),
+            ),
+            ("opened for appending, as `>>` opens it", appending(&image)),
+            (
+                "opened by another name of the same inode",
+                appending(&dir.join("second-name.img")),
+            ),
+        ];
+        for (name, out) in cases {
+            let output = launched(&image, &[], out.into(), Stdio::piped());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                refusal("standard output", &image),
+                "{name}"
+            );
+            assert_eq!(status(&output), Some(2), "{name}");
+            assert_eq!(
+                fs::read(&image).unwrap(),
+                golden(),
+                "{name}: the image keeps its bytes and its length"
+            );
+        }
+        let report = dir.join("report");
+        let beside = launched(
+            &image,
+            &[],
+            File::create(&report).unwrap().into(),
+            Stdio::piped(),
+        );
+        assert_eq!(
+            status(&beside),
+            Some(0),
+            "a report sent to a file beside the image is written: {beside:?}"
+        );
+        assert!(fs::read_to_string(&report).unwrap().starts_with("image "));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_standard_error_that_is_the_image_ends_2_with_its_line_on_standard_output() {
+        let dir = scratch("streams-error");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        for words in [&[][..], &["--bogus"][..], &["--range", "0:1:2"][..]] {
+            let output = launched(&image, words, Stdio::piped(), appending(&image).into());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                refusal("standard error", &image),
+                "{words:?}: the line goes to the stream that is not the image"
+            );
+            assert_eq!(status(&output), Some(2), "{words:?}");
+            assert_eq!(
+                fs::read(&image).unwrap(),
+                golden(),
+                "{words:?}: no line reached the image, a refused word's among them"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_standard_streams_that_are_the_image_end_2_with_no_line() {
+        let dir = scratch("streams-both");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        for words in [&[][..], &["--bogus"][..]] {
+            let output = launched(
+                &image,
+                words,
+                appending(&image).into(),
+                appending(&image).into(),
+            );
+            assert_eq!(status(&output), Some(2), "{words:?}");
+            assert_eq!(
+                fs::read(&image).unwrap(),
+                golden(),
+                "{words:?}: neither stream took a line"
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

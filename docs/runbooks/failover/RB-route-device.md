@@ -159,8 +159,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   the volume's id without its hyphen; for an instance-storage device, the stated serial of its bind's record;
   for a file, the SHA-256 of its bytes. With a value missing, stop.
 - **Action:** for a volume, `kestrike-inspect --image <image> --serial <serial>`; for a file,
-  `kestrike-inspect --image <image> --sha256 <digest>`; run alone, with each stream sent to a new file outside
-  the image; keep both files, the status the shell reports behind the scan and the inspector's SHA-256.
+  `kestrike-inspect --image <image> --sha256 <digest>`; run alone, with each stream sent to a new file; keep
+  both files, the status the shell reports behind the scan and the inspector's SHA-256.
 - **Expected invariant:** the image keeps its bytes. A complete report ends with the lines `scanned`, `roots:`,
   `unseen:`, `authority:` and `mapper:`, and `failed:` ahead of `authority:` where a record failed.
 - **Timeout:** none; the scan's time grows with the image, and output that lacks the closing lines is no report.
