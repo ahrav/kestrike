@@ -28,7 +28,7 @@ use super::dataplane_tests::mappings;
 use super::hosted::{
     ACCEPTS, Counts, Credential, Failure, Free, Given, Kind, Locked, PrincipalKey, START_WORDS,
     Slot, Start, StartError, Step, Stream, Streams, Unserved, check, credential as credential_of,
-    free_hugepages, native, native_stages, notified, parse, run_client, served_run,
+    free_hugepages, native, native_stages, notified, parse, run_client, served_run, timely,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
@@ -3041,6 +3041,28 @@ fn stalled() -> (File, File) {
     fill(&writer);
     let probe = writer.try_clone().expect("a second handle");
     (writer, probe)
+}
+
+/// The thread running `job` checks the clock after `job` returns.
+#[test]
+fn a_job_that_returns_past_its_deadline_gives_no_result_by_the_clock_of_the_thread_that_ran_it() {
+    let until = Instant::now();
+    let late = timely(until, || {
+        while Instant::now() <= until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        "late"
+    });
+    assert_eq!(
+        late, None,
+        "a job that returned past its deadline gave a result"
+    );
+    let ahead = Instant::now() + Duration::from_secs(3600);
+    assert_eq!(
+        timely(ahead, || "ahead"),
+        Some("ahead"),
+        "a job that returned ahead of its deadline gave no result"
+    );
 }
 
 /// A stream that takes every byte and whose flush does not return.

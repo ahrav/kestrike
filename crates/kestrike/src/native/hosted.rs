@@ -1463,8 +1463,8 @@ impl Streams {
 }
 
 pub(super) fn timely<T>(until: Instant, job: impl FnOnce() -> T) -> Option<T> {
-    let _ = until;
-    Some(job())
+    let returned = job();
+    (Instant::now() <= until).then_some(returned)
 }
 
 /// Runs `job` on a helper thread and waits at most `bound` for what it
@@ -1472,6 +1472,11 @@ pub(super) fn timely<T>(until: Instant, job: impl FnOnce() -> T) -> Option<T> {
 /// never joined: it keeps what it was given, and the process's exit ends
 /// it. `None` for such a job, for one that unwound and for one whose
 /// thread could not start.
+///
+/// `within` also returns `None` if the helper thread observes a time past
+/// the deadline after `job` returns ([`timely`]). If the deadline
+/// overflows `Instant`, `within` returns `None` before spawning the
+/// helper thread.
 fn within<T: Send + 'static>(
     bound: Duration,
     job: impl FnOnce() -> T + Send + 'static,
@@ -1485,13 +1490,17 @@ fn within<T: Send + 'static>(
     };
     // The thread's handle is dropped unjoined.
     helper.spawn(job).ok()?;
-    returned.recv_timeout(bound).ok().flatten()
+    let left = until.saturating_duration_since(Instant::now());
+    returned.recv_timeout(left).ok().flatten()
 }
 
 /// Writes `line`, which ends with its line feed, to the stream `slot`
 /// holds and flushes it, on a helper thread that the caller waits on for
 /// at most `bound`. The stream is back in `slot` once the helper is done
 /// with it; `slot` stays empty while the helper still holds it.
+///
+/// A line counts as delivered only if the helper thread observes a time
+/// at or before the deadline after both the write and the flush return.
 ///
 /// # Errors
 ///
