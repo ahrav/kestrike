@@ -5,18 +5,22 @@ test_commands:
 limits:
   - readers 3
   - model_fix_rounds 2
-  - build_budget_s 900
+  - build_budget_s 2700
   - check_timeout_s 2400
-  - test_timeout_s 300
+  - test_timeout_s 2700
 scope:
+  - quint/
+  - tla/
+  - crates/kestrike/src/storage/
+  - crates/kestrike/src/failover/
+  - crates/kestrike/src/host/
   - crates/kestrike/src/storage/volume/
   - crates/kestrike/src/storage/recovery/
   - crates/kestrike/src/storage/device/
   - crates/kestrike/src/storage/store/
-  - crates/kestrike/src/failover/
-  - crates/kestrike/src/host/
   - the rest of crates/kestrike/src/storage/ is in scope and is not surveyed in this run
 out_of_scope:
+  - the network transport, the client runtime, the C interface, host identity and deployment
   - crates/kestrike-tools/
   - crates/sim-host/
   - chaos/
@@ -24,7 +28,10 @@ out_of_scope:
   - crates/campaign-supervisor/
 trusted_base:
   - the formal binary at the pinned digest
+  - Quint 0.33.0 and Apalache 0.62.1 as verification/quint/expected.json pins them
+  - the models under quint/ and tla/, which are written by hand
 tools:
+  - quint 0.33.0
   - kani 0.68.0
   - formal 0.1.0
 judge_builds:

@@ -201,15 +201,51 @@ pub fn read_json(path: &Path) -> Result<Value, Crash> {
 /// `read_json_within` uses [`read_json`]'s rules with two byte limits: `limit` caps the file size,
 /// and `number` caps the longest run of `0`-`9`, `+`, `-`, `.`, `e` or `E` outside strings.
 pub(super) fn read_json_within(path: &Path, limit: u64, number: usize) -> Result<Value, Crash> {
+    let file = File::open(spelled(path)).map_err(|error| unopened(path, &error))?;
+    read_opened(file, path, limit, number, json::try_parse)
+}
+
+/// `unreadable` is the crash `unreadable <path>: <reason>`, with `path` as given.
+pub(super) fn unreadable(path: &Path, reason: &str) -> Crash {
     let shown = Text::from_os(path.as_os_str());
-    let crash = |reason: &str| Crash(text!("unreadable ", shown, ": ", *reason));
+    Crash(text!("unreadable ", shown, ": ", *reason))
+}
+
+/// `unopened` is the crash of [`read_json`] for an open of `path` that failed with `error`, and
+/// for a read that returned `EISDIR`: the reason ends in `: <repr of the opened path>`, the
+/// form of `path` by `paths::pure_bytes`.
+pub(super) fn unopened(path: &Path, error: &io::Error) -> Crash {
     let opened = spelled(path);
     let name = python::repr_3_9(&Value::String(Text::from_os(opened.as_os_str())));
-    let named = |error: &io::Error| crash(&system(error, Some(&name)));
-    let file = File::open(&opened).map_err(|error| named(&error))?;
+    unreadable(path, &system(error, Some(&name)))
+}
+
+/// `read_opened` reads `file` once, closes it and decodes the bytes as UTF-8 and then with
+/// `parse`, under the byte limits of [`read_json_within`]. Its caller opened `file` at the form
+/// of `path` by `paths::pure_bytes`, the form the crash of a read that returns `EISDIR` names.
+/// The read starts at the file's position, and `limit` counts the bytes from there, so the
+/// limits are the whole file's only where the caller has neither read from `file` nor moved
+/// its position, and no other handle that shares the position moves it ahead of the read or
+/// during it. `parse` returns the value, its refusal of the text, or a reservation that its
+/// allocator refused.
+///
+/// # Errors
+///
+/// `read_opened` returns each crash of [`read_json`] but that of a failed open, with `limit`
+/// in the place of [`READ_LIMIT`], and the crash `unreadable <path>: it holds a number of more
+/// than <number> bytes`. The text of the refusal of `parse` is the reason for a text it
+/// refuses.
+pub(super) fn read_opened<E: fmt::Display>(
+    file: File,
+    path: &Path,
+    limit: u64,
+    number: usize,
+    parse: impl FnOnce(&str) -> Result<Result<Value, E>, json::Unfit>,
+) -> Result<Value, Crash> {
+    let crash = |reason: &str| unreadable(path, reason);
     let read = read_at_most(&file, limit);
     let bytes = match settled(read, close(file)) {
-        Err(Unclosed::Directory(error)) => return Err(named(&error)),
+        Err(Unclosed::Directory(error)) => return Err(unopened(path, &error)),
         Err(Unclosed::Failed(error)) => return Err(crash(&system(&error, None))),
         Ok(bytes) => bytes,
     };
@@ -220,9 +256,9 @@ pub(super) fn read_json_within(path: &Path, limit: u64, number: usize) -> Result
             "it holds a number of more than {number} bytes"
         )));
     }
-    let value = json::try_parse(text)
+    let value = parse(text)
         .map_err(|unfit| crash(&unfit.to_string()))?
-        .map_err(|error| crash(&error.to_string()))?;
+        .map_err(|refused| crash(&refused.to_string()))?;
     if depth(text) > READ_DEPTH {
         return Err(crash(&format!("it nests deeper than {READ_DEPTH} levels")));
     }
