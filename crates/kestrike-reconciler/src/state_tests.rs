@@ -260,7 +260,10 @@ fn the_library_s_test_sources_start_a_child_at_the_guard_s_spawn_alone() {
     let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut starts = Vec::new();
     for entry in fs::read_dir(&sources).unwrap() {
-        let name = entry.unwrap().file_name().into_string().unwrap();
+        // An entry whose name is not UTF-8 is passed over, since no module of the crate names such a file.
+        let Ok(name) = entry.unwrap().file_name().into_string() else {
+            continue;
+        };
         if name != "fixture.rs" && !name.ends_with("_tests.rs") {
             continue;
         }
