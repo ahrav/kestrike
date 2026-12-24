@@ -850,19 +850,45 @@ impl Mappings {
 
     fn staged_whole(_: &[u8], file: &File) -> io::Result<bool> {
         let bytes = Self::read_opened(file, MAPPINGS_BYTES, |_| true)?;
-        let Some(end) = bytes.iter().position(|&byte| byte == b'\n') else {
-            return Ok(false);
-        };
-        let version = bytes[..end]
-            .strip_prefix(b"format=")
-            .and_then(canonical_number::<u32>);
-        Ok(match version {
+        Ok(match Self::stated_format(&bytes) {
             Some(FORMAT_VERSION) => {
                 std::str::from_utf8(&bytes).is_ok_and(|text| Self::parse(text).is_ok())
             }
             Some(version) => (1..FORMAT_VERSION).contains(&version),
             None => false,
         })
+    }
+
+    pub const FORMAT: u32 = FORMAT_VERSION;
+
+    /// `stated_format` returns `n` when the first line of `bytes` is `format=<n>` and ends with a line feed.
+    /// It accepts `n` as `0` or as ASCII digits without a leading zero that fit `u32`.
+    pub(crate) fn stated_format(bytes: &[u8]) -> Option<u32> {
+        let end = bytes.iter().position(|&byte| byte == b'\n')?;
+        (bytes[..end].strip_prefix(b"format=")).and_then(canonical_number::<u32>)
+    }
+
+    /// `other_format` returns `Some(format)` when the record at `path` states a positive format version
+    /// distinct from `FORMAT_VERSION`. The function limits the read to `MAPPINGS_BYTES` and returns `None`
+    /// when the open or the read fails.
+    pub fn other_format(path: &Path) -> Option<u32> {
+        let bytes = Self::read_bytes(path, MAPPINGS_BYTES, |_| true).ok()?;
+        Self::other_stated(&bytes)
+    }
+
+    fn other_stated(bytes: &[u8]) -> Option<u32> {
+        Self::stated_format(bytes).filter(|stated| *stated != 0 && *stated != FORMAT_VERSION)
+    }
+
+    /// `other_format_in` returns the same result as [`other_format`](Self::other_format) for `name` in
+    /// `directory`. It opens the entry with `accept` as [`read_in_where`](Self::read_in_where) does.
+    pub(crate) fn other_format_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Option<u32> {
+        let bytes = Self::read_bytes_in(directory, name, MAPPINGS_BYTES, accept).ok()?;
+        Self::other_stated(&bytes)
     }
 
     /// The first recorded device's address: the controller's, else the ENI's.

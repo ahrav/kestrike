@@ -34,7 +34,9 @@ use super::super::layout::IO_UNIT;
 use super::super::recovery::{ROOT_AREA, Roots, checkpoint, delta, roots};
 use super::crc32c::Crc32c;
 use super::header::CHUNK_LEN;
-use super::header::{HEADER_MAGIC, HeaderMismatch, RecordIdentity, claim_header, claimed_lengths};
+use super::header::{
+    HEADER_MAGIC, HEADER_VERSION, HeaderMismatch, RecordIdentity, claim_header, claimed_lengths,
+};
 use super::layout::{CHUNK_TABLE, RecordConfig, ValidRecordConfig};
 use crate::bind::RELEASE_SCOPE;
 
@@ -338,7 +340,10 @@ length; hold this report against an earlier one of the volume at rest";
 
 pub(super) const FAILED: &str = "a record the cache freed keeps its bytes until its units are written \
 again, so it can fail behind a fill that ended early; the scan cannot tell it from a damaged record in \
-service; a volume read checks every record it serves";
+service; a volume read checks every record it serves; a line with `header version` is of a record under \
+another header version than this inspector reads, as another build's format writes it: the scan checked \
+none of that record's bytes, so it shows no damage there and rules none out, and an inspector's --version \
+prints the version it reads behind family=RecordHeader";
 
 fn kind(key: &[u8; 32]) -> &'static str {
     let shaped = key[8..12] != [0; 4] && key[12..].iter().all(|&byte| byte == 0);
@@ -377,7 +382,7 @@ impl std::fmt::Display for Verdict {
         match mismatch {
             H::Truncated { len, needed } => write!(f, "truncated len {len} needed {needed}"),
             H::Magic { found } => write!(f, "magic found {found:016x}"),
-            H::Version { found } => write!(f, "version found {found}"),
+            H::Version { found } => write!(f, "version expected {HEADER_VERSION} found {found}"),
             H::Lengths {
                 metadata_len,
                 body_len,

@@ -64,6 +64,11 @@ fi
 KESTRIKE_SOURCE_REVISION="$revision" cargo build --locked --release -p kestrike --bin kestrike-bind
 ```
 
+A `cargo build` that is given no `KESTRIKE_SOURCE_REVISION` builds each
+program it builds `unrecorded`: beside this command it leaves every other
+program so, and where it runs later it builds `kestrike-bind` again without
+its revision.
+
 The build checks the value's form alone, and the tool prints it as given:
 the revision is the builder's statement of the source. The command reads
 the checkout once, ahead of the build, through the index, and compares it

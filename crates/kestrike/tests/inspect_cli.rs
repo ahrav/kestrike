@@ -117,23 +117,30 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
     assert!(probe.stdout.is_empty());
     let dir = scratch("version-record");
     let read = kestrike::failover::rollout::FormatSet::current().versions(Family::Mappings);
-    let other = read.reads.1.checked_add(1).unwrap();
-    fs::write(dir.join("mappings"), format!("format={other}\n")).unwrap();
-    let record = inspect(&[
-        "bind-record".as_ref(),
-        "--state-dir".as_ref(),
-        dir.as_os_str(),
-        "--volume".as_ref(),
-        "vol-0123456789abcdef0".as_ref(),
-        "--address".as_ref(),
-        "0000:00:1f.0".as_ref(),
-    ]);
-    assert_eq!(
-        String::from_utf8_lossy(&record.stdout),
-        "record: unread: Version\n",
-        "the word reads the mappings record and refuses one of format {other}: {}",
-        String::from_utf8_lossy(&record.stderr)
-    );
+    let above = read.reads.1.checked_add(1).unwrap();
+    let below = read.reads.0.checked_sub(1).unwrap();
+    assert!(below >= 1, "premise: a format below this build's stands");
+    for other in [below, above] {
+        fs::write(dir.join("mappings"), format!("format={other}\n")).unwrap();
+        let record = inspect(&[
+            "bind-record".as_ref(),
+            "--state-dir".as_ref(),
+            dir.as_os_str(),
+            "--volume".as_ref(),
+            "vol-0123456789abcdef0".as_ref(),
+            "--address".as_ref(),
+            "0000:00:1f.0".as_ref(),
+        ]);
+        assert_eq!(
+            String::from_utf8_lossy(&record.stdout),
+            format!(
+                "record: unread: Version: the record's first line states format {other}, this build reads format {}\n",
+                read.reads.1
+            ),
+            "the word reads the mappings record and refuses one of format {other}: {}",
+            String::from_utf8_lossy(&record.stderr)
+        );
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 

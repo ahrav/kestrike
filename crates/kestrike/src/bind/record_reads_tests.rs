@@ -340,6 +340,41 @@ fn a_record_with_a_second_line_of_a_key_is_unread_and_gets_no_device_read() {
 }
 
 #[test]
+fn a_record_of_another_format_prints_its_format_and_this_build_s_behind_the_refusal() {
+    let fixture = planted(&sample(None));
+    let whole = asked(&fixture, VOLUME, BDF, None);
+    let record = fixture.state_dir().join("mappings");
+    let text = fs::read_to_string(&record).expect("the record is read");
+    let rest = text
+        .strip_prefix("format=4\n")
+        .expect("premise: the writer's first line states format 4");
+    let mut seen = Vec::new();
+    for first in [
+        "format=3\n",
+        "format=5\n",
+        "",
+        "format=0\n",
+        "format=03\n",
+        "format=4294967296\n",
+    ] {
+        fs::write(&record, format!("{first}{rest}")).expect("the record is written");
+        seen.push(lines(&fixture, &whole, unread));
+    }
+    let plain = ["record: unread: Version".to_owned()];
+    assert_eq!(
+        seen,
+        [
+            vec!["record: unread: Version: the record's first line states format 3, this build reads format 4".to_owned()],
+            vec!["record: unread: Version: the record's first line states format 5, this build reads format 4".to_owned()],
+            plain.to_vec(),
+            plain.to_vec(),
+            plain.to_vec(),
+            plain.to_vec(),
+        ]
+    );
+}
+
+#[test]
 fn an_eni_given_for_a_record_that_names_none_is_a_line_of_its_own() {
     let fixture = planted(&sample(None));
     let read = lines(&fixture, &asked(&fixture, VOLUME, BDF, Some(ENI)), tree);

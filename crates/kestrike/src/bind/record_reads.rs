@@ -160,6 +160,17 @@ pub fn record_reads(
                 &format!("record: none: {dir:?} holds no mappings record"),
             );
         }
+        Err(MappingsError::Version) => {
+            let stated = Mappings::other_format_in(&held, MAPPINGS_NAME.as_ref(), trusted);
+            let line = match stated {
+                Some(format) => format!(
+                    "record: unread: Version: the record's first line states format {format}, this build reads format {}",
+                    Mappings::FORMAT
+                ),
+                None => "record: unread: Version".to_owned(),
+            };
+            return said(out, &line);
+        }
         Err(error) => return said(out, &format!("record: unread: {error:?}")),
     };
     let nvme = record.nvme.as_ref();

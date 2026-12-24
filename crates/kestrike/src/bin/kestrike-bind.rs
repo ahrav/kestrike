@@ -22,9 +22,10 @@ use std::process::ExitCode;
 use kestrike::bind::{
     BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EarlierBoot, EniClass, EniClasses,
     EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault,
-    ManifestStep, MappingsError, ModuleLine, PathFault, Released, StateDirFault, StateDirRefusal,
-    SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest, identities, is_cache_volume,
-    is_eni_id, is_serial, is_volume_id, mappings_path, prepare_state_dir, serial_of, shell_word,
+    ManifestStep, Mappings, MappingsError, ModuleLine, PathFault, Released, StateDirFault,
+    StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest, identities,
+    is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path, prepare_state_dir,
+    serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
@@ -966,6 +967,41 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
     Slip::of(cause, left_in_place(&record))
 }
 
+fn stated_formats(records: impl IntoIterator<Item = PathBuf>) -> Option<(String, String)> {
+    let stated: Vec<(String, u32)> = (records.into_iter())
+        .filter_map(|record| {
+            Some((
+                record.display().to_string(),
+                Mappings::other_format(&record)?,
+            ))
+        })
+        .collect();
+    let mut formats: Vec<u32> = stated.iter().map(|(_, format)| *format).collect();
+    formats.sort_unstable();
+    formats.dedup();
+    let lines: Vec<String> = (stated.iter())
+        .map(|(record, format)| format!("the first line of {record} states format {format}"))
+        .collect();
+    let builds: Vec<String> = (formats.iter())
+        .map(|format| {
+            format!(
+                "the build that writes format {format} is the kestrike-bind whose --version \
+                 prints family=Mappings with writes={format}-{format}"
+            )
+        })
+        .collect();
+    (!stated.is_empty()).then(|| {
+        (
+            format!(
+                ": {}, and this build writes format {}",
+                lines.join(", "),
+                Mappings::FORMAT
+            ),
+            format!("; {}", builds.join("; ")),
+        )
+    })
+}
+
 fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
     let record = arguments.record();
     let release = matches!(arguments.action, Action::Release);
@@ -978,8 +1014,17 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
                        where that build refuses a record of another owner's directory, release \
                        nothing and escalate with this output to the owner of the host's bindings";
     let others_too = "--other-state-dir for each other owner's state directory";
+    let own = release.then(|| mappings_path(&arguments.state_dir));
+    let named = (own.into_iter()).chain(arguments.others.iter().map(|other| mappings_path(other)));
+    let stated = |slip: Option<Slip>| {
+        let (holds, build) = stated_formats(named).unwrap_or_default();
+        slip.map(|slip| Slip {
+            cause: format!("{}{holds}", slip.cause),
+            remedy: format!("{}{build}", slip.remedy),
+        })
+    };
     match error {
-        MappingsError::Version => match (release, arguments.others.is_empty()) {
+        MappingsError::Version => stated(match (release, arguments.others.is_empty()) {
             (true, true) => Slip::of(
                 format!("the record {record} {format}"),
                 format!(
@@ -1014,7 +1059,7 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
                 ),
             ),
             (false, true) => None,
-        },
+        }),
         MappingsError::Instance if release => Slip::of(
             format!(
                 "the record {record} holds another instance ID than \
@@ -3126,6 +3171,90 @@ mod tests {
                 assert!(!lines[2].contains(word), "{word}: {lines:#?}");
             }
         }
+    }
+
+    #[test]
+    fn a_record_of_another_format_names_its_format_this_build_s_and_the_build_that_writes_it() {
+        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = base.join(format!("kestrike-bind-other-format-{}", std::process::id()));
+        let made = |path: &Path| {
+            std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                .create(path)
+                .expect("premise: a fresh directory of this case");
+        };
+        made(&dir);
+        let recorded = |name: &str, first: &str| {
+            let state = dir.join(name);
+            made(&state);
+            std::fs::write(state.join("mappings"), format!("{first}instance=i-0\n")).unwrap();
+            state.to_str().unwrap().to_owned()
+        };
+        let version = BindError::Mappings(MappingsError::Version);
+        let release = |state: &str| {
+            let lines = bind_lines(
+                &version,
+                &request(&["--release", "--state-dir", state]),
+                None,
+            );
+            assert_eq!(lines.len(), 3, "{lines:#?}");
+            (lines[1].clone(), lines[2].clone())
+        };
+        let mut seen = Vec::new();
+        for (name, first, stated) in [
+            ("below", "format=3\n", Some(3)),
+            ("above", "format=5\n", Some(5)),
+            ("unstated", "", None),
+            ("zero", "format=0\n", None),
+            ("second-line", "boot=b\nformat=3\n", None),
+            ("leading-zero", "format=03\n", None),
+            ("past-u32", "format=4294967296\n", None),
+            ("no-line-feed", "format=3", None),
+        ] {
+            let state = recorded(name, first);
+            seen.push((name, stated, state.clone(), release(&state)));
+        }
+        let below = recorded("other-below", "format=3\n");
+        let others = ["--other-state-dir", &*below];
+        let bound = bind_lines(&version, &bind_request(&others), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        for (name, stated, state, (cause, remedy)) in seen {
+            let record = format!("{state}/mappings");
+            let present = format!(
+                "kestrike-bind: cause: the record {record} holds no format= line of the format this build writes"
+            );
+            match stated {
+                Some(format) => {
+                    assert_eq!(
+                        cause,
+                        format!(
+                            "{present}: the first line of {record} states format {format}, and this build writes format 4"
+                        ),
+                        "{name}"
+                    );
+                    let build = format!(
+                        "the build that writes format {format} is the kestrike-bind whose --version prints family=Mappings with writes={format}-{format}"
+                    );
+                    assert!(remedy.ends_with(&build), "{name}: {remedy}");
+                }
+                None => {
+                    assert_eq!(cause, present, "{name}");
+                    assert!(!remedy.contains("--version"), "{name}: {remedy}");
+                }
+            }
+        }
+        assert!(
+            bound[1].ends_with(&format!(
+                ": the first line of {below}/mappings states format 3, and this build writes format 4"
+            )),
+            "{bound:#?}"
+        );
+        assert!(bound[2].ends_with("with writes=3-3"), "{bound:#?}");
+        let own = version::text("kestrike-bind", None, &FORMATS);
+        assert!(
+            own.lines()
+                .any(|line| line.starts_with("family=Mappings ") && line.ends_with(" writes=4-4")),
+            "this build's own answer names the format the cause states: {own}"
+        );
     }
 
     #[test]
