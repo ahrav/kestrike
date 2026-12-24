@@ -436,6 +436,7 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
         let exits = [
             Exit::Stopped,
             Exit::Rerun(Rerun::Unwound),
+            Exit::Rerun(Rerun::Metadata),
             Exit::Held { recovery: later },
             Exit::Deposed,
             Exit::Retire(target),
@@ -1061,3 +1062,6 @@ fn a_bring_up_that_held_before_its_load_ended_holds_on_the_outcome() {
     assert_eq!(fallen, Fallback::Held(Held::Outcome));
     assert_eq!(shard_now(&store), bumped(before));
 }
+
+#[path = "fallback_moved_prefix_tests.rs"]
+mod moved_prefix;

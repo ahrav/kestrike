@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use kept_threads::Kept;
 
-use crate::storage::device::connect::file_size_signal_blocked;
+use crate::bind::OwnerLockShare;
+use crate::native::write_signals_blocked;
 
 pub(super) static WRITERS: Kept<()> = Kept::new();
 
@@ -29,7 +30,9 @@ fn wrote<W: Output>(writer: &mut W, record: &[u8], until: Instant) -> std::io::R
         if Instant::now() >= until {
             return Ok(false);
         }
-        match writer.attempt(&rest[..rest.len().min(libc::PIPE_BUF)]) {
+        let part = &rest[..rest.len().min(libc::PIPE_BUF)];
+        let whole = part.iter().rposition(|&byte| byte == b'\n');
+        match writer.attempt(whole.map_or(part, |end| &part[..=end])) {
             Ok(0) => {
                 let short = "failed to write whole buffer";
                 return Err(std::io::Error::new(std::io::ErrorKind::WriteZero, short));
@@ -63,16 +66,56 @@ pub(super) fn delivered<W: Output>(
 
 pub(super) struct Descriptor {
     file: std::fs::File,
-    nowait: bool,
+    nowait: Option<bool>,
+    empties: bool,
+    #[cfg(test)]
+    ahead: Option<Ahead>,
+    // Rust drops fields in declaration order, so `file` closes before `_lock` does.
+    _lock: Option<OwnerLockShare>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Attempt {
+    Kind,
+    Emptying,
+    Part,
+}
+
+#[cfg(test)]
+pub(super) type Ahead = Box<dyn FnMut(Attempt) -> std::io::Result<()> + Send>;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static AHEAD: std::cell::RefCell<Option<Ahead>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Descriptor {
     pub(super) fn new(file: std::fs::File) -> Self {
-        use std::os::unix::fs::FileTypeExt;
-        let nowait = file
-            .metadata()
-            .is_ok_and(|metadata| metadata.file_type().is_fifo());
-        Self { file, nowait }
+        Self {
+            file,
+            nowait: None,
+            empties: false,
+            #[cfg(test)]
+            ahead: AHEAD.take(),
+            _lock: None,
+        }
+    }
+
+    pub(super) fn emptying(file: std::fs::File, lock: Option<OwnerLockShare>) -> Self {
+        Self {
+            empties: true,
+            _lock: lock,
+            ..Self::new(file)
+        }
+    }
+
+    #[cfg(test)]
+    fn reached(&mut self, attempt: Attempt) -> std::io::Result<()> {
+        match &mut self.ahead {
+            Some(ahead) => ahead(attempt),
+            None => Ok(()),
+        }
     }
 
     fn polled(&self, wait: libc::c_int) -> std::io::Result<bool> {
@@ -102,7 +145,25 @@ impl Write for Descriptor {
 
 impl Output for Descriptor {
     fn attempt(&mut self, part: &[u8]) -> std::io::Result<usize> {
-        if self.nowait {
+        use std::os::unix::fs::FileTypeExt;
+        let Some(nowait) = self.nowait else {
+            #[cfg(test)]
+            self.reached(Attempt::Kind)?;
+            let kind = self.file.metadata()?.file_type();
+            self.nowait = Some(kind.is_fifo());
+            self.empties &= kind.is_file();
+            return Err(std::io::ErrorKind::Interrupted.into());
+        };
+        if self.empties {
+            #[cfg(test)]
+            self.reached(Attempt::Emptying)?;
+            self.file.set_len(0)?;
+            self.empties = false;
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        #[cfg(test)]
+        self.reached(Attempt::Part)?;
+        if nowait {
             let vector = libc::iovec {
                 iov_base: part.as_ptr().cast_mut().cast(),
                 iov_len: part.len(),
@@ -125,7 +186,7 @@ impl Output for Descriptor {
             if !matches!(error.raw_os_error(), Some(libc::EOPNOTSUPP | libc::ENOSYS)) {
                 return Err(error);
             }
-            self.nowait = false;
+            self.nowait = Some(false);
         }
         if self.polled(0)? {
             self.file.write(part)
@@ -156,8 +217,8 @@ pub(super) trait Sink {
     fn print(&mut self, record: String) -> std::io::Result<()>;
 }
 
-/// One output thread owns `writer` and drops it on exit. The output thread blocks `SIGXFSZ` so a file write at the
-/// size limit can report `EFBIG`.
+/// One output thread owns `writer` and drops it on exit. The output thread blocks `SIGXFSZ`, `SIGPIPE` and
+/// `SIGTTOU` before its first write and keeps them blocked until exit.
 pub(super) struct Threaded {
     records: Option<std::sync::mpsc::Sender<(String, Instant)>>,
     written: std::sync::mpsc::Receiver<std::io::Result<bool>>,
@@ -172,13 +233,13 @@ impl Threaded {
         let writer = std::thread::Builder::new()
             .name("soak-output".to_owned())
             .spawn(move || {
-                let blocked = file_size_signal_blocked();
+                let blocked = write_signals_blocked();
                 for (record, until) in queued {
                     let result = if blocked {
                         delivered(&mut writer, record.as_bytes(), until)
                     } else {
                         Err(std::io::Error::other(
-                            "the output thread could not block SIGXFSZ",
+                            "the output thread could not block SIGXFSZ, SIGPIPE and SIGTTOU",
                         ))
                     };
                     if ended.send(result).is_err() {
@@ -199,9 +260,39 @@ impl Threaded {
         self.patience
     }
 
+    pub(super) fn begin(&mut self, record: String) -> std::io::Result<Instant> {
+        let records = (self.records.as_ref())
+            .ok_or_else(|| std::io::Error::other("an earlier write outlasted its bound"))?;
+        let until = Instant::now().checked_add(self.patience).ok_or_else(|| {
+            let unbounded = "the write's bound is past the clock's range";
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, unbounded)
+        })?;
+        let unheard = |_| std::io::Error::other("the writer ended with no result");
+        records.send((record, until)).map_err(unheard)?;
+        Ok(until)
+    }
+
+    pub(super) fn ended(&mut self, until: Instant) -> Option<std::io::Result<()>> {
+        let ahead = Instant::now() < until;
+        let heard = self.written.recv_timeout(Duration::ZERO);
+        let working = ahead
+            && heard
+                .as_ref()
+                .is_err_and(|error| *error == RecvTimeoutError::Timeout);
+        (!working).then(|| self.judged(heard))
+    }
+
     pub(super) fn heard(&mut self, until: Instant) -> std::io::Result<()> {
         let left = until.saturating_duration_since(Instant::now());
-        match self.written.recv_timeout(left) {
+        let heard = self.written.recv_timeout(left);
+        self.judged(heard)
+    }
+
+    fn judged(
+        &mut self,
+        heard: Result<std::io::Result<bool>, RecvTimeoutError>,
+    ) -> std::io::Result<()> {
+        match heard {
             Ok(Ok(true)) => Ok(()),
             Ok(Err(error)) => Err(error),
             Ok(Ok(false)) | Err(RecvTimeoutError::Timeout) => {
@@ -228,14 +319,7 @@ impl Drop for Threaded {
 
 impl Sink for Threaded {
     fn print(&mut self, record: String) -> std::io::Result<()> {
-        let records = (self.records.as_ref())
-            .ok_or_else(|| std::io::Error::other("an earlier write outlasted its bound"))?;
-        let until = Instant::now().checked_add(self.patience).ok_or_else(|| {
-            let unbounded = "the write's bound is past the clock's range";
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, unbounded)
-        })?;
-        let unheard = |_| std::io::Error::other("the writer ended with no result");
-        records.send((record, until)).map_err(unheard)?;
+        let until = self.begin(record)?;
         self.heard(until)
     }
 }

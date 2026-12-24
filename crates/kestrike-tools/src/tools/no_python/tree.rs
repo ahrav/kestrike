@@ -11,13 +11,17 @@
 //! only the standard library, so the build script of the package `no-python` compiles this
 //! file as the tool does.
 
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ExitStatus};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::rule::{Finding, SCRATCH, Spent, bounded, faults, listed, scanned, shown, source};
+use super::rule::{
+    Finding, LISTED, SCRATCH, SHOWN, Spent, bounded, faults_within, kept, listed, preview, scanned,
+    shells, source,
+};
 
 /// The port list's path from the top of a tree.
 pub const LEFT_PATH: &str = "crates/kestrike-tools/src/tools/no_python/left.rs";
@@ -58,7 +62,8 @@ const WORDS: Duration = Duration::from_secs(1);
 /// [`REAP`] caps the wait for a killed child's exit.
 const REAP: Duration = Duration::from_secs(5);
 
-/// [`FOUND`] caps the bytes charged for the findings of one tree.
+/// [`FOUND`] caps the bytes charged for the findings of one tree, and the bytes charged for the
+/// fault lines that one run holds.
 pub const FOUND: u64 = 1 << 27;
 
 /// `Start` starts `git` with the arguments it is given in the entry's environment and working
@@ -431,7 +436,7 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
         if !ordered {
             return Err(format!(
                 "the record of the path {} repeats a path or breaks Git's order",
-                shown(path)
+                preview(path, SHOWN)
             ));
         }
         last = stage;
@@ -474,16 +479,19 @@ fn first_line(batch: &mut impl BufRead, held: &mut Vec<u8>, most: u64) -> io::Re
 
 /// `reply` reads one reply of `git cat-file --batch` for the blob `id` at `path`: the line
 /// `<id> blob <size>`, that many bytes and one line feed. It returns the blob's bytes where
-/// `list` is set or `scanned` or `source` selects the file. When the path alone does not select a `#!`
-/// blob, `reply` passes the first line to `scanned` to decide whether to retain the whole
-/// blob. Otherwise, `reply` returns the first line, including its line feed if present. For
-/// other unselected blobs, `reply` returns the first `min(size, 2)` bytes.
+/// `list` is set or, in a `judged` read, `scanned` or `source` selects the file. When the path
+/// alone does not select a `#!` blob, `reply` passes the first line to `scanned` to decide
+/// whether a judged read retains the whole blob. Otherwise, `reply` returns the first line,
+/// including its line feed if present. For other unselected blobs, `reply` returns the first
+/// `min(size, 2)` bytes. A read that is not `judged` is one for the comparison alone and holds
+/// no file whole but the port list.
 fn reply(
     batch: &mut impl BufRead,
     id: &[u8],
     path: &[u8],
     list: bool,
     bound: u64,
+    judged: bool,
 ) -> Result<Vec<u8>, String> {
     let failed = |error: io::Error| format!("{BATCH}: {error}");
     let mut header = Vec::new();
@@ -512,7 +520,7 @@ fn reply(
         format!(
             "{}: {part} of the file of {size} bytes is larger than the {bound} bytes the rule \
              holds of one file",
-            shown(path)
+            preview(path, SHOWN)
         )
     };
     let unfit = || {
@@ -527,7 +535,7 @@ fn reply(
         .take(size.min(2))
         .read_to_end(&mut held)
         .map_err(failed)?;
-    let mut whole = list || scanned(path, b"") || source(path);
+    let mut whole = list || judged && (scanned(path, b"") || source(path));
     if !whole && held == b"#!" {
         let behind = size.saturating_sub(2);
         let most = behind.min(bound.saturating_sub(2));
@@ -539,7 +547,7 @@ fn reply(
         if !ended && read.saturating_sub(2) == most && most < behind {
             return Err(large("the first line"));
         }
-        whole = scanned(path, held.strip_suffix(b"\n").unwrap_or(&held));
+        whole = judged && scanned(path, held.strip_suffix(b"\n").unwrap_or(&held));
     }
     let peeked = u64::try_from(held.len()).map_err(|_| other())?;
     let rest = size.saturating_sub(peeked);
@@ -614,6 +622,7 @@ fn replied(
     mut replies: impl BufRead,
     listed: &[Entry],
     send: &Sender<Sign>,
+    judged: bool,
 ) -> Result<Held, String> {
     let mut held = Held {
         found: Vec::new(),
@@ -623,18 +632,29 @@ fn replied(
     for (path, id) in listed {
         let list = path == LEFT_PATH.as_bytes();
         let bytes = match id {
-            Some(id) => Some(reply(&mut replies, id, path, list, WHOLE)?),
+            Some(id) => Some(reply(&mut replies, id, path, list, WHOLE, judged)?),
             None if list => return Err(format!("{LEFT_PATH} is no regular file")),
             None => None,
         };
-        let found = bounded(path, bytes.as_deref(), &mut room).map_err(|spent| match spent {
-            Spent::Room => {
+        // A read for the comparison alone takes an entry's shell finding from its path and its
+        // first line, and runs no other check of the rule on it.
+        let first = bytes.as_deref().unwrap_or_default();
+        let first = first
+            .split(|&byte| byte == b'\n')
+            .next()
+            .unwrap_or_default();
+        let found = match judged {
+            true => bounded(path, bytes.as_deref(), &mut room),
+            false => shells(path, first, &mut room),
+        };
+        let found = found.map_err(|spent| match spent {
+            Spent::Room | Spent::Listed => {
                 format!("the findings of the tree take more than the {FOUND} bytes the rule holds")
             }
             Spent::Scratch => format!(
-                "{}: the pieces of the Rust source take more than the {SCRATCH} bytes the rule \
-                 holds for one file, or the memory for them is refused",
-                shown(path)
+                "{}: the pieces of the Rust source and the lists read from them take more than the \
+                 {SCRATCH} bytes the rule holds for one file, or the memory for them is refused",
+                preview(path, SHOWN)
             ),
         })?;
         held.found.extend(found);
@@ -676,7 +696,12 @@ fn worded(
     }
 }
 
-fn answered(git: &mut Git, listed: Vec<Entry>, limit: Duration) -> Result<Held, String> {
+fn answered(
+    git: &mut Git,
+    listed: Vec<Entry>,
+    limit: Duration,
+    judged: bool,
+) -> Result<Held, String> {
     let failed = |error: io::Error| format!("{BATCH}: {error}");
     let child = &mut git.child;
     let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
@@ -690,7 +715,7 @@ fn answered(git: &mut Git, listed: Vec<Entry>, limit: Duration) -> Result<Held, 
     threaded(move || drop(asking.send(Sign::Asked(asked(input, &lines))))).map_err(failed)?;
     threaded(move || drop(saying.send(Sign::Said(said(errors))))).map_err(failed)?;
     threaded(move || {
-        let read = replied(BufReader::new(replies), &listed, &send);
+        let read = replied(BufReader::new(replies), &listed, &send, judged);
         let _ = send.send(Sign::Read(read));
     })
     .map_err(failed)?;
@@ -763,50 +788,122 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
 /// - The batch writes a byte after its last reply.
 pub fn read_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Held, String> {
     let listed = entered_within(start, tree, limit)?;
+    batched(start, listed, limit, true)
+}
+
+/// `compared` reads of `tree` what the range check compares of a commit's first parent: the
+/// port-list bytes, where the tree holds [`LEFT_PATH`], and the `Finding::Shell` of each
+/// entry at a path of `shells`, the paths of the commit's shell files. It lists the whole tree
+/// and asks Git for no other file. A path that ends in `.sh` tells a shell file by itself, so
+/// no byte of that file is read; of a regular file at another path of `shells` it takes the
+/// first line where the file opens with `#!`, and the first two bytes otherwise. It holds no
+/// file whole but the port list and scans no Rust source.
+///
+/// # Errors
+///
+/// `compared` returns an error in each case that [`read_within`] lists, with [`STALL`] as
+/// `limit`, where the whole file is the port list alone and a first line is one of a file at a
+/// path of `shells`.
+pub fn compared(
+    start: Start<'_>,
+    tree: Tree<'_>,
+    shells: &BTreeSet<Vec<u8>>,
+) -> Result<Held, String> {
+    let mut listed = entered_within(start, tree, STALL)?;
+    listed.retain(|(path, _)| path == LEFT_PATH.as_bytes() || shells.contains(path));
+    for (path, id) in &mut listed {
+        if path.ends_with(b".sh") {
+            *id = None;
+        }
+    }
+    batched(start, listed, STALL, false)
+}
+
+fn batched(
+    start: Start<'_>,
+    listed: Vec<Entry>,
+    limit: Duration,
+    judged: bool,
+) -> Result<Held, String> {
     let child =
         start(&["cat-file", "--batch"], true).map_err(|error| format!("{BATCH}: {error}"))?;
     let mut git = Git { child, stop: None };
-    answered(&mut git, listed, limit).map_err(|sentence| git.refused(sentence))
+    answered(&mut git, listed, limit, judged).map_err(|sentence| git.refused(sentence))
 }
 
 /// `rows` returns the port-list rows from `held`'s tree, or `Ok(None)` if [`LEFT_PATH`] is absent.
+/// It charges the rows to `spare`, the room of the lists read from port lists, [`LISTED`] for
+/// a tree.
 ///
 /// # Errors
 ///
 /// `rows` returns an error naming [`LEFT_PATH`] if the port list contains invalid UTF-8 or
-/// [`listed`] rejects its text.
-pub fn rows(held: &Held) -> Result<Option<Vec<(String, String)>>, String> {
+/// [`listed`] rejects its text, and [`full`] where `spare` does not hold the rows.
+pub fn rows(held: &Held, spare: &mut usize) -> Result<Option<Vec<(String, String)>>, String> {
     let Some(source) = &held.list else {
         return Ok(None);
     };
     std::str::from_utf8(source)
         .ok()
-        .and_then(listed)
+        .and_then(|source| listed(source, spare))
+        .ok_or_else(|| format!("{LEFT_PATH}: the port list has another form than the rule reads"))?
         .map(Some)
-        .ok_or_else(|| format!("{LEFT_PATH}: the port list has another form than the rule reads"))
+        .map_err(full)
+}
+
+/// `full` is the refusal of a run for the room that `spent` names: the fault lines of the run
+/// take more than [`FOUND`] bytes, or the lists read from port lists for one tree take more
+/// than [`LISTED`].
+pub fn full(spent: Spent) -> String {
+    match spent {
+        Spent::Listed => format!(
+            "the rows read from port lists for one tree and the lists made of them take more \
+             than the {LISTED} bytes the rule holds, or the memory for them is refused"
+        ),
+        Spent::Room | Spent::Scratch => {
+            format!("the faults of the trees read take more than the {FOUND} bytes the rule holds")
+        }
+    }
 }
 
 /// `verdict` returns one line per fault in `held`'s tree using the caller-supplied port-list
-/// `rows`.
-pub fn verdict(held: &Held, rows: &[(String, String)]) -> Vec<String> {
-    let rows: Vec<(&str, &str)> = rows
-        .iter()
-        .map(|(path, line)| (path.as_str(), line.as_str()))
-        .collect();
-    faults(&held.found, &rows)
-}
-
-/// `judged` returns the faults of `tree` by the rule, one line each, and no line for a tree
-/// that passes. The port list is the one the tree holds at [`LEFT_PATH`].
+/// `rows`, and charges each line to `room`, the room of the fault lines that the run holds. The
+/// view of the rows and the count that [`faults_within`] makes of them are charged to `spare`,
+/// the room of the lists read from port lists.
 ///
 /// # Errors
 ///
-/// `judged` returns the errors of [`read`], and one sentence where the tree holds no port list
-/// and where its port list has another form than [`listed`] reads.
-pub fn judged(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<String>, String> {
+/// `verdict` returns [`full`] where `room` does not hold the lines and where `spare` does not
+/// hold the view and the count.
+pub fn verdict(
+    held: &Held,
+    rows: &[(String, String)],
+    spare: &mut usize,
+    room: &mut u64,
+) -> Result<Vec<String>, String> {
+    let mut view: Vec<(&str, &str)> = Vec::new();
+    for (path, line) in rows {
+        kept(&mut view, (path.as_str(), line.as_str()), spare)
+            .ok_or_else(|| full(Spent::Listed))?;
+    }
+    faults_within(&held.found, &view, SHOWN, spare, room).map_err(full)
+}
+
+/// `judged` returns the faults of `tree` by the rule, one line each, and no line for a tree
+/// that passes. The port list is the one the tree holds at [`LEFT_PATH`], and the lists read from
+/// it are charged to a room of [`LISTED`] bytes. The lines are charged
+/// to `room`, which a run sets to [`FOUND`] ahead of its first tree.
+///
+/// # Errors
+///
+/// `judged` returns the errors of [`read`], of [`rows`] and of [`verdict`], and one sentence
+/// where the tree holds no port list.
+pub fn judged(start: Start<'_>, tree: Tree<'_>, room: &mut u64) -> Result<Vec<String>, String> {
     let held = read(start, tree)?;
-    let rows = rows(&held)?.ok_or_else(|| format!("the tree holds no port list at {LEFT_PATH}"))?;
-    Ok(verdict(&held, &rows))
+    let mut spare = LISTED;
+    let rows = rows(&held, &mut spare)?
+        .ok_or_else(|| format!("the tree holds no port list at {LEFT_PATH}"))?;
+    verdict(&held, &rows, &mut spare, room)
 }
 
 #[cfg(test)]
@@ -891,11 +988,16 @@ mod tests {
     const ID: &str = "0123456789012345678901234567890123456789";
 
     fn replied(path: &str, body: &[u8], bound: u64) -> Result<Vec<u8>, String> {
+        replied_as(path, body, bound, true)
+    }
+
+    fn replied_as(path: &str, body: &[u8], bound: u64, judged: bool) -> Result<Vec<u8>, String> {
         let mut batch = format!("{ID} blob {}\n", body.len()).into_bytes();
         batch.extend_from_slice(body);
         batch.extend_from_slice(b"\nnext");
         let mut batch = Cursor::new(batch);
-        let held = reply(&mut batch, ID.as_bytes(), path.as_bytes(), false, bound);
+        let (id, path_bytes) = (ID.as_bytes(), path.as_bytes());
+        let held = reply(&mut batch, id, path_bytes, false, bound, judged);
         let behind = usize::try_from(batch.position()).expect("the position fits");
         assert!(
             held.is_err() || batch.get_ref()[behind..] == *b"next",
@@ -950,6 +1052,31 @@ mod tests {
             replied("data/x", b"#!/bin/python", 16),
             Ok(b"#!/bin/python".to_vec())
         );
+    }
+
+    /// A read for the comparison alone holds no file whole. Each file here is larger than the
+    /// bound, and a judged read refuses it: a Rust source, a file under `scripts/` and a
+    /// script. The comparison takes the first two bytes of the first two and the script's first
+    /// line, which the bound holds. A read that only spares the Rust scan refuses all three.
+    #[test]
+    fn a_read_for_the_comparison_alone_holds_no_file_whole() {
+        let script = b"#!/bin/sh\necho more\n";
+        for (path, body, held) in [
+            ("src/x.rs", &[b'a'; 17][..], &b"aa"[..]),
+            ("scripts/x", &[b'a'; 17], b"aa"),
+            ("tools/run", script, b"#!/bin/sh\n"),
+        ] {
+            let refused = replied(path, body, 16).expect_err("the judged read is refused");
+            assert!(
+                refused.contains("the whole of the file"),
+                "{path}: {refused}"
+            );
+            assert_eq!(
+                replied_as(path, body, 16, false),
+                Ok(held.to_vec()),
+                "{path}"
+            );
+        }
     }
 
     fn committed(records: &[(&str, &str)]) -> Result<Vec<String>, String> {
@@ -1078,5 +1205,23 @@ mod tests {
         let kept = super::said(Cursor::new(noise)).expect("the stream reads");
         assert_eq!(super::reported(&kept).as_deref(), Some("error: lost"));
         assert_eq!(kept.len(), 65_536 + 1 + 12);
+    }
+
+    /// The count of a port list's rows is reserved with a refusal, so `faults`, which charges
+    /// it to no room, still has a cause to give. The tree here holds a Python file and a list
+    /// of one row, and the thread's allocator refuses the count's one reserve, 32 slots of five
+    /// words: `faults` gives the cause. A wrapper that takes the refusal for no line gives an
+    /// empty list, which reads as a tree that passes. With no limit the same call gives the
+    /// file's line and the line of the row that no line takes.
+    #[test]
+    fn a_refused_reserve_for_the_count_of_rows_gives_a_cause_and_no_empty_list() {
+        use super::super::rule::{Finding, Spent, faults};
+
+        let found = [Finding::Named(b"tools/new.py".to_vec())];
+        let left = [("a.sh", "python3 x")];
+        let limit = 32 * 5 * size_of::<usize>() - 1;
+        let refused = crate::heap::limited(limit, || faults(&found, &left));
+        assert_eq!(refused, Err(Spent::Listed));
+        assert_eq!(faults(&found, &left).map(|lines| lines.len()), Ok(2));
     }
 }

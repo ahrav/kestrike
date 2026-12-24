@@ -4,23 +4,56 @@
 //! list of the commit's first parent lacks. When the first parent has a port list, a passing
 //! commit preserves or reduces each row's count. `ranged` also reports each shell path the
 //! commit adds relative to its first parent. A commit that has no parent gets the tree check
-//! alone.
+//! alone. A first parent that the chain does not hold is read for the comparison alone: its
+//! port list, and of each path that is a shell file in the commit whether the parent holds a
+//! shell file there. Its tree gets no verdict, so no Rust source of it is scanned and no file
+//! of it that the comparison does not read binds the range.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use super::rule::{Finding, shown};
-use super::tree::{Held, LEFT_PATH, Start, Tree, is_object_id, output, read, rows, verdict};
+use super::rule::{Finding, LINE, SHOWN, Spent, counted, preview, spared, taken};
+use super::tree::{
+    Held, LEFT_PATH, Start, Tree, compared, full, is_object_id, output, read, rows, verdict,
+};
 
 /// The rows of one port list: a path and a line each.
 type Rows = Vec<(String, String)>;
 
+/// `rooted` reads the header of a stored commit, the bytes that `git cat-file commit` gives
+/// ahead of the first empty line: `Some(true)` where the header opens with `tree` and a whole
+/// object id and names no parent, `Some(false)` where such a header names one, and `None` for
+/// a reply that holds no whole header, an empty one and one cut ahead of the empty line among
+/// them.
+fn rooted(stored: &[u8]) -> Option<bool> {
+    let end = stored.windows(2).position(|pair| pair == b"\n\n")?;
+    let mut lines = stored[..end].split(|&byte| byte == b'\n');
+    let tree = lines.next()?.strip_prefix(b"tree ")?;
+    is_object_id(tree).then(|| !lines.any(|line| line.starts_with(b"parent ")))
+}
+
 /// `chain` lists the commits on `head`'s first-parent chain that are unreachable from `base`,
-/// oldest first, each with its first parent's id. `head` and `base` are full object ids.
+/// oldest first, each with its first parent's id. `head` and `base` are full object ids. A
+/// commit with no parent is one whose stored header is whole and names none: a shallow history
+/// leaves the parents of its boundary commits out, and a range that holds such a commit, or a
+/// commit stored with no whole header, has no verdict.
+///
+/// On the base's side `chain` asks Git whether the repository is shallow and takes `false`
+/// for a whole history and `true` for a shallow one. In a shallow repository it reads each
+/// commit of the base's history that Git gives no parent. Where the stored header of one
+/// names a parent, the history is cut there, and what the whole history holds below the cut
+/// is not left out of the range. The range then has a verdict only where its oldest commit
+/// descends from each such commit, so that none of its commits can stand below a cut. `chain`
+/// fetches nothing and shortens no range.
 ///
 /// # Errors
 ///
-/// `chain` returns the errors of [`output`], and an error for a reply line that is not a
-/// commit id followed by parent ids.
+/// `chain` returns the errors of [`output`], an error for a reply line that is not a
+/// commit id followed by parent ids, an error for a commit whose stored header names a
+/// parent that the reply leaves out or is not whole, an error for a reply to the question of
+/// a shallow repository that is neither word, as the reply of a Git that does not know the
+/// question, an error for a shallow history in which Git names no commit without a parent
+/// for the base, and an error for a base whose history is cut where a commit of the range
+/// may stand below the cut.
 pub fn chain(
     start: Start<'_>,
     head: &str,
@@ -47,48 +80,145 @@ pub fn chain(
         {
             return Err(other());
         }
+        // Git gives no parent for a root commit and for a commit at the boundary of a shallow
+        // history, whose parents this repository leaves out. The stored commit names them in
+        // its header: a commit read by its tree alone there would pass what the comparison
+        // with its first parent refuses. A reply that holds no whole header shows neither.
+        if parents.is_empty() {
+            let stored = output(start, &["cat-file", "commit", commit])?;
+            let cause = match rooted(&stored) {
+                Some(true) => None,
+                Some(false) => Some("has a parent that this repository's history leaves out"),
+                None => Some("is stored with no whole header, which shows no parent and no root"),
+            };
+            if let Some(cause) = cause {
+                return Err(format!(
+                    "the commit {commit} {cause}, so the range has no verdict"
+                ));
+            }
+        }
         commits.push((
             commit.to_owned(),
             parents.first().map(|id| (*id).to_owned()),
         ));
     }
+    // A shallow history may be cut on the base's side as well. What stands below a boundary
+    // commit of the base's history is then no part of what the range leaves out, so a commit
+    // that the whole history holds below the base is listed here. A listed commit that
+    // descends from each such boundary commit cannot stand below one, and each listed commit
+    // descends from the oldest.
+    if let Some((oldest, _)) = commits.first() {
+        // Git answers `true` or `false`. Another reply shows neither a whole history nor a
+        // cut one, and a shallow history in which no commit of the base's stands without a
+        // parent shows no place where it could be cut.
+        let shallow = output(start, &["rev-parse", "--is-shallow-repository"])?;
+        let mut cut = Vec::new();
+        let ends = match shallow.trim_ascii() {
+            b"false" => Vec::new(),
+            b"true" => {
+                let ends = output(start, &["rev-list", "--max-parents=0", base])?;
+                if ends.trim_ascii().is_empty() {
+                    return Err(format!(
+                        "git rev-list --max-parents=0: the reply names no commit at which the \
+                         history of the base {base} ends, so the range has no verdict"
+                    ));
+                }
+                ends
+            }
+            _ => {
+                return Err(
+                    "git rev-parse --is-shallow-repository: the reply is neither `true` nor \
+                     `false`, so the range has no verdict"
+                        .to_owned(),
+                );
+            }
+        };
+        let form = || "git rev-list --max-parents=0: a line has another form".to_owned();
+        for end in std::str::from_utf8(&ends).map_err(|_| form())?.lines() {
+            if !is_object_id(end.as_bytes()) {
+                return Err(form());
+            }
+            match rooted(&output(start, &["cat-file", "commit", end])?) {
+                Some(true) => {}
+                Some(false) => cut.push(end),
+                None => {
+                    return Err(format!(
+                        "the commit {end} is stored with no whole header, which shows no \
+                         parent and no root, so the range has no verdict"
+                    ));
+                }
+            }
+        }
+        let above = format!("^{oldest}");
+        let mut args = vec!["rev-list", "--max-count=1"];
+        args.extend(cut.iter().copied());
+        args.push(&above);
+        if !cut.is_empty() && !output(start, &args)?.is_empty() {
+            return Err(format!(
+                "the history of the base {base} is cut in this repository, and the commit \
+                 {oldest} may stand below the cut, so the range has no verdict: fetch the \
+                 base's history and run again"
+            ));
+        }
+    }
     Ok(commits)
 }
 
 /// `gained` returns one fault line per row of `list` that `parent` lacks. Each occurrence in
-/// `parent` matches one occurrence in `list`.
-pub fn gained(list: &[(String, String)], parent: &[(String, String)]) -> Vec<String> {
-    let mut free: BTreeMap<(&str, &str), usize> = BTreeMap::new();
-    for (path, line) in parent {
-        *free.entry((path.as_str(), line.as_str())).or_default() += 1;
-    }
+/// `parent` matches one occurrence in `list`. A line shows the row's path and its line within
+/// [`SHOWN`] bytes each, as a fault of the tree does, and is charged to `room`, the room of the
+/// fault lines that the run holds. The count of the rows of `parent` is a list of [`counted`],
+/// charged to `spare`, the room of the lists read from port lists.
+///
+/// # Errors
+///
+/// `gained` returns [`Spent::Room`] where `room` does not hold the lines, and [`Spent::Listed`]
+/// where `spare` does not hold the count.
+pub fn gained(
+    list: &[(String, String)],
+    parent: &[(String, String)],
+    spare: &mut usize,
+    room: &mut u64,
+) -> Result<Vec<String>, Spent> {
+    let keys = parent
+        .iter()
+        .map(|(path, line)| (path.as_str(), line.as_str()));
+    let mut free = counted(keys, spare).ok_or(Spent::Listed)?;
     let mut faults = Vec::new();
     for (path, line) in list {
-        match free.get_mut(&(path.as_str(), line.as_str())) {
-            Some(count) if *count > 0 => *count -= 1,
-            _ => faults.push(format!(
-                "{}: the port list holds a row that the first parent's list lacks: {}",
-                shown(path.as_bytes()),
-                shown(line.as_bytes())
-            )),
+        match spared(&mut free, &(path.as_str(), line.as_str())) {
+            true => {}
+            false => {
+                let fault = format!(
+                    "{}: the port list holds a row that the first parent's list lacks: {}",
+                    preview(path.as_bytes(), SHOWN),
+                    preview(line.as_bytes(), SHOWN)
+                );
+                taken(fault.len() + LINE, room)?;
+                faults.push(fault);
+            }
         }
     }
-    faults
+    Ok(faults)
 }
 
 /// `ranged` retains `Kept` for first-parent comparisons.
 struct Kept {
     list: Option<Rows>,
+    /// The bytes that the rows of `list` took of the room they were read into.
+    charge: usize,
     shells: BTreeSet<Vec<u8>>,
 }
 
-fn kept(held: &Held) -> Result<Kept, String> {
+fn kept(held: &Held, spare: &mut usize) -> Result<Kept, String> {
     let shells = held.found.iter().filter_map(|finding| match finding {
         Finding::Shell(path) => Some(path.clone()),
         _ => None,
     });
+    let before = *spare;
     Ok(Kept {
-        list: rows(held)?,
+        list: rows(held, spare)?,
+        charge: before - *spare,
         shells: shells.collect(),
     })
 }
@@ -96,48 +226,108 @@ fn kept(held: &Held) -> Result<Kept, String> {
 /// `ranged` returns each commit of [`chain`], oldest first, with its faults: the tree's rule
 /// faults, then the lines of [`gained`] against the first parent's list, then one line per
 /// shell path the commit adds relative to its first parent. For an empty chain it returns
-/// `head` with its tree's faults.
+/// `head` with its tree's faults. Each line is charged to `room`, the room of the fault lines
+/// that the run holds. `most` is the room of the lists read from port lists for each commit,
+/// which a run sets to the rule's `LISTED`: it holds the rows of the commit's list, the view and
+/// the count of its verdict, the rows of its first parent's list, though an earlier turn read
+/// them, and the count that [`gained`] makes of them. The rows of a first parent that an
+/// earlier turn read are charged first, ahead of the commit's own lists, so the lists held at
+/// one time stay within the room.
 ///
 /// # Errors
 ///
-/// `ranged` returns the errors of [`chain`], [`read`] and [`rows`]. `ranged` requires a port
-/// list in each commit it judges, including `head` when the chain is empty.
+/// `ranged` returns the errors of [`chain`], [`read`], [`compared`], [`rows`] and [`verdict`],
+/// and [`full`] where `room` does not hold a line of its own or a commit's room does not hold
+/// its lists. `ranged` requires a port list in
+/// each commit it judges, including `head` when the chain is empty.
 pub fn ranged(
     start: Start<'_>,
     head: &str,
     base: &str,
+    most: usize,
+    room: &mut u64,
 ) -> Result<Vec<(String, Vec<String>)>, String> {
     let commits = chain(start, head, base)?;
     let missing = || format!("the tree holds no port list at {LEFT_PATH}");
     if commits.is_empty() {
         let held = read(start, Tree::Commit(head))?;
-        let list = rows(&held)?.ok_or_else(missing)?;
-        return Ok(vec![(head.to_owned(), verdict(&held, &list))]);
+        let mut spare = most;
+        let list = rows(&held, &mut spare)?.ok_or_else(missing)?;
+        let faults = verdict(&held, &list, &mut spare, room)?;
+        return Ok(vec![(head.to_owned(), faults)]);
     }
     let mut judged = Vec::new();
     // `below` lets `ranged` reuse the previous commit's `Kept` when that commit is the next
     // commit's first parent.
     let mut below: Option<(String, Kept)> = None;
     for (commit, parent) in commits {
+        // The rows of a first parent kept from the turn before are charged to this commit's
+        // room ahead of its own lists, so the lists held never pass the room, and a commit
+        // kept from that turn that is no first parent of this one is let go here.
+        let mut spare = most;
+        let earlier = match below.take() {
+            Some((id, tree)) if parent.as_deref() == Some(id.as_str()) => {
+                let left = spare.checked_sub(tree.charge);
+                spare = left.ok_or_else(|| full(Spent::Listed))?;
+                Some(tree)
+            }
+            _ => None,
+        };
         let held = read(start, Tree::Commit(&commit))?;
-        let now = kept(&held)?;
+        let now = kept(&held, &mut spare)?;
         let list = now.list.as_ref().ok_or_else(missing)?;
-        let mut faults = verdict(&held, list);
-        let before = match (parent, below.take()) {
-            (Some(parent), Some((id, tree))) if id == parent => Some(tree),
-            (Some(parent), _) => Some(kept(&read(start, Tree::Commit(&parent))?)?),
-            (None, _) => None,
+        let mut faults = verdict(&held, list, &mut spare, room)?;
+        let before = match (parent, earlier) {
+            (_, Some(tree)) => Some(tree),
+            (Some(parent), None) => {
+                let parent = Tree::Commit(&parent);
+                Some(kept(&compared(start, parent, &now.shells)?, &mut spare)?)
+            }
+            (None, None) => None,
         };
         if let Some(before) = before {
             if let Some(earlier) = &before.list {
-                faults.extend(gained(list, earlier));
+                faults.extend(gained(list, earlier, &mut spare, room).map_err(full)?);
             }
-            let added = now.shells.difference(&before.shells);
-            faults
-                .extend(added.map(|path| format!("{}: the commit adds a shell file", shown(path))));
+            for path in now.shells.difference(&before.shells) {
+                let fault = format!("{}: the commit adds a shell file", preview(path, SHOWN));
+                taken(fault.len() + LINE, room).map_err(full)?;
+                faults.push(fault);
+            }
         }
         below = Some((commit.clone(), now));
         judged.push((commit, faults));
     }
     Ok(judged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rooted;
+
+    /// A stored commit counts as a root only behind a whole header: the `tree` line with a
+    /// whole id, no `parent` line and the empty line that ends the header. A header that names
+    /// a parent is no root, whatever the message behind it holds. A reply that ends ahead of
+    /// the empty line gives no reading: an empty one, the `tree` line alone, a header with no
+    /// end, and one whose `tree` line holds an id of 39 digits. A reader that takes each reply
+    /// without a `parent` line for a root's reads those four as roots.
+    #[test]
+    fn a_stored_commit_is_a_root_only_behind_a_whole_header_that_names_no_parent() {
+        let id = "a".repeat(40);
+        let tree = format!("tree {id}\n");
+        let people = "author a <a@b> 1 +0000\ncommitter a <a@b> 1 +0000\n";
+        let read = |stored: String| rooted(stored.as_bytes());
+        assert_eq!(
+            read(format!("{tree}{people}\nparent of none\n")),
+            Some(true)
+        );
+        assert_eq!(
+            read(format!("{tree}parent {id}\n{people}\nchild\n")),
+            Some(false)
+        );
+        assert_eq!(read(String::new()), None);
+        assert_eq!(read(tree.clone()), None);
+        assert_eq!(read(format!("{tree}{people}")), None);
+        assert_eq!(read(format!("tree {}\n{people}\nroot\n", &id[..39])), None);
+    }
 }

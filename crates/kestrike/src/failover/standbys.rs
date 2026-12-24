@@ -47,6 +47,8 @@
 //!   by the owner's drop, so successors that each enroll and end with no owner past its fencing boundary fill the
 //!   pair cap and the next attach refuses `Closed`. The chain-depth statement of SUPERSEDED-TENURE-PREEMPT in
 //!   `failover::takeover` counts attached hosts under these bounds.
+//!   The zone loop excludes a deposed owner while its last accepted report shows a serving machine that stands on
+//!   the active volume (DEPOSED-WAITS in `zone_loop::plan`).
 //!
 //! The census has no watermark entry, so a store that returned an earlier census could admit designations past the
 //! cap; the cap bounds load and carries no ownership decision. The caller supplies each shard's AZ, since the shard
@@ -500,6 +502,18 @@ impl Attach {
             (None, None) => Self::Open,
         }
     }
+
+    /// [`Attach::of`] under [`Closed::reserving`]. `owner` is the host the shard record names owner.
+    pub fn reserving(volume: &VolumeRecord, owner: Host, host: Host, bounds: &Bounds) -> Self {
+        match (
+            volume.live(host),
+            Closed::reserving(volume, owner, host, bounds),
+        ) {
+            (_, Some(_)) => Self::Closed,
+            (Some(_), None) => Self::Live,
+            (None, None) => Self::Open,
+        }
+    }
 }
 
 /// Why a volume record admits no attach of a host ([`Attach::Closed`]), the first check of [`Closed::of`] that fails,
@@ -516,7 +530,10 @@ pub enum Closed {
     PairCap,
     /// The host's own entry blocks a new attach (ATTACH-AFTER-GONE). A retained `Ended` entry blocks it until
     /// reclamation marks the entry gone. A latest format-2 detach or force-detach blocks it while that event stays the
-    /// host's latest, since only an `Ended` entry turns gone.
+    /// host's latest, since only an `Ended` entry turns gone. A takeover fence's mark is read as the entry behind it
+    /// (`VolumeRecord::latest_entry`): it blocks while that entry is ended and admits the attach once it is gone.
+    /// The bare mark then reads as a detach and blocks the host's attaches on this volume while it remains the host's
+    /// latest event.
     OwnEntry,
     /// A recorded pair holds the key of the entry number the attach takes: the next entry's for a new attach, or the
     /// host's live unenrolled entry's own.
@@ -571,17 +588,40 @@ impl Closed {
             None
         }
     }
+
+    /// `owner` identifies the host named as owner in the shard record.
+    pub fn reserving(
+        volume: &VolumeRecord,
+        owner: Host,
+        host: Host,
+        bounds: &Bounds,
+    ) -> Option<Self> {
+        let closed = Self::of(volume, host, bounds);
+        closed.or_else(|| mark_reserved(volume, owner, host).then_some(Self::EntryCap))
+    }
+}
+
+/// TAKEOVER-FENCE reserves one event row for the pending mark on `owner`'s entry.
+pub(crate) fn mark_reserved(volume: &VolumeRecord, owner: Host, host: Host) -> bool {
+    let pending = volume.latest(owner).is_some_and(|(seq, event)| {
+        event.kind == EventKind::Ended
+            && event.instance.is_some()
+            && volume.pinned(owner, seq).is_some()
+    });
+    let new = host != owner && volume.live(host).is_none();
+    new && pending && volume.events.len() + 1 >= MAX_EVENTS
 }
 
 /// Whether `host`'s own entries of `volume` admit no new attach of it ([`Closed::OwnEntry`]): `host` holds no live
-/// attach, and it holds a retained `Ended` entry or its latest event is a format-2 detach or force-detach.
+/// attach, and it holds a retained `Ended` entry or its latest event, read behind a takeover fence's mark, is a
+/// format-2 detach or force-detach.
 pub(crate) fn own_entry_closed(volume: &VolumeRecord, host: Host) -> bool {
     let ended = volume
         .events
         .iter()
         .any(|event| event.host == host && event.kind == EventKind::Ended);
     let detached = volume
-        .latest(host)
+        .latest_entry(host)
         .is_some_and(|(_, event)| matches!(event.kind, EventKind::Detach | EventKind::Force));
     volume.live(host).is_none() && (ended || detached)
 }
@@ -637,7 +677,8 @@ impl Population {
     /// `census` already lists that slot for that host. A shard the census lists keeps its place and takes the
     /// record's target and the candidate (HEADROOM, FEASIBLE-SLOT). `known` gives the generation and active volume
     /// of each other shard's record the caller read. `lost` is the caller's evidence that a host can
-    /// no longer serve as the shard's standby: a host that is gone, and a reserved host whose attach failed for good.
+    /// no longer serve as the shard's standby: a host that is gone, a reserved host whose attach failed for good,
+    /// and a named standby whose host's reports show no waiting process (SILENT-STANDBY in `zone_loop::silent`).
     /// The caller reads `record` after the census it writes over (CENSUS-COVERS).
     ///
     /// # Errors

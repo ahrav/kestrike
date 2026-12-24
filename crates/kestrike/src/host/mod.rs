@@ -21,6 +21,11 @@
 //! ended short of `Live`, and run one serving turn, and its driver
 //! runs them to the incarnation's one exit. A refused open keeps its [`cause`] as a typed value, and the driver
 //! offers each open's outcome once, as one line, to a writer its caller passes.
+//! [`cycle`] reads from a store client's tally whether a request ended unknown or failed as unavailable, which
+//! ends the cycle of an owner whose store ties a value to no cycle.
+//! [`plan`] builds, from an owner's configuration and ahead of any device, store or port, the values of a start
+//! that have a constructor of their own: the storage's sizing, the arena's pools, the endpoint's fixed memory
+//! and the wire's addressing.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
@@ -114,6 +119,7 @@ macro_rules! unit_test {
 pub mod agent;
 pub mod cause;
 pub mod config;
+pub mod cycle;
 pub mod duties;
 pub mod exit;
 pub mod fallback;
@@ -126,6 +132,7 @@ pub mod keys;
 pub mod lab;
 pub mod lane;
 pub mod link;
+pub mod plan;
 #[cfg(any(test, kestrike_lab))]
 mod provision;
 pub mod recover;
@@ -163,6 +170,8 @@ mod agent_composed_tests;
 mod exit_tests;
 #[cfg(test)]
 pub(crate) mod fencer_tests;
+#[cfg(test)]
+mod first_end_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]
