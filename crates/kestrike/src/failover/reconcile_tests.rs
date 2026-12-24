@@ -11871,6 +11871,74 @@ fn end_attach_bound_ends_a_listed_and_an_omitted_unbound_entry_in_either_order()
 }
 
 #[test]
+fn a_row_that_names_the_relisted_instance_of_another_host_s_gone_entry_binds_no_entry() {
+    use crate::failover::attachments::{InstanceId, Peer};
+    use crate::failover::sim::instance_of_host;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let (named, third, gone) = (SPARE, SPARE + 1, SPARE + 5);
+    let gone_instance = InstanceId::new("i-0ddddddddddddddd0").unwrap();
+    let peer = |h: u64, instance| Peer {
+        host: host(h),
+        instance,
+    };
+    let with_gone = |mut held: VolumeRecord| {
+        held.push(EventKind::Attach, host(gone), ERA);
+        let entry = held.events.last_mut().unwrap();
+        (entry.kind, entry.instance) = (EventKind::Gone, Some(gone_instance));
+        held
+    };
+    let id = |instance: InstanceId| instance.as_str().to_owned();
+    let bound_in = |held: &VolumeRecord, h: u64| held.latest(host(h)).unwrap().1.instance;
+
+    let rows = [peer(third, gone_instance)];
+    let beside = [OWNER, named].map(|h| id(instance_of_host(host(h))));
+    for relisted in [true, false] {
+        let mut held = stored_volume(&standby_world(&[named, third], &[named]), active);
+        let entry = held.live(host(third)).unwrap();
+        let event = held.events.iter_mut().find(|event| event.seq == entry);
+        event.unwrap().instance = None;
+        let held = with_gone(held);
+        let store = seeded_with(held.clone());
+        let mut listing = beside.to_vec();
+        listing.extend(relisted.then(|| id(gone_instance)));
+        let ended = reconciler(&store)
+            .end_attach_bound(&gate, sid(), active, host(third), entry, &rows, &listing)
+            .map(drop);
+        let stored = stored_volume(&store, active);
+        match relisted {
+            true => assert_eq!((ended, stored), (Err(ReconcileError::RowUnlisted), held)),
+            false => assert_eq!(
+                (ended, bound_in(&stored, third)),
+                (Ok(()), Some(gone_instance))
+            ),
+        }
+    }
+
+    let rows = [peer(OWNER, gone_instance)];
+    for relisted in [true, false] {
+        let store = seeded_with(with_gone(stored_volume(&activated(), active)));
+        let before = stored_volume(&store, active);
+        let listing: Vec<String> = relisted.then(|| id(gone_instance)).into_iter().collect();
+        let binding = binding_of(SPARE, &rows, Some(&listing));
+        let recorded = reconciler(&store)
+            .record_standby(&gate, sid(), active, host(SPARE), ERA, &wide(), &binding)
+            .map(drop);
+        let stored = stored_volume(&store, active);
+        match relisted {
+            true => assert_eq!(
+                (recorded, stored),
+                (Err(ReconcileError::RowUnlisted), before)
+            ),
+            false => assert_eq!(
+                (recorded, bound_in(&stored, OWNER)),
+                (Ok(()), Some(gone_instance))
+            ),
+        }
+    }
+}
+
+#[test]
 fn true_rows_refuse_no_binding_write_and_one_wrong_row_binds_no_entry_that_the_listing_contradicts()
 {
     use crate::failover::attachments::{InstanceId, Peer};

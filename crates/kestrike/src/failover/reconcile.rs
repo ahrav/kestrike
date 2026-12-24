@@ -3278,7 +3278,7 @@ pub(crate) fn bind_listed(
         let entry = entry.ok_or(CONFLICT)?;
         if entry.instance.is_none() {
             let given = row_of(rows, live);
-            collides |= given.is_some_and(|given| lookup_of_another(held, rows, live, given));
+            collides |= given.is_some_and(|given| of_another(held, rows, listed, live, given));
             entry.instance = given;
             binds = true;
         }
@@ -3311,8 +3311,23 @@ pub(crate) fn end_refused(
 ) -> bool {
     let accounted = |row: InstanceId| bound(held, row) || looked_up(held, rows, row);
     let stray = |id: &String| InstanceId::new(id).is_none_or(|row| !accounted(row));
-    let shared = || row_of(rows, host).is_some_and(|own| lookup_of_another(held, rows, host, own));
+    let shared =
+        || row_of(rows, host).is_some_and(|own| of_another(held, rows, listing, host, own));
     listing.iter().any(stray) || shared()
+}
+
+fn of_another(
+    held: &VolumeRecord,
+    rows: &[Peer],
+    listing: &[String],
+    host: Host,
+    instance: InstanceId,
+) -> bool {
+    let gone = |event: &AttachmentEvent| {
+        event.kind == EventKind::Gone && event.host != host && event.instance == Some(instance)
+    };
+    let relisted = || listing.iter().any(|id| id == instance.as_str());
+    lookup_of_another(held, rows, host, instance) || (held.events.iter().any(gone) && relisted())
 }
 
 fn lookup_of_another(held: &VolumeRecord, rows: &[Peer], host: Host, instance: InstanceId) -> bool {
