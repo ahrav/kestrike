@@ -516,7 +516,7 @@ fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
         symlink(&target, &link).unwrap();
         let (from, to) = (link, entry.clone());
         let ahead = ahead_of(step, move || fs::rename(&from, &to).unwrap());
-        let (through, target_opened) = watched(&target, &take);
+        let (through, target_opened) = watched(&target, take);
         drop(ahead);
         let target_locked = locked(&target);
         let link = Observed {
