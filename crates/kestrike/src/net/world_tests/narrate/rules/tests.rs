@@ -9024,3 +9024,47 @@ fn a_let_else_pattern_that_can_name_a_constant_fails_the_scan() {
     let bound = r#"fn run() { let RULE_TEXT = "bound"; Violation { rule: RULE_TEXT }; let (ref rule, 0) = ("held", 0) else { return; }; Violation { rule }; }"#;
     assert_ast_rules(ast_scan(bound), &["bound", "held"]);
 }
+
+#[test]
+fn a_gated_block_static_leaves_the_enclosing_callable_reported() {
+    let helper = "fn send(rule: &'static str) { Violation { rule }; }";
+    let closure = "let mut send = |rule: &'static str| { Violation { rule }; };";
+    let gated = "send may name a gated block constant";
+    for (source, refusal) in [
+        (
+            format!(
+                "fn run() {{ {closure} {{ #[cfg(windows)] static send: u8 = 0; send = |_| {{}}; }} send(\"uncalled\"); }}"
+            ),
+            "send can be reassigned",
+        ),
+        (
+            format!(
+                "fn run() {{ {closure} {{ #[cfg(windows)] static send: fn(&str) = ignore; send(\"missing\"); }} }}"
+            ),
+            gated,
+        ),
+        (
+            format!(
+                "{helper} fn run() {{ #[cfg(windows)] static send: fn(&str) = ignore; send(\"missing\"); }}"
+            ),
+            gated,
+        ),
+        (
+            format!(
+                "{helper} fn run() {{ unsafe extern \"C\" {{ #[cfg(windows)] static send: fn(&str); }} send(\"missing\"); }}"
+            ),
+            gated,
+        ),
+        (
+            format!(
+                "{helper} fn run() {{ #[cfg(windows)] unsafe extern \"C\" {{ static send: fn(&str); }} send(\"missing\"); }}"
+            ),
+            gated,
+        ),
+    ] {
+        assert_ast_refusal(&ast_scan(&source), refusal);
+    }
+    let every_build =
+        format!("{helper} fn run() {{ static send: fn(&str) = ignore; send(\"hidden\"); }}");
+    assert_ast_rules(ast_scan(&every_build), &[]);
+}

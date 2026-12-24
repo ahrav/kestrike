@@ -1654,7 +1654,7 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_item_foreign_mod(&mut self, item: &'ast syn::ItemForeignMod) {
         let quoted = !self.macro_names.is_empty();
         if quoted || self.scopes.is_empty() {
-            for ident in self.foreign_statics(item) {
+            for (ident, _) in self.foreign_statics(item) {
                 if quoted {
                     self.quoted(&ident);
                 } else {
@@ -2655,10 +2655,11 @@ impl Index {
         self.push(ident.span(), event);
     }
 
-    /// The active statics of an extern block, the `safe static` and
-    /// `unsafe static` forms that the parser keeps as verbatim tokens
-    /// included.
-    fn foreign_statics(&mut self, item: &syn::ItemForeignMod) -> Vec<Ident> {
+    /// `foreign_statics` pairs each active extern static's identifier with
+    /// `true` if its attributes hold an undecided `cfg`. It includes the
+    /// `safe static` and `unsafe static` items that the parser keeps as
+    /// verbatim tokens.
+    fn foreign_statics(&mut self, item: &syn::ItemForeignMod) -> Vec<(Ident, bool)> {
         let mut statics = Vec::new();
         for foreign in &item.items {
             let (attrs, ident) = match foreign {
@@ -2670,10 +2671,36 @@ impl Index {
                 _ => continue,
             };
             if self.active(&attrs) {
-                statics.push(ident);
+                statics.push((ident, conditional(&attrs)));
             }
         }
         statics
+    }
+
+    /// `gated_binding` returns the binding of a block constant or static
+    /// under an undecided `cfg`. When `cfg` excludes the item, the name can
+    /// resolve to another block item or an enclosing binding, or remain
+    /// unbound.
+    fn gated_binding(&self, key: &str) -> Binding {
+        let fallback = match self.lookup(key) {
+            Some(&Binding::Callable(id, _)) => Some(Some(id)),
+            Some(&Binding::Undetermined(id, _)) => Some(id),
+            Some(Binding::Rule(..)) => None,
+            None => Some(None),
+        };
+        fallback.map_or(Binding::item(Value::Unknown(CONDITIONAL)), |id| {
+            Binding::Undetermined(id, Hiding::Gated)
+        })
+    }
+
+    fn block_static(&mut self, ident: &Ident, undecided: bool, gated: &mut BTreeSet<String>) {
+        if undecided {
+            let binding = self.gated_binding(&name(ident));
+            gated.insert(name(ident));
+            self.bind(ident, binding);
+        } else {
+            self.unavailable(ident);
+        }
     }
 
     /// Masks each name a block import brings in over the binding in scope
@@ -2969,18 +2996,8 @@ impl Index {
                         let binding = if !self.macro_names.is_empty() {
                             Binding::item(Value::Unknown(MACRO_CONSTANT))
                         } else if attrs.conditional {
-                            // Opposing `cfg` predicates can select another item of the block or an
-                            // enclosing binding for this name.
-                            let fallback = match self.lookup(&key) {
-                                Some(&Binding::Callable(id, _)) => Some(Some(id)),
-                                Some(&Binding::Undetermined(id, _)) => Some(id),
-                                Some(Binding::Rule(..)) => None,
-                                None => Some(None),
-                            };
-                            gated.insert(key);
-                            fallback.map_or(Binding::item(Value::Unknown(CONDITIONAL)), |id| {
-                                Binding::Undetermined(id, Hiding::Gated)
-                            })
+                            gated.insert(key.clone());
+                            self.gated_binding(&key)
                         } else if self.macro_defines(&item.ident) {
                             Binding::item(macro_constant(&key))
                         } else {
@@ -2992,12 +3009,15 @@ impl Index {
                         self.bind(&item.ident, binding);
                     }
                 }
-                Stmt::Item(Item::Static(item)) if self.active(&item.attrs) => {
-                    self.unavailable(&item.ident)
+                Stmt::Item(Item::Static(item)) => {
+                    if let Some(attrs) = self.checked_attrs(&item.attrs) {
+                        self.block_static(&item.ident, attrs.conditional, &mut gated);
+                    }
                 }
                 Stmt::Item(Item::ForeignMod(item)) if self.active(&item.attrs) => {
-                    for ident in self.foreign_statics(item) {
-                        self.unavailable(&ident);
+                    let undecided = conditional(&item.attrs);
+                    for (ident, member) in self.foreign_statics(item) {
+                        self.block_static(&ident, undecided || member, &mut gated);
                     }
                     // A member macro can expand to a static of each
                     // rule-named word of its input.
