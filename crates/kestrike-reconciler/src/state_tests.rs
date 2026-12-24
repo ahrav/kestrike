@@ -250,10 +250,11 @@ fn a_spawn_that_waits_for_another_spawn_s_end_notes_its_wait_ahead_of_it() {
 
 /// Each child of the library's test process starts at the one `Command::spawn` of [`spawned_noting`]. The case
 /// reads each file of the crate's `src/` whose name marks it as test code, `fixture.rs` and each `*_tests.rs`,
-/// and counts the calls of three names with no argument, by which a `Command` starts. It counts the name and
-/// not the receiver, so a call of one on another type, as a survey's `status` is, fails the case too, and its
-/// writer adds the file, the name and the count to the expected list. A start spelled another way, a file under
-/// another name and a case that takes a lock with no [`Counted`] are not seen.
+/// and counts the calls of three names by which a `Command` starts, each as a method with no argument and as a
+/// function of `Command`'s path. It counts the name and not the receiver, so a method call of one on another
+/// type, as a survey's `status` is, fails the case too, and its writer adds the file, the name and the count to
+/// the expected list. A start spelled another way, as through another name for the type or a call of `libc`, a
+/// file under another name and a case that takes a lock with no [`Counted`] are not seen.
 #[test]
 fn the_library_s_test_sources_start_a_child_at_the_guard_s_spawn_alone() {
     let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -265,7 +266,8 @@ fn the_library_s_test_sources_start_a_child_at_the_guard_s_spawn_alone() {
         }
         let text = fs::read_to_string(sources.join(&name)).unwrap();
         for call in ["spawn", "output", "status"] {
-            let count = text.matches(&format!(".{call}()")).count();
+            let count = text.matches(&format!(".{call}()")).count()
+                + text.matches(&format!("Command::{call}(")).count();
             if count > 0 {
                 starts.push((name.clone(), call, count));
             }
