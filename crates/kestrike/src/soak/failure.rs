@@ -191,18 +191,28 @@ macro_rules! format_mismatch {
     };
 }
 
+macro_rules! rerun {
+    ($what:literal) => {
+        concat!(
+            "this run proves nothing about the volume",
+            $what,
+            " once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write"
+        )
+    };
+}
+
 impl SoakFailure {
     pub fn remedy(&self, reach: Reach) -> &'static str {
         let single = reach != Reach::Shared;
         match self {
             Self::Inconclusive => {
-                "this run proves nothing about the volume past the step at which it stopped: run the soak again"
+                rerun!(" past the step at which it stopped: run the soak again")
             }
             Self::Interrupted => {
-                "this run proves nothing about the volume past its SIGTERM: run the soak again for its whole duration"
+                rerun!(" past its SIGTERM: run the soak again for its whole duration")
             }
             Self::NeverServing => {
-                "this run proves nothing about the volume, which admitted no fill and no read: run the soak again"
+                rerun!(", which admitted no fill and no read: run the soak again")
             }
             Self::Receipt { .. } => RECEIPT,
             Self::Metadata { outcome } => match outcome {

@@ -1842,7 +1842,8 @@ fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_cl
             match act {
                 Act::Rerun => assert!(
                     remedy.starts_with("this run proves nothing about the volume")
-                        && remedy.contains("run the soak again"),
+                        && remedy.contains("run the soak again")
+                        && remedy.ends_with(" once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write"),
                     "{failure:?}: {remedy}"
                 ),
                 Act::Step(step) => assert!(

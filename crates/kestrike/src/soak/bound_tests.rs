@@ -390,16 +390,20 @@ fn a_stop_that_stays_unproven_parks_the_run_when_standard_error_cannot_be_writte
     );
 }
 
+const PARK_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, and escalate with these lines";
+
 #[test]
-fn a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_act_ahead_of_the_park_s_notice() {
+fn a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_the_park_s_act_ahead_of_the_park_s_notice()
+ {
     crate::exact_child::run(
-        "soak::bound_tests::a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_act_ahead_of_the_park_s_notice",
+        "soak::bound_tests::a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_the_park_s_act_ahead_of_the_park_s_notice",
         Duration::from_secs(120),
         || {
-            use std::os::fd::AsRawFd;
+            use std::os::fd::{AsFd, AsRawFd};
             let dir = state("park-lines");
             let log = dir.join("standard-error");
             let file = fs::File::create(&log).unwrap();
+            let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
             // SAFETY: `file` keeps the source descriptor open during `dup2`; the redirection affects descriptor 2
             // in the child process.
             assert_eq!(unsafe { libc::dup2(file.as_raw_fd(), 2) }, 2);
@@ -410,21 +414,98 @@ fn a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_act_ahead_of_t
                 })));
                 silent_gate_outcome(IMPATIENT)
             });
+            let held = park.recv_timeout(Duration::from_secs(60));
+            // SAFETY: `saved` is a live descriptor this case owns, and `dup2` repoints descriptor 2 at it.
+            assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
             assert_eq!(
-                park.recv_timeout(Duration::from_secs(60)),
+                held,
                 Ok("the volume's stop stayed unproven".to_owned()),
                 "premise: the run parks at its volume's close"
             );
             assert!(!run.is_finished(), "premise: the run parked");
             let printed = fs::read_to_string(&log).unwrap();
             remove(&dir);
-            let expected = "kestrike-soak: NeverServing\n\
-                kestrike-soak: cause: the serving authority never reached Serving, so the volume admitted no fill and no read\n\
-                kestrike-soak: remedy: this run proves nothing about the volume, which admitted no fill and no read: run the soak again\n\
-                kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\n";
+            let expected = format!(
+                "kestrike-soak: NeverServing\n\
+                 kestrike-soak: cause: the serving authority never reached Serving, so the volume admitted no fill and no read\n\
+                 {PARK_ACT}\n\
+                 kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\n"
+            );
             assert!(
-                printed.ends_with(expected),
-                "the failure's three lines, then the park's notice: {printed}"
+                printed.ends_with(&expected),
+                "the failure, its cause and the park's act, then the park's notice: {printed}"
+            );
+            assert!(
+                !printed.contains("run the soak again") && !printed.contains("run again"),
+                "a parked run prints no act that says to run again: {printed}"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_park_s_lines_hold_the_park_s_act_behind_a_failure_of_any_act_and_behind_no_recorded_failure() {
+    use super::bound::park_lines;
+    use crate::storage::MetadataOutcome;
+    assert_eq!(
+        park_lines(None),
+        format!("kestrike-soak: the soak recorded no failure ahead of this park\n{PARK_ACT}")
+    );
+    let zeroing = SoakFailure::Metadata {
+        outcome: MetadataOutcome::FormatMismatch,
+    };
+    let restore = SoakFailure::Metadata {
+        outcome: MetadataOutcome::StaleSession,
+    };
+    let rerun = SoakFailure::Interrupted;
+    for failure in [rerun, zeroing, restore, no_space(), SoakFailure::Untracked] {
+        assert_eq!(
+            park_lines(Some(failure)),
+            format!("kestrike-soak: {failure:?}\nkestrike-soak: cause: {failure}\n{PARK_ACT}")
+        );
+    }
+}
+
+#[test]
+fn a_run_parks_where_standard_error_is_a_pipe_whose_reader_closed_under_the_default_action_of_sigpipe()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_parks_where_standard_error_is_a_pipe_whose_reader_closed_under_the_default_action_of_sigpipe",
+        Duration::from_secs(120),
+        || {
+            use std::os::fd::AsRawFd;
+            // SAFETY: `SIG_DFL` selects the kernel's default action, and the call changes the disposition of
+            // `SIGPIPE` alone.
+            let earlier = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+            assert_ne!(earlier, libc::SIG_ERR, "SIGPIPE takes its default action");
+            assert_eq!(
+                signal_state(libc::SIGPIPE),
+                (libc::SIG_DFL, false),
+                "premise: SIGPIPE has its default action and is open on this thread, whose mask the run's \
+                 thread and its output thread inherit"
+            );
+            let (saved, reader, writer) = piped_standard_error();
+            drop(reader);
+            let (parked, park) = std::sync::mpsc::channel();
+            let run = std::thread::spawn(move || {
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = parked.send(why.to_owned());
+                })));
+                silent_gate_outcome(IMPATIENT)
+            });
+            let held = park.recv_timeout(Duration::from_secs(60));
+            // SAFETY: `saved` is a live descriptor this case owns, and `dup2` repoints descriptor 2 at it.
+            assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
+            drop(writer);
+            assert_eq!(
+                held,
+                Ok("the volume's stop stayed unproven".to_owned()),
+                "the run reaches its park behind the lines the closed pipe refused"
+            );
+            assert!(!run.is_finished(), "the run ended instead of parking");
+            assert!(
+                scripted_attached(GATE_ADDRESS),
+                "the parked run keeps its controller attached"
             );
         },
     );
@@ -2991,7 +3072,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
             Some(
                 "kestrike-soak: Inconclusive\n\
                  kestrike-soak: cause: the soak could not go on: its ledger was full at its next operation, or its close found no way to read a published key back within its patience\n\
-                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which it stopped: run the soak again"
+                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which it stopped: run the soak again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write"
                     .to_owned()
             )
         )
@@ -3221,6 +3302,92 @@ fn a_receipt_that_refuses_its_last_line_fails_a_run_that_recorded_no_failure_at_
     for outcome in [Ok(failed), Err(error)] {
         assert_eq!(refused(outcome.clone()), outcome);
     }
+}
+
+/// The first flush returns `WouldBlock` if `raise(SIGTERM)` succeeds or the OS error if it fails. Later flushes
+/// return `Ok(())`.
+struct Signalled<'a> {
+    held: &'a mut Vec<u8>,
+    raised: &'a Cell<bool>,
+}
+
+impl std::io::Write for Signalled<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.held.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.raised.replace(true) {
+            return Ok(());
+        }
+        // SAFETY: SIGTERM is a valid signal number, and `raise` sends it to the calling thread.
+        if unsafe { libc::raise(libc::SIGTERM) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Err(std::io::ErrorKind::WouldBlock.into())
+    }
+}
+
+/// Returns the process's action for `signal` and whether the calling thread blocks `signal`.
+fn signal_state(signal: libc::c_int) -> (libc::sighandler_t, bool) {
+    // SAFETY: all-zero bytes are a valid `sigaction` and a valid `sigset_t`; with a null new action `sigaction`
+    // writes the signal's action to `action`, with a null new mask `pthread_sigmask` writes the calling thread's
+    // mask to `held`, and `sigismember` reads that initialized set.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut action), 0);
+        let mut held: libc::sigset_t = std::mem::zeroed();
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut held),
+            0
+        );
+        (action.sa_sigaction, libc::sigismember(&held, signal) == 1)
+    }
+}
+
+/// `guarded` keeps the run's SIGTERM guard active until `concluded` returns.
+#[test]
+fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_outcome_and_its_line()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_outcome_and_its_line",
+        Duration::from_secs(120),
+        || {
+            use super::bound::{Begun, announced, guarded};
+            let default = (libc::SIG_DFL, false);
+            assert_eq!(
+                signal_state(libc::SIGTERM),
+                default,
+                "premise: SIGTERM has its default action and is open on this thread"
+            );
+            let (mut held, raised) = (Vec::new(), Cell::new(false));
+            let receipt = Begun {
+                receipt: Signalled {
+                    held: &mut held,
+                    raised: &raised,
+                },
+                begun: true,
+            };
+            let outcome = guarded(receipt, PATIENT.patience, |guard, _| {
+                *guard = Some(announced(Duration::from_secs(600)));
+                Ok(None)
+            });
+            assert_eq!(outcome, Ok(None), "the run's outcome stands");
+            assert!(
+                raised.get() && crate::net::serving::Serving::requested(),
+                "the flush raised the SIGTERM, and the guard's handler took it"
+            );
+            assert_eq!(
+                String::from_utf8(held).unwrap(),
+                format!("{SOAK_HEAD}\"concluded\": \"passed\"}}}}\n")
+            );
+            assert_eq!(
+                signal_state(libc::SIGTERM),
+                default,
+                "the default action stands again behind the last line"
+            );
+        },
+    );
 }
 
 fn sim_run<W: std::io::Write>(storage: &Storage<TestPlatform>, receipt: W) -> Option<SoakFailure> {
