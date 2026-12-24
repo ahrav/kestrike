@@ -16,7 +16,7 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORD: &str = include_str!("../src/quint_check/sweep_listing_recorded.json");
-const RECORD_SHA256: &str = "8f004979683b66938bd2dab5ba646b0656163b90fcf609675942bd78ca62ae9e";
+const RECORD_SHA256: &str = "c4e594efab531b31f65991747f9300ebd2f75796f90d5d477ed86d590a2011c0";
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -81,7 +81,7 @@ fn pair(row: &Value) -> (&str, &str) {
     }
 }
 
-pub(crate) fn added() -> Vec<String> {
+fn added() -> Vec<String> {
     let document = include_str!("../src/quint_check/added_cases.json");
     let Ok(Value::Object(document)) = json::parse_unique(document) else {
         panic!("the added cases are a JSON object");
@@ -198,7 +198,7 @@ fn the_unfloored_text_is_a_session_reach_case_s_at_its_recorded_floor_and_change
 fn the_listing_holds_the_frozen_listing_row_by_row() {
     let listed = without_added(recorded_only(listed(&cases(&tree(), &[]))));
     let recorded = rows("rows");
-    assert_eq!(recorded.len(), 2723);
+    assert_eq!(recorded.len(), 2734);
     assert_eq!(listed.len(), recorded.len());
     let digest_of = |text: &str| format!("sha256:{}", hexdigest(text.as_bytes()));
     let (mut twins, mut floored) = (0, 0);
