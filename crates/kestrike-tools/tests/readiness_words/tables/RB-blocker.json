@@ -1287,7 +1287,7 @@
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "crates/kestrike/src/net/owner.rs",
    "region": [{"after": "pub fn refused_load("}, {"before": "\n    }\n"}],
-   "in": ["MetadataOutcome::Collided | MetadataOutcome::MetadataFailed if retention.is_some() => {\n                (None, None)",
+   "in": ["MetadataOutcome::Collided | MetadataOutcome::MetadataFailed if retention.is_some() => {\n                (None, None, None)",
           "_ => return None,"]},
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "crates/kestrike/src/host/recover.rs",
