@@ -2651,6 +2651,9 @@ fn capturing_duties<'w, S: Store>(
     duties
 }
 
+type HostClient =
+    StoreClient<crate::storage::store::sim::Faulted<Shared>, crate::storage::store::sim::MemLog>;
+
 /// One tenure serving: the owner over the taken volume, a client on one link to it, the device, and the shared
 /// reservation with the tenure's pair.
 struct Serving<'w> {
@@ -2700,6 +2703,7 @@ struct Serving<'w> {
     /// While the production bring-up (`host::serve::turn_up`) drives the owner, the tenure's `(g, owner, E)`; each
     /// owner turn is one `turn_up`, and the first turn that ends the bring-up sets `risen` and clears this.
     rising: Option<crate::failover::retire::Target>,
+    holders: Option<(HostClient, u64)>,
     /// How the production bring-up ended: `Live` or its exit short of `Live`.
     risen: Option<crate::host::serve::Rising>,
     /// The checkpoint of the warm source the tenure's authority carried into its attach
@@ -2780,7 +2784,10 @@ impl<'w> Serving<'w> {
             Some(_) => {
                 let gate = crate::host::HostGate::qualified();
                 let now = self.time();
-                let risen = crate::host::serve::turn_up(&gate, &mut self.owner, None, || now);
+                let mut holders = (self.holders.as_mut())
+                    .map(|(client, wait)| crate::host::Renewal::judging(client, *wait));
+                let handle = holders.as_mut();
+                let risen = crate::host::serve::turn_up(&gate, &mut self.owner, handle, || now);
                 if risen != crate::host::serve::Rising::Initializing {
                     (self.rising, self.risen) = (None, Some(risen));
                 }
@@ -3745,6 +3752,7 @@ impl<'w> Serving<'w> {
             registry,
             now,
             rising: None,
+            holders: None,
             risen: None,
             restores: None,
             recovery_line: None,

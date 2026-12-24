@@ -9,7 +9,6 @@ const OBSERVE: u64 = 400;
 const WARM: [u64; 3] = [20, 40, 80];
 const CUTS: [u64; 9] = [6, 8, 10, 12, 14, 16, 18, 20, 24];
 const ROOTS: std::ops::RangeInclusive<u64> = 1..=8;
-const FLIPPED: &str = "a recovery requested a flip with no volume lost";
 const MOVED: [usize; 6] = [2, 2, 1, 1, 0, 0];
 
 struct Row {
@@ -67,21 +66,6 @@ fn requests_no_flip(name: &str, row: &Row) {
     assert_eq!(report.verdicts.one_owner, Verdict::Pass, "{name}");
 }
 
-fn requests(name: &str, row: &Row, flips: [usize; 6]) {
-    let (case, report) = (&row.case, &row.report);
-    assert_eq!(case.flips, flips, "{name}: {:?}", case.trace);
-    let asked: usize = flips.iter().sum();
-    assert_eq!(case.retired.len(), asked, "{name}: {:?}", case.retired);
-    for closed in &case.retired {
-        assert!(
-            closed.contains("Report(ReportTrigger(ForeignHolder))"),
-            "{name}: {closed}"
-        );
-    }
-    assert_eq!(report.verdicts.keeps_volume.rule(), Some(FLIPPED), "{name}");
-    assert_eq!(report.verdicts.one_owner, Verdict::Pass, "{name}");
-}
-
 /// The standby loses a volume attachment before the fleet loses the owner host.
 #[test]
 fn a_standby_host_whose_attachment_was_dropped_ends_no_tenure_with_a_flip_request() {
@@ -114,10 +98,8 @@ fn a_host_cut_off_behind_its_takeovers_ends_its_tenures_with_no_flip_request() {
     }
 }
 
-/// The `Unfenced` control disables the takeover fence check in both cases.
 #[test]
-fn control_with_the_takeover_s_fence_check_planted_off_the_same_rows_end_tenures_with_flip_requests()
- {
+fn with_the_takeover_s_fence_check_planted_off_the_same_rows_end_no_tenure_with_a_flip_request() {
     let _unfenced = Unfenced::set();
     for root in ROOTS {
         for lead in WARM {
@@ -127,19 +109,34 @@ fn control_with_the_takeover_s_fence_check_planted_off_the_same_rows_end_tenures
                 let met = (row.case.breaks.len(), row.case.refused);
                 assert_eq!(met, (1, 2), "{name}: {:#?}", row.case.trace);
                 assert_eq!(moves(&row.case), MOVED, "{name}: {:?}", row.case.trace);
-                let mut flips = [0; 6];
-                flips[1 - cell] = 1;
-                requests(&name, &row, flips);
+                requests_no_flip(&name, &row);
             }
         }
         for after in CUTS {
             let name = format!("unfenced cut root {root} after {after}");
             let row = armed(root, cut(after));
             assert_eq!(moves(&row.case), MOVED, "{name}: {:?}", row.case.trace);
-            match after <= 18 {
-                true => requests(&name, &row, [1, 1, 0, 0, 0, 0]),
-                false => requests_no_flip(&name, &row),
-            }
+            requests_no_flip(&name, &row);
+            let failed: Vec<_> = row.report.failures().collect();
+            assert!(failed.is_empty(), "{name}: {}", row.report.summary());
+        }
+    }
+}
+
+#[test]
+fn a_first_successor_paused_inside_its_bring_up_ends_its_tenures_with_no_flip_request() {
+    for root in ROOTS {
+        for after in (60..=78).step_by(2) {
+            let name = format!("paused root {root} after {after}");
+            let case = Case {
+                pauses: true,
+                ..cut(after)
+            };
+            let row = armed(root, case);
+            assert_eq!(moves(&row.case), MOVED, "{name}: {:?}", row.case.trace);
+            requests_no_flip(&name, &row);
+            let failed: Vec<_> = row.report.failures().collect();
+            assert!(failed.is_empty(), "{name}: {}", row.report.summary());
         }
     }
 }

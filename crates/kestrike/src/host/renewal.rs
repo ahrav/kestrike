@@ -11,7 +11,7 @@
 //! at the `sent_at` of the read it answers, so a refresh answered at or after `sent_at + delta` sets an expiry at
 //! or before the answer time.
 
-use crate::failover::records::{LabelState, ShardRecord};
+use crate::failover::records::{LabelState, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::serving::{Cause, Event, State};
 use crate::net::ownership::Shard;
 use crate::net::{Datagrams, Owner};
@@ -21,6 +21,7 @@ use crate::storage::{Basis, Disk, FormatId, Platform, Session, Volume};
 trait ShardRead {
     fn read_shard(&mut self, shard: Shard, sent_at: u64) -> Result<Read<ShardRecord>, StoreError>;
     fn current(&mut self, shard: Shard) -> Result<Read<ShardRecord>, StoreError>;
+    fn volume(&mut self, volume: VolumeId) -> Result<Read<VolumeRecord>, StoreError>;
     fn label(
         &mut self,
         enrolled: &Enrolled,
@@ -36,6 +37,10 @@ impl<S: Store, L: WatermarkLog> ShardRead for Client<S, L> {
 
     fn current(&mut self, shard: Shard) -> Result<Read<ShardRecord>, StoreError> {
         self.read(Key::Shard(shard))
+    }
+
+    fn volume(&mut self, volume: VolumeId) -> Result<Read<VolumeRecord>, StoreError> {
+        self.read(Key::Volume(volume))
     }
 
     fn label(
@@ -62,6 +67,24 @@ pub(crate) trait Tenancy {
     fn sample(&mut self, now_us: u64) -> u64;
     fn step(&mut self, event: Event, now_us: u64);
     fn renew(&mut self, naming: Naming, now_us: u64);
+}
+
+pub(crate) trait Awaiting {
+    fn await_records(&mut self, wait_us: u64);
+    fn awaits(&self) -> bool;
+    fn judge(&mut self, volume: Option<&VolumeRecord>, sent_at: u64, now_us: u64);
+}
+
+impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Awaiting for Owner<'_, 'a, '_, P, D, T> {
+    fn await_records(&mut self, wait_us: u64) {
+        self.await_holder_records(wait_us);
+    }
+    fn awaits(&self) -> bool {
+        self.holder_awaited().is_some()
+    }
+    fn judge(&mut self, volume: Option<&VolumeRecord>, sent_at: u64, now_us: u64) {
+        self.judge_holder(volume, sent_at, now_us);
+    }
 }
 
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Tenancy for Owner<'_, 'a, '_, P, D, T> {
@@ -121,6 +144,8 @@ pub struct Renewal<'c> {
     sent_at: Option<u64>,
     enrolled: Option<Enrolled>,
     own: bool,
+    renews: bool,
+    holder_wait: Option<u64>,
 }
 
 /// `Own` classifies the client's shard read relative to the handle's enrollment and the session's tenure.
@@ -142,7 +167,39 @@ impl<'c> Renewal<'c> {
             sent_at: None,
             enrolled: None,
             own: false,
+            renews: true,
+            holder_wait: None,
         }
+    }
+
+    pub fn judging<S: Store, L: WatermarkLog>(
+        client: &'c mut Client<S, L>,
+        store_deadline_us: u64,
+    ) -> Self {
+        Self {
+            renews: false,
+            holder_wait: Some(store_deadline_us),
+            ..Self::new(client)
+        }
+    }
+
+    pub(crate) fn renews(&self) -> bool {
+        self.renews
+    }
+
+    pub(crate) fn await_holders(&self, owner: &mut impl Awaiting) {
+        if let Some(wait_us) = self.holder_wait {
+            owner.await_records(wait_us);
+        }
+    }
+
+    pub(crate) fn judge_holder(&mut self, owner: &mut (impl Tenancy + Awaiting), now_us: u64) {
+        if !owner.awaits() {
+            return;
+        }
+        let sent_at = owner.sample(now_us);
+        let read = self.client.volume(owner.session().active());
+        owner.judge(read.as_ref().ok().map(Read::value), sent_at, now_us);
     }
 
     pub(crate) fn enroll(&mut self, enrollment: Option<super::recover::Enrollment>) {

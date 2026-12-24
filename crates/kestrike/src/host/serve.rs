@@ -474,7 +474,13 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     records: Option<&mut Renewal<'_>>,
     now_us: impl FnOnce() -> u64,
 ) -> Rising {
-    let mut records = records;
+    let (mut records, judging) = match records {
+        Some(handle) if !handle.renews() => (None, Some(handle)),
+        records => (records, None),
+    };
+    if let Some(handle) = judging.as_deref().or(records.as_deref()) {
+        handle.await_holders(owner);
+    }
     let enrolled =
         (records.as_deref()).is_some_and(|records| enrollment(records, owner.tenure()).is_some());
     let labeled = owner.volume_label() != Labeled::Shared;
@@ -523,6 +529,9 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
                 None => {}
             }
             owner.poll(now);
+            if let Some(handle) = judging.or(records.as_deref_mut()) {
+                handle.judge_holder(owner, now);
+            }
             // The bring-up ends on the turn that observes a withdrawn or closed record-basis authority, even while
             // the bootstrap is initializing.
             if owner.readiness().initializing() && !over(owner) {
@@ -893,6 +902,7 @@ where
         ));
     }
     let enrollment = enrolled.filter(|enrollment| enrollment.read().names_tenure(owner.tenure()));
+    let records = records.filter(|handle| handle.renews());
     let unproven =
         owner.volume_label() != Labeled::Shared && (records.is_none() || enrollment.is_none());
     if let Some(records) = records {
@@ -1064,13 +1074,22 @@ where
     if !*recorded {
         record_line(owner, recorded, record);
     }
-    if let Some(exit) = ended(owner).or(duty) {
-        return Some(exit);
+    let stopped = || stop.load(Ordering::Acquire).then_some(Exit::Stopped);
+    let exit = ended(owner).or(duty).or_else(stopped)?;
+    Some(unawaited(owner, exit, at))
+}
+
+#[cold]
+fn unawaited<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    exit: Exit,
+    at: u64,
+) -> Exit {
+    if owner.holder_awaited().is_none() {
+        return exit;
     }
-    if stop.load(Ordering::Acquire) {
-        return Some(Exit::Stopped);
-    }
-    None
+    owner.judge_holder(None, u64::MAX, at);
+    ended(owner).unwrap_or(exit)
 }
 
 /// The readings behind a serving turn that unwound, and the exit that ends its tenure, [`Rerun::Unwound`]:

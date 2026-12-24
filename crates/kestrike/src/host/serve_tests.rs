@@ -2688,3 +2688,295 @@ fn a_hold_over_an_unsupported_root_hands_over_the_phase_of_its_authority_s_state
         assert_eq!(at, 100 * turns as u64, "{change:?}: one reading a turn");
     }
 }
+
+type AtRead = Rc<std::cell::RefCell<Option<Box<dyn FnOnce()>>>>;
+
+#[derive(Clone)]
+struct Answering {
+    inner: Shared,
+    refuses: bool,
+    at_read: AtRead,
+}
+
+impl crate::storage::store::Store for Answering {
+    fn read(
+        &mut self,
+        key: &crate::storage::store::Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        if let crate::storage::store::Key::Volume(_) = key {
+            if let Some(step) = self.at_read.borrow_mut().take() {
+                step();
+            }
+            if self.refuses {
+                return Err(crate::storage::store::Unavailable);
+            }
+        }
+        self.inner.read(key)
+    }
+
+    fn write(
+        &mut self,
+        key: &crate::storage::store::Key,
+        write: &crate::storage::store::Write,
+    ) -> crate::storage::store::Outcome {
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Record {
+    Silent,
+    Naming,
+    Ended,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Prompt,
+    Refused,
+    Behind(u64),
+    Unasked,
+}
+
+const HOLDER_WAIT: u64 = 500;
+
+fn rewritten(store: &Shared, edit: impl FnOnce(&mut crate::failover::records::VolumeRecord)) {
+    use crate::failover::records::{Record as _, VolumeRecord};
+    use crate::storage::store::{Key, Outcome, Store, Write};
+    let key = Key::Volume(crate::failover::restart::tests::volume_id());
+    let item = store.0.borrow().current(&key).cloned().unwrap();
+    let mut record = VolumeRecord::decode(&item.value).unwrap();
+    edit(&mut record);
+    assert_eq!(VolumeRecord::decode(&record.encode()), Ok(record.clone()));
+    let write = Write::Exact {
+        expect: item.version,
+        value: record.encode(),
+    };
+    let mut raw = store.clone();
+    assert!(matches!(
+        Store::write(&mut raw, &key, &write),
+        Outcome::Committed(_)
+    ));
+}
+
+struct Judged {
+    end: Rising,
+    withdrawal: Option<crate::failover::serving::Cause>,
+    awaited: bool,
+    target: Target,
+    retired_next: bool,
+}
+
+fn judged_bring_up(record: Record, leaves: bool, answer: Answer) -> Judged {
+    use crate::failover::records::EventKind;
+    use crate::failover::takeover::tests::{b_host, b_pair, with_c_and_b};
+    struct Clock(Rc<Cell<u64>>);
+    impl crate::storage::ServingClock for Clock {
+        fn now_us(&self) -> Option<u64> {
+            Some(self.0.get())
+        }
+    }
+    let (store, media) = warm_volume();
+    let registry = own_holds();
+    let (arena, clock) = (arena_with(16, 9), Ticking::default());
+    let (acquired, control) = restarted((&store, &registry, &media), &arena, &clock);
+    let target = acquired.authority.session().target();
+    let holder = match record {
+        Record::Silent => foreign(),
+        Record::Naming | Record::Ended => b_pair(),
+    };
+    if record != Record::Silent {
+        rewritten(&store, |held| {
+            *held = crate::failover::records::VolumeRecord {
+                layout: held.layout,
+                ..with_c_and_b()
+            };
+        });
+    }
+    if record == Record::Ended {
+        rewritten(&store, |held| {
+            let attach = held.live(b_host()).expect("B's live attach");
+            let entry = (held.events.iter_mut()).find(|event| event.seq == attach);
+            entry.expect("the attach entry").kind = EventKind::Ended;
+        });
+    }
+    registry.borrow_mut().entries = vec![registrant(own(), 1, false), registrant(holder, 2, true)];
+    let gate = HostGate::qualified();
+    let volume_storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let time = Rc::new(Cell::new(0));
+    let now = || {
+        control.tick(64);
+        time.set(time.get() + 100);
+        assert!(time.get() < 400_000, "the bring-up never ended");
+        time.get()
+    };
+    let (table, read_at) = (registry.clone(), Rc::clone(&time));
+    let at_read: Box<dyn FnOnce()> = Box::new(move || {
+        if leaves {
+            table.borrow_mut().entries = vec![registrant(own(), 1, true)];
+        }
+        if let Answer::Behind(late) = answer {
+            read_at.set(read_at.get() + late);
+        }
+    });
+    let answering = Answering {
+        inner: store.clone(),
+        refuses: answer == Answer::Refused,
+        at_read: Rc::new(std::cell::RefCell::new(Some(at_read))),
+    };
+    let (end, withdrawal, flip, awaited) = inline(|| {
+        let started = start_up(
+            &gate,
+            acquired,
+            attachment(&volume_storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+        );
+        let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
+        owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        let log = crate::storage::store::sim::MemLog::default();
+        let mut client = crate::storage::store::Client::open(answering.clone(), log).unwrap();
+        let mut handle = crate::host::Renewal::judging(&mut client, HOLDER_WAIT);
+        let end = loop {
+            let handle = (answer != Answer::Unasked).then_some(&mut handle);
+            let end = turn_up(&gate, &mut owner, handle, now);
+            if end != Rising::Initializing {
+                break end;
+            }
+        };
+        let report = owner.authority_report();
+        let awaited = owner.holder_awaited().is_some();
+        drop(release(Custody::Owner(Box::new(owner)), &control));
+        (end, report.withdrawal, report.flip, awaited)
+    });
+    assert!(flip.is_none() || flip == Some(target));
+    assert_eq!(
+        answering.at_read.borrow().is_none(),
+        answer != Answer::Unasked,
+        "the bring-up read the volume record through its handle"
+    );
+    let (arena, clock) = (arena_with(16, 9), Ticking::default());
+    let own = crate::host::recover_tests::role_pair(Role::Restart, &store);
+    let (disk, _next) = host_over(&registry, &media, own);
+    let mut attempts = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+    let serving = Box::new(crate::storage::gate_fixture::ZeroClock);
+    let next = crate::host::recover_tests::recovered_on(
+        Role::Restart,
+        &store,
+        disk,
+        &arena,
+        &clock,
+        serving,
+        (&mut attempts, 0),
+    );
+    let retired_next = match next {
+        crate::host::Recovery::Ended(ended) => ended.exit == Exit::Retire(target),
+        _ => false,
+    };
+    Judged {
+        end,
+        withdrawal,
+        awaited,
+        target,
+        retired_next,
+    }
+}
+
+#[test]
+fn a_bring_up_judges_its_report_s_holder_by_one_volume_read_behind_that_report() {
+    use crate::failover::evidence::NotSole;
+    use crate::failover::serving::{Cause, ReportTrigger};
+    let trigger = ReportTrigger::new(NotSole::ForeignHolder).map(Cause::Report);
+    let rows = [
+        (
+            "the record names the holder",
+            Record::Naming,
+            false,
+            Answer::Prompt,
+            false,
+        ),
+        (
+            "no record names the holder",
+            Record::Silent,
+            false,
+            Answer::Prompt,
+            true,
+        ),
+        (
+            "the holder leaves inside the read",
+            Record::Silent,
+            true,
+            Answer::Prompt,
+            true,
+        ),
+        (
+            "the holder leaves and the record names it",
+            Record::Naming,
+            true,
+            Answer::Prompt,
+            false,
+        ),
+        (
+            "the record names the pair under an ended attach",
+            Record::Ended,
+            false,
+            Answer::Prompt,
+            true,
+        ),
+        (
+            "the read is refused",
+            Record::Naming,
+            false,
+            Answer::Refused,
+            true,
+        ),
+        (
+            "the read answers at its bound",
+            Record::Naming,
+            false,
+            Answer::Behind(HOLDER_WAIT),
+            false,
+        ),
+        (
+            "the read answers behind its bound",
+            Record::Naming,
+            false,
+            Answer::Behind(HOLDER_WAIT + 1),
+            true,
+        ),
+        (
+            "the bring-up holds no store handle",
+            Record::Naming,
+            false,
+            Answer::Unasked,
+            true,
+        ),
+    ];
+    for (row, record, leaves, answer, asks) in rows {
+        let judged = judged_bring_up(record, leaves, answer);
+        let target = judged.target;
+        let expected = match asks {
+            true => (Rising::Short(Exit::Retire(target)), trigger),
+            false => (
+                Rising::Short(Exit::Held { recovery: target }),
+                Some(Cause::RecordedHolder),
+            ),
+        };
+        assert_eq!((judged.end, judged.withdrawal), expected, "{row}");
+        assert!(
+            !judged.awaited,
+            "{row}: the bring-up ends with its holder judged"
+        );
+        if record == Record::Silent && !leaves {
+            assert!(judged.retired_next, "{row}: the next restart asks again");
+        }
+    }
+}

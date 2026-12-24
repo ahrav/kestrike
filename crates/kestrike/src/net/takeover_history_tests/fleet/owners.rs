@@ -968,6 +968,9 @@ impl Fleet<'_> {
         );
         serving.rising = Some(target);
         serving.restores = restores;
+        let member = self.cells[at].holder;
+        let wait = super::duty_periods(&self.cells[at].world.bounds).store_deadline_us();
+        serving.holders = (member < self.hosts.len()).then(|| (self.client(member), wait));
         live[at] = Some(serving);
         Some(tenure)
     }

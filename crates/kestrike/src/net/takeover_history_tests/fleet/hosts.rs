@@ -1013,7 +1013,10 @@ impl Scenario {
                     script.push(Episode {
                         trigger: Trigger::When(super::unattached::cut_due),
                         scope: vec![member],
-                        action: Action::Partition,
+                        action: match super::unattached::pauses() {
+                            true => Action::Pause,
+                            false => Action::Partition,
+                        },
                         heal: Some(PAUSE_ROUNDS),
                     });
                 }

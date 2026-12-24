@@ -17,6 +17,7 @@ pub(crate) struct Case {
     pub(crate) member: usize,
     pub(crate) drops: bool,
     pub(crate) cut: Option<(usize, u64)>,
+    pub(crate) pauses: bool,
     pub(crate) lead: u64,
     pub(crate) observe: u64,
     pub(crate) target: Option<(VolumeId, Host)>,
@@ -62,6 +63,10 @@ pub(super) fn loss_due(fleet: &Fleet<'_>) -> bool {
 
 pub(super) fn cut() -> Option<usize> {
     with(|case| case.cut.map(|(member, _)| member)).flatten()
+}
+
+pub(super) fn pauses() -> bool {
+    with(|case| case.pauses).unwrap_or(false)
 }
 
 pub(super) fn cut_due(fleet: &Fleet<'_>) -> bool {

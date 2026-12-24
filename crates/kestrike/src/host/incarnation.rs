@@ -136,6 +136,7 @@ use super::recover::{
     Ended, Reached, Recovery, Role, Signals, Sources, Tenure, discarded, fresh_rerun_status,
     hand_over, held_status, recover, retried, stand_by, survey,
 };
+use super::renewal::Renewal;
 use super::serve::{
     Attachment, Custody, Endpoint, Handover, Served, Surveyed, Teardown, Unbrought, bring_up,
     ended, serve, teardown, wait_seen,
@@ -1728,8 +1729,16 @@ where
             }
             at
         };
+        let mut holders = Renewal::judging(&mut client, serving.periods.store_deadline_us());
         let brought = bring_up(
-            gate, *tenure, attachment, endpoint, budget, None, rising, handover,
+            gate,
+            *tenure,
+            attachment,
+            endpoint,
+            budget,
+            Some(&mut holders),
+            rising,
+            handover,
         );
         let owner = match brought {
             Ok(owner) => owner,

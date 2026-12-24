@@ -8,6 +8,7 @@ use super::{Duties, LISTING_US, Open, PeriodRefusal, Periods, VIEW_US as VIEW_MA
 use crate::failover::attachments::InstanceId;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::bounds::Bounds;
+use crate::failover::evidence::Pair;
 use crate::failover::fresh::tests::{holder, registrant};
 use crate::failover::reconcile::LISTING_HOLD_US;
 use crate::failover::records::{ERA, EventKind, Host, Record, ShardRecord, VolumeId, VolumeRecord};
@@ -1729,6 +1730,169 @@ fn a_view_refreshes_the_freshness_clock_on_the_serving_clock() {
             );
         }
     });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Leaves,
+    Enrolls,
+    Ends,
+    Refuses,
+    Late,
+    Idles(u32),
+}
+
+type Seen = Vec<(State, Option<Cause>, bool)>;
+
+fn awaited_live(enrolled: bool, holder: Pair, acts: &[Act]) -> (Seen, Exit, Target) {
+    let enroll = |store: &Shared| {
+        rewrite_volume(store, |record| {
+            *record = VolumeRecord {
+                layout: record.layout,
+                ..with_c_and_b()
+            };
+        });
+    };
+    staged(|mut stage| {
+        let (mut duties, logged) = view_duties(&stage, None);
+        let (store, registry) = (stage.store.clone(), stage.registry.clone());
+        let late = Rc::new(Cell::new(false));
+        let skipped = Rc::clone(&late);
+        let wait = periods().view_wait_us();
+        let (mut seen, mut turns, mut acted, mut idle) = (Seen::new(), 0, false, 0);
+        let mut target = None;
+        let (served, _) = stage.serve_until(
+            |rounds, _, _| {
+                if skipped.get() {
+                    rounds.skip.set(wait + 1);
+                }
+            },
+            |owner, now| {
+                target = Some(owner.tenure().target());
+                if turns == 0 {
+                    if enrolled {
+                        enroll(&store);
+                    }
+                    registry.borrow_mut().entries =
+                        vec![registrant(own(), 1, false), registrant(holder, 2, true)];
+                }
+                turns += 1;
+                if turns > 64 {
+                    return Some(Exit::Stopped);
+                }
+                if !acted && owner.holder_awaited().is_some() {
+                    acted = true;
+                    for act in acts {
+                        match act {
+                            Act::Leaves => {
+                                registry.borrow_mut().entries = vec![registrant(own(), 1, true)];
+                            }
+                            Act::Enrolls => enroll(&store),
+                            Act::Ends => rewrite_volume(&store, |record| {
+                                let attach = record.live(b_host()).expect("B's live attach");
+                                let entry = (record.events.iter_mut())
+                                    .find(|event| event.seq == attach)
+                                    .expect("the attach entry");
+                                entry.kind = EventKind::Ended;
+                            }),
+                            Act::Refuses => logged.fail_volume.set(true),
+                            Act::Late => late.set(true),
+                            Act::Idles(turns) => idle = *turns,
+                        }
+                    }
+                }
+                let read = |owner: &crate::host::serve::loop_tests::TestOwner<'_>| {
+                    let report = owner.authority_report();
+                    (report.state, report.withdrawal, report.flip.is_some())
+                };
+                let exit = match idle {
+                    0 => duties.turn(owner, now),
+                    _ => {
+                        idle -= 1;
+                        None
+                    }
+                };
+                if seen.last() != Some(&read(owner)) {
+                    seen.push(read(owner));
+                }
+                exit
+            },
+        );
+        (seen, served.exit, target.expect("a turn"))
+    })
+}
+
+#[test]
+fn a_live_tenure_that_has_not_polled_judges_its_report_s_holder_by_a_view_sent_behind_that_report()
+{
+    use crate::failover::evidence::NotSole;
+    use crate::failover::serving::ReportTrigger;
+    use crate::storage::gate_fixture::foreign;
+    let serving = (State::Serving, None, false);
+    let held = (State::Withdrawn, Some(Cause::RecordedHolder), false);
+    let trigger = ReportTrigger::new(NotSole::ForeignHolder).map(Cause::Report);
+    let asked = (State::Withdrawn, trigger, true);
+    let rows: [(&str, bool, Pair, &[Act], bool); 9] = [
+        ("the record names the holder", true, b_pair(), &[], false),
+        ("no record names the holder", false, foreign(), &[], true),
+        (
+            "the holder leaves ahead of the view",
+            false,
+            foreign(),
+            &[Act::Leaves, Act::Idles(3)],
+            true,
+        ),
+        (
+            "the holder leaves and the record names it",
+            true,
+            b_pair(),
+            &[Act::Leaves, Act::Idles(3)],
+            false,
+        ),
+        (
+            "the view ahead names the holder and the view behind reads its attach ended",
+            true,
+            b_pair(),
+            &[Act::Ends],
+            true,
+        ),
+        (
+            "the view ahead is silent and the view behind names the holder",
+            false,
+            b_pair(),
+            &[Act::Enrolls],
+            false,
+        ),
+        (
+            "the view behind is refused",
+            true,
+            b_pair(),
+            &[Act::Refuses],
+            true,
+        ),
+        (
+            "the view behind is refused and the holder leaves",
+            true,
+            b_pair(),
+            &[Act::Refuses, Act::Leaves, Act::Idles(3)],
+            true,
+        ),
+        (
+            "the answer comes behind the wait",
+            true,
+            b_pair(),
+            &[Act::Late],
+            true,
+        ),
+    ];
+    for (row, enrolled, holder, acts, asks) in rows {
+        let (seen, exit, target) = awaited_live(enrolled, holder, acts);
+        let expected = match asks {
+            true => (vec![serving, held, asked], Exit::Retire(target)),
+            false => (vec![serving, held], Exit::Rerun(Rerun::RecordedHolder)),
+        };
+        assert_eq!((seen, exit), expected, "{row}");
+    }
 }
 
 #[path = "duties_view_exposure_tests.rs"]

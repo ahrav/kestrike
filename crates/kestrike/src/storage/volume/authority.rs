@@ -160,6 +160,14 @@ pub struct ServingAuthority {
     /// The count of trailing pairs of `recorded` that a Report listed under an ended attach's key; the pairs before
     /// them are the volume record's, the holders RECORDED-HOLDER-HOLD validates.
     pub(super) ended_admitted: usize,
+    /// The first owner poll that reads the tenure's volume record sets `polled_volume`.
+    pub(super) polled_volume: bool,
+    /// HOLDER-AWAITS-RECORD: the longest wait of an awaited holder for its record, in microseconds on the serving
+    /// clock.
+    pub(super) record_wait: Option<u64>,
+    /// HOLDER-AWAITS-RECORD: the holder whose Report withdrew the tenure and whose record awaits evaluation by a
+    /// read.
+    pub(super) awaited: Option<Awaited>,
     /// The subset of `recorded` that the volume-record read associated with an ended attach.
     pub(super) ended_pairs: Box<[Pair]>,
     /// The number of the attach entry for which the admission's volume record enrolled the token's pair, which
@@ -200,6 +208,17 @@ pub struct ServingAuthority {
     /// `Cause::Unverified`, or that a machine so withdrawn judged conclusive and listing a deferred pair, zero before
     /// one. A Report counts as showing the deferred pairs absent only when submitted after it.
     pub(super) lapsed_at: u64,
+}
+
+/// HOLDER-AWAITS-RECORD: the holder whose Report withdrew the tenure and whose record awaits evaluation by a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Awaited {
+    holder: Pair,
+    /// The submission time of the Report that showed the holder.
+    submitted_at: u64,
+    /// When the authority judged the Report that showed the holder.
+    judged_at: u64,
+    trigger: serving::ReportTrigger,
 }
 
 /// An owned copy of a Report the serving authority evaluated, for the owner's poll ([`Volume::poll_report`]).
@@ -332,6 +351,8 @@ struct Judged {
     /// A conclusive Report of a machine withdrawn with `Cause::Unverified` lists a deferred pair: one the deferrals
     /// held before it or one it anchors.
     sighted: bool,
+    /// The foreign holder pair that `authority.awaited` retains on the first qualifying retirement trigger.
+    awaits: Option<Pair>,
 }
 
 /// A Report's registrants judged against the own pair and the recorded pairs.
@@ -463,6 +484,9 @@ impl ServingAuthority {
             label: crate::storage::recovery::Labeled::Shared,
             recorded: None,
             ended_admitted: 0,
+            polled_volume: false,
+            record_wait: None,
+            awaited: None,
             ended_pairs: Box::new([]),
             attach: None,
             pending: Vec::new(),
@@ -861,6 +885,15 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         } else {
             a.now = now.unwrap();
         }
+        if let Some(awaited) = a.awaited
+            && (faulted
+                || (a.record_wait)
+                    .is_none_or(|wait| a.now.saturating_sub(awaited.judged_at) > wait))
+        {
+            a.awaited = None;
+            a.machine
+                .step(Event::Withdraw(Cause::Report(awaited.trigger)));
+        }
         if let Some((command, _, submitted)) = self.authority.report
             && self.authority.now.saturating_sub(submitted)
                 > self.authority.bounds.report_deadline()
@@ -1152,6 +1185,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             // and refuses one key under two host IDs, and the deferrals are in key order, so one position passes
             // over the earlier deferrals as the census passes over the entries. A pair listed twice fills adjacent
             // entries, and the second finds the deferral the first took at the list's end.
+            let awaiting = self.authority.record_wait.is_some() && !self.authority.polled_volume;
             let pending = &mut self.authority.pending;
             let anchors = pending.len();
             let (mut within_bound, mut unlapsed) = (true, true);
@@ -1222,6 +1256,16 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 _ => None,
             };
             let hold = holds.filter(|_| unlapsed);
+            // Before the tenure's first owner poll, an unrecorded foreign holder withdraws the owner with
+            // `Cause::RecordedHolder` when the other registrants are recorded or deferred within their window.
+            let awaits = awaiting
+                && within_window
+                && hold.is_none()
+                && verdict == Err(NotSole::ForeignHolder)
+                && holders.is_some_and(|holders| {
+                    super::super::device::held_by_unrecorded(report, &beside, holders, own, bounds)
+                });
+            let awaits = census.foreign.filter(|_| awaits).map(|(holder, _)| holder);
             let duplicate = super::super::device::own_record(&census).is_err();
             // LAPSE-UNVERIFIED: a Report that defers or holds but for a lapsed deferral withdraws with
             // `Cause::Unverified`, which requests no flip, and leaves the flip to the owner's poll. A second own
@@ -1259,10 +1303,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             Some(Judged {
                 refusal,
                 foreign: census.foreign.map(|(holder, _)| holder.key.epoch()),
-                hold: hold.or(lapsed.then_some(Cause::Unverified)),
+                hold: hold
+                    .or(lapsed.then_some(Cause::Unverified))
+                    .or(awaits.map(|_| Cause::RecordedHolder)),
                 own_host: census.own_host,
                 judgment,
                 sighted,
+                awaits,
             })
         } else {
             None
@@ -1276,13 +1323,14 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             _ => None,
         };
         let judged = sole.is_some();
-        let (refusal, foreign, hold, judgment, sighted) = match sole {
+        let (refusal, foreign, hold, judgment, sighted, awaits) = match sole {
             Some(evaluated) => (
                 evaluated.refusal,
                 evaluated.foreign,
                 evaluated.hold,
                 evaluated.judgment,
                 evaluated.sighted,
+                evaluated.awaits,
             ),
             None => {
                 let refusal = parsed
@@ -1299,6 +1347,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                     None,
                     RegistrantJudgment::Refused(refusal.unwrap_or(NotSole::Unreadable)),
                     false,
+                    None,
                 )
             }
         };
@@ -1315,6 +1364,15 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             self.authority.held = matches!(hold, Some(Cause::RecordedHolder | Cause::Unheld));
         }
         let trigger = refusal.and_then(|refusal| retirement(refusal, pre_boundary));
+        if let (Some(holder), Some(trigger)) = (awaits, trigger) {
+            let judged_at = self.authority.now;
+            self.authority.awaited.get_or_insert(Awaited {
+                holder,
+                submitted_at,
+                judged_at,
+                trigger,
+            });
+        }
         // When `NotSole::observed` returns true and `trigger` is `None`, a pending rejudge stays owed for the owner's poll.
         let observed = match refusal.is_some_and(NotSole::observed) {
             true => trigger.is_some(),
@@ -1571,6 +1629,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         sent_at: u64,
     ) -> Verdict {
         let window = self.authority.bounds.window();
+        let taken = match report {
+            Ok(report) => Some(report.submitted_at),
+            Err(refused) => refused.submitted_at(),
+        };
         let report = match report {
             Err(refused)
                 if refused
@@ -1616,6 +1678,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             .filter(|record| record.volume == holder.volume && !foreign(record, shard));
         if let Some(record) = volume {
             let a = &mut self.authority;
+            a.polled_volume = true;
             a.pending
                 .retain(|(pair, _)| record.registrant(pair) == Registration::Unknown);
             let held = a.recorded.as_deref().unwrap_or_default();
@@ -1641,6 +1704,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             if !a.ended_pairs.iter().eq(record.ended_attach_pairs()) {
                 a.ended_pairs = record.ended_attach_pairs().copied().collect();
             }
+        }
+        let behind = (self.authority.awaited).is_some_and(|awaited| {
+            sent_at >= awaited.judged_at && taken.is_some_and(|at| at >= awaited.submitted_at)
+        });
+        if behind {
+            self.settle_holder(volume);
         }
         if self.authority.machine.superseded() {
             return Verdict::Deposed;
@@ -1681,6 +1750,36 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             self.authority.verified |= admitted || unlisted;
         }
         verdict
+    }
+
+    pub(crate) fn await_holder_records(&mut self, wait_us: u64) {
+        self.authority.record_wait = Some(wait_us);
+    }
+
+    pub(crate) fn holder_awaited(&self) -> Option<Pair> {
+        self.authority.awaited.map(|awaited| awaited.holder)
+    }
+
+    pub(crate) fn judge_holder(&mut self, volume: Option<&VolumeRecord>, sent_at: u64) {
+        self.authority_deadlines();
+        let shard = self.authority.session().shard();
+        let active = self.authority.session().active();
+        let behind = (self.authority.awaited).is_some_and(|awaited| sent_at >= awaited.judged_at);
+        if behind {
+            self.settle_holder(
+                volume.filter(|record| record.volume == active && !foreign(record, shard)),
+            );
+        }
+        self.authority_effects();
+    }
+
+    fn settle_holder(&mut self, volume: Option<&VolumeRecord>) {
+        let Some(awaited) = self.authority.awaited.take() else {
+            return;
+        };
+        if !volume.is_some_and(|record| record.enrolls_live(&awaited.holder)) {
+            self.authority_apply(Event::Withdraw(Cause::Report(awaited.trigger)));
+        }
     }
 
     /// LAPSE-UNVERIFIED: whether an owner poll of the tenure withdrawn with `Cause::Unverified` read a shard record

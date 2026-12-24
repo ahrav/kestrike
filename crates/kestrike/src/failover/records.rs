@@ -1979,6 +1979,10 @@ impl VolumeRecord {
         self.live(held.host) == Some(held.attach)
     }
 
+    pub(crate) fn enrolls_live(&self, pair: &Pair) -> bool {
+        (self.pairs.iter()).any(|held| held.pair == *pair && self.pins_live_attach(held))
+    }
+
     /// The instances bound by the attach and ended entries of hosts other than `host`. A gone entry's instance is
     /// left out: two settled listings showed it detached.
     pub(crate) fn instances_beside(&self, host: Host) -> impl Iterator<Item = &InstanceId> + Clone {

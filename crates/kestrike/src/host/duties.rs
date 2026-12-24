@@ -357,17 +357,20 @@ impl Periods {
     /// [`PeriodRefusal::Window`] when `bounds.report_deadline()`, the view period, the longer of the listing
     /// deadline and two store calls, and the two store calls of a view sum to `bounds.window()` or more.
     pub fn within(&self, bounds: &Bounds) -> Result<(), PeriodRefusal> {
-        let reads_us = self.store_deadline_us.saturating_mul(2);
-        // A listing, or the open's store call and the drop queued behind it, is ahead of a due view.
-        let ahead_us = self.listing_deadline_us.max(reads_us);
         let poll_us = (bounds.report_deadline())
             .saturating_add(self.view_us)
-            .saturating_add(ahead_us)
-            .saturating_add(reads_us);
+            .saturating_add(self.view_wait_us());
         if poll_us >= bounds.window() {
             return Err(PeriodRefusal::Window);
         }
         Ok(())
+    }
+
+    pub(crate) fn view_wait_us(&self) -> u64 {
+        let reads_us = self.store_deadline_us.saturating_mul(2);
+        // A listing, or the open's store call and the drop queued behind it, is ahead of a due view.
+        let ahead_us = self.listing_deadline_us.max(reads_us);
+        ahead_us.saturating_add(reads_us)
     }
 
     /// Submitting a suffix step makes the next step due `step_us` microseconds later. [`Periods::new`] sets the step
@@ -667,6 +670,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         // A queued View runs ahead of every other job, so no elective read is submitted while the withdrawn owner's
         // transfer waits on the lane; the reread a refused or unknown outcome asks for is submitted as usual.
         let transferring = self.transfer_waits(owner);
+        if self.viewing.is_none() && owner.holder_awaited().is_some() {
+            self.view_at = self.view_at.min(now);
+        }
         if now >= self.view_at && self.viewing.is_none() && !transferring {
             self.view(owner, now);
         }
@@ -719,8 +725,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
 
     /// Starts the open once the owner is `Live`, and stops an open under way once the owner closed to writes.
     #[inline(never)]
-    fn advance<'a, D: Disk, T: Datagrams<'a>>(&mut self, owner: &Owner<'_, 'a, '_, P, D, T>) {
+    fn advance<'a, D: Disk, T: Datagrams<'a>>(&mut self, owner: &mut Owner<'_, 'a, '_, P, D, T>) {
         if self.open == Open::Due && owner.readiness() == Readiness::Live {
+            owner.await_holder_records(self.periods.view_wait_us());
             let own = std::ptr::eq(self.lane.storage(), owner.storage());
             let bounds = self.bounds.limits.bounded() && self.bounds.step > 0;
             self.open = match own && bounds {
@@ -1260,7 +1267,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let holder = matches!(owner.authority_state(), State::Withdrawn | State::Closed)
             && owner.authority_report().withdrawal == Some(Cause::RecordedHolder);
-        (holder && names).then_some(Exit::Rerun(Rerun::RecordedHolder))
+        (holder && names && owner.holder_awaited().is_none())
+            .then_some(Exit::Rerun(Rerun::RecordedHolder))
     }
 
     /// In `Open::Confirming` or `Open::Opening`, an acknowledged write replaces `self.read` and clears `self.unsettled`.

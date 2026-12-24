@@ -8037,3 +8037,252 @@ fn an_unverified_owner_poll_takes_reports_inside_their_window_and_verifies_on_fu
         "a shard read naming the tenure beside a volume record that admits the pair verifies"
     );
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    Naming,
+    Silent,
+    Ended,
+    OtherVolume,
+    Refused,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    Behind,
+    Ahead,
+}
+
+struct Awaiting {
+    volume: super::Volume<
+        'static,
+        'static,
+        super::super::test_platform::TestPlatform,
+        super::gate_fixture::Reserving,
+    >,
+    control: super::super::device::sim::SimControl,
+    registry: super::gate_fixture::Control,
+    time: Rc<Cell<Option<u64>>>,
+    target: crate::failover::retire::Target,
+}
+
+const RECORD_WAIT: u64 = 500;
+const SHOWN_AT: u64 = 1_000;
+
+impl Awaiting {
+    fn shown(wait: Option<u64>, polled: bool, aliased: bool) -> Self {
+        use super::gate_fixture::{arena, attach_reserving, foreign, own};
+        use crate::failover::evidence::{Pair, Registrant};
+        let arena = Box::leak(Box::new(arena()));
+        let storage = Box::leak(Box::new(super::gate_fixture::storage()));
+        let mut authority = super::ServingAuthority::fixture();
+        authority.recorded = Some(Box::new([]));
+        authority.record_wait = wait;
+        authority.polled_volume = polled;
+        let target = authority.session().target();
+        let (mut volume, control, registry) = attach_reserving(storage, arena, authority);
+        let time = Rc::new(Cell::new(Some(0)));
+        volume.set_serving_clock(Box::new(Withheld(Rc::clone(&time))));
+        super::gate_fixture::ticks(&mut volume, &control, 64);
+        assert!(matches!(
+            volume.authority_state(),
+            State::Recovering | State::Serving
+        ));
+        {
+            let mut registry = registry.borrow_mut();
+            for entry in &mut registry.entries {
+                entry.holder = false;
+            }
+            registry.entries.push(Registrant {
+                cntlid: 20,
+                holder: true,
+                pair: foreign(),
+            });
+            if aliased {
+                let key = crate::failover::identity::Key::decode((2 << 32) | 11).unwrap();
+                registry.entries.push(Registrant {
+                    cntlid: 22,
+                    holder: false,
+                    pair: Pair { key, ..own() },
+                });
+            }
+        }
+        time.set(Some(SHOWN_AT));
+        super::gate_fixture::ticks(&mut volume, &control, 8);
+        Self {
+            volume,
+            control,
+            registry,
+            time,
+            target,
+        }
+    }
+
+    fn leaves(&mut self) {
+        {
+            let mut registry = self.registry.borrow_mut();
+            registry.entries.truncate(1);
+            registry.entries[0].holder = true;
+        }
+        self.time.set(Some(SHOWN_AT + 200));
+        super::gate_fixture::ticks(&mut self.volume, &self.control, 8);
+    }
+
+    fn record(&self, read: Read) -> Option<crate::failover::records::VolumeRecord> {
+        use crate::failover::records::{EventKind, VolumeId};
+        let (silent, mut naming) = lapse_records(super::gate_fixture::foreign());
+        let active = self.volume.tenure().active();
+        naming.volume = active;
+        match read {
+            Read::Naming => Some(naming),
+            Read::Silent => Some(crate::failover::records::VolumeRecord {
+                volume: active,
+                ..silent
+            }),
+            Read::Ended => {
+                let last = naming.events.last_mut().expect("the second host's attach");
+                last.kind = EventKind::Ended;
+                Some(naming)
+            }
+            Read::OtherVolume => {
+                naming.volume = VolumeId::new("vol-0feedfeedfeedfeed").unwrap();
+                Some(naming)
+            }
+            Read::Refused => None,
+        }
+    }
+
+    fn judge(&mut self, read: Read, sent: Sent) {
+        let record = self.record(read);
+        let sent_at = match sent {
+            Sent::Behind => SHOWN_AT,
+            Sent::Ahead => SHOWN_AT - 1,
+        };
+        self.volume.judge_holder(record.as_ref(), sent_at);
+    }
+
+    fn read(&self) -> (Option<Cause>, bool, bool) {
+        let report = self.volume.authority_report();
+        assert_eq!(report.state, State::Withdrawn);
+        assert!(report.flip.is_none() || report.flip == Some(self.target));
+        (
+            report.withdrawal,
+            report.flip.is_some(),
+            self.volume.holder_awaited().is_some(),
+        )
+    }
+}
+
+#[test]
+fn a_holder_outside_an_unpolled_tenure_s_pairs_awaits_one_record_read_that_begins_behind_its_report()
+ {
+    use crate::failover::evidence::NotSole;
+    use crate::failover::serving::ReportTrigger;
+    let requested = |refusal| ReportTrigger::new(refusal).map(Cause::Report);
+    let foreign = requested(NotSole::ForeignHolder);
+    let held = (Some(Cause::RecordedHolder), false, false);
+    let awaits = (Some(Cause::RecordedHolder), false, true);
+    let asked = (foreign, true, false);
+    for (row, wait, polled, aliased, at_report) in [
+        (
+            "armed and unpolled",
+            Some(RECORD_WAIT),
+            false,
+            false,
+            awaits,
+        ),
+        ("polled", Some(RECORD_WAIT), true, false, asked),
+        ("no store client", None, false, false, asked),
+        (
+            "beside a second own record",
+            Some(RECORD_WAIT),
+            false,
+            true,
+            (requested(NotSole::DuplicateOwnRecord), true, false),
+        ),
+    ] {
+        let shown = Awaiting::shown(wait, polled, aliased);
+        assert_eq!(shown.read(), at_report, "{row}");
+    }
+    for (row, leaves, read, expected) in [
+        ("the record names the holder", false, Read::Naming, held),
+        ("the record names no such pair", false, Read::Silent, asked),
+        (
+            "the holder left and the record names no such pair",
+            true,
+            Read::Silent,
+            asked,
+        ),
+        (
+            "the holder left and the record names it",
+            true,
+            Read::Naming,
+            held,
+        ),
+        (
+            "the record names the pair under an ended attach",
+            false,
+            Read::Ended,
+            asked,
+        ),
+        (
+            "the record is another volume's",
+            false,
+            Read::OtherVolume,
+            asked,
+        ),
+        ("the read was refused", false, Read::Refused, asked),
+    ] {
+        let mut shown = Awaiting::shown(Some(RECORD_WAIT), false, false);
+        if leaves {
+            shown.leaves();
+            assert_eq!(shown.read(), awaits, "{row}: the holder left");
+        }
+        shown.judge(read, Sent::Behind);
+        assert_eq!(shown.read(), expected, "{row}");
+    }
+    for (row, ahead, behind, expected) in [
+        (
+            "ahead names, behind is silent",
+            Read::Naming,
+            Read::Silent,
+            asked,
+        ),
+        (
+            "ahead is silent, behind names",
+            Read::Silent,
+            Read::Naming,
+            held,
+        ),
+    ] {
+        let mut shown = Awaiting::shown(Some(RECORD_WAIT), false, false);
+        shown.judge(ahead, Sent::Ahead);
+        assert_eq!(
+            shown.read(),
+            awaits,
+            "{row}: the read ahead decides nothing"
+        );
+        shown.judge(behind, Sent::Behind);
+        assert_eq!(shown.read(), expected, "{row}");
+    }
+    for (row, past, expected) in [
+        ("at the wait", RECORD_WAIT, held),
+        ("one microsecond past the wait", RECORD_WAIT + 1, asked),
+    ] {
+        let mut shown = Awaiting::shown(Some(RECORD_WAIT), false, false);
+        shown.time.set(Some(SHOWN_AT + past));
+        shown.judge(Read::Naming, Sent::Behind);
+        assert_eq!(shown.read(), expected, "{row}");
+    }
+    let mut unread = Awaiting::shown(Some(RECORD_WAIT), false, false);
+    unread.time.set(Some(SHOWN_AT + RECORD_WAIT));
+    super::gate_fixture::ticks(&mut unread.volume, &unread.control, 2);
+    assert_eq!(unread.read(), awaits, "no read, at the wait");
+    unread.time.set(Some(SHOWN_AT + RECORD_WAIT + 1));
+    super::gate_fixture::ticks(&mut unread.volume, &unread.control, 2);
+    assert_eq!(unread.read(), asked, "no read, past the wait");
+    let mut faulted = Awaiting::shown(Some(RECORD_WAIT), false, false);
+    faulted.time.set(None);
+    faulted.judge(Read::Naming, Sent::Behind);
+    assert_eq!(faulted.read(), asked, "a clock fault ahead of the answer");
+}

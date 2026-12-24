@@ -2293,6 +2293,25 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         verdict
     }
 
+    pub(crate) fn await_holder_records(&mut self, wait_us: u64) {
+        self.volume.await_holder_records(wait_us);
+    }
+
+    pub(crate) fn holder_awaited(&self) -> Option<crate::failover::evidence::Pair> {
+        self.volume.holder_awaited()
+    }
+
+    pub(crate) fn judge_holder(
+        &mut self,
+        volume: Option<&crate::failover::records::VolumeRecord>,
+        sent_at: u64,
+        now_us: u64,
+    ) {
+        self.observe_unwind();
+        self.volume.judge_holder(volume, sent_at);
+        self.observe_authority(now_us);
+    }
+
     /// The owner's reclaim step after [`Self::owner_poll`] returned `verdict` over `report` and `volume`:
     /// [`Volume::owner_reclaim`](crate::storage::Volume::owner_reclaim) for this tenure's serving pair. It returns the
     /// ended pairs the caller drops from `volume` through its store lane, and none without a serving token.
