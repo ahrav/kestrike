@@ -250,7 +250,12 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   the last copy. Make and restore a copy with no run, bind or owner at work on the state directory, whole,
   into an absent `soak-store`. A run refused behind its store's open has spent an attempt, so its copy is the
   last one too. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
-  bind a replacement volume into a new state directory, or escalate.
+  bind a replacement volume into a new state directory, or escalate. A line
+  `kestrike-soak: soak watermark <path>: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the log stands as it was written`
+  names a watermark log whose header another build wrote. The line rests on the file's first 64 bytes
+  alone, so it shows no damage in the rest of the file and rules none out. Restore
+  nothing over the log and bind no replacement volume for it: run the binary that wrote the log, which reads
+  it or names its damage.
 - One host and one state directory serve a volume, as the crate's registrant table models it; no run on a
   controller has shown it. A second start's Register can end the first soak. A run that passed its gate
   leaves its registration holding a type-2 reservation, at exit 0 as at exit 1, and a run whose Acquire the
@@ -1940,7 +1945,14 @@ What the read does not see:
     `{evidence_store}`; the entry's bytes stay in the directory. Where the cause reads
     `bytes its record's proof refuses` or `<n> bytes, past its record's bound` and the first read's line starts
     with `regular file`, the number of the user the binary runs as (`0` for `kestrike-bind`) and `1`, the entry
-    is a file of that user with one name, which a write cut by a power loss under an earlier build leaves. Every
+    is a file of that user with one name, which a write cut by a power loss under an earlier build leaves. A
+    `watermark.tmp` of `soak-store` with the first cause is such a cut file, a file of a watermark format that
+    the binary does not read, or a whole watermark whose layout or whose `watermark` beside it the sweep's proof
+    refuses. A whole `watermark.tmp` that a build of either watermark format the binary reads left between its
+    link and its rename prints no kept line where the sweep removes it: a table with no mark, whatever stands
+    beside it and with nothing written back; a record's table beside a `watermark`
+    that loads, and a conversion's table beside a `watermark` that holds its marks in its slot count, each once
+    the `watermark` is written back and synced. Every
     other cause or read (a file of another user or of two names, a symbolic link, a directory, a FIFO, a socket,
     a special file, another spelling of a staging name) is an entry that no write of the tool leaves: send the
     evidence to `{escalation_owner}` as well, and go on. `kestrike-soak` prints the same line behind

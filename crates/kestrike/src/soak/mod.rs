@@ -558,6 +558,23 @@ fn budget() -> WorkBudget {
     WorkBudget::new(1 << 16)
 }
 
+/// Ends the residency obligation of each publication whose key's
+/// fingerprint and allocation both equal `removed`'s.
+fn end_residency(
+    fingerprints: &[u64],
+    published: &mut [Option<Publication>],
+    removed: RemovedMember,
+) {
+    for (fingerprint, publication) in fingerprints.iter().zip(published) {
+        if *fingerprint == removed.fingerprint
+            && let Some(publication) = publication
+            && publication.allocation == removed.allocation
+        {
+            publication.resident = false;
+        }
+    }
+}
+
 impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     pub fn new(
         storage: &'s Storage<P>,
@@ -1215,17 +1232,15 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             device.tick(64);
         }
         let mut report = MaintainReport::default();
-        match self.storage.maintain_into(&mut budget(), &mut report) {
+        let (fingerprints, published) = (&self.fingerprints, &mut self.published);
+        let maintained = self
+            .storage
+            .maintain_into(&mut budget(), &mut report, |removed| {
+                end_residency(fingerprints, published, removed);
+            });
+        match maintained {
             Ok(None) => {
                 self.witnesses.near_capacity |= report.evicted > 0;
-                // `removed` holds this call's removals in its first
-                // `evicted + expired` entries, so a call with both counts
-                // zero skips the residency scan.
-                if report.evicted + report.expired > 0 {
-                    for removed in report.removed.into_iter().flatten() {
-                        self.removed(removed);
-                    }
-                }
                 if report.contended > 0 || report.clock_unavailable {
                     self.fail(SoakFailure::Maintenance {
                         contended: report.contended,
@@ -1293,19 +1308,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         u128::try_from(i128::from(self.now()).saturating_sub(begun)).unwrap_or(0)
     }
 
-    /// Ends the residency obligation of each publication whose key's
-    /// fingerprint and allocation both equal `removed`'s. The scan compares
-    /// `fingerprints` first and reads a key's publication only on a
-    /// fingerprint match.
+    #[cfg(test)]
     fn removed(&mut self, removed: RemovedMember) {
-        for (fingerprint, publication) in self.fingerprints.iter().zip(&mut self.published) {
-            if *fingerprint == removed.fingerprint
-                && let Some(publication) = publication
-                && publication.allocation == removed.allocation
-            {
-                publication.resident = false;
-            }
-        }
+        end_residency(&self.fingerprints, &mut self.published, removed);
     }
 
     fn overdue(&mut self, now: u64) {
