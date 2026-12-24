@@ -261,17 +261,20 @@ const UNKEYED: &str = "a line of a form the reader cannot place";
 
 const BEHIND_COMMENT: &str = "the run value continues behind a comment line";
 
+const OPEN_VALUE: &str = "a value that leaves a quote or a flow collection open at its line's end";
+
 const NAMED: &str = "a step name of another form than a plain or a quoted value on one line";
 
 /// [`lane_commands`] rejects the entire text for any `UNPLACED` reason, regardless of lane,
 /// because the set of `run` keys is uncertain.
-const UNPLACED: [&str; 7] = [
+const UNPLACED: [&str; 8] = [
     FLOW_STEP,
     OTHER_STEPS,
     STEPS_BELOW,
     OTHER_JOBS,
     UNKEYED,
     BEHIND_COMMENT,
+    OPEN_VALUE,
     NAMED,
 ];
 
@@ -342,6 +345,66 @@ fn key(rest: &str) -> Option<(&str, &str)> {
     (tail.len() < behind.len() || behind.is_empty()).then_some((name, tail))
 }
 
+fn closed(node: &str) -> bool {
+    if !node.starts_with(['"', '\'', '{', '[']) {
+        return true;
+    }
+    let (mut depth, mut quote) = (0_usize, None);
+    let mut rest = node.chars().peekable();
+    while let Some(c) = rest.next() {
+        match (quote, c) {
+            (Some('"'), '\\') => drop(rest.next()),
+            (Some('\''), '\'') if rest.peek() == Some(&'\'') => drop(rest.next()),
+            (Some(open), _) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '{' | '[') => depth += 1,
+            (None, '}' | ']') => depth = depth.saturating_sub(1),
+            (None, _) => {}
+        }
+        if quote.is_none() && depth == 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn unclosed<'a>(lines: &[&'a str]) -> Option<&'a str> {
+    let mut block: Option<usize> = None;
+    for line in lines {
+        let (indent, rest) = split(line);
+        if block.is_some_and(|parent| rest.is_empty() || indent > parent) {
+            continue;
+        }
+        block = None;
+        if bare(rest) {
+            continue;
+        }
+        let mut node = rest;
+        let mut parent = indent;
+        while let Some(behind) = item(node) {
+            parent = indent + rest.len() - node.len();
+            node = behind;
+        }
+        if let Some((_, tail)) = key(node) {
+            parent = indent + rest.len() - node.len();
+            node = tail;
+        }
+        let node = unpropertied(node);
+        let scalar = node.strip_prefix(['|', '>']).is_some_and(|header| {
+            let header =
+                header.trim_start_matches(|c: char| c.is_ascii_digit() || "+-".contains(c));
+            open(header.trim_start_matches([' ', '\t']))
+        });
+        if scalar {
+            block = Some(parent);
+        } else if !closed(node) {
+            return Some(rest);
+        }
+    }
+    None
+}
+
 fn named(tail: &str) -> Option<String> {
     let behind = |rest: &str| open(rest.trim_start_matches([' ', '\t']));
     match tail.chars().next() {
@@ -393,7 +456,11 @@ struct Walk {
 fn walked(text: &str) -> Walk {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut walk = Walk::default();
-    if let Err((text, refusal)) = workflow(&lines, &mut walk) {
+    let read = match unclosed(&lines) {
+        Some(line) => Err((line.to_owned(), OPEN_VALUE)),
+        None => workflow(&lines, &mut walk),
+    };
+    if let Err((text, refusal)) = read {
         walk.values.push(RunValue {
             job: String::new(),
             step: String::new(),

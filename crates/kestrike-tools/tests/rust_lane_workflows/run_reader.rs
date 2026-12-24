@@ -833,3 +833,37 @@ fn a_credit_step_is_counted_by_the_name_a_runner_reads_and_no_other_step_names_t
         );
     }
 }
+
+#[test]
+fn a_value_that_leaves_a_quote_or_a_flow_collection_open_is_refused() {
+    let fis = Ok(Some("bash scripts/rust-lane.sh fis".to_owned()));
+    let step = |planted: &str| {
+        format!(
+            "jobs:\n  fis:\n    steps:\n      - name: one\n{planted}        run: bash scripts/rust-lane.sh fis\n"
+        )
+    };
+    for (planted, line) in [
+        ("        env: {A: \"x\n", "env: {A: \"x"),
+        ("        env:\n          A: \"x\n", "A: \"x"),
+        ("        env:\n          A: 'x\n", "A: 'x"),
+        ("        with: [a,\n", "with: [a,"),
+        ("        if: \"always()\n", "if: \"always()"),
+        ("        with:\n          - \"x\\\"\n", "- \"x\\\""),
+    ] {
+        assert_eq!(
+            command(&step(planted)),
+            Err(format!(
+                "a step the run reader cannot place, a value that leaves a quote or a flow \
+                 collection open at its line's end: {line}"
+            )),
+            "{planted:?}"
+        );
+    }
+    for planted in [
+        "        env: {A: \"x\", B: 'y''s', C: [1, {d: 2}]} # closed\n",
+        "        with:\n          script: |\n            echo \"open\n            [also open\n",
+        "        env:\n          A: it's\n          B: a[0\n",
+    ] {
+        assert_eq!(command(&step(planted)), fis, "{planted:?}");
+    }
+}
