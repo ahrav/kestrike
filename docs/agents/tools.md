@@ -653,8 +653,11 @@ of `sweep_recorded.json`, the tenure rows of `traces_recorded.json`, `run_record
 `judge_quint/view_recorded.json`,
 every row of `tests/quint_tenure_replay_recorded.json` and the two tenure rows of
 `tests/quint_check_command_recorded.json`. Each states in `again.command` how the tool
-or the frozen script gave the rows. `tests/tenure_fixtures_program_recorded.json` holds the lines of
-the frozen writer with the recipes of the 23 traces.
+or the frozen script gave the rows. The frozen tree's `tenure_fixtures.py` is the
+frozen writer with the recipes of the 23 traces, whose lines
+`tests/tenure_fixtures_program_recorded.json` holds, and the frozen tree's `tenure_check.py` is the frozen check
+program whose case generator yields the tenure cases the tool lists at the head, field for field,
+whose lines `tests/tenure_check_program_recorded.json` holds.
 
 A header that holds a `note` on the loss family beside `over` was taken with that family's files
 laid over the same tree, as the note states them: `quint/loss.qnt` and the traces of
