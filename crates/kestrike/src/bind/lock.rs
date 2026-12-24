@@ -257,6 +257,11 @@ impl OwnerLock {
         Self::acquire_for(state_dir, None)
     }
 
+    pub(crate) fn acquire_held(held: &HeldDirectory, state_dir: &Path) -> io::Result<Self> {
+        let named = std::path::absolute(state_dir)?;
+        Self::acquire_in(held.try_clone()?, state_dir, named, None)
+    }
+
     /// [`acquire`](Self::acquire) with `owner` as the user the lock file is to be owned by, so a test can
     /// exercise the refusal of another owner's lock file in a directory of its own.
     #[cfg(test)]
@@ -278,6 +283,17 @@ impl OwnerLock {
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockOpen");
         let directory = HeldDirectory::open(given)?;
+        Self::acquire_in(directory, given, named, owner)
+    }
+
+    /// `acquire_in` locks `directory` and applies each check that [`acquire`](Self::acquire) makes after its
+    /// open, with `given` as the state path and `named` as its absolute form.
+    fn acquire_in(
+        directory: HeldDirectory,
+        given: &Path,
+        named: PathBuf,
+        owner: Option<u32>,
+    ) -> io::Result<Self> {
         if !directory.is_local() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -428,12 +444,19 @@ impl OwnerLock {
         let canonical = fs::canonicalize(given)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockNames");
-        let labelled = fs::symlink_metadata(&canonical).and_then(|entry| directory.is(&entry))?;
-        let reached = fs::metadata(given).and_then(|entry| directory.is(&entry))?;
-        if !(labelled && reached) {
-            return Err(io::Error::other(
-                "the state path names another directory than the one its lock holds",
-            ));
+        let labelled = fs::symlink_metadata(&canonical)?;
+        let held = directory.metadata()?;
+        let reached = fs::metadata(given)?;
+        let place = |entry: &fs::Metadata| (entry.dev(), entry.ino());
+        // When both entries differ from `held`, the error reports `reached` because readers look up `given`.
+        let other = [&reached, &labelled]
+            .into_iter()
+            .find(|entry| place(entry) != place(&held));
+        if let Some(named) = other {
+            return Err(io::Error::other(OtherDirectory {
+                held: place(&held),
+                named: place(named),
+            }));
         }
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockLook");
@@ -469,6 +492,22 @@ impl OwnerLock {
 
     pub(crate) fn directory(&self) -> &HeldDirectory {
         &self.directory
+    }
+
+    /// `reached_from` checks that `path` resolves to the directory this lock holds.
+    ///
+    /// # Errors
+    ///
+    /// `reached_from` returns the lookup error of `path` or of the held directory, and an `Other` error
+    /// carrying [`OtherDirectory`] when `path` resolves to another entry.
+    pub(crate) fn reached_from(&self, path: &Path) -> io::Result<()> {
+        let place = |entry: fs::Metadata| (entry.dev(), entry.ino());
+        let named = fs::metadata(path).map(place)?;
+        let held = self.directory.metadata().map(place)?;
+        if named != held {
+            return Err(io::Error::other(OtherDirectory { held, named }));
+        }
+        Ok(())
     }
 
     /// The kernel releases the file lock when the last descriptor held by the `OwnerLock` or its shares closes.
@@ -513,6 +552,31 @@ impl OwnerLock {
 pub(crate) struct OwnerLockShare {
     _file: File,
 }
+
+/// `OtherDirectory` reports a device or inode mismatch between a checked entry and the held directory.
+/// [`OwnerLock::acquire`] returns it inside an error of kind `Other`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OtherDirectory {
+    /// The device and inode of the held directory.
+    pub(crate) held: (u64, u64),
+    /// The device and inode of the checked entry.
+    pub(crate) named: (u64, u64),
+}
+
+impl OtherDirectory {
+    /// `of` returns a copy of `OtherDirectory` when `error` carries it as its immediate payload.
+    pub(crate) fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+}
+
+impl std::fmt::Display for OtherDirectory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the state path names another directory than the one its lock holds")
+    }
+}
+
+impl std::error::Error for OtherDirectory {}
 
 /// The refusal of an owner lock whose file another user owns than the directory it stands in, which
 /// [`OwnerLock::acquire`] returns inside an error of kind `PermissionDenied`.

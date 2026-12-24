@@ -201,6 +201,11 @@ impl HeldDirectory {
         self.0.metadata()
     }
 
+    /// `try_clone` returns a second descriptor of the held directory, which keeps the directory open after `self` closes.
+    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
+    }
+
     /// The returned `Self` keeps the directory open after the caller closes `directory`.
     pub(crate) fn duplicate(directory: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
         let held = Self(File::from(directory.try_clone_to_owned()?));

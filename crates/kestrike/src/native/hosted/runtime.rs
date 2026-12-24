@@ -51,8 +51,8 @@ use super::config::{Charged, Config, ConfigError, Valid};
 use super::handle::LeftBehind;
 use super::handle::{Handle, PortRead, Shell};
 use super::lock::{Ending, Report, Tell};
-use super::trust::{client_inventory, outside_proc, owned, private, trust};
-use crate::bind::{Host, MAPPINGS_NAME, Mappings, OwnerLock};
+use super::trust::{client_inventory, elsewhere, outside_proc, owned, private, trust};
+use crate::bind::{Host, MAPPINGS_NAME, Mappings, OtherDirectory, OwnerLock};
 use crate::net::driver::table::{Started, Work};
 use crate::net::driver::{
     self, Driver, DriverConfig, DriverError, DriverMemory, OperationId, PeerMemory, routes_needed,
@@ -392,11 +392,18 @@ where
     // ONE RULE OF OWNER: the inventory names the devices and the peers' next hops, so its directory, every directory above it and its own entry are held to the rule ahead of the lock, and the file to the rule on the descriptor whose bytes are decoded.
     let host = Host::system();
     let trusted = trust().map_err(refused)?;
-    let parent = private(&host, directory, trusted)
+    let admitted = private(&host, directory, trusted)
         .map_err(|cause| refused(format!("the mappings' directory: {cause}")))?;
-    outside_proc(&host, &parent.join(MAPPINGS_NAME)).map_err(refused)?;
-    let guard = OwnerLock::acquire(directory)
-        .map_err(|error| refused(format!("the lock of {directory:?}: {error}")))?;
+    outside_proc(&host, &admitted.path.join(MAPPINGS_NAME)).map_err(refused)?;
+    let guard = admitted
+        .held
+        .and_then(|held| OwnerLock::acquire_held(&held, directory));
+    let guard = guard.map_err(|error| {
+        refused(match OtherDirectory::of(&error) {
+            Some(other) => format!("the mappings' directory: {}", elsewhere(directory, other)),
+            None => format!("the lock of {directory:?}: {error}"),
+        })
+    })?;
     let mut ruled = true;
     let mappings = guard.mappings_where(|entry| {
         ruled = owned(entry, trusted);

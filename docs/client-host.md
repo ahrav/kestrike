@@ -121,6 +121,14 @@ or the `f_type` the step read. The table is that check alone: the records
 are also staged in a file with no name, so the state directory's file system
 takes `O_TMPFILE`, with procfs mounted at `/proc`.
 
+A step works in the directory that check judged and holds it open from the
+check on. `serve`, `start-fail` and `check` take their lock in that
+directory, and refuse a path that leads to another directory once they hold
+the lock, as after a rename of the directory or a change of a link on its
+path. The line names the path and the device and inode of both directories.
+The step removes and reads no record and gives the lock back. `stop` takes
+no lock: it reads the records of the directory it checked.
+
 ## The day's lines
 
 `READY`, `END` and `RESULT` go to standard output. Lines that open with
@@ -147,6 +155,7 @@ ran.
 | `check:record: the end record ...`, `check:record: no end record stands, and the ready record is ...` | The entry is no record the program wrote, and the line names the rule it fails. Leave the entry for whoever reads the fault, and read the journal of the start you ran. |
 | `check:running ...` | Another process holds the state directory's lock, and the line does not say which: a start that has not exited holds it, a parked one among them, and so does another `check` at that moment. Run one `check` at a time. Stop no unit to free the lock (see "The stop timeout"). |
 | `check:state: --state: <path> <check>` | Correct what the line names: the entry's owner, its mode, its file system or the path itself. |
+| `... <path> came to lead to another directory between this step's walk of the path and its lock ...`, from a start or behind `check:state: --state:` | The directory was renamed, or a link on its path changed its target, while the step ran. The step locked the directory it had checked, found another at the path, removed and read no record and gave the lock back. Run the step again once the path is at rest. |
 | ``check:state: --state: taking the lock `bind.lock`: <error>`` | Do not remove, replace or give away the lock file. Step 3's Deviation of the bind runbook has the reads of a lock. |
 | `check:state: --state: this thread's user: ...`, `... the rule of owner: ...`, `... the mount table: ...` | The step could not read the host. No entry of the state directory is at fault. |
 | `check:count ...` | The host's counts could not be read. The line's tail says what was read of the records. Where the tail begins `the end record names run=`, read `held` in that record as well. |

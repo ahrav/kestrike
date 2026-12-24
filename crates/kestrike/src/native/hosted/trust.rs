@@ -5,10 +5,11 @@
 //! - ONE RULE OF OWNER: a start takes its devices and its peers' next hops from the mappings file, so that file, the directory it stands in and every directory above it are ones only root and the starting thread's user own and can write, and no path to them reads an entry of a proc file system. An owner that reads as the kernel's overflow user ID is one an unmapped user may be, and is trusted for no directory and no file. Both starts call the functions here and neither holds a copy of the rule.
 //! - A CLIENT'S INVENTORY: a hosted start is a client's, and a client binds its network interface alone, so the mappings a start decodes record that interface and no storage controller. The native environment may attach every device an inventory records, an owner's controller among them, and the list of those devices is made with no role; the two starts are where the role is known, so both hold the mappings they decoded to [`client_inventory`], under the lock and ahead of every native stage.
 
+use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::bind::{Host, Mappings, PathFault, Trusted};
+use crate::bind::{HeldDirectory, Host, Mappings, OtherDirectory, PathFault, Trusted};
 
 /// The rule of trust one step holds its directories, its records and the
 /// mappings file to: root and the step's user, each only where it differs
@@ -34,15 +35,38 @@ fn in_proc(mounts: &[PathBuf], path: &Path) -> bool {
     path.starts_with("/proc") || mounts.iter().any(|mount| path.starts_with(mount))
 }
 
+pub(super) struct Admitted {
+    /// The directory's canonical path.
+    pub(super) path: PathBuf,
+    /// `held` contains a duplicate of the descriptor the walk judged or the error from `HeldDirectory::duplicate`.
+    pub(super) held: std::io::Result<HeldDirectory>,
+}
+
+#[cfg(test)]
+type Walked = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// After the walk, [`private`] passes `directory` to the calling thread's registered hook, even if the walk refused the path.
+    pub(crate) static WALKED: std::cell::RefCell<Option<Walked>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Refuses `directory` unless only owners `trusted` admits own and can
 /// write it and every directory above it, and unless its path reads no
 /// entry of a proc file system of `host`'s mount table: such an entry, as
 /// `/proc/self/cwd`, names another directory to each process that reads
 /// it. Returns the admitted directory's canonical path.
-pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<PathBuf, String> {
+pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<Admitted, String> {
     let mounts = host.proc_mounts();
     let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
-    let admitted = trusted.canonical_outside_proc(directory, &mounts);
+    let admitted = trusted.judged_outside_proc(directory, &mounts);
+    #[cfg(test)]
+    WALKED.with_borrow_mut(|walked| walked.iter_mut().for_each(|walked| walked(directory)));
+    let admitted = admitted.map(|(path, judged)| Admitted {
+        path,
+        held: HeldDirectory::duplicate(judged.as_fd()),
+    });
     admitted.map_err(|refused| {
         let entry = refused.path;
         match refused.fault {
@@ -77,6 +101,13 @@ fn no_entry(entry: &Path) -> Option<String> {
     let absent = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
     let absent = std::fs::symlink_metadata(entry).is_err_and(absent);
     absent.then(|| format!("{entry:?} names no entry"))
+}
+
+pub(super) fn elsewhere(path: &Path, other: OtherDirectory) -> String {
+    let ((judged_dev, judged_ino), (named_dev, named_ino)) = (other.held, other.named);
+    format!(
+        "{path:?} came to lead to another directory between this step's walk of the path and its lock: the walk judged inode {judged_ino} of device {judged_dev:#x}, and the path leads to inode {named_ino} of device {named_dev:#x}"
+    )
 }
 
 /// Refuses `entry`, the canonical path of an admitted directory joined

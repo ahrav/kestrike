@@ -423,7 +423,7 @@ impl Trusted {
 
     /// Each walk reuses the overflow UID that `Trusted::read` captured.
     pub(crate) fn canonical(self, state_dir: &Path) -> Result<PathBuf, Untrusted> {
-        canonical_where(state_dir, |component| self.private(component))
+        canonical_where(state_dir, |component| self.private(component)).map(|(path, _)| path)
     }
 
     /// [`canonical`](Self::canonical), refusing each path the walk reads at
@@ -434,6 +434,15 @@ impl Trusted {
         state_dir: &Path,
         proc_mounts: &[PathBuf],
     ) -> Result<PathBuf, Untrusted> {
+        self.judged_outside_proc(state_dir, proc_mounts)
+            .map(|(path, _)| path)
+    }
+
+    pub(crate) fn judged_outside_proc(
+        self,
+        state_dir: &Path,
+        proc_mounts: &[PathBuf],
+    ) -> Result<(PathBuf, File), Untrusted> {
         canonical_where(state_dir, |component| {
             if component.starts_with("/proc")
                 || proc_mounts.iter().any(|mount| component.starts_with(mount))
@@ -448,7 +457,7 @@ impl Trusted {
     /// file system and metadata checks examine the same object even if the
     /// path changes. `fstatfs` on a symlink's `O_PATH` descriptor reports the
     /// file system of the directory that holds the link.
-    fn private(self, component: &Path) -> Result<fs::Metadata, Untrusted> {
+    fn private(self, component: &Path) -> Result<(fs::Metadata, File), Untrusted> {
         let refused = |fault| Untrusted::at(component, fault);
         let held = fs::OpenOptions::new()
             .read(true)
@@ -471,7 +480,7 @@ impl Trusted {
         if !meta.file_type().is_symlink() && meta.mode() & 0o022 != 0 {
             return Err(refused(PathFault::Writable(meta.mode() & 0o7777)));
         }
-        Ok(meta)
+        Ok((meta, held))
     }
 
     pub(crate) fn admits(self, uid: u32) -> bool {
@@ -612,10 +621,12 @@ pub(super) fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Mag
     local_fs::type_of(held)
 }
 
+/// `canonical_where` returns the canonical form of `state_dir` when `check` admits every entry the walk reads,
+/// and the descriptor `check` returned for the entry at that canonical path.
 fn canonical_where(
     state_dir: &Path,
-    check: impl Fn(&Path) -> Result<fs::Metadata, Untrusted>,
-) -> Result<PathBuf, Untrusted> {
+    check: impl Fn(&Path) -> Result<(fs::Metadata, File), Untrusted>,
+) -> Result<(PathBuf, File), Untrusted> {
     let unresolved = |path: &Path| Untrusted::at(path, PathFault::Unresolved);
     // In such a path every entry it names is one of its ancestors, each
     // spelled without a trailing separator, so the `O_PATH | O_NOFOLLOW`
@@ -625,19 +636,24 @@ fn canonical_where(
         && !state_dir.components().any(|c| c == Component::ParentDir)
         && state_dir.components().collect::<PathBuf>().as_os_str() == state_dir.as_os_str();
     let mut linked = !plain;
+    // `state_dir.ancestors()` yields `state_dir` first, so `named` holds the descriptor of the path's own entry.
+    let mut named = None;
     // A relative path's ancestors end with the empty path, the current
     // directory, whose chain the canonical form covers.
     for component in state_dir
         .ancestors()
         .filter(|component| !component.as_os_str().is_empty())
     {
-        linked |= check(component)?.file_type().is_symlink();
+        let (meta, held) = check(component)?;
+        linked |= meta.file_type().is_symlink();
+        named.get_or_insert(held);
     }
-    if !linked {
-        return Ok(state_dir.to_owned());
+    if let (false, Some(held)) = (linked, named) {
+        return Ok((state_dir.to_owned(), held));
     }
     let canonical = fs::canonicalize(state_dir).map_err(|_| unresolved(state_dir))?;
-    for component in canonical.ancestors() {
+    let (_, held) = check(&canonical)?;
+    for component in canonical.ancestors().skip(1) {
         check(component)?;
     }
     // A link's target can pass through further links, which neither chain
@@ -660,7 +676,7 @@ fn canonical_where(
             Some(Component::ParentDir) => drop(resolved.pop()),
             Some(Component::Normal(name)) => {
                 let entry = resolved.join(name);
-                if !check(&entry)?.file_type().is_symlink() {
+                if !check(&entry)?.0.file_type().is_symlink() {
                     resolved = entry;
                     continue;
                 }
@@ -675,7 +691,7 @@ fn canonical_where(
             _ => {}
         }
     }
-    Ok(canonical)
+    Ok((canonical, held))
 }
 
 /// Creates `state_dir` where it is missing and checks that only root or
