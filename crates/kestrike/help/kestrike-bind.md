@@ -560,11 +560,20 @@ takes effect first, a missing, conflicting, unknown or
 malformed argument, a non-UTF-8 textual one, a single-valued option
 given twice, or a bind without `--wc-manifest`, exits 2 with the
 usage line before the privilege check, the PID-namespace check or any
-file, kernel or metadata effect. Every other refusal and failure exits 1;
-a failed driver step, or a recorded address that changed, also prints the
+file, kernel or metadata effect. The exit status tells the kinds of end
+apart:
+
+| Status | Kind | Ends |
+| --- | --- | --- |
+| 0 | go | A bind or a release that completes, and a release whose state directory holds no mappings record: it prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output. |
+| 1 | stop | Every refusal and failure the other rows leave. A person has to act before the same command can pass. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike: the tool reads no record for that refusal. |
+| 2 | usage | A request the parser refuses, with the usage line. |
+| 75 | again | `Lock(Kind(WouldBlock))`, where another holder has a lock the tool takes, and `instance metadata: <error>` where the token request timed out, was refused or found the host or the network unreachable. The same command can pass once the holder lets go or the service answers, with no change to the host. |
+
+A failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not
 standard error takes its line, and a bind or release that completes exits
-0 whether or not standard output takes its `bound` or `released` line.
+0 whether or not standard output takes its verdict line.
 Where standard output loses the `bound` line, the state directory's
 mappings file holds the mappings that line prints: the bind writes it
 before its first driver write and keeps it once the bind completes. A

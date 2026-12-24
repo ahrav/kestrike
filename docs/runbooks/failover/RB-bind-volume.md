@@ -731,6 +731,20 @@ What the read does not see:
   the check's code does not bound and no run has measured. The tool prints nothing while its readings wait,
   and it holds its owner lock, its device locks and its record that long.
 - **Deviation:** each line the tool prints, and each end with no line, has one item below.
+  The tool's exit status names the kind of its end, as its help states. Status `0`: the bind or the release
+  completed, or a release found no mappings record and printed
+  `nothing to release: the state directory "<directory>" holds no mappings record`, which shows that the
+  directory records no binding and shows no device's driver. Status `75`: the same command can pass later with
+  no change to the host, as behind `Lock(Kind(WouldBlock))` and behind an `instance metadata:` line of a service
+  out of reach; follow the line's item below, and start the command again only as that item states. Status `1`:
+  a person has to act, by the line's item below. Status `2`: the request was refused with the usage line, and
+  the tool read nothing. A unit or a script that starts the tool again does so on status `75` alone.
+  - `kestrike-bind: the state directory "<directory>" does not stand, and a release makes none`, or
+    `kestrike-bind: the directory "<parent>" above the state directory "<directory>" does not stand, and a bind makes the state directory alone`:
+    the tool made no directory and took no lock. The line prints the name between quotes with each byte outside
+    printable ASCII escaped, so a blank at its end and a byte such as `\xc2\xa0` show. Compare it with
+    `{bind_state_dir}` as the operator file gives it, give that directory, and where the two already agree,
+    escalate to `{escalation_owner}` with the output and that of `ls -lnd` of the directory above it.
   - `kestrike-bind: write-combining manifest {wc_manifest}: Manifest("file system")`: the manifest stands on a
     file system type outside the Entry conditions' list, as an NFS mount is. The tool read no line of the
     manifest, wrote no driver attribute and no mappings record, and the controller is still on `nvme`. Place

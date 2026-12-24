@@ -117,7 +117,7 @@ fn usage(message: &str) -> ExitCode {
     eprintln!(
         "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
     );
-    ExitCode::from(2)
+    ExitCode::from(USAGE)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1417,7 +1417,7 @@ fn main() -> ExitCode {
     let (result, kept) = match &arguments.action {
         Action::Release => {
             let (released, kept) = binder.release_kept(&arguments.others);
-            (released.map(|()| "released".to_owned()), kept)
+            (release_verdict(released, &arguments.state_dir), kept)
         }
         Action::Bind(manifest_path) => {
             let manifest = match WcManifest::read(manifest_path) {
@@ -1458,7 +1458,7 @@ fn main() -> ExitCode {
                 Ok(metadata) => metadata,
                 Err(error) => {
                     eprintln!("kestrike-bind: instance metadata: {error}");
-                    return ExitCode::FAILURE;
+                    return ExitCode::from(metadata_status(&error));
                 }
             };
             let request = BindRequest {
@@ -1484,12 +1484,51 @@ fn main() -> ExitCode {
     ExitCode::from(reported(result, report, &arguments, approved.as_ref()))
 }
 
+const GO: u8 = 0;
+const STOP: u8 = 1;
+const USAGE: u8 = 2;
+const AGAIN: u8 = 75;
+
+fn exit_status(result: &Result<String, BindError>) -> u8 {
+    match result {
+        Ok(_) => GO,
+        Err(BindError::Lock(held)) if held.kind() == io::ErrorKind::WouldBlock => AGAIN,
+        Err(_) => STOP,
+    }
+}
+
+fn metadata_status(error: &io::Error) -> u8 {
+    use io::ErrorKind::{
+        ConnectionRefused, HostUnreachable, NetworkDown, NetworkUnreachable, TimedOut,
+    };
+    match error.kind() {
+        TimedOut | ConnectionRefused | HostUnreachable | NetworkUnreachable | NetworkDown => AGAIN,
+        _ => STOP,
+    }
+}
+
+fn release_verdict(released: Result<(), BindError>, state_dir: &Path) -> Result<String, BindError> {
+    let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    let unrecorded = || matches!(std::fs::symlink_metadata(mappings_path(state_dir)), Err(error) if absent(&error));
+    match released {
+        Ok(()) => Ok("released".to_owned()),
+        Err(BindError::Mappings(MappingsError::Io(error))) if absent(&error) && unrecorded() => {
+            Ok(format!(
+                "nothing to release: the state directory {} holds no mappings record",
+                escaped(state_dir)
+            ))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn reported(
     result: Result<String, BindError>,
     kept: impl IntoIterator<Item = impl std::fmt::Display>,
     arguments: &Arguments,
     approved: Option<&WcManifest>,
 ) -> u8 {
+    let status = exit_status(&result);
     let outcome = match result {
         Ok(verdict) => Ok(verdict),
         Err(ref error) => Err(Refusal {
@@ -1497,7 +1536,10 @@ fn reported(
             slip: bind_slip(error, arguments, approved),
         }),
     };
-    ended(outcome, kept, one_pipe)
+    match ended(outcome, kept, one_pipe) {
+        GO => GO,
+        _ => status,
+    }
 }
 
 fn located<'a>(
@@ -3298,7 +3340,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 25] = [
+    const OWN: [(&str, &str); 26] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -3381,6 +3423,10 @@ mod tests {
         ("`kestrike-bind: remedy:`", "\"kestrike-bind: remedy: {}\""),
         ("`bound`", "format!(\"bound {mappings:?}\")"),
         ("`released`", "\"released\".to_owned()"),
+        (
+            "`nothing to release: the state directory \"<directory>\" holds no mappings record`",
+            "\"nothing to release: the state directory {} holds no mappings record\",",
+        ),
     ];
 
     #[test]
@@ -4417,6 +4463,134 @@ mod tests {
             ),
             "(the entries the refused bind left, a bind under a parent that stands, the mode of the directory \
              it made, the entries afterwards)"
+        );
+    }
+
+    #[test]
+    fn the_help_s_table_of_exit_statuses_is_the_table_the_program_returns() {
+        let listed: Vec<(u8, &str)> = HELP
+            .lines()
+            .filter_map(|line| {
+                let mut cells = line.strip_prefix("| ")?.split(" | ");
+                Some((cells.next()?.parse().ok()?, cells.next()?))
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (GO, "go"),
+                (STOP, "stop"),
+                (USAGE, "usage"),
+                (AGAIN, "again")
+            ],
+            "the rows of the help's table"
+        );
+        assert_eq!((GO, STOP, USAGE, AGAIN), (0, 1, 2, 75));
+        let lock = |kind: io::ErrorKind| Err(BindError::Lock(kind.into()));
+        let returned = [
+            exit_status(&Ok("bound".to_owned())),
+            exit_status(&lock(io::ErrorKind::WouldBlock)),
+            exit_status(&lock(io::ErrorKind::PermissionDenied)),
+            exit_status(&Err(BindError::Lock(io::Error::other(
+                "the lock's name moved",
+            )))),
+            exit_status(&Err(BindError::AlreadyBound {
+                state_dir: PathBuf::from("/run/kb"),
+                requested_volume: Some(VOLUME.to_owned()),
+            })),
+            exit_status(&Err(BindError::Changed)),
+        ];
+        assert_eq!(
+            returned,
+            [GO, AGAIN, STOP, STOP, STOP, STOP],
+            "(a bind that completes, a held lock, a lock refused for its owner, a lock whose name moved, a \
+             standing record, a changed address)"
+        );
+        let metadata = [
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::ConnectionRefused,
+            io::ErrorKind::HostUnreachable,
+            io::ErrorKind::NetworkUnreachable,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::PermissionDenied,
+        ]
+        .map(|kind| metadata_status(&kind.into()));
+        assert_eq!(metadata, [AGAIN, AGAIN, AGAIN, AGAIN, STOP, STOP]);
+        assert_eq!(
+            format!("{:?}", usage("choose one action")),
+            format!("{:?}", ExitCode::from(USAGE))
+        );
+    }
+
+    #[test]
+    fn a_release_with_no_record_in_its_state_directory_ends_as_done_with_its_own_line() {
+        let dir = state_scratch("unrecorded");
+        let absent = || {
+            Err(BindError::Mappings(MappingsError::Io(
+                io::ErrorKind::NotFound.into(),
+            )))
+        };
+        let nothing = release_verdict(absent(), &dir).map_err(|error| error.to_string());
+        let unread = release_verdict(
+            Err(BindError::Mappings(MappingsError::Io(
+                io::ErrorKind::PermissionDenied.into(),
+            ))),
+            &dir,
+        )
+        .map_err(|error| error.to_string());
+        std::fs::write(dir.join("mappings"), b"a record").unwrap();
+        let elsewhere = release_verdict(absent(), &dir).map_err(|error| error.to_string());
+        let released = release_verdict(Ok(()), &dir).map_err(|error| error.to_string());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            nothing,
+            Ok(format!(
+                "nothing to release: the state directory \"{}\" holds no mappings record",
+                dir.display()
+            ))
+        );
+        assert_eq!(exit_status(&nothing.map_err(|_| BindError::Changed)), GO);
+        assert!(
+            unread.is_err(),
+            "a record that could not be read: {unread:?}"
+        );
+        assert!(
+            elsewhere.is_err(),
+            "an absent record of another directory beside a standing one: {elsewhere:?}"
+        );
+        assert_eq!(released.as_deref(), Ok("released"));
+    }
+
+    #[test]
+    fn a_bind_that_a_held_lock_refuses_exits_at_the_status_of_again_and_a_changed_address_at_stop()
+    {
+        if let Ok(scenario) = std::env::var(REPORT_CHILD) {
+            let error = match scenario.as_str() {
+                "held" => BindError::Lock(io::ErrorKind::WouldBlock.into()),
+                _ => BindError::Changed,
+            };
+            a_panic_ends_the_child();
+            let arguments = bind_request(&[]);
+            std::process::exit(i32::from(reported(Err(error), [""; 0], &arguments, None)));
+        }
+        let id = "tests::a_bind_that_a_held_lock_refuses_exits_at_the_status_of_again_and_a_changed_address_at_stop";
+        let seen = ["held", "changed"].map(|scenario| {
+            let (reader, writer) = pipe();
+            let (status, _) = child(id, scenario, writer);
+            let mut errors = String::new();
+            std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut errors).unwrap();
+            (status.code(), errors.lines().next().map(str::to_owned))
+        });
+        assert_eq!(
+            seen,
+            [
+                (
+                    Some(75),
+                    Some("kestrike-bind: Lock(Kind(WouldBlock))".to_owned())
+                ),
+                (Some(1), Some("kestrike-bind: Changed".to_owned())),
+            ],
+            "(the exit status, the first line on standard error) of a held lock and of a changed address"
         );
     }
 }
