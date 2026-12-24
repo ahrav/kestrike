@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::fs;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -793,6 +793,47 @@ fn a_level_directly_below_a_sticky_directory_is_refused_where_either_mount_id_is
         checked_on(level, euid(), &type_of, &unreported),
         Err(level.clone()),
         "two unread mount IDs are no equal pair: a kernel that reports none refuses the level"
+    );
+}
+
+/// The walk reads both mount IDs of an edge from the descriptors it holds, the ones the type reader judged.
+/// While the walk holds the two, a second open of either directory stands on another descriptor number, so
+/// a walk that looked a name up again for its mount ID would hand the mount reader a descriptor that this
+/// case tells from the held one.
+#[test]
+fn the_walk_reads_the_mount_ids_of_the_two_descriptors_it_holds() {
+    let Some(sticky) = shared_sticky() else {
+        return not_run(NO_SHARED_STICKY);
+    };
+    let own = Own(own_dir(sticky, "scratch-held-mount", 0o700));
+    let (judged, read) = (Cell::new(Vec::new()), Cell::new(Vec::new()));
+    let noted = |seen: &Cell<Vec<((u64, u64), i32)>>, file: BorrowedFd<'_>| {
+        let mut all = seen.take();
+        all.push((identity(file), file.as_raw_fd()));
+        seen.set(all);
+    };
+    let read_type = |file: BorrowedFd<'_>| {
+        noted(&judged, file);
+        type_of(file)
+    };
+    let read_mount = |file: BorrowedFd<'_>| {
+        noted(&read, file);
+        mount_of(file)
+    };
+    assert_eq!(
+        checked_on(&own.0, euid(), &read_type, &read_mount),
+        Ok(own.0.clone()),
+        "premise: the kernel's readings admit a private level on the sticky directory's mount"
+    );
+    let judged = judged.take();
+    let mut held = judged[judged.len() - 2..].to_vec();
+    let mut read = read.take();
+    held.sort_unstable();
+    read.sort_unstable();
+    assert_eq!(
+        read, held,
+        "the mount reader is handed the sticky directory's descriptor and the level's as the type reader \
+         judged them, each by its inode and its descriptor number"
     );
 }
 
