@@ -814,19 +814,20 @@ fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_reten
         let refused = run(&store, &mut plane(), &mut local, &mut card).unwrap_err();
         assert_eq!(local.refused, !retain_fails);
         if retain_fails {
-            if after_fb {
-                assert_eq!(refused.check, Check::Hold(AdmissionError::DurableWrite));
-                assert!(
-                    !log.borrow().contains(&"write"),
-                    "a failed hold at FB precedes the medium write"
-                );
-            } else {
-                let Check::Retention { original, error } = &refused.check else {
-                    panic!("{:?}", refused.check);
-                };
-                assert_eq!(*error, AdmissionError::DurableWrite);
-                assert_eq!(original.as_ref(), &Check::Bump(StoreError::Unknown));
-            }
+            let Check::Retention { original, error } = &refused.check else {
+                panic!("{:?}", refused.check);
+            };
+            assert_eq!(*error, AdmissionError::DurableWrite);
+            let refusing = match after_fb {
+                true => Check::Write(Failed(None)),
+                false => Check::Bump(StoreError::Unknown),
+            };
+            assert_eq!(original.as_ref(), &refusing);
+            assert_eq!(
+                log.borrow().contains(&"write"),
+                after_fb,
+                "the retention follows the refusal it retains"
+            );
             let request = refused.retirement(volume_id()).unwrap();
             assert_eq!(
                 request.admit(&shard_now(&store)).is_err(),

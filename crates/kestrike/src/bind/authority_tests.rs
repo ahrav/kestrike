@@ -1301,16 +1301,18 @@ fn refusal_marker_blocks_delayed_unknown_bump_rerun_and_post_fb_restart() {
 }
 
 #[test]
-fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write() {
+fn a_refusal_marker_that_cannot_be_written_reports_the_retention_and_removes_the_local_record() {
     use crate::failover::fresh::LocalRecords;
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::fresh::{Check, Refusals};
+    use crate::failover::restart::Failed;
     use crate::storage::store_tests::{client, shard};
     for step in WRITE {
         let setup = owner_setup();
         let store = tests::store(tests::shard_record(0), tests::volume_record());
         let log = Log::default();
         let mut card = Card::new(&log);
+        card.fail = Some("write");
         SCRIPT.set(Some(Script {
             outcomes: vec![(step, Scripted::Pass), (step, Scripted::Errno(libc::EIO))],
             reached: vec![],
@@ -1329,9 +1331,19 @@ fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write()
             )
             .unwrap_err();
         SCRIPT.take().unwrap();
+        let bumped = crate::failover::retire::Target {
+            attempts: 1,
+            ..crate::failover::retire::Target::of(&tests::shard_record(0))
+        };
         assert_eq!(
-            refused.check,
-            Check::Hold(AdmissionError::DurableWrite),
+            (refused.check.clone(), refused.flip),
+            (
+                Check::Retention {
+                    original: Box::new(Check::Write(Failed(None))),
+                    error: AdmissionError::DurableWrite,
+                },
+                Some(bumped)
+            ),
             "{step:?}"
         );
         assert_eq!(
@@ -1340,17 +1352,21 @@ fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write()
         );
         assert_eq!(
             log.borrow().as_slice(),
-            ["host", "register", "acquire", "report"]
+            ["host", "register", "acquire", "report", "write"]
         );
         assert!(!authority.exists());
         let before = log.borrow().clone();
         let restarted = crate::failover::restart::tests::restart_of(shard(), tests::holder())
             .run(&mut client(&store), &local, &mut card)
             .unwrap_err();
-        assert!(matches!(
-            restarted.check,
-            crate::failover::restart::Check::Local(crate::failover::restart::Local::Absent)
-        ));
+        assert_eq!(
+            (restarted.check, restarted.flip),
+            (
+                crate::failover::restart::Check::Local(crate::failover::restart::Local::Absent),
+                None
+            ),
+            "{step:?}"
+        );
         assert_eq!(*log.borrow(), before);
         let current = client(&store)
             .read::<crate::failover::records::ShardRecord>(crate::storage::store::Key::Shard(
@@ -1375,15 +1391,12 @@ fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write()
     }
 }
 
-/// After a post-FB refusal, restart stays blocked even when state-file creation and `authority` removal fail with
-/// `EROFS` from the medium write on. Restart leaves `E` unchanged, so the refusal's retirement request stays
-/// admissible.
 #[test]
-fn a_post_fb_refusal_blocks_restart_when_the_filesystem_fails_from_the_medium_write_on() {
+fn a_failed_retention_whose_removal_also_fails_keeps_the_local_record_and_the_restart_runs() {
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::fresh::{Check, Refusals};
     use crate::failover::records::ShardRecord;
-    use crate::failover::restart;
+    use crate::failover::restart::{self, Failed, LocalSource};
     use crate::storage::store::Key;
     use crate::storage::store_tests::{client, shard};
     let setup = owner_setup();
@@ -1417,31 +1430,53 @@ fn a_post_fb_refusal_blocks_restart_when_the_filesystem_fails_from_the_medium_wr
             .unwrap_err()
     };
     let script = SCRIPT.take().unwrap();
+    let bumped = crate::failover::retire::Target {
+        attempts: 1,
+        ..crate::failover::retire::Target::of(&tests::shard_record(0))
+    };
     assert_eq!(
-        refused.check,
-        Check::Write(crate::failover::restart::Failed(None))
+        (refused.check.clone(), refused.flip),
+        (
+            Check::Retention {
+                original: Box::new(Check::Write(Failed(None))),
+                error: AdmissionError::DurableWrite,
+            },
+            Some(bumped)
+        )
     );
-    assert!(
-        script.reached.is_empty(),
-        "the refusal reaches no state-directory step"
+    let failed: Vec<RecordStep> = (script.reached.iter())
+        .filter(|(_, outcome)| matches!(outcome, Some(Scripted::Errno(_))))
+        .map(|(step, _)| *step)
+        .collect();
+    assert_eq!(
+        failed,
+        [RecordStep::Create, RecordStep::Unlink],
+        "the marker's write and the local record's removal both failed"
     );
-    let request = refused.retirement(tests::holder().volume).unwrap();
-    let before = log.borrow().clone();
     let local = owner_records(&setup);
+    assert_eq!(
+        (
+            marker_path(&setup, &tests::local_record()).exists(),
+            local.local()
+        ),
+        (false, Ok(tests::local_record()))
+    );
+    card.fail = None;
+    log.borrow_mut().clear();
     let restarted = restart::tests::restart_of(shard(), tests::holder())
         .run(&mut client(&store), &local, &mut card)
-        .map(drop)
-        .unwrap_err();
+        .expect("the restart runs on the volume");
     assert_eq!(
-        restarted.check,
-        restart::Check::Local(restart::Local::Retained)
+        *log.borrow(),
+        ["start", "ready", "host", "report", "preempt", "report"]
     );
-    assert_eq!(*log.borrow(), before, "restart issues no device command");
     let current = client(&store)
         .read::<ShardRecord>(Key::Shard(shard()))
         .unwrap();
-    assert_eq!(current.value().attempts, 1);
-    assert!(request.admit(current.value()).is_ok());
+    assert_eq!(
+        (current.value().attempts, restarted.session().epoch().get()),
+        (2, 4)
+    );
 }
 
 /// KEY-PER-ATTACH through the adapter: a fresh run whose local record would carry another key than the volume record

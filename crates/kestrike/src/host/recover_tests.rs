@@ -1774,6 +1774,27 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
             "{check:?}"
         );
     }
+    let late = [
+        fresh::Check::Write(crate::failover::restart::Failed(None)),
+        fresh::Check::Confirm(StoreError::Refused(
+            crate::storage::store::Refusal::Rejected,
+        )),
+        fresh::Check::Named,
+    ];
+    for check in late {
+        let exit = |check: fresh::Check| {
+            let refused = fresh::Refused {
+                check,
+                flip: Some(own),
+            };
+            fresh_exit(&refused, volume)
+        };
+        assert_eq!(
+            (exit(wrapped(check.clone())), exit(check.clone())),
+            (Exit::Retire(own), Exit::Retire(own)),
+            "{check:?}: a failed retention takes the exit of the refusal it wraps"
+        );
+    }
     let fresh_parks = [
         fresh::Check::Fence(malformed),
         fresh::Check::Fence(undecodable),

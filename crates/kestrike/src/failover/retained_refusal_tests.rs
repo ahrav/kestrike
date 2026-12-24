@@ -272,11 +272,8 @@ fn a_failed_retention_after_an_unknown_bump_is_reported_over_the_bump_refusal() 
     }
 }
 
-/// The same run with an acknowledged bump: nothing is retained at the bump. The one retention is the one that
-/// follows the fresh Report and precedes the activation write, the activation releases it, and a later restart
-/// reads the local record.
 #[test]
-fn an_acknowledged_bump_retains_only_after_the_fresh_report_and_activation_releases_it() {
+fn an_acknowledged_bump_and_a_whole_activation_retain_nothing() {
     let outcome = run(Arm::Pass, false);
     assert_eq!(
         outcome.refused, None,
@@ -284,22 +281,11 @@ fn an_acknowledged_bump_retains_only_after_the_fresh_report_and_activation_relea
     );
     assert_eq!(outcome.stored, shard_record(1), "the bump committed E = 1");
     let persisted = outcome.persisted.expect("the local record was persisted");
-    let report = outcome
-        .log
-        .iter()
-        .position(|&command| command == "report")
-        .expect("the run issued the fresh Report");
     assert_eq!(
-        outcome.retained,
-        [(persisted.clone(), report + 1)],
-        "one retention, right after the fresh Report"
+        (outcome.retained, outcome.released),
+        (Vec::new(), 0),
+        "an activation calls no retention"
     );
-    assert_eq!(
-        outcome.log.get(report + 1),
-        Some(&"write"),
-        "the activation write follows the retention"
-    );
-    assert_eq!(outcome.released, 1, "activation releases the retention");
     assert_eq!(outcome.restart, Ok(persisted));
     assert_eq!(outcome.refusals, Refusals::default());
 }
