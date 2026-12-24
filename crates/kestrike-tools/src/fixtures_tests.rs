@@ -1641,6 +1641,18 @@ fn a_read_past_or_short_of_the_given_size_is_refused() {
     let failed = sized(Failing, 3).expect_err("the read fails");
     assert_eq!(failed.kind(), std::io::ErrorKind::Other);
     assert_eq!(failed.to_string(), "the device failed");
+    struct Probed(&'static [u8]);
+    impl std::io::Read for Probed {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Err(std::io::Error::other("the probe failed"));
+            }
+            self.0.read(buffer)
+        }
+    }
+    let probed = sized(Probed(b"abc"), 3).expect_err("the read behind a whole prefix fails");
+    assert_eq!(probed.kind(), std::io::ErrorKind::Other);
+    assert_eq!(probed.to_string(), "the probe failed");
 }
 
 /// `/proc/self/stat` yields more bytes than its reported size of 0; `/sys/devices/system/cpu/online` yields fewer bytes than its reported size. These mismatches exercise the growth and shrinkage checks in `sized`.
