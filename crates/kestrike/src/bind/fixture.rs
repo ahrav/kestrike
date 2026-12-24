@@ -22,7 +22,7 @@ use std::os::fd::{AsRawFd, RawFd};
 #[cfg(test)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(test)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 #[cfg(test)]
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -360,23 +360,25 @@ pub(crate) fn status_quiet(command: &mut Command) -> io::Result<ExitStatus> {
     child?.wait()
 }
 
-/// Writes `text` to `path` through a descriptor of this process and gives the file mode 0755. `beside`
-/// runs between the write and the close, while that descriptor is open.
-///
-/// A child that another thread forks while the descriptor is open shares it until that child executes,
-/// and the kernel refuses the start of a file while any process holds it open for writing.
+// The writer's text stands in the measurement cell's directory: the cell's binding cases write their
+// stand-ins with it, and that directory also builds in a second tree, whose bind module holds no
+// stand-in writer.
+#[cfg(test)]
+include!("../storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs");
+
+/// Writes `text` to `path` as a file of mode 0755 through `written_by_a_child`, whose child
+/// [`output_quiet`] starts. `beside` runs ahead of that start, so what it leaves lives beside the
+/// child from the child's start to its end.
 ///
 /// # Panics
 ///
-/// - If the file cannot be created or written.
-/// - If the file cannot be given its mode.
+/// As `written_by_a_child` does.
 #[cfg(test)]
-pub(crate) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
-    let mut file = File::create(path).unwrap();
-    io::Write::write_all(&mut file, text.as_bytes()).unwrap();
-    beside();
-    drop(file);
-    fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
+pub(super) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
+    written_by_a_child(path, text, |writer| {
+        beside();
+        output_quiet(writer)
+    });
 }
 
 /// `KESTRIKE_REPLAY_TOOLS` selects the tools binary for replay. When unset, the command uses

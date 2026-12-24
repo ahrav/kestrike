@@ -5481,9 +5481,10 @@ fn ahead_on_path(dirs: &[&std::path::Path]) -> Option<std::ffi::OsString> {
     std::env::join_paths(ahead.chain(std::env::split_paths(&inherited))).ok()
 }
 
+mod stand_in;
+
 fn executable(path: &std::path::Path, text: &str) {
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
+    stand_in::written_by_a_child(path, text, output_quiet);
 }
 
 fn held_by(kind: &std::path::Path) -> Vec<(String, String)> {

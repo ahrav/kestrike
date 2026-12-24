@@ -2,6 +2,10 @@
 //! [`status_quiet`] or [`output_quiet`] starts only once no fixture and no
 //! lock-holding test lives, and none begins until the child has executed, so
 //! the child shares no lock file that one of them has open.
+//!
+//! The stand-in writer of the fixture module: a file that [`executable_beside`]
+//! wrote starts while a copy of this process lives that the call's step forked
+//! ahead of the writer's child.
 
 use std::any::Any;
 use std::fs;
