@@ -347,7 +347,8 @@ fn a_restart_over_the_computed_peers_admits_a_bound_unenrolled_attach() {
         .unwrap();
     assert_eq!(card.log, FULL);
     assert_eq!(shard_now(&reached).attempts, 5);
-    assert_eq!(restarted.into_parts().2, (vec![own()], 0));
+    let parts = restarted.into_parts();
+    assert_eq!((parts.recorded, parts.late), (vec![own()], 0));
 
     let unbound = without_b(owner_host(), &pending);
     let refusing = store_of();

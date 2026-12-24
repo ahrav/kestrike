@@ -1297,8 +1297,20 @@ coverage counters. A root binds no build: build a new archive to follow
 `main` and run it on the same root, and the corpus carries over. The root
 and archive paths hold only the bytes `A-Za-z0-9/._=,-`, because
 libFuzzer passes them to a shell when it merges. `fuzz-status --root DIR`
-prints `fuzz.json`; it takes no lock and writes nothing, so it reads a
-root while a run holds it.
+prints the members of `fuzz.json` and `runs`; it takes no lock and writes
+nothing, so it reads a root while a run holds it. `runs` holds one entry
+for each kept run directory, oldest first. From the run's `run.json` an
+entry gives `ended`, `ending`, `failed`, `merge` (the merge's `adopted`,
+`null` for a run with no merge) and `keys`: under each key a worker of
+the run failed with, the run's `failures` and the `rerun` result where
+the run filed that key's first failure, `null` for a key an earlier run
+filed. A key that the merge filed, or a start filed from a killed run's
+files, stands in no entry's `keys`. A run directory with no `run.json`
+reads `"record": "absent"`: a
+run in flight, a killed run and a run that ended ahead of its record
+leave one. A `run.json` that the command cannot read or decode reads
+`"record": "unread"` with the `reason`; a record whose `merge`, or a
+worker's `key` or `rerun`, is absent is one.
 
 ### The fuzz root
 
@@ -1645,11 +1657,39 @@ A failed worker is filed under one key, the first of these that applies:
 | --- | --- |
 | the claim's text, cut at 256 bytes of its JSON form; a claim that is the text `other`, or starts with `claim: `, `worker: ` or `libfuzzer: `, is keyed `claim: ` and its text, cut alike | `first-failure.claim`: a violation, a harness defect or a panic that the worker judged and kept |
 | `worker: input without a claim` | `first-failure.input` and no claim |
+| `libfuzzer: crash in <place>: <error type>`, cut as a claim's text is | a `crash-` file that libFuzzer wrote, the one `timeout-`, `oom-` or `crash-` file of a worker's directory, and a report in the worker's output that names a place and an error type |
+| `libfuzzer: timeout in <place>: <error type>`, cut alike | a `timeout-` file in such a directory, and such a report |
 | `libfuzzer: timeout`, `libfuzzer: oom`, `libfuzzer: crash` | a `timeout-`, `oom-` or `crash-` file that libFuzzer wrote |
 | `libfuzzer: other artifact` | another file that libFuzzer wrote, other than a `slow-unit-` file |
 | `worker: killed at a bound` | nothing; the run killed it at the output or time bound |
 | `worker: out of memory` | nothing; the kernel killed a process of its cgroup for memory |
 | `worker: ended without an input` | nothing |
+
+The place and the error type come from the last report in the last
+64 KiB of the worker's output, `runs/N/wK.stderr`: the last line that
+holds `ERROR: ` and the first stack trace behind it. The error type is
+that line's words behind `ERROR: `, up to the first word that is `on`,
+`after` or `at` or holds a digit, such as
+`AddressSanitizer: heap-buffer-overflow` or `libFuzzer: deadly signal`.
+The place is the trace's first function outside the runtimes, read
+without its source position, offset, symbol version, hash and crate
+disambiguators, so one function keeps one key from build to build. The
+runtimes are the sanitizer's and libFuzzer's functions, the C library's
+signal, exit, start, allocation and comparison functions, each impl of
+`GlobalAlloc`, and `core`, `alloc` and `std`;
+`src/campaign/seeds/fuzz/intake/report.rs` holds their names. A defect
+inside one of them, an allocator's own body included, is keyed at its
+first caller. The worker's own functions print under its target's name,
+as `sim_worker::net::...`. The sanitizer names a frame through
+`llvm-symbolizer` on the worker's `PATH`, which is the command's; with
+none there every frame is unnamed. A report with no named frame outside
+the runtimes, or with no error type, keeps the kind key. So does an
+`oom-` file, whose report prints a heap profile in place of the failing
+stack; a merge's directory, whose processes share one directory and one
+output; and a directory that holds several such files. A root that an
+earlier `campaign` wrote keeps its `libfuzzer: crash` key with its count
+and directory, and a later crash whose report names a place files beside
+it.
 
 A worker that the run's stop signal ended is no failure. One memory cause
 can appear as `libfuzzer: oom` or as `worker: out of memory`. The

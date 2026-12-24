@@ -1758,6 +1758,18 @@ Prepare the host once, as root unless a step says otherwise:
    archive build binds the host's own triple,
    `aarch64-unknown-linux-gnu`. `sim archive` exits 0 once the archive
    is written and verified.
+
+   As root, install the pinned LLVM's `llvm-symbolizer`, the `LLVM`
+   version of `.github/workflows/agent-checks.yml` at the checked-out
+   revision, in a directory of the unit's `PATH`, such as
+   `/usr/local/bin`. The worker's sanitizer names the frames of a report
+   through it, and `campaign fuzz` keys a crash or a timeout that left no
+   claim by its report's first named function outside the runtimes, as
+   [the key table](../../crates/campaign-supervisor/README.md#findings)
+   states. With no `llvm-symbolizer` on that path every frame is
+   unnamed, and each such failure keeps its kind key, `libfuzzer: crash`
+   or `libfuzzer: timeout`. `llvm-symbolizer --version` prints the
+   installed version.
 4. Install the unit and read back what systemd loaded:
 
    ```sh
@@ -1917,12 +1929,23 @@ df -h /data/fuzz
 `keys`, a `failed_merges` above 0, a `run.json` written since the last
 read whose `ending` is other than `deadline` or whose `merge.adopted` is
 other than true, and a unit that is not running each need a look. The
-newest `runs/N/` of a running unit holds no `run.json` yet. For a merge
+newest `runs/N/` of a running unit holds no `run.json` yet. `runs` in
+`fuzz-status` gives each kept run's `ended`, `ending`, `merge` and the
+keys its workers failed under, so one read shows each run that ended
+since the last read and is among the 16 a root keeps: a key whose
+`rerun` is set there is new in that run, and a run that reads
+`"record": "absent"` below the newest was killed or ended ahead of its
+record. Where the oldest entry's `run` is above the last read's `next`,
+the runs numbered from that `next` up to that entry are no longer kept
+and went unread. For a merge
 left unadopted, `merge.cause` in `run.json` and `runs/N/merge.stderr`
 give the cause. A run that 16 failed workers ended exits 0, so the unit
 keeps restarting through such runs and only the counts and the ending
 show them. Triage a new key as
-[the simulation guide](simulation.md#triage-a-fuzz-finding) says. When
+[the simulation guide](simulation.md#triage-a-fuzz-finding) says. A root
+that an earlier `campaign` wrote keeps its `libfuzzer: crash` key with
+its count and directory, and a later crash whose report names a place is
+a new key beside it. When
 the unit has stopped, the command's last message in
 `journalctl -u campaign-fuzz.service` names the cause: a root that holds
 a failure past its keys, or whose planted control was missed, takes the
