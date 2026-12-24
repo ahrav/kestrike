@@ -567,6 +567,13 @@ fn aws(case: &Path, args: &[String]) -> u64 {
             if under("aws.stall.prefix") {
                 std::thread::sleep(Duration::from_secs(600));
             }
+            if key == sim_host::publish::RECORD {
+                log(
+                    case,
+                    &json!({"event": "stored", "command": "aws", "key": key, "t": now_ms(),
+                            "body": serde_json::from_slice::<Value>(&body).ok()}),
+                );
+            }
             println!("{}", json!({"ChecksumSHA256": digest64(&body)}));
             0
         }
@@ -797,6 +804,7 @@ fn cargo(case: &Path, args: &[String]) -> u64 {
                 "head": checked_out(case)}),
     );
     let code = scripted(case, "cargo.codes", index, 0);
+    std::thread::sleep(Duration::from_millis(scripted(case, "cargo.ms", index, 0)));
     if code != 0 {
         eprintln!("error: could not compile `campaign-supervisor`");
         return code;
