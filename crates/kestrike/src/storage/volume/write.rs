@@ -720,11 +720,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `flush_runs` treats a pre-submission refusal as `Ending::Failed` when `flush_reads_loss` reports loss and as `Ending::Refused` otherwise.
     /// Ahead of each submit `flush_runs` cuts from the run's ends the members whose set holds a saved refusal ([`cut_refused`](Self::cut_refused)); a run of such members alone ends `Ending::Refused` with no submit attempt.
     /// `flush_runs` returns the submitted command count and whether a `busy` refusal on a live device ended the pass.
+    #[inline(always)]
     pub(super) fn flush_runs(&mut self) -> (u32, bool) {
-        let mut submitted = 0;
         if self.open_runs.is_empty() {
-            return (submitted, false);
+            return (0, false);
         }
+        self.flush_open_runs()
+    }
+
+    /// [`flush_runs`](Self::flush_runs) calls `flush_open_runs` only when `open_runs` holds at least one run.
+    /// `flush_open_runs` stays out of line, so a poll with no open run builds no stack frame for the pass.
+    #[inline(never)]
+    fn flush_open_runs(&mut self) -> (u32, bool) {
+        let mut submitted = 0;
         for &index in &self.open_runs {
             self.runs[index as usize].state = RunState::Sealed;
         }
@@ -856,6 +864,25 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.turn_writes = Some(commands);
     }
 
+    /// Each waiting run holds one command of the turn's remaining payload allowance, down to zero. A segment sent as its own command or a new run needs one command; joining a waiting run needs none. On a volume that no owner turn drives, `turn_write_room` returns `u32::MAX`.
+    pub(crate) fn turn_write_room(&self) -> u32 {
+        self.turn_writes
+            .map_or(u32::MAX, |left| left.saturating_sub(self.waiting_runs()))
+    }
+
+    /// The owner flushes waiting runs after PUT progress, so runs opened during that pass can submit in the same turn while payload allowance remains. With runs pending, `flush_writes` calls `observe_unwound` before flushing to handle a tick or `close` that unwound while armed.
+    pub(crate) fn flush_writes(&mut self) {
+        if self.open_runs.is_empty() {
+            return;
+        }
+        self.observe_unwound();
+        self.armed.set(true);
+        let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+        self.flush_runs();
+        withdrawal.returned();
+        self.armed.set(false);
+    }
+
     /// Counts one submitted payload command against the owner turn's allowance.
     #[inline]
     fn count_turn_write(&mut self) {
@@ -871,8 +898,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 && record.flush_refusal == SavedRefusal::None
             {
                 record.flush_refusal = SavedRefusal::of(refusal);
+                self.write_refused = true;
             }
         }
+    }
+
+    /// A `true` result means a flush saved a write set's first refusal since the last call. Each call clears `write_refused`.
+    pub(crate) fn take_write_refused(&mut self) -> bool {
+        std::mem::take(&mut self.write_refused)
     }
 
     /// Asks the driver for a loss latched since the table's last record, with the volume armed for the query's length.

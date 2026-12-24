@@ -265,11 +265,6 @@ impl LocalRecords for Locals {
         self.markers += 1;
         Ok(())
     }
-
-    fn release_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        self.markers += 1;
-        Ok(())
-    }
 }
 
 impl HoldRecords for Locals {
@@ -477,6 +472,38 @@ fn fresh_bumps_before_its_connect() {
         activated.layout(),
         volume.value().layout,
         "the capability carries the enrolled volume record's layout to the attach"
+    );
+}
+
+#[test]
+fn a_single_reach_fresh_activation_carries_a_volume_records_layout_that_differs_from_the_fixtures()
+{
+    use crate::failover::records::Layout;
+    let stored = Layout {
+        units: 96,
+        slots: 4,
+        slot_units: 4,
+        entries: 100,
+    };
+    assert_eq!(stored.check_floor(), Ok(()), "premise: a valid layout");
+    let fixture = fresh_fixture::volume_record().layout;
+    assert!(
+        (stored.units != fixture.units && stored.slots != fixture.slots)
+            && (stored.slot_units != fixture.slot_units && stored.entries != fixture.entries),
+        "premise: {fixture:?} differs in every field"
+    );
+    let volume = VolumeRecord {
+        layout: stored,
+        ..fresh_fixture::volume_record()
+    };
+    let record = single(fresh_fixture::shard_record(0), instance());
+    let store = created(record, |shared| fresh_fixture::store(shared, volume));
+    let mut local = Locals::default();
+    let (activated, _) = activated(&store, &mut local, &mut fresh_script()).expect("activates");
+    assert_eq!(
+        activated.layout(),
+        stored,
+        "the capability carries the stored layout"
     );
 }
 
@@ -4212,6 +4239,21 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
     assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
     assert_eq!(shard_now(&store), past, "no bump");
     assert!(parks(&refused, Role::Restart));
+    let elsewhere = ShardRecord {
+        owner: crate::failover::sim::host(99),
+        ..past
+    };
+    plant_chain(&store, &elsewhere);
+    let unwritten = restart_fixture::writes(&store);
+    let mut script = restart_script();
+    let refused = restarted(&store, &mut script).map(drop).unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Deposed,
+        "restart, a chain past the last LSN under another owner refuses at the ownership check"
+    );
+    assert!(script.calls().is_empty(), "no device call");
+    assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
     let at = ending_at(restart, LSN_LIMIT + 1);
     plant_chain(&store, &at);
     let mut script = Script {
@@ -4249,6 +4291,21 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
     assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
     assert_eq!(shard_now(&store), past, "no bump");
     assert!(parks(&refused, Role::Fresh));
+    let elsewhere = ShardRecord {
+        owner: crate::failover::sim::host(99),
+        ..past
+    };
+    plant_chain(&store, &elsewhere);
+    let unwritten = restart_fixture::writes(&store);
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Deposed,
+        "fresh, a cut past the last LSN under another owner refuses at the ownership check"
+    );
+    assert!(script.calls().is_empty(), "no device call");
+    assert_eq!(local.persists, 0, "no host-local record");
+    assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
     plant_chain(&store, &ending_at(fresh, LSN_LIMIT + 1));
     let refused = fresh_refuses(&store, &mut local, &mut script);
     assert_eq!(

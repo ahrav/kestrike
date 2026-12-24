@@ -1013,25 +1013,13 @@ impl Drop for LastTurnRole {
 /// Makes `<directory>/ends/git`, which prints a revision and leaves a descendant that holds both
 /// streams. The descendant ends once `<directory>/release` exists, once `<directory>/ends` is
 /// gone, which the removal of the case's scratch directory brings, or after 1,500 turns of 0.1
-/// seconds, exceeding [`LAST_TURN_LIMIT`]. The function creates `<directory>/ends/git` exclusively,
-/// sets its mode to 0755 on the open file, and closes the writer before returning, so the launcher
-/// opens the script for reading alone.
+/// seconds, exceeding [`LAST_TURN_LIMIT`].
 fn last_turn_stand_in(directory: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-
     fs::create_dir(directory.join("ends")).expect("the stand-in's directory is made");
     let holds = "turn=0; while [ ! -e \"$state/release\" ] && [ -d \"$state/ends\" ] && \
                  [ \"$turn\" -lt 1500 ]; do /usr/bin/sleep 0.1; turn=$((turn + 1)); done";
     let body = format!("#!/bin/sh\nstate=\"${{0%/*}}/..\"; ({holds}) & printf 'abc123\\n'\n");
-    fs::File::options()
-        .write(true)
-        .create_new(true)
-        .open(directory.join("ends").join("git"))
-        .and_then(|mut file| {
-            std::io::Write::write_all(&mut file, body.as_bytes())?;
-            file.set_permissions(fs::Permissions::from_mode(0o755))
-        })
-        .expect("the stand-in is written");
+    program(&directory.join("ends").join("git"), &body);
 }
 
 /// Whether this process has no child, by a wait that returns at once and takes no status: it

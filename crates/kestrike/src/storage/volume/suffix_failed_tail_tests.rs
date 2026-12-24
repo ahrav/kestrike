@@ -21,7 +21,8 @@
 use crate::failover::restart::Restarted;
 use crate::failover::restart::tests::{Stored, shard_now};
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, d_host, designate_fresh_host, stored_c, takeover_of,
+    Card, a_holds_c_registered, c_host, c_pair, d_host, designate_fresh_host, fence_owner,
+    stored_c, takeover_of,
 };
 use crate::storage::device::sim::{Captured, Media, SimControl};
 use crate::storage::device::{BlockWrite, Operation};
@@ -364,6 +365,7 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
     };
     let reservation = a_holds_c_registered();
     let mut card = Card::new(c_pair(), &reservation);
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the takeover");
@@ -371,6 +373,7 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
     if seen.outcome != MetadataOutcome::Open {
         let fresh = designate_fresh_host(&records);
         let mut card = Card::new(fresh.pair(), &reservation);
+        fence_owner(&records);
         let taken = takeover_of(&records, d_host())
             .run(&mut client(&records), &Stored(Ok(fresh)), &mut card)
             .expect("the fresh host's takeover");
