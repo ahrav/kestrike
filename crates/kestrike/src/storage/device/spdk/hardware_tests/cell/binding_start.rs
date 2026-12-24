@@ -877,13 +877,13 @@ fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
 
 /// [`spawn_quiet`] is the one constructor of a `Quiet`, so a borrow of one shows that its lender holds the spawn guard.
 pub(crate) struct Quiet {
-    _guard: MutexGuard<'static, u32>,
+    _spawn_guard: MutexGuard<'static, u32>,
 }
 
 #[must_use = "the spawn guard ends where this value drops"]
 pub(crate) fn spawn_quiet() -> Quiet {
     Quiet {
-        _guard: bind::fixture::spawn_quiet(),
+        _spawn_guard: bind::fixture::spawn_quiet(),
     }
 }
 

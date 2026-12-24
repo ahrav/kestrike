@@ -22,6 +22,8 @@ const LIBC: &str = "clone system daemon";
 const HELPER: &str = "spawn_quiet";
 /// `GUARD` names the cell's guard type.
 const GUARD: &str = "Quiet";
+const FIELD: &str = "_spawn_guard";
+const FIXTURE: [&str; 3] = ["bind", "fixture", HELPER];
 
 /// The spawner's module takes the spawn guard, so the scan credits to that module a call of a
 /// [`SPAWNS`] method through `crate::exact_child::ExactChild` and a call of [`ENTRY`] through
@@ -90,10 +92,15 @@ fn read(text: &str, form: bool) -> Result<Vec<Start>, String> {
     };
     let (tokens, file) = parsed(text).map_err(refused)?;
     let mut scan = Scan::default();
-    if form {
-        scan.starters = starters(tokens.clone(), &file);
-    }
+    let passed = match form {
+        true => starters(tokens.clone(), &file),
+        false => Form::default(),
+    };
+    scan.starters = passed.lent;
     scan.level(tokens, false, false, false);
+    for place in &passed.passed {
+        scan.places.remove(place);
+    }
     scan.visit_file(&file);
     scan.strict = true;
     let left: Vec<Ident> = scan.places.values().map(|place| place.2.clone()).collect();
@@ -198,7 +205,7 @@ fn shape(words: &[String], at: usize, strict: bool, attribute: bool) -> Option<S
     let mut statement = words[..at].iter().rev().take_while(|word| *word != ";");
     let threaded = named == "spawn" && word(-3) == "thread";
     let renamed = library && word(3) == "self" && word(4) == "as";
-    let token = if listed(CALLS, named) || named == HELPER {
+    let token = if listed(CALLS, named) || named == HELPER || named == FIELD {
         named.to_owned()
     } else if strict && method && word(-1) == "." && matches!(word(1), "()" | "(#") {
         format!(".{named}()")
@@ -273,10 +280,9 @@ fn helper(expr: &Expr, path: &[&str], exact: bool) -> bool {
     call.args.is_empty() && call.attrs.is_empty() && ends(called, path, exact)
 }
 
-/// `built` returns the type's name and the field's value from a literal `Quiet { FIELD: VALUE }`
-/// whose single, explicitly initialized field supplies the whole value. Both the literal and the
-/// field must be attribute-free.
-fn built(expr: &Expr) -> Option<(&Ident, &Expr)> {
+/// `built` returns the type and field identifiers from the attribute-free literal
+/// `Quiet { _spawn_guard: bind::fixture::spawn_quiet() }`.
+fn built(expr: &Expr) -> Option<(&Ident, &Ident)> {
     let Expr::Struct(built) = expr else {
         return None;
     };
@@ -289,16 +295,18 @@ fn built(expr: &Expr) -> Option<(&Ident, &Expr)> {
     let (Some(field), None) = (fields.next(), fields.next()) else {
         return None;
     };
-    let valued = field.attrs.is_empty() && field.colon_token.is_some();
-    (plain && valued).then_some((named, &field.expr))
+    let syn::Member::Named(held) = &field.member else {
+        return None;
+    };
+    let valued = field.attrs.is_empty() && field.colon_token.is_some() && name(held) == FIELD;
+    (plain && valued && helper(&field.expr, &FIXTURE, true)).then_some((named, held))
 }
 
-/// `forwards` accepts the call `bind::fixture::spawn_quiet()` and a [`built`] literal whose field
-/// holds that call.
-fn forwards(expr: &Expr) -> bool {
-    let fixture = ["bind", "fixture", HELPER];
-    let wrapped = built(expr).is_some_and(|(_, field)| helper(field, &fixture, true));
-    wrapped || helper(expr, &fixture, true)
+fn bare(named: &syn::Type) -> Option<&Ident> {
+    let syn::Type::Path(named) = named else {
+        return None;
+    };
+    named.path.get_ident().filter(|_| named.qself.is_none())
 }
 
 fn lent(input: &syn::FnArg) -> Option<(String, LineColumn)> {
@@ -311,79 +319,71 @@ fn lent(input: &syn::FnArg) -> Option<(String, LineColumn)> {
     let plain = input.attrs.is_empty() && bound.attrs.is_empty() && bound.subpat.is_none();
     let unmarked = bound.by_ref.is_none() && bound.mutability.is_none();
     let exclusive = lent.lifetime.is_none() && lent.mutability.is_some();
-    let syn::Type::Path(guard) = &*lent.elem else {
-        return None;
-    };
-    let guard = guard.path.get_ident().filter(|_| guard.qself.is_none())?;
+    let guard = bare(&lent.elem)?;
     let named = plain && unmarked && exclusive && name(guard) == GUARD;
     named.then(|| (name(&bound.ident), at(guard)))
 }
 
-/// `starters` maps the name position of a top-level synchronous function with a [`lent`]
-/// parameter to the name of its first such parameter. It returns that map when the file's tokens
-/// hold the name [`GUARD`], at any depth, in these places alone: once as the name of a top-level
-/// struct under doc attributes alone, with an empty generics list and one named field of
-/// inherited visibility; in one top-level function named [`HELPER`], as its return type and in
-/// its body, a [`built`] literal whose field holds the call `bind::fixture::spawn_quiet()`; and
-/// as the referent type of each [`lent`] parameter. For any other file it returns an empty map.
-fn starters(tokens: TokenStream, file: &syn::File) -> BTreeMap<LineColumn, String> {
+#[derive(Default)]
+struct Form {
+    lent: BTreeMap<LineColumn, String>,
+    passed: Vec<LineColumn>,
+}
+
+fn starters(tokens: TokenStream, file: &syn::File) -> Form {
     let mut named = Vec::new();
     idents(tokens, &mut named);
     let named = named.iter().filter(|ident| name(ident) == GUARD);
     let mut left: BTreeSet<LineColumn> = named.map(at).collect();
-    let (mut found, mut defined, mut wrappers) = (BTreeMap::new(), 0, 0);
+    let (mut form, mut defined, mut wrappers) = (Form::default(), 0, 0);
     for item in &file.items {
         match item {
             syn::Item::Struct(item) if name(&item.ident) == GUARD => {
-                let private = |field: &syn::Field| matches!(field.vis, syn::Visibility::Inherited);
-                let one = match &item.fields {
-                    syn::Fields::Named(fields) => fields.named.len() == 1,
-                    syn::Fields::Unnamed(_) | syn::Fields::Unit => false,
-                };
                 let documented = item.attrs.iter().all(|attr| attr.path().is_ident("doc"));
                 let plain = documented && item.generics.params.is_empty();
-                if plain && one && item.fields.iter().all(private) {
+                let mut fields = item.fields.iter();
+                let held = match (fields.next(), fields.next()) {
+                    (Some(field), None) => field.ident.as_ref().filter(|held| {
+                        matches!(field.vis, syn::Visibility::Inherited) && name(held) == FIELD
+                    }),
+                    _ => None,
+                };
+                if let Some(held) = held.filter(|_| plain) {
                     left.remove(&at(&item.ident));
+                    form.passed.push(at(held));
                     defined += 1;
                 }
             }
             syn::Item::Fn(item) if item.sig.asyncness.is_none() => {
                 let returned = match &item.sig.output {
-                    syn::ReturnType::Type(_, returned) => match &**returned {
-                        syn::Type::Path(returned) if returned.qself.is_none() => {
-                            returned.path.get_ident()
-                        }
-                        _ => None,
-                    },
+                    syn::ReturnType::Type(_, returned) => bare(returned),
                     syn::ReturnType::Default => None,
                 };
-                let fixture = ["bind", "fixture", HELPER];
+                let returned = returned.filter(|returned| name(returned) == GUARD);
                 let wrapped = match item.block.stmts.as_slice() {
                     [Stmt::Expr(expr, None)] => built(expr),
                     _ => None,
                 };
-                let wrapped = wrapped.filter(|(_, field)| helper(field, &fixture, true));
-                if let (Some(returned), Some((built, _))) = (returned, wrapped)
+                if let (Some(returned), Some((built, held))) = (returned, wrapped)
                     && name(&item.sig.ident) == HELPER
-                    && name(returned) == GUARD
                 {
                     left.remove(&at(returned));
                     left.remove(&at(built));
+                    form.passed.extend([at(&item.sig.ident), at(held)]);
                     wrappers += 1;
                 }
                 for (guard, typed) in item.sig.inputs.iter().filter_map(lent) {
                     left.remove(&typed);
-                    found.entry(at(&item.sig.ident)).or_insert(guard);
+                    form.lent.entry(at(&item.sig.ident)).or_insert(guard);
                 }
             }
             _ => {}
         }
     }
-    if defined == 1 && wrappers == 1 && left.is_empty() {
-        found
-    } else {
-        BTreeMap::new()
+    if defined != 1 || wrappers != 1 || !left.is_empty() {
+        form.lent.clear();
     }
+    form
 }
 
 /// A guard has the form `let NAME = PATH();`, with `PATH` ending in `spawn_quiet` and `NAME` one
@@ -781,7 +781,7 @@ impl<'ast> Visit<'ast> for Scan {
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         let forward = match item.block.stmts.as_slice() {
-            [Stmt::Expr(expr, None)] => forwards(expr),
+            [Stmt::Expr(expr, None)] => helper(expr, &FIXTURE, true),
             _ => false,
         };
         let plain = item.sig.asyncness.is_none() && self.blocks == 0;
@@ -985,7 +985,8 @@ impl<'ast> Visit<'ast> for Scan {
         let token = shape(words, place, self.strict, *attribute);
         let (token, attribute) = (token.or_else(|| declared.then(|| name(ident))), *attribute);
         if let Some(token) = token {
-            let creditable = !(self.strict || self.value || attribute) && token != HELPER;
+            let named = token != HELPER && token != FIELD;
+            let creditable = !(self.strict || self.value || attribute) && named;
             self.record(ident, token, creditable);
         }
     }

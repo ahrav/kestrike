@@ -798,10 +798,10 @@ fn socket_row(case: &Path) -> Result<(), String> {
 }
 
 fn form_tree(case: &Path) -> Vec<String> {
-    let made = DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(case.join("inner"));
+    let made = ["inner", "binding"].into_iter().try_for_each(|name| {
+        let mut builder = DirBuilder::new();
+        builder.mode(0o700).recursive(true).create(case.join(name))
+    });
     let write = |name: &str| fs::write(case.join(name), rows::START_FORM);
     let written = made.and_then(|()| FORMS.into_iter().try_for_each(write));
     let credited: Vec<String> = FORMS
@@ -819,21 +819,31 @@ fn form_tree(case: &Path) -> Vec<String> {
         verdict(&scanned(case)?, &credited)
     };
     let forms = check(written);
+    let forged = "fn forged() -> super::Quiet {\n    super::Quiet {\n        _spawn_guard: OTHER.lock().unwrap(),\n    }\n}\n";
+    let nested = check(fs::write(case.join("binding/forged.rs"), forged));
+    let mut reported = vec!["binding/forged.rs:3: _spawn_guard".to_owned()];
+    let built = format!("starts no guard credits: {reported:?}");
     let others = ["inner/binding.rs", "other.rs"];
     let beside = check(others.into_iter().try_for_each(write));
-    let reported: Vec<String> = others
-        .iter()
-        .flat_map(|other| {
-            [
-                format!("{other}:10: .spawn()"),
-                format!("{other}:14: unshare"),
-            ]
-        })
-        .collect();
+    let lines = [
+        "2: _spawn_guard",
+        "4: spawn_quiet",
+        "6: _spawn_guard",
+        "10: .spawn()",
+        "14: unshare",
+    ];
+    for other in others {
+        reported.extend(lines.map(|line| format!("{other}:{line}")));
+    }
     let reported = format!("starts no guard credits: {reported:?}");
     let mut failed = Vec::new();
     if forms.is_err() {
         failed.push(format!("verdict of the two binding forms: {forms:?}"));
+    }
+    if nested.as_ref() != Err(&built) {
+        failed.push(format!(
+            "verdict of a guard type built in a source under binding/: {nested:?}"
+        ));
     }
     if beside.as_ref() != Err(&reported) {
         failed.push(format!(
