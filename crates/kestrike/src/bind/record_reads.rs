@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::binder::Trusted;
+use super::binder::{Trusted, owned};
 use super::eni::is_eni_id;
 use super::held_directory::HeldDirectory;
 use super::host::{Host, Kernel, volume_id_of};
@@ -145,7 +145,7 @@ pub fn record_reads(
             );
         }
     };
-    let trusted = |entry: &fs::Metadata| owners.admits(entry.uid()) && entry.mode() & 0o022 == 0;
+    let trusted = |entry: &fs::Metadata| owned(entry, owners);
     let held = match HeldDirectory::open(dir) {
         Ok(held) => held,
         Err(error) => {

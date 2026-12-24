@@ -424,7 +424,7 @@ pub use binder::{
     Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
     private_state_dir, shell_word,
 };
-pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
+pub(crate) use binder::{Trusted, VFIO, owned, private_canonical_outside_proc};
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 pub use held_directory::reaches_held;
 #[cfg(any(test, kestrike_lab))]

@@ -298,7 +298,7 @@ mod lock_tests;
 pub(super) mod runtime;
 #[cfg(all(test, not(loom)))]
 mod runtime_tests;
-pub(crate) mod trust;
+mod trust;
 mod words;
 #[cfg(test)]
 pub(crate) use words::ACCEPTS;

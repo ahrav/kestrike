@@ -479,6 +479,13 @@ impl Trusted {
     }
 }
 
+/// Whether `entry`, a record or the mappings file, is one that an owner
+/// `trusted` admits owns and no other user can write: the rule the
+/// directories are held to, for the file a start takes its facts from.
+pub(crate) fn owned(entry: &fs::Metadata, trusted: Trusted) -> bool {
+    trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
+}
+
 /// `PathFault` names the check an entry on the way to a state directory
 /// failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

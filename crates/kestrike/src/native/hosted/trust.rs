@@ -9,6 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub(super) use super::super::bringup::client_inventory;
+pub(super) use crate::bind::owned;
 use crate::bind::{Host, Trusted};
 
 /// The rule of trust one step holds its directories, its records and the
@@ -68,11 +69,4 @@ pub(super) fn outside_proc(host: &Host, entry: &Path) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-/// Whether `entry`, a record or the mappings file, is one that an owner
-/// `trusted` admits owns and no other user can write: the rule the
-/// directories are held to, for the file a start takes its facts from.
-pub(crate) fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
-    trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
 }
