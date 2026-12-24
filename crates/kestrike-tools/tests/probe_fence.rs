@@ -462,18 +462,20 @@ fn a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_recei
 }
 
 /// The tool reads a refusal from the output a receipt keeps, its first 4,000 code points, where
-/// the validator reads it. The stand-in writes blanks on its standard output and the row's
-/// expected text on its standard error, and exits 3. Where the text ends on the 4,000th code
-/// point the tool writes a receipt and the validator states no finding on the fence; where it
-/// ends one code point later the probe was not refused, and a judgment on the whole output
-/// would write a receipt whose kept output lacks the text.
+/// the validator reads it. The stand-in writes a filler of two-byte characters on its standard
+/// output and the row's expected text on its standard error, and exits 3. Where the text ends
+/// on the 4,000th code point the tool writes a receipt and the validator states no finding on
+/// the fence; where it ends one code point later the probe was not refused, and a judgment on
+/// the whole output would write a receipt whose kept output lacks the text. The filler holds
+/// two bytes a code point, so a cut at 4,000 bytes keeps none of the text in either run.
 #[test]
 fn a_refusal_is_read_from_the_output_a_receipt_keeps() {
     let fits = 4000 - EXPECT.len();
     let tree = tree(IDENTITY, "/bin/sh  long.sh", EXPECT);
-    let written = |blanks: usize| {
-        let script = format!("printf '%{blanks}s' ''\nprintf '{EXPECT}' >&2\nexit 3\n");
-        fs::write(tree.0.join("long.sh"), script).expect("the stand-in is written");
+    let script = format!("/bin/cat filler\nprintf '{EXPECT}' >&2\nexit 3\n");
+    stand_in(&tree.0, "long.sh", &script);
+    let written = |filled: usize| {
+        fs::write(tree.0.join("filler"), "\u{e9}".repeat(filled)).expect("the filler is written");
     };
     written(fits);
     assert_eq!(probed(&tree.0, FENCE).status.code(), Some(0));
