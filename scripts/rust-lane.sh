@@ -108,7 +108,7 @@ while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EV
 # path. The guard runs before the default summary path and `mkdir -p`. `%q` keeps the refusal on one line.
 guarded=
 case ${1:-} in
-  kani | genmc | miri | sweep | toolchains) guarded=$1 ;;
+  kani | genmc | miri | sweep | toolchains | asan | qemu) guarded=$1 ;;
   summary)
     case ${2:-} in
       '' | *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) guarded=summary ;;
@@ -1380,6 +1380,10 @@ ASAN_RUN_MINUTES=119
 # installs.
 asan() {
   local sysroot runtime llvm symbolizer version envelope archive sanitized failover storage
+  rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
+    "$EVIDENCE"/{replay.txt,run.txt,report.json,build.txt,build-net.txt,build-failover.txt,build-storage.txt} \
+    "$EVIDENCE"/{pkg-config.txt,measure.txt,native.txt,native-lineage.txt} \
+    "$EVIDENCE"/{native-archives.txt,native-configure.txt,native-archive-rows.txt}
   [ "$(uname -m)" = x86_64 ] || fail "the ASan lane needs a native x86-64 host, not $(uname -m)"
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
@@ -1424,7 +1428,7 @@ asan() {
   envelope=$(bash scripts/tool.sh qualified-envelope asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
     --target "$ASAN_TARGET" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
-    --archives "$NATIVE_ARCHIVES" --lineage "$NATIVE_LINEAGE" --runtime "$runtime" --rustc "$(rustc "+$NIGHTLY" --version)" --llvm "$llvm" \
+    --archives "$NATIVE_ARCHIVES" --archive-rows "$EVIDENCE/native-archive-rows.txt" --archive-rows-sha256 "$SPDK_SYS_ARCHIVES" --lineage "$NATIVE_LINEAGE" --runtime "$runtime" --rustc "$(rustc "+$NIGHTLY" --version)" --llvm "$llvm" \
     --build-minutes "$ASAN_BUILD_MINUTES" --run-minutes "$ASAN_RUN_MINUTES") \
     || fail "the qualified envelope was refused"
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
@@ -1686,7 +1690,8 @@ guest_inputs() {
 # disposable QEMU guest the tool guest-binder (scripts/tool.sh) starts from the provisioned
 # inputs. The lane builds the kestrike library tests at this revision
 # against the portable install the artifact reference names (its install
-# record and archives must be the ones the reference names), with its
+# record and archives must be the ones the reference names, and its archive
+# rows the ones a reference with `archives_sha256` digests), with its
 # rustflags, appends that executable to the provisioned initrd as a newc
 # archive at GUEST_EXECUTABLE, and the guest runs it; the envelope binds the
 # executable's and the combined initrd's digests, and the verifier requires
@@ -1695,26 +1700,34 @@ guest_inputs() {
 # console is the run output the qemu cfg judges, and the harness's
 # guest.json joins the receipt.
 qemu() {
-  local code=0 record install executable overlay initrd envelope size
+  local code=0 record install executable overlay initrd envelope size bound reference refused
   rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
-    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json}
+    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt}
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   guest_inputs
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
-  install=$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" install) \
+  unset -v QEMU_REFERENCE
+  trap '[ -z "${QEMU_REFERENCE-}" ] || rm -rf "$QEMU_REFERENCE"' EXIT
+  QEMU_REFERENCE=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/guest-reference.XXXXXX") \
+    || fail "mktemp could not make the directory for the lane's copy of the artifact reference"
+  reference=$QEMU_REFERENCE/artifact-reference.json
+  cat -- "$GUEST_ARTIFACT" > "$reference" || fail "copying the artifact reference $GUEST_ARTIFACT failed"
+  install=$(bash scripts/tool.sh json-field "$reference" install) \
     || fail "the artifact reference $GUEST_ARTIFACT names no install"
   export SPDK_PKG_CONFIG_PATH=$install/lib/pkgconfig
   pins
   native_identity
-  [ "$(basename "$NATIVE_RECORD")" = "$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" generated)" ] \
+  [ "$(basename "$NATIVE_RECORD")" = "$(bash scripts/tool.sh json-field "$reference" generated)" ] \
     || fail "the artifact's install selects $NATIVE_RECORD, not the install record its reference names"
-  [ "$NATIVE_ARCHIVES" = "$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" archives)" ] \
+  [ "$NATIVE_ARCHIVES" = "$(bash scripts/tool.sh json-field "$reference" archives)" ] \
     || fail "the artifact's install holds archives $NATIVE_ARCHIVES, not the archives its reference names"
+  bound=$(bash scripts/tool.sh lane-read artifact-rows "$reference" "$EVIDENCE/native-archive-rows.txt" "$SPDK_SYS_ARCHIVES") \
+    || fail "the artifact reference's archives_sha256 was refused: ${bound//"$reference"/"$GUEST_ARTIFACT"}"
   target_dir qemu
   unset CARGO_ENCODED_RUSTFLAGS
-  RUSTFLAGS=$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" rustflags)
+  RUSTFLAGS=$(bash scripts/tool.sh json-field "$reference" rustflags)
   export RUSTFLAGS
-  printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS" \
+  printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS" "$bound" \
     "- guest inputs $KESTRIKE_GUEST_INPUTS; accel $GUEST_ACCEL; memory $GUEST_MEMORY_MIB MiB; cpus $GUEST_CPUS; backing $GUEST_BACKING_MIB MiB" \
     > "$EVIDENCE/pins.txt"
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib)
@@ -1734,12 +1747,14 @@ qemu() {
     (cd "$overlay" && find usr | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible -R 0:0); } > "$initrd" \
     || fail "appending the test executable to the guest initrd failed"
   rm -rf "$overlay"
-  envelope=$(bash scripts/tool.sh qualified-envelope qemu --artifact "$GUEST_ARTIFACT" --compilers "$NATIVE_COMPILERS" \
+  envelope=$(bash scripts/tool.sh qualified-envelope qemu --artifact "$reference" --archive-rows "$EVIDENCE/native-archive-rows.txt" --archive-rows-sha256 "$SPDK_SYS_ARCHIVES" --compilers "$NATIVE_COMPILERS" \
     --configure "$NATIVE_CONFIGURE" --lineage "$NATIVE_LINEAGE" --host-kernel "$(uname -r)" --host-machine "$(uname -m)" --runner "${RUNNER_NAME:-local}" \
     --cpus "$GUEST_CPUS" --memory-mib "$GUEST_MEMORY_MIB" --backing-mib "$GUEST_BACKING_MIB" \
     --accel "$GUEST_ACCEL" --inputs "$KESTRIKE_GUEST_INPUTS" --executable "$executable" --initrd "$initrd" \
     --handshake-minutes "$QEMU_HANDSHAKE_MINUTES" --run-minutes "$QEMU_RUN_MINUTES" 2> "$EVIDENCE/envelope.txt") \
-    || fail "the qualified envelope was refused: $(cat "$EVIDENCE/envelope.txt")"
+    || { refused=$(cat "$EVIDENCE/envelope.txt"); fail "the qualified envelope was refused: ${refused//"$reference"/"$GUEST_ARTIFACT"}"; }
+  rm -rf "$QEMU_REFERENCE"
+  trap - EXIT
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
   [[ $GUEST_QEMU == */* ]] || GUEST_QEMU=$(command -v -- "$GUEST_QEMU") \
     || fail "the guest input KESTRIKE_GUEST_QEMU names no program on PATH"
@@ -2200,13 +2215,17 @@ kani() {
   [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)${stopped:+ ($stopped)}"
 }
 
-# Runs the named harnesses once without the declaration's CBMC arguments and once under them, each with every check
-# exported, records both commands and exit codes, and has the judge compare the two runs. The judge reads
-# compare-without.argv and compare-with.argv, so each record and its run share one array. A harness joins the
-# declaration's `compared` list after this lane passes for it. The tool states each arm's end in compare-<arm>.end.
-# When the supervisor returns 137, `lane-read killed` uses the end file to distinguish the command's own exit 137
-# from SIGKILL of the command or supervisor.
-# Exit codes 125, 129, 130, 137 and 143 end the comparison loop.
+# Runs the named harnesses once without the declaration's CBMC arguments and, where the status `deadline` returns for
+# that run is outside 125, 129, 130, 137 and 143, once under them, each with --export-json for every check. It records
+# the command and that status of each run it starts in compare-<arm>.argv and compare-<arm>.exit. The status can come
+# from the supervisor with no command started, as 125 where it cannot create the end file. It then runs the judge,
+# which checks each run's records in order, the run without the arguments first,
+# and compares the two exports only where both records pass.
+# The judge reads compare-without.argv and compare-with.argv, so each record and its run share one array. A harness
+# joins the declaration's `compared` list after this lane passes for it.
+# The supervisor creates compare-<arm>.end ahead of the command's start and writes the command's end to it once it
+# reaps the command. When the supervisor returns 137, `lane-read killed` reports what that file states; an unreadable
+# file leaves unknown which of the command and the supervisor SIGKILL ended.
 kani_compare() {
   local root jobs cbmc arm argv code name log report reason
   local -a stale

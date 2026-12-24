@@ -377,7 +377,7 @@ pub(super) fn git(top: &Path, words: &[&str]) -> Result<Vec<u8>, String> {
 /// `committed` makes `top` a repository whose one commit holds the files that stand in it, on the
 /// branch `replay` and under the name `origin/main`. The repository names its objects by SHA-1
 /// and starts from an empty template.
-fn committed(top: &Path) -> Result<(), String> {
+pub(super) fn committed(top: &Path) -> Result<(), String> {
     for words in [
         &[
             "init",
