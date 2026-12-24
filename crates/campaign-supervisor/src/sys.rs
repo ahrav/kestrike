@@ -1168,6 +1168,7 @@ pub(crate) fn reap_group(group: u32) -> io::Result<bool> {
 /// `InvalidData` if the listing omits the calling process.
 pub(crate) fn group_members(group: u32, leader: u32) -> io::Result<Vec<u32>> {
     let group = group_id(group)?;
+    kept_threads::descriptor::check_proc()?;
     let proc = open_dir_nofollow(c"/proc")?;
     let own = std::process::id();
     let (mut members, mut listed) = (Vec::new(), false);
@@ -5244,8 +5245,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_group_listing_that_omits_the_calling_process_is_refused() {
-        const ID: &str = "sys::tests::a_group_listing_that_omits_the_calling_process_is_refused";
+    fn a_group_listing_that_omits_the_caller_or_fails_the_check_of_proc_is_refused() {
+        const ID: &str = "sys::tests::\
+            a_group_listing_that_omits_the_caller_or_fails_the_check_of_proc_is_refused";
         let _processes = processes();
         if !enters(ID) {
             return;
@@ -5257,6 +5259,9 @@ pub(crate) mod tests {
         answered(libc::SYS_getdents64, |_| Some(0));
         let refused = super::group_members(own, 0).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        proc_root_open_is_refused();
+        let refused = super::group_members(own, 0).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
     }
 
     #[test]
