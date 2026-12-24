@@ -515,7 +515,7 @@ pub(super) fn placed(limit: u32) -> Result<(), StartError> {
     Err(StartError::stage(Stage::Thread, cause, release, Vec::new()))
 }
 
-/// The process's native rig: [`public`] over the native stages, the running host's platform and the parking supervisor, built on the polling thread once that thread is [`placed`] on a CPU the native environment can name. The stages are the client program's, [`native_stages`](super::native_stages), in the form that keeps the environment's native log: their environment stage runs on the polling thread under the start's lock and with its arena mapped, while the starter waits on that thread with no bound, so it is to wait on no reader of standard error. The public start watches nothing, so the kept log ends with the stages and no line of it is written.
+/// The process's native rig: [`public`] over the native stages, the running host's platform and the parking supervisor, built on the polling thread once that thread is [`placed`] on a CPU the native environment can name. The stages are the client program's, [`native_stages`](super::native_stages), in the form that keeps the environment's native log: their environment stage echoes none of it, and the client program writes it with its last lines. The public start watches nothing, so the kept log ends with the stages and no line of it is written.
 pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatform>, StartError> {
     placed(sys::RTE_MAX_LCORE)?;
     let supervisor = Arc::new(super::Parked);

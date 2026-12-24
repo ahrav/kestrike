@@ -4,8 +4,12 @@
 //! environment init (which initializes DPDK's EAL), then DPDK's timer
 //! subsystem, and checks that the calling thread runs as the configured
 //! core. The native log of initialization, which carries each device
-//! driver's probe report, is captured and kept, then written to standard
-//! error, or handed to a caller that keeps it in place of that write. [`Environment::finish`] refuses while a registration made through
+//! driver's probe report, is captured and kept, then echoed to the stream
+//! the native libraries log to, or handed to a caller that keeps it in
+//! place of that echo. The first pre-init hook sets up that stream's
+//! destination (the `log` module beside this one), which takes a line
+//! without a wait, so no native call of an initialization and no later one
+//! writes a log line to the process's error stream on its own thread. [`Environment::finish`] refuses while a registration made through
 //! the environment is live, then finalizes the timers and the environment
 //! under the caller's watchdog. A refusal returns the live environment; a
 //! watchdog expiry after the timer finalizer returns a [`Contained`] value
@@ -27,10 +31,12 @@ use spdk_sys as sys;
 
 use super::watchdog::{Disarm, Watchdog};
 
-/// Runs before SPDK's environment init, in order. Mempool ops register here,
-/// before any pool exists, because a pool resolves its ops by name when it is
-/// created and cannot change them afterward.
-const PRE_INIT: &[fn() -> Result<(), i32>] = &[super::mempool::register];
+/// Runs before SPDK's environment init, in order. The native log's
+/// destination is set up first, ahead of every native call that can log.
+/// Mempool ops register next, before any pool exists, because a pool
+/// resolves its ops by name when it is created and cannot change them
+/// afterward.
+const PRE_INIT: &[fn() -> Result<(), i32>] = &[super::log::install, super::mempool::register];
 
 /// A PCI address, `domain:bus:device.function`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,9 +258,8 @@ trait EnvSteps {
     /// call, and the reservation that set [`latch`](Self::latch) admitted
     /// this init.
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String);
-    /// Writes `log`, the native log an init returned, to the process's
-    /// error stream. The write waits on that stream's reader without
-    /// bound.
+    /// Echoes `log`, the native log an init returned, to the stream the
+    /// native libraries log to.
     fn replay(&mut self, log: &str);
     /// Runs DPDK's timer subsystem init and returns its result.
     ///
@@ -343,8 +348,11 @@ unsafe extern "C" {
     fn __fpending(stream: *mut libc::FILE) -> libc::size_t;
 }
 
-/// In test and measure builds, `held_stream` returns null before the shim opens its DPDK log stream and returns that stream afterward. The stream stays open for the rest of the process. Other builds return null unconditionally.
+/// The stream a capture restores as DPDK's log stream and an echo writes to: the stream of the native log's destination, once the environment's initialization has set it up. In test and measure builds with no destination, `held_stream` returns the shim's DPDK log stream once a hold has opened it, which stays open for the rest of the process. It returns null where neither stands.
 fn held_stream() -> *mut sys::FILE {
+    if let Some(stream) = super::log::stream() {
+        return stream;
+    }
     #[cfg(any(test, feature = "measure"))]
     // SAFETY: the call reads the shim's own state under the shim's lock.
     return unsafe { sys::spdk_sys_log_stream() };
@@ -352,12 +360,12 @@ fn held_stream() -> *mut sys::FILE {
     std::ptr::null_mut()
 }
 
-/// `RestoreLog`'s drop makes the shim's stream DPDK's log stream again, or standard error where the shim has opened none, unwinding included.
+/// `RestoreLog`'s drop makes the stream [`held_stream`] returns DPDK's log stream again, or standard error where it returns none, unwinding included.
 struct RestoreLog;
 
 impl Drop for RestoreLog {
     fn drop(&mut self) {
-        // SAFETY: A null stream selects standard error. The shim's stream stays open for the rest of the process.
+        // SAFETY: A null stream selects standard error. The destination's stream and the shim's stay open for the rest of the process.
         unsafe { sys::rte_openlog_stream(held_stream()) };
     }
 }
@@ -429,7 +437,9 @@ pub(crate) unsafe fn release_capture_cell() {
 }
 
 /// Runs `f` with DPDK's log written to memory, and returns its result and
-/// the log written meanwhile, by any thread. Captures run one at a time,
+/// the log written meanwhile, by any thread. Once the shim's log callback
+/// is installed, an SPDK line outside a hold follows DPDK's stream and
+/// lands in the capture as well. Captures run one at a time,
 /// each rewinding the one process-wide stream, so its buffer stays as large
 /// as the largest capture. When the stream failed to open, `f` runs with
 /// DPDK's log unchanged and the returned log is empty.
@@ -465,7 +475,7 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
     (out, log)
 }
 
-/// `echo` writes each line of `log` to the shim's stream under the stream's lock. When `held_stream` returns null, `echo` writes `log` to standard error in parts of at most `PIPE_BUF` bytes, holds the C `stderr` lock across those writes, and ends at the first part that fails. Other threads using that lock write before or after the entire sequence.
+/// `echo` writes each line of `log` to the stream [`held_stream`] returns, under the stream's lock. When `held_stream` returns null, `echo` writes `log` to standard error in parts of at most `PIPE_BUF` bytes, holds the C `stderr` lock across those writes, and ends at the first part that fails. Other threads using that lock write before or after the entire sequence.
 /// `echo` drops a write's error: a failed write leaves the echo incomplete, and each caller keeps the captured log and acts on the native call's result.
 pub(crate) fn echo(log: &str) {
     let stream = held_stream().cast::<libc::FILE>();
@@ -483,7 +493,7 @@ pub(crate) fn echo(log: &str) {
         unsafe { funlockfile(stderr) };
         return;
     }
-    // SAFETY: The shim must keep `stream` open through `funlockfile`. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
+    // SAFETY: The stream stays open for the rest of the process. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
     unsafe {
         flockfile(stream);
         // The added newline separates pending output from the echo's first line.
@@ -545,9 +555,9 @@ impl Environment {
     /// [`reserve`](Self::reserve) ahead of what it acquired before this
     /// call. The call takes the reservation out of its slot and spends it
     /// once the configuration checks pass. `kept`, where the caller gives
-    /// one, gets the init's native log in place of its write to standard
-    /// error, whatever the init returned, so a caller that holds locks and
-    /// mapped memory waits on no reader of that stream here.
+    /// one, gets the init's native log in place of its echo, whatever the
+    /// init returned: such a caller writes that log itself, where its own
+    /// rule for its lines puts it.
     ///
     /// # Errors
     ///
@@ -574,9 +584,9 @@ impl Environment {
     /// The steps run in order: pre-init, environment init, timer init, core
     /// identity. A timer failure finalizes the environment, and a wrong
     /// core finalizes the timers and then the environment. Behind the
-    /// environment init, whatever it returned, its native log is replayed
-    /// on the error stream, or appended to `kept` where the caller gives
-    /// one, with no replay.
+    /// environment init, whatever it returned, its native log is echoed to
+    /// the stream the native libraries log to, or appended to `kept` where
+    /// the caller gives one, with no echo.
     fn initialize_with(
         config: &EnvConfig<'_>,
         steps: &mut impl EnvSteps,

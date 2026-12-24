@@ -105,12 +105,12 @@ static bool closed(bool *hold)
 	return refused;
 }
 
-static void printed(const char *text, size_t len)
+static void printed(FILE *out, const char *text, size_t len)
 {
 	while (len > 0) {
 		size_t part = len < PIPE_BUF ? len : PIPE_BUF;
 
-		if (fwrite(text, 1, part, stderr) != part) {
+		if (fwrite(text, 1, part, out) != part) {
 			return;
 		}
 		text += part;
@@ -157,6 +157,7 @@ static void logged(int level, const char *file, const int line, const char *func
 	size_t prefix, kept, size = 0;
 	bool cut = false;
 	bool hold;
+	FILE *own;
 
 	if (level < SPDK_LOG_ERROR || level > SPDK_LOG_DEBUG || level > spdk_log_get_print_level()) {
 		return;
@@ -172,6 +173,7 @@ static void logged(int level, const char *file, const int line, const char *func
 	}
 	pthread_mutex_lock(&held_lock);
 	hold = holding;
+	own = dpdk_stream;
 	if (hold) {
 		if (cut) {
 			text[kept - 1] = '\n';
@@ -180,15 +182,27 @@ static void logged(int level, const char *file, const int line, const char *func
 	}
 	pthread_mutex_unlock(&held_lock);
 	if (!hold) {
+		/*
+		 * An unheld line goes to the stream a caller gave DPDK's log. Where DPDK
+		 * logs to the shim's own stream or to none, it goes to standard error.
+		 */
+		FILE *out = rte_log_get_stream();
+
+		if (out == own) {
+			out = stderr;
+		}
 		if (cut && whole == NULL) {
 			text[kept - 1] = '\n';
 		}
-		flockfile(stderr);
-		printed(text, kept);
+		flockfile(out);
+		printed(out, text, kept);
 		if (whole != NULL) {
-			printed(whole + (kept - prefix), size - (kept - prefix));
+			printed(out, whole + (kept - prefix), size - (kept - prefix));
 		}
-		funlockfile(stderr);
+		if (out != stderr) {
+			fflush(out);
+		}
+		funlockfile(out);
 	}
 	free(whole);
 }
@@ -211,7 +225,7 @@ static ssize_t wrote_dpdk(void *cookie, const char *text, size_t size)
 	pthread_mutex_unlock(&held_lock);
 	if (!hold) {
 		flockfile(stderr);
-		printed(text, size);
+		printed(stderr, text, size);
 		funlockfile(stderr);
 	}
 	return (ssize_t)size;

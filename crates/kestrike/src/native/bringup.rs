@@ -677,8 +677,8 @@ pub(crate) struct Native {
 impl Native {
     /// The native calls for a start that writes the environment's native
     /// log itself, behind its release, and takes it through
-    /// [`Stages::native_log`]: its environment stage waits on no reader of
-    /// standard error while the start holds its arena and its locks.
+    /// [`Stages::native_log`]: its environment stage echoes none of that
+    /// log, so the start's own rule for its lines decides where it stands.
     pub(crate) fn keeping_log() -> Self {
         Self {
             log: Some(String::new()),

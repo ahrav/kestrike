@@ -63,6 +63,15 @@
 //!   [`ignore_write_signals`] sets ignored the three signals a write to a
 //!   descriptor can be answered with, whose default actions end or stop the
 //!   process with its custody held.
+//! - The native libraries' log lines go to one destination from ahead of
+//!   the environment's first native call on, for the life of the process:
+//!   one stream that SPDK and DPDK both log to, in front of a [`Handoff`]
+//!   over a duplicate of descriptor 2. The stream takes a line without a
+//!   wait, or drops it and counts it in its place, so no thread that polls
+//!   a port and no step of a start writes a native log line to the error
+//!   stream itself. The environment's first pre-init hook sets the
+//!   destination up, and a start that cannot set it up is refused
+//!   ([`EnvError::PreInit`]).
 //! - Memory falls in three accounts:
 //!   - The engine budget holds the Rust heap state that [`PacketMempool`]'s
 //!     constructors, [`Wire::new`] and [`Burst::over`] retain:
@@ -165,6 +174,7 @@ mod handoff;
 pub mod hosted;
 #[cfg(test)]
 mod hosted_tests;
+mod log;
 #[cfg(test)]
 mod log_tests;
 mod mempool;
