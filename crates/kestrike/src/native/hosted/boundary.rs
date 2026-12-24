@@ -22,16 +22,17 @@ mod tables;
 mod verification {
     //! The proofs of the boundary's checks, each over every value of the words and the address a C caller can pass.
     //!
-    //! `one_size_and_one_version_are_admitted_the_library_s_own` holds the head words' check and the counters' size check to equalities: the library's own pair is admitted, and any two admitted pairs are one pair. `an_enumerator_word_numbers_one_member_or_nothing_and_zero_numbers_nothing` holds the three enumerations a caller passes in, both ways: a word that numbers a member is that member's own number, every member's number names it, zero numbers nothing, and a presence member is never zero. `a_list_is_read_from_a_placed_pointer_within_its_cap_and_an_empty_one_from_any` holds the count a list is read with: zero for a count of zero at any address, the stated count where it is within the cap and the address is neither null nor off the element's alignment, and no read otherwise. It is proved at four element types, one of each alignment the boundary passes a pointer at: a byte's one, a peer's two, a pool's four and a client's eight; the out-records and the configuration record stand on four or on eight. No other instance is proved.
+    //! `one_size_and_one_version_are_admitted_the_library_s_own` holds the head words' check and the counters' size check to equalities: the library's own pair is admitted, and any two admitted pairs are one pair. `an_enumerator_word_numbers_one_member_or_nothing_and_zero_numbers_nothing` holds the four enumerations a caller passes in, both ways: a word that numbers a member is that member's own number, every member's number names it, zero numbers nothing, and a presence member is never zero. `a_list_is_read_from_a_placed_pointer_within_its_cap_and_an_empty_one_from_any` holds the count a list is read with: zero for a count of zero at any address, the stated count where it is within the cap and the address is neither null nor off the element's alignment, and no read otherwise. It is proved at four element types, one of each alignment the boundary passes a pointer at: a byte's one, a peer's two, a pool's four and a client's eight; the out-records and the configuration record stand on four or on eight. No other instance is proved.
     //!
     //! Each of these three harnesses holds a cover on each branch its assertions guard, the admitted ones among them, so a passing run shows that each assertion ran.
     //!
-    //! Bounds of the checks' three proofs: no unwinding bound is set. Each check is a function of at most three words, and the proofs hold two loops, each over a fixed list of an enumeration's members, six pool kinds and two page sizes, which the solver unwinds whole. The proofs read no memory behind an address: the reads the checks admit are the interpreter lane's cases.
+    //! Bounds of the checks' three proofs: no unwinding bound is set. Each check is a function of at most three words, and the proofs hold three loops, each over a fixed list of an enumeration's members, six pool kinds, two page sizes and one key function, which the solver unwinds whole. The proofs read no memory behind an address: the reads the checks admit are the interpreter lane's cases.
     //!
     //! The proofs of the token tables run a history against a shadow model. `a_loan_s_token_names_its_loan_until_it_is_spent_and_nothing_after` holds a handle's loans: a loan is held in a free place under a generation that is never zero and that no earlier loan of the place carried; a token takes its loan out, puts it back and spends it exactly while it names the place's own generation, a loan that is out is neither taken out nor spent again, and a spent token names nothing, also once its place holds a later loan. `a_kept_value_is_released_once_by_its_own_ticket_and_by_no_other` holds the kept completions: a value is kept in the empty place of its ticket's entry, is handed back for an entry outside the table or a place that holds one, and is released once, by the generation it was kept under and by no other. Each of the two holds covers of the histories its property turns on, and not of each asserted branch: for the loans, that a place held a second loan under a later generation, that a spent token was tried on that later loan, that a token which differs from a held loan's in its high half alone was tried, and that a spent token's `back` met its place's later loan while that loan was out; for the kept values, that a ticket of another generation released nothing kept and that a second value was handed back for a place that held one. The two run one thread over a table's own steps: the lookup of a runtime's and of a handle's token ahead of a table is the lifecycle calls', held by their cases, and what a second call meets while a loan is out under the tables' lock is the request cases'. Each builds its table through the table's one constructor, which returns the allocator's refusal, and a run in which that gives no table ends there; the covers witness histories behind a table that was built, and the refusal itself is the cases'.
     //!
     //! Bounds of the two: two places; [`LOAN_STEPS`] symbolic steps for the loans and [`STEPS`] for the kept values, each harness at an unwinding of its steps plus one; a token's slot and a ticket's entry range one past the table, since a wider index names no place, and a generation over every value of its 64 bits, so a history reaches a place's second loan, a stale token of its first and a token whose low half alone is a held loan's. The loans' fifth step lets a spent token's `back` meet its place's later loan while that loan is out, which four steps reach only while the later loan is held. The record array the loans stand on has proofs of its own, of its generations and its retirement; a loan's place is not retired within these bounds. Six checks of each of the two read unreachable, each an overflow check inside the standard library's own code (a vector's growth, the allocator's, a pointer's alignment test, an absolute difference and a format's arguments) and none an assertion of a harness.
 
+    use super::super::KeyFunction;
     use super::abi::{self, Client, Config, CountersRecord, Peer, Pool, VERSION};
     use super::checks::{counted, head_words, placed, sized};
     use super::tables::{Kept, Loans};
@@ -75,6 +76,9 @@ mod verification {
         if let Some(allowed) = abi::no_iommu_of(word) {
             assert!(abi::no_iommu(allowed) == word && word != 0);
         }
+        if let Some(function) = abi::key_function_of(word) {
+            assert!(abi::key_function(function) == word && word != 0);
+        }
         for kind in PoolKind::ALL {
             assert!(abi::pool_kind_of(abi::pool_kind(kind)) == Some(kind));
         }
@@ -85,12 +89,23 @@ mod verification {
             }
             assert!(abi::page_of(abi::page(size)) == Some(size));
         }
+        for function in [KeyFunction::KeyNumber] {
+            // Names every key function with no catch-all arm, so a later member stops the proof's build until the list above holds it.
+            match function {
+                KeyFunction::KeyNumber => {}
+            }
+            assert!(abi::key_function_of(abi::key_function(function)) == Some(function));
+        }
         let present: bool = kani::any();
         assert!(abi::no_iommu_of(abi::no_iommu(present)) == Some(present));
         assert!(abi::presence(present) != 0 && abi::presence(present) != abi::presence(!present));
         kani::cover!(abi::pool_kind_of(word).is_some(), "a word numbers a kind");
         kani::cover!(abi::page_of(word).is_some(), "a word numbers a page size");
         kani::cover!(abi::no_iommu_of(word).is_some(), "a word numbers a stand");
+        kani::cover!(
+            abi::key_function_of(word).is_some(),
+            "a word numbers a key function"
+        );
         kani::cover!(present, "a value is present");
         kani::cover!(!present, "a value is absent");
         kani::cover!(abi::pool_kind_of(word).is_none(), "a word numbers no kind");
@@ -289,13 +304,13 @@ mod verification {
 
 pub use abi::{
     ABSENT, CANCEL_ENDED, CANCEL_NOTHING, Client, Completion, Config, CountersRecord, HandleToken,
-    LIST_CAP, LendResult, LoanToken, OK, PANICKED, PATH_CAP, PRESENT, Peer, Pool, Put, REFUSED,
-    RuntimeToken, START_CONFIG_RECORD, START_STARTED, Slot, StartResult, StopReport, SubmitResult,
-    TAKEN_DONE, TAKEN_GONE, TAKEN_PENDING, Taken, Ticket, VERSION, cancelled, cause, no_iommu,
-    no_iommu_of, outcome, page, page_of, pool_kind, pool_kind_of, presence, release_stage,
-    start_error, taken,
+    LIST_CAP, LendResult, LoanToken, OK, PANICKED, PATH_CAP, PRESENT, Peer, PeerRow, Pool, Put,
+    REFUSED, RuntimeToken, START_CONFIG_RECORD, START_STARTED, Slot, StartResult, StopReport,
+    SubmitResult, TAKEN_DONE, TAKEN_GONE, TAKEN_PENDING, Taken, Ticket, VERSION, admitted,
+    cancelled, cause, key_function, key_function_of, no_iommu, no_iommu_of, outcome, page, page_of,
+    pool_kind, pool_kind_of, presence, release_stage, session_state, start_error, taken,
 };
-pub use calls::{Guarded, counters, guarded, handle, now_us, start, stop, version};
+pub use calls::{Guarded, counters, counters_peers, guarded, handle, now_us, start, stop, version};
 pub use requests::{
     cancel, completion_release, get, invalidate, lend, lent_put, lent_release, lent_write, take,
     wait,

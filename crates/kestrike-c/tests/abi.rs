@@ -43,10 +43,12 @@ use std::sync::OnceLock;
 
 use kestrike::native::hosted::boundary;
 use kestrike::native::hosted::{
-    ConfigError as Field, Failure, Outcome, Refusal, Stage, StageRefusal, StartError,
+    ConfigError as Field, Failure, KeyFunction, Outcome, Refusal, Stage, StageRefusal, StartError,
 };
 use kestrike::native::{ReleaseReport, ReleaseStage, Stage as Up};
-use kestrike::net::{EndpointConfigError, FetchConfig, FetchLadderError, PacketPoolError};
+use kestrike::net::{
+    EndpointConfigError, FetchConfig, FetchLadderError, PacketPoolError, SessionState,
+};
 use kestrike::storage::{BufferConfigError, EngineBudgetExceeded, HugepageSize, PoolKind};
 use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
 
@@ -151,7 +153,7 @@ fn rust() -> (Vec<Row>, Structs) {
         recovery_us teardown_us engine_bytes idle_sleep_us backoff_ceiling_us silence_floor_us
         pools_count nodes_count peers_count hugepage_dir_len mappings_len clients_count
         slots_count page reserve descriptors no_iommu principal key_epoch entries metadata_cap
-        body_cap port);
+        body_cap key_function port);
     record!(rows, "kestrike_runtime_token", boundary::RuntimeToken: slot generation);
     record!(rows, "kestrike_handle_token", boundary::HandleToken: slot generation);
     record!(rows, "kestrike_start_result", boundary::StartResult: runtime);
@@ -163,7 +165,10 @@ fn rust() -> (Vec<Row>, Structs) {
         fetch_missing fetch_pressure fetch_failed fetch_incomplete fetch_timed_out
         fetch_cancelled fetch_session_ended fetch_gets_per_datagram fetch_first_send_us
         fetch_first_sends refusals_no_session refusals_receive_pressure
-        refusals_request_pressure refusals_unrouted fetch_present refusals_present);
+        refusals_request_pressure refusals_unrouted strangers fetch_present refusals_present);
+    record!(rows, "kestrike_peer_row", boundary::PeerRow:
+        activations tenure_generation slot admitted fault_present fault state active_present
+        shard tenure_epoch owner_nonce tenure_host);
     record!(rows, "kestrike_ticket", boundary::Ticket: entry generation);
     record!(rows, "kestrike_loan_token", boundary::LoanToken: slot generation);
     record!(rows, "kestrike_submit_result", boundary::SubmitResult:
@@ -306,10 +311,11 @@ fn names(structs: &Structs) -> Structs {
 
 /// The committed list of the names the shipped library defines as dynamic
 /// symbols: the settled list, in the order of their bytes.
-const EXPORTS: [&str; 16] = [
+const EXPORTS: [&str; 17] = [
     "kestrike_cancel",
     "kestrike_completion_release",
     "kestrike_counters",
+    "kestrike_counters_peers",
     "kestrike_get",
     "kestrike_handle",
     "kestrike_invalidate",
@@ -484,7 +490,7 @@ macro_rules! values {
 /// no enumeration holds it. The rows of [`LITERAL`] stand on their literals
 /// and the two compilers.
 const VALUES: &[Value] = values! {
-    KESTRIKE_ABI_VERSION = 1, boundary::VERSION;
+    KESTRIKE_ABI_VERSION = 2, boundary::VERSION;
     KESTRIKE_OK = 0, boundary::OK;
     KESTRIKE_REFUSED = 1, boundary::REFUSED;
     KESTRIKE_PANICKED = 2, boundary::PANICKED;
@@ -586,6 +592,7 @@ const VALUES: &[Value] = values! {
     KESTRIKE_PAGE_1G = 2, boundary::page(HugepageSize::OneGiB);
     KESTRIKE_NO_IOMMU_REFUSED = 1, boundary::no_iommu(false);
     KESTRIKE_NO_IOMMU_ALLOWED = 2, boundary::no_iommu(true);
+    KESTRIKE_KEY_FUNCTION_KEY_NUMBER = 1, boundary::key_function(KeyFunction::KeyNumber);
     KESTRIKE_LIST_CAP = 65535, boundary::LIST_CAP;
     KESTRIKE_PATH_CAP = 4096, boundary::PATH_CAP;
     KESTRIKE_KEY_LEN = 32;
@@ -593,6 +600,12 @@ const VALUES: &[Value] = values! {
     KESTRIKE_FETCH_RETRY_US_DEFAULT = 3000, FetchConfig::DEFAULT_RETRY_US;
     KESTRIKE_FETCH_ATTEMPTS_MIN = 3, FetchConfig::MIN_ATTEMPTS;
     KESTRIKE_FETCH_ATTEMPTS_DEFAULT = 30, FetchConfig::DEFAULT_ATTEMPTS;
+    KESTRIKE_PEER_UNADMITTED = 1, boundary::admitted(false);
+    KESTRIKE_PEER_ADMITTED = 2, boundary::admitted(true);
+    KESTRIKE_SESSION_IDLE = 1, boundary::session_state(SessionState::Idle);
+    KESTRIKE_SESSION_OPENING = 2, boundary::session_state(SessionState::Opening);
+    KESTRIKE_SESSION_ACTIVE = 3, boundary::session_state(SessionState::Active);
+    KESTRIKE_SESSION_FAILED = 4, boundary::session_state(SessionState::Failed);
 };
 
 /// The name of the table's one number, the interface's generation: the
@@ -634,10 +647,11 @@ const fn every_member_has_its_reading(outcome: Outcome, cause: Refusal) {
 /// The table's rows of the calls: for each name of [`EXPORTS`], in its
 /// order, the result's type, the name and each parameter's type in order,
 /// as the header spells them.
-const CALLS: [&str; 16] = [
+const CALLS: [&str; 17] = [
     "int32_t kestrike_cancel(kestrike_handle_token, kestrike_ticket, uint32_t *)",
     "int32_t kestrike_completion_release(kestrike_handle_token, kestrike_ticket)",
     "int32_t kestrike_counters(kestrike_handle_token, uint32_t, kestrike_counters_record *)",
+    "int32_t kestrike_counters_peers(kestrike_handle_token, uint32_t, kestrike_peer_row *, uint32_t, uint32_t *)",
     "int32_t kestrike_get(kestrike_handle_token, const uint8_t *, uint64_t, uint64_t, kestrike_submit_result *)",
     "int32_t kestrike_handle(kestrike_runtime_token, kestrike_handle_token *)",
     "int32_t kestrike_invalidate(kestrike_handle_token, const uint8_t *, uint64_t, uint64_t, uint64_t, uint64_t, kestrike_submit_result *)",
@@ -690,6 +704,7 @@ spelled! {
     boundary::Taken => "kestrike_taken",
     boundary::Pool => "kestrike_pool",
     boundary::Peer => "kestrike_peer",
+    boundary::PeerRow => "kestrike_peer_row",
     boundary::Client => "kestrike_client",
     boundary::Slot => "kestrike_slot",
     boundary::Completion => "kestrike_completion",
@@ -759,6 +774,7 @@ fn items() -> Vec<String> {
         item!(kestrike_cancel(_ _ _)),
         item!(kestrike_completion_release(_ _)),
         item!(kestrike_counters(_ _ _)),
+        item!(kestrike_counters_peers(_ _ _ _ _)),
         item!(kestrike_get(_ _ _ _ _)),
         item!(kestrike_handle(_ _)),
         item!(kestrike_invalidate(_ _ _ _ _ _ _)),

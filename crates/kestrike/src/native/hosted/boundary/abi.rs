@@ -6,13 +6,13 @@
 //! - ZERO NAMES NOTHING: no enumeration and no presence member holds the number zero.
 //! - A NUMBER STAYS: each enumeration is numbered by a match with no catch-all arm, so a later member of the hosted client stops the build here until it takes the next free number of its range, and moves none. Where a caller passes an enumeration in, a second match reads the word back, and it is the cases, over every member, that hold it to the first: the compiler holds the numbering's direction alone. An outcome's number is the one its own enumeration gives it, and the match holds its members alone.
 
-use super::super::{ConfigError, Outcome, Refusal, Stage, StartError, Taken as Found};
+use super::super::{ConfigError, KeyFunction, Outcome, Refusal, Stage, StartError, Taken as Found};
 use crate::native::bringup::{self, ReleaseStage};
-use crate::net::{EndpointConfigError, FetchLadderError, PacketPoolError};
+use crate::net::{EndpointConfigError, FetchLadderError, PacketPoolError, SessionState};
 use crate::storage::{BufferConfigError, HugepageSize, PoolKind};
 
 /// The generation of the interface's ABI: the header's constant, the second head word its initializer writes, and the version call's answer.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// A call of the boundary that ran to its end and wrote its out-parameter, where it has one. What the handle answered, a refusal's cause among them, stands in that record.
 pub const OK: i32 = 0;
 /// A call the boundary refused for an argument: it wrote no out-parameter and changed nothing.
@@ -89,7 +89,7 @@ pub struct Client {
     pub batch: u32,
 }
 
-/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words, but for the key function, which the boundary's build fixes at the closed set's one member: `kestrike_config`. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer. `port`, the client's own base UDP port, is a number in the host's byte order, as a peer's is.
+/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words: `kestrike_config`. `key_function` is a number of [`key_function`]. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer. `port`, the client's own base UDP port, is a number in the host's byte order, as a peer's is.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -128,6 +128,8 @@ pub struct Config {
     pub entries: u32,
     pub metadata_cap: u32,
     pub body_cap: u32,
+    /// The key function, a number of the closed set: [`key_function`].
+    pub key_function: u32,
     pub port: u16,
 }
 
@@ -164,7 +166,7 @@ pub struct StopReport {
     pub outcome: u8,
 }
 
-/// One snapshot of the runtime's counters: `kestrike_counters_record`. The members `fetch_*` are the engine's fetch report, under `fetch_present`, and the members `refusals_*` its refusals of a get at admission, under `refusals_present`; an absent group's members read zero and say nothing.
+/// One snapshot of the runtime's counters: `kestrike_counters_record`. The members `fetch_*` are the engine's fetch report, under `fetch_present`, and the members `refusals_*` its refusals of a get at admission, under `refusals_present`; an absent group's members read zero and say nothing. `strangers` counts the datagrams of no configured endpoint as the last finished turn left the count, and reads zero until a turn has finished.
 ///
 /// Three members of the fetch report are not plain counts of one event. `fetch_gets_per_datagram[k - 1]` counts the datagrams the transport took that carried `k` GET frames. `fetch_first_send_us` is a sum, in microseconds and saturating, of the time from each GET's admission to the poll in which the transport took its first GET frame. `fetch_first_sends` counts those times by size: bucket `k` starts at `2^k` microseconds, bucket 0 also counts zero, and the last bucket counts every time at or above its start.
 #[repr(C)]
@@ -195,8 +197,27 @@ pub struct CountersRecord {
     pub refusals_receive_pressure: u64,
     pub refusals_request_pressure: u64,
     pub refusals_unrouted: u64,
+    pub strangers: u64,
     pub fetch_present: u32,
     pub refusals_present: u32,
+}
+
+/// One configured endpoint's row, as the last finished turn left it: `kestrike_peer_row`. `admitted` is a number of [`admitted`] and `state` one of [`session_state`]. `fault`, the shard the endpoint's last activating READY named in place of its slot's declared one, stands under `fault_present`. The active session's four members, `owner_nonce`, `shard`, `tenure_generation` with `tenure_epoch`, and `tenure_host`, stand under `active_present` together; an absent member reads zero and says nothing.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerRow {
+    pub activations: u64,
+    pub tenure_generation: u64,
+    pub slot: u32,
+    pub admitted: u32,
+    pub fault_present: u32,
+    pub fault: u32,
+    pub state: u32,
+    pub active_present: u32,
+    pub shard: u32,
+    pub tenure_epoch: u32,
+    pub owner_nonce: [u8; 16],
+    pub tenure_host: [u8; 16],
 }
 
 /// The name of one request, the handle's own ticket member for member: `kestrike_ticket`. It is compared by its members, never by its bytes. It names a request within the handle it came from and holds no mark of that handle: a pair kept across a restart of the process, or passed beside another handle's token, can name another request.
@@ -450,6 +471,39 @@ pub fn presence(present: bool) -> u32 {
     match present {
         false => ABSENT,
         true => PRESENT,
+    }
+}
+
+/// The number of a key function of the closed set: 1 for its one member, the key number modulo the slot count.
+pub fn key_function(function: KeyFunction) -> u32 {
+    match function {
+        KeyFunction::KeyNumber => 1,
+    }
+}
+
+/// The key function `word` numbers, or `None` for a word that numbers none.
+pub fn key_function_of(word: u32) -> Option<KeyFunction> {
+    match word {
+        1 => Some(KeyFunction::KeyNumber),
+        0 | 2..=u32::MAX => None,
+    }
+}
+
+/// The number of an endpoint's admission: 1 where its last activating READY did not name its slot's declared shard, 2 where it did.
+pub fn admitted(admitted: bool) -> u32 {
+    match admitted {
+        false => 1,
+        true => 2,
+    }
+}
+
+/// The number of a session's state, 1 to 4 in the order the engine's client states them.
+pub fn session_state(state: SessionState) -> u32 {
+    match state {
+        SessionState::Idle => 1,
+        SessionState::Opening => 2,
+        SessionState::Active => 3,
+        SessionState::Failed => 4,
     }
 }
 

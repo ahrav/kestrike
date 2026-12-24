@@ -1,18 +1,19 @@
-//! One function for each lifecycle call of `kestrike.h` (the version, the start, the stop, the handle, the clock and the counters), the one guard every exported item runs its call under, and the one write of an out-record, which the request calls of `requests` share.
+//! One function for each lifecycle call of `kestrike.h` (the version, the start, the stop, the handle, the clock, the counters and the endpoints' rows), the one guard every exported item runs its call under, and the one write of an out-record, which the request calls of `requests` share.
 //!
 //! Invariants owned by this module:
 //!
 //! - NO PANIC CROSSES: an exported item's body is one call of [`guarded`], which catches a panic of the call it runs and returns the type's own value for it, so no unwind reaches a C frame.
-//! - A REFUSAL WRITES NOTHING: every out-parameter is written by [`answer`] alone, once, behind every check and every call of the handle, so a call that returns anything but [`OK`] has written no byte through it.
+//! - A REFUSAL WRITES NOTHING: every out-parameter is written by [`answer`] alone, once, behind every check and every call of the handle, so a call that returns anything but [`OK`] has written no byte through it. The rows of [`counters_peers`] are the one write beside it: that call writes them behind its last check, where nothing can refuse it any more, and `answer` then writes its count.
 //! - HELD IN REACH, NO RETURN: a start returns a refused stage's number only where the hosted client's own rule does not read the release behind it as held in the device's reach, which is held behind the port's attach with the port's stop unproven. Where the rule reads it so, the start holds its calling thread for the life of the process and returns nothing, as the client program's start does.
 //! - THE HEAD WORDS ARE READ FIRST AND ALONE: a start reads the record's size and then its version, and nothing else of the record, until both are the library's own, and it compares them ahead of every other refusal but one, a record pointer that cannot hold the two words. A start refused there has read no other byte, formed no reference to the record, called no start of the handle and written nothing, and it spends no start of the process.
 //! - THE PLACES STAND AHEAD OF THE NATIVE BRING-UP: a start prepares the places of its runtime's loans and kept completions, and the room of its slot, behind the hosted start's checks and its one reservation and ahead of the completion table, the polling thread and every stage, in the call that holds the reservation. A preparation the allocator refuses returns the number of `entries` with nothing written and nothing kept, and gives the reservation back: no port was started and the process's start is unspent.
 
 use super::super::runtime::{HELD_IN_REACH, held_in_reach, start_launched, start_reserved};
-use super::super::{Config, Counters, Runtime, StartError, StopReport};
+use super::super::{Config, Counters, PeerRow, Runtime, StartError, StopReport};
 use super::abi::{self, OK, PANICKED, REFUSED, START_CONFIG_ENTRIES, START_CONFIG_RECORD};
 use super::{checks, configuration, tables};
-use crate::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
+use crate::net::ownership::{Shard, Tenure};
+use crate::net::{ActiveSession, AdmissionRefusals, FetchReport, OutcomeCounts, SessionObserved};
 use crate::storage::device::connect::hold;
 
 /// A type an exported call returns, with the value it returns where its body panicked. A plain value alone: the guard builds none on a call that answers and drops none behind its catch.
@@ -223,6 +224,99 @@ pub unsafe fn counters(
     unsafe { answer(record, read) }
 }
 
+/// Writes through `count` the count of the rows the runtime holds, one for each configured endpoint once a turn of the polling thread has finished and none until then, and, where `capacity` holds that many, one row for each endpoint through `rows`, in configuration order, for a caller whose own size of a row is `size`. With a smaller `capacity` it writes the count and no row. Each row is formed once, from the row the handle holds into the caller's record, under the lock of the turn's report and with no copy between; the call allocates nothing and leaves no note for the polling thread.
+///
+/// Returns [`OK`], or [`REFUSED`], with nothing written, for a `size` that is not the library's own size of a row, for a null or misplaced `count`, for a `rows` that is null or off a row's alignment beside a `capacity` above zero, and for a token that names no handle. A `capacity` of zero reads the count alone, whatever `rows` is.
+///
+/// # Safety
+///
+/// `count` is null, off a `u32`'s alignment, which is refused ahead of any write, or valid for the write of a `u32`. Where `size` is the library's own size of a row and `capacity` is above zero, `rows` is null, off a row's alignment, or valid for the write of `capacity` rows, which stand apart from `count`.
+pub unsafe fn counters_peers(
+    handle: abi::HandleToken,
+    size: u32,
+    rows: *mut abi::PeerRow,
+    capacity: u32,
+    count: *mut u32,
+) -> i32 {
+    let read = || {
+        if !checks::sized::<abi::PeerRow>(size) {
+            return Err(REFUSED);
+        }
+        // The caller's array is held to the rule of a list with no cap of its own: a capacity of zero reads nothing through `rows`, and any other needs a pointer that can hold a row.
+        let room = checks::counted(rows.cast_const(), capacity, u32::MAX).ok_or(REFUSED)?;
+        let handle = tables::resolve(handle).ok_or(REFUSED)?;
+        // A REFUSAL WRITES NOTHING: no check stands behind this point.
+        // SAFETY: where `room` is above zero, `rows` is not null and stands on a row's alignment, and by the caller's contract it is valid for the write of `capacity` rows, which `room` is.
+        Ok(handle.peers_with(|held| unsafe { written(held, rows, room) }))
+    };
+    // SAFETY: the caller's contract.
+    unsafe { answer(count, read) }
+}
+
+/// Forms the record of each row of `held` through `rows`, in order, where `room` holds them all, and writes none where it does not; returns the count of `held` either way.
+///
+/// # Safety
+///
+/// Where `room` is above zero, `rows` is valid for the write of `room` rows.
+pub(super) unsafe fn written(held: &[PeerRow], rows: *mut abi::PeerRow, room: usize) -> u32 {
+    if held.len() <= room {
+        for (at, held) in held.iter().enumerate() {
+            // SAFETY: `at` is below the count of `held`, which `room` holds, so by the caller's contract `rows` is valid for the write of this row.
+            unsafe { rows.add(at).write(row(held)) };
+        }
+    }
+    // A runtime holds one row for each client of its configuration, whose count the boundary's build holds under the lists' cap, so the count fits its word.
+    u32::try_from(held.len()).unwrap_or(u32::MAX)
+}
+
+/// The record of `row`. Every member of the driver's row, of the observer's values and of the active session is named here with no rest pattern, so a later member of one stops the build until the record maps it.
+pub(super) fn row(row: &PeerRow) -> abi::PeerRow {
+    let PeerRow {
+        slot,
+        admitted,
+        fault,
+        session:
+            SessionObserved {
+                state,
+                activations,
+                active,
+            },
+    } = *row;
+    let (owner_nonce, shard, generation, epoch, host) = match active {
+        Some(ActiveSession {
+            owner_nonce,
+            shard,
+            tenure:
+                Tenure {
+                    generation,
+                    epoch,
+                    host,
+                },
+        }) => (
+            owner_nonce,
+            shard.get(),
+            generation.get(),
+            epoch.get(),
+            host.bytes(),
+        ),
+        None => ([0; 16], 0, 0, 0, [0; 16]),
+    };
+    abi::PeerRow {
+        activations,
+        tenure_generation: generation,
+        slot,
+        admitted: abi::admitted(admitted),
+        fault_present: abi::presence(fault.is_some()),
+        fault: fault.map_or(0, Shard::get),
+        state: abi::session_state(state),
+        active_present: abi::presence(active.is_some()),
+        shard,
+        tenure_epoch: epoch,
+        owner_nonce,
+        tenure_host: host,
+    }
+}
+
 /// The record of `counters`. Every field of the handle's counters and of the engine's two reports is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map. Rulings on the contract's row of the counters keep out of the record the members that the pattern names and does not map: the client port's seven and the four behind them.
 pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
     let Counters {
@@ -231,8 +325,7 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         entries_in_use,
         busy,
         late_results,
-        // The datagrams of no configured endpoint: the record has no member for the count.
-        strangers: _,
+        strangers,
         // The client port's six counts and the instant of their read: the record maps none of the seven and has no member for them. A C mapping of them is a change of its own, with a test of the record's layout and of the exported symbols.
         bw_in_allowance_exceeded: _,
         bw_out_allowance_exceeded: _,
@@ -302,6 +395,7 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         refusals_receive_pressure: receive_pressure,
         refusals_request_pressure: request_pressure,
         refusals_unrouted: unrouted,
+        strangers,
         fetch_present: abi::presence(fetch.is_some()),
         refusals_present: abi::presence(refusals.is_some()),
     }

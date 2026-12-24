@@ -431,11 +431,18 @@ impl Handle {
     ///
     /// A slice that holds fewer rows than the count is written none: the call returns the count, and the caller calls again with a slice that holds it. A longer slice keeps what stood behind the rows. The call waits for the lock of the turn's report alone, which is held for the copy, and allocates nothing. A NOTE WAKES NO THREAD: it leaves no note for the polling thread, so it causes no read of the client's port. The rows stay readable behind a stop, as the last turn left them.
     pub fn peers(&self, rows: &mut [PeerRow]) -> usize {
+        self.peers_with(|held| {
+            if let Some(room) = rows.get_mut(..held.len()) {
+                room.copy_from_slice(held);
+            }
+            held.len()
+        })
+    }
+
+    /// The rows [`peers`](Self::peers) copies, handed to `read` under the lock of the turn's report: the last finished turn's, in endpoint order, and none until a turn has finished. The C boundary's call of the rows reads through it, so it forms each row of the caller's record from the row held here with no copy between. `read` runs under the report's lock, which a turn's report waits for: it takes no lock and makes no call of the handle.
+    pub(crate) fn peers_with<R>(&self, read: impl FnOnce(&[PeerRow]) -> R) -> R {
         let turns = (self.shell.turns.lock()).unwrap_or_else(PoisonError::into_inner);
-        if let Some(room) = rows.get_mut(..turns.peers.len()) {
-            room.copy_from_slice(&turns.peers);
-        }
-        turns.peers.len()
+        read(&turns.peers)
     }
 
     fn taken(&self, taken: table::Taken) -> Taken {

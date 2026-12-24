@@ -36,7 +36,7 @@ use kestrike::native::hosted::boundary;
 #[cfg(not(panic = "unwind"))]
 compile_error!("the C interface's library needs panics that unwind");
 
-/// Returns the generation of the interface's ABI, 1, or 0, a number no
+/// Returns the generation of the interface's ABI, 2, or 0, a number no
 /// generation holds, where the call panicked.
 ///
 /// In C: `uint32_t kestrike_version(void)`. The call takes nothing and reads
@@ -112,6 +112,23 @@ pub unsafe extern "C" fn kestrike_counters(
 ) -> i32 {
     // SAFETY: the caller's contract.
     boundary::guarded(|| unsafe { boundary::counters(handle, size, record) })
+}
+
+/// Writes the count of the endpoints' rows and, where the caller's array holds them, each row.
+///
+/// # Safety
+///
+/// The contract of [`boundary::counters_peers`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_counters_peers(
+    handle: boundary::HandleToken,
+    size: u32,
+    rows: *mut boundary::PeerRow,
+    capacity: u32,
+    count: *mut u32,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::counters_peers(handle, size, rows, capacity, count) })
 }
 
 /// Submits a get.

@@ -47,7 +47,8 @@ static uint64_t stated(const kestrike_config *config)
 			   config->page | config->reserve | config->descriptors |
 			   config->no_iommu | config->principal |
 			   config->key_epoch | config->entries |
-			   config->metadata_cap | config->body_cap | config->port;
+			   config->metadata_cap | config->body_cap |
+			   config->key_function | config->port;
 	int pointers = config->pools != NULL || config->nodes != NULL ||
 		       config->peers != NULL || config->hugepage_dir != NULL ||
 		       config->mappings != NULL || config->key != NULL ||
@@ -67,6 +68,8 @@ int main(void)
 	kestrike_handle_token no_handle = { 0, 0 };
 	kestrike_stop_report report;
 	kestrike_counters_record record;
+	kestrike_peer_row rows[1];
+	uint32_t count = 7;
 	kestrike_submit_result submit = { { 7, 7 }, 7, 7, 7 };
 	kestrike_lend_result lending = { { 7, 7 }, 7, 7, 7 };
 	kestrike_loan_token no_loan = { 0, 0 };
@@ -93,6 +96,7 @@ int main(void)
 	     KESTRIKE_START_CONFIG_RECORD);
 	config.page = KESTRIKE_PAGE_2M;
 	config.no_iommu = KESTRIKE_NO_IOMMU_REFUSED;
+	config.key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
 	line("start-no-credential", (uint64_t)kestrike_start(&config, &result),
 	     KESTRIKE_REFUSED);
 	config.key = credential;
@@ -110,6 +114,11 @@ int main(void)
 	line("counters-nothing",
 	     (uint64_t)kestrike_counters(no_handle, (uint32_t)sizeof(record),
 					 &record),
+	     KESTRIKE_REFUSED);
+	line("peers-nothing",
+	     (uint64_t)kestrike_counters_peers(no_handle,
+					       (uint32_t)sizeof rows[0], rows,
+					       1, &count),
 	     KESTRIKE_REFUSED);
 	put.key = key;
 	line("get-nothing",
@@ -145,6 +154,7 @@ int main(void)
 	line("submit-entry", submit.ticket.entry, 7);
 	line("lending-slot", lending.loan.slot, 7);
 	line("written", written, 7);
+	line("count", count, 7);
 	line("ended", ended, 7);
 	return 0;
 }

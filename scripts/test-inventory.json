@@ -277,11 +277,15 @@
     "crate": "kestrike",
     "target": "kestrike",
     "tests": [
+      "native::hosted::boundary::calls_tests::a_row_s_record_holds_each_value_in_the_member_of_its_name",
       "native::hosted::boundary::calls_tests::a_runtime_stopped_with_no_handle_given_keeps_nothing_behind_its_stop",
       "native::hosted::boundary::calls_tests::a_start_at_another_size_or_version_reads_the_head_words_alone_and_writes_nothing",
       "native::hosted::boundary::calls_tests::a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it",
       "native::hosted::boundary::calls_tests::every_refused_argument_of_a_start_calls_no_start_and_writes_nothing",
+      "native::hosted::boundary::calls_tests::every_refused_argument_of_the_rows_call_writes_no_row_and_no_count",
       "native::hosted::boundary::calls_tests::the_counters_call_at_another_size_writes_nothing_and_the_own_size_then_reads",
+      "native::hosted::boundary::calls_tests::the_rows_are_written_in_order_where_the_room_holds_them_all_and_none_where_it_does_not",
+      "native::hosted::boundary::calls_tests::the_rows_call_writes_the_count_and_the_row_or_the_count_alone",
       "native::hosted::boundary::configuration_tests::a_null_pointer_beside_no_count_is_the_empty_list_or_path",
       "native::hosted::boundary::requests_tests::a_completion_s_record_holds_each_value_in_the_member_of_its_name",
       "native::hosted::boundary::requests_tests::a_loan_is_written_put_once_and_released_once_and_its_spent_token_names_nothing",
@@ -7097,7 +7101,7 @@
             "library"
           ],
           "tests": [
-            "library::the_shipped_library_loads_both_ways_answers_version_1_and_holds_every_constructor",
+            "library::the_shipped_library_loads_both_ways_answers_its_version_and_holds_every_constructor",
             "library::control_each_check_fails_on_its_planted_defect"
           ]
         }

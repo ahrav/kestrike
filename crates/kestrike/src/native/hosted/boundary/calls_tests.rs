@@ -14,17 +14,23 @@ use std::time::{Duration, Instant};
 use super::super::config_tests::{self, config};
 use super::super::handle::Shell;
 use super::super::runtime::{Failure, spawn};
-use super::super::{Config, ConfigError, Counters, Outcome, Runtime, Stage, StartError};
+use super::super::{
+    Config, ConfigError, Counters, KeyFunction, Outcome, PeerRow, Runtime, Stage, StartError,
+};
 use super::abi::{
     self, ABSENT, CountersRecord, HandleToken, OK, PANICKED, PRESENT, REFUSED, RuntimeToken,
     START_CONFIG_RECORD, START_STARTED, StartResult, StopReport, VERSION,
 };
 use super::configuration_tests::{Stated, stated};
 use super::{calls, tables};
+use crate::failover::identity::Exhid;
 use crate::native::bringup::{self, Cause, Held, Release, ReleaseReport, ReleaseStage};
 use crate::native::bringup_tests::{UP, hosted_start, process_latch};
 use crate::net::driver::table::{Table, Work};
-use crate::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
+use crate::net::{
+    ActiveSession, AdmissionRefusals, FetchReport, OutcomeCounts, SessionObserved, SessionState,
+};
 use crate::storage::{EngineBudgetExceeded, PoolKind};
 
 /// The out-records and words of the calls: integers and raw pointers alone, so every bit pattern is a value of each. The cases build a sentinel of no other type, and read through no pointer of one.
@@ -340,6 +346,12 @@ const UNFORMED: &[Unformed] = &[
     ("a no-IOMMU word behind the last", |stated| {
         stated.record.no_iommu = abi::no_iommu(true) + 1;
     }),
+    ("the key function zero", |stated| {
+        stated.record.key_function = 0;
+    }),
+    ("a key function behind the last", |stated| {
+        stated.record.key_function = abi::key_function(KeyFunction::KeyNumber) + 1;
+    }),
 ];
 
 /// A valid record's bytes four bytes into storage on the record's alignment: its head words are the library's own where they stand, and the record's alignment refuses their address.
@@ -514,7 +526,18 @@ fn each_member_a_caller_passes_in_reads_back_from_its_own_number() {
     for (allowed, number) in [false, true].into_iter().zip(stands) {
         assert_eq!(abi::no_iommu_of(number), Some(allowed));
     }
-    for numbers in [&kinds[..], &sizes[..], &stands[..]] {
+    // Names every key function with no catch-all arm, so a later member stops the cases' build until the list holds it.
+    let functions = [KeyFunction::KeyNumber];
+    for function in functions {
+        match function {
+            KeyFunction::KeyNumber => {}
+        }
+    }
+    let named = functions.map(abi::key_function);
+    for (function, number) in functions.into_iter().zip(named) {
+        assert_eq!(abi::key_function_of(number), Some(function));
+    }
+    for numbers in [&kinds[..], &sizes[..], &stands[..], &named[..]] {
         let distinct: std::collections::BTreeSet<u32> = numbers.iter().copied().collect();
         assert_eq!(distinct.len(), numbers.len(), "two members share a number");
         assert!(!distinct.contains(&0), "zero numbers no member");
@@ -523,9 +546,11 @@ fn each_member_a_caller_passes_in_reads_back_from_its_own_number() {
     assert_eq!(abi::pool_kind_of(behind(&kinds)), None);
     assert_eq!(abi::page_of(behind(&sizes)), None);
     assert_eq!(abi::no_iommu_of(behind(&stands)), None);
+    assert_eq!(abi::key_function_of(behind(&named)), None);
     assert_eq!(abi::pool_kind_of(0), None);
     assert_eq!(abi::page_of(0), None);
     assert_eq!(abi::no_iommu_of(0), None);
+    assert_eq!(abi::key_function_of(0), None);
 }
 
 /// Each bound of the handle's own table, stated as a C record: the start returns the number of the field the handle's own check of the same value names, and writes nothing. The record's build judges no value, so the refusal a C caller reads is the handle's.
@@ -1339,7 +1364,7 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         entries_in_use: WIDE + 1,
         busy: WIDE + 2,
         late_results: WIDE + 3,
-        strangers: WIDE + 31,
+        strangers: WIDE + 35,
         bw_in_allowance_exceeded: Some(WIDE + 24),
         bw_out_allowance_exceeded: Some(WIDE + 25),
         pps_allowance_exceeded: Some(WIDE + 26),
@@ -1358,6 +1383,7 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         entries_in_use: WIDE + 1,
         busy: WIDE + 2,
         late_results: WIDE + 3,
+        strangers: WIDE + 35,
         fetch_present: ABSENT,
         refusals_present: ABSENT,
         ..nothing
@@ -1420,4 +1446,257 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
             "the fetch report present: {fetch}; the refusals: {refusals}"
         );
     }
+}
+
+/// The rows' call, with each argument as a C caller passes it.
+fn peers(
+    handle: HandleToken,
+    size: u32,
+    rows: *mut abi::PeerRow,
+    capacity: u32,
+    count: *mut u32,
+) -> i32 {
+    // SAFETY: each case passes a null pointer, a pointer off its alignment, which the call refuses unread, or storage of its own frame that holds `capacity` rows and one count.
+    unsafe { calls::counters_peers(handle, size, rows, capacity, count) }
+}
+
+/// The library's own size of a row, as a C caller's `sizeof` gives it.
+pub(super) const ROW: u32 = size_of::<abi::PeerRow>() as u32;
+
+/// A row of the handle whose every value follows from `seed`, each member another number: with an active session, admitted and under no fault where `active`, and else opening, not admitted and under a fault.
+fn held(seed: u8, active: bool) -> PeerRow {
+    let number = u32::from(seed);
+    let session = ActiveSession {
+        owner_nonce: [seed; 16],
+        shard: Shard::new(number + 1).expect("premise: a shard number"),
+        tenure: Tenure {
+            generation: ShardGeneration::new(WIDE - u64::from(seed))
+                .expect("premise: a generation"),
+            epoch: ActivatedEpoch::new(2 * number + 6).expect("premise: an activated epoch"),
+            host: Exhid::new([seed + 1; 16]).expect("premise: a host identifier"),
+        },
+    };
+    PeerRow {
+        slot: number + 2,
+        admitted: active,
+        fault: Shard::new(number + 3).filter(|_| !active),
+        session: SessionObserved {
+            state: if active {
+                SessionState::Active
+            } else {
+                SessionState::Opening
+            },
+            activations: WIDE + u64::from(seed),
+            active: active.then_some(session),
+        },
+    }
+}
+
+/// A row's record holds each value of the handle's row in the member of its name, and marks each absent value. With an active session the five members under `active_present` hold the session's nonce, shard and tenure, and the fault reads absent and zero; with none they read absent and zero, and the fault reads present with its shard. Each state has a number of its own above zero, and so has each of the two admissions.
+///
+/// The case rejects a record that exchanges two members of one width, one that writes a present value's member where the value is absent, one presence member for the fault and the session together, and two states under one number.
+#[test]
+fn a_row_s_record_holds_each_value_in_the_member_of_its_name() {
+    let with_session = abi::PeerRow {
+        activations: WIDE + 7,
+        tenure_generation: WIDE - 7,
+        slot: 9,
+        admitted: abi::admitted(true),
+        fault_present: ABSENT,
+        fault: 0,
+        state: abi::session_state(SessionState::Active),
+        active_present: PRESENT,
+        shard: 8,
+        tenure_epoch: 20,
+        owner_nonce: [7; 16],
+        tenure_host: [8; 16],
+    };
+    assert_eq!(calls::row(&held(7, true)), with_session);
+    let without = abi::PeerRow {
+        activations: WIDE + 7,
+        tenure_generation: 0,
+        slot: 9,
+        admitted: abi::admitted(false),
+        fault_present: PRESENT,
+        fault: 10,
+        state: abi::session_state(SessionState::Opening),
+        active_present: ABSENT,
+        shard: 0,
+        tenure_epoch: 0,
+        owner_nonce: [0; 16],
+        tenure_host: [0; 16],
+    };
+    assert_eq!(calls::row(&held(7, false)), without);
+    let states = [
+        SessionState::Idle,
+        SessionState::Opening,
+        SessionState::Active,
+        SessionState::Failed,
+    ];
+    for state in states {
+        match state {
+            SessionState::Idle
+            | SessionState::Opening
+            | SessionState::Active
+            | SessionState::Failed => {}
+        }
+    }
+    let numbers: std::collections::BTreeSet<u32> =
+        states.into_iter().map(abi::session_state).collect();
+    assert_eq!(numbers.len(), states.len(), "two states share a number");
+    assert!(!numbers.contains(&0), "zero numbers no state");
+    assert_ne!(abi::admitted(false), abi::admitted(true));
+    assert!(abi::admitted(false) != 0 && abi::admitted(true) != 0);
+}
+
+// SAFETY: integers and arrays of bytes.
+unsafe impl Plain for abi::PeerRow {}
+// SAFETY: an integer.
+unsafe impl Plain for u32 {}
+
+/// The rows are written whole or not at all. Into room for three or for four, three rows are written in endpoint order and what stood behind them stays; into room for two or for none, nothing is written; and the count is three each time. No row with no room writes nothing through a null pointer.
+///
+/// The case rejects a write of the prefix that fits, a write in another order, a write past the rows held, and a count of the rows written in place of the rows held.
+#[test]
+fn the_rows_are_written_in_order_where_the_room_holds_them_all_and_none_where_it_does_not() {
+    let three = [held(1, true), held(2, false), held(3, true)];
+    let stood = sentinel::<abi::PeerRow>();
+    let write = |room: usize| {
+        let mut rows = [stood; 4];
+        // SAFETY: the array holds four rows, and `room` is four at the most.
+        let count = unsafe { calls::written(&three, rows.as_mut_ptr(), room) };
+        (count, rows)
+    };
+    let records = three.each_ref().map(calls::row);
+    let whole = [records[0], records[1], records[2], stood];
+    assert_eq!(write(3), (3, whole));
+    assert_eq!(write(4), (3, whole));
+    assert_eq!(write(2), (3, [stood; 4]), "a row short");
+    assert_eq!(write(0), (3, [stood; 4]), "no room");
+    // SAFETY: no row is held and the room is zero, so the pointer is not read.
+    let none = unsafe { calls::written(&[], std::ptr::null_mut(), 0) };
+    assert_eq!(none, 0);
+}
+
+/// A polling side that reports `rows` once, beside counters of five strangers, in its first turn.
+fn reporting(rows: Vec<PeerRow>) -> impl FnMut(&Shell, &mut Vec<Work>, u64) + Send + 'static {
+    let mut reported = false;
+    move |shell, _, _| {
+        if !std::mem::replace(&mut reported, true) {
+            shell.report(counted(), Some(&mut rows.clone().into_iter()), 0);
+        }
+    }
+}
+
+/// A finished turn's counters with five strangers and nothing else counted.
+fn counted() -> crate::net::driver::Counters {
+    crate::net::driver::Counters {
+        fetch: FetchReport::default(),
+        refusals: AdmissionRefusals::default(),
+        entries_in_use: 0,
+        late_results: 0,
+        failed_polls: 0,
+        last_failure: None,
+        strangers: 5,
+    }
+}
+
+/// The count of rows the handle holds once the polling side's first turn has reported, read through the call with no room.
+fn reported(handle: HandleToken) -> u32 {
+    let began = Instant::now();
+    loop {
+        let mut count = u32::MAX;
+        assert_eq!(peers(handle, ROW, std::ptr::null_mut(), 0, &mut count), OK);
+        if count > 0 {
+            return count;
+        }
+        assert!(
+            began.elapsed() < PROMPT,
+            "the polling thread reports its rows"
+        );
+        thread::yield_now();
+    }
+}
+
+/// The rows' call over a runtime of one endpoint: with room for the row it writes the count and the row, whose active session reads absent, and leaves the place behind it; with no room it writes the count alone; the counters' record of the same turn holds the strangers; and behind the stop the row still reads.
+///
+/// The case rejects a call that writes a row into a capacity short of the count, one that writes no count there, one that writes past the rows it holds, and a stop that takes the rows away.
+#[test]
+fn the_rows_call_writes_the_count_and_the_row_or_the_count_alone() {
+    let row = held(4, false);
+    let runtime = started_over(&config(), proven(), reporting(vec![row]), || {});
+    let handle = handle_of(runtime);
+    assert_eq!(reported(handle), 1);
+    let stood = sentinel::<abi::PeerRow>();
+    let mut rows = [stood; 2];
+    let mut count = u32::MAX;
+    assert_eq!(peers(handle, ROW, rows.as_mut_ptr(), 2, &mut count), OK);
+    assert_eq!((count, rows), (1, [calls::row(&row), stood]));
+    assert_eq!(rows[0].active_present, ABSENT);
+    let mut rows = [stood; 2];
+    let mut count = u32::MAX;
+    assert_eq!(peers(handle, ROW, rows.as_mut_ptr(), 0, &mut count), OK);
+    assert_eq!(
+        (count, rows),
+        (1, [stood; 2]),
+        "a capacity short of the count"
+    );
+    let mut record = sentinel::<CountersRecord>();
+    assert_eq!(counters(handle, COUNTERS, &mut record), OK);
+    assert_eq!(record.strangers, 5);
+    assert_eq!(stop(runtime, &mut sentinel::<StopReport>()), OK);
+    let mut count = u32::MAX;
+    assert_eq!(peers(handle, ROW, rows.as_mut_ptr(), 2, &mut count), OK);
+    assert_eq!((count, rows[0]), (1, calls::row(&row)), "behind the stop");
+}
+
+/// Each refused argument of the rows' call returns `KESTRIKE_REFUSED` and leaves the rows and the count as they stood: another size of a row and zero, a count that is null or off its alignment, an array that is null beside a capacity or off a row's alignment, and a token that names no handle. The same call with every argument whole then writes the count and the row.
+///
+/// The case rejects a call that writes the count ahead of its checks, one that reads the array at a size it was not built for, and one that takes a misplaced pointer as it is.
+#[test]
+fn every_refused_argument_of_the_rows_call_writes_no_row_and_no_count() {
+    let runtime = started_over(&config(), proven(), reporting(vec![held(4, true)]), || {});
+    let handle = handle_of(runtime);
+    assert_eq!(reported(handle), 1);
+    let stood = sentinel::<abi::PeerRow>();
+    let mut rows = [stood; 2];
+    let mut count = sentinel::<u32>();
+    let untouched = count;
+    let at = rows.as_mut_ptr();
+    let word: *mut u32 = &mut count;
+    let nothing = HandleToken {
+        slot: u32::MAX,
+        generation: handle.generation,
+    };
+    let refused = [
+        ("another size of a row", peers(handle, ROW + 1, at, 2, word)),
+        ("a size of zero", peers(handle, 0, at, 2, word)),
+        (
+            "a null count",
+            peers(handle, ROW, at, 2, std::ptr::null_mut()),
+        ),
+        (
+            "a count off its alignment",
+            peers(handle, ROW, at, 2, word.wrapping_byte_add(1)),
+        ),
+        (
+            "a null array beside a capacity",
+            peers(handle, ROW, std::ptr::null_mut(), 1, word),
+        ),
+        (
+            "an array off a row's alignment",
+            peers(handle, ROW, at.wrapping_byte_add(4), 1, word),
+        ),
+        (
+            "a token that names nothing",
+            peers(nothing, ROW, at, 2, word),
+        ),
+    ];
+    for (argument, code) in refused {
+        assert_eq!(code, REFUSED, "{argument}");
+    }
+    assert_eq!((count, rows), (untouched, [stood; 2]));
+    assert_eq!(peers(handle, ROW, at, 2, word), OK);
+    assert_eq!((count, rows[0].active_present), (1, PRESENT));
+    assert_eq!(stop(runtime, &mut sentinel::<StopReport>()), OK);
 }

@@ -25,9 +25,9 @@ use std::process::Command;
 
 use shipped::output;
 
-/// What a probe prints where it loaded the library, read 1 from the version
+/// What a probe prints where it loaded the library, read 2 from the version
 /// call and found no shared SPDK or DPDK library in its map.
-const LOADED: &str = "version 1\nmapped 0\n";
+const LOADED: &str = "version 2\nmapped 0\n";
 
 /// The opening of a shared SPDK or DPDK library's file name.
 const SHARED_NATIVE: [&str; 2] = ["librte_", "libspdk_"];
@@ -116,14 +116,14 @@ mod library {
     };
 
     /// The shipped library loads at program start and through `dlopen`,
-    /// answers the version call with 1 both times while the process maps no
+    /// answers the version call with 2 both times while the process maps no
     /// shared SPDK or DPDK library, holds no text relocation, needs no shared
     /// SPDK or DPDK library, states its own file name as its soname and
     /// defines the five constructors. The check of
     /// a probe's output is one comparison with the closed form, ahead of any
     /// other reading of it.
     #[test]
-    fn the_shipped_library_loads_both_ways_answers_version_1_and_holds_every_constructor() {
+    fn the_shipped_library_loads_both_ways_answers_its_version_and_holds_every_constructor() {
         let library = shipped::library();
         let linked = probe(library, "probe-linked", &["-lkestrike_c"]);
         assert_eq!(linked, LOADED, "the probe linked against the library");
@@ -187,7 +187,7 @@ mod library {
         for opening in SHARED_NATIVE {
             let named = probe(library, &format!("{opening}probe"), &["-lkestrike_c"]);
             let mapped = named
-                .strip_prefix("version 1\nmapped ")
+                .strip_prefix("version 2\nmapped ")
                 .and_then(|count| count.trim_end().parse::<u32>().ok());
             assert!(
                 mapped.is_some_and(|count| count > 0),

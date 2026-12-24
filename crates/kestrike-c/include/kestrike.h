@@ -72,7 +72,7 @@ extern "C" {
  * The generation of the interface's ABI: this constant, the second head word
  * that KESTRIKE_CONFIG_INIT writes, and the number kestrike_version returns.
  */
-#define KESTRIKE_ABI_VERSION 1
+#define KESTRIKE_ABI_VERSION 2
 
 /* What a call returns. */
 #define KESTRIKE_OK 0
@@ -363,6 +363,18 @@ extern "C" {
 #define KESTRIKE_NO_IOMMU_REFUSED 1
 #define KESTRIKE_NO_IOMMU_ALLOWED 2
 
+/*
+ * The function that maps a key to a slot, by the slot order and count
+ * alone, for a get, a put and an invalidate alike: a closed set, of one
+ * member. Every client of a service is given the same slot order, count
+ * and key function, and nothing on the wire checks any of the three.
+ */
+/*
+ * Byte 0 of the key less 100, wrapping within a byte, modulo the slot
+ * count. Bytes 1 to 31 are not read.
+ */
+#define KESTRIKE_KEY_FUNCTION_KEY_NUMBER 1
+
 /* The most elements a list of the configuration holds. */
 #define KESTRIKE_LIST_CAP 65535
 /* The most bytes a path of the configuration holds. */
@@ -488,21 +500,22 @@ typedef struct kestrike_config {
 	uint32_t entries; /* requests the handle holds at once */
 	uint32_t metadata_cap;
 	uint32_t body_cap;
+	uint32_t key_function; /* a KESTRIKE_KEY_FUNCTION_* value */
 	uint16_t port;
 } kestrike_config;
 
 /*
  * The one initializer of a configuration record: it writes the two head
  * words and zero into every other member. A start from the record as the
- * initializer leaves it returns KESTRIKE_REFUSED until `key`, `page` and
- * `no_iommu` are written: a null credential and the zero of an enumeration
- * form no configuration.
+ * initializer leaves it returns KESTRIKE_REFUSED until `key`, `page`,
+ * `no_iommu` and `key_function` are written: a null credential and the
+ * zero of an enumeration form no configuration.
  */
 #define KESTRIKE_CONFIG_INIT                                                   \
 	{                                                                      \
 		sizeof(kestrike_config), KESTRIKE_ABI_VERSION, 0, 0, 0, 0, 0,  \
 			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  \
-			0, 0, 0, 0, 0, 0, 0, 0, 0                              \
+			0, 0, 0, 0, 0, 0, 0, 0, 0, 0                           \
 	}
 
 /*
@@ -564,7 +577,10 @@ typedef struct kestrike_stop_report {
  * `fetch_*` are the engine's fetch counters and the members `refusals_*`
  * its refusals of a get at admission, both as the last finished turn left
  * them; each group is absent until a turn has finished, and an absent
- * group's members read zero and say nothing.
+ * group's members read zero and say nothing. `strangers` counts the
+ * datagrams of no configured endpoint, which the runtime dropped at its
+ * receive and no client saw, as the last finished turn left the count; it
+ * reads zero until a turn has finished.
  */
 typedef struct kestrike_counters_record {
 	uint64_t entries_in_use;
@@ -603,9 +619,59 @@ typedef struct kestrike_counters_record {
 	uint64_t refusals_receive_pressure;
 	uint64_t refusals_request_pressure;
 	uint64_t refusals_unrouted;
+	uint64_t strangers;
 	uint32_t fetch_present;
 	uint32_t refusals_present;
 } kestrike_counters_record;
+
+/* Whether an endpoint's last activating READY named its slot's shard. */
+#define KESTRIKE_PEER_UNADMITTED 1
+#define KESTRIKE_PEER_ADMITTED 2
+
+/* Where the session with an endpoint stands. */
+/* No session was asked for. */
+#define KESTRIKE_SESSION_IDLE 1
+/* A handshake is under way. */
+#define KESTRIKE_SESSION_OPENING 2
+#define KESTRIKE_SESSION_ACTIVE 3
+/* The last opening ended with no session of its own. */
+#define KESTRIKE_SESSION_FAILED 4
+
+/*
+ * One configured endpoint's row, as the last finished turn of the polling
+ * thread left it. `slot` is the index of the slot the configuration lists
+ * the endpoint under. `admitted` is a KESTRIKE_PEER_* value: whether the
+ * endpoint's last activating READY named its slot's declared shard, which
+ * is what the runtime offers the slot's requests by; it says nothing of
+ * whether that session still stands. `fault`, under `fault_present`, is the
+ * slot's fault at this endpoint: the shard that READY named in place of the
+ * declared one. The endpoint is offered no request while it stands, which
+ * is until its next activating READY. `state` is a KESTRIKE_SESSION_* value
+ * and `activations` the count of the activating READYs the endpoint's
+ * client accepted.
+ *
+ * The members of the active session stand under `active_present` together:
+ * `owner_nonce`, the owner's boot nonce, which differs between two boots of
+ * one owner; `shard`, the shard its READY named; and its tenure, a
+ * generation, an activated epoch and the owner's host identifier. Where
+ * the presence member reads KESTRIKE_ABSENT they read zero and say nothing:
+ * absence means that the runtime observed no active session, never that the
+ * owner sent no READY.
+ */
+typedef struct kestrike_peer_row {
+	uint64_t activations;
+	uint64_t tenure_generation;
+	uint32_t slot;
+	uint32_t admitted; /* a KESTRIKE_PEER_* value */
+	uint32_t fault_present;
+	uint32_t fault;
+	uint32_t state; /* a KESTRIKE_SESSION_* value */
+	uint32_t active_present;
+	uint32_t shard;
+	uint32_t tenure_epoch;
+	uint8_t owner_nonce[16];
+	uint8_t tenure_host[16];
+} kestrike_peer_row;
 
 /*
  * Returns KESTRIKE_ABI_VERSION, or 0, a number no generation holds, where
@@ -771,6 +837,26 @@ int32_t kestrike_now_us(kestrike_handle_token handle, uint64_t *now_us);
  */
 int32_t kestrike_counters(kestrike_handle_token handle, uint32_t size,
 			  kestrike_counters_record *record);
+
+/*
+ * Writes into `count` the count of the rows the runtime holds: one for each
+ * configured endpoint once a turn of the polling thread has finished, and 0
+ * until then. Where `capacity` holds that many it writes one row for each
+ * endpoint into `rows`, in configuration order; where `capacity` is smaller
+ * it writes the count and no row, and a caller calls again with an array
+ * that holds the count. `size` is the caller's sizeof(kestrike_peer_row):
+ * unless it equals the library's own size of a row, the call returns
+ * KESTRIKE_REFUSED and writes nothing. It returns the same, with nothing
+ * written, for a `count` that is null or off its alignment, for a `rows`
+ * that is null or off a row's alignment beside a `capacity` above zero, and
+ * for a token that names no handle. A `capacity` of zero reads the count
+ * alone, whatever `rows` is. The library copies each row once, inside the
+ * call, and keeps no pointer of the array. The rows stay readable behind a
+ * stop.
+ */
+int32_t kestrike_counters_peers(kestrike_handle_token handle, uint32_t size,
+				kestrike_peer_row *rows, uint32_t capacity,
+				uint32_t *count);
 
 /*
  * One request of a handle: the entry that holds it and the entry's
