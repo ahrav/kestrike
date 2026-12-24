@@ -40,12 +40,21 @@ pub enum Lost {
 }
 
 impl Series {
+    /// The two figures a report prints, in whole milliseconds, which its `span:` line is judged on: the longest
+    /// span cut down, which keeps it a lower bound on a time with no start, and the window `ran / WINDOWS`
+    /// raised, which keeps it an upper bound on a window's mean length. A reader of the report finds the line
+    /// by the two numbers it prints.
+    fn figures(&self, ran: Duration) -> (u128, u128) {
+        let window = (ran / WINDOWS).as_nanos().div_ceil(1_000_000);
+        (self.longest.as_millis(), window)
+    }
+
     #[must_use]
     pub fn span(&self, ran: Duration) -> Span {
-        let window = ran / WINDOWS;
-        if self.longest >= window.saturating_mul(2) {
+        let (longest, window) = self.figures(ran);
+        if longest >= window.saturating_mul(2) {
             Span::Twice
-        } else if self.longest < window {
+        } else if longest < window {
             Span::Below
         } else {
             Span::Between
@@ -59,16 +68,15 @@ impl Series {
             Span::Below => "below the window",
             Span::Between => "between the window and twice the window",
         };
+        let (longest, window) = self.figures(ran);
         format!(
             "series: {} readings over {} ms, {} starts\n\
-             longest span with no start: {} ms\n\
-             window: {} ms, the {} ms the command ran over {WINDOWS}\n\
+             longest span with no start: {longest} ms\n\
+             window: {window} ms, the {} ms the command ran over {WINDOWS}\n\
              span: {span}\n",
             self.readings,
             self.elapsed.as_millis(),
             self.starts,
-            self.longest.as_millis(),
-            (ran / WINDOWS).as_millis(),
             ran.as_millis(),
         )
     }

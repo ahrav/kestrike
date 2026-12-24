@@ -309,3 +309,75 @@ fn the_longest_span_is_held_against_one_window_and_two() {
             .ends_with("span: between the window and twice the window\n")
     );
 }
+
+/// A report's `span:` line is the one its two printed figures give by the rule a reader applies to them, and each
+/// figure bounds what it stands for on its own side: the span is cut down to a whole millisecond and the window
+/// raised to one. The times are ones whose window is no whole millisecond, 42.897 s among them, whose window is
+/// 142.99 ms. A report that printed that window cut down, as 142 ms, beside a line judged on the finer value
+/// would print `below the window` over a span of 142 ms and a window of 142 ms, and `between` over 285 ms and
+/// 142 ms.
+#[test]
+fn a_report_s_span_line_follows_from_the_two_figures_it_prints() {
+    let figure = |line: &str, head: &str| -> u64 {
+        let digits = line
+            .strip_prefix(head)
+            .expect("the line opens as the report's line does");
+        let digits = digits
+            .split(' ')
+            .next()
+            .expect("a figure stands behind the head");
+        digits.parse().expect("the figure is a whole number")
+    };
+    for ran_ms in [30_000_u64, 42_897, 44_100, 44_200, 85_797, 999_999_999] {
+        for longest_us in (0..=700_000_u64).step_by(137) {
+            let series = Series {
+                readings: 491,
+                elapsed: Duration::from_millis(5_006),
+                starts: 54,
+                longest: Duration::from_micros(longest_us),
+            };
+            let report = series.report(Duration::from_millis(ran_ms));
+            let lines: Vec<&str> = report.lines().collect();
+            let longest = figure(lines[1], "longest span with no start: ");
+            let window = figure(lines[2], "window: ");
+            assert!(
+                longest * 1000 <= longest_us && longest_us < (longest + 1) * 1000,
+                "{longest} ms is no span of {longest_us} us cut down"
+            );
+            assert!(
+                (window - 1) * 300 < ran_ms && ran_ms <= window * 300,
+                "{window} ms is no window of {ran_ms} ms raised"
+            );
+            let span = if longest >= 2 * window {
+                "span: at twice the window or above"
+            } else if longest < window {
+                "span: below the window"
+            } else {
+                "span: between the window and twice the window"
+            };
+            assert_eq!(lines[3], span, "{longest} ms against {window} ms");
+        }
+    }
+    let of = |longest_us: u64| Series {
+        readings: 491,
+        elapsed: Duration::from_millis(5_006),
+        starts: 54,
+        longest: Duration::from_micros(longest_us),
+    };
+    let ran = Duration::from_millis(42_897);
+    assert_eq!(
+        of(142_700).report(ran),
+        "series: 491 readings over 5006 ms, 54 starts\n\
+         longest span with no start: 142 ms\n\
+         window: 143 ms, the 42897 ms the command ran over 300\n\
+         span: below the window\n"
+    );
+    for (longest_us, span) in [
+        (142_999, Span::Below),
+        (143_000, Span::Between),
+        (285_999, Span::Between),
+        (286_000, Span::Twice),
+    ] {
+        assert_eq!(of(longest_us).span(ran), span, "{longest_us} us");
+    }
+}

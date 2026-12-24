@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 43 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -546,22 +546,32 @@ statements, and what does not:
   refused rows read 0.015, 0.175 and 0.185, and answered rows read 0.000, 0.035, 0.055 and 0.140; beside 10 starts
   at once each 200 ms the share read 0 of 200, and the check answered in 2.1 to 3.5 s, 3 rows of 3. One check moved
   the host's count of starts by 388 to 490 on that table with no starter beside it. The word,
-  `kestrike-inspect bind-starts`, in its present form, which reads the clock on both sides of each reading and holds
-  `stat` to the mount table at each, ran 5 times on one aarch64 host (Linux 6.12) as an unprivileged user, beside
-  that host's own starts, each with `--ran 44.1 --span 5`. Each run took 494 readings over 5,000 to 5,005 ms. Alone,
+  `kestrike-inspect bind-starts`, in the form that reads the clock on both sides of each reading and holds `stat`
+  to the mount table at each, ran 5 times on one aarch64 host (Linux 6.12) as an unprivileged user, beside that
+  host's own starts, each with `--ran 44.1 --span 5`. Each run took 494 readings over 5,000 to 5,005 ms. Alone,
   in 3 runs, it counted 84 to 100 starts, and printed longest spans of 890 to 992 ms and
   `span: at twice the window or above` against a window of 147 ms. Beside a shell loop that started a task each 130
   ms it printed 121 ms and `span: below the window`, and beside one each 250 ms, 242 ms and
   `span: between the window and twice the window`, 1 run each. With a time under 30 seconds, a span of 0 and no
   time, in 4 runs, it exited 2 with one line on standard error. In its first form, which read the clock behind each
   reading alone and `stat` with no look at the mount table, it ran 5 times the same way, with 497 readings over
-  5,009 ms in each. Its cases run the series over a planted `stat` with a scripted clock: an unchanged count gives a
-  span of the series' whole length; a count that moves at two readings gives the starts between them and the longest
-  span up to the reading ahead of each move; the time the clock shows between a count and the reading of the clock
-  behind it is in no span; a `stat` under a mount, above 16 MiB or at a FIFO gives no count; and a wait that fails
-  ends the series with the wait's own error. It ran 0 times as root, 0 times on a cache host, 0 times with its
-  default span and 0 times behind a refused bind: no row pairs the word's span with a bind's answer, and the rule's
-  rows used another sampler than the word.
+  5,009 ms in each. Both forms printed the window cut down to a whole millisecond and judged the line on the finer
+  values. On an aarch64 host of 96 CPUs (Linux 6.12), as an unprivileged user, the second of them ran with
+  `--ran 42.897 --span 5`, whose window is 142.99 ms: beside a shell loop that started a task each 145 ms it
+  printed a span of 142 ms, a window of 142 ms and `span: below the window`, 2 runs of 2, and beside one each 290
+  ms a span of 285 ms, that window and `span: between the window and twice the window`, 1 run. In its present
+  form, which raises the window to a whole millisecond and judges the line on the two numbers it prints, it ran 7
+  times there. Beside the same two loops it printed 142 ms against 143 ms with `span: below the window` and 285 ms
+  against 143 ms with `span: between the window and twice the window`, 2 runs each. Alone, with `--ran 44.2` and
+  its default span, it took 1,962 readings over 20,001 to 20,003 ms in each of 3 runs, counted 87 to 277 starts
+  and printed 998 ms against 148 ms with `span: at twice the window or above`. Its cases run the series over a
+  planted `stat` with a scripted clock: an unchanged count gives a span of the series' whole length; a count that
+  moves at two readings gives the starts between them and the longest span up to the reading ahead of each move;
+  the time the clock shows between a count and the reading of the clock behind it is in no span; a `stat` under a
+  mount, above 16 MiB or at a FIFO gives no count; and a wait that fails ends the series with the wait's own
+  error. A case of its report holds the line to the two numbers the report prints, over times whose window is no
+  whole millisecond. It ran 0 times as root, 0 times on a cache host and 0 times behind a refused bind: no row
+  pairs the word's span with a bind's answer, and the rule's rows used another sampler than the word.
 - The metadata read (step 1): its command ran once on one aarch64 host (Linux 6.12, curl 8.21.0, bash 5.2), an
   instance of the provider, as an unprivileged user in the host's own network namespace, and printed `200` and
   `exit 0`. Its second request, sent with another token than the service gave, ran once there and printed `401`. In
@@ -1409,14 +1419,15 @@ What the read does not see:
     300 waits of a refused reading take. It reads the `processes` line of `/proc/stat` each 10 ms for 20 seconds, or
     for the whole seconds `--span` gives, starts no task while it reads, and prints the longest span it measured
     with no start, the window, which is that time over 300, and one `span:` line that holds the two against each
-    other. It reads the clock ahead of each reading and behind it, and a span runs from behind the reading that
-    first gave a count to ahead of the last reading that gave that count again: the printed span is a lower bound on
-    a time with no start, short of it by the two readings at its ends and the wait beside each. A reading takes
-    `/proc/stat` only where the shell's mount table shows no mount over it, as a regular file, and no more than 16
-    MiB of it. Where it exits 2 with a line that ends `no series`, it printed no `span:` line, and the line says
-    why: no count at the first reading, a count lost behind a number of readings, or a wait between two readings
-    that failed; escalate with the tool's output and that time. Where it has not returned one minute behind the end
-    of its span, leave it as it is and escalate the same way from another shell.
+    other. It prints the two in whole milliseconds, the span cut down and the window raised, and the `span:` line is
+    the one those two numbers give. It reads the clock ahead of each reading and behind it, and a span runs from
+    behind the reading that first gave a count to ahead of the last reading that gave that count again: the printed
+    span is a lower bound on a time with no start, short of it by the two readings at its ends and the wait beside
+    each. A reading takes `/proc/stat` only where the shell's mount table shows no mount over it, as a regular file,
+    and no more than 16 MiB of it. Where it exits 2 with a line that ends `no series`, it printed no `span:` line,
+    and the line says why: no count at the first reading, a count lost behind a number of readings, or a wait
+    between two readings that failed; escalate with the tool's output and that time. Where it has not returned one
+    minute behind the end of its span, leave it as it is and escalate the same way from another shell.
     `span: at twice the window or above`: a span of that length holds a whole window of that mean length wherever
     the windows fall; run step 2 and this step again. `span: below the window`: the series measured no span of a
     window's length. The measure is a lower bound and the window an upper bound on a window's mean length, so the
