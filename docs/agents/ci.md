@@ -3650,7 +3650,8 @@ A failing run fails the lane ahead of the frame run and leaves its output in
 `doctests.txt` in the evidence; the step stands behind the lane's seeds-only
 `fuzz.json` and the removal of a former `exit.txt`, so in an evidence
 directory that an earlier attempt filled a failing run leaves neither that
-attempt's runs nor its exit status. A fuzz lane's receipt binds no digest of
+attempt's count of runs in `fuzz.json` nor its `exit.txt`; that attempt's
+fuzz logs, `run.txt` among them, stay. A fuzz lane's receipt binds no digest of
 `doctests.txt`, and the step credits no obligation record. The step's
 6-minute deadline holds four times its longest cold run on an aarch64 host,
 and the comment at the step states the figures. The x86-64 runner classes
