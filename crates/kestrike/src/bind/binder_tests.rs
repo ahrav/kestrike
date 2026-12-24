@@ -3516,7 +3516,9 @@ fn unreadable_type(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs
 
 #[test]
 fn the_client_host_page_lists_the_walk_s_local_file_system_types() {
-    let page = include_str!("../../../../docs/client-host.md");
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/client-host.md");
+    let page =
+        fs::read_to_string(&page).unwrap_or_else(|error| panic!("{}: {error}", page.display()));
     let listed = |row: &str| {
         let hex = row.split('`').find_map(|cell| cell.strip_prefix("0x"))?;
         Some(super::local_fs::Magic::from_str_radix(hex, 16).expect("a row's `f_type`"))

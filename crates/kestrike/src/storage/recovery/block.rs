@@ -544,6 +544,7 @@ pub(crate) fn roots(crc: Crc32c, area: &[u8; ROOT_AREA]) -> Roots {
             _ => BlockWrite::Atomic,
         };
         verified(crc, block, write, index)
+            .and_then(|opened| super::root::fields(block, opened).map(|_| opened))
     };
     let len = recorded(0).unwrap_or(unit);
     let a = judge(0, len, 0);

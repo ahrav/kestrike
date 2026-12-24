@@ -32,6 +32,85 @@ mod scratch;
 )]
 mod local_fs;
 
+#[path = "support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
+
+#[test]
+fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_every_step() {
+    use kestrike::failover::rollout::Family;
+    let formats = [
+        version::reads(Family::Mappings),
+        version::both(Family::Frame),
+    ];
+    for words in [
+        &["--version"][..],
+        &["-V"],
+        &["version"],
+        &["version", "--bogus"],
+        &["serve", "--state", "--version"],
+        &["check", "--state", "/nonexistent", "-V"],
+        &["bogus", "--version"],
+        &["stop", "-V", "--", "true"],
+    ] {
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        version::assert_answer("kestrike-client", &formats, &client(&args), &args);
+    }
+    for words in [&["check", "version"][..], &["--Version"], &["-v"]] {
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let refused = client(&args);
+        assert_eq!(refused.status.code(), Some(2), "{words:?}");
+        assert!(refused.stdout.is_empty(), "{words:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("usage: kestrike-client serve|start-fail"),
+            "{words:?}: {stderr}"
+        );
+        assert!(
+            stderr.contains("\n       kestrike-client --version\n"),
+            "{words:?}: {stderr}"
+        );
+        assert!(
+            stderr.ends_with(
+                "; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command\n"
+            ),
+            "{words:?}: {stderr}"
+        );
+    }
+    // `stop` passes `--version` and `-V` after `--` to the child command and evaluates the records after the child exits.
+    let root = scratch("version");
+    let (dir, marker) = (root.join("state"), root.join("ran"));
+    fs::create_dir(&dir).unwrap();
+    mode(&dir, 0o700);
+    for asked in ["--version", "-V"] {
+        let stopped = client(&[
+            "stop".as_ref(),
+            "--state".as_ref(),
+            dir.as_os_str(),
+            "--".as_ref(),
+            "sh".as_ref(),
+            "-c".as_ref(),
+            "echo \"$2\" > \"$1\"".as_ref(),
+            "sh".as_ref(),
+            marker.as_os_str(),
+            asked.as_ref(),
+        ]);
+        let stderr = String::from_utf8_lossy(&stopped.stderr);
+        assert_eq!(stopped.status.code(), Some(1), "{asked}: {stderr}");
+        assert!(stopped.stdout.is_empty(), "{asked}");
+        assert!(
+            stderr.contains("no whole ready record stood ahead"),
+            "{asked}: {stderr}"
+        );
+        assert_eq!(fs::read_to_string(&marker).unwrap(), format!("{asked}\n"));
+        fs::remove_file(&marker).unwrap();
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A fresh 0700 directory under a private parent of this user's home: the
 /// program admits a state directory and a mappings' directory only where
 /// no other user can write them or a directory above them, which a shared
@@ -703,11 +782,6 @@ fn check_names_the_start_it_judges_on_the_error_stream() {
         refused.stdout.is_empty() && !unsaid.contains("run="),
         "{unsaid}"
     );
-    let unbound_directory = format!(
-        "kestrike-client: the mappings' directory: {:?} names no entry\n",
-        root.join("unbound")
-    );
-    assert_eq!(unsaid, unbound_directory);
     assert_eq!(files(&dir), stood, "the refused start left the records");
     let (line, said) = check_of(&dir);
     let earlier = match met {
@@ -1194,12 +1268,13 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
 
 /// The outcome of one start that cannot run: status 1, nothing on standard
 /// output, and `reason` on the error stream.
-fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) {
+fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) -> String {
     let output = client(&start(step, state, mappings));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{step}: {stderr}");
     assert!(stderr.contains(reason), "{step}: {stderr}");
     assert!(output.stdout.is_empty(), "{step}");
+    stderr.into_owned()
 }
 
 /// A start that cannot run ends at 1 ahead of any stage and prints nothing
@@ -1236,17 +1311,21 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
     for step in ["serve", "start-fail"] {
         // The locks are taken and the records removed; the mappings then cannot be read.
         let record = bound.join("mappings");
-        let absent_file =
-            format!("kestrike-client: the mappings: {record:?}: the file cannot be read: ");
+        let absent_file = format!(
+            "kestrike-client: the mappings: {record:?}: the file cannot be read: {}\n",
+            std::io::Error::from_raw_os_error(libc::ENOENT)
+        );
         for planted in [true, false] {
             if planted {
                 plant();
             }
-            refused(step, &state, &record, &absent_file);
+            let said = refused(step, &state, &record, &absent_file);
+            assert_eq!(said, absent_file, "{step}");
             assert_eq!(entries(&state), ["bind.lock"], "{step}");
         }
         // The state directory is the mappings' own: one lock, which the start does not refuse itself.
-        refused(step, &bound, &record, &absent_file);
+        let said = refused(step, &bound, &record, &absent_file);
+        assert_eq!(said, absent_file, "{step}");
         assert_eq!(entries(&bound), ["bind.lock"], "{step}");
         // A mappings file another user can write is refused by its mode, ahead of its read; the same file with that bit clear is read, and here refused as no record.
         written(&record, "no record\n");
@@ -1273,7 +1352,12 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         let stood = plant();
         let left = |what: &str| assert_eq!(files(&state), stood, "{step}: {what}");
         let absent = dir.join("absent/mappings");
-        refused(step, &state, &absent, "the mappings' directory: ");
+        let unbound = format!(
+            "kestrike-client: the mappings' directory: {:?} names no entry\n",
+            dir.join("absent")
+        );
+        let said = refused(step, &state, &absent, &unbound);
+        assert_eq!(said, unbound, "{step}");
         left("an absent mappings' directory");
         let no_state = dir.join("no-state");
         let mappings = bound.join("mappings");
