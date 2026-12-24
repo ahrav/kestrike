@@ -1746,7 +1746,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 71);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 72);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -4075,6 +4075,11 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
             panic!("a status row")
         };
         parts[0].flags.store = false;
+        assert_eq!(
+            fired(row, &gap).len(),
+            0,
+            "{signal}: a clean tick whose store flag reads false leaves a quiet row silent"
+        );
         let ended = [control.clone(), whole, control.clone()].concat();
         assert_eq!(
             fired(row, &ended).len(),
@@ -4105,7 +4110,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 18, "{covered:?}");
+    assert_eq!(covered.len(), 19, "{covered:?}");
     for signal in unread {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();

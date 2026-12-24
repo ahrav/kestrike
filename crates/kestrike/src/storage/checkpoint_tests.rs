@@ -3889,6 +3889,7 @@ fn a_tenure_over_a_full_chain_publishes_past_it_and_then_opens_its_suffix() {
             (&s, &[]),
             open_bounds()
         )
+        .0
         .map(|_| ()),
         Err(WriteRefused::Chain),
         "a full chain refuses the tenure's own suffix"
@@ -3919,6 +3920,7 @@ fn a_tenure_over_a_full_chain_publishes_past_it_and_then_opens_its_suffix() {
         (&s, &[]),
         open_bounds(),
     )
+    .0
     .unwrap();
     assert!(opened, "the emptied chain admits the tenure's suffix");
     let mine = suffix(session, 40, 40, 44);
@@ -3954,10 +3956,313 @@ fn open_suffix_reserves_up_to_the_last_lsn() {
         (&s, &[]),
         open_bounds(),
     )
+    .0
     .expect("a reservation step past the last LSN is cut to the end the record admits");
     assert!(opened);
     let mine = suffix(SESSION, cut, cut, LSN_LIMIT + 1);
     assert_eq!(reserved.value().ancestry.as_slice(), &[mine]);
+    assert_eq!(s.with_suffix(|log| log.recorded()), Ok(mine));
+}
+
+#[test]
+fn a_successor_behind_a_chain_that_ends_at_the_last_lsn_opens_no_suffix() {
+    use crate::storage::{LSN_LIMIT, SuffixRefusal};
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    let bounds = open_bounds();
+    for left in 0..=bounds.step {
+        let spent = LSN_LIMIT + 1 - left;
+        let predecessor = suffix(SESSION, spent - 4, spent, spent);
+        let session = SESSION + 2;
+        let s = suffix_storage();
+        s.set_attached_pair((shard(), session)).unwrap();
+        s.set_block_write(atomic).unwrap();
+        let (store, mut host, own) = tenure(2, &[predecessor]);
+        let layout = *suffix_set(2).layout();
+        let mut possible = PossiblyNamed::new((shard(), session), layout, Some(prior()));
+        let current = read(&mut host);
+        let requests = store.0.borrow().requests(&Key::Shard(shard()));
+        let opened = open_suffix(&mut host, &mut possible, (current, own), (&s, &[]), bounds).0;
+        let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
+        let sent = store.0.borrow().requests(&Key::Shard(shard())) - requests;
+        let head = s.with_suffix(|log| log.head());
+        let appended = s.probe_append(0);
+        if left == 0 {
+            assert_eq!(opened, Err(WriteRefused::Spent));
+            assert_eq!(
+                (sent, head),
+                (0, Ok(0)),
+                "no store request, and the log stays unplaced"
+            );
+            assert_eq!(appended, Some(Err(SuffixRefusal::Closed)));
+        } else {
+            let mine = suffix(session, spent, spent, LSN_LIMIT + 1);
+            let chain = crate::failover::records::Ancestry::new(&[predecessor, mine]).unwrap();
+            assert_eq!(opened, Ok((chain, true)), "{left} left");
+            assert_eq!(head, Ok(spent), "{left} left");
+            assert!(matches!(appended, Some(Ok(_))), "{left} left: {appended:?}");
+            let due = s.with_suffix(|log| (log.handoff_due(left), log.handoff_due(left - 1)));
+            assert_eq!(due, Ok((true, false)), "{left} left");
+        }
+    }
+}
+
+/// Tuple fields, in order: the opening's result, the shard-record request count, the stored ancestry if the opening
+/// changed the record's version, and the log's head.
+type SpentOpen = (
+    Result<(crate::failover::records::Ancestry, bool), WriteRefused>,
+    u64,
+    Option<crate::failover::records::Ancestry>,
+    Option<u64>,
+);
+
+fn spent_open(
+    record: ShardRecord,
+    (attached, layout): (u64, Layout),
+    ends: &[(u64, u64)],
+) -> SpentOpen {
+    let session = SESSION + 2;
+    let s = suffix_storage();
+    s.set_attached_pair((shard(), attached)).unwrap();
+    s.set_block_write(crate::storage::device::BlockWrite::Atomic)
+        .unwrap();
+    let store = Shared::new();
+    client(&store).create_shard(record).unwrap();
+    let own = Target {
+        attempts: record.attempts,
+        ..own()
+    };
+    let mut host = client(&store);
+    let mut possible = PossiblyNamed::new((shard(), session), layout, record.checkpoint);
+    let current = read(&mut host);
+    let version = current.version();
+    let requests = store.0.borrow().requests(&Key::Shard(shard()));
+    let bounds = open_bounds();
+    let opened = open_suffix(&mut host, &mut possible, (current, own), (&s, ends), bounds).0;
+    let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
+    let sent = store.0.borrow().requests(&Key::Shard(shard())) - requests;
+    let stored = read(&mut client(&store));
+    let moved = (stored.version() != version).then(|| stored.value().ancestry);
+    (opened, sent, moved, s.with_suffix(|log| log.head()).ok())
+}
+
+#[test]
+fn the_spent_check_reads_the_cut_and_follows_the_tenure_check_and_the_certification() {
+    use crate::failover::records::Ancestry;
+    use crate::storage::LSN_LIMIT;
+    let session = SESSION + 2;
+    let end = LSN_LIMIT + 1;
+    let uncertified = suffix(SESSION, end - 4, end - 2, end);
+    let behind = ShardRecord {
+        attempts: 2,
+        checkpoint: Some(prior()),
+        cut: end - 4,
+        ancestry: Ancestry::new(&[uncertified]).unwrap(),
+        ..record()
+    };
+    let spent = Err(WriteRefused::Spent);
+    let loaded = *suffix_set(2).layout();
+    let refused = spent_open(behind, (session, loaded), &[(SESSION, end)]);
+    let certified = Ancestry::new(&[suffix(SESSION, end - 4, end, end)]).unwrap();
+    assert_eq!(
+        refused,
+        (spent, 1, Some(certified), Some(0)),
+        "the one request certifies the predecessor's suffix to the given end, and the log stays unplaced"
+    );
+    let settled = ShardRecord {
+        ancestry: certified,
+        ..behind
+    };
+    let again = spent_open(settled, (session, loaded), &[]);
+    assert_eq!(
+        again,
+        (spent, 0, None, Some(0)),
+        "an opening with no end to certify sends no request"
+    );
+    let wider = Layout {
+        units: loaded.units + 1,
+        ..loaded
+    };
+    let past = ShardRecord {
+        checkpoint: Some(named(loaded.slots, 0)),
+        ..behind
+    };
+    for (record, layout, refusal) in [
+        (behind, wider, WriteRefused::Layout),
+        (past, loaded, WriteRefused::Manifest),
+    ] {
+        let opened = spent_open(record, (session, layout), &[(SESSION, end)]);
+        assert_eq!(
+            opened,
+            (Err(refusal), 0, None, Some(0)),
+            "{refusal:?} comes ahead of the certification and of Spent"
+        );
+    }
+    let tenure = spent_open(behind, (session + 2, loaded), &[(SESSION, end)]);
+    assert_eq!(
+        tenure.0,
+        Err(WriteRefused::Tenure),
+        "the tenure check comes first"
+    );
+    let cut_at = |cut| ShardRecord {
+        attempts: 2,
+        checkpoint: Some(prior()),
+        cut,
+        ..record()
+    };
+    let at_end = spent_open(cut_at(end), (session, loaded), &[]);
+    assert_eq!(
+        at_end,
+        (spent, 0, None, Some(0)),
+        "a cut at the end leaves no LSN"
+    );
+    let mine = suffix(session, LSN_LIMIT, LSN_LIMIT, end);
+    let one_left = spent_open(cut_at(LSN_LIMIT), (session, loaded), &[]);
+    let chain = Ancestry::new(&[mine]).unwrap();
+    assert_eq!(
+        (one_left.0, one_left.3),
+        (Ok((chain, true)), Some(LSN_LIMIT))
+    );
+}
+
+/// One opening as [`spent_open`] runs it, whose first store request, the certification write where `ends` names an
+/// end to raise, meets `arm`: the result with its read dropped, the opening's decision, and the stored ancestry if
+/// the record's version moved.
+fn spent_decision(
+    record: ShardRecord,
+    (attached, layout): (u64, Layout),
+    (ends, arm): (&[(u64, u64)], Option<crate::storage::store::sim::Arm>),
+) -> (
+    Result<bool, WriteRefused>,
+    bool,
+    Option<crate::failover::records::Ancestry>,
+) {
+    let s = suffix_storage();
+    s.set_attached_pair((shard(), attached)).unwrap();
+    s.set_block_write(crate::storage::device::BlockWrite::Atomic)
+        .unwrap();
+    let store = Shared::new();
+    client(&store).create_shard(record).unwrap();
+    let own = Target {
+        attempts: record.attempts,
+        ..own()
+    };
+    let mut host = client(&store);
+    let mut possible = PossiblyNamed::new((shard(), SESSION + 2), layout, record.checkpoint);
+    let current = read(&mut host);
+    let version = current.version();
+    if let Some(arm) = arm {
+        store.schedule(arm);
+    }
+    let (opened, spent) = open_suffix(
+        &mut host,
+        &mut possible,
+        (current, own),
+        (&s, ends),
+        open_bounds(),
+    );
+    let stored = read(&mut client(&store));
+    let moved = (stored.version() != version).then(|| stored.value().ancestry);
+    (opened.map(|(_, opened)| opened), spent, moved)
+}
+
+/// The opening returns its decision that the record leaves no LSN for a suffix of the tenure beside its result. The
+/// decision reads `true` beside `Spent` and beside a certification write that the store refused or left
+/// unanswered, with or without the commit. It reads `false` beside a tenure, a layout and a manifest refusal over
+/// the same exhausted record, and beside an opening over a record with one LSN left.
+#[test]
+fn the_opening_returns_its_spent_decision_beside_a_failed_certification_and_false_ahead_of_its_checks()
+ {
+    use crate::failover::records::Ancestry;
+    use crate::storage::LSN_LIMIT;
+    use crate::storage::store::sim::Arm;
+    use crate::storage::store::{Refusal, StoreError};
+    let session = SESSION + 2;
+    let end = LSN_LIMIT + 1;
+    let uncertified = Ancestry::new(&[suffix(SESSION, end - 4, end - 2, end)]).unwrap();
+    let certified = Ancestry::new(&[suffix(SESSION, end - 4, end, end)]).unwrap();
+    let behind = ShardRecord {
+        attempts: 2,
+        checkpoint: Some(prior()),
+        cut: end - 4,
+        ancestry: uncertified,
+        ..record()
+    };
+    let loaded = *suffix_set(2).layout();
+    let ends = [(SESSION, end)];
+    let unsent = WriteRefused::Store(StoreError::Refused(Refusal::Unsent));
+    let unknown = WriteRefused::Store(StoreError::Unknown);
+    for (arm, result, moved) in [
+        (None, WriteRefused::Spent, Some(certified)),
+        (Some(Arm::Unsent), unsent, None),
+        (
+            Some(Arm::Timeout { commit: true }),
+            unknown,
+            Some(certified),
+        ),
+        (Some(Arm::Timeout { commit: false }), unknown, None),
+    ] {
+        let opened = spent_decision(behind, (session, loaded), (&ends, arm));
+        assert_eq!(
+            opened,
+            (Err(result), true, moved),
+            "{arm:?}: the decision stands beside the certification's result"
+        );
+    }
+    let wider = Layout {
+        units: loaded.units + 1,
+        ..loaded
+    };
+    let past = ShardRecord {
+        checkpoint: Some(named(loaded.slots, 0)),
+        ..behind
+    };
+    for (record, tenure, refusal) in [
+        (behind, (session + 2, loaded), WriteRefused::Tenure),
+        (behind, (session, wider), WriteRefused::Layout),
+        (past, (session, loaded), WriteRefused::Manifest),
+    ] {
+        let opened = spent_decision(record, tenure, (&ends, None));
+        assert_eq!(
+            opened,
+            (Err(refusal), false, None),
+            "{refusal:?}: a record that failed a check gives no decision"
+        );
+    }
+    let one_left = ShardRecord {
+        cut: LSN_LIMIT,
+        ancestry: Ancestry::new(&[]).unwrap(),
+        ..behind
+    };
+    let opened = spent_decision(one_left, (session, loaded), (&[], None));
+    assert_eq!((opened.0, opened.1), (Ok(true), false), "one LSN left");
+}
+
+#[test]
+fn an_own_suffix_that_ends_at_the_last_lsn_opens_past_the_spent_check() {
+    use crate::storage::LSN_LIMIT;
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    let session = SESSION + 2;
+    let layout = *suffix_set(2).layout();
+    let mine = suffix(session, LSN_LIMIT - 3, LSN_LIMIT - 3, LSN_LIMIT + 1);
+    let s = suffix_storage();
+    s.set_attached_pair((shard(), session)).unwrap();
+    s.set_block_write(atomic).unwrap();
+    let (store, mut host, own) = tenure(2, &[mine]);
+    let mut possible = PossiblyNamed::new((shard(), session), layout, Some(prior()));
+    let current = read(&mut host);
+    let requests = store.0.borrow().requests(&Key::Shard(shard()));
+    let opened = open_suffix(
+        &mut host,
+        &mut possible,
+        (current, own),
+        (&s, &[]),
+        open_bounds(),
+    )
+    .0;
+    let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
+    let sent = store.0.borrow().requests(&Key::Shard(shard())) - requests;
+    let chain = crate::failover::records::Ancestry::new(&[mine]).unwrap();
+    assert_eq!((opened, sent), (Ok((chain, true)), 0));
     assert_eq!(s.with_suffix(|log| log.recorded()), Ok(mine));
 }
 
@@ -3988,6 +4293,7 @@ fn open_suffix_over_a_storage_with_no_verdict_sends_no_request_and_leaves_the_re
             (&s, &[(predecessor.session, 4)]),
             open_bounds(),
         )
+        .0
         .expect("the open returns a read under either verdict");
         let requests = store.0.borrow().requests(&Key::Shard(shard()));
         let recorded = s.with_suffix(|log| log.recorded());
@@ -5359,7 +5665,8 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
             current,
             (&earlier, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         let (retained, opened) = opened.expect("premise: the earlier tenure opens its suffix");
         assert!(opened, "premise: the earlier tenure's log opens");
         let mine = suffix(SESSION, 40, 40, 44);
@@ -5372,7 +5679,8 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
             (retained.clone(), own()),
             (&later, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(log_state(&later), (false, suffix(0, 0, 0, 0)), "{write:?}");
@@ -5382,7 +5690,8 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
             (retained.clone(), own()),
             (&later, &[(SESSION, 42)]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(log_state(&later), (false, suffix(0, 0, 0, 0)), "{write:?}");
@@ -5394,7 +5703,8 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
             (retained.clone(), own()),
             (&elsewhere, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(
@@ -5409,7 +5719,8 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
             (retained, own()),
             (&later, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert!(control.expect("the control opens").1, "{write:?}");
         assert_eq!(log_state(&later), (true, mine), "{write:?}");
     }
@@ -5430,7 +5741,8 @@ fn a_later_storage_that_publishes_the_earlier_pair_opens_the_earlier_tenures_rea
             current,
             (&earlier, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         let (retained, _) = opened.expect("premise: the earlier tenure opens its suffix");
         let later = attached_as(write, Some((shard(), SESSION)));
         let before = record_state(&store, shard());
@@ -5440,7 +5752,8 @@ fn a_later_storage_that_publishes_the_earlier_pair_opens_the_earlier_tenures_rea
             (retained, own()),
             (&later, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         let opened = reopened.expect("the earlier pair admits the open").1;
         assert!(opened, "{write:?}: the earlier pair opens the log");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
@@ -5470,7 +5783,8 @@ fn an_opening_with_a_set_and_a_record_of_another_shard_is_refused() {
             (current.clone(), own()),
             (&attached, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(record_state(&store, other), before, "{write:?}");
         assert_eq!(
@@ -5485,7 +5799,8 @@ fn an_opening_with_a_set_and_a_record_of_another_shard_is_refused() {
             (current, own()),
             (&matching, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert!(control.expect("the control opens").1, "{write:?}");
         assert_eq!(
             log_state(&matching),
@@ -5513,7 +5828,8 @@ fn an_opening_under_the_attached_pair_over_a_read_its_set_does_not_hold_is_refus
             (foreign, own()),
             (&attached, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(format!("{possible:?}"), set, "{write:?}: the set stays");
         assert_eq!(record_state(&store, other), before, "{write:?}");
@@ -5545,7 +5861,8 @@ fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_t
             current,
             (&earlier, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         let (retained, _) = opened.expect("premise: the tenure reserves its suffix");
         let mine = suffix(SESSION, 40, 40, 44);
         assert_eq!(retained.value().ancestry.as_slice(), &[mine], "premise");
@@ -5559,7 +5876,8 @@ fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_t
             (retained.clone(), other_owner),
             (&unused, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(format!("{possible:?}"), set, "{write:?}: the set stays");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
@@ -5574,7 +5892,8 @@ fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_t
             (retained, own()),
             (&unused, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert!(control.expect("the control opens").1, "{write:?}");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(log_state(&unused), (true, mine), "{write:?}");
@@ -5598,7 +5917,8 @@ fn an_opening_on_a_storage_with_a_verdict_and_no_attached_pair_is_refused() {
             (current.clone(), own()),
             (&bare, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(log_state(&bare), (false, suffix(0, 0, 0, 0)), "{write:?}");
@@ -5609,7 +5929,8 @@ fn an_opening_on_a_storage_with_a_verdict_and_no_attached_pair_is_refused() {
             (current, own()),
             (&bare, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert!(control.expect("the control opens").1, "{write:?}");
     }
 }
@@ -5642,7 +5963,8 @@ fn an_opening_over_a_later_tenures_read_and_set_is_refused_on_an_earlier_tenures
                 (current.clone(), second),
                 (&attached, &[]),
                 open_bounds(),
-            );
+            )
+            .0;
             let refused = refused.map(|_| ());
             assert_eq!(refused, Err(WriteRefused::Tenure), "{write:?} {earlier:#x}");
             let after = record_state(&store, shard());
@@ -5657,7 +5979,8 @@ fn an_opening_over_a_later_tenures_read_and_set_is_refused_on_an_earlier_tenures
             (current, second),
             (&matching, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         assert!(control.expect("the control opens").1, "{write:?}");
         assert_eq!(
             log_state(&matching),
@@ -5682,7 +6005,8 @@ fn an_opening_over_the_log_its_tenure_opened_returns_unopened_with_no_request() 
             current,
             (&attached, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         let (retained, opened) = first.expect("premise: the tenure opens its suffix");
         assert!(opened, "premise: the log opens");
         let before = (record_state(&store, shard()), log_state(&attached));
@@ -5693,7 +6017,8 @@ fn an_opening_over_the_log_its_tenure_opened_returns_unopened_with_no_request() 
             (retained, own()),
             (&attached, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         let (_, opened) = again.expect("the open over the tenure's open log is unrefused");
         assert!(!opened, "{write:?}: the call opens nothing");
         let after = (record_state(&store, shard()), log_state(&attached));
@@ -5741,7 +6066,8 @@ fn an_opening_over_an_own_suffix_that_starts_below_the_cut_is_refused_with_the_l
                 (current, own()),
                 (&attached, &[]),
                 open_bounds(),
-            );
+            )
+            .0;
             let opened = opened.map(|(_, opened)| opened);
             let after = (record_state(&store, shard()), log_state(&attached));
             let case = format!("{write:?}, busy {busy}, start {start}");
@@ -5767,7 +6093,9 @@ fn an_opening_over_an_own_suffix_that_starts_below_the_cut_is_refused_with_the_l
 /// The opening's layout refusal and its coordinate refusal precede the certification of a predecessor's suffix. The
 /// record is a successor's whose chain holds the predecessor's suffix, certified to its start, and the opening is
 /// given that suffix's end, so a certification is due. A refused opening sends no request and leaves the log
-/// unplaced. The control under the admitted layout over fitting coordinates commits the certification.
+/// unplaced. The layout refusals cover differing prefix sizes, differing slot widths at the same prefix size, and
+/// a bound layout that fails its floor. Certification commits when storage admits the layout and the named
+/// checkpoint fits its slot.
 #[test]
 fn an_opening_refused_for_its_layout_or_its_checkpoints_coordinates_certifies_no_predecessor() {
     let loaded = *suffix_set(2).layout();
@@ -5776,11 +6104,65 @@ fn an_opening_refused_for_its_layout_or_its_checkpoints_coordinates_certifies_no
         ..loaded
     };
     assert_eq!(wider.check_floor(), Ok(()));
+    // One entry more than the slots hold: the layout keeps the storage's units and fails its floor.
+    let unfloored = Layout {
+        entries: loaded.entries + 1,
+        ..loaded
+    };
+    assert!(unfloored.check_floor().is_err());
     let (fitting, past) = (prior(), named(loaded.slots, 0));
+    assert!(
+        named_slot(&unfloored, &fitting).is_some(),
+        "premise: the named slot fits the layout that fails its floor"
+    );
+    let other_shape = Layout {
+        units: loaded.units,
+        ..layout(loaded.slot_units + 1)
+    };
+    assert_eq!(other_shape.check_floor(), Ok(()));
+    assert!(named_slot(&other_shape, &fitting).is_some());
+    let bad_units = [0, loaded.slot_units + 1].map(|units| NamedCheckpoint { units, ..fitting });
+    assert!(loaded.prefix_unit(fitting.slot, 0).is_some());
+    assert!(
+        bad_units
+            .iter()
+            .all(|named| named_slot(&loaded, named).is_none())
+    );
+    let layout_refused = Some(WriteRefused::Layout);
+    let coordinates_refused = Some(WriteRefused::Manifest);
     let rows = [
-        (wider, fitting, Some(WriteRefused::Layout)),
-        (loaded, past, Some(WriteRefused::Manifest)),
-        (loaded, fitting, None),
+        ("unadmitted", (loaded, wider), fitting, layout_refused),
+        (
+            "different slot width",
+            (loaded, other_shape),
+            fitting,
+            layout_refused,
+        ),
+        (
+            "zero units",
+            (loaded, loaded),
+            bad_units[0],
+            coordinates_refused,
+        ),
+        (
+            "units past the slot",
+            (loaded, loaded),
+            bad_units[1],
+            coordinates_refused,
+        ),
+        (
+            "below its floor",
+            (unfloored, unfloored),
+            fitting,
+            layout_refused,
+        ),
+        (
+            "past the slots",
+            (loaded, loaded),
+            past,
+            Some(WriteRefused::Manifest),
+        ),
+        ("control", (loaded, loaded), fitting, None),
     ];
     let predecessor = suffix(SESSION, 40, 40, 44);
     let ends = [(SESSION, 42)];
@@ -5789,7 +6171,7 @@ fn an_opening_refused_for_its_layout_or_its_checkpoints_coordinates_certifies_no
         ..own()
     };
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        for (layout, checkpoint, refused) in rows {
+        for (row, (bound, layout), checkpoint, refused) in rows {
             let store = Shared::new();
             let seeded = ShardRecord {
                 attempts: 2,
@@ -5801,7 +6183,14 @@ fn an_opening_refused_for_its_layout_or_its_checkpoints_coordinates_certifies_no
             client(&store).create_shard(seeded).unwrap();
             let mut host = client(&store);
             let mut possible = PossiblyNamed::new((shard(), LATER), layout, Some(checkpoint));
-            let attached = attached_as(write, Some((shard(), LATER)));
+            let attached = suffix_storage_binding(Some(bound));
+            attached.set_attached_pair((shard(), LATER)).unwrap();
+            attached.set_block_write(write).unwrap();
+            assert_eq!(
+                attached.admits_layout(&layout),
+                bound == layout,
+                "premise: {write:?}, {row}: the storage admits the layout the attach bound"
+            );
             let current = read(&mut host);
             let before = record_state(&store, shard());
             let opened = open_suffix(
@@ -5810,10 +6199,11 @@ fn an_opening_refused_for_its_layout_or_its_checkpoints_coordinates_certifies_no
                 (current, second),
                 (&attached, &ends),
                 open_bounds(),
-            );
+            )
+            .0;
             let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
             let after = (record_state(&store, shard()), log_state(&attached));
-            let case = format!("{write:?}, {refused:?}");
+            let case = format!("{write:?}, {row}, {refused:?}");
             match refused {
                 Some(refusal) => {
                     assert_eq!(opened, Err(refusal), "{case}");
@@ -5878,7 +6268,8 @@ fn an_opening_over_a_checkpoint_whose_coordinates_do_not_fit_the_layout_reserves
                 (current, own()),
                 (&attached, &[]),
                 open_bounds(),
-            );
+            )
+            .0;
             let opened = opened.map(|(_, opened)| opened);
             let after = (record_state(&store, shard()), log_state(&attached));
             let reserved = chain.len();
@@ -5958,7 +6349,8 @@ fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_befor
                 (current.clone(), own()),
                 (&attached, &[]),
                 open_bounds(),
-            );
+            )
+            .0;
             let opened = opened.map(|(_, opened)| opened);
             assert_eq!(opened, Err(WriteRefused::Layout), "{write:?} {row}");
             let after = (record_state(&store, shard()), log_state(&attached));
@@ -5979,7 +6371,8 @@ fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_befor
                 (current, own()),
                 (&admitting, &[]),
                 open_bounds(),
-            );
+            )
+            .0;
             let control = control.map(|(_, opened)| opened);
             assert_eq!(control, Ok(true), "{write:?} {row}: the control opens");
         }
@@ -6016,9 +6409,13 @@ fn a_reservation_under_a_layout_that_fails_its_floor_is_refused_before_any_reque
         "{refusals:?}"
     );
     let (first, longer) = (suffix(SESSION, 0, 0, 4), suffix(SESSION, 0, 0, 8));
+    // Each reservation: the chain its record holds, whether the record names a checkpoint, whether the caller's
+    // target is the record's own, and the suffix asked for.
     let reservations = [
-        ("append", &[][..], first),
-        ("extension", &[first][..], longer),
+        ("append", &[][..], true, true, first),
+        ("extension", &[first][..], true, true, longer),
+        ("another target", &[][..], true, false, first),
+        ("no checkpoint", &[][..], false, true, first),
     ];
     let layouts = [
         ("two slots", few),
@@ -6028,37 +6425,62 @@ fn a_reservation_under_a_layout_that_fails_its_floor_is_refused_before_any_reque
     ];
     let mut observed = Vec::new();
     for (row, layout) in layouts {
-        for (kind, chain, reserved) in reservations {
-            let (store, mut host, own) = tenure(1, chain);
-            let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        for (kind, chain, named, held, reserved) in reservations {
+            let store = Shared::new();
+            let seeded = ShardRecord {
+                attempts: 1,
+                checkpoint: named.then(prior),
+                ancestry: crate::failover::records::Ancestry::new(chain).unwrap(),
+                ..record()
+            };
+            client(&store).create_shard(seeded).unwrap();
+            let mut host = client(&store);
+            let target = Target {
+                attempts: if held { 1 } else { 2 },
+                ..own()
+            };
+            let mut possible = PossiblyNamed::new((shard(), SESSION), layout, named.then(prior));
             let current = read(&mut host);
             let before = record_state(&store, shard());
-            let outcome = reserve_unbound(&mut host, &mut possible, (&current, own), reserved)
+            let outcome = reserve_unbound(&mut host, &mut possible, (&current, target), reserved)
                 .map(|read| read.value().ancestry.as_slice().to_vec());
             let after = record_state(&store, shard());
             observed.push((row, kind, outcome, after.0 == before.0, after.1 - before.1));
         }
     }
-    let refused = |row, kind| (row, kind, Err(WriteRefused::Layout), true, 0);
-    let expected = vec![
-        refused("two slots", "append"),
-        refused("two slots", "extension"),
-        refused("entry cap past the slot width", "append"),
-        refused("entry cap past the slot width", "extension"),
-        refused("prefix short of the slots", "append"),
-        refused("prefix short of the slots", "extension"),
-        ("floored", "append", Ok(vec![first]), false, 1),
-        ("floored", "extension", Ok(vec![longer]), false, 1),
-    ];
+    // A target other than the record's is refused `Tenure` and a record that names no checkpoint `Chain`, each
+    // ahead of the layout's floor, so those two rows read the same under every layout.
+    let refused = |row, kind, refusal| (row, kind, Err(refusal), true, 0);
+    let unfloored = |row| {
+        [
+            refused(row, "append", WriteRefused::Layout),
+            refused(row, "extension", WriteRefused::Layout),
+            refused(row, "another target", WriteRefused::Tenure),
+            refused(row, "no checkpoint", WriteRefused::Chain),
+        ]
+    };
+    let expected = [
+        unfloored("two slots").to_vec(),
+        unfloored("entry cap past the slot width").to_vec(),
+        unfloored("prefix short of the slots").to_vec(),
+        vec![
+            ("floored", "append", Ok(vec![first]), false, 1),
+            ("floored", "extension", Ok(vec![longer]), false, 1),
+            refused("floored", "another target", WriteRefused::Tenure),
+            refused("floored", "no checkpoint", WriteRefused::Chain),
+        ],
+    ]
+    .concat();
     assert_eq!(
         observed, expected,
         "each row: the outcome, whether the record's version stayed, and the store requests sent"
     );
 }
 
-/// The tenure opens its log, publishes at a cut inside its open suffix and opens again. The Publish raises the
-/// record's floor past the suffix's start, and the second opening leaves the open log as it is and returns the read
-/// with `false` and no request: the floor refusal is for a log that never opened.
+/// The tenure opens its log, writes two blocks through it, publishes at the cut a pass of its own storage sealed
+/// behind them, and opens again. The cut is the attached log's head, inside its open suffix, so the Publish raises
+/// the record's floor past the suffix's start with the log at that floor. The second opening leaves the open log as
+/// it is and returns the read with `false` and no request: the floor refusal is for a log that never opened.
 #[test]
 fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suffixs_start() {
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
@@ -6074,25 +6496,49 @@ fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suf
             current,
             (&attached, &[]),
             open_bounds(),
-        );
+        )
+        .0;
         let (retained, opened) = first.expect("premise: the tenure opens its suffix");
         assert!(opened, "premise: the log opens");
         let own_suffix = suffix(SESSION, 40, 40, 44);
         assert_eq!(log_state(&attached), (true, own_suffix), "premise");
-        let mut proof = walked_at(1);
-        proof.cut_at(42);
-        let mut stage = staged(&mut possible, named(1, 1));
+        let write_blocks = |blocks: std::ops::Range<u64>| {
+            attached.with_suffix(|log| {
+                let mut unit = Box::new([0; crate::storage::recovery::delta::UNIT_LEN]);
+                for at in blocks {
+                    let insert = Record::Insert(entry(at as usize, 1, 8 * at));
+                    log.append(0, &insert).expect("premise: a reserved block");
+                    log.seal_cut();
+                    let lsn = log.take(&mut unit).expect("premise: the sealed block");
+                    log.written(lsn);
+                }
+                (log.head(), log.durable())
+            })
+        };
+        assert_eq!(
+            write_blocks(0..2),
+            Ok((42, 42)),
+            "premise: {write:?}: the attached log wrote two blocks"
+        );
+        let counter = attached
+            .start_capture(4, true, 4)
+            .expect("premise: the storage's own pass starts");
+        assert!(drain(&attached).is_empty(), "premise: no member to capture");
+        let proof = attached
+            .cut_intact((shard(), SESSION), counter)
+            .expect("premise: the pass walked every slot");
+        assert_eq!(
+            (proof.cut(), log_state(&attached)),
+            (42, (true, own_suffix)),
+            "premise: {write:?}: the pass sealed its cut at the attached log's head"
+        );
+        let mut stage = staged(&mut possible, named(1, counter));
         let published = publish(
             &mut host,
             &mut possible,
             &retained,
             (own(), Some(prior())),
-            (
-                &proof
-                    .intact((shard(), SESSION), CaptureEpoch::default())
-                    .unwrap(),
-                CaptureEpoch::default(),
-            ),
+            (&proof, attached.capture_epoch()),
             &mut stage,
         )
         .expect("premise: the tenure's Publish at a cut inside its suffix commits");
@@ -6106,17 +6552,31 @@ fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suf
             Some(42),
             "premise: the floor passed the suffix's start"
         );
-        let before = record_state(&store, shard());
-        let again = open_suffix(
-            &mut host,
-            &mut possible,
-            (published, own()),
-            (&attached, &[]),
-            open_bounds(),
-        );
-        assert_eq!(again.map(|(_, opened)| opened), Ok(false), "{write:?}");
-        let after = (record_state(&store, shard()), log_state(&attached));
-        assert_eq!(after, (before, (true, own_suffix)), "{write:?}");
+        for head in [42, 43] {
+            let case = format!("{write:?}, head {head}, floor 42");
+            if head == 43 {
+                write_blocks(2..3).unwrap();
+            }
+            let cursors = || attached.with_suffix(|log| (log.head(), log.durable()));
+            assert_eq!(cursors(), Ok((head, head)), "premise: {case}");
+            let before = record_state(&store, shard());
+            let again = open_suffix(
+                &mut host,
+                &mut possible,
+                (published.clone(), own()),
+                (&attached, &[]),
+                open_bounds(),
+            )
+            .0;
+            assert_eq!(
+                cursors(),
+                Ok((head, head)),
+                "{case}: reopen preserves both cursors"
+            );
+            assert_eq!(again.map(|(_, opened)| opened), Ok(false), "{case}");
+            let after = (record_state(&store, shard()), log_state(&attached));
+            assert_eq!(after, (before, (true, own_suffix)), "{case}");
+        }
     }
 }
 
@@ -6144,7 +6604,7 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
         let mut host = client(&store);
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
         let current = (read(&mut host), own());
-        let first = open_suffix(&mut host, &mut possible, current, (&attached, &[]), bounds);
+        let first = open_suffix(&mut host, &mut possible, current, (&attached, &[]), bounds).0;
         let (retained, opened) = first.expect("premise: the tenure opens its suffix");
         let end = 40 + step;
         assert!(opened, "premise: {case}: the log opens");
@@ -6185,12 +6645,20 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
             "premise: {case}: the Publish at the reserved end drops the tenure's suffix"
         );
         let before = (record_state(&store, shard()), log_state(&attached));
+        let cursors = || attached.with_suffix(|log| (log.head(), log.durable()));
+        assert_eq!(cursors(), Ok((end, end)), "premise: {case}");
         let again = open_suffix(
             &mut host,
             &mut possible,
             (published.clone(), own()),
             (&attached, &[]),
             bounds,
+        )
+        .0;
+        assert_eq!(
+            cursors(),
+            Ok((end, end)),
+            "{case}: reopen preserves both cursors"
         );
         let second = again.map(|(read, opened)| (*read.value(), opened));
         let after = (record_state(&store, shard()), log_state(&attached));
@@ -6222,7 +6690,8 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
             (started, target),
             (&later, &[]),
             bounds,
-        );
+        )
+        .0;
         let opening =
             opening.map(|(read, opened)| (read.value().ancestry.as_slice().to_vec(), opened));
         let (kept, handoff, admitted, mine) = if step == region {
@@ -6259,33 +6728,62 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
 /// region from its start, the length a replay reads. A suffix one block longer is refused `Manifest` before any
 /// request, a due certification included, and with the log unplaced. A suffix of `J` blocks is reused with no
 /// reservation, and the same certification over it commits.
+///
+/// The bound counts from the suffix's start, also under a cut above that start. With the cut two blocks above the
+/// start, a suffix one block past `start + J` ends within `cut + J` and is refused the same way: ahead of a due
+/// certification, and over a busy set, which names no floor. Under that cut a suffix of `J` blocks passes the
+/// bound: the due certification commits ahead of the floor refusal of the unopened log, and the busy set returns
+/// the read with `false`.
 #[test]
 fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_any_request() {
+    use crate::failover::records::Ancestry;
     let layout = *suffix_set(1).layout();
     let region = crate::storage::recovery::delta::blocks(&layout);
     assert_eq!(region, 16, "premise: the delta region holds 16 blocks");
     let due = [(SESSION, 41)];
-    let rows = [(1, &[][..]), (1, &due[..]), (0, &[][..]), (0, &due[..])];
+    let past_cut = [(SESSION, 43)];
+    // Each row: the record's cut under a suffix that starts at 40, the blocks the suffix ends past `start + J`,
+    // the ends to certify, and whether another slot stays possibly named.
+    let rows = [
+        (40, 1, &[][..], false),
+        (40, 1, &due[..], false),
+        (40, 0, &[][..], false),
+        (40, 0, &due[..], false),
+        (42, 1, &due[..], false),
+        (42, 1, &[][..], true),
+        (42, 0, &due[..], false),
+        (42, 0, &past_cut[..], false),
+        (42, 0, &[][..], false),
+        (42, 0, &[][..], true),
+    ];
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        for (over, ends) in rows {
+        for (cut, over, ends, busy) in rows {
             let recorded = suffix(SESSION, 40, 40, 40 + region + over);
+            assert!(
+                recorded.end <= cut + region || cut == 40,
+                "premise: under the higher cut the suffix ends within `cut + J`"
+            );
             let store = Shared::new();
             let seeded = ShardRecord {
                 attempts: 1,
                 checkpoint: Some(prior()),
-                cut: 40,
-                ancestry: crate::failover::records::Ancestry::new(&[recorded]).unwrap(),
+                cut,
+                ancestry: Ancestry::new(&[recorded]).unwrap(),
                 ..record()
             };
             client(&store).create_shard(seeded).unwrap();
             let mut host = client(&store);
             let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+            if busy {
+                // A write naming slot 1 whose outcome is unknown keeps that slot possibly named.
+                let _ = possible.submit(Some(1));
+            }
             let attached = attached_as(write, Some((shard(), SESSION)));
             let current = read(&mut host);
             assert_eq!(
                 settled_floor(&possible, current.value()),
-                Some(40),
-                "premise: the set is settled and the suffix starts at the floor"
+                (!busy).then_some(cut),
+                "premise: a settled set names the record's floor, its cut, and a busy set names none"
             );
             let before = record_state(&store, shard());
             let opened = open_suffix(
@@ -6294,24 +6792,35 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
                 (current, own()),
                 (&attached, ends),
                 open_bounds(),
-            );
+            )
+            .0;
             let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
             let after = (record_state(&store, shard()), log_state(&attached));
-            let case = format!("{write:?}, {over} past the region, ends {ends:?}");
+            let case =
+                format!("{write:?}, cut {cut}, {over} past the region, ends {ends:?}, busy {busy}");
             let unplaced = (false, suffix(0, 0, 0, 0));
-            match (over, ends.is_empty()) {
-                (1, _) => {
+            let kept = Ancestry::new(&[recorded]).unwrap();
+            let below_floor = recorded.start < cut;
+            match (over, ends.is_empty(), busy, below_floor) {
+                (1, _, _, _) => {
                     assert_eq!(opened, Err(WriteRefused::Manifest), "{case}");
                     assert_eq!(after, (before, unplaced), "{case}: no request, no log");
                 }
-                (_, true) => {
-                    let kept = crate::failover::records::Ancestry::new(&[recorded]).unwrap();
-                    assert_eq!(opened, Ok((kept, true)), "{case}: the suffix is reused");
-                    assert_eq!(after, (before, (true, recorded)), "{case}: no request");
+                (0, true, _, _) => {
+                    let (expected, log) = match (busy, below_floor) {
+                        (true, _) => (Ok((kept, false)), unplaced),
+                        (false, true) => (Err(WriteRefused::Manifest), unplaced),
+                        (false, false) => (Ok((kept, true)), (true, recorded)),
+                    };
+                    assert_eq!(
+                        (opened, after),
+                        (expected, (before, log)),
+                        "{case}: no request"
+                    );
                 }
-                (_, false) => {
+                (0, false, false, false) => {
                     let certified = suffix(SESSION, 40, 41, 40 + region);
-                    let chain = crate::failover::records::Ancestry::new(&[certified]).unwrap();
+                    let chain = Ancestry::new(&[certified]).unwrap();
                     assert_eq!(
                         opened,
                         Ok((chain, false)),
@@ -6320,6 +6829,50 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
                     assert_eq!(after.0.1, before.1 + 1, "{case}: one request");
                     assert_ne!(after.0.0, before.0, "{case}: the record's version");
                 }
+                (0, false, false, true) => {
+                    // The suffix passes the length bound, so the certification commits, and the log that never
+                    // opened would start below the floor the cut names.
+                    assert_eq!(opened, Err(WriteRefused::Manifest), "{case}");
+                    assert_eq!(
+                        (after.0.1, after.1),
+                        (before.1 + 1, unplaced),
+                        "{case}: the certification's one request, no log"
+                    );
+                    assert_ne!(after.0.0, before.0, "{case}: the record's version");
+                    let certified = Suffix {
+                        certified: ends[0].1,
+                        ..recorded
+                    };
+                    assert_eq!(
+                        stored(&store).1,
+                        ShardRecord {
+                            ancestry: Ancestry::new(&[certified]).unwrap(),
+                            ..seeded
+                        },
+                        "{case}: only the certified end advances"
+                    );
+                    let current = read(&mut host);
+                    let before = record_state(&store, shard());
+                    let retry = open_suffix(
+                        &mut host,
+                        &mut possible,
+                        (current, own()),
+                        (&attached, &[]),
+                        open_bounds(),
+                    )
+                    .0;
+                    assert_eq!(
+                        retry.map(|(_, opened)| opened),
+                        Err(WriteRefused::Manifest),
+                        "{case}: retry"
+                    );
+                    assert_eq!(
+                        (record_state(&store, shard()), log_state(&attached)),
+                        (before, unplaced),
+                        "{case}: retry"
+                    );
+                }
+                row => unreachable!("{case}: no expectation for {row:?}"),
             }
         }
     }

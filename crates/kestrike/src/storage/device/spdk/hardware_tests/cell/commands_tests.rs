@@ -7792,11 +7792,14 @@ fn a_node_read_that_returns_at_or_past_the_limit_is_dropped() {
     assert_eq!((label.as_str(), kept), ("ok", Ok(())));
 }
 
+const UNVERSIONED: &str = "the mappings file: Version";
+
 #[test]
 fn stop_behind_an_unreadable_mappings_file_still_reads_the_node_and_exits_1() {
     let place = |dir: &std::path::Path| std::fs::write(dir.join("mappings"), b"{").unwrap();
     let (step, exit, out) = stopped_behind(place, "ok");
-    assert!(matches!(step, Settle::Refuse(_)), "{step:?}");
+    let unversioned = Settle::Refuse(UNVERSIONED.to_owned());
+    assert_eq!(step, unversioned, "the mappings read's own refusal");
     assert_eq!(exit, Ok(1));
     assert!(out.contains(r#""kernel_read":"ok""#), "{out}");
 }
@@ -7830,7 +7833,7 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
     let mut asked = None;
     let release = |serial: &str, _| {
         let step = settle_of(&base.state, serial, pair);
-        asked = Some((serial.to_owned(), matches!(step, Settle::Refuse(_))));
+        asked = Some((serial.to_owned(), step));
         (false, None)
     };
     let exit = stop_run(
@@ -7843,8 +7846,10 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
     );
     assert_eq!(exit, 1);
     assert_eq!(units.stopped, ["made-run-1-4-1"]);
-    let refused = Some(("vol-held".to_owned(), true));
-    assert_eq!(asked, refused, "(the serial, a refused mappings read)");
+    let (serial, step) = asked.expect("stop asks its release");
+    assert_eq!(serial, "vol-held", "the serial of the release");
+    let unversioned = Settle::Refuse(UNVERSIONED.to_owned());
+    assert_eq!(step, unversioned, "the mappings read's own refusal");
 }
 
 #[test]
@@ -13803,7 +13808,7 @@ fn a_probe_root_with_room_stands_for_every_width_only_where_the_widest_root_has_
 /// `SOCKET_CASES` lists cases whose socket path or abstract socket name derives from a scratch root: a case binds or
 /// dials a socket below the root, reads a state path below it through `Exercise::read`, or derives an abstract
 /// socket name from it.
-const SOCKET_CASES: [&str; 75] = [
+const SOCKET_CASES: [&str; 76] = [
     "channel_tests::a_client_of_another_session_starts_no_operation",
     "channel_tests::a_client_thread_fills_reads_and_invalidates_over_the_socket",
     "channel_tests::a_connect_dials_a_missing_or_stale_socket_again_until_its_limit",
@@ -13874,6 +13879,7 @@ const SOCKET_CASES: [&str; 75] = [
     "extend_tests::a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_asks",
     "extend_tests::a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stream",
     "extend_tests::a_first_ask_that_fails_is_counted_and_the_asks_go_on",
+    "extend_tests::a_reader_that_panics_inside_the_launch_leaves_the_owner_killed_and_reaped",
     "extend_tests::a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner",
     "extend_tests::an_ask_reaches_an_abstract_socket_named_behind_an_at_sign",
     "extend_tests::an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_keeps_its_device",
@@ -18769,6 +18775,108 @@ fn ebs_stop_rows(base: &super::inputs::Base) -> Vec<(&'static str, Plant, bool)>
         rows.push(("another kind of another driver", wrote(driven), true));
         rows.push(("a record of another kind", wrote(other), true));
     }
+    // An ENI record whose next hop names no single station reads whole in the stop's read, which takes a next
+    // hop by its structure alone, so the stop refuses it for its ENI as the start form's reader does. Each
+    // plant edits the text of a record the writer admits: the writer refuses such a next hop. Two plants hold
+    // what still does not read whole: a next hop that is no address and MAC, and a record that lacks its MTU.
+    // No plant writes an identity record, so the stop's one ground for a refusal is its read of the mappings
+    // file, and each plant holds that read itself: the ENI's refusal, or no record.
+    let hopped = |three: bool, hops: &'static str, whole: bool, refused: bool| -> Plant {
+        Box::new(move |state| {
+            let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+            let record = Record::sample().with_eni();
+            match three && head {
+                true => record.write_in_the_other_format(state),
+                false => record.write(state),
+            }
+            let path = super::binding::mappings_path(state);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let text = lined(&text, "eni.next_hops=", Some(hops));
+            let text = match whole {
+                true => text,
+                false => lined(&text, "eni.mtu=", None),
+            };
+            std::fs::write(&path, text).unwrap();
+            let read = super::binding::stop_serial(state);
+            let expected = match refused {
+                true => Err("the mappings file records an ENI".to_owned()),
+                false => Ok(None),
+            };
+            assert_eq!(read, expected, "the stop's read with {hops}");
+        })
+    };
+    let zero = "10.0.1.9@00:00:00:00:00:00";
+    let group = "10.0.1.9@0b:00:00:00:01:00";
+    let two = "10.0.1.9@0a:00:00:00:01:00;10.0.1.9@0a:00:00:00:01:02";
+    let routed = "10.0.2.7@0a:00:00:00:01:00;10.0.3.8@0a:00:00:00:01:01";
+    let row = |what: &'static str, three: bool, hops: &'static str, whole: bool, refused: bool| {
+        (what, hopped(three, hops, whole, refused), refused)
+    };
+    rows.extend([
+        row(
+            "an ENI record with a next hop under the all-zero MAC",
+            false,
+            zero,
+            true,
+            true,
+        ),
+        row(
+            "an ENI record with a next hop under a group MAC",
+            false,
+            group,
+            true,
+            true,
+        ),
+        row(
+            "an ENI record with a peer address under two MACs",
+            false,
+            two,
+            true,
+            true,
+        ),
+        row(
+            "an ENI record with two peers behind the router under two MACs",
+            false,
+            routed,
+            true,
+            true,
+        ),
+        row(
+            "an ENI record with a next hop under a group MAC and no MTU",
+            false,
+            group,
+            false,
+            false,
+        ),
+        row(
+            "an ENI record with a next hop that holds no MAC",
+            false,
+            "10.0.1.9@zz",
+            true,
+            false,
+        ),
+        row(
+            "a format 3 record with an ENI and a next hop under the all-zero MAC",
+            true,
+            zero,
+            true,
+            true,
+        ),
+        row(
+            "a format 3 record with an ENI and a next hop under a group MAC",
+            true,
+            group,
+            true,
+            true,
+        ),
+        row(
+            "a format 3 record with an ENI and a peer address under two MACs",
+            true,
+            two,
+            true,
+            true,
+        ),
+    ]);
     rows
 }
 
