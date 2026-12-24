@@ -6231,6 +6231,80 @@ fn a_held_entry_put_back_for_want_of_a_free_slot_keeps_its_mark_of_a_refusal_tha
     });
 }
 
+/// A fresh activation's retry whose marker carries the saturated round never comes due, as the entry of a held
+/// restart at a count past the last round does not. On a seeded fleet a flip of s3's record makes its first
+/// activation due, the replacement is installed as a first activation installs it, and the owner's activation
+/// holds ([`Held::of_activation`](super::volumes::Held::of_activation)). The retry's marker is set as the rerun
+/// arm sets it where the hold is recorded ([`Fleet::queue_held`]). At [`HELD_RERUN_ROUNDS`] the marker carries
+/// the round before the eighth behind the hold's, and the retry is due in that eighth round, in none of the
+/// seven short of it, and at the largest round less one ([`Fleet::fresh_due`]). At a count past the last round
+/// the marker carries the last round, and the retry is due in none of the eight rounds and not at the largest
+/// round less one. A reader that added one to the marker's round would wrap there to a retry due at once, or
+/// overflow.
+#[test]
+fn an_activation_s_retry_whose_marker_carries_the_saturated_round_never_comes_due() {
+    use super::volumes::Held;
+    let config = Config::stall(1);
+    for (setting, saturated) in [
+        ("the stated count", false),
+        ("a count past the last round", true),
+    ] {
+        let (mut fleet, _draws) = hosted(&config);
+        let at = hosts::FAULTED;
+        let member = fleet.cells[at].holder;
+        let process = (at, member);
+        fleet.hosts[member].up = hosts::Up::Running;
+        let record = fleet.record_now(at);
+        assert_eq!(fleet.member_of(record.owner), Some(member), "{setting}");
+        assert_eq!(fleet.fresh_due(), None, "{setting}: a seeded fleet");
+        // A flip to a replacement on the owner's host, written as the zone loop's flip writes it.
+        let replacement = fleet.cells[at + 1].placement.volume;
+        let spare = Some((replacement, record.owner));
+        let flipped = crate::failover::flip::flipped(&ShardRecord { spare, ..record });
+        let flipped = flipped.expect("a flip to the spare");
+        let key = Key::Shard(record.shard);
+        let expect = (fleet.store.0.borrow().current(&key)).map(|item| item.version);
+        let write = Write::Exact {
+            expect: expect.expect("the seeded record"),
+            value: flipped.encode(),
+        };
+        let written = Store::write(&mut fleet.store.clone(), &key, &write);
+        assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+        assert_eq!(fleet.fresh_due(), Some(at), "{setting}: the flip");
+        fleet.cells[at].placement.volume = replacement;
+        assert_eq!(fleet.fresh_due(), None, "{setting}: no marker");
+        fleet.round += 3 * HELD_RERUN_ROUNDS;
+        let ended = fleet.round;
+        fleet.held(
+            at,
+            member,
+            Held::of_activation(crate::host::Role::Fresh, None),
+        );
+        // The round the marker carries behind the hold, and the round behind the hold in which the retry is
+        // due: the eighth at the stated count, and none at the count past the last round.
+        let (carried, turn) = match saturated {
+            false => (ended + HELD_RERUN_ROUNDS - 1, Some(HELD_RERUN_ROUNDS)),
+            true => (u64::MAX, None),
+        };
+        fleet.queue_held(at, member, carried);
+        let marker = Some((carried, replacement, member));
+        assert_eq!(fleet.cells[at].fresh_unread, marker, "{setting}");
+        assert!(!fleet.refused.contains_key(&process), "{setting}");
+        for behind in 1..=HELD_RERUN_ROUNDS {
+            fleet.round = ended + behind;
+            let due = (turn == Some(behind)).then_some(at);
+            assert_eq!(fleet.fresh_due(), due, "{setting}: round {behind}");
+        }
+        fleet.round = u64::MAX - 1;
+        let due = turn.map(|_| at);
+        assert_eq!(
+            fleet.fresh_due(),
+            due,
+            "{setting}: the largest round less one"
+        );
+    }
+}
+
 /// The lost-alone script in which H0's fresh activation of s3 holds at a kept command and H0 crashes once its report
 /// carries the hold, returning two rounds later with no rerun of the held activation.
 fn fresh_hold_then_crash() -> Vec<Episode> {

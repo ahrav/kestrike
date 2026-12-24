@@ -2533,7 +2533,151 @@ fn spare_served(report: &super::Report, host: Option<Host>) -> Vec<(bool, &'stat
     ]
 }
 
+/// The first evidence history of a shard that no row of the report names. The rules that read each row's history
+/// count it as a shard with no single history.
+fn unrowed(report: &super::Report) -> Option<&(crate::net::ownership::Shard, Vec<ShardRecord>)> {
+    let rowed = |shard: &crate::net::ownership::Shard| {
+        (report.shards.iter()).any(|row| row.placement.shard == *shard)
+    };
+    (report.evidence.histories.iter()).find(|(shard, _)| !rowed(shard))
+}
+
+/// The single history of the shard numbered `shard`, by its row ([`history_at`]).
+fn filed(report: &super::Report, shard: u32) -> Option<&[ShardRecord]> {
+    (shard as usize)
+        .checked_sub(1)
+        .and_then(|at| history_at(report, at))
+}
+
+/// Where a rule on a shard's owner changes failed: the count `moved` for shard `shard`, or why the report gives
+/// the rule no count.
+fn moves(report: &super::Report, shard: u32, moved: Option<usize>) -> String {
+    match moved {
+        Some(moved) => format!("shard {shard} moved {moved} times"),
+        None if filed(report, shard).is_some() => {
+            format!("shard {shard} holds a stall window outside its history")
+        }
+        None => format!("shard {shard} holds no single history"),
+    }
+}
+
+/// One rule of a host scenario's outcome as it judged a report: the rule's text, the figure the rule read from the
+/// report, and the failed verdict it gives on that figure, `None` where the rule holds.
+pub(super) type Ruled = (&'static str, String, Option<super::Verdict>);
+
+/// The rules a host scenario's outcome judges behind its stall rule ([`MOVED_TWICE`]), to the host health rule, in
+/// the outcome's order, each with the figure it reads and its verdict: a standby wait that held a device, a
+/// standby period that ended at an unmodeled exit, a wait's unscripted rerun exit ([`unscripted_wait`]), a
+/// torn-down owner that kept its custody, a rerun that found no free tenure slot, a queued rerun replaced before
+/// its turn, a period that acted on a lapsed witness and, in a stall scenario with a stalled volume, the host
+/// health rule ([`HEALTHY_MOVED`]). The health rule stands in the list for those scenarios alone. The outcome of
+/// the shared-stall layout judges none: its witness ([`EXEMPT_NEIGHBOURS`]) asks for a shard outside the stalled
+/// set whose holder's agent read its host unhealthy. A rule that names its first offender reads no figure beyond
+/// it, `none` where it finds none.
+///
+/// The outcome returns the first verdict of this list that fails, so its credit names one rule and no rule
+/// behind it. A case that prints a run's figures reads every row, also behind a rule that fails.
+pub(super) fn behind_stall(report: &super::Report) -> Vec<Ruled> {
+    use super::Verdict;
+    let log = &report.hosts;
+    let volumes = &report.volumes;
+    let first = |rule: &'static str, failed: Option<Verdict>| {
+        let figure = match &failed {
+            Some(Verdict::Fail(_, at)) => at.clone(),
+            _ => "none".to_owned(),
+        };
+        (rule, figure, failed)
+    };
+    let counted = |rule: &'static str, count: u32, of: &str| {
+        let at = format!("{count} {of}");
+        let failed = (count > 0).then(|| Verdict::Fail(rule, at.clone()));
+        (rule, at, failed)
+    };
+    // A waiting phase holds no device: a standby wait that ended `Exit::Fault` held one.
+    let faulted = (report.shards.iter()).position(|shard| {
+        shard
+            .wait_exits
+            .iter()
+            .any(|wait| matches!(wait.exit, crate::host::Exit::Fault(_)))
+    });
+    let faulted = faulted.map(|shard| Verdict::Fail(WAIT_DEVICE, format!("shard {}", shard + 1)));
+    let unmodeled = (report.shards.iter()).find(|shard| !shard.unmodeled_waits.is_empty());
+    let unmodeled = unmodeled.map(|shard| {
+        let at = format!(
+            "shard {} {:?}",
+            shard.placement.shard.get(),
+            shard.unmodeled_waits
+        );
+        Verdict::Fail(WAIT_UNMODELED, at)
+    });
+    let torn = report.duties.torn.iter().find(|(.., shut)| !shut);
+    let torn = torn.map(|(shard, tenure, _)| {
+        Verdict::Fail(TORN_KEPT, format!("shard {shard} tenure {tenure:?}"))
+    });
+    let mut rules = vec![
+        first(WAIT_DEVICE, faulted),
+        first(WAIT_UNMODELED, unmodeled),
+        first(WAIT_EXIT, unscripted_wait(report)),
+        first(TORN_KEPT, torn),
+        counted(UNSLOTTED, log.unslotted, "reruns"),
+        counted(RERUN_DISPLACED, log.rerun_displaced, "reruns"),
+        counted(LAPSED_ACTED, log.lapsed_acted, "periods"),
+    ];
+    // The host health rule: in a stall scenario only a shard of a stalled volume, or of a host the script lost, may
+    // change hands; a held process makes its host unhealthy only for a shard that names a standby elsewhere.
+    // A log with no stalled volume reads the scenario's stall witness missing instead. A missing prober quorum blocks
+    // a takeover and moves no shard, so the rule holds whatever the probers saw.
+    let stall_only = matches!(
+        report.config.scenario,
+        Scenario::Stall | Scenario::Impaired | Scenario::ImpairedBrief | Scenario::ImpairedReread
+    ) && !volumes.stalled.is_empty();
+    if stall_only {
+        let moved = |shard: u32| {
+            let versions = history_at(report, shard as usize - 1)?;
+            let changes = versions.windows(2).filter(|pair| {
+                pair[0].generation == pair[1].generation && pair[0].owner != pair[1].owner
+            });
+            Some(changes.count())
+        };
+        let shards = 1..=report.shards.len() as u32;
+        let host_lost = &report.evidence.losses.hosts;
+        let healthy = |shard: &u32| {
+            !volumes.stalled.contains(shard)
+                && !volumes.lost.contains(shard)
+                && !host_lost.contains(shard)
+        };
+        let moved_or_unfiled = |&shard: &u32| moved(shard) != Some(0);
+        let unrowed = unrowed(report).map(|(shard, _)| shard.get());
+        // What the rule reads: the owner changes of each shard on a healthy volume, and a history of no row.
+        let read: Vec<(u32, Option<usize>)> = (shards.clone().filter(healthy))
+            .map(|shard| (shard, moved(shard)))
+            .collect();
+        let failed = (shards.filter(healthy).find(moved_or_unfiled))
+            .map(|shard| Verdict::Fail(HEALTHY_MOVED, moves(report, shard, moved(shard))))
+            .or_else(|| {
+                unrowed.map(|shard| Verdict::Fail(HEALTHY_MOVED, moves(report, shard, None)))
+            });
+        let figure = format!(
+            "owner changes of each shard on a healthy volume {read:?}, a history of no row {unrowed:?}"
+        );
+        rules.push((HEALTHY_MOVED, figure, failed));
+    }
+    rules
+}
+
+/// [`outcome_past`] with no rule passed over: the outcome every credit reads.
 fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::Verdict> {
+    outcome_past(report, &[])
+}
+
+/// The outcome of a host scenario: its first broken rule, or the witnesses its scenario names, each with whether
+/// the run reached it. A rule `past` names is passed over where it fails, and the outcome reads on behind it: the
+/// stall rule ([`MOVED_TWICE`]) and the rules of [`behind_stall`] can be passed over, and a rule the outcome
+/// judges elsewhere fails it whatever `past` names.
+fn outcome_past(
+    report: &super::Report,
+    past: &[&'static str],
+) -> Result<Vec<(bool, &'static str)>, super::Verdict> {
     use super::Verdict;
     use crate::failover::zone_loop::actuate::Verdict as StepVerdict;
     // The rules and the witnesses below read a cell's row by its place in the report's shard rows. A report whose
@@ -2725,12 +2869,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     }
     let census_versions = report.evidence.censuses.len();
     let roles = |record: &ShardRecord| (record.owner, record.standby);
-    let rowed = |shard: &crate::net::ownership::Shard| {
-        (report.shards.iter()).any(|row| row.placement.shard == *shard)
-    };
     // The rules that read each row's history count an evidence history of a shard that no row names as a shard
     // with no single history.
-    let unrowed = (report.evidence.histories.iter()).find(|(shard, _)| !rowed(shard));
+    let unrowed = unrowed(report);
     let changed = (0..report.shards.len())
         .filter(|&at| {
             history_at(report, at).is_none_or(|versions| {
@@ -2793,94 +2934,20 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     };
     let census = report.evidence.census_entries;
     let volumes = &report.volumes;
-    let moved = |shard: u32| {
-        let versions = history_at(report, shard as usize - 1)?;
-        let changes = versions.windows(2).filter(|pair| {
-            pair[0].generation == pair[1].generation && pair[0].owner != pair[1].owner
-        });
-        Some(changes.count())
-    };
     let in_stall = |stall: &(u32, usize, Option<usize>)| moved_in_stall(report, *stall);
-    let filed = |shard: u32| {
-        (shard as usize)
-            .checked_sub(1)
-            .and_then(|at| history_at(report, at))
-    };
-    let moves = |shard: u32, moved: Option<usize>| match moved {
-        Some(moved) => format!("shard {shard} moved {moved} times"),
-        None if filed(shard).is_some() => {
-            format!("shard {shard} holds a stall window outside its history")
-        }
-        None => format!("shard {shard} holds no single history"),
-    };
     let moved_twice =
         (volumes.stall_versions.iter()).find(|stall| in_stall(stall).is_none_or(|moves| moves > 1));
-    if let Some(stall) = moved_twice {
-        return Err(Verdict::Fail(MOVED_TWICE, moves(stall.0, in_stall(stall))));
+    if let Some(stall) = moved_twice
+        && !past.contains(&MOVED_TWICE)
+    {
+        let at = moves(report, stall.0, in_stall(stall));
+        return Err(Verdict::Fail(MOVED_TWICE, at));
     }
-    // A waiting phase holds no device: a standby wait that ended `Exit::Fault` held one.
-    if let Some(shard) = (report.shards.iter()).position(|shard| {
-        shard
-            .wait_exits
-            .iter()
-            .any(|wait| matches!(wait.exit, crate::host::Exit::Fault(_)))
-    }) {
-        return Err(Verdict::Fail(WAIT_DEVICE, format!("shard {}", shard + 1)));
-    }
-    if let Some(shard) = (report.shards.iter()).find(|shard| !shard.unmodeled_waits.is_empty()) {
-        let at = format!(
-            "shard {} {:?}",
-            shard.placement.shard.get(),
-            shard.unmodeled_waits
-        );
-        return Err(Verdict::Fail(WAIT_UNMODELED, at));
-    }
-    if let Some(failed) = unscripted_wait(report) {
+    // The rules behind the stall rule, to the host health rule: the first that fails and is not passed over.
+    let passed_over = |failed: &Verdict| failed.rule().is_some_and(|rule| past.contains(&rule));
+    let mut behind = (behind_stall(report).into_iter()).filter_map(|(.., failed)| failed);
+    if let Some(failed) = behind.find(|failed| !passed_over(failed)) {
         return Err(failed);
-    }
-    if let Some((shard, tenure, _)) = report.duties.torn.iter().find(|(.., shut)| !shut) {
-        return Err(Verdict::Fail(
-            TORN_KEPT,
-            format!("shard {shard} tenure {tenure:?}"),
-        ));
-    }
-    if log.unslotted > 0 {
-        return Err(Verdict::Fail(
-            UNSLOTTED,
-            format!("{} reruns", log.unslotted),
-        ));
-    }
-    if log.rerun_displaced > 0 {
-        let at = format!("{} reruns", log.rerun_displaced);
-        return Err(Verdict::Fail(RERUN_DISPLACED, at));
-    }
-    if log.lapsed_acted > 0 {
-        return Err(Verdict::Fail(
-            LAPSED_ACTED,
-            format!("{} periods", log.lapsed_acted),
-        ));
-    }
-    // The host health rule: in a stall scenario only a shard of a stalled volume, or of a host the script lost, may
-    // change hands; a held process makes its host unhealthy only for a shard that names a standby elsewhere.
-    // A log with no stalled volume reads the scenario's stall witness missing instead. A missing prober quorum blocks
-    // a takeover and moves no shard, so the rule holds whatever the probers saw.
-    let stall_only = matches!(
-        report.config.scenario,
-        Scenario::Stall | Scenario::Impaired | Scenario::ImpairedBrief | Scenario::ImpairedReread
-    ) && !volumes.stalled.is_empty();
-    let shards = 1..=report.shards.len() as u32;
-    let host_lost = &report.evidence.losses.hosts;
-    let healthy = |shard: &u32| {
-        !volumes.stalled.contains(shard)
-            && !volumes.lost.contains(shard)
-            && !host_lost.contains(shard)
-    };
-    let moved_or_unfiled = |&shard: &u32| moved(shard) != Some(0);
-    if stall_only && let Some(shard) = shards.filter(healthy).find(moved_or_unfiled) {
-        return Err(Verdict::Fail(HEALTHY_MOVED, moves(shard, moved(shard))));
-    }
-    if stall_only && let Some((shard, _)) = unrowed {
-        return Err(Verdict::Fail(HEALTHY_MOVED, moves(shard.get(), None)));
     }
     if volumes.made > volumes.lost.len() {
         let at = format!("{} volumes for {} lost", volumes.made, volumes.lost.len());
@@ -2912,7 +2979,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                     let at = format!("a lost volume of shard {shard}");
                     return Err(Verdict::Fail(UNROWED, at));
                 }
-                let Some(versions) = filed(shard) else {
+                let Some(versions) = filed(report, shard) else {
                     let at = format!("shard {shard} holds no single history");
                     return Err(Verdict::Fail(DISPLACED_STRANDED, at));
                 };
@@ -3521,7 +3588,14 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
 /// The required outcome of a host scenario: the first broken outcome, then the first missing witness its scenario
 /// names, as `Unrun`, and `Pass` when every witness was reached.
 pub(crate) fn expected(report: &super::Report) -> super::Verdict {
-    match outcome(report) {
+    expected_past(report, &[])
+}
+
+/// [`expected`] with each rule `past` names passed over where it fails ([`outcome_past`]): what the outcome reads
+/// behind those rules. No credit reads it; a case that prints a run's figures does, behind the rules its run
+/// fails.
+pub(super) fn expected_past(report: &super::Report, past: &[&'static str]) -> super::Verdict {
+    match outcome_past(report, past) {
         Err(broken) => broken,
         Ok(witnesses) => match witnesses.into_iter().find(|(reached, _)| !reached) {
             Some((_, missing)) => super::Verdict::Unrun(missing),

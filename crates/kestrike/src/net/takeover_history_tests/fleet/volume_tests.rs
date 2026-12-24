@@ -2618,14 +2618,70 @@ fn fired_rows(report: &Report) -> std::collections::BTreeMap<String, usize> {
     rows
 }
 
+/// The attempts a shard record consumed along `versions`, each given as its generation and its attempts, oldest
+/// first: the sum of the rises of the count from each version to the next, a version of a new generation counting
+/// from zero as a replacement's record does. It reads `None` where the count falls inside one generation. A list
+/// of no version or of one version holds no rise and reads zero.
+fn attempts_consumed<G: PartialEq>(versions: &[(G, u32)]) -> Option<u32> {
+    versions.windows(2).try_fold(0u32, |sum, pair| {
+        let base = match pair[0].0 == pair[1].0 {
+            true => pair[0].1,
+            false => 0,
+        };
+        Some(sum + pair[1].1.checked_sub(base)?)
+    })
+}
+
+/// The attempts a record consumed are the rises of its count along its versions, a new generation counting from
+/// zero ([`attempts_consumed`]). Each row is worked by hand from that rule: a list that gains inside one
+/// generation, changes generation and gains again, once with the new generation's count above the last one and
+/// once below it; a list whose count falls inside one generation, which reads `None`; and the list of no version
+/// and of one version, which hold no rise. Two wrong forms fail the rows. The last count less the first reads 4
+/// where the first row consumed 8, underflows on the second and reads 1 where the count fell. A checked
+/// difference of the last count and the first, which reads no generation, reads `Some(4)`, `None` and `Some(1)`
+/// on those three rows, and `None` for the list of no version.
+#[test]
+fn the_attempts_a_record_consumed_sum_its_rises_and_count_a_new_generation_from_zero() {
+    // Each version as its generation and its attempts, oldest first.
+    let consumed = |versions: &[(u8, u32)]| attempts_consumed(versions);
+    // 3 to 4 is one, the new generation's 5 counts from zero as five, and 5 to 7 is two.
+    let above = [(1, 3), (1, 4), (2, 5), (2, 7)];
+    assert_eq!(
+        consumed(&above),
+        Some(8),
+        "gains, a new generation above the last count, gains"
+    );
+    // 3 to 6 is three, the new generation's 1 counts from zero as one, and 1 to 2 is one.
+    let below = [(1, 3), (1, 6), (2, 1), (2, 2)];
+    assert_eq!(
+        consumed(&below),
+        Some(5),
+        "gains, a new generation below the last count, gains"
+    );
+    let falls = [(1, 3), (1, 5), (1, 4)];
+    assert_eq!(
+        consumed(&falls),
+        None,
+        "a count that falls inside one generation"
+    );
+    assert_eq!(consumed(&[]), Some(0), "no version");
+    assert_eq!(consumed(&[(1, 7)]), Some(0), "one version");
+}
+
 /// The figure lines of a stall history, under the rerun arm or with it off, over `report`, for the shard of cell
 /// `at`: how the run ended, the report's own summary line with each verdict and the credit, the shard's owner
 /// changes, the attempts its record consumed from its first stall on and the attempts the shard reports, the
 /// host log's count of reruns, the starts behind a `Held` end with those that stand more than the arm's rounds
-/// behind the start ahead of them, the verdict on the retained set with the shard's activations, and the fired
-/// alarm rows. The attempts consumed are the rises of the count along the record's versions from the one at the
-/// stall, a version of a new generation counting from zero as a replacement's record does, and read `None`
-/// where no stall is logged for the shard or the count falls inside one generation.
+/// behind the start ahead of them, the verdict on the retained set with the shard's activations, the fired
+/// alarm rows, and the rules the scenario's outcome judges behind its stall rule. The attempts consumed are the
+/// rises of the count along the record's versions from the one at the stall ([`attempts_consumed`]), and read
+/// `None` where no stall is logged for the shard or the count falls inside one generation.
+///
+/// The report's credit names the first rule of the outcome that fails and no rule behind it. The last line
+/// therefore lists each rule the outcome judges behind the stall rule, to the host health rule, with the figure
+/// the rule read and its verdict ([`hosts::behind_stall`]), and then what the outcome reads with the stall rule
+/// and each listed rule that fails passed over ([`hosts::expected_past`]): the first rule behind them that
+/// fails, the first witness the scenario misses, or a pass. The line asserts nothing on a rule.
 fn rerun_figures(name: &str, report: &Report, at: usize) -> Vec<String> {
     let shard = &report.shards[at];
     let number = shard.placement.shard.get();
@@ -2636,17 +2692,29 @@ fn rerun_figures(name: &str, report: &Report, at: usize) -> Vec<String> {
         .map(|(_, from, _)| *from);
     let consumed = stalled.min().and_then(|from| {
         let since = versions.get(from.saturating_sub(1)..)?;
-        since.windows(2).try_fold(0u32, |sum, pair| {
-            let base = match pair[0].generation == pair[1].generation {
-                true => pair[0].attempts,
-                false => 0,
-            };
-            Some(sum + pair[1].attempts.checked_sub(base)?)
-        })
+        let since: Vec<_> = (since.iter())
+            .map(|version| (version.generation, version.attempts))
+            .collect();
+        attempts_consumed(&since)
     });
     let behind = super::host_tests::starts_behind_a_hold(shard);
     let due = super::host_tests::HELD_RERUN_ROUNDS;
     let late = behind.iter().filter(|(_, held, next)| *next > held + due);
+    let judged = hosts::behind_stall(report);
+    let failing = judged.iter().filter(|(.., failed)| failed.is_some());
+    let past: Vec<&'static str> = std::iter::once(hosts::MOVED_TWICE)
+        .chain(failing.map(|(rule, ..)| *rule))
+        .collect();
+    let rules: Vec<String> = (judged.iter())
+        .map(|(rule, read, failed)| {
+            let verdict = match failed {
+                Some(Verdict::Fail(_, place)) => format!("FAIL at {place}"),
+                Some(other) => other.word(),
+                None => "pass".to_owned(),
+            };
+            format!("[{rule}] read {read}: {verdict}")
+        })
+        .collect();
     vec![
         format!(
             "fleet: {name}: ended by the fleet's own end after {} rounds: credit {}; outcome {:?}",
@@ -2675,6 +2743,12 @@ fn rerun_figures(name: &str, report: &Report, at: usize) -> Vec<String> {
             shard.recoveries.len()
         ),
         format!("fleet: {name}: fired alarm rows {:?}", fired_rows(report)),
+        format!(
+            "fleet: {name}: behind the stall rule the outcome judges, in order: {}; with the stall rule and each of \
+             these that fails passed over, the outcome reads {}",
+            rules.join("; "),
+            hosts::expected_past(report, &past).word()
+        ),
     ]
 }
 

@@ -882,7 +882,8 @@ impl Fleet<'_> {
     /// owner makes the process wait there (a retake). The next incarnation of a serving tenure's rerun, a standby
     /// wait or a park ([`Fleet::rerun_starts`]) counts its recovery's rounds from the round that tenure, wait or park
     /// ended, as [`Fleet::rerun`] does. An incarnation that ends with a rerun exit again, or under the rerun arm
-    /// holds again, is queued as a refusal that recurred ([`Fleet::recurred`]) and records no wait. A rerun of a
+    /// ends held, its first hold behind a rerun exit among them, is queued as a refusal that recurred
+    /// ([`Fleet::recurred`]) and records no wait. A rerun of a
     /// host that stopped, already serves the cell or
     /// has the cell's restart queued as its return, and one with no free slot, runs no incarnation and is counted, as
     /// [`Fleet::rerun`] counts its own. A held process's rerun that finds no free slot stays queued, with its return
@@ -953,8 +954,8 @@ impl Fleet<'_> {
         self.cells[at].rerun_from = None;
         restarted?;
         if self.refused.contains_key(&(at, member)) {
-            // The incarnation ended with a rerun exit of its own, or under the rerun arm held again: the
-            // refusal recurred.
+            // The incarnation ended with a rerun exit of its own, or under the rerun arm ended held, whether
+            // the entry this turn ran was a hold's or a rerun exit's: the queue ran it, so the refusal recurred.
             self.recurred.insert((at, member));
         } else {
             // The incarnation's own role read decides: a record that names another owner makes it wait, and
