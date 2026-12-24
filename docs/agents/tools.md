@@ -2340,7 +2340,9 @@ and closes on one line, and it refuses:
   that opens line 1;
 - outside a code span and a fenced block, `<` directly ahead of any character but a blank or a tab:
   an HTML element, whose attributes and hidden content a page does not show, or an address in
-  angle brackets;
+  angle brackets. The closed anchor `<a id="..."></a>` that the runbook index
+  (`docs/runbooks/failover/README.md`) admits at a line's start is such an element, so a
+  runbook that a word table names holds none;
 - outside them, `![`, an image, and `$`, since a page can draw the text between two dollar signs as
   math, a code span between them included;
 - a link whose parentheses hold white space, a control character or the line's end ahead of the

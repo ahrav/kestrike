@@ -48,9 +48,8 @@ static DEVIATION: LazyLock<Value> = LazyLock::new(|| {
         .unwrap_or_else(|error| panic!("the cut of step G1's Deviation reads as JSON: {error}"))
 });
 
-/// `cells_of` strips `line`, trims its leading and trailing `|` characters, cuts the rest at each `|`
-/// whose byte before is no backslash and trims white space from each cell, so `\|` stays inside its
-/// cell, inside a code span too.
+/// `cells_of` preserves a `|` and its immediately preceding backslash in the same cell, even inside
+/// a code span.
 pub(super) fn cells_of(line: &str) -> Vec<String> {
     let row = text::strip_str(line);
     let row = row.strip_prefix('|').unwrap_or(row);

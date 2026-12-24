@@ -108,7 +108,8 @@ pub(super) const HTML: &str = "`<` directly ahead of a character, outside a code
      block; a Markdown document that the word tables read holds no HTML \
      element and no address in angle brackets, since a page shows neither \
      an element's attributes nor the text of a hidden element, so the \
-     writer sets the text in a code span";
+     writer sets the text in a code span; the closed anchor `<a id>` that \
+     the runbook index admits at a line's start is such an element";
 
 pub(super) const IMAGE: &str = "`![` outside a code span and a fenced block; a Markdown document that \
      the word tables read holds no image, whose alternative text and title \

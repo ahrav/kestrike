@@ -137,6 +137,12 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
         ),
         ("instruction.md", "Shown. <?x The gate holds. ?>\n", 1, HTML),
         (
+            "anchor.md",
+            "<a id=\"the-gate\"></a> The gate holds.\n",
+            1,
+            HTML,
+        ),
+        (
             "address.md",
             "See <https://a.example/The gate holds.>\n",
             1,
