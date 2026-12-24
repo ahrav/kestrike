@@ -241,26 +241,10 @@ pub(super) fn run_checks(
         Err(code) => code,
     };
     let linux = cfg!(target_os = "linux");
-    let cleanup =
-        |tree: &Path, ran: Result<(Vec<String>, Option<String>), Ended>, end: &dyn Fn()| {
-            let (remove, clear) = (|| remove(environ, tree), || fs::remove_dir_all(tree));
-            let (ran, last) = match ran {
-                Ok((failures, last)) => (Ok(failures), Cell::new(last)),
-                Err(ended) => (Err(ended), Cell::new(None)),
-            };
-            let written = Cell::new(Ok(()));
-            let ended = || {
-                end();
-                if let Some(line) = last.take().filter(|_| cancel::check().is_ok()) {
-                    written.set(say(&line));
-                }
-            };
-            let failures = cleared(ran, tree, tip, say, remove, clear, ended)?;
-            match written.get() {
-                Ok(()) => Ok(failures),
-                Err(code) => Err(failed(Err(code), code)),
-            }
-        };
+    let cleanup = |tree: &Path, ran: Result<Ran, Ended>, end: &dyn Fn()| {
+        let (remove, clear) = (|| remove(environ, tree), || fs::remove_dir_all(tree));
+        swept(ran, tree, tip, say, remove, clear, end)
+    };
     if !checks.iter().any(|check| placed(*check, linux)) {
         let parent = checks
             .contains(&Check::Contract)
@@ -564,6 +548,33 @@ pub(super) fn cleared(
     Ok(failures)
 }
 
+/// `Ran` pairs a tip's check failures with the pending end line of its last row.
+pub(super) type Ran = (Vec<String>, Option<String>);
+
+pub(super) fn swept(
+    ran: Result<Ran, Ended>,
+    tree: &Path,
+    tip: &Text,
+    say: impl Fn(&str) -> Result<(), Exit>,
+    remove: impl FnOnce() -> (bool, Option<String>),
+    clear: impl FnOnce() -> io::Result<()>,
+    end: &dyn Fn(),
+) -> Result<Vec<String>, Exit> {
+    let (ran, last) = match ran {
+        Ok((failures, last)) => (Ok(failures), Cell::new(last)),
+        Err(ended) => (Err(ended), Cell::new(None)),
+    };
+    let written = Cell::new(Ok(()));
+    let ended = || {
+        end();
+        if let Some(line) = last.take().filter(|_| cancel::check().is_ok()) {
+            written.set(say(&line));
+        }
+    };
+    let ran = cleared(ran, tree, tip, &say, remove, clear, ended);
+    settled(ran, written.get())
+}
+
 /// A row with `tools_target` keeps its build in [`TOOLS_TARGET`] under `top`, past the worktree's
 /// removal, with Cargo's cache of rustc's answers disabled.
 fn checks_in(
@@ -573,7 +584,7 @@ fn checks_in(
     tip: &Text,
     checks: &[Check],
     mut unit: Option<&mut Unit<'_>>,
-) -> Result<(Vec<String>, Option<String>), Ended> {
+) -> Result<Ran, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
     let environ = plan.environ();
     add(environ, tree, tip)?;
