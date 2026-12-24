@@ -196,8 +196,9 @@ fn each_guide_s_format_step_gives_the_plain_call_s_verdict_and_reports_a_planted
 /// The list that `AGENTS.md` hands its format step names a path once while the index holds several
 /// stages of it, as it does for a conflicted path of a merge. The step's calls run side by side, so a
 /// list that names such a path once for each stage can hand one file to two calls that write it. The
-/// repository's index holds three stages of one path; the list without `--deduplicate` prints the path
-/// three times there, and the guide's list prints it once.
+/// repository holds a tracked file, an untracked file that Git does not ignore, and a path of which the
+/// index holds three stages. The list without `--deduplicate` prints that path three times there; the
+/// guide's list ends with status 0 and prints each of the three paths once.
 #[test]
 fn the_writer_s_list_names_a_path_once_while_the_index_holds_several_stages_of_it() {
     let own = Own::new();
@@ -217,12 +218,25 @@ fn the_writer_s_list_names_a_path_once_while_the_index_holds_several_stages_of_i
         ran.stdout
     };
     git(&["init", "--quiet"], "");
-    let blob = git(&["hash-object", "-w", "--stdin"], "fn staged() {}\n");
+    let blob = git(&["hash-object", "-w", "--stdin"], "fn listed() {}\n");
     let blob = blob.trim_end();
-    let stages: String = (1..=3)
-        .map(|stage| format!("100644 {blob} {stage}\tstaged.rs\n"))
-        .collect();
-    git(&["update-index", "--index-info"], &stages);
+    let index: String = [
+        (0, "tracked.rs"),
+        (1, "unmerged.rs"),
+        (2, "unmerged.rs"),
+        (3, "unmerged.rs"),
+    ]
+    .iter()
+    .map(|(stage, path)| format!("100644 {blob} {stage}\t{path}\n"))
+    .collect();
+    git(&["update-index", "--index-info"], &index);
+    fs::write(repository.join("untracked.rs"), "fn listed() {}\n")
+        .expect("the untracked file is written");
+    let names = |printed: String| {
+        let mut names: Vec<String> = printed.split_terminator('\0').map(str::to_owned).collect();
+        names.sort_unstable();
+        names
+    };
     let every_stage = [
         "ls-files",
         "-z",
@@ -231,10 +245,23 @@ fn the_writer_s_list_names_a_path_once_while_the_index_holds_several_stages_of_i
         "--exclude-standard",
         "*.rs",
     ];
-    assert_eq!(git(&every_stage, ""), "staged.rs\0".repeat(3));
+    assert_eq!(
+        names(git(&every_stage, "")),
+        [
+            "tracked.rs",
+            "unmerged.rs",
+            "unmerged.rs",
+            "unmerged.rs",
+            "untracked.rs"
+        ]
+    );
 
     let (list, _) = stated("AGENTS.md");
     let list: Vec<&str> = list.iter().map(|word| word.trim_matches('\'')).collect();
     assert_eq!(list.first(), Some(&"git"), "{list:?}");
-    assert_eq!(git(&list[1..], ""), "staged.rs\0", "{list:?}");
+    assert_eq!(
+        names(git(&list[1..], "")),
+        ["tracked.rs", "unmerged.rs", "untracked.rs"],
+        "{list:?}"
+    );
 }
