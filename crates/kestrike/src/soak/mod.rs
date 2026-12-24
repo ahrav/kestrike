@@ -90,7 +90,7 @@ use crate::sim::choice::{Candidate, Chooser, Domain, Site};
 use crate::storage::{
     BeginError, Decision, Disk, ExtentLease, FillPublishError, FillReserveError, InvalidateError,
     LookupError, MaintainError, MaintainReport, MetadataOutcome, OpenReason, Platform,
-    QuiesceProgress, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Refusal,
+    QuiesceProgress, Quiesced, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Refusal,
     RefusalReason, Registration, RemovedMember, Storage, SubmitRefusal, Volume, WorkBudget,
     WritableFill,
 };
@@ -344,6 +344,30 @@ macro_rules! format_mismatch {
     };
 }
 
+pub(crate) fn registrant_lines(
+    outcome: MetadataOutcome,
+    seen: impl Iterator<Item = crate::failover::evidence::Pair>,
+) -> Option<String> {
+    use crate::storage::{GateRefusal, GateStep};
+    let refusal = match outcome {
+        MetadataOutcome::Unfenced(
+            refusal @ (GateRefusal::ForeignRegistrant
+            | GateRefusal::CommandFailed(GateStep::Acquire)),
+        ) => refusal,
+        _ => return None,
+    };
+    let lines: Vec<String> = seen
+        .map(|pair| {
+            let host: String = pair.exhid.bytes().iter().map(|byte| format!("{byte:02x}")).collect();
+            format!(
+                "kestrike-soak: the serving authority's last Report beside {refusal:?} lists another registrant: host ID {host}, key {:#018x}",
+                pair.key.encode()
+            )
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 impl SoakFailure {
     /// Whether a volume that never reached `Serving` explains this failure: it admits no fill and no read, so a fill
     /// refused by the volume, a refused or incomplete read, or a lookup or invalidation that finds no published key
@@ -492,6 +516,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     /// The feed position of the last invalidation that returned `Ok`: positions go only to those, in order, so every lower one returned `Ok` and the soak advances coverage to each as it is assigned.
     feed: u64,
     failure: Option<SoakFailure>,
+    named: bool,
     cancelled: u64,
     stalled: u64,
     missing: u64,
@@ -528,6 +553,23 @@ fn window_chooser(seed: u64, window: u64) -> Chooser {
 
 fn budget() -> WorkBudget {
     WorkBudget::new(1 << 16)
+}
+
+/// Ends the residency obligation of each publication whose key's
+/// fingerprint and allocation both equal `removed`'s.
+fn end_residency(
+    fingerprints: &[u64],
+    published: &mut [Option<Publication>],
+    removed: RemovedMember,
+) {
+    for (fingerprint, publication) in fingerprints.iter().zip(published) {
+        if *fingerprint == removed.fingerprint
+            && let Some(publication) = publication
+            && publication.allocation == removed.allocation
+        {
+            publication.resident = false;
+        }
+    }
 }
 
 impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
@@ -571,6 +613,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             refused: 0,
             feed: 0,
             failure: None,
+            named: false,
             cancelled: 0,
             stalled: 0,
             missing: 0,
@@ -1101,6 +1144,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         };
         if let Some(outcome) = outcome {
             self.fail(SoakFailure::Metadata { outcome });
+            if !self.named
+                && let Some(lines) = registrant_lines(outcome, self.volume.foreign_registrants())
+            {
+                self.named = true;
+                bound::complain(lines);
+            }
         }
     }
 
@@ -1180,17 +1229,15 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             device.tick(64);
         }
         let mut report = MaintainReport::default();
-        match self.storage.maintain_into(&mut budget(), &mut report) {
+        let (fingerprints, published) = (&self.fingerprints, &mut self.published);
+        let maintained = self
+            .storage
+            .maintain_into(&mut budget(), &mut report, |removed| {
+                end_residency(fingerprints, published, removed);
+            });
+        match maintained {
             Ok(None) => {
                 self.witnesses.near_capacity |= report.evicted > 0;
-                // `removed` holds this call's removals in its first
-                // `evicted + expired` entries, so a call with both counts
-                // zero skips the residency scan.
-                if report.evicted + report.expired > 0 {
-                    for removed in report.removed.into_iter().flatten() {
-                        self.removed(removed);
-                    }
-                }
                 if report.contended > 0 || report.clock_unavailable {
                     self.fail(SoakFailure::Maintenance {
                         contended: report.contended,
@@ -1245,19 +1292,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX)
     }
 
-    /// Ends the residency obligation of each publication whose key's
-    /// fingerprint and allocation both equal `removed`'s. The scan compares
-    /// `fingerprints` first and reads a key's publication only on a
-    /// fingerprint match.
+    #[cfg(test)]
     fn removed(&mut self, removed: RemovedMember) {
-        for (fingerprint, publication) in self.fingerprints.iter().zip(&mut self.published) {
-            if *fingerprint == removed.fingerprint
-                && let Some(publication) = publication
-                && publication.allocation == removed.allocation
-            {
-                publication.resident = false;
-            }
-        }
+        end_residency(&self.fingerprints, &mut self.published, removed);
     }
 
     fn overdue(&mut self, now: u64) {
@@ -1505,11 +1542,13 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
         let begun = Instant::now();
         let quiesced = loop {
-            if matches!(self.volume.close(), QuiesceProgress::Quiesced(_)) {
-                break true;
-            }
-            if begun.elapsed() > self.config.patience {
-                break false;
+            let progress = self.volume.close();
+            let quiesced = matches!(progress, QuiesceProgress::Quiesced(_));
+            // `AllReturned` can leave a final Report pending in the volume, which a poll applies.
+            let collected = progress == QuiesceProgress::Quiesced(Quiesced::AllReturned)
+                && self.volume.holds_terminals();
+            if (quiesced && !collected) || begun.elapsed() > self.config.patience {
+                break quiesced;
             }
             self.poll();
         };

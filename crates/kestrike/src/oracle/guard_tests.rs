@@ -658,6 +658,8 @@ pub(crate) fn workspace() -> &'static [(String, String)] {
 /// # Panics
 ///
 /// - If an entry of `crates`, or an entry named `src` in a directory of `crates`, is a symbolic link.
+/// - The scan requires a `src` directory in every `crates/*` directory containing a `Cargo.toml` entry and panics
+///   if that requirement fails.
 /// - If a listing or the read of an entry's type fails.
 /// - If [`sources`] panics under a `src` directory.
 pub(crate) fn workspace_within(root: &Path) -> Vec<(String, String)> {
@@ -674,12 +676,21 @@ pub(crate) fn workspace_within(root: &Path) -> Vec<(String, String)> {
         if !unlinked(&member) {
             continue;
         }
+        let (mut manifest, mut scanned) = (false, false);
         for entry in fs::read_dir(member.path()).unwrap() {
             let entry = entry.unwrap();
+            manifest |= entry.file_name() == "Cargo.toml";
             if entry.file_name() == "src" && unlinked(&entry) {
                 sources(root, &entry.path(), &mut found);
+                scanned = true;
             }
         }
+        let path = member.path();
+        let name = path.strip_prefix(root).unwrap().to_string_lossy();
+        assert!(
+            scanned || !manifest,
+            "{name}: a manifest and no src directory"
+        );
     }
     found.sort();
     found

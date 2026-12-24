@@ -5,7 +5,7 @@
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
 
-use super::tests::{staged, state};
+use super::tests::{first_marks_exchanged, staged, state};
 use super::*;
 
 fn placed(cause: fn(std::ffi::OsString) -> Misplaced) -> io::Error {
@@ -30,26 +30,20 @@ fn a_placement_refusal_is_classed_apart_from_a_refusal_of_the_store_s_records() 
     let seen = [
         class(unopened(placed(Misplaced::OtherMount))),
         class(unopened(placed(Misplaced::NoMountId))),
-        class(Unopened::unread(
-            "soak store",
-            &placed(Misplaced::OtherMount),
-        )),
-        class(Unopened::unread(
-            "soak store",
-            &placed(Misplaced::NoMountId),
-        )),
+        class(Unopened::unread(&placed(Misplaced::OtherMount))),
+        class(Unopened::unread(&placed(Misplaced::NoMountId))),
         class(unopened(placed(unopened_parent))),
-        class(Unopened::unread("soak store", &placed(unopened_parent))),
+        class(Unopened::unread(&placed(unopened_parent))),
     ];
     assert_eq!(
         seen,
         [
-            ("other", format!("soak watermark: {other}")),
-            ("other", format!("soak watermark: {unread}")),
-            ("other", format!("soak store: {other}")),
-            ("other", format!("soak store: {unread}")),
-            ("other", format!("soak watermark: {failed}")),
-            ("other", format!("soak store: {failed}")),
+            ("other", format!("soak watermark: {other}; {UNPLACED}")),
+            ("other", format!("soak watermark: {unread}; {UNPLACED}")),
+            ("other", format!("soak store: {other}; {UNPLACED}")),
+            ("other", format!("soak store: {unread}; {UNPLACED}")),
+            ("other", format!("soak watermark: {failed}; {UNPLACED}")),
+            ("other", format!("soak store: {failed}; {UNPLACED}")),
         ],
         "(the reload's classifier, the load's classifier) over each placement cause"
     );
@@ -57,7 +51,7 @@ fn a_placement_refusal_is_classed_apart_from_a_refusal_of_the_store_s_records() 
     assert_eq!(
         [
             class(unopened(bytes())).0,
-            class(Unopened::unread("soak store", &bytes())).0
+            class(Unopened::unread(&bytes())).0
         ],
         ["records", "records"],
         "control: `InvalidData` with no placement cause states the file's bytes"
@@ -73,8 +67,11 @@ fn the_reset_s_look_refuses_a_plan_where_the_watermark_s_load_returns_a_placemen
         &directory.join("watermark"),
         &Watermark::default().encode().unwrap(),
     );
-    let stage = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
-    staged(&directory.join("watermark.tmp"), stage);
+    let committed = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    staged(
+        &directory.join("watermark.tmp"),
+        &first_marks_exchanged(committed),
+    );
     let dir = HeldDir::open(&directory).unwrap();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let store = LocalStore::over(dir.clone(), owner).unwrap();

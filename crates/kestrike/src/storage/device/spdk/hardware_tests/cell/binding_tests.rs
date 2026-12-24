@@ -3125,12 +3125,12 @@ fn the_overlay_case_s_git_reads_its_own_repository_under_git_variables_that_name
         repository(&other, &["other"]);
         let git_dir = other.join(".git");
         let env = [
-            ("GIT_DIR", git_dir.to_str().unwrap()),
-            ("GIT_WORK_TREE", other.to_str().unwrap()),
-            ("GIT_INDEX_FILE", "/nonexistent/index"),
-            ("GIT_CONFIG_COUNT", "1"),
-            ("GIT_CONFIG_KEY_0", "core.bare"),
-            ("GIT_CONFIG_VALUE_0", "true"),
+            ("GIT_DIR", git_dir.as_os_str()),
+            ("GIT_WORK_TREE", other.as_os_str()),
+            ("GIT_INDEX_FILE", os("/nonexistent/index")),
+            ("GIT_CONFIG_COUNT", os("1")),
+            ("GIT_CONFIG_KEY_0", os("core.bare")),
+            ("GIT_CONFIG_VALUE_0", os("true")),
         ];
         super::tools_tests::told_by_a_child_this_process_reaps(SCRUBBED, &env);
         return;
@@ -11808,8 +11808,7 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let lent = (what == LENT_TO).then(Scratch::new);
-    let root = lent.as_ref().map(|lent| lent.path().to_str());
-    let env = root.map(|root| (LENT, root.expect("the lent root's path is text")));
+    let env = lent.as_ref().map(|lent| (LENT, lent.path().as_os_str()));
     let child =
         crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, env.as_slice());
     let child = child.unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"));
