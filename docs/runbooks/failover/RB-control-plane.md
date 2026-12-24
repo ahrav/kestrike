@@ -250,7 +250,7 @@
   access) and name it behind `2>` at the end of the command line, so that no run's standard error reaches the
   terminal. Read the capture of a run that exits 2 or 1 by its label, with commands that show no part of a
   line behind a label of `{config}`; in them `<capture>` stands for that file. The first,
-  `grep -m 1 '^kestrike-reconciler: ' <capture> | grep -o -E '^kestrike-reconciler: [^:]+: (configuration file:|configuration field|zone configuration refused:|directory file:|status key file:)'`,
+  `grep -a -m 1 '^kestrike-reconciler: ' <capture> | grep -a -o -E '^kestrike-reconciler: [^:]+: (configuration file:|configuration field|zone configuration refused:|directory file:|status key file:)'`,
   prints the opening words of the program's first line in the capture where that line opens so, the program's
   name, the path it was given and one of the five labels, and no other part of the file; a line of `sudo`
   ahead of the program's changes nothing of it. One of the first three labels is a
@@ -551,7 +551,7 @@
   as it stands at that read, and the run's line keeps no mode. Where the line reads
   `a key file must belong to this process's user and grant no group or other permission`, the run read the
   file's owner and mode at its open, ahead of any read of its content, and printed the line on them
-  (`fn pinned` in `crates/kestrike-reconciler/src/file.rs`): the file granted its group or others a
+  (`fn pinned` in the reconciler crate's module `file`): the file granted its group or others a
   permission at the run, or
   root owned it. Where the line reads `it belongs to a user other than root and this process's user` or
   `its group or others may write it`, the run ended at that check, ahead of the one that reads the other
@@ -1072,9 +1072,9 @@
   a refused `{config}` the error is the unit's exit status and the line's opening words alone, and a journal
   excerpt or a reply of `systemctl status` that this procedure stores holds that line so:
   `sed -E 's/(kestrike-reconciler: [^:]+: (configuration file:|configuration field|zone configuration refused:)).*/\1/'`
-  cuts each such line of what it reads to those words. Read the result ahead of the store: each line of a
-  refused `{config}` ends at its label, and one that still runs on behind it, as for a path of `{config}`
-  that holds a colon or a message that fills a second line, is cut by hand. For
+  cuts each such line of what it reads to those words. Read the result ahead of the store: each line that
+  the loader printed for a refused `{config}` ends at its label, and one that still runs on behind it, as for
+  a path of `{config}` that holds a colon or a message that fills a second line, is cut by hand. For
   `{config}`, both files. For the directory file, the change with every key left out, and for each key that
   changed its host and a SHA-256 of the key ([evidence](README.md#evidence)); a key changes in this step only
   where the running-unit branch restores the last admitted content. The full copies stay in the file's own
