@@ -221,6 +221,7 @@ mod history_tests;
 mod host_loss_recovery_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod hot_cold_tests;
+mod lead;
 #[cfg(test)]
 mod lifecycle_tests;
 pub(crate) mod linear_probe;
@@ -280,6 +281,8 @@ pub(crate) mod owner_drain_tests;
 mod owner_entry_tests;
 #[cfg(test)]
 mod owner_grant_bound_tests;
+#[cfg(test)]
+mod owner_lead_tests;
 #[cfg(test)]
 mod owner_maintain_rest_tests;
 #[cfg(test)]

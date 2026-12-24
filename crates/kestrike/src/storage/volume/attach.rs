@@ -28,6 +28,7 @@ use super::super::record::{
 use super::super::recovery::checkpoint::UNIT_LEN;
 use super::super::recovery::{Area, JournalWords};
 use super::super::register::Registration;
+use super::super::slot::expired;
 use super::clock::Clock;
 use super::config::{AttachError, TickConfig};
 use super::helpers::contain;
@@ -1044,14 +1045,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         deadline: u64,
     ) -> Result<ReadOp, KeyReadError> {
         let prepared = PreparedLookup::scalar(self.storage, key);
-        self.read_key_prepared(registration, &prepared, retries, budget, deadline)
+        self.read_key_prepared(registration, &prepared, retries, budget, deadline, 0)
     }
 
     /// [`read_key`](Self::read_key) of `prepared`'s key, its lookup starting from the route preparation derived for it when `prepared` carries one; the route chooses where the search starts, and the lookup validates and reserves as an unrouted one does.
+    /// Behind a lookup that found the object, a positive `lead` judges the object's deadline once more, by [`early`](Self::early).
     ///
     /// # Errors
     ///
-    /// As [`read_key`](Self::read_key); `ForeignRegistration`, before any step, when `registration` or `prepared` belongs to another storage.
+    /// As [`read_key`](Self::read_key); `ForeignRegistration`, before any step, when `registration` or `prepared` belongs to another storage; `Lookup(Expired)`, with the lookup's right released, where [`early`](Self::early) refuses the object.
     pub(crate) fn read_key_prepared(
         &mut self,
         registration: &mut Registration<'s, P>,
@@ -1059,6 +1061,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         retries: usize,
         budget: &mut WorkBudget,
         deadline: u64,
+        lead: u64,
     ) -> Result<ReadOp, KeyReadError> {
         if !std::ptr::eq(registration.storage(), self.storage) || !prepared.is_for(self.storage) {
             return Err(KeyReadError::ForeignRegistration);
@@ -1066,21 +1069,46 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let right = registration
             .lookup_right_prepared(prepared, retries, budget)
             .map_err(KeyReadError::Lookup)?;
+        if self.early(&right, lead) {
+            return Err(KeyReadError::Lookup(LookupError::Expired));
+        }
         self.read_right(prepared.key(), right, deadline)
             .map_err(KeyReadError::Read)
+    }
+
+    /// Whether the object `right` is counted on reads as expired to a clock set `lead` nanoseconds ahead: one monotonic sample taken here, plus `lead`, has reached the record's deadline seconds, by the rule the lookup applies to its own sample ([`expired`]).
+    ///
+    /// EARLY-ONLY: the lookup that reserved `right` witnessed the object below its deadline, and this check serves nothing, so a caller that refuses on it refuses an object the lookup admitted and admits none the lookup refuses. The record and its deadline are unchanged: every lookup with no lead still finds the object until its deadline. A zero `lead` takes no sample and refuses nothing, and a positive one refuses nothing where the pool is closed or the clock gives no sample; the read's own checks answer those.
+    fn early(&self, right: &ReadRight<'s, P>, lead: u64) -> bool {
+        if lead == 0 {
+            return false;
+        }
+        let Some(pool) = self.storage.live_pool() else {
+            return false;
+        };
+        let deadline = pool.records()[right.id().slot().0].expires_at_s();
+        matches!(
+            self.storage.platform.now_ticks(),
+            Some(now) if expired(now.saturating_add(lead), deadline)
+        )
     }
 
     /// [`read_key_prepared`](Self::read_key_prepared), except that a lookup
     /// that proves the key missing joins the key's fill within
     /// `max_observers` followers, along the lookup's route, and returns the
     /// follower; `retries` bounds the join's gate tries as well. A visible
-    /// object is read as `read_key_prepared` reads it.
+    /// object is read as `read_key_prepared` reads it, under the same
+    /// `lead`; an object that `lead` refuses joins no fill.
     ///
     /// # Errors
     ///
     /// As [`read_key_prepared`](Self::read_key_prepared), with a miss that
     /// finds no joinable fill the lookup's `Missing` and a refused join
     /// `Join`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the read takes the lookup's limits, the follower cap, its deadline and the caller's lead"
+    )]
     pub(crate) fn read_or_join_prepared(
         &mut self,
         registration: &mut Registration<'s, P>,
@@ -1089,6 +1117,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         retries: usize,
         budget: &mut WorkBudget,
         deadline: u64,
+        lead: u64,
     ) -> Result<KeyRead<'s, P>, KeyReadError> {
         if !std::ptr::eq(registration.storage(), self.storage) || !prepared.is_for(self.storage) {
             return Err(KeyReadError::ForeignRegistration);
@@ -1101,6 +1130,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 SoughtError::Join(error) => KeyReadError::Join(error),
             })?;
         match sought {
+            Sought::Hit(right) if self.early(&right, lead) => {
+                Err(KeyReadError::Lookup(LookupError::Expired))
+            }
             Sought::Hit(right) => self
                 .read_right(prepared.key(), right, deadline)
                 .map(KeyRead::Started)

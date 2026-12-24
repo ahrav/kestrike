@@ -63,6 +63,7 @@ use super::frame::{
     raw_sequence, seal,
 };
 use super::geometry::{FragmentGeometry, GeometryError, GeometryInputs, read_backed};
+use super::lead;
 use super::namespace::{Operation, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
@@ -103,6 +104,8 @@ pub struct OwnerConfig {
     pub put: PutConfig,
     /// Caps on GETs parked behind a fill in progress and the wake pass's per-turn visits.
     pub follow: FollowConfig,
+    /// The mean, in microseconds, of the lead each GET's lookup judges its object's deadline with: the GET is refused `Expired` where the storage's clock, set ahead by the lead the GET draws (the `lead` module), has reached the deadline, and the object stays for every GET whose lead stops short of it. The rule that module cites sets the mean to the time a client takes to fetch an object's bytes and put them; zero draws no lead, and every GET then reads an object until its deadline.
+    pub refresh_lead_us: u64,
 }
 
 impl OwnerConfig {
@@ -180,6 +183,7 @@ mod verification {
                 publish_work: 1,
             },
             follow: FollowConfig::OFF,
+            refresh_lead_us: 0,
         };
         let fits = config.reserves_fit();
         let expected = get_reserve > 0
@@ -3515,7 +3519,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         true
     }
 
-    /// Looks `key` up afresh and starts the read of the object it finds for request `id` of `peer`, the lookup's right handed straight to the read, or parks the request as a follower of the key's fill when the lookup proves the key missing and the follower caps admit it, or ends the request with the refusal's status. The lookup starts from the route in `prepared`, the context the frame's window took for it, when that context is for `key`, the authenticated key, and validates and reserves as an unrouted lookup does either way.
+    /// Looks `key` up afresh and starts the read of the object it finds for request `id` of `peer`, the lookup's right handed straight to the read, or parks the request as a follower of the key's fill when the lookup proves the key missing and the follower caps admit it, or ends the request with the refusal's status. The lookup starts from the route in `prepared`, the context the frame's window took for it, when that context is for `key`, the authenticated key, and validates and reserves as an unrouted lookup does either way. Under a mean lead above zero (`OwnerConfig::refresh_lead_us`) the request draws its lead from this turn's time, its own identity and `key`, and an object the lookup found is refused `Expired` where the storage's clock, set ahead by that lead, has reached the object's deadline; the refused request joins no fill.
     fn start_read(
         &mut self,
         id: RequestId,
@@ -3541,6 +3545,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let (max_observers, cap) = self.parked.limit(peer);
         let mut work = WorkBudget::new(self.config.lookup_work);
         let (retries, registration) = (self.config.lookup_retries, &mut self.registration);
+        let lead = match self.config.refresh_lead_us {
+            0 => 0,
+            mean_us => lead::ahead(mean_us, lead::draw(now_us, id.wire(), key)),
+        };
         // With joins off a miss ends at the lookup, as a GET's lookup alone answers it.
         let started = if self.parked.enabled() {
             self.volume.read_or_join_prepared(
@@ -3550,10 +3558,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 retries,
                 &mut work,
                 deadline_us,
+                lead,
             )
         } else {
             self.volume
-                .read_key_prepared(registration, prepared, retries, &mut work, deadline_us)
+                .read_key_prepared(
+                    registration,
+                    prepared,
+                    retries,
+                    &mut work,
+                    deadline_us,
+                    lead,
+                )
                 .map(KeyRead::Started)
         };
         let status = match started {

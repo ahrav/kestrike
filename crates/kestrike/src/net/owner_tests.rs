@@ -83,6 +83,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
         peer_followers: 2,
         wake: 4,
     },
+    refresh_lead_us: 0,
 };
 
 /// [`OWNER`] under a reply ring of one entry, which drops a peer's reply while it holds another. One peer may park one GET, the widest peer cap a start with joins on admits beside that ring.

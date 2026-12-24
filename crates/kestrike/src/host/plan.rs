@@ -331,6 +331,7 @@ fn owner(endpoint: u32) -> OwnerConfig {
             peer_followers: 2,
             wake: 4,
         },
+        refresh_lead_us: 0,
     }
 }
 

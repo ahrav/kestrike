@@ -126,7 +126,7 @@ fn read_by<'s>(
                 "the route rides along"
             );
             dev.volume
-                .read_key_prepared(reader, &context, retries, budget, u64::MAX)
+                .read_key_prepared(reader, &context, retries, budget, u64::MAX, 0)
         }
     }
 }
@@ -505,7 +505,7 @@ fn every_refused_key_read_releases(entry: Entry) {
         let mut untouched = budget();
         assert_eq!(
             dev.volume
-                .read_key_prepared(&mut reader, &context, RETRIES, &mut untouched, u64::MAX)
+                .read_key_prepared(&mut reader, &context, RETRIES, &mut untouched, u64::MAX, 0)
                 .err(),
             Some(KeyReadError::ForeignRegistration)
         );
@@ -1863,7 +1863,7 @@ fn a_prepared_key_read_serves_only_its_own_key_and_validates_afresh() {
     ) -> Result<super::volume_fixture::Delivered, KeyReadError> {
         let op =
             dev.volume
-                .read_key_prepared(reader, &context, RETRIES, &mut budget(), u64::MAX)?;
+                .read_key_prepared(reader, &context, RETRIES, &mut budget(), u64::MAX, 0)?;
         Ok(drive(&mut dev.volume, &dev.control, op))
     }
 
