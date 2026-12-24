@@ -3298,10 +3298,10 @@ fn wave_lines(name: &str, report: &Report, shown: usize) -> Vec<String> {
 /// under the same limits: the held entries its reports carry are the fleet driver's own, each hold standing at a
 /// device step. The case prints the first history's figures and four more: each shard's owner changes and
 /// attempts, for each process's first hold the shards its host served then and those of them with no serving
-/// tenure at the end, the designation behind each of the first six later waves of takeovers, and the hosts
-/// whose agents read their own host unhealthy over the run with the most that stood so at one stop. The holds
-/// and the health bits are read at the stops of the host loop, which the case runs a round at a time. It
-/// asserts nothing on the rule, the credit, a verdict, a count or the end. Its premises are that the stepped
+/// tenure at the end, the designation, if any, behind each period of the first six later waves of takeovers,
+/// and the hosts whose agents read their own host unhealthy over the run with the most that stood so at one
+/// stop. The holds and the health bits are read at the stops of the host loop, which the case runs a round at a time.
+/// It asserts nothing on the rule, the credit, a verdict, a count or the end. Its premises are that the stepped
 /// run returns the report of the script played whole, so the stepping and the reads changed no outcome, that
 /// the run returned a report, from which the figures are read, and that the alarm readers accept every sealed
 /// record of its log.
