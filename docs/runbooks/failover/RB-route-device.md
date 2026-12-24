@@ -154,12 +154,12 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   of the volume, or the volume itself once `kestrike-bind` has released it. A bound volume has no block device.
   The handover says what keeps the image unwritten while this step runs. With no image or no such word, record
   that and stop: this step makes none.
-- **Target proof:** the handover names the image, its source volume, which the alarm's series names, and the
-  value the scan compares: the handed-over EBS volume's id without its hyphen, an instance-storage device's
-  stated serial in its bind's record, or a file's SHA-256. With one missing, stop.
+- **Target proof:** the handover names the image, the alarm series' volume as its source, and the value the
+  scan compares: the handed-over EBS volume's id without its hyphen, an instance-storage device's stated
+  serial in its bind's record, or a file's SHA-256. With one missing, stop.
 - **Action:** `kestrike-inspect --image <image>` with `--serial <serial>` for a device or `--sha256 <digest>`
-  for a file, run alone, with each stream sent to a new file outside the image; keep both files, the status
-  the shell reports behind the scan and the inspector's SHA-256.
+  for a file, run alone under `set -C`, with each stream sent by `>` to a new file outside the image; keep
+  both files, the status the shell reports behind the scan and the inspector's SHA-256.
 - **Expected invariant:** the image keeps its bytes. A complete report ends with the lines `scanned`, `roots:`,
   `unseen:`, `authority:` and `mapper:`, and `failed:` ahead of `authority:` where a record failed.
 - **Timeout:** none; the scan's time grows with the image, and output that lacks the closing lines is no report.
