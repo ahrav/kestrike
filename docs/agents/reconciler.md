@@ -822,8 +822,9 @@ on a helper thread, one at a time for each client. So a tick at the
 default `tick_us` of 10 s whose requests to a client end within 5 s runs
 one lookup for that client, at any number of shards, and that lookup has
 about 20 s to answer before the kept answer ends at 30 s. A renewal that
-fails leaves the answer's age as it is, so the next request starts
-another. The ages count the time the host runs.
+fails leaves the answer's age as it is, and the next renewal starts 5 s
+or more after the start of the one that failed. The ages count the time
+the host runs.
 
 A request waits for a lookup only where its client keeps no answer
 younger than 30 s: at the client's first request, and behind 30 s in
@@ -845,8 +846,8 @@ then fails with no request sent. So:
 - An endpoint whose address changes while the earlier address refuses
   connections fails the requests that open a connection to the kept
   address. A request that takes a kept answer of 5 s or older starts the
-  renewal, and each new connection behind a renewal that answers the new
-  address goes there.
+  renewal where no renewal started in the 5 s before it, and each new
+  connection behind a renewal that answers the new address goes there.
 
 The connections to the store and to EC2 are TLS, and the run accepts a
 certificate only where one of its trust anchors signs it and it names

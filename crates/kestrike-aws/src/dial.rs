@@ -6,7 +6,8 @@
 //! the most recent answer that holds an address, with the target it
 //! answers. A send for that target takes the kept addresses while their
 //! age is below `KEPT`, and from the age `RENEW` on it can start one
-//! lookup that renews them.
+//! lookup that renews them, at least `RENEW` after the start of the
+//! renewing lookup before it.
 
 use std::error;
 use std::fmt;
@@ -33,15 +34,18 @@ pub(crate) const KEPT: Duration = Duration::from_secs(30);
 
 /// `RENEW` is the least age at which a send that takes the kept answer can
 /// start the lookup that renews it. `KEPT` less `RENEW` is the time that
-/// lookup has to answer while the kept answer still serves.
+/// lookup has to answer while the kept answer still serves. `RENEW` is
+/// also the least time from the start of one renewing lookup to the start
+/// of the next.
 pub(crate) const RENEW: Duration = Duration::from_secs(5);
 
-/// The most recent answer that holds an address, and whether a lookup is
-/// renewing it.
+/// The most recent answer that holds an address, whether a lookup is
+/// renewing it, and the time the last renewing lookup started.
 #[derive(Debug, Default)]
 struct Kept {
     answer: Option<Answer>,
     renewing: bool,
+    started: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -275,8 +279,14 @@ impl Lookup {
                 .as_ref()
                 .filter(|answer| answer.target == target)
                 .map(|answer| (age(answer) >= RENEW, answer.found.clone()));
-            let renews = matches!(fresh, Some((true, _))) && !kept.renewing;
-            kept.renewing |= renews;
+            let spaced = kept
+                .started
+                .is_none_or(|started| now.saturating_duration_since(started) >= RENEW);
+            let renews = matches!(fresh, Some((true, _))) && !kept.renewing && spaced;
+            if renews {
+                kept.renewing = true;
+                kept.started = Some(now);
+            }
             fresh.map(|(_, found)| (renews, found))
         };
         match taken {

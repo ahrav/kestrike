@@ -17,7 +17,7 @@ use std::time::Duration;
 use ureq::Timeout;
 use ureq::unversioned::transport::{NextTimeout, time};
 
-use super::{KEPT, LOOKUPS, Lookup, RENEW};
+use super::{KEPT, LOOKUPS, Lookup, RENEW, lock};
 use crate::loopback::Hand;
 use kept_threads::Workers;
 use kept_threads::child;
@@ -469,4 +469,34 @@ fn a_renewing_helper_ends_with_its_lookup() {
     RELEASED.store(true, Ordering::SeqCst);
     assert!(eventually(|| Workers::orphans_left() == 0));
     assert_eq!(RAN.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_failed_renewal_starts_again_no_sooner_than_5_s_after_its_start() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
+        if RAN.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Ok(vec![local()]);
+        }
+        Err(io::ErrorKind::ConnectionRefused.into())
+    }
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
+    let send = |age: Duration| {
+        CLOCK.set(age);
+        let timeout = within(Duration::from_secs(1));
+        let found = outcome(lookup.found("refusing.invalid:80".to_owned(), timeout));
+        assert!(eventually(|| !lock(&lookup.kept).renewing));
+        found
+    };
+    assert_eq!(send(Duration::ZERO), Ok(vec![local()]));
+    let started = RENEW + Duration::from_secs(1);
+    for nth in 0..100 {
+        assert_eq!(send(started + 10 * MS * nth), Ok(vec![local()]));
+    }
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
+    assert_eq!(send(started + RENEW - MS), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
+    assert_eq!(send(started + RENEW), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 3);
 }
