@@ -11857,6 +11857,10 @@ pub(crate) fn with_private_descriptor_table<T: Send + 'static>(
     let number = witness.as_raw_fd();
     let unshared = move || {
         let _quiet = super::binding::spawn_quiet();
+        if cfg!(kestrike_tsan) {
+            eprintln!("not run: ThreadSanitizer reads one descriptor table for the whole process");
+            return None;
+        }
         // SAFETY: A successful `unshare(CLONE_FILES)` gives the calling thread a private file descriptor table.
         if unsafe { libc::unshare(libc::CLONE_FILES) } != 0 {
             eprintln!("not run: this host refuses `unshare(CLONE_FILES)`");

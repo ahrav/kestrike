@@ -1938,6 +1938,37 @@ The runtime writes each process's reports to `log_path.PID`, not to the test
 output, so the step reads the run's reports under `evidence/tsan/tsan-run/`
 and the control's under `evidence/tsan/tsan-control/`.
 
+Four things the runtime does at a process's start, at a thread's start and
+at a process's exit change what a test reads, and the tests carry their fit
+to it, with no skip beside the filters. The entry of 2026-12-24 under
+"Tests" in `docs/DECISIONS.md` gives each reason.
+
+- At each thread's start the runtime reads the thread's attributes with
+  `pthread_getattr_np` and ends the process where that read fails. A test
+  that answers `sched_getaffinity` through a seccomp filter answers the
+  call that names PID 0 alone, as `affinity_filter` of
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/gated/owner_tests.rs`
+  does, so a thread started under the filter keeps that read.
+- Ahead of `main` the runtime writes 524,288 bytes to a file that it makes
+  and removes below the temporary directory. A sanitized child started
+  under a file size limit of 0 ends there on `SIGXFSZ`, and a temporary
+  directory's modification time moves. Under `cfg(kestrike_tsan)` the
+  merge's case of a limited start reads that signal where every other build
+  reads the merge's exit 2, and the fixture's case of a refused temporary
+  directory leaves the directory's pinned time uncompared.
+- The runtime keeps one record of descriptors for the process, by number.
+  A thread with a descriptor table of its own beside other test threads
+  reads as a race on each number both tables hold. Under
+  `cfg(kestrike_tsan)` `with_private_descriptor_table` of the cell's command
+  cases prints `not run` and starts no such thread, so its three cases of
+  `cell::commands_tests` and one of `cell::channel_tests` read nothing
+  there; the cases that run such a thread alone in a child keep it.
+- At a process's exit the runtime reports each thread that has ended and
+  is neither joined nor detached, as a thread leak, and exits 66. A
+  one-case child started through `crate::exact_child::run` waits up to two
+  seconds at the end of its case for the soak's output threads and joins
+  the finished ones.
+
 A clean run judges only the schedules that ran. The sanitizer derives no edge
 from a fence and sees no access made by inline assembly, by the uninstrumented
 native library, by a device, or by the kernel outside an intercepted call. It
