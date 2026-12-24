@@ -537,8 +537,8 @@ pub fn check_entry(
 /// step heading of `content`, the text of its runbook at `path`, as [`steps`] reads them. The
 /// refusal lists the anchors left out in the page's order. An entry of another status passes, so
 /// an entry that reads `VERIFIED WITH LIMITATIONS` may list part of its file's steps.
-/// [`check_entry`] runs the rule on an entry with no stale reason, whose recorded digests cover the
-/// page it reads: a step added to the page after the rehearsal reads the entry `STALE`.
+/// [`check_entry`] checks step coverage when the recorded digests match the corresponding file
+/// digests, and marks the entry `STALE` if the page gained a step after the digest was recorded.
 ///
 /// Ahead of that count, `unexercised` refuses a `VERIFIED` entry over a page that holds a line
 /// which looks like a step heading and is none the rule counts, with a sentence that names the
