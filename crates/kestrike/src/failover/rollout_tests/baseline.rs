@@ -2,7 +2,7 @@
 
 use super::complete::kept_shards;
 use super::gate::{admitted_pairs, solo, tick};
-use super::rules::{gate_with, handoff, logged, pairs};
+use super::rules::{gate_with, handoff, logged, logged_transfer, pairs};
 use super::*;
 use crate::failover::standbys::MAX_SLOTS;
 
@@ -2887,5 +2887,49 @@ fn a_handoff_behind_an_abandon_of_one_tick_is_decided_on_the_tick_s_one_reading_
         (vec![(2, 2)], None),
         "{:?}: the handoff of shard 2 is admitted on a tick that latches no halt",
         decided.decisions
+    );
+}
+
+#[test]
+fn a_verifying_handoff_leaves_a_recorded_owner_that_names_its_source_host_at_another_tenure() {
+    let mut world = World::new();
+    let row = logged_transfer(&world, 7, 1);
+    let record = world.records[&shard(1)];
+    let earlier = Kept {
+        shard: shard(1),
+        owner: record.owner,
+        generation: record.generation,
+        attempts: record.attempts - 1,
+        marked: false,
+    };
+    let mut gate = Gate::new(bounds());
+    let rebuilt = gate.rebuild([row], [], [earlier], None, world.now_us);
+    let held: Vec<Kept> = gate.kept().collect();
+    assert_eq!(
+        (rebuilt, held),
+        (
+            Ok(()),
+            vec![Kept {
+                marked: true,
+                ..earlier
+            }]
+        ),
+        "the rebuild takes the handoff of shard 1 from host 1 to host 3, and records host 1 one attempt \
+         below the handoff's admitted tenure"
+    );
+    world.later(20);
+    world.complete(&row);
+    let verified = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (read(&verified), gate.unreleased().count()),
+        (TAKEOVER, 0),
+        "the handoff verifies, and the owner the gate recorded is no tenure that the handoff left"
+    );
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (resumed.decisions, gate.halt()),
+        (vec![Decision::Accepted], None),
+        "one resume ends the halt"
     );
 }
