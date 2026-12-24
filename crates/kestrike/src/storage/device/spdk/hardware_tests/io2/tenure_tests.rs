@@ -157,10 +157,10 @@ impl Drop for Dir {
 /// The plan of the golden tape: eight objects of the large class, three gets a second.
 pub(super) fn plan() -> Plan {
     Plan {
-        shape: Shape {
-            bytes: 64 * 1024 * 1024,
-            keys: 8 + 9,
-            classes: vec![
+        shape: cell_form::shape(
+            64 * 1024 * 1024,
+            8 + 9,
+            vec![
                 Class {
                     metadata: 64,
                     body: 4096,
@@ -170,10 +170,8 @@ pub(super) fn plan() -> Plan {
                     body: 1024 * 1024,
                 },
             ],
-            concurrency: 2,
-            record: None,
-            cpus: None,
-        },
+            2,
+        ),
         run: "made-run-1".to_owned(),
         population: 8,
         rate: 3,
