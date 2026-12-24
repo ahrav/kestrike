@@ -311,13 +311,18 @@ row to [Rules held twice](#rules-held-twice).
    that several cases share is a case of its own, which the others reach as `crate::<helper>`.
    A case takes the directory for its scratch files from `scratch_root` of
    `crates/kestrike-tools/tests/scratch_support.rs` and makes a directory of its own there through
-   the checked helper, `crate::paths::tests::Scratch::within(scratch_root(), label)`; a case that
+   the checked helper, `crate::paths::tests::Scratch::within(scratch_root(), label)`, where the
+   helper takes the parent; a case that
    needs the temporary directory takes `Scratch::new(label)`. The helper's text is
    `crates/kestrike-tools/tests/paths/scratch.rs`: the library's unit tests include it from
    `src/paths_tests.rs` and the case directory `tests/paths/` declares it, so both test builds name
-   it `crate::paths::tests::Scratch`. It refuses a parent whose lineage holds a directory that
-   another account owns or that group or others can write without the sticky bit. It also refuses a
-   parent whose resolved path holds `:` and a label that holds `/`. It reads the owner and the mode
+   it `crate::paths::tests::Scratch`. It refuses a parent whose lineage holds a directory owned by
+   an account other than the three it trusts (this user's real id, 0 and the id that its `root_id`
+   returns), or one that group or others can write without the sticky bit. It also refuses a
+   parent whose resolved path holds `:` or is no UTF-8 text, and a label that holds `/`; for a root
+   named outside UTF-8, `Tree::under` of `crates/kestrike-tools/tests/review_workflow/mod.rs` checks
+   the root and takes `fresh`, the exception that the entry of 2026-12-19 under "Tests" in
+   `docs/DECISIONS.md` states. It reads the owner and the mode
    bits of each directory as the process sees them. A case of
    `crates/kestrike-tools/tests/scratch_support.rs` fails where another file names
    `CARGO_TARGET_TMPDIR` in a string. The first call of
@@ -401,8 +406,10 @@ case makes; some cases also ask `git` about the checkout itself and write no tra
 `crates/kestrike-tools/src/hook_tests.rs`, `crates/kestrike-tools/src/rust_tokens_tests.rs` and
 `crates/kestrike-tools/tests/mutants_diff/functions.rs` list its tracked files.
 No tool of the crate sends Python text to an interpreter, and none starts one: the tool
-`measurement-frame` and the three tools that run its check read Rust sources alone. The anchor
-resolution of `measurement-frame` refuses an anchor whose path ends in `.py` with
+`measurement-frame` and the three tools that run its check take declarations from Rust sources
+alone. The anchor
+resolution of `measurement-frame` refuses an anchor whose symbol is a declaration or an enum
+variant and whose path ends in `.py` with
 `source <path> is a Python file, and this check reads Rust sources alone`, whatever the file holds.
 That sentence is the resolution's alone. A check that stands ahead of the resolver refuses such a
 path in its own words: a structural input of the sizing worksheet named `missing.py` gets the
@@ -2084,9 +2091,11 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   any word; `<Command>::new` is read as the plain form, and so is a generic list behind `new` in
   which each `<` opens a list and each `>` closes one. A generic list behind `new` runs to the
   `>` that closes it: a `>` of an arrow or inside parentheses, brackets or braces closes nothing.
-  A macro's repetition whose separator holds an angle bracket, `>`, `<` or `=>`, is the
-  exception: the reader does not find the end of a list that holds one, behind `new` or in an
-  argument's path, and such a start passes.
+  A macro's repetition whose separator holds an angle bracket, `>`, `<` or `=>`, can be the
+  exception: where the separator stands in the list itself, inside no parentheses, brackets or
+  braces, the reader does not find the end of the list, behind `new` or in an
+  argument's path, and such a start passes; where a bracketed group of the list holds the
+  repetition, as a macro's call does, the reading passes over it and the start is read.
   The second is the value of a constant or
   static: a string literal that spells an absolute path whose last part is the name. The third is a
   string literal that spells a script's text, its first line opening with `#!` and a word, in which
@@ -2153,16 +2162,17 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   A start with an empty generic list directly behind `Command` passes, in any spelling, as
   `Command::<>::new`, `<Command<>>::new` and `<Command::<>>::new`. So does a start behind a
   generic list, of `new` or of an argument's path, that holds a macro's repetition whose separator
-  holds an angle bracket, as `Command::new::<$($t)>+>`, and a start that holds a repetition
+  holds an angle bracket and stands inside no parentheses, brackets or braces of the list, as
+  `Command::new::<$($t)>+>`, and a start that holds a repetition
   itself, in its receiver, around the list behind `new` or in its argument's path. The
-  separators that hide a list's end are `>`, `<` and `=>`. A repetition separated by the arrow
+  separators that can hide a list's end are `>`, `<` and `=>`. A repetition separated by the arrow
   `->` is read, since the arrow's `>` closes nothing, and its start is refused. The three forms
   of a repetition in the start itself are: in the argument's path,
   `Command::new($($module::PROGRAM)::+)`; in the receiver,
   `$($module::Command)::+::new("python3")`; and around the list behind `new`,
   `Command::new$(::<$t>)?("python3")`.
   The tree holds no such start: the tool `measurement-frame` refuses an anchor whose
-  path ends in `.py` with
+  symbol is a declaration or an enum variant and whose path ends in `.py` with
   `source <path> is a Python file, and this check reads Rust sources alone`, and starts nothing
   to read one: judging an anchor can start the build of the source lister, the lister itself and
   Git's listing of the tracked files, and no interpreter;
@@ -2292,12 +2302,15 @@ verdict in one line that names it.
 The lists that the reader makes of a source's pieces are charged to the same room, among them one
 name for each rename it follows, the words that may end the path of a `use` with a repetition and,
 for a source with a start that asks where a group in angle brackets ends, two indexes for each
-piece, and one more where a start's receiver stands in angle brackets.
+piece, and one more where a start's receiver stands in angle brackets ahead of a list that the two
+readings end apart.
 A fault shows its path and its line within 4,096 bytes each,
 counted as the fault writes them, and a gained row of the range check shows its path and its line
 the same way.
-A refusal that names a path of the tree shows it within 4,096 bytes the same way, counted ahead of
-the tool's escape of the whole line.
+Three refusals that name a path of the tree show it within 4,096 bytes the same way, counted ahead
+of the tool's escape of the whole line: of a record that repeats a path or breaks Git's order, of a
+file or a first line larger than the bound on one file, and of a Rust source whose pieces and lists
+pass their room.
 The bound counts neither the sentence nor the count behind a cut, which gives the
 bytes of the path or of the line that the fault leaves out.
 
