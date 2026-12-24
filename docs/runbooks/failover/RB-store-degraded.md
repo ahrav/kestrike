@@ -507,6 +507,10 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 A state directory that ran before and lost its `watermark` has lost the floor the client checks reads against. A
 copy older than the last raise lowers the floor to the copy's marks, and the client then accepts a store that went
 back to any version at or above them ([the reconciler guide](../../agents/reconciler.md#state-directory)).
+A `watermark` that the service refuses with exit 4 and
+``state directory <path>: the file `watermark`: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written``
+is not shown lost or damaged by that line, which rests on the file's first 64 bytes alone, and it licenses no
+step W1: run the build that wrote the file, which reads it or names its damage, and restore nothing over it.
 A `watermark` that a mount covers is not shown lost by that alone: the service exits 4 with
 `the file watermark stands on another mount than its directory`, or 3 with `Log` where the cover lands during a
 run, and [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) holds both exits. A
