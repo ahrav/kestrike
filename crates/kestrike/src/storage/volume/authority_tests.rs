@@ -6387,12 +6387,13 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
     }
 }
 
-/// If a running bootstrap is waiting for its first medium command, a recorded close of `u64::MAX - 1` or higher ends the bootstrap whether the close precedes or follows the crossing's first tick. A close of `u64::MAX - 2` or 1,000 keeps the bootstrap waiting; a Report submitted above that close opens the window.
 #[test]
 fn a_close_no_reading_can_pass_ends_a_running_bootstrap_held_and_a_passable_close_stays_a_retry() {
     use super::super::readiness::State as Readiness;
     use super::super::recovery::MetadataOutcome;
-    use super::gate_fixture::{arena, attach_reserving, medium, own, pending_for, ticks};
+    use super::gate_fixture::{
+        arena, attach_reserving, bounds_of, limits, medium, own, pending_for, ticks,
+    };
     use crate::failover::evidence::Registrant;
     #[derive(Debug, Clone, Copy)]
     enum Then {
@@ -6400,11 +6401,13 @@ fn a_close_no_reading_can_pass_ends_a_running_bootstrap_held_and_a_passable_clos
         HeldAt(u64),
         Resumes(u64),
     }
+    let bounds = bounds_of(limits());
+    let last_submit = u64::MAX - bounds.report_period() - bounds.report_deadline();
     let arms = [
         (u64::MAX, Then::Held),
         (u64::MAX - 1, Then::Held),
         (u64::MAX - 2, Then::HeldAt(u64::MAX)),
-        (u64::MAX - 2, Then::Resumes(u64::MAX - 1)),
+        (last_submit - 1, Then::Resumes(last_submit)),
         (1_000, Then::Resumes(1_200)),
     ];
     for (close, then) in arms {
@@ -6468,12 +6471,14 @@ fn a_close_no_reading_can_pass_ends_a_running_bootstrap_held_and_a_passable_clos
                         held,
                         "{arm}: no later reading opens a window, so the bootstrap ends held with no medium command"
                     );
+                    let reports = registry.borrow().reports();
                     time.set(u64::MAX);
                     ticks(&mut volume, &control, 16);
                     assert_eq!(
-                        read(&volume),
-                        held,
-                        "{arm}: the held bootstrap stays held at the last reading"
+                        (read(&volume), registry.borrow().reports() - reports),
+                        (held, 0),
+                        "{arm}: the held bootstrap stays held at the last reading, where its tenure submits no \
+                         Report"
                     );
                 }
                 Then::HeldAt(last) => {
@@ -6482,13 +6487,14 @@ fn a_close_no_reading_can_pass_ends_a_running_bootstrap_held_and_a_passable_clos
                         waits,
                         "{arm}: a close a later reading passes keeps the bootstrap waiting"
                     );
+                    let reports = registry.borrow().reports();
                     time.set(last);
                     ticks(&mut volume, &control, 16);
                     assert_eq!(
-                        read(&volume),
-                        held,
-                        "{arm}: the clock skipped the one reading that opens a window, so the bootstrap ends held \
-                         at the reading {last}"
+                        (read(&volume), registry.borrow().reports() - reports),
+                        (held, 0),
+                        "{arm}: the clock skipped each reading that opens a window, so the bootstrap ends held \
+                         at the reading {last}, where its tenure submits no Report"
                     );
                 }
                 Then::Resumes(above) => {
@@ -6754,6 +6760,84 @@ fn a_report_submit_refused_for_good_is_made_once_a_period_and_a_busy_one_on_each
         registry.borrow().reports(),
         reports + 1,
         "the Report goes out once the queue takes it"
+    );
+}
+
+#[test]
+fn a_report_is_due_and_submitted_only_where_its_period_and_deadline_fit_the_clock_s_range() {
+    use super::super::device::RefusalReason;
+    use super::gate_fixture::{arena, attach_reserving, bounds_of, limits, ticks};
+    let bounds = bounds_of(limits());
+    let (period, deadline) = (bounds.report_period(), bounds.report_deadline());
+    let last_submit = u64::MAX - period - deadline;
+    let arms = [
+        (u64::MAX, false, false),
+        (u64::MAX, false, true),
+        (u64::MAX - deadline, true, false),
+        (last_submit + 1, false, false),
+        (last_submit + 1, false, true),
+        (last_submit, true, false),
+    ];
+    let (mut observed, mut detached) = (Vec::new(), Vec::new());
+    for (reading, held, refused) in arms {
+        let arm = format!("reading {reading}, held {held}, refused {refused}");
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let authority = super::ServingAuthority::fixture();
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(0));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        ticks(&mut volume, &control, 64);
+        assert!(
+            matches!(volume.authority_state(), State::Recovering | State::Serving)
+                && volume.authority.report.is_none(),
+            "{arm}: premise: a standing tenure past its gate with no Report outstanding"
+        );
+        {
+            let mut registry = registry.borrow_mut();
+            registry.refuse = refused.then_some(RefusalReason::NotVerified);
+            registry.budget = held.then_some(0);
+        }
+        let counts = |registry: &super::gate_fixture::Control| {
+            let registry = registry.borrow();
+            (registry.reports(), registry.refusals)
+        };
+        let before = counts(&registry);
+        time.set(reading);
+        ticks(&mut volume, &control, 16);
+        let after = counts(&registry);
+        let outstanding = volume.authority.report.map(|(_, _, at)| at);
+        observed.push((after.0 - before.0, after.1 - before.1, outstanding));
+        if reading > last_submit {
+            continue;
+        }
+        time.set(u64::MAX);
+        ticks(&mut volume, &control, 16);
+        detached.push((
+            counts(&registry).0 - before.0,
+            volume.authority.report.map(|(_, _, at)| at),
+            volume.authority.refusal,
+        ));
+    }
+    assert_eq!(
+        observed,
+        [
+            (0, 0, None),
+            (0, 0, None),
+            (0, 0, None),
+            (0, 0, None),
+            (0, 0, None),
+            (1, 0, Some(last_submit)),
+        ],
+        "the Reports submitted, the submits refused and the Report left outstanding by 16 turns at each \
+         reading of {arms:?}: a reading whose period and deadline pass the clock's range makes no submit, \
+         and the last reading that leaves both inside the range submits one Report"
+    );
+    assert_eq!(
+        detached,
+        [(1, None, Some(AuthorityRefusal::ReportTimeout))],
+        "the deadline detaches the Report the device holds from the reading {last_submit} at the clock's \
+         last reading, and no further Report is submitted there"
     );
 }
 

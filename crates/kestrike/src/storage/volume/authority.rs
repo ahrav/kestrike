@@ -385,6 +385,12 @@ impl ServingAuthority {
         self.clock.now_us().filter(|now| *now >= self.now)
     }
 
+    /// A Report is eligible only if the clock range remaining after `reading` covers the saturating sum of `report_period` and `report_deadline`.
+    fn report_fits(&self, reading: u64) -> bool {
+        let span = (self.bounds.report_period()).saturating_add(self.bounds.report_deadline());
+        reading.checked_add(span).is_some()
+    }
+
     /// Whether a Report submitted at `submitted_at` predates the last clock fault: its submission time is at or
     /// below that fault's latest deadline sample.
     fn faulted(&self, submitted_at: u64) -> bool {
@@ -917,6 +923,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             && a.expired.is_none()
             && a.machine.token().is_some()
             && a.now >= a.next_report
+            && a.report_fits(a.now)
             && match a.machine.state() {
                 State::Recovering | State::Serving => self.metadata.fenced.is_some(),
                 State::Withdrawn => {
@@ -967,7 +974,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     ///
     /// # Errors
     ///
-    /// `submit_report` returns `Unsent::Deferred` if the clock is unavailable, ordinals are exhausted, the reading falls below the last sample, or the reading is at or below the last clock-fault sample. In `PreBoundary`, `Recovering`, or `Serving`, it also defers when `Machine::can_renew(now)` returns `true` and the recorded close satisfies `close >= now` and `close - now < a.bounds.report_period()`. `Unsent::Refused` preserves the refusal from `submit_reservation`: the table's `Refusal` or the driver's `Refusal::Device`.
+    /// `submit_report` returns `Unsent::Deferred` if the clock is unavailable, ordinals are exhausted, the reading falls below the last sample, the reading is at or below the last clock-fault sample, or the clock range remaining after the reading is shorter than the saturating sum of `report_period` and `report_deadline`. In `PreBoundary`, `Recovering`, or `Serving`, it also defers when `Machine::can_renew(now)` returns `true` and the recorded close satisfies `close >= now` and `close - now < a.bounds.report_period()`. `Unsent::Refused` preserves the refusal from `submit_reservation`: the table's `Refusal` or the driver's `Refusal::Device`.
     pub(super) fn submit_report(&mut self) -> Result<CommandToken, Unsent> {
         let a = &mut self.authority;
         debug_assert!(a.report.is_none(), "one Report at a time");
@@ -980,7 +987,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             && a.machine.can_renew(now)
             && (a.machine.expired_at())
                 .is_some_and(|close| close >= now && close - now < a.bounds.report_period());
-        if near || a.faulted_at.is_some_and(|at| now <= at) {
+        if near || a.faulted_at.is_some_and(|at| now <= at) || !a.report_fits(now) {
             return Err(Unsent::Deferred);
         }
         let token = self.submit_ordered(|ordinal| ReservationCommand::Report {
