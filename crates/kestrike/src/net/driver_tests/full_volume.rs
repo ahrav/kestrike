@@ -231,7 +231,7 @@ fn nine_small_fills_to_one_large_over_small_objects_refuse_no_large_fill() {
 #[test]
 fn largest_objects_meet_retired_pressure_under_one_charge_and_none_under_two() {
     let one = Sizes {
-        retired_charges: 1,
+        retired: (1, 0),
         ..FULL
     };
     let ran = run(one, LARGE, 48, |_| LARGE);

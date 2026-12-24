@@ -433,16 +433,11 @@ pub(super) fn storage_config(
             .validate()
             .map_err(|error| format!("storage config: {error:?}"))
     };
-    // The soak holds one fill open at a time, so its watermark is the
-    // structural floor of one promise under an allowance of two charges of
-    // the largest object. One largest-object victim consumes half the
-    // retired-unit allowance. When the victim accounts for all retired
-    // units, half the allowance remains available while its extents return.
     let unwatched = validate(&storage_config)?;
     let marks = VolumeWatermarks {
         low_units: unwatched.placeable_ceiling(),
         min_free_slots: 1,
-        retired_units: 2 * unwatched.largest_geometry().total_units(),
+        retired_units: 2 * unwatched.largest_geometry().total_units() + 1,
     };
     storage_config.volume.maintenance = Some(marks);
     let marks = VolumeWatermarks {

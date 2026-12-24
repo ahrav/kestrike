@@ -11,15 +11,17 @@ use super::budget::{BudgetDimension, WorkBudget};
 use super::checkpoint::SuffixLimits;
 use super::config::StorageConfig;
 use super::evict::{Commit, OBSERVE_COMMIT, SELECT_MIN};
-use super::lookup_tests::{key, lookup, publish};
-use super::maintain::{MaintainReport, MaintainStage, RemovedMember};
+use super::lookup_tests::{key, lookup, publish, replace};
+use super::maintain::{DomainReport, MaintainReport, MaintainStage, RemovedMember};
 use super::maintain_tests::{fill_big, ready, storage_arena, storage_with};
 use super::owner::Storage;
+use super::owner_fixture::{PUTS, Shape, sequence_storage_for_puts, sequence_storage_retiring};
 use super::publication::FillPublishError;
 use super::publication_tests::{DEADLINE, filled};
 use super::publish_tests::{PAGE, RETRIES, TRIES, index_config, storage_config, storage_from};
 use super::record::Crc32c;
 use super::remove::InvalidateError;
+use super::reserve::ReserveError;
 use super::test_platform::TestPlatform;
 use super::volume::VolumeWatermarks;
 use super::volume_fixture::{Device, arena_with};
@@ -381,6 +383,64 @@ fn a_retired_charge_past_the_allowance_refuses_the_victim_and_keeps_the_gate() {
     assert_eq!(
         (after.members, after.retired_units),
         (before.members, before.retired_units)
+    );
+}
+
+/// A published object and a reservation at the 64-byte metadata cap each charge 3 units at this body size.
+const CAPPED_BODY: usize = 12_000;
+
+/// Twelve objects of 3 units leave 16 of the 52 units free.
+const TWELVE: Shape = Shape {
+    units: 52,
+    slots: 16,
+};
+
+/// The reader's pin keeps the overwritten version retired through maintenance, the domain report, and the reservation attempt.
+fn beside_a_pinned_overwrite(
+    storage: &Storage<TestPlatform>,
+) -> (MaintainReport, DomainReport, Result<(), ReserveError>) {
+    for n in 1..=12 {
+        publish(storage, key(n), u64::MAX, &[n; CAPPED_BODY]);
+    }
+    let mut reader = storage.register().unwrap();
+    let pin = reader.enter().unwrap();
+    replace(storage, key(12), u64::MAX, &[13; CAPPED_BODY]);
+    let report = open(storage, &mut generous());
+    let domain = storage.domain_report().unwrap();
+    let claim = storage
+        .reserve(Some(64), Some(CAPPED_BODY), &mut generous())
+        .map(|owner| owner.cancel().unwrap());
+    drop(pin);
+    (report, domain, claim)
+}
+
+/// The pinned version and the victim each charge 3 units. A 6-unit retired limit blocks eviction because the victim would fill the limit. A 7-unit limit permits one eviction, after which storage admits a 3-unit reservation.
+#[test]
+fn two_charges_and_a_unit_take_a_largest_victim_beside_a_pinned_overwritten_largest_object() {
+    let limits = (4, PUTS, PUTS as usize);
+    let two_charges = sequence_storage_retiring(CAPPED_BODY, TWELVE, limits, (2, 0));
+    let (report, domain, _) = beside_a_pinned_overwrite(&two_charges);
+    assert_eq!(
+        (
+            report.evicted,
+            domain.retired_units,
+            domain.retired_limit,
+            settled(&report)
+        ),
+        (0, 3, 6, (12, 13)),
+        "control: 12 placeable units against 1 + 2 * 3 + 6, and 3 retired units of 6: {report:?}"
+    );
+    let storage = sequence_storage_for_puts(CAPPED_BODY, TWELVE, limits);
+    let (report, domain, claim) = beside_a_pinned_overwrite(&storage);
+    assert_eq!(
+        (report.evicted, settled(&report)),
+        (1, (15, 14)),
+        "12 placeable units and the victim's 3 in flight against 1 + 2 * 3 + 7: {report:?}"
+    );
+    assert_eq!(
+        (domain.retired_units, domain.retired_limit, claim),
+        (6, 7, Ok(())),
+        "two charges of 3 units are retired of 2 * 3 + 1, and the reservation is admitted: {domain:?}"
     );
 }
 

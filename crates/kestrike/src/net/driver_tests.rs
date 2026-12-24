@@ -253,8 +253,8 @@ struct Sizes {
     owner: super::OwnerConfig,
     /// A scene can override the default storage dimensions: 512 units and the greater of 8 and `puts as usize + 4` slots.
     shape: Option<Shape>,
-    /// The retired allowance `T` of the scene's storage, in charges of its largest object.
-    retired_charges: u64,
+    /// The retired allowance equals `retired.0` times the largest object's charge plus `retired.1` units.
+    retired: (u64, u64),
 }
 
 /// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`OWNER`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, and an owner under [`OWNER`], the fixtures' one PUT a peer.
@@ -268,7 +268,7 @@ const SIZES: Sizes = Sizes {
     store_body: LIMITS.body_cap as usize,
     owner: OWNER,
     shape: None,
-    retired_charges: 2,
+    retired: (2, 1),
 };
 
 /// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps, its slot cap as its request slots where `sizes` names none, and a source slot for each PUT its principal runs at once. Under [`OWNER`] each of those is the fixtures' own value.
@@ -312,8 +312,7 @@ fn scene_of(
     let build = || {
         let reads = 4.max(asked.request_slots - puts);
         let limits = (reads, puts, puts as usize);
-        let mut storage =
-            sequence_storage_retiring(sizes.store_body, shape, limits, sizes.retired_charges);
+        let mut storage = sequence_storage_retiring(sizes.store_body, shape, limits, sizes.retired);
         storage.install_hasher(crate::index::KeyHasher::with_key_pair(
             seed,
             seed.rotate_left(32),
