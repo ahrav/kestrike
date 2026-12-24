@@ -4432,3 +4432,109 @@ fn a_replay_s_log_that_holds_libtest_s_count_of_its_tests_names_the_case_s_test(
         credited
     );
 }
+
+#[test]
+fn a_tlc_case_s_log_is_of_the_module_its_command_names() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+    let loaded = DISPATCH.load_cases(&source).unwrap();
+    let listed = |name: &str| {
+        let named = |case: &&Case| case.fields().name == name;
+        loaded.cases().iter().find(named).expect(name)
+    };
+    let session = SessionModel::no_session();
+    let judged = |case: &Case, status: u64, log: &str| {
+        let status = Value::Integer(Integer::from(status));
+        judge(&DISPATCH, case, log, &status, &session)
+    };
+    let foreign = |case: &Case, line: &str, main: &str| {
+        Err(Refused::Mismatch(format!(
+            "{}: the log's first 'Parsing file' line is '{line}', and the main module of the case's \
+             command is {main}",
+            case.fields().name
+        )))
+    };
+    let fill = listed("fill-run-exhausted-reached");
+    let put = listed("put-run-late-write-beside-successor-reached");
+    assert_eq!(fill.fields().recipe.len(), put.fields().recipe.len());
+    let states = fill.fields().recipe.len() + 1;
+    let trace = crate::quint_check::case_tests::violation(states);
+    let root = |module: &str| format!("Parsing file /scratch/quint-tlc-qRWE8G/{module}.tla");
+    for (case, own, other) in [(fill, "fillCase", "putCase"), (put, "putCase", "fillCase")] {
+        let credited = judged(case, 1, &trace);
+        assert!(credited.is_ok(), "{credited:?}");
+        let parsed = format!("{}\n{trace}", root(own));
+        assert_eq!(judged(case, 1, &parsed), credited, "{own}");
+        let swapped = format!("{}\n{trace}", root(other));
+        assert_eq!(
+            judged(case, 1, &swapped),
+            foreign(case, &root(other), own),
+            "{other}"
+        );
+    }
+    let library = "Parsing file /scratch/quint-tlc-qRWE8G/tlc-1/Integers.tla \
+                   (jar:file:/opt/apalache.jar!/tla2sany/StandardModules/Integers.tla)";
+    let below = format!(
+        "{}\n{library}\n{}\n{trace}",
+        root("fillCase"),
+        root("putCase")
+    );
+    assert_eq!(judged(fill, 1, &below), judged(fill, 1, &trace));
+    for first in [
+        library.to_owned(),
+        root("xfillCase"),
+        root("fillCase").replace("/fillCase", "/fillCase/x"),
+        format!("{}.bak", root("fillCase")),
+        format!("{} ", root("fillCase")),
+        root("fillCase").replace(".tla", ""),
+        "Parsing file ".to_owned(),
+    ] {
+        let parsed = format!("{first}\n{}\n{trace}", root("fillCase"));
+        assert_eq!(
+            judged(fill, 1, &parsed),
+            foreign(fill, &first, "fillCase"),
+            "{first}"
+        );
+    }
+    for unparsed in [
+        " Parsing file x.tla",
+        "Parsing files x.tla",
+        "parsing file x.tla",
+    ] {
+        let log = format!("{unparsed}\n{trace}");
+        assert_eq!(judged(fill, 1, &log), judged(fill, 1, &trace), "{unparsed}");
+    }
+    assert_eq!(
+        judged(fill, 1, &format!("Parsing file fillCase.tla\n{trace}")),
+        judged(fill, 1, &trace)
+    );
+
+    let progress = listed("progress");
+    let completed = format!("{COMPLETED}{WHOLE}\n{DEEP}\n");
+    let credited = judged(progress, 0, &completed);
+    assert!(credited.is_ok(), "{credited:?}");
+    let parsed = format!("{}\n{completed}", root("q1case"));
+    assert_eq!(judged(progress, 0, &parsed), credited);
+    let swapped = format!("{}\n{completed}", root("fillCase"));
+    assert_eq!(
+        judged(progress, 0, &swapped),
+        foreign(progress, &root("fillCase"), "q1case")
+    );
+
+    let mut tlc = 0;
+    for case in loaded.cases() {
+        let main = DISPATCH.main_module(case);
+        if case.fields().command != Command::Tlc {
+            assert_eq!(main, None, "{}", case.fields().name);
+            continue;
+        }
+        tlc += 1;
+        let quint = std::ffi::OsStr::new("quint");
+        let argv = loaded.command(case, quint, Path::new("/scratch"), Some(1));
+        let argv = argv.unwrap();
+        let named = argv.iter().position(|word| word == "--main").unwrap();
+        let word = argv[named + 1].to_str().map(str::to_owned);
+        assert!(word.is_some(), "{}", case.fields().name);
+        assert_eq!(main, word, "{}", case.fields().name);
+    }
+    assert!(tlc > 400, "{tlc}");
+}

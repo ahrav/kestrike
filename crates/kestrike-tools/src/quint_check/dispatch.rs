@@ -284,13 +284,21 @@ impl Dispatch {
 
     /// A replay's command depends on its case alone, so `replay_test` passes empty tool arguments.
     pub(super) fn replay_test(&self, case: &Case) -> Option<String> {
-        if case.fields().command != Command::Replay {
+        self.operand(case, Command::Replay, "--exact")
+    }
+
+    pub(super) fn main_module(&self, case: &Case) -> Option<String> {
+        self.operand(case, Command::Tlc, "--main")
+    }
+
+    fn operand(&self, case: &Case, command: Command, option: &str) -> Option<String> {
+        if case.fields().command != command {
             return None;
         }
         let argv = self.command(case, OsStr::new(""), Path::new(""), None, None);
         let argv = argv.ok()?;
-        let exact = argv.iter().position(|argument| argument == "--exact")?;
-        argv.get(exact + 1)?.to_str().map(str::to_owned)
+        let named = argv.iter().position(|argument| argument == option)?;
+        argv.get(named + 1)?.to_str().map(str::to_owned)
     }
 
     /// Lists the named family's cases from its own module using caller-supplied normalized text,
