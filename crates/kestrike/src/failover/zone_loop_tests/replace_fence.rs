@@ -3805,6 +3805,38 @@ fn a_fence_that_outlived_a_hold_alarms_at_its_own_bound_on_a_wait_ahead_of_it_wh
 }
 
 #[test]
+fn a_survey_that_lists_the_displaced_volume_in_use_with_no_attachment_record_is_no_settled_listing()
+{
+    use super::super::observe::error;
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let first = turn(&mut cell);
+    assert!(!first.detaches.is_empty());
+    let before = kept(&mut cell);
+    let list = |cell: &mut Cell, condition| {
+        let rows = cell.fixture.world.volumes.iter_mut();
+        let row = rows.into_iter().find(|row| row.volume == lost.active);
+        row.unwrap().condition = condition;
+    };
+    list(&mut cell, in_use());
+    let at = cell.now_us;
+    let survey = cell.survey();
+    list(&mut cell, error());
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    let read = replace_of(&outcomes, 1).map(|step| step.verdict);
+    assert_eq!(read, Some(Verdict::Wait(Reason::Unlisted)));
+    assert_eq!(
+        cell.zone.fence_kept(shard(1)),
+        None,
+        "the survey at {at} is kept as a listing behind the one at {before}"
+    );
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    assert!(flip_at >= at + TICK_US + SETTLE_US, "{flip_at} {at}");
+    generation_once(&cell, &lost);
+}
+
+#[test]
 fn a_spare_host_lost_behind_the_detach_on_kept_evidence_never_waits_unconfirmed_with_no_alarm() {
     use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
     let Fenced {

@@ -27216,6 +27216,7 @@
         "failover::zone_loop::tests::replace::fence::a_mark_whose_streak_is_short_of_the_loss_run_is_no_kept_loss_evidence",
         "failover::zone_loop::tests::replace::fence::kept_loss_evidence_on_an_incomplete_view_holds_the_flip_under_fence_until_the_view_is_whole",
         "failover::zone_loop::tests::replace::fence::a_fence_that_outlived_a_hold_alarms_at_its_own_bound_on_a_wait_ahead_of_it_while_the_new_stage_runs",
+        "failover::zone_loop::tests::replace::fence::a_survey_that_lists_the_displaced_volume_in_use_with_no_attachment_record_is_no_settled_listing",
         "failover::zone_loop::tests::replace::stage::an_abandon_behind_the_loop_s_own_detach_alarms_fence_on_each_wait_of_the_next_attempt",
         "failover::zone_loop::tests::replace::fence::a_hold_the_loop_latches_one_survey_behind_its_own_detach_alarms_fence_and_keeps_the_displaced_volume_unattached_until_its_release",
         "failover::zone_loop::tests::replace::fence::a_spare_that_lists_warning_behind_the_fence_s_detach_alarms_fence_on_every_survey",
