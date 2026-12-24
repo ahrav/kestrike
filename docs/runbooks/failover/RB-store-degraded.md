@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -151,17 +151,29 @@
 - **Action:** read `entries.invalidations` on each owner across consecutive reports: the INVALIDATEs held through
   the outage write their pages, and the gauge falls below its limit (`INVALIDATIONS`, 64) and stays below it.
   INVALIDATEs that arrive after the store answers hold until their own page write, so a busy owner's gauge need
-  not reach 0. A wire caller whose INVALIDATE is unacknowledged resends it, as the client's own rule has it
-  (`Client::invalidate` in `net/client.rs`): it keeps polling the client and takes each acknowledgment with
-  `take_invalidated` after a poll. An acknowledgment settles a call where the same client received it and its
-  request field, its key and both bounds of its interval equal that call's (`acknowledge` in
-  `net/driver/mod.rs` states the match); each client counts its request fields from zero, and an acknowledgment
+  not reach 0. A wire caller whose INVALIDATE is unacknowledged resends it, and the two callers read an
+  acknowledgment by rules of their own. A caller of the engine client keeps polling the client and takes each
+  acknowledgment with `take_invalidated` after a poll: an `Invalidated` settles the call whose request field it
+  carries (`Client::invalidate` in `net/client.rs`), and the caller itself compares the key and the bounds the
+  `Invalidated` carries; each client counts its request fields from zero, so a field settles a call of the
+  client that returned it alone. A caller of the hosted client reads each invalidate's completion and takes no
+  acknowledgment itself: the driver ends an invalidate `Acknowledged` where the client of its own endpoint
+  received an INVALIDATED whose request field, key and both bounds equal that invalidate's (`acknowledge` in
+  `net/driver/mod.rs`), and every other ending of a sent invalidate, `Failed`, `Expired` at the caller's
+  `deadline_us`, a cancel or the stop, reads as one that may have applied
+  ([the hosted client guide](../../agents/hosted-client.md#invalidates)). An acknowledgment
   that matches no call this way settles nothing. Where none settles a call of this invalidation, its earlier
-  attempts for that key and interval among them, it sends a new `invalidate` call: a call that returns `Ok`
-  returns a new request field, and a call that returns an error gives none. It sends one call at a time: the
-  next goes only once the earlier call's own deadline has passed, which the caller sets (the hosted client's
-  `Handle::invalidate` takes it as `deadline_us` and ends the invalidate `Expired` there), so a poll alone
-  sends no copy.
+  attempts for that key and interval among them, the caller sends a new `invalidate` call: a call that returns
+  `Ok` returns a new request field, or for the hosted client a new ticket, and a call that returns an error
+  gives none. Neither client sends a copy by itself, so a poll alone sends none, and the caller sends one call
+  at a time: the next goes only once the earlier call's own deadline has passed, which the caller sets. A new
+  call is a new removal where the owner no longer holds a row of that key and interval: a newly held
+  invalidate removes the key's current object whatever its version and ends the key's fill in flight, so a
+  resend behind a pair that committed can end a version that was filled since, while one that matches a pair
+  still held removes nothing anew
+  ([what an invalidate removes and fences](../../agents/hosted-client.md#what-an-invalidate-removes-and-fences)).
+  The caller therefore puts no newer version of that key that it wants kept until an invalidate of it ends
+  acknowledged, and it bounds its resends.
   The owner joins a resend to a row it still holds for that pair where the row is of the same peer and session,
   or was held with no wire asker; a resend under another session is held as a row of its own, under the same
   limit, where it can be refused `Contended` with no typed reply. One acknowledged page write answers every row
@@ -211,10 +223,16 @@
   `ValidationException` or `AccessDeniedException`, a throttling code among them (`Dynamo::write` and `classify`
   in `storage/store/dynamo.rs`, over the faults `Table` returns in `crates/kestrike-aws/src/dynamo.rs`). The
   client counts such a write as `unknown` (`submit` in `storage/store/client.rs`), and it may still commit.
-  Escalate to `{escalation_store}` with the host and return to step 2. A wire caller holds no `Invalidated`
-  for an INVALIDATE at `{store_wait}`: its coverage write is neither confirmed nor refuted, also where the gauge
-  stands below its limit and the three counters stand still, since a reply the owner's ring or the client's inbox
-  dropped moves none of them. Record the key, the interval, the request field of each call that returned `Ok`
+  Escalate to `{escalation_store}` with the host and return to step 2. A wire caller holds no acknowledgment
+  for an INVALIDATE at `{store_wait}`: its coverage write is neither confirmed nor refuted. The read that shows
+  it is the caller's own, its request fields against `take_invalidated` or its invalidates' completions. No
+  report, status or tool of this tree gives this step's operator a caller's unacknowledged calls:
+  `TBD - BLOCKS EXECUTION`, so this branch opens on the caller's own record alone. The owner's fields do not
+  show it. `entries.invalidations` counts the pairs the owner holds now and names no caller, key or request, so
+  it reads the same for a pair refused `Contended` at the limit, a row that a withdrawal, a close or a spent
+  tenure dropped, and a committed pair whose reply the owner's ring or the client's inbox dropped; and the
+  three store counters count the owner's store calls, which none of those moves. A gauge below its limit and
+  counters that stand still therefore show no caller acknowledged. Record the key, the interval, the request field of each call that returned `Ok`
   and the local error of each call that returned one, keep the
   invalidation unresolved, and escalate to `{escalation_store}`.
 - **Retry or reconcile:** none.

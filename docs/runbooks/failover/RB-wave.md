@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 87 |
+| Revision | 88 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the release is installed, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -537,8 +537,14 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `failover/rollout/gate.rs`), and then halts on the tick after, and does nothing for a shard another host owns.
   Every check of the candidate of a host that owns a shard of `Instance` or `Attached` reach ends in a refusal,
   `no-standby` where no earlier check of the candidate refuses (`Gate::check`), and no input of the wave clears
-  that refusal; a gate that is rebuilding holds the wave first, ahead of any candidate. The wave restarts no such host and can stand `Held` on it (step 4). Record
-  the host and the shard row and escalate to `{escalation_owner}` before the start.
+  that refusal; a gate that is rebuilding holds the wave first, ahead of any candidate. The gate makes that
+  check on the shards its observation holds: a shard the directory omits is outside it, unless a report or an
+  unreleased action names its volume (the residual of What the code does). The wave restarts no such host among
+  those shards and can stand `Held` on it (step 4). Record
+  the host and the shard row and escalate to `{escalation_owner}` before the start. Read the owner and the
+  reach on the stored shard records as well ([reading a store record](README.md#reading-a-store-record)), and
+  escalate the same way a host that owns a shard of `Instance` or `Attached` reach of which `status.json` lists
+  no row.
   `holds.operator` and `complete.reports` are no input of the gate; a host with no report at all holds it
   `rebuilding` through another input. Where the gate does not stop a start, this step is the only stop.
   A retained format-4 shard record of single reach at attempt zero that carries a pending or committed label: do
@@ -1044,7 +1050,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   record names the same owner at the same `(g, E)` with the same standby, and a fresh report of its owner host
   or of its target holds an entry for which the gate's check refuses a retry `inventory`. A record whose owner,
   `(g, E)` or standby differs between the two shard-record reads takes this step's `moved` path
-  (`Gate::retry`); a change of another field moves nothing, and a record that cannot be read is no proof of a
+  (`Gate::retry`) where `gate.state` reads `Held` with `moved`; where it reads `Halted`, or `Held` with another
+  reason, [RB-handoff](RB-handoff.md) step 3 holds that referral until the pair reads so; a change of another field moves nothing, and a record that cannot be read is no proof of a
   move. Those reads show a possible blocker,
   and no reading shows the refusal itself ([RB-handoff](RB-handoff.md) step 3).
 - **Target proof:** `gate.reason`.
@@ -1266,6 +1273,21 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `inventory` and leaves the halt: read the command's decision, not the state, and clear the bound first. The list of the kept owners (`Gate::kept`, `ZoneLoop::kept`) names
   each omitted shard with its recorded owner; its readback through the controller is `TBD - BLOCKS EXECUTION`
   (O-12). Escalate both at once, as above.
+  Under that second cause the order above, the stop first and the directory change behind its account, cannot
+  run as written: the gate answers the `Abandon` of an unreleased action `Refused` with `inventory`
+  (`Gate::refuse`), so RB-emergency-stop step 2 releases nothing and its step 4 account cannot become whole
+  while the bound stands. Run RB-emergency-stop step 1 and step 2's wait for the authorization's end, and read
+  the decision of the first `Abandon`: behind an `inventory` decision send no further `Abandon`. Then bring the
+  count to 4,096 or fewer by [step 8](#step-8-record-a-shards-removal-from-the-zone), under its own
+  Precondition and proofs, for omitted shards that left the zone and hold no unreleased action: a `Removed` is
+  the one new command the gate decides under the bound. Once an `Abandon`'s decision no longer reads
+  `inventory`, the order above goes on from RB-emergency-stop step 2's abandons. Where step 8 cannot bring the
+  count down, because the omitted shards are still the zone's, a proof of step 8 fails or the gate refuses the
+  removal, the directory change is the one act that clears the bound and no whole account can precede it: keep
+  the controller's stop, change nothing, and escalate to `{escalation_owner}` at once with each `Abandon`'s
+  decision, the unreleased actions as far as read and the count of omitted shards with a recorded owner as far
+  as read. A directory change ahead of a whole account is `{escalation_owner}`'s decision, recorded with its
+  reason.
   `moved` beside `Held` with every listed shard of the installed color done (COMPLETE): a listed member of the
   wave holds no restart of the release with full evidence, as behind a handoff or a takeover that moved it to
   a host of another color ahead of its restart, or the canary's shard left its host or the zone ahead of the

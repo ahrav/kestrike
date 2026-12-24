@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 71 |
+| Revision | 72 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the earlier artifact's declared shard record read range, or a shard record's format cannot be read, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where an earlier send of the rollback installed a wave, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past [RB-wave](RB-wave.md) step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Rollback` for a later color waits for an escalation's answer past that step's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -69,9 +69,11 @@ revision declares reads of the root versions `0x8004` and `0x8005` and writes of
 the sealed root `0x8005` only on a device admitted as sealed blocks, a device of kind `nvme` or `hdd`, and outside
 the crate's test build and its `measure` build it attaches no device of those kinds. The gate admits a rollback to it from a build that
 reads `0x8004` and `0x8005` and declares writes within those two, a writer of `0x8005` included. That decision
-shows no attach, and the wave it installs restarts no host that owns a shard of `Instance` or `Attached` reach:
+shows no attach, and the wave it installs restarts no host that owns a shard of `Instance` or `Attached` reach
+among the shards the gate's observation holds:
 the shard's record names no standby, so every check of that host's candidate ends in a refusal, `no-standby`
-where no earlier check refuses. The host keeps running the other build with its `nvme` or `hdd` device attached,
+where no earlier check refuses. A shard the directory omits is outside that check unless a report or an
+unreleased action names its volume (step 1's Deviation). The host keeps running the other build with its `nvme` or `hdd` device attached,
 and the wave can stand `Held` on it ([RB-wave](RB-wave.md) step 1's deviation). A host that comes to run this build with such a device refuses it ahead of any root read, with its
 roots unwritten by this build, until an artifact that attaches its kind runs. The gate also admits an artifact whose declared recovery block read range leaves `0x8005` out once
 every reported build's writes lie inside that range and the artifact's writes inside each reported build's read
@@ -515,6 +517,20 @@ generations only rise across it. A shard record that names no checkpoint where t
   the carried release stay. Read that halt by
   [RB-wave](RB-wave.md) step 5 and clear it by step 6 behind step 3's format comparison record check,
   its current deployment check and its read of both lists.
+  `Refused` with `inventory`: the gate installed nothing and changed nothing, a latched halt included. Two
+  rules answer a `Rollback` so, and the decision names neither (`Gate::refuse`, `Gate::start`;
+  [RB-wave](RB-wave.md), What the code does). One: the tick was refused whole, because the directory omits more
+  than 4,096 shards with a recorded owner or its records would take the gate past 8,192 recorded owners; such
+  a tick answers each command `inventory` but a `Removed` and a copy of a command the gate already holds, and
+  it admits nothing and delivers no request. Two: the install's membership would pass 8,192 members over the release's
+  colors. Do not repeat the rollback as it stands: it meets the same refusal until an input changes.
+  Record the decision, read the deciding tick's `gate` pair, and escalate to `{escalation_owner}` at once, as
+  [RB-wave](RB-wave.md) step 4 does for `inventory`. A pair that reads `Held` with `inventory`, or the latched
+  halt's reason, fits the first rule and shows nothing of the second; the counts of kept owners and of members
+  are the readback of `Gate::kept` and `Gate::members` through the controller, `TBD - BLOCKS EXECUTION`. The
+  way on is RB-wave's: its step 8 removals of shards that left the zone, or a directory change that lists
+  shards again, in that step 4's order where a wave is installed, and then this step again from its pre-send
+  checks. The refusal stops no wave that was installed before the command.
 - **Retry or reconcile:** a lost reply: the readback of the command's decision is `TBD - BLOCKS EXECUTION` (the
   published `gate` holds only `state` and `reason`); send the rollback again only once that readback shows it
   neither applied nor remains queued. Repeat the pre-send checks for the rollback sent again.

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 92 |
+| Revision | 93 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -1505,7 +1505,9 @@ While the remedy is open, the operator does not:
   holds a whole root of another version, slot A first, and that slot's version alone (`foreign` in
   `storage/recovery/root.rs`): where it names slot B, slot A holds no such root, and where it names slot A,
   slot B's root version is a second reading, which no outcome carries and whose read is
-  `TBD - BLOCKS EXECUTION` as well. For an entry that reads `unsupported`, or
+  `TBD - BLOCKS EXECUTION` as well. Both slots are the refusing attach's own: the two nominal slots of the
+  layout it admitted the device under, at its unit. A root at a slot position of another layout or unit is a
+  further reading, which no outcome carries (step M3). For an entry that reads `unsupported`, or
   `unloadable` with `stale-write`, and for a `foreign-format` entry whose root version is unread, read also which
   build last served the volume: the `build.digest` of the last host report in which an entry read `serving` for
   it, and that build's declared `recovery block` write version beside this build's (the write range of `Family::RecoveryBlock` in
@@ -1746,13 +1748,21 @@ While the remedy is open, the operator does not:
 - **Precondition:** step M1 read a volume of another format whose request stands, on a shard whose record states
   shared reach, and step M2 listed it; step M1
   read the root version, and it is not `0x8005`, this build's sealed encoding, in a zone with a rollback open or
-  without. That reading covers both slots. `ForeignFormat` names the first slot that holds a whole root of
+  without. That reading covers the two slots the refusing attach probed, the nominal slots of the layout it
+  admitted the device under, at its unit, and no other position (`foreign` in `storage/recovery/root.rs`
+  reads that pair alone). `ForeignFormat` names the first slot that holds a whole root of
   another version, slot A first, and that slot's version alone, so an outcome that names slot B shows slot A
   to hold no such root, and one that names slot A says nothing of slot B, where a root of `0x8005` can stand
   beside an older root in slot A. So with slot A named, slot B's version is read as well and is not `0x8005`;
   while it is unread the request stands with the volume retained, and its read is `TBD - BLOCKS EXECUTION`
   (step M1). A sealed root in either slot holds the request, as
-  [RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) holds it. A root version above this
+  [RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) holds it. A root at a slot position of
+  another layout or unit stands outside that pair, and so outside what the outcome shows: a layout of `n`
+  times the area's unit puts its slot B at area block `n` (`candidates` in `storage/recovery/root.rs`), and a
+  sealed root can stand there beside the older root the outcome names. The read that shows the layout and the
+  unit the refusing attach admitted the device under, and the read of the root positions of the other layouts
+  and units, are `TBD - BLOCKS EXECUTION`: no production binary prints them. While either is unread the
+  request stands with the volume retained. A root version above this
   build's `VERSION` and not `0x8005`, read in either slot,
   takes no step M3 while a rollback is open (step M1), also where the loop reads the volume
   lost, so an earlier build's version in slot A beside a newer build's root in slot B is held while a rollback
@@ -2402,7 +2412,14 @@ volume or tenure than the record is no entry of this shard: record the mismatch 
   shard's pass ends on a later usable document, read from the same state directory and new by step 1's rule,
   whose row of the shard reads `class` `Served`; until one does, the pass stays open to the bound.
 - The entry reads another state than serving: the owner has yet to serve. Go to step 2
-  with the entry; step 2's Precondition admits this referral.
+  with the entry; step 2's Precondition admits this referral. Where step 2's fields match no row of step 3's
+  table, the entry carries no label that step 3 routes, as an attempt that still runs with no `recovery-stuck`
+  ticket and a bring-up that has not ended do: the recovery is still in progress, and step 3's Deviation does
+  not apply. Record the entry with its `entries.recovery.outcome`, `.attempts` and `.age_us`, and read the
+  owner's entry again on each report that is new by step 1's rule. An entry that gains a label of step 3's
+  table goes to step 3 with it, and `recovery-stuck`, where it fires, opens
+  [Stuck attempt](#a-recovery-attempt-that-runs-too-long). The shard's pass ends on a later usable document
+  whose row of the shard reads `class` `Served`; until one does, the pass stays open to the bound.
 - The entry reads serving and `entries.refusal` reads `admission`: the owner's serving window is closed.
   On a shard of single reach the window follows the owner's shard-record reads (RECORD-WINDOW in
   `failover/serving.rs`): where the entry's `entries.store.unavailable` rose, open
