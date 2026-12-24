@@ -80,8 +80,8 @@ impl Break {
 }
 
 const STATUS_ROAD: &str = "\
-ahead of the first start of a reconciler executable in a zone, the operator's evaluator takes a reader for the \
-schema that executable seals, built from the status contract of its build, \
+ahead of each install of a reconciler executable at the path its unit starts, the operator's evaluator takes a \
+reader for the schema that executable seals, built from the status contract of its build, \
 with the alarm catalog of that build, which pins that contract, beside its reader for the schema the \
 running reconciler seals, a check waived only where both schemas are read and equal, the executable's read from \
 that executable, in a waiver that covers the reader and reads no catalog, and \

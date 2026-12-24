@@ -202,8 +202,8 @@ a step of the status schema stops no rollback and no wave: the gate admits one, 
 build and a build that seals status schema 4 wherever it admits the format sets of the two, and step 1 compares
 no status. It refuses a build that declares another link version or another report schema than this build,
 whatever status the build seals. The status schema's steps from 1 to 2, from 2 to 3, from 3 to 4 and from 4 to 5 are
-recorded breaks, each with no reader of both sides, and their migration is the evaluator's: before the first
-start of a reconciler executable in a zone, the evaluator holds a reader for the schema that executable seals, built from
+recorded breaks, each with no reader of both sides, and their migration is the evaluator's: before the
+install of a reconciler executable at the path its unit starts, the evaluator holds a reader for the schema that executable seals, built from
 the status contract of its build, with the alarm catalog of that build, which pins that contract, beside its
 reader for the schema the running service seals, and it keeps the
 earlier reader until no reconciler process that runs seals its schema, a process started from a file that was
@@ -214,16 +214,12 @@ executable among them, and the evaluator has read each status sealed in it or th
 record, the `status.sealed` that an ended or failed run left in its state directory and a copy the collector
 holds among them, on a step up of the schema and on a return to the earlier one alike
 ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). The reads of the
-collector's queue and of the evaluator's acceptance: `TBD - BLOCKS EXECUTION`. The check ahead of a
-first start is the default of every such start, a zone whose running schema is unread, a zone with no running
-service and a zone's first reconciler start among them, and it is waived only where both schemas are read and
-equal, the executable's read from that executable. A waived check covers the reader alone: it reads no alarm
-catalog at an equal schema. The check gates the install of an executable and holds no start: a start behind a
-stop, a failure or a boot is no first start unless the same change placed another file at the unit's path, and
-where the evaluator holds no reader of the schema a run seals, `status-absent` fires and the service keeps
-running.
+collector's queue and of the evaluator's acceptance: `TBD - BLOCKS EXECUTION`. The check gates the
+install of an executable and holds no start. A waived check covers the reader alone: it reads no alarm
+catalog at an equal schema.
 [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
-makes that check its own and leaves the status row of an artifact built while the status was a family out of
+makes that check its own, states in its status reader entry when the check is waived and what a missing
+reader does, and leaves the status row of an artifact built while the status was a family out of
 its comparison of a listed set with that artifact, so the format comparison record holds that row as left out
 and step 1 reads no mismatch in it.
 

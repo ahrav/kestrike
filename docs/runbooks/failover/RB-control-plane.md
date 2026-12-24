@@ -1071,10 +1071,8 @@
 - **Timeout:** two tick periods (`tick_us`, default 10 s). A first tick that takes longer than two tick periods
   delays the `status_schema=<n>` line and the first status line past this timeout. While the unit stays active
   that delay is no failure of the restart: wait the time that
-  [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives for the zone's tick: its two
-  listings, one store read of the census, and for each shard three reads, four where its record names a spare,
-  five at most and one where the store holds no shard record, with the added reads that section lists under
-  their conditions, before reading a Deviation. No step stops, repairs or
+  [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives for the zone's tick, from its two
+  listings and its count of store reads, before reading a Deviation. No step stops, repairs or
   starts the unit on that delay alone.
 - **Deviation:** it exits again with the same status, or two runs in a row end by exit 1, by another status
   outside 2 to 4 or by a signal, whether or not the two match: stop the unit
@@ -1209,9 +1207,9 @@ longer by more than the rest of the window. The unit's journal gives the loop's 
 times do not reach the window, the rest is the delivery's, which step 1's Deviation routes.
 
 An overrun of an active unit is by itself no ground for a stop, a start or a repair. This section reads only. It
-gives no start and no repair: each of those is step 3's, behind that step's read of step R1's evidence
-([the restore section](RB-store-degraded.md#store-restore)) immediately ahead of it, under its holds and its
-escalation of an unknown disposition.
+gives no start and no repair: each of those is step 3's, behind that step's read of the unit's holds
+under the unit's lock, immediately ahead of it, as
+[RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) states the rule.
 
 Read `systemctl is-active kestrike-reconciler`, the journal since the last status line and the last
 `status.json`, as step 1 reads them.

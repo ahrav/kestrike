@@ -430,7 +430,11 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   `inactive`, `failed` or
   `deactivating` gets no start: it shows no run for the rollback to return, also where a stop of this step
   ended a run that started behind the line. A unit that line reads `unknown` gets neither act: escalate to
-  `{escalation_store}` with the file. Behind the last act on the unit, write this run's `end` line, with
+  `{escalation_store}` with the file. Behind the last act on the unit, read the file once more: each line is
+  appended under the lock, so it holds the lines this run read and no other. A `hold` line that it holds
+  beside them was written by a run that took no lock: undo this run's enable and start, with the disable, its
+  sync and the stop of the Action, write `left`, and escalate to `{escalation_store}` with the file. Then write
+  this run's `end` line, with
   `returned` where the rollback enabled or started the unit and `left` where it did neither, and release the
   lock. On a detected entry there is none: the name points at the table after the event, and the unit stays
   stopped.
