@@ -59,9 +59,15 @@ static FRAGMENT_ANGLED: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(concat!(lead!(), r"((?:[^<>\n\\]|", escaped!(), r")*)")));
 static FRAGMENT_BARE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"README\.md[^\s\x1c-\x1f<>#]*#([^\s\x1c-\x1f]*)"));
-static LIFTED: LazyLock<Regex> = LazyLock::new(|| {
-    classes::compiled(r"\A[ \t]*(?:(?:>|[\-+*]|[0-9]{1,9}[.)])[ \t]*)*#{1,6}(?:[ \t]|\n?\z)")
-});
+macro_rules! markers {
+    () => {
+        r"\A[ \t]*(?:(?:>|[\-+*]|[0-9]{1,9}[.)])[ \t]*)*"
+    };
+}
+
+static MARKERS: LazyLock<Regex> = LazyLock::new(|| classes::compiled(markers!()));
+static LIFTED: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(concat!(markers!(), r"#{1,6}(?:[ \t]|\n?\z)")));
 static UNDERLINE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A(?:(?:[ \t]*>)*[ \t]*(?:=+|-+)[ \t]*)\z"));
 static WORDED: LazyLock<Regex> = LazyLock::new(|| {
@@ -331,6 +337,35 @@ fn formed(readme: &str, joined: bool) -> bool {
         }
     }
     true
+}
+
+/// `raised` pairs line numbers of `parts` with text that may form a heading. When [`heading`]
+/// returns `None` and `LIFTED` matches, `raised` returns the text after the match. For each line of
+/// the run directly above a line that `UNDERLINE` matches, it returns the text after the line's
+/// quote and list markers. The run ends above at a line that either pattern matches or that is
+/// empty once spaces, tabs and `>` are stripped from its ends.
+pub(super) fn raised<'a>(parts: &[&'a str]) -> Vec<(usize, &'a str)> {
+    let ends = |line: &str| {
+        line.trim_matches([' ', '\t', '>']).is_empty()
+            || UNDERLINE.is_match(line)
+            || LIFTED.is_match(line)
+    };
+    let mut found = Vec::new();
+    for (at, line) in parts.iter().enumerate() {
+        if heading(line).is_none()
+            && let Some(lead) = LIFTED.find(line)
+        {
+            found.push((at, &line[lead.end()..]));
+        }
+        if UNDERLINE.is_match(line) {
+            let run = parts[..at].iter().enumerate().rev();
+            for (above, text) in run.take_while(|(_, text)| !ends(text)) {
+                let lead = MARKERS.find(text).map_or(0, |lead| lead.end());
+                found.push((above, &text[lead..]));
+            }
+        }
+    }
+    found
 }
 
 /// `section_spans` returns each anchor of `readme` that [`marks`] gives with its span, the lines

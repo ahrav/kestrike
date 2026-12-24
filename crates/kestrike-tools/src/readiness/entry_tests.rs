@@ -2520,6 +2520,24 @@ fn a_plain_verified_entry_is_held_over_a_line_that_looks_like_a_step_heading_and
         ("## Step 2: Restore", 27, "'## Step 2: Restore'"),
         ("# Step 2: Restore", 27, "'# Step 2: Restore'"),
         ("### S**te**p 2: Act", 27, "'### S**te**p 2: Act'"),
+        (
+            "> ### S**te**p 2: Restore",
+            27,
+            "'> ### S**te**p 2: Restore'",
+        ),
+        (
+            "1. - ## S**te**p 2: Restore",
+            27,
+            "'1. - ## S**te**p 2: Restore'",
+        ),
+        ("Step 2: Restore\n---------------", 27, "'Step 2: Restore'"),
+        ("S**te**p 2: Restore\n===", 27, "'S**te**p 2: Restore'"),
+        ("> Step 2: Restore\n> ---", 27, "'> Step 2: Restore'"),
+        (
+            "- Step 2: Restore\n  the host\n  ---",
+            27,
+            "'- Step 2: Restore'",
+        ),
         ("### Step-down of a host", 27, "'### Step-down of a host'"),
         ("<!--\n### Step 2: Act\n-->", 28, "'### Step 2: Act'"),
         ("```\n### Step 9: Example\n```", 28, "'### Step 9: Example'"),
@@ -2534,6 +2552,15 @@ fn a_plain_verified_entry_is_held_over_a_line_that_looks_like_a_step_heading_and
     assert_eq!(plain(&noted), Ok(false));
     let linked = page("See [step 1](#step-1-read) and [the next](RB-x.md#step-2-act).\n\n## Steps");
     assert_eq!(plain(&linked), Ok(false));
+    for unstepped in [
+        "> ### Before step 2",
+        "Restore the host\n---",
+        "Step 2 follows.\n\n---",
+        "| Step 2 | Restore |\n| --- | --- |",
+        "> Steps\n> ===",
+    ] {
+        assert_eq!(plain(&page(unstepped)), Ok(false), "{unstepped:?}");
+    }
     let fenced = page("```\ncommand\n```\n\n### Step 2: Act");
     let both = ["step-1-read", "step-2-act"];
     assert_eq!(

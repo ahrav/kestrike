@@ -11,6 +11,7 @@ use regex::Regex;
 
 use super::inputs;
 use super::record::{keyed, listed, refused_index};
+use super::sections::raised;
 use super::{
     ACTION_KEYS, ENTRY_KEYS, INDEX, INPUT_LIMIT, README, REHEARSAL_KEYS, RESULTS, RUNBOOK_INDEX,
     RUNGS, STATUSES, Sections, Seen, VERIFIED, anchors, bound_sources, check_action, cited_anchors,
@@ -610,6 +611,15 @@ fn steps(content: &str) -> Result<Vec<String>, (usize, &str)> {
             anchors.push(anchor);
         } else if level > 0 && anchor.starts_with("step-") {
             named.insert(line);
+        }
+    }
+    let texts = raised(&page);
+    let headed: String = (texts.iter())
+        .map(|(_, text)| format!("# {text}\n"))
+        .collect();
+    for (row, anchor, _) in marks(&headed) {
+        if anchor.starts_with("step-") {
+            named.insert(texts[row].0);
         }
     }
     let stray = page.iter().enumerate().find(|(at, line)| {
