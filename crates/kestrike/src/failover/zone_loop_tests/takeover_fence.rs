@@ -2331,12 +2331,9 @@ fn the_fence_ends_no_unbound_owner_entry_by_a_row_that_the_owner_s_statement_con
         let own = instance(owner.get());
         let stray = run_stray(&mut cell);
         rebind(&cell, owner, None);
-        match stated {
-            Some(agrees) => {
-                let states = if agrees { own } else { stray };
-                cell.fixture.stated.insert(owner.get(), states);
-            }
-            None => {}
+        if let Some(agrees) = stated {
+            let states = if agrees { own } else { stray };
+            cell.fixture.stated.insert(owner.get(), states);
         }
         let end = Step::End {
             shard: Shard::new(1).unwrap(),
