@@ -13,7 +13,8 @@
 //! Where the two streams are one regular file and an offset of the two is not read or not moved, nothing is
 //! written and the write returns that error: a byte written there is not known to stand behind what the
 //! other stream holds. Where the streams were not compared, a stream's status was not read, standard error
-//! is written where its own offset stands and [`Behind::output`] writes nothing; [`Behind::compared`] tells
+//! is written where its own offset stands and [`Behind::output`] writes nothing; `compared` of [`Behind`],
+//! which is built on Linux alone, as its caller `measure-pair` is, tells
 //! that case, in which `measure-pair` writes its notes and no observation and `measure-raw-pair` its
 //! sentences and its observations and no line.
 
@@ -44,7 +45,9 @@ impl Behind {
     }
 
     /// Whether the two streams were compared: where they were not, a write on standard error is not
-    /// known to stand behind what standard output holds.
+    /// known to stand behind what standard output holds. Its one caller outside the cases is the
+    /// entry of `measure-pair`, which is built on Linux alone, and so is this.
+    #[cfg(target_os = "linux")]
     pub(crate) fn compared(&self) -> bool {
         self.1.is_ok()
     }
