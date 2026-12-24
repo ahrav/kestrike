@@ -1153,8 +1153,7 @@ impl<'a> Zone<'a> {
         (record.standby).filter(|_| self.silent.contains(&record.shard))
     }
 
-    /// SILENT-STANDBY: whether `host` may take the shard's standby role: beside a silent standby, a host whose
-    /// pair is enrolled on the active volume may only while its held report holds its own wait entry.
+    /// `waits` returns whether `host` may take the shard's standby role.
     fn waits(&self, records: &ShardRecords, host: Host) -> bool {
         let record = &records.record;
         let wait = |entry: &VolumeEntry| {
@@ -1169,7 +1168,8 @@ impl<'a> Zone<'a> {
             entries(named).iter().any(named_wait)
         };
         let displaces = (record.standby).is_some_and(|named| {
-            named != host && self.verdict(named) == HostEvidence::Live && !waiting(named)
+            let yields = !waiting(named) || self.unhealthy(named);
+            named != host && self.verdict(named) == HostEvidence::Live && yields
         });
         !displaces || records.active.enrolled(host).is_none() || entries(host).iter().any(wait)
     }

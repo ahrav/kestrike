@@ -206,3 +206,43 @@ fn a_census_entry_s_host_that_reads_unhealthy_takes_no_step_until_a_report_reads
     declare(&mut cell, &[entry.get()], Health::Healthy);
     cell.run_until(10, |cell| cell.shard(1).standby == Some(entry));
 }
+
+#[test]
+fn the_successor_of_a_standby_that_yields_as_unhealthy_is_designated_once_its_own_wait_entry_stands()
+ {
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let named = cell.shard(1).standby.unwrap();
+    let others = (1..=6).filter(|&number| number != named.get());
+    cell.fixture
+        .stopped
+        .extend(others.map(|number| (number, 1)));
+    declare(&mut cell, &[named.get()], Health::Unhealthy);
+    let slot = |cell: &Cell| {
+        let census = super::actuate::census_of(cell.store()).unwrap();
+        census.slot(super::actuate::shard(1)).map(|slot| slot.host)
+    };
+    let enrolled = |cell: &Cell| {
+        slot(cell).is_some_and(|host| host != named && cell.volume(1).enrolled(host).is_some())
+    };
+    cell.run_until(20, enrolled);
+    let successor = slot(&cell).unwrap();
+    for at in 0..8 {
+        let (survey, _) = cell.tick();
+        let (state, blocker) = state_of(survey.plan(), 1);
+        assert!(
+            matches!(state, ShardState::Enrolling { host, .. } if host == successor),
+            "tick {at}: {state:?}"
+        );
+        assert_eq!(blocker, NAMES_SILENT, "tick {at}");
+        assert_eq!((steps(&survey), survey.plan().inflight), (vec![], 0));
+        assert_eq!(cell.shard(1).standby, Some(named), "tick {at}");
+    }
+    cell.fixture.stopped.clear();
+    let (survey, _) = cell.tick();
+    let designates =
+        |step: &Step| matches!(step, Step::Designate { host, .. } if *host == successor);
+    assert!(survey.plan().steps.iter().any(designates));
+    assert_eq!(cell.shard(1).standby, Some(successor));
+}
