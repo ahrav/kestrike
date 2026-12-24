@@ -578,6 +578,38 @@ mod init {
         }
     }
 
+    /// `init` and `run` reject an input file inside the state directory before the staging sweep. The staged
+    /// watermark ends each command with exit 4 while every input is outside the state directory.
+    #[test]
+    fn init_and_run_refuse_an_input_file_inside_the_state_directory_ahead_of_a_staged_watermark_they_keep()
+     {
+        let scratch = Scratch::new("aliased-staged");
+        let state = scratch.path().join("state");
+        let config = scratch.config(|_| {});
+        assert_eq!(command("init", &config).status.code(), Some(0));
+        let staged = state.join("watermark.tmp");
+        fs::write(&staged, b"a cut watermark").unwrap();
+        for name in ["init", "run"] {
+            let swept = command(name, &config);
+            assert_eq!(swept.status.code(), Some(4), "{name}: {}", stderr(&swept));
+        }
+        let inside = state.join("status.json");
+        scratch.config(|config| config["directory"] = json!(inside));
+        fs::rename(scratch.path().join("directory.json"), &inside).unwrap();
+        let line = format!(
+            "kestrike-reconciler: configuration field \"directory\": its file stands in the state directory {}, \
+             which the service writes\n",
+            state.display()
+        );
+        for name in ["init", "run"] {
+            let output = command(name, &config);
+            assert_eq!(output.status.code(), Some(2), "{name}");
+            assert!(output.stdout.is_empty(), "{name}: {output:?}");
+            assert_eq!(stderr(&output), line, "{name}");
+            assert_eq!(fs::read(&staged).unwrap(), b"a cut watermark", "{name}");
+        }
+    }
+
     #[test]
     fn a_refused_command_line_exits_2() {
         let scratch = Scratch::new("command-line");

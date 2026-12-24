@@ -700,3 +700,20 @@ fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_sec
     assert_eq!(super::seconds(0), "0 s");
     assert_eq!(super::seconds(u64::MAX), "18446744073709.551615 s");
 }
+
+/// The tick floor is 1,000 microseconds: a `tick_us` one below it is refused, and the floor itself loads.
+#[test]
+fn a_tick_of_999_microseconds_is_refused_and_one_of_1000_loads() {
+    let scratch = Scratch::new("tick-floor");
+    let loaded = |tick_us: u64| {
+        let path = scratch.config(|config| config["tick_us"] = json!(tick_us));
+        load(&path)
+            .map(|service| service.bounds.config().tick_us)
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(
+        loaded(999),
+        Err("zone configuration refused: TickFloor".to_owned())
+    );
+    assert_eq!(loaded(1_000), Ok(1_000));
+}
