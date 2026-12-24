@@ -6,23 +6,26 @@ use super::Open;
 use super::capture::Pass;
 use super::capture_tests::{
     capture_duties_under, fresh_store, gets_over, load_counts, policy, policy_every, published,
+    shard_record,
 };
 use super::tests::{Filling, fill_bytes_until};
-use crate::host::Exit;
+use crate::host::fallback::{Fallback, fall_back};
 use crate::host::serve::Custody;
 use crate::host::serve::loop_tests::{
     BOOTED, REFUSED, Short, Stage, TRUSTED, staged_fresh_reading, staged_reading_over,
 };
 use crate::host::serve::tests::content;
+use crate::host::{Exit, HostGate};
 use crate::net::Outcome as Fetched;
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::Control;
 use crate::storage::portable::boot_tests::{BOOT, HOST, here, witness};
 use crate::storage::portable::{BootWitness, Reading, Trust, Untrusted};
 use crate::storage::store::sim::Shared;
+use crate::storage::store_tests::client;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{object_key, storage, storage_sampled};
-use crate::storage::{CapturePolicy, LoadRefusal, MetadataOutcome, Storage, WorkBudget};
+use crate::storage::warm_sim::{object_key, row_unit, storage, storage_sampled};
+use crate::storage::{CapturePolicy, IO_UNIT, LoadRefusal, MetadataOutcome, Storage, WorkBudget};
 
 const UNTRUSTED: Reading = Reading {
     trust: Trust::Untrusted(Untrusted::UnorderedWriter),
@@ -360,4 +363,66 @@ fn a_second_restart_on_the_same_boot_restores_through_the_first_restart_s_suffix
         assert_eq!(served, [miss(9), hit(10), hit(12)], "a cut: {cut}");
         assert_eq!((installed, omitted), (2, 0), "a cut: {cut}");
     }
+}
+
+fn fail_unit_0(left: &Left) {
+    let record = shard_record(&left.volume.0);
+    let named = record.checkpoint.expect("the record names a checkpoint");
+    let at = (row_unit(named, 0) - 1) as usize * IO_UNIT;
+    left.volume.1.borrow_mut()[at + IO_UNIT - 1] ^= 1;
+}
+
+#[test]
+fn a_restart_over_a_failed_unit_0_beside_a_live_second_is_refused_drops_its_checkpoint_and_the_next_start_opens_cold()
+ {
+    struct Unobserved;
+    impl Drop for Unobserved {
+        fn drop(&mut self) {
+            REFUSED.with(|observer| observer.replace(None));
+        }
+    }
+    let _booted = Booted::on(Some(here()));
+    let a = first_tenure(&[(9, NEVER)], &[]);
+    fail_unit_0(&a);
+    let (store, media, registry) = (a.volume.0.clone(), a.volume.1.clone(), a.registry.clone());
+    let fallen = Rc::new(RefCell::new(None));
+    let (seen, writer) = (Rc::clone(&fallen), store.clone());
+    let _unobserved = Unobserved;
+    REFUSED.with(|observer| {
+        observer.replace(Some(Box::new(move |unbrought, given| {
+            let reason = match &unbrought.custody {
+                Custody::Owner(owner) => owner.open_reason().to_string(),
+                Custody::Driver { .. } | Custody::Volume { .. } => "no owner".to_owned(),
+            };
+            let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+            let gate = HostGate::qualified();
+            let fell = fall_back(&gate, unbrought, &mut client(&writer), given, &mut status);
+            seen.replace(Some((reason, matches!(fell, Fallback::Dropped(_)))));
+        })));
+    });
+    let make: fn() -> Storage<TestPlatform> = || storage(1);
+    let volume = (store.clone(), media.clone());
+    let short = staged_reading_over(volume, registry.clone(), (make, UNTRUSTED), |staged| {
+        staged.map(|_| ()).err()
+    });
+    let (exit, outcome) = short.expect("the load over the failed unit 0 is refused");
+    assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
+    let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+    assert_eq!(outcome, Some(stale));
+    let (reason, dropped) = fallen.take().expect("the bring-up ended short of Live");
+    assert!(
+        reason.starts_with("LoadRefusal::StaleWrite cause=Saved"),
+        "{reason}"
+    );
+    assert!(dropped, "the fallback drops the checkpoint");
+    assert_eq!(shard_record(&store).checkpoint, None);
+    let cold = Left {
+        volume: (store, media),
+        registry,
+        after: 0,
+    };
+    let (served, (installed, omitted, _)) = restarted(cold, (make, UNTRUSTED), &[9])
+        .unwrap_or_else(|short| panic!("the start behind the drop: {short:?}"));
+    assert_eq!(served, [miss(9)], "the next start opens cold");
+    assert_eq!((installed, omitted), (0, 0));
 }

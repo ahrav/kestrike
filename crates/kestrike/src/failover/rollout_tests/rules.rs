@@ -6467,6 +6467,46 @@ fn a_handoff_under_a_release_onto_the_writer_of_the_dated_forms_is_admitted_besi
 }
 
 #[test]
+fn a_handoff_from_a_writer_of_the_dated_forms_to_a_build_that_reads_none_of_them_is_refused_under_a_release_onto_their_reader()
+ {
+    const WRITER: [u8; 32] = [0x7B; 32];
+    let writer = FormatSet::current();
+    let (landed, reader) = super::gate::dated_builds(writer);
+    let mut only = release(1, NEW);
+    only.colors = vec![A];
+    only.formats = vec![(OLD, landed), (NEW, reader), (WRITER, writer)];
+    let mut world = World::new();
+    let mut gate = gate();
+    run_to_done(&mut gate, &mut world, start(A, only));
+    world.later(20);
+    let incompatible = Decision::Refused(Reason::Incompatible);
+    for (at, id) in [(3, 0x31), (4, 0x41)] {
+        let record = world.records[&shard(at)];
+        let standby = record.standby.expect("the shard names a standby");
+        for (what, build, refused) in [
+            ("their reader", NEW, false),
+            ("the landed build", OLD, true),
+        ] {
+            let (mut world, mut gate) = (world.clone(), gate.clone());
+            world.hosts.get_mut(&record.owner).unwrap().digest = Some(WRITER);
+            world.hosts.get_mut(&standby).unwrap().digest = Some(build);
+            let command = handoff(&world, at, id);
+            let outcome = tick(&mut gate, &mut world, vec![command]);
+            let case = format!("shard {at}: its owner on the writer, its standby on {what}");
+            match refused {
+                true => assert_eq!(outcome.decisions, [incompatible], "{case}"),
+                false => assert!(
+                    matches!(outcome.decisions[..], [Decision::Admitted(_)]),
+                    "{case}: {:?}",
+                    outcome.decisions
+                ),
+            }
+            assert_eq!((outcome.state, gate.halt()), (State::Done, None), "{case}");
+        }
+    }
+}
+
+#[test]
 fn control_finished_builds_unread_fails_the_finished_release_scenario() {
     let (failures, refusals) = with_plant(Plant::FinishedBuildsUnread, finished_release_failures);
     assert_eq!(

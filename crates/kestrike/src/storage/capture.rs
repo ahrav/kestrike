@@ -182,7 +182,12 @@ impl Pool {
         } = self.capture_identity(tables, id);
         (entry.key, entry.allocation) = (key, allocation);
         (entry.session, entry.version) = (session, version);
-        let live_s = self.records()[slot].expires_at_s();
+        let stamped = self.boot_stamp.get().is_some();
+        let live_s = if stamped {
+            self.records()[slot].expires_at_s()
+        } else {
+            0
+        };
         (entry.deadline_ns, entry.lifetime_ms) =
             Carried::stored((expiry.deadline_ns, expiry.lifetime_ms), live_s);
         entry.tail = tables.tails[slot];
@@ -615,10 +620,11 @@ impl<P: Platform> Storage<P> {
         self.live_pool()?.boot_stamp.get().copied()
     }
 
-    pub(crate) fn stamp_suffix(&self, log: &mut super::recovery::suffix::SuffixLog) -> bool {
+    pub(crate) fn suffix_stamp(&self) -> Result<Option<(super::portable::BootStamp, u64)>, ()> {
         match (self.boot_stamp(), self.platform.now_ticks()) {
-            (Some(stamp), Some(now)) => log.stamp(now, &stamp),
-            _ => false,
+            (Some(stamp), Some(now)) => Ok(Some((stamp, now))),
+            (Some(_), None) => Err(()),
+            (None, _) => Ok(None),
         }
     }
 

@@ -6324,3 +6324,113 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
         }
     }
 }
+
+#[test]
+fn a_stamped_tenure_s_suffix_opens_with_a_clock_sample_and_its_continuation_holds_the_stamp_first()
+{
+    use crate::storage::portable::BootStamp;
+    use crate::storage::portable::boot_tests::here;
+    use crate::storage::recovery::delta::{Block, UNIT_LEN, stamp as stamp_of};
+    let layout = *suffix_set(1).layout();
+    let step = 4;
+    let stamp = BootStamp::of(&here(), SESSION);
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let bounds = SuffixBounds {
+            step,
+            ..open_bounds()
+        };
+        let attached = attached_as(write, Some((shard(), SESSION)));
+        assert!(attached.stamp_tenure(stamp), "premise: {write:?}");
+        let store = opened_record(shard(), 1);
+        let mut host = client(&store);
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let current = (read(&mut host), own());
+        attached.platform.ticks(&[None]);
+        let unsampled = open_suffix(&mut host, &mut possible, current, (&attached, &[]), bounds);
+        let (reserved, opened) = unsampled.expect("the reservation commits");
+        let unopened = attached.with_suffix(|log| (log.tenure(), log.head()));
+        assert_eq!(
+            (opened, unopened),
+            (false, Ok((None, 40))),
+            "{write:?}: a stamped tenure's log stays unopened while the clock gives no sample"
+        );
+        attached.platform.ticks(&[Some(1)]);
+        let current = (reserved, own());
+        let first = open_suffix(&mut host, &mut possible, current, (&attached, &[]), bounds);
+        let (retained, opened) = first.expect("premise: the tenure opens its suffix");
+        assert!(opened, "premise: {write:?}: the log opens");
+        let end = 40 + step;
+        let block_at = |lsn: u64| {
+            attached
+                .with_suffix(|log| {
+                    let mut unit = Box::new([0; UNIT_LEN]);
+                    assert_eq!(log.take(&mut unit), Some(lsn), "{write:?}");
+                    log.written(lsn);
+                    unit
+                })
+                .unwrap()
+        };
+        let stamped = |lsn: u64| {
+            let block = Block {
+                shard: shard(),
+                session: SESSION,
+                lsn,
+            };
+            let mut unit = *block_at(lsn);
+            stamp_of(Crc32c::detect(), write, block, LATER, &mut unit)
+        };
+        assert_eq!(stamped(40), Some(stamp), "{write:?}: the opening's block");
+        let cut = attached.with_suffix(|log| {
+            for at in 1..step {
+                let insert = Record::Insert(entry(at as usize, 1, 8 * at));
+                log.append(0, &insert).expect("premise: a reserved block");
+                log.seal_cut();
+                let mut unit = Box::new([0; UNIT_LEN]);
+                let lsn = log.take(&mut unit).expect("premise: the sealed block");
+                log.written(lsn);
+            }
+            log.seal_cut()
+        });
+        assert_eq!(
+            cut,
+            Ok(end),
+            "premise: {write:?}: the head at the reserved end"
+        );
+        let mut proof = walked_at(1);
+        proof.cut_at(end);
+        let intact = proof.intact((shard(), SESSION), CaptureEpoch::default());
+        let mut stage = staged(&mut possible, named(1, 1));
+        let published = publish(
+            &mut host,
+            &mut possible,
+            &retained,
+            (own(), Some(prior())),
+            (&intact.unwrap(), CaptureEpoch::default()),
+            &mut stage,
+        )
+        .expect("premise: the tenure's Publish at its reserved end commits");
+        assert_eq!(
+            (published.value().cut, published.value().ancestry.as_slice()),
+            (end, &[][..]),
+            "premise: {write:?}: the Publish at the reserved end drops the tenure's suffix"
+        );
+        let (stepped, _) = suffix_step(
+            &mut host,
+            &mut possible,
+            (published, own()),
+            &attached,
+            bounds,
+        );
+        let continued = stepped.map(|read| read.value().ancestry.as_slice().to_vec());
+        let continuation = suffix(SESSION, end, end, end + step);
+        assert_eq!(continued, Ok(vec![continuation]), "{write:?}");
+        assert_eq!(
+            stamped(end),
+            Some(stamp),
+            "{write:?}: the continuation's first block"
+        );
+        let insert = Record::Insert(entry(99, 1, 800));
+        let wrote = attached.with_suffix(|log| log.append(0, &insert).map(|at| at >> 32));
+        assert_eq!(wrote, Ok(Ok(end + 1)), "{write:?}: the next record's block");
+    }
+}

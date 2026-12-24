@@ -225,18 +225,21 @@ impl SuffixLog {
         valid
     }
 
-    pub(crate) fn stamp(&mut self, now: u64, stamp: &BootStamp) -> bool {
-        let Some((limits, _)) = self.open else {
-            return false;
-        };
-        let unused = self.seq == 0
-            && self.head == self.start
-            && self.packer.empty()
-            && self.sealed.is_empty()
-            && self.outstanding.is_none();
-        let held = self.head < self.reserved.min(self.capacity)
-            && self.head < self.certified.saturating_add(limits.uncertified);
-        let Some(bytes) = stamp.stored(self.session).filter(|_| unused && held) else {
+    pub(crate) fn stamps(&self, at: u64, end: u64) -> Option<bool> {
+        let (limits, j) = self.open?;
+        let first = self.head == at && self.packer.empty();
+        let reserved = self.reserved.max(end).min(self.capacity);
+        if !first || at >= reserved || at.saturating_add(1) >= self.exhausted(j) {
+            return None;
+        }
+        let queued = self.sealed.len() < limits.queue_blocks || unbounded_queue();
+        let certified = self.certified.max(at.min(self.durable));
+        Some(queued && at < certified.saturating_add(limits.uncertified))
+    }
+
+    pub(crate) fn stamp(&mut self, (at, now): (u64, u64), stamp: &BootStamp) -> bool {
+        let held = self.stamps(at, self.reserved) == Some(true);
+        let Some(bytes) = stamp.stored(self.session).filter(|_| held) else {
             return false;
         };
         self.opened = Some(now);

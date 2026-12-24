@@ -56,6 +56,8 @@ pub(crate) trait Host {
     fn clock(&mut self, clock: ClockId) -> Option<u64>;
     /// Reports whether this process reads its clocks in the initial time namespace.
     fn host_time(&mut self) -> bool;
+    /// Reports whether the marker's descriptor is a character device.
+    fn marker_device(&self) -> bool;
     /// Reports whether every CPU observes the segment writer's odd generation store before every body store and every body store before its even generation store.
     fn writer_stores_ordered(&self) -> bool;
 }
@@ -249,7 +251,7 @@ impl<H: Host> Reader<H> {
 
     pub(crate) fn witness(&mut self) -> Option<BootWitness> {
         let identity = self.identity?;
-        if !self.host.host_time() {
+        if !self.host.marker_device() || !self.host.host_time() {
             return None;
         }
         for _ in 0..self.attempts {
@@ -452,6 +454,24 @@ fn bounded(body: &Body, clocks: &Clocks) -> Reading {
 pub(crate) struct LinuxHost {
     segment: Option<File>,
     marker: Option<File>,
+    device: bool,
+}
+
+pub(crate) fn host_time_in(proc: &Path) -> bool {
+    let named = std::fs::symlink_metadata(proc.join("self/ns/time")).is_ok();
+    named && super::super::os::in_host_time(proc).unwrap_or(false)
+}
+
+/// `opened` opens `path` for reading with `flags | O_NONBLOCK` to avoid waiting for a FIFO writer. It returns `None` for a FIFO or an open error.
+fn opened(path: &Path, flags: i32) -> Option<File> {
+    use std::os::unix::fs::FileTypeExt;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let fifo = file.metadata().ok()?.file_type().is_fifo();
+    (!fifo).then_some(file)
 }
 
 impl Host for LinuxHost {
@@ -472,7 +492,11 @@ impl Host for LinuxHost {
     }
 
     fn host_time(&mut self) -> bool {
-        super::super::os::in_host_time(Path::new("/proc")).unwrap_or(false)
+        host_time_in(Path::new("/proc"))
+    }
+
+    fn marker_device(&self) -> bool {
+        self.device
     }
 
     fn writer_stores_ordered(&self) -> bool {
@@ -486,7 +510,7 @@ pub struct SegmentV2(Reader<LinuxHost>);
 impl SegmentV2 {
     /// Opens `segment` and `marker` once and takes the first suspend bracket; a file that cannot be opened stays absent for the reader's life, so every reading reports it untrusted, which requires the daemon to start before the reader.
     ///
-    /// The segment opens with `O_NOATIME`, which suppresses access-time updates on its reads; when that open fails, as it does for a caller that neither owns the file nor holds `CAP_FOWNER`, the reader opens it with `File::open`.
+    /// The reader first tries `O_NOATIME` to suppress access-time updates. That flag requires file ownership or `CAP_FOWNER`. If the open fails, the reader retries with standard access-time semantics.
     ///
     /// `scale` is the scale the host's realtime clock follows, `read_attempts` the attempts a reading makes, and `bracket_limit_ns` the widest suspend bracket an attempt admits.
     pub fn open(
@@ -497,13 +521,8 @@ impl SegmentV2 {
         bracket_limit_ns: u64,
     ) -> Result<Self, SegmentV2Error> {
         Self::from_files(
-            OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOATIME)
-                .open(segment)
-                .or_else(|_| File::open(segment))
-                .ok(),
-            File::open(marker).ok(),
+            opened(segment, libc::O_NOATIME).or_else(|| opened(segment, 0)),
+            opened(marker, 0),
             scale,
             read_attempts,
             bracket_limit_ns,
@@ -520,12 +539,27 @@ impl SegmentV2 {
         read_attempts: u32,
         bracket_limit_ns: u64,
     ) -> Result<Self, SegmentV2Error> {
-        let host = LinuxHost { segment, marker };
+        use std::os::unix::fs::FileTypeExt;
+        let device = (marker.as_ref())
+            .and_then(|marker| marker.metadata().ok())
+            .is_some_and(|meta| meta.file_type().is_char_device());
+        let host = LinuxHost {
+            segment,
+            marker,
+            device,
+        };
         Reader::new(host, scale, read_attempts, bracket_limit_ns).map(Self)
     }
 
-    pub fn identified(self, identity: BootIdentity) -> Self {
+    pub(crate) fn identified(self, identity: BootIdentity) -> Self {
         Self(self.0.identified(identity))
+    }
+
+    /// `marker_as_device` configures the reader to treat its marker file as a character device.
+    #[cfg(test)]
+    pub(crate) fn marker_as_device(mut self) -> Self {
+        self.0.host.device = true;
+        self
     }
 
     /// What the two files give beside the reader's last reading: whether both opened at construction, whether a snapshot stands, and whether the marker device gives the snapshot's marker. A reading names only the first check that fails, and the marker's check stands behind the status, age and support checks; this call answers for the two inputs whatever that verdict was. It reads the marker device once, writes nothing and leaves every later reading as the reader takes it without the call.

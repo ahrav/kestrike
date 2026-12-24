@@ -1227,14 +1227,20 @@ fn a_log_takes_its_stamp_once_as_the_one_record_of_its_suffix_s_first_block() {
             log
         };
         let mut unopened = SuffixLog::default();
-        assert!(!unopened.stamp(7, &stamp), "{write:?}: an unopened log");
+        assert!(
+            !unopened.stamp((5, 7), &stamp),
+            "{write:?}: an unopened log"
+        );
         let mut unreserved = opened(5);
-        assert!(!unreserved.stamp(7, &stamp), "{write:?}: no reserved block");
+        assert!(
+            !unreserved.stamp((5, 7), &stamp),
+            "{write:?}: no reserved block"
+        );
         assert_eq!(unreserved.queued(), (0, 0), "{write:?}");
         let mut above = opened(20);
         let later = stamped(SESSION + 2);
         assert!(
-            !above.stamp(7, &later),
+            !above.stamp((5, 7), &later),
             "{write:?}: a since above the session"
         );
         assert_eq!((above.queued(), above.next_seq()), ((0, 0), 0), "{write:?}");
@@ -1242,17 +1248,17 @@ fn a_log_takes_its_stamp_once_as_the_one_record_of_its_suffix_s_first_block() {
         let insert = Record::Insert(live_entry(700, SESSION, LIVE));
         used.append(7, &insert).unwrap();
         assert!(
-            !used.stamp(7, &stamp),
+            !used.stamp((5, 7), &stamp),
             "{write:?}: a log that holds a record"
         );
         let mut log = opened(20);
-        assert!(log.stamp(7, &stamp), "{write:?}");
+        assert!(log.stamp((5, 7), &stamp), "{write:?}");
         assert_eq!(
             (log.head(), log.next_seq(), log.queued(), log.pending()),
             (6, 1, (1, 0), true),
             "{write:?}: the stamp's block is sealed and waits for its write"
         );
-        assert!(!log.stamp(8, &stamp), "{write:?}: a second stamp");
+        assert!(!log.stamp((5, 8), &stamp), "{write:?}: a second stamp");
         let position = log.append(8, &insert).unwrap();
         assert_eq!(
             position >> 32,
@@ -1346,4 +1352,40 @@ fn a_block_of_dated_inserts_holds_fewer_records_than_one_of_undated_inserts_and_
         45,
         "the inserts a block is charged for"
     );
+}
+
+#[test]
+fn a_stamp_takes_a_block_only_where_the_tenure_s_bound_leaves_one_behind_it() {
+    use super::suffix::{SuffixLimits, SuffixLog};
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 2,
+        uncertified: 1 << 20,
+    };
+    let stamp = stamped(SESSION - 2);
+    let insert = Record::Insert(live_entry(700, SESSION, LIVE));
+    for write in BOTH {
+        for (j, stamps) in [(1, false), (2, true)] {
+            let layout = Layout {
+                units: FIRST_SLOT_UNIT + j,
+                ..no_suffix()
+            };
+            assert_eq!(super::delta::blocks(&layout), j, "premise: {write:?}");
+            let suffix = Suffix {
+                session: SESSION,
+                start: 5,
+                certified: 5,
+                end: 5 + j,
+            };
+            let mut log = SuffixLog::default();
+            log.seals(write);
+            assert!(log.open((Crc32c::detect(), shard()), (limits, &layout), suffix, 5));
+            let case = format!("{write:?}, a region of {j} blocks");
+            assert_eq!(log.stamps(5, 5 + j), stamps.then_some(true), "{case}");
+            assert_eq!(log.stamp((5, 7), &stamp), stamps, "{case}");
+            let position = log.append(8, &insert).map(|at| at >> 32);
+            assert_eq!(position, Ok(5 + u64::from(stamps)), "{case}");
+        }
+    }
 }

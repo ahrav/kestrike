@@ -1083,11 +1083,15 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
             let open = (bounds.limits, possible.layout());
             let inherited = inherited(read.value(), session);
             let tenure = possible.tenure;
+            let stamp = storage.suffix_stamp();
             let opened = storage.with_suffix(|log| {
                 // A log opened under a different tenure pair retains its inheritance flag.
                 if log.tenure().is_some_and(|pair| pair != tenure) {
                     return Ok(false);
                 }
+                let Ok(stamp) = stamp else {
+                    return Ok(false);
+                };
                 // A log that never opened is placed at its suffix's start, and a replay reads from the floor, so a
                 // start below the floor would have the log take records no replay reads. A log the tenure opened
                 // keeps its place: its own Publish raises the floor past its suffix's start.
@@ -1096,8 +1100,8 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
                 }
                 log.inherits(inherited);
                 let opened = log.open((Crc32c::detect(), shard), open, suffix, floor);
-                if opened {
-                    storage.stamp_suffix(log);
+                if let Some((stamp, now)) = stamp.filter(|_| opened) {
+                    log.stamp((suffix.start, now), &stamp);
                 }
                 Ok(opened)
             });
@@ -1238,10 +1242,22 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
                 end,
                 ..suffix
             };
+            let stamp = match storage.suffix_stamp() {
+                Ok(None) => None,
+                Ok(Some(stamp)) => match storage.with_suffix(|log| log.stamps(cut, end)) {
+                    Ok(Some(true)) => Some(stamp),
+                    Ok(None) => None,
+                    _ => return Ok(read),
+                },
+                Err(()) => return Ok(read),
+            };
             let read = reserve_suffix(client, possible, (&read, own), continued)?;
             let _ = storage.with_suffix(|log| {
                 log.extend(end);
                 log.certified(cut);
+                if let Some((stamp, now)) = stamp {
+                    log.stamp((cut, now), &stamp);
+                }
             });
             return Ok(read);
         }

@@ -88,6 +88,8 @@ pub(super) struct Fake {
     remarked: Option<u64>,
     /// `true` models a process in a child time namespace.
     namespaced: bool,
+    /// `true` models a marker whose descriptor is a regular file.
+    plain_marker: bool,
 }
 
 fn slot(clock: ClockId) -> usize {
@@ -163,6 +165,10 @@ impl Host for Fake {
 
     fn host_time(&mut self) -> bool {
         !self.namespaced
+    }
+
+    fn marker_device(&self) -> bool {
+        !self.plain_marker
     }
 
     fn writer_stores_ordered(&self) -> bool {
@@ -1630,11 +1636,89 @@ fn a_witness_is_withheld_in_a_time_namespace_that_shifts_both_clocks_by_one_amou
 }
 
 #[test]
+fn a_witness_is_withheld_where_the_marker_is_read_from_no_character_device() {
+    let mut reader = reader(SYNCED).identified(identity());
+    reader.host_mut().plain_marker = true;
+    assert_eq!(reader.witness(), None);
+    let host = reader.host_mut();
+    host.plain_marker = false;
+    host.at(MONO);
+    let held = BootWitness::new(identity(), MARKER, (BOOT_OFFSET, BOOT_OFFSET));
+    assert_eq!(reader.witness(), held);
+}
+
+#[test]
+fn host_time_is_read_from_a_time_entry_that_names_the_initial_namespace() {
+    use super::segment_v2::host_time_in;
+    let proc = std::path::Path::new("/proc");
+    let initial = super::super::os::in_host_time(proc).expect("the process reads its own entry");
+    assert_eq!(host_time_in(proc), initial, "the process's own entries");
+    let dir = scratch_dir("segment-v2-ns");
+    let ns = dir.join("self/ns");
+    std::fs::create_dir_all(&ns).unwrap();
+    assert!(!host_time_in(&dir), "no entry");
+    std::fs::write(ns.join("uts"), b"").unwrap();
+    assert_eq!(super::super::os::in_host_time(&dir).ok(), Some(true));
+    assert!(!host_time_in(&dir), "a uts entry and no time entry");
+    std::fs::write(ns.join("time"), b"").unwrap();
+    assert!(!host_time_in(&dir), "a time entry of another inode");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_fifo_at_the_segment_s_or_the_marker_s_path_opens_as_an_absent_file_without_blocking() {
+    use super::clock::PhysicalClock;
+    use super::segment_v2::SegmentV2;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = scratch_dir("segment-v2-fifo");
+    let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
+    for path in [&segment, &marker] {
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a NUL-terminated path that lives through the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    }
+    let (done, outcome) = std::sync::mpsc::channel();
+    let paths = (segment.clone(), marker.clone());
+    let opener = std::thread::spawn(move || {
+        let opened = SegmentV2::open(&paths.0, &paths.1, ClockScale::UtcSmeared, 3, 100_000_000);
+        let mut reader = opened.expect("a reader on an admitted target");
+        let inputs = reader.inputs();
+        let reading = reader.read();
+        let witness = reader
+            .identified(identity())
+            .marker_as_device()
+            .boot_witness();
+        done.send((inputs.opened, reading.trust, witness)).unwrap();
+    });
+    let answer = outcome.recv_timeout(std::time::Duration::from_secs(5));
+    while answer.is_err() && !opener.is_finished() {
+        for path in [&segment, &marker] {
+            let nonblocking = libc::O_NONBLOCK;
+            drop(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(nonblocking)
+                    .open(path),
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    opener.join().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let missing = Trust::Untrusted(Untrusted::Missing);
+    assert_eq!(
+        answer.expect("the open returned within five seconds"),
+        (false, missing, None)
+    );
+}
+
+#[test]
 fn the_production_reader_gives_a_witness_in_the_initial_time_namespace_alone() {
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2-witness", 0o700);
+    let dir = scratch_dir("segment-v2-witness");
     let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
     let mut device = [0; MARKER_LEN];
     device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
@@ -1642,12 +1726,14 @@ fn the_production_reader_gives_a_witness_in_the_initial_time_namespace_alone() {
     std::fs::write(&marker, device).unwrap();
     let open = || SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, 100_000_000);
     let mut plain = open().expect("a reader on an admitted target");
-    let mut reader = open().unwrap().identified(identity());
+    let mut regular = open().unwrap().identified(identity());
+    let mut reader = open().unwrap().identified(identity()).marker_as_device();
     let host_time = super::super::os::in_host_time(std::path::Path::new("/proc"))
         .expect("the process reads its own time namespace");
     let witness = reader.boot_witness();
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(plain.boot_witness(), None, "a reader with no identity");
+    assert_eq!(regular.boot_witness(), None, "a marker in a regular file");
     assert_eq!(
         witness.is_some(),
         host_time,

@@ -7437,7 +7437,9 @@ fn the_bound_run_s_reader_gives_a_witness_where_the_host_shows_its_identity_and_
     let host_time = crate::storage::in_host_time(Path::new("/proc"))
         .expect("the process reads its own time namespace");
     assert_eq!(open().boot_witness(), None, "a reader with no identity");
-    let mut reader = crate::soak::identified(open(), &fixture.host);
+    let mut regular = crate::soak::identified(open(), &fixture.host);
+    assert_eq!(regular.boot_witness(), None, "a marker in a regular file");
+    let mut reader = crate::soak::identified(open(), &fixture.host).marker_as_device();
     assert_eq!(reader.boot_witness().is_some(), host_time);
     for (file, text) in [
         ("sys/devices/virtual/dmi/id/board_asset_tag", ""),
@@ -7445,11 +7447,11 @@ fn the_bound_run_s_reader_gives_a_witness_where_the_host_shows_its_identity_and_
     ] {
         let kept = std::fs::read_to_string(fixture.root.join(file)).unwrap();
         fixture.file(file, text);
-        let mut reader = crate::soak::identified(open(), &fixture.host);
+        let mut reader = crate::soak::identified(open(), &fixture.host).marker_as_device();
         assert_eq!(reader.boot_witness(), None, "{file} reads {text:?}");
         fixture.file(file, &kept);
     }
-    let mut reader = crate::soak::identified(open(), &fixture.host);
+    let mut reader = crate::soak::identified(open(), &fixture.host).marker_as_device();
     assert_eq!(reader.boot_witness().is_some(), host_time);
 }
 

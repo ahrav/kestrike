@@ -167,7 +167,8 @@ fn a_volume_under_the_production_reader_stamps_its_tenure_in_the_initial_time_na
     use super::super::portable::boot_tests::{BOOT, HOST};
     use super::super::portable::{BootIdentity, BootStamp};
     const MARKER: u64 = 0xD15C;
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "volume-clock-stamp", 0o700);
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "volume-clock-stamp", 0o700);
     let mut device = [0; 24];
     device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
     device[16..].copy_from_slice(&MARKER.to_le_bytes());
@@ -187,7 +188,7 @@ fn a_volume_under_the_production_reader_stamps_its_tenure_in_the_initial_time_na
         .expect("the process reads its own time namespace");
     for identified in [false, true] {
         let clock = match identified {
-            true => open().identified(identity),
+            true => open().identified(identity).marker_as_device(),
             false => open(),
         };
         let storage = storage(TEST_CLOCK);
@@ -222,13 +223,28 @@ fn a_volume_under_the_production_reader_stamps_its_tenure_in_the_initial_time_na
         access.release();
         assert_eq!(
             (entry.deadline_ns, entry.lifetime_ms),
-            (0, (LIVE / SECOND) as u32),
-            "{case}: the capture reads the slot's live second"
+            (
+                0,
+                if stamp.is_some() {
+                    (LIVE / SECOND) as u32
+                } else {
+                    0
+                }
+            ),
+            "{case}: the capture reads the slot's live second where the tenure holds a stamp"
         );
         super::super::recovery::capture_tests::open_suffix_of(&mut capture.suffix, session);
         drop(capture);
+        let taken = storage
+            .suffix_stamp()
+            .expect("the platform's clock samples");
+        assert_eq!(taken.map(|(stamp, _)| stamp), stamp, "{case}");
         let stamped = storage
-            .with_suffix(|log| (storage.stamp_suffix(log), log.queued().0))
+            .with_suffix(|log| {
+                let stamped =
+                    taken.is_some_and(|(stamp, now)| log.stamp((log.head(), now), &stamp));
+                (stamped, log.queued().0)
+            })
             .unwrap();
         assert_eq!(
             stamped,

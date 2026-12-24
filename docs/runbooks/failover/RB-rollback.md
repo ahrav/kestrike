@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 70 |
+| Revision | 72 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the earlier artifact's declared shard record read range, or a shard record's format cannot be read, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where an earlier send of the rollback installed a wave, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past [RB-wave](RB-wave.md) step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Rollback` for a later color waits for an escalation's answer past that step's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -85,9 +85,9 @@ artifact before it compares.
 The checkpoint unit's read range holds the checkpoint forms a build's slot decode reads, and the suffix record's
 read range the record kinds its suffix replay reads (the same table). A build of this revision declares reads of
 forms 0 to 2 and of kinds 1 to 6, and writes of form 2 and of kinds 1 to 6: each checkpoint it encodes names form
-2 in every unit, it records a FILL published under an untrusted clock reading as a dated INSERT or REPLACE (kinds
-4 and 5), and a tenure whose clock reader gives a boot witness writes its boot stamp (kind 6) alone in the first
-block of its suffix. The build before it, the reader of the dated forms, declares the same reads with writes of
+2 in every unit, and a tenure whose clock reader gives a boot witness writes its boot stamp (kind 6) alone in
+the first block of its suffix and of each continuation of that suffix and records a FILL published under an
+untrusted clock reading as a dated INSERT or REPLACE (kinds 4 and 5). The build before it, the reader of the dated forms, declares the same reads with writes of
 form 0 and of kinds 1 to 3. A build before that reader reads forms 0 to 1 and kinds 1 to 3, and its listed set
 holds the suffix record at kinds 1 to 3
 ([RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)).
@@ -101,12 +101,11 @@ what the zone's devices hold, whatever the comparison of two format sets reads. 
 before it compares, each family apart.
 
 A rollback from this build to the reader of the dated forms is admitted, and the reader keeps less than this
-build. At its first load the reader restores each live deadline second its boot rule admits, as this build does.
-It writes form 0 and kinds 1 to 3, so its next checkpoint and its suffix store the absent pair for a member that
-holds a live second and no pair, and it writes no stamp. Such a member survives that first load alone: the
-reader's next load omits it under a trusted clock reading and is refused with the cause `clock` under an
-untrusted one, as every warm load is refused on a host whose reader trusts no reading. No load serves a member
-past its deadline. On AArch64 a rollback to the reader therefore ends same-boot recovery, and each warm restart
+build. The reader's owner gives its clock reader no boot identity, so the reader takes no boot witness and its
+boot rule admits no session: its loads restore no live deadline second. Its load omits a member that holds a
+live second and no pair under a trusted clock reading and is refused with the cause `clock` under an untrusted
+one, as every warm load is refused on a host whose reader trusts no reading. It writes form 0 and kinds 1 to 3
+and no stamp. No load serves a member past its deadline. On AArch64 a rollback to the reader therefore ends same-boot recovery, and each warm restart
 behind it needs a trusted physical clock again
 ([RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)).
 
@@ -196,12 +195,17 @@ generations only rise across it. A shard record that names no checkpoint where t
   certified suffix with a dated record or a stamp that build wrote, which the artifact reads as a hole: the
   procedure ends here the same way. The two families are checked apart, since a set can read one and leave the
   other out. Each of the two stops reads the second list and no report, so it holds also where the build that
-  wrote the dated data no longer reports. It is lifted for the zone only on evidence, for every shard record the
-  zone stores, that the record names no checkpoint and no suffix of a session that a build with those writes
-  held: a record that names no checkpoint and no suffix shows it, and so does one whose checkpoint and every
-  suffix are of sessions that only builds without those writes held. The read that binds a session to the build
-  of its owner process: `TBD - BLOCKS EXECUTION` (no record holds it, and no production command decodes a
-  checkpoint unit's form or the record kinds of a suffix block).
+  wrote the dated data no longer reports. It is lifted for the zone only on evidence of two things. The first:
+  every tenure of a build with those writes has ended, and each Publish and each suffix reservation that such a
+  tenure sent to the store has shown its commit or its refusal, or the shard's `E` has passed that tenure, so
+  that no write of it can still name a checkpoint or a suffix behind the read below. The proof of that for a
+  build that no longer reports: `TBD - BLOCKS EXECUTION` (the attach hold stops no tenure that already runs,
+  and no record lists the store writes a tenure has outstanding). The second, read behind the first: for every
+  shard record the zone stores, the record names no checkpoint and no suffix of a session that a build with
+  those writes held: a record that names no checkpoint and no suffix shows it, and so does one whose checkpoint
+  and every suffix are of sessions that only builds without those writes held. The read that binds a session to
+  the build of its owner process: `TBD - BLOCKS EXECUTION` (no record holds it, and no production command
+  decodes a checkpoint unit's form or the record kinds of a suffix block).
   Then read `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)) and the shard record of every shard row ([reading a store record](README.md#reading-a-store-record)). Then read the stored shard records: list every `shard#` key of `{store_table}` to its last page, as
   [RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 lists the table's keys, read each record the listing
   names ([reading a store record](README.md#reading-a-store-record)), the record of a shard that the

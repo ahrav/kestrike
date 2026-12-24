@@ -4014,6 +4014,16 @@ impl Gate {
             }
             None => None,
         };
+        if let (Some((_, to)), Some(started)) = (target_side.as_ref(), self.wave.as_ref()) {
+            let set = |report: &HostReport| {
+                (report.host.build.digest).and_then(|digest| started.release.formats(&digest))
+            };
+            if let (Some(from), Some(to)) = (set(report), set(to))
+                && compatible(from, to).is_err()
+            {
+                return Err(Reason::Incompatible);
+            }
+        }
         let sides = [Some((fact.instance, report)), target_side];
         let reported = (sides.iter().flatten()).any(|(_, report)| reports_omitted(report));
         let names = self.names(observation);
