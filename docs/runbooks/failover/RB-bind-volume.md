@@ -183,7 +183,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   a standard error that takes no byte loses that line. The same keys are its receipt's first line, of section
   `inputs`, written with the soak's first record. A run refused before its first receipt write leaves an
   earlier receipt as it stood. That write empties a regular file ahead of its first line, so a write that then
-  fails leaves the file empty or cut short: give each run a receipt path of its own where an earlier receipt
+  fails leaves the file empty or cut short: give each run a receipt path of its own that names another file,
+  since a symbolic link or a hard link to an earlier receipt names the same file, where an earlier receipt
   is evidence to keep. Each receipt line has 30 seconds from the start of its own write. The emptying, the
   `inputs` line and the first record share one such bound, which does not cover the open. A line that fails or
   outlasts its bound is a failed receipt write, exit 1, and the run's last line names the receipt: it lacks
@@ -201,7 +202,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   failure, or `error` with the error. A run refused ahead of its run line writes nothing to its receipt, and a
   parked run writes no `concluded` line. Read a receipt by its last line and the exit status together: a run
   line with no `concluded` line is a park, a kill, a power cut or a receipt line that failed, and no pass;
-  `passed` goes with exit 0, `failed` with exit 1 and `error` with exit 2. A receipt that refuses the
+  `passed` goes with exit 0, `failed` with exit 1 and `error` with exit 2. A last line whose write outlasts
+  its bound can still land whole, so a receipt can end `passed` beside exit 1 with `Receipt`: that is no pass. A receipt that refuses the
   `concluded` line turns a run with no failure into exit 1. At its open the run asks for room for one block of
   4,096 bytes: it reserves the block behind a standing regular receipt's end, with no byte written and the
   length kept,
@@ -232,8 +234,9 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   it, in the cut or the drain behind it, or in the volume's close; beside a failed receipt line the withdrawal
   joins that failure, and the run's act then keeps the volume. A run whose record window closed ahead of the
   read-back's end fails
-  `Unrenewed`. The read-back and the drain share one patience from the read-back's first read: a read still
-  live at its end fails the run `Stalled`, and a record with no read in flight there fails it `Inconclusive`.
+  `Unrenewed`. The read-back and the drain share one patience from the read-back's first submit attempt: a
+  read-back read still live at its end fails the run `Stalled`, whether or not another record is still unread,
+  and where no read-back read is live there and a record is still unread, the run fails `Inconclusive`.
   A read whose completion stands at the one poll behind the patience counts as whole, since its bytes are
   checked: the patience ends the wait for a read that does not come, and the read-back submits no read behind
   it.

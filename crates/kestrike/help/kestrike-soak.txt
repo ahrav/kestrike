@@ -176,7 +176,9 @@ together: no file means no run wrote at that path; a file with no run line
 comes from an earlier build, or from a first write that failed; a run line
 with no `concluded` line means a park, a kill, a power cut or a receipt line
 that failed, and no pass; `passed` goes with status 0, `failed` with status 1
-and `error` with status 2. A receipt that ends `passed` ran for at least the
+and `error` with status 2. A last line whose write outlasts its bound can
+still land whole, so a receipt can end `passed` beside status 1 with
+`Receipt`: that is no pass. A receipt that ends `passed` ran for at least the
 seconds that its run line sets.
 
 The receipt grows by one cut line a window and is neither capped nor
@@ -188,7 +190,8 @@ lists. No run on a device has measured the rate there. Give the receipt's
 file system room for the run's windows times a line's length. From the
 first line of a new run on, the earlier receipt at that path is gone, and a
 run that is cut leaves a receipt with no `concluded` line. Keep a receipt
-by giving the next run another path.
+by giving the next run a path that names another file: a symbolic link or a
+hard link to the earlier receipt names the same file, which the run empties.
 
 The close reads back, once, each record the soak holds, ahead of its last
 cut, and judges each read as every read of the run. A pass therefore states
@@ -197,15 +200,17 @@ close read back whole, and that the teardown ended. A pass leaves unshown
 what the soak did not hold at its close (a record evicted, expired or
 invalidated earlier), the device's behaviour across a power cut, and any
 earlier run on the volume. The read-back and the drain share one patience
-from the read-back's first read: a read still live at its end fails the
-run `Stalled`, and a record with no read in flight there fails it
-`Inconclusive`. A read whose completion stands at the one poll behind the
-patience counts as whole, since its bytes are checked: the patience ends
-the wait for a read that does not come, and the read-back submits no read
-behind it. A withdrawal of the run's authority that the close learns
-of, up to the end of the volume's close, fails a run that served and recorded
-no other failure `Withdrawn`. Beside a failed receipt line the withdrawal
-joins that failure, and the run's act then keeps the volume.
+from the read-back's first submit attempt: a read-back read still live at
+its end fails the run `Stalled`, whether or not another record is still
+unread, and where no read-back read is live there and a record is still
+unread, the run fails `Inconclusive`. A read whose completion stands at
+the one poll behind the patience counts as whole, since its bytes are
+checked: the patience ends the wait for a read that does not come, and the
+read-back submits no read behind it. A withdrawal of the run's authority
+that the close learns of, up to the end of the volume's close, fails a run
+that served and recorded no other failure `Withdrawn`. Beside a failed
+receipt line the withdrawal joins that failure, and the run's act then
+keeps the volume.
 
 The soak run opens the receipt after it acquires the state directory's owner
 lock and before it accesses a device. The open refuses a block device, a
@@ -213,7 +218,8 @@ FIFO with no reader, a regular file that another run holds as its receipt,
 and a path of 4,096 bytes or more; a refusal names its cause. Behind its
 checks the open asks for room for one block of 4,096 bytes. For a regular
 receipt that stood it reserves that block behind the file's end and reads
-the file size limit: it writes no byte of the file and leaves its length. For a new
+the file size limit: it writes no byte of the file and leaves its length.
+For a new
 receipt it writes the block to the file while that file has no name yet,
 and cuts it back. Where the file system, a quota or the file size limit
 refuses the block, the run ends with `<path> has no room for a first line:
