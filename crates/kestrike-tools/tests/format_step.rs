@@ -19,7 +19,10 @@
 //! to the workflows' pin, and starts no program. One runs the guide's whole command in a scratch
 //! repository whose toolchain file names a directory of that tree: the command starts the pinned
 //! rustfmt, and the same command without the toolchain words starts the tree's own program. That case
-//! and the first need `rustup`, the pinned toolchain and its rustfmt on the host.
+//! hands the guide's command to a shell, so it first holds the command's two halves, the list to a
+//! literal and the step to the words built from the writer's, and starts nothing for a guide that
+//! states another command. It and the first case need `rustup`, the pinned toolchain and its rustfmt
+//! on the host.
 
 use std::fs;
 use std::path::Path;
@@ -60,9 +63,13 @@ const LIST_END: &str = "'*.rs' | ";
 /// The names under which rustup reads a toolchain file of a working directory.
 const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain.toml", "rust-toolchain"];
 
+/// The words of the list that `REVIEW.md` hands its format step: the tracked Rust files, a NUL byte
+/// behind each name.
+const REVIEW_LIST: [&str; 4] = ["git", "ls-files", "-z", "'*.rs'"];
+
 /// `stated` returns the two halves of the format step that `guide`, a file of the repository's root,
-/// states in one code span: the words of the list in front of the pipe, and the words that open with
-/// `xargs` behind it, up to the end of the span or to the ` && ` that chains the next command.
+/// states in one code span: the words of the list in front of the pipe, and every word behind it,
+/// from `xargs` to the end of the span.
 ///
 /// # Panics
 ///
@@ -86,14 +93,38 @@ fn stated(guide: &str) -> (Vec<String>, Vec<String>) {
     let (span, _) = behind
         .split_once('`')
         .unwrap_or_else(|| panic!("{guide} closes its format step"));
-    let step = span.split_once(" && ").map_or(span, |(step, _)| step);
     let words = |text: &str| text.split_whitespace().map(str::to_owned).collect();
-    (words(list.trim_end_matches(" | ")), words(step))
+    (words(list.trim_end_matches(" | ")), words(span))
 }
 
-/// `step` returns the words of `guide`'s format step behind its list, as [`stated`] reads them.
-fn step(guide: &str) -> Vec<String> {
-    stated(guide).1
+/// `checking` returns the words that a checking place states behind its list, built from the writer's
+/// step: the words that `AGENTS.md` states behind its list, up to the `&&` that chains its build
+/// commands, with `through` directly ahead of the one word `rustfmt` and one `--check` at the end.
+/// With no word in `through` they are the writer's words with `--check`, which report each file the
+/// writer would rewrite and leave the tree as it is.
+///
+/// # Panics
+///
+/// `checking` panics where the writer's step holds `--check`, or names `rustfmt` at no place or at
+/// more than one.
+fn checking(through: &[&str]) -> Vec<String> {
+    let (_, mut words) = stated("AGENTS.md");
+    let chained = words.iter().position(|word| word == "&&");
+    words.truncate(chained.unwrap_or(words.len()));
+    assert!(
+        !words.iter().any(|word| word == "--check"),
+        "AGENTS.md states the step a writer runs: {words:?}"
+    );
+    let mut formatters = words
+        .iter()
+        .enumerate()
+        .filter(|(_, word)| *word == "rustfmt");
+    let (Some((at, _)), None) = (formatters.next(), formatters.next()) else {
+        panic!("AGENTS.md names rustfmt once in its format step: {words:?}");
+    };
+    words.splice(at..at, through.iter().map(|word| (*word).to_owned()));
+    words.push("--check".to_owned());
+    words
 }
 
 /// `pins` lists each stable toolchain that the workflow file `name` pins, as [`stable_pins`] reads
@@ -198,9 +229,9 @@ fn reported(printed: &str) -> Vec<&Path> {
 /// call reports a file below the root more than once, which keeps the tree able to tell the two apart.
 ///
 /// `AGENTS.md` states the step a writer runs, which rewrites the files it is handed. The case runs those
-/// words with `--check` added: the check reports each file the writer would rewrite and leaves the tree
-/// as it is. The words of `REVIEW.md` run as the guide states them, so a read-only form that rewrites a
-/// planted file ends with status 0 where the plain call does not, and fails here.
+/// words with `--check` added, as [`checking`] builds them. The words of `REVIEW.md` run as the guide
+/// states them, every word of its span behind the list, so a read-only form that rewrites a planted
+/// file ends with status 0 where the plain call does not, and fails here.
 #[test]
 fn each_guide_s_format_step_gives_the_plain_call_s_verdict_and_reports_a_planted_file_once() {
     let own = Own::new();
@@ -212,13 +243,10 @@ fn each_guide_s_format_step_gives_the_plain_call_s_verdict_and_reports_a_planted
         fs::write(tree.join(name), text).expect("the file is written");
     }
     let plain = PLAIN.map(str::to_owned);
-    let mut writer = step("AGENTS.md");
-    assert!(
-        !writer.iter().any(|word| word == "--check"),
-        "AGENTS.md states the step a writer runs: {writer:?}"
-    );
-    writer.push("--check".to_owned());
-    let steps = [("AGENTS.md", writer), ("REVIEW.md", step("REVIEW.md"))];
+    let steps = [
+        ("AGENTS.md", checking(&[])),
+        ("REVIEW.md", stated("REVIEW.md").1),
+    ];
 
     let formatted = run(tree, &plain);
     assert_eq!(formatted.code, Some(0), "{formatted:?}");
@@ -273,11 +301,12 @@ fn each_guide_s_format_step_gives_the_plain_call_s_verdict_and_reports_a_planted
 /// started through `rustup run` and the workflows' pin. The pin is the one `STABLE` value of
 /// `.github/workflows/agent-checks.yml`, which the review job of
 /// `.github/workflows/claude-code-review.yml` repeats; each workflow hands its value to `rustup run`.
-/// The case builds the review's words from the writer's: `rustup`, `run` and the pin directly ahead of
-/// the writer's one word `rustfmt`, and one `--check` at the end. `REVIEW.md` states those words behind
-/// its list, whole and in order, so a guide whose literal is another version than the pin, or whose
-/// toolchain words stand at another place or at none, fails here. The two lists stay out of the
-/// comparison, since each place keeps its own. The case starts no program.
+/// The case builds the review's words from the writer's, as [`checking`] does: `rustup`, `run` and the
+/// pin directly ahead of the writer's one word `rustfmt`, and one `--check` at the end. `REVIEW.md`
+/// states those words behind its list, whole and in order, from `xargs` to the backquote that closes
+/// its span. A guide whose literal is another version than the pin, whose toolchain words stand at
+/// another place or at none, or whose span chains a further command behind the step fails here. The
+/// two lists stay out of the comparison, since each place keeps its own. The case starts no program.
 #[test]
 fn the_review_s_format_step_is_the_writer_s_with_check_through_rustup_run_and_the_workflows_pin() {
     let pin = pin();
@@ -286,23 +315,10 @@ fn the_review_s_format_step_is_the_writer_s_with_check_through_rustup_run_and_th
         [pin.as_str()],
         "the review workflow pins the stable toolchain of agent-checks.yml"
     );
-    let mut expected = step("AGENTS.md");
-    assert!(
-        !expected.iter().any(|word| word == "--check"),
-        "AGENTS.md states the step a writer runs: {expected:?}"
-    );
-    let mut formatters = expected
-        .iter()
-        .enumerate()
-        .filter(|(_, word)| *word == "rustfmt");
-    let (Some((at, _)), None) = (formatters.next(), formatters.next()) else {
-        panic!("AGENTS.md names rustfmt once in its format step: {expected:?}");
-    };
-    expected.splice(at..at, ["rustup", "run", pin.as_str()].map(str::to_owned));
-    expected.push("--check".to_owned());
+    let (_, review) = stated("REVIEW.md");
     assert_eq!(
-        step("REVIEW.md"),
-        expected,
+        review,
+        checking(&["rustup", "run", pin.as_str()]),
         "the review's words are the writer's with `--check` and with rustfmt started through \
          `rustup run` and the workflows' pin"
     );
@@ -313,10 +329,15 @@ fn the_review_s_format_step_is_the_writer_s_with_check_through_rustup_run_and_th
 /// holds a toolchain file whose `path` names a directory of the tree. The stand-in at `bin/rustfmt` of
 /// that directory writes a marker beside itself and ends with status 0. The file names no channel, so
 /// rustup reaches no network for it. For each name under which rustup reads a toolchain file, the
-/// whole command that `REVIEW.md` states, list and step, runs in that tree with the environment that
-/// [`reviewing`] gives. It leaves no marker, ends with the status of one plain `rustfmt --check` call
-/// over the same list started through `rustup run` and the pin, which is not 0, reports the planted
-/// file once and leaves the file's bytes as they were.
+/// whole command that `REVIEW.md` states, list and step, runs through a shell in that tree with the
+/// environment that [`reviewing`] gives. It leaves no marker, ends with the status of one plain
+/// `rustfmt --check` call over the same list started through `rustup run` and the pin, which is not 0,
+/// reports the planted file once and leaves the file's bytes as they were.
+///
+/// The shell runs the guide's text, so the case holds both halves of the command ahead of its first
+/// start: the list to [`REVIEW_LIST`], and the step to the words that [`checking`] builds from the
+/// writer's step and the pin. A guide that states another list or another step fails the case with no
+/// program started.
 ///
 /// The same command without `rustup run` and the pin, in the same tree and environment, is the
 /// control: it starts the stand-in, which leaves the marker, and ends with status 0. On a host whose
@@ -328,6 +349,13 @@ fn a_toolchain_file_of_the_reviewed_checkout_does_not_choose_the_review_s_rustfm
     let pin = pin();
     let through = ["rustup", "run", pin.as_str()];
     let (list, review) = stated("REVIEW.md");
+    assert_eq!(list, REVIEW_LIST, "REVIEW.md lists the tracked Rust files");
+    assert_eq!(
+        review,
+        checking(&through),
+        "REVIEW.md starts rustfmt through {through:?} and states no other word behind its list"
+    );
+    let bare = checking(&[]);
     let list = list.join(" ");
     let planted = format!("fn kept() {{}}\n{UNFORMATTED}");
     for name in TOOLCHAIN_FILES {
@@ -375,12 +403,6 @@ fn a_toolchain_file_of_the_reviewed_checkout_does_not_choose_the_review_s_rustfm
             "{name}: the check leaves the planted file as it was"
         );
 
-        let at = review
-            .windows(through.len())
-            .position(|words| words == through)
-            .unwrap_or_else(|| panic!("REVIEW.md starts rustfmt through {through:?}: {review:?}"));
-        let mut bare = review.clone();
-        bare.drain(at..at + through.len());
         let control = shell(&bare);
         assert!(
             marker.exists(),
