@@ -202,11 +202,12 @@ struct FakeVolumes {
     block: Option<usize>,
     relist: bool,
     unlisted: bool,
+    uncaused: bool,
 }
 
 impl Refused for FakeVolumes {
     fn refused(&self) -> Option<String> {
-        self.unlisted.then(|| UNLISTED[1].to_owned())
+        (self.unlisted && !self.uncaused).then(|| UNLISTED[1].to_owned())
     }
 }
 
@@ -905,7 +906,29 @@ mod runs {
                 table.faults.push(("shard#", Fault::Transport));
                 None
             }
-            "unopened" | "stopped" | "relisted" | "unlisted" => None,
+            "transport" => {
+                table.faults.push(("", Fault::Transport));
+                None
+            }
+            "escaped" => {
+                let code = "com.amazonaws.dynamodb.v20120810#Throttled\nBy\u{1b}[2K";
+                table.faults.push(("", Fault::Error(code.to_owned())));
+                None
+            }
+            "clash-shards" => {
+                let code = "com.amazonaws.dynamodb.v20120810#Transport";
+                table
+                    .faults
+                    .push(("shard#1", Fault::Error(code.to_owned())));
+                table.faults.push(("shard#", Fault::Transport));
+                None
+            }
+            "unlisted-denied" => {
+                let code = "com.amazonaws.dynamodb.v20120810#AccessDeniedException";
+                table.faults.push(("", Fault::Error(code.to_owned())));
+                None
+            }
+            "unopened" | "stopped" | "relisted" | "unlisted" | "uncaused" => None,
             other => panic!("unknown scenario {other}"),
         };
         let volumes = FakeVolumes {
@@ -914,9 +937,10 @@ mod runs {
             pause,
             block,
             relist: scenario == "relisted",
-            unlisted: scenario == "unlisted",
+            unlisted: scenario.starts_with("unlisted") || scenario == "uncaused",
+            uncaused: scenario == "uncaused",
         };
-        let instances = FakeInstances(log.clone(), scenario == "unlisted");
+        let instances = FakeInstances(log.clone(), scenario.starts_with("unlisted"));
         let opener = || {
             log.borrow_mut().push("DescribeTable".to_owned());
             match scenario.as_str() {
@@ -983,10 +1007,28 @@ mod runs {
         let denied = "store: GetItem of standbys#1 returned AccessDeniedException".to_owned();
         /// A scenario, its lines of an odd tick and of an even one, and the errors of its `Unavailable` rows.
         type Case = (&'static str, [Vec<String>; 2], &'static [&'static str]);
-        let cases: [Case; 4] = [
+        let census = |fault: &str| format!("store: GetItem of standbys#1 returned {fault}");
+        let uncaused = "volumes: the listing failed and names no cause".to_owned();
+        let cases: [Case; 8] = [
             (
                 "denied",
-                [vec![denied.clone()], vec![denied]],
+                [vec![denied.clone()], vec![denied.clone()]],
+                &["Unavailable(AccessDeniedException)"],
+            ),
+            (
+                "transport",
+                [0, 1].map(|_| vec![census("Transport")]),
+                &["Unavailable(Transport)"],
+            ),
+            (
+                "escaped",
+                [0, 1].map(|_| vec![census(r"Throttled\nBy\u{1b}[2K")]),
+                &[r"Unavailable(Throttled\nBy\u{1b}[2K)"],
+            ),
+            ("uncaused", [0, 1].map(|_| vec![uncaused.clone()]), &[]),
+            (
+                "unlisted-denied",
+                [0, 1].map(|_| vec![instances.clone(), volumes.clone(), denied.clone()]),
                 &["Unavailable(AccessDeniedException)"],
             ),
             (
