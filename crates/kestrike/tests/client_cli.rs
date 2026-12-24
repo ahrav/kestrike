@@ -1717,6 +1717,9 @@ mod words {
         assert_eq!(unserved.status.code(), Some(1));
         assert!(unserved.stdout.is_empty());
         let stderr = String::from_utf8_lossy(&unserved.stderr);
+        // The scripted service's socket was removed, so no entry stands: the reason says so ahead of the entry's name and the system's error.
+        let unbound = "kestrike-client: no served start has bound its socket there: ";
+        assert!(stderr.starts_with(unbound), "{stderr}");
         assert!(stderr.contains("requests"), "{stderr}");
         mode(&dir, 0o777);
         let open = word(&dir, &["status"]);

@@ -58,6 +58,8 @@ const VERSION: u64 = 1;
 const AGAIN: Duration = Duration::from_millis(1);
 /// How long a word waits for its reply beyond its step's limit: a loaded stop's reply stands behind the release and the end record.
 const BEYOND: Duration = Duration::from_secs(60);
+/// The line of a word whose reply did not come whole inside its bound. ONE LINE EACH WAY serves one connection at a time, so the commonest cause is no failed service: a word that comes while another word's step runs waits for that step, and `check requests`, whose bound is two seconds, waits no step out.
+const UNANSWERED: &str = "the service sent no whole reply in time: it runs one word's step at a time, and a word that comes while a step runs waits for that step's end";
 
 /// One object of the exercise: the content generator's number and generation, which give its key and its bytes, and its body's length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -970,7 +972,16 @@ pub(crate) fn asked(
     wait: Duration,
 ) -> Result<String, String> {
     let socket = state.join(SOCKET);
-    let unreached = |error: std::io::Error| format!("{socket:?}: {error}");
+    // The two errors of a state directory no start serves in name an entry the word's reader never gave: the line says what each shows ahead of it.
+    let unreached = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            format!("no served start has bound its socket there: {socket:?}: {error}")
+        }
+        std::io::ErrorKind::ConnectionRefused => {
+            format!("no served start listens there: {socket:?}: {error}")
+        }
+        _ => format!("{socket:?}: {error}"),
+    };
     let until = Instant::now() + wait;
     let held = HeldDirectory::open(state).map_err(|error| format!("{state:?}: {error}"))?;
     let pinned = pinned(&held, trusted).map_err(unreached)?;
@@ -981,7 +992,7 @@ pub(crate) fn asked(
     let mut frame = Vec::new();
     let within = Within(&stream, until);
     if !read_frame(&mut BufReader::new(within), &mut frame) {
-        return Err("the service sent no whole reply in time".to_owned());
+        return Err(UNANSWERED.to_owned());
     }
     frame.pop();
     String::from_utf8(frame).map_err(|_| "the reply is no text".to_owned())

@@ -294,7 +294,14 @@
 //! seconds: the connect, the request's line and the reply each take what
 //! is left of it, so a service that accepts no connection, takes no line
 //! or sends no whole reply ends the word inside that bound, however the
-//! bytes arrive. The service gives a
+//! bytes arrive. The reason of a state directory no start serves in opens
+//! `no served start has bound its socket there`, where no entry `requests`
+//! stands, or `no served start listens there`, where the entry stands and
+//! no service listens at it; the reason of a reply that did not come in
+//! time says that the service runs one word's step at a time, since a
+//! word that comes while another word's step runs waits for that step's
+//! end, and a `check requests` beside a step that runs longer than its two
+//! seconds reads `check:status` for that reason alone. The service gives a
 //! connection two seconds from its accept for its whole line, and takes a
 //! stop that came meanwhile ahead of that line's step. It runs each
 //! step but `status` through its runtime's public

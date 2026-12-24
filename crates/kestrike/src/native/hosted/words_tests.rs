@@ -784,6 +784,11 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
     drop(listener);
     let unserved =
         asked(&state, rule(), "status", LIMIT).expect_err("no service listens behind the stop");
+    // The socket's name stands with no listener behind it: the reason says so ahead of the entry's name and the system's error.
+    assert!(
+        unserved.starts_with("no served start listens there: "),
+        "{unserved}"
+    );
     assert!(unserved.contains("requests"), "{unserved}");
 }
 
@@ -1338,7 +1343,7 @@ fn a_reply_and_a_line_that_move_in_parts_end_at_their_one_bound() {
         let waited = began.elapsed();
         assert_eq!(
             reply,
-            Err("the service sent no whole reply in time".to_owned())
+            Err("the service sent no whole reply in time: it runs one word's step at a time, and a word that comes while a step runs waits for that step's end".to_owned())
         );
         assert!(
             waited < Duration::from_secs(2),
