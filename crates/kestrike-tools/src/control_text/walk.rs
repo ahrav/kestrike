@@ -429,9 +429,12 @@ fn unread(source: &Path, words: String) -> PathError {
 }
 
 fn interpreter_runs_on(text: &str) -> bool {
+    if !interpreted(text) {
+        return false;
+    }
     let line = shebang_end(text);
     let mut ahead = lexemes(text).into_iter();
-    interpreted(text) && ahead.any(|(_, start, end)| start < line && line < end)
+    ahead.any(|(_, start, end)| start < line && line < end)
 }
 
 fn names_path(inner: &str) -> bool {
