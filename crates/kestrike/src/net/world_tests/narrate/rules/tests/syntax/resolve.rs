@@ -57,6 +57,25 @@ impl Corpus {
         for (_, text) in scanned() {
             index::definitions(text, &mut definitions);
         }
+        loop {
+            let mut grew = false;
+            let names: Vec<String> = definitions.keys().cloned().collect();
+            for name in names {
+                let reached: Vec<String> = definitions[&name]
+                    .iter()
+                    .filter_map(|word| definitions.get(word))
+                    .flatten()
+                    .cloned()
+                    .collect();
+                let words = definitions.entry(name).or_default();
+                let held = words.len();
+                words.extend(reached);
+                grew |= words.len() > held;
+            }
+            if !grew {
+                break;
+            }
+        }
         let definitions = std::sync::Arc::new(definitions);
         let mut files: Vec<_> = scanned()
             .map(|(path, text)| index::parse(path, text, &definitions))

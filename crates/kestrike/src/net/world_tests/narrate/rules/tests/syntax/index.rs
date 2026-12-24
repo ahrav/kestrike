@@ -434,7 +434,7 @@ pub(super) fn definitions(text: &str, out: &mut Definitions) {
                 && keyword == "macro_rules"
                 && bang.as_char() == '!'
             {
-                collect_words(&body.stream(), out.entry(name(ident)).or_default());
+                candidate_words(&body.stream(), out.entry(name(ident)).or_default());
             }
         }
     }
@@ -674,6 +674,39 @@ fn collect_words(tokens: &TokenStream, words: &mut BTreeSet<String>) {
             TokenTree::Group(group) => collect_words(&group.stream(), words),
             _ => {}
         }
+    }
+}
+
+fn candidate_words(tokens: &TokenStream, words: &mut BTreeSet<String>) {
+    for token in tokens.clone() {
+        match token {
+            TokenTree::Ident(ident) => {
+                let spelled = ident.to_string();
+                if spelled.starts_with("r#") {
+                    words.insert(spelled);
+                }
+                words.insert(name(&ident));
+            }
+            TokenTree::Group(group) => candidate_words(&group.stream(), words),
+            _ => {}
+        }
+    }
+}
+
+fn applied(meta: &syn::Meta, each: &mut impl FnMut(&syn::Meta)) {
+    if config::key(meta.path(), "cfg_attr") {
+        if let Ok((condition, attrs)) = config::cfg_attr(meta)
+            && condition != Some(false)
+        {
+            for meta in &attrs {
+                applied(meta, each);
+            }
+        }
+    } else if !["cfg", "path", "test"]
+        .iter()
+        .any(|name| config::key(meta.path(), name))
+    {
+        each(meta);
     }
 }
 
@@ -2504,10 +2537,14 @@ impl Index {
             let count = uses.entry(word).or_default();
             *count = count.saturating_add(1);
         }
-        for (_, event) in &self.file.found[events..] {
+        let (owner, inline, nested) = (self.owner, self.inline_name(), !self.scopes.is_empty());
+        let here = |site: &Site| site.owner == owner && site.inline == inline;
+        for (site, event) in &self.file.found[events..] {
             let read = match event {
-                Event::Call(call) => call.path.last(),
-                Event::Reference(path, ..) => path.last(),
+                Event::Call(call) if here(site) && call.path.len() == 1 && !call.method => {
+                    call.path.last()
+                }
+                Event::Reference(path, ..) if here(site) && path.len() == 1 => path.last(),
                 Event::Opaque {
                     words, constants, ..
                 } => {
@@ -2523,11 +2560,15 @@ impl Index {
             }
         }
         for function in &self.file.functions[functions..] {
-            if let Some(count) = uses.get_mut(&function.name) {
+            let free = !function.associated && !function.method && function.local == nested;
+            if free
+                && here(&function.site)
+                && let Some(count) = uses.get_mut(&function.name)
+            {
                 *count = count.saturating_sub(1);
             }
         }
-        uses.retain(|word, count| *count > 0 && !rule_name(word));
+        uses.retain(|_, count| *count > 0);
         if uses.is_empty() {
             return;
         }
@@ -2591,39 +2632,29 @@ impl Index {
 
     fn inspect_meta(&mut self, meta: &syn::Meta, span: Span) {
         use syn::Meta;
-        if config::key(meta.path(), "cfg_attr") {
-            if let Ok((condition, attrs)) = config::cfg_attr(meta)
-                && condition != Some(false)
-            {
-                for meta in attrs {
-                    self.inspect_meta(&meta, meta.span());
+        let wrapped = config::key(meta.path(), "cfg_attr");
+        let mut metas = Vec::new();
+        applied(meta, &mut |meta| metas.push(meta.clone()));
+        for meta in metas {
+            let span = if wrapped { meta.span() } else { span };
+            match &meta {
+                Meta::List(list) => {
+                    self.mark_named(&list.tokens);
+                    self.opaque_at(
+                        span,
+                        &format!("attribute {}", path_names(&list.path).join("::")),
+                        &list.tokens,
+                        OpaqueSource::Attribute,
+                    );
                 }
-            }
-            return;
-        }
-        if ["cfg", "path", "test"]
-            .iter()
-            .any(|name| config::key(meta.path(), name))
-        {
-            return;
-        }
-        match meta {
-            Meta::List(list) => {
-                self.mark_named(&list.tokens);
-                self.opaque_at(
-                    span,
-                    &format!("attribute {}", path_names(&list.path).join("::")),
-                    &list.tokens,
+                Meta::NameValue(value) if let Expr::Macro(expr) = &value.value => self.opaque_at(
+                    expr.span(),
+                    &path_names(&expr.mac.path).join("::"),
+                    &expr.mac.tokens,
                     OpaqueSource::Attribute,
-                );
+                ),
+                _ => {}
             }
-            Meta::NameValue(value) if let Expr::Macro(expr) = &value.value => self.opaque_at(
-                expr.span(),
-                &path_names(&expr.mac.path).join("::"),
-                &expr.mac.tokens,
-                OpaqueSource::Attribute,
-            ),
-            _ => {}
         }
     }
 
@@ -3112,10 +3143,24 @@ impl Index {
                         self.block_static(&item.ident, attrs.conditional, &mut gated);
                     }
                 }
+                Stmt::Item(Item::Struct(item)) if !matches!(item.fields, syn::Fields::Named(_)) => {
+                    if let Some(attrs) = self.checked_attrs(&item.attrs) {
+                        self.block_static(&item.ident, attrs.conditional, &mut gated);
+                    }
+                }
                 Stmt::Item(Item::ForeignMod(item)) if self.active(&item.attrs) => {
                     let undecided = conditional(&item.attrs);
                     for (ident, member) in self.foreign_statics(item) {
                         self.block_static(&ident, undecided || member, &mut gated);
+                    }
+                    for foreign in &item.items {
+                        if let syn::ForeignItem::Fn(function) = foreign
+                            && self.active(&function.attrs)
+                        {
+                            let member = conditional(&function.attrs);
+                            let ident = &function.sig.ident;
+                            self.block_static(ident, undecided || member, &mut gated);
+                        }
                     }
                     // A member macro can expand to a static of each
                     // rule-named word of its input.
@@ -3148,7 +3193,7 @@ impl Index {
                     // its input writes after `mod`, after a type keyword or
                     // inside a `use` as a module or type name of the block.
                     let mut words = BTreeSet::new();
-                    collect_words(&node.mac.tokens, &mut words);
+                    candidate_words(&node.mac.tokens, &mut words);
                     for word in &words {
                         if rule_name(word)
                             && !block_values.contains(word)
@@ -3220,22 +3265,30 @@ impl Index {
         let mut words = BTreeSet::new();
         let mut invokes = false;
         for stmt in &block.stmts {
+            let Stmt::Item(item) = stmt else { continue };
+            if disabled(item_attrs(item)) {
+                continue;
+            }
+            let mut payloads = Vec::new();
+            for attr in item_attrs(item) {
+                applied(&attr.meta, &mut |meta| {
+                    if let syn::Meta::List(list) = meta {
+                        payloads.push(list.tokens.clone());
+                    }
+                });
+            }
+            for tokens in payloads {
+                declared.extend(self.macro_constants(&tokens));
+                if let Some(scope) = self.scopes.last_mut() {
+                    candidate_words(&tokens, &mut scope.handed);
+                }
+            }
+        }
+        for stmt in &block.stmts {
             match stmt {
                 Stmt::Item(Item::Macro(node)) if self.active(&node.attrs) => {
                     defined.extend(self.macro_constants(&node.mac.tokens));
                     words.extend(token_names(&node.mac.tokens));
-                }
-                Stmt::Item(item) if !disabled(item_attrs(item)) => {
-                    for attr in item_attrs(item) {
-                        let read = ["cfg", "path", "test"]
-                            .iter()
-                            .any(|name| config::key(attr.path(), name));
-                        if let syn::Meta::List(list) = &attr.meta
-                            && !read
-                        {
-                            declared.extend(self.macro_constants(&list.tokens));
-                        }
-                    }
                 }
                 Stmt::Macro(node) if self.active(&node.attrs) => {
                     invokes = true;
@@ -3253,12 +3306,18 @@ impl Index {
                         let bodies = handed
                             .filter(|words| words.contains(&invoked))
                             .chain(self.definitions.get(&invoked));
-                        // Parsing each word as `Ident` excludes keywords
-                        // from the candidate item names.
-                        let items = bodies
-                            .flatten()
-                            .filter(|word| syn::parse_str::<Ident>(word).is_ok());
-                        declared.extend(items.cloned());
+                        // A raw spelling is an identifier, and parsing each
+                        // other word as `Ident` excludes keywords.
+                        let items =
+                            bodies
+                                .flatten()
+                                .filter_map(|word| match word.strip_prefix("r#") {
+                                    Some(raw) => Some(raw.to_owned()),
+                                    None => {
+                                        syn::parse_str::<Ident>(word).is_ok().then(|| word.clone())
+                                    }
+                                });
+                        declared.extend(items);
                     }
                 }
                 _ => {}
@@ -3363,7 +3422,7 @@ impl Index {
                 self.visit_attribute(attr);
             }
             self.visit_pat(&arm.pat);
-            self.mask(&arm.pat);
+            self.mask_refutable(&arm.pat);
             if let Some((_, guard)) = &arm.guard {
                 self.condition(guard);
             }
