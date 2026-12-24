@@ -12,7 +12,7 @@ use super::bound::{
     attach_and_drive, conclude, drain, drive, early_exit, inspection_arena, recovery, release,
     shape_admitted, storage, storage_config, storage_indexed,
 };
-use super::stepped::Stepped;
+use super::stepped::{Stepped, Trace};
 use super::store::session;
 use super::store::tests::{remove, state};
 use super::{
@@ -997,7 +997,18 @@ fn a_close_whose_commands_never_end_stops_at_its_patience_on_the_soak_s_clock() 
         "premise: a live read and an open fill, each with a command the device holds"
     );
     let at = soak.now();
-    soak.clock = Some(Stepped::by(at, STEP).within(READS));
+    assert_eq!(
+        super::ABORTED.get(),
+        None,
+        "premise: no fill was aborted ahead of the close"
+    );
+    let taken = || {
+        super::ABORTED
+            .get()
+            .is_some_and(|aborted| aborted.site == super::AbortSite::FinalTake)
+    };
+    let trace = Trace::of(taken);
+    soak.clock = Some(Stepped::by(at, STEP).within(READS).traced(&trace));
     let ended = soak.close();
     assert_eq!(
         ended.failure,
@@ -1007,6 +1018,16 @@ fn a_close_whose_commands_never_end_stops_at_its_patience_on_the_soak_s_clock() 
     assert!(
         matches!(ended.closed, Closed::Retained(_)),
         "the quiesce ran to its patience over the commands the device holds"
+    );
+    let quiesce = trace
+        .marked()
+        .expect("the close took the open fill behind its drain");
+    let patience = u64::try_from(PATIENCE.as_micros()).unwrap();
+    assert_eq!(
+        (quiesce - at >= patience, trace.last() - quiesce > patience),
+        (true, true),
+        "the drain and the quiesce each waited its whole patience: the close began at {at}, its quiesce at {quiesce} and its last reading is {}",
+        trace.last()
     );
     let receipt = String::from_utf8(ended.receipt).expect("the receipt is text");
     let last = receipt.lines().last().expect("the receipt holds a line");
@@ -1277,11 +1298,19 @@ fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnes
             Some(&gate_log()[..]),
             "the gate registered, acquired and read its Report"
         );
-        let (mut healed_at, mut held_at) = (None, None);
+        let (mut healed_at, mut held_at, mut quiet_at) = (None, None, None);
         for step in 0..2_000 {
             let (before, cuts) = (soak.witnesses(), soak.windows());
             let _ = soak.step();
             let after = soak.witnesses();
+            let (cut, live) = (soak.windows() > cuts, soak.reads.len());
+            if cut && live == 0 && !before.held_read {
+                assert!(
+                    !after.held_read,
+                    "step {step}: a cut with no read live leaves the witness unset"
+                );
+                quiet_at = quiet_at.or(Some(step));
+            }
             if after.healed && !before.healed {
                 let read = soak.heal.expect("a heal read was issued");
                 assert!(
@@ -1292,14 +1321,17 @@ fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnes
                 healed_at = Some(step);
             }
             if after.held_read && !before.held_read {
-                assert_eq!(
-                    soak.windows(),
-                    cuts + 1,
-                    "step {step}: the cut of this step found a read live"
+                assert!(
+                    cut && live > 0,
+                    "step {step}: the cut of this step found a read live: a cut {cut}, {live} reads"
                 );
                 held_at = Some(step);
             }
         }
+        assert!(
+            matches!((quiet_at, held_at), (Some(quiet), Some(held)) if quiet < held),
+            "premise: a cut with no read live, at step {quiet_at:?}, ran ahead of the first cut over a live read, at step {held_at:?}"
+        );
         assert_eq!(soak.failure(), None);
         let reached = soak.witnesses();
         assert!(
