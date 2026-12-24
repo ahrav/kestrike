@@ -1506,6 +1506,40 @@ fn a_watch_removed_under_a_held_lane_unwinds_the_lane_s_job() {
 }
 
 #[test]
+fn a_watch_installed_over_a_standing_one_unwinds_the_lane_s_job_that_the_replaced_watch_holds() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let watch = |armed| Watch::of(&dir, &base, (1, KEYS), armed, Box::new(|| ())).unwrap();
+    let _watching = watching(watch(Some(Instant::PublishSubmitted)));
+    assert!(shown(Stage::Idle, 1), "a Publish of the tenure committed");
+    let mut lane = hold::LANE
+        .take()
+        .expect("the lane's hook of the first watch");
+    // The thread that calls the hook is unscoped and tells its end on a channel, so a hold that the second
+    // install does not end fails the case at the bound in place of hanging it.
+    let (told, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = told.send(unwound(&mut lane));
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(heard.try_recv().is_err(), "the lane ran on under its hold");
+    // A build with debug assertions fails the second install, so the boundary contains that unwind. In either
+    // build the first guard's drop removes the watch that the second install left on the thread.
+    let second = watch(None);
+    let installed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watching(second)));
+    assert_eq!(
+        heard.recv_timeout(SPAN),
+        Ok(true),
+        "the install over a standing watch ends the replaced watch's hold by unwinding the lane's job"
+    );
+    assert_eq!(
+        installed.is_err(),
+        cfg!(debug_assertions),
+        "a build with debug assertions refuses a second watch on one thread"
+    );
+}
+
+#[test]
 fn the_removal_s_place_is_the_journal_s_end_on_the_turn_its_record_entered_the_log_and_unknown_without_that_turn()
  {
     let gone = Request {

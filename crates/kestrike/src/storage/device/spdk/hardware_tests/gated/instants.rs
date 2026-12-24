@@ -926,12 +926,17 @@ impl Drop for Watching {
 }
 
 /// `watching` installs `watch` for the tenure that runs next on the calling thread, which holds no other watch.
-/// For a watch that a pass instant arms it installs the two hooks of `passes` on that thread as well.
+/// For a watch that a pass instant arms it installs the two hooks of `passes` on that thread as well. Where the
+/// thread still holds a watch, the call ends that watch's holds as [`Watching`]'s drop does, in every build, and a
+/// build with debug assertions then fails: a lane thread that waits in the replaced watch's hook unwinds its job.
 pub(crate) fn watching(watch: Watch) -> Watching {
     if let Some(pass) = &watch.pass {
         pass.install();
     }
     let standing = WATCH.replace(Some(watch));
+    if let Some(pass) = standing.as_ref().and_then(|watch| watch.pass.as_ref()) {
+        pass.ended();
+    }
     debug_assert!(standing.is_none(), "the thread already holds a watch");
     Watching(std::marker::PhantomData)
 }
