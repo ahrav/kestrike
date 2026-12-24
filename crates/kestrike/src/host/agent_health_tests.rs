@@ -3,7 +3,7 @@ use super::{Agent, Inputs, RESTART_GRACE_US, STALE_US, Synced, UNSERVED_STARTS};
 use crate::failover::detect::tests::clock;
 use crate::failover::records::{ShardRecord, VolumeId};
 use crate::failover::report::{Ended, Phase};
-use crate::host::link::{Incarnation, Status};
+use crate::host::link::{Incarnation, Status, StatusCell};
 use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Output, PUBLISH_TRIES, Policy, Terms, Unpublished,
 };
@@ -860,6 +860,78 @@ fn a_living_park_behind_a_spent_count_reads_unhealthy_for_the_last_0_7_s_of_a_3_
         }
     }
     assert!(falls > 0, "some heartbeat falls in the 0.7 s");
+}
+
+#[test]
+fn a_serving_status_replaced_in_the_cell_ahead_of_the_agent_s_take_leaves_the_count_spent() {
+    for take_serving in [false, true] {
+        let (mut core, mut keeper) = (Core::new(working_policy(), None), Unpublished::new());
+        let cell = StatusCell::default();
+        let mut agent = agent();
+        turn(&mut agent, 0, Some(&named()), &[]);
+        let mut running = None;
+        for number in 1..=9_u64 {
+            let now = number * 10 * S;
+            let Some(Output::Start { incarnation, ended }) = core.step(Event::Tick { now_us: now })
+            else {
+                panic!("a tick behind a backoff's end starts the next incarnation");
+            };
+            let starting = Status {
+                incarnation,
+                ended,
+                ..status(1, Phase::Starting)
+            };
+            assert!(cell.publish(starting));
+            assert_eq!(core.step(Event::status(&starting)), None);
+            turn(&mut agent, now, None, &[cell.take().unwrap()]);
+            if number < 9 {
+                let wake = keeper.end(&mut core, incarnation, now, Some(Ended::Rerun), None);
+                assert!(matches!(wake, Some(Output::Wake { .. })), "{wake:?}");
+            }
+            running = Some(incarnation);
+        }
+        let incarnation = running.unwrap();
+        let serving = Status {
+            incarnation,
+            ..status(1, Phase::Serving)
+        };
+        let withdrawn = Status {
+            incarnation,
+            ..status(1, Phase::Withdrawn)
+        };
+        assert!(cell.publish(serving));
+        assert_eq!(core.step(Event::status(&serving)), None);
+        if take_serving {
+            turn(&mut agent, 95 * S, None, &[cell.take().unwrap()]);
+        }
+        assert!(cell.publish(withdrawn));
+        assert_eq!(core.step(Event::status(&withdrawn)), None);
+        let taken = cell.take().unwrap();
+        assert_eq!(taken, withdrawn, "the take returns the later status");
+        assert_eq!(cell.take(), None, "the Serving status is never taken");
+        turn(&mut agent, 96 * S, None, &[taken]);
+        let wake = keeper.end(&mut core, incarnation, 97 * S, Some(Ended::Rerun), None);
+        let first = Some(Output::Wake {
+            at_us: 97 * S + BACKOFF_US,
+        });
+        assert_eq!(wake, first, "the supervisor read the published Serving");
+        let Some(Output::Start { incarnation, ended }) = core.step(Event::Tick { now_us: 100 * S })
+        else {
+            panic!("a tick behind the backoff's end starts the next incarnation");
+        };
+        let starting = Status {
+            incarnation,
+            ended,
+            ..status(1, Phase::Starting)
+        };
+        turn(&mut agent, 100 * S, None, &[starting]);
+        assert!(agent.healthy(80 * S + GRACE), "taken: {take_serving}");
+        assert_eq!(
+            agent.healthy(80 * S + GRACE + 1),
+            take_serving,
+            "only a Serving status the agent took sets the count back"
+        );
+    }
 }
 
 const NINTH: &str = "a start past the eighth renewed the silence clock";

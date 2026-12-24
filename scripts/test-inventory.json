@@ -2618,6 +2618,7 @@
             "host::agent::health_tests::one_shard_s_count_and_its_reset_leave_another_shard_s_as_they_stand",
             "host::agent::health_tests::a_start_counts_at_the_first_status_the_agent_takes_of_it_whatever_its_phase",
             "host::agent::health_tests::a_living_park_behind_a_spent_count_reads_unhealthy_for_the_last_0_7_s_of_a_3_7_s_gap",
+            "host::agent::health_tests::a_serving_status_replaced_in_the_cell_ahead_of_the_agent_s_take_leaves_the_count_spent",
             "host::agent::tests::a_degraded_prober_still_relays_an_alive_reading",
             "host::agent::tests::a_final_status_after_a_moved_then_a_lagging_sync_latches_until_the_next_current_sync",
             "host::agent::tests::a_final_status_latches_after_its_own_starting_status_and_a_late_predecessor_changes_no_row",
