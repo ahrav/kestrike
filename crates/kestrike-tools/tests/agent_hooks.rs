@@ -388,6 +388,48 @@ fn retired_local_artifacts_remain_ignored() {
 }
 
 #[test]
+fn a_directory_named_target_is_ignored_at_every_depth_by_the_one_line() {
+    let repo = Repo::new("target");
+    fs::copy(top().join(".gitignore"), repo.path.join(".gitignore")).expect("the rules are copied");
+    match fs::remove_file(repo.path.join(".git/info/exclude")) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => panic!("{error}"),
+        _ => {}
+    }
+    let reported = |name: &str| run(repo.command("git").args(["check-ignore", "-v", "--", name]));
+    let nested = [
+        "verification/genmc/packages/kernels/target",
+        "verification/genmc/packages/kernels/ops/target",
+        "verification/reach/tool/target",
+    ];
+    for directory in nested {
+        fs::create_dir_all(repo.path.join(directory)).expect("the directory is made");
+    }
+    let below = nested.map(|directory| format!("{directory}/CACHEDIR.TAG"));
+    let names = [
+        "crates/kestrike/target/reproduce",
+        "crates/kestrike/fuzz/target/debug/deps",
+        "target/reproduce",
+    ];
+    let names = names.into_iter().chain(nested);
+    for name in names.chain(below.iter().map(String::as_str)) {
+        let done = reported(name);
+        let (source, rest) = done.stdout.split_once(':').unwrap_or_default();
+        let pattern = rest.split_once(':').map_or("", |(_, pattern)| pattern);
+        assert_eq!(
+            (done.code, source, pattern),
+            (Some(0), ".gitignore", format!("target/\t{name}\n").as_str()),
+            "{name}: {done}"
+        );
+    }
+    let done = reported("crates/kestrike/src/target.rs");
+    assert_eq!(done.code, Some(1), "{done}");
+    fs::create_dir(repo.path.join("docs")).expect("the directory is made");
+    fs::write(repo.path.join("docs/target"), "").expect("the file is written");
+    let done = reported("docs/target");
+    assert_eq!(done.code, Some(1), "{done}");
+}
+
+#[test]
 fn full_scan_includes_parent_directories() {
     let repo = Repo::new("nested");
     repo.stage("a.rs", &format!("// {MARKER}\n"));

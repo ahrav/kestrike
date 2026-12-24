@@ -9,7 +9,7 @@ use super::support_tests::{
     Asked, CONCURRENCY, Call, Case, Change, File, POPULATION, Rig, content, differences, drive,
     stops_at,
 };
-use super::{Cause, Decision, Phase, Stop, TURN_US, planted_compare_tests};
+use super::{Bound, Cause, Decision, Phase, Stop, TURN_US, planted_compare_tests};
 
 /// The steady requests that miss, in the tape's order: each reads a key above the loaded ones.
 fn misses(case: &Case) -> Vec<Asked> {
@@ -144,9 +144,28 @@ fn a_read_back_the_client_answers_busy_is_offered_again_and_every_fill_is_read_b
     let admitted = rig.gets.iter().find(|(at_us, _)| *at_us >= ends_us);
     assert_eq!(admitted, Some(&(ends_us + 2 * TURN_US, acked[0])));
     assert_eq!(file.closed()[3], acked.len() as u64);
-    // The file holds what a run with no fault holds ahead of the saturation phase.
-    let ahead = clean.line_of("saturation", 0) - 1;
-    assert_eq!(file.lines[..ahead], clean.lines[..ahead]);
+    // The file holds what a run with no fault holds through the read-back's opening line: the
+    // two busy turns stand behind that line's reading of the client's counters.
+    let closing = clean.line_of("read_back", 0);
+    assert_eq!(file.lines[..closing], clean.lines[..closing]);
+    // The read-back's closing line stands next to its opening line, two turns later than with
+    // no fault, and states the two refused offers that the rig counts as its retries.
+    let closes = |file: &File| {
+        let edge = file
+            .edges
+            .iter()
+            .find(|edge| edge.phase == "read_back" && edge.closes);
+        let edge = edge.expect("the read-back closes");
+        (
+            edge.stamp_us,
+            edge.handle["fetch.get_retries"],
+            edge.poll_turns,
+        )
+    };
+    let ((clean_us, _, clean_turns), (busy_us, retries, turns)) = (closes(&clean), closes(&file));
+    assert_eq!((busy_us, retries), (clean_us + 2 * TURN_US, 2));
+    assert_eq!(turns, clean_turns.map(|turns| turns + 2));
+    assert!(file.lines[closing].starts_with("{\"phase\":\"read_back\",\"end_us\":"));
 }
 
 #[test]
@@ -157,7 +176,8 @@ fn a_read_back_that_differs_misses_is_refused_or_fails_ends_the_run_behind_the_s
     // The first read-back is decided in the first turn behind the steady phase, and the last in
     // a later turn, behind the first loop of read-backs.
     assert!(misses.len() > CONCURRENCY, "{misses:?}");
-    let ahead = clean.line_of("saturation", 0) - 1;
+    // The lines of a run with no fault through the read-back's opening line.
+    let ahead = clean.line_of("read_back", 0);
     for asked in [misses[0], misses[misses.len() - 1]] {
         let differ = differences(&asked).map(|(change, offset)| {
             let why = format!("\"why\":\"differs\",\"offset\":{offset}");
@@ -184,10 +204,24 @@ fn a_read_back_that_differs_misses_is_refused_or_fails_ends_the_run_behind_the_s
                     if key == asked.key && found == cause
             );
             assert!(stopped, "{change:?}: {ended:?}");
+            // The driver asks the end's bound of the phase that stopped as well: the rig is
+            // asked at both bounds of the load, of the steady phase and of the read-back, and
+            // at no bound of a saturation.
+            let bounds: Vec<(Phase, Bound)> = rig
+                .bounds
+                .iter()
+                .map(|(phase, bound, ..)| (*phase, *bound))
+                .collect();
+            let expected: Vec<(Phase, Bound)> = [Phase::Load, Phase::Steady, Phase::ReadBack]
+                .into_iter()
+                .flat_map(|phase| [(phase, Bound::Begin), (phase, Bound::End)])
+                .collect();
+            assert_eq!(bounds, expected, "{change:?}");
             let key = asked.key;
             let failed = format!("{{\"failed\":{{\"phase\":\"read_back\",\"key\":{key},{why}}}}}");
-            // The steady phase closed whole ahead of the failed line, and no saturation phase
-            // opened.
+            // The steady phase closed whole and the read-back opened ahead of the failed line,
+            // which stands in the place of the read-back's closing line, and no saturation
+            // phase opened.
             let (last, closed) = file.lines.split_last().expect("the file holds a line");
             assert_eq!(
                 (last, closed),

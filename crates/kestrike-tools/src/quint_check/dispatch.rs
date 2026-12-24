@@ -1,5 +1,9 @@
 //! Family lookup follows name order. Case generation follows module order and trusts the caller's source directory.
+//! A read of a model's text through [`read_opened`] or [`read_sized`] that is refused a
+//! reservation of its buffer leaves a note on its thread, which the listing takes through
+//! [`unreserved`].
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
@@ -472,6 +476,25 @@ pub(super) fn read_sized(
     read_between(file, size, size, close)
 }
 
+thread_local! {
+    /// Whether a read of a model's text on this thread was refused a reservation of its buffer
+    /// since the note was last taken. [`read_between`], which reads a model's text for
+    /// [`read_opened`] and [`read_sized`], sets it where the reservation fails, and nothing
+    /// else sets it: the reader of a replay's fixtures in `traces.rs` has a buffer of its own
+    /// and leaves no note. The listing
+    /// takes it through [`unreserved`] at its start and where it turns a [`Refusal`] into its
+    /// own error, so the note is read on the thread that made the read, inside the same call
+    /// of the listing's `run`. The kind does not travel in the `Refusal`: that is one
+    /// sentence, which each family's own reader words from the read's error.
+    static UNRESERVED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `unreserved` takes the thread's note: whether a read of a model's text on this thread was
+/// refused a reservation of its buffer since the last call. The call clears the note.
+pub(super) fn unreserved() -> bool {
+    UNRESERVED.replace(false)
+}
+
 fn read_between(
     mut file: File,
     least: u64,
@@ -497,7 +520,10 @@ fn read_between(
                 let grown = "the file holds more bytes than its bound";
                 break Err(io::Error::new(io::ErrorKind::FileTooLarge, grown));
             }
-            Ok(n) if bytes.try_reserve(n).is_err() => break Err(io::ErrorKind::OutOfMemory.into()),
+            Ok(n) if bytes.try_reserve(n).is_err() => {
+                UNRESERVED.set(true);
+                break Err(io::ErrorKind::OutOfMemory.into());
+            }
             Ok(n) => bytes.extend_from_slice(&chunk[..n]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => break Err(e),

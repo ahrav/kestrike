@@ -34,6 +34,7 @@ use std::sync::mpsc;
 use serde_json::{Value, json};
 
 use super::super::super::disk::SpdkDisk;
+use super::super::cell::binding::{WAITS, ended_code, retire_code};
 use super::super::cell::cap::Capped;
 use super::super::cell::channel::{Desk, Server, Stamp};
 use super::super::cell::commands::{self, Put};
@@ -59,7 +60,7 @@ use crate::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EXECUTION, EventKind, Execution,
     Layout, Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
-use crate::failover::report::{RecoveryRefusal, RecoveryStatus};
+use crate::failover::report::{Ended, RecoveryRefusal, RecoveryStatus};
 use crate::failover::restart::LocalSource;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::host::cause::Cause;
@@ -146,6 +147,7 @@ thread_local! {
     /// if the incarnation ran no park) with the status in the link's cell when the incarnation returned. An
     /// incarnation that waits, and a tenure that ends ahead of its incarnation, leave it as it was.
     pub(super) static PARKED: Cell<Option<(Option<Exit>, Option<Status>)>> = const { Cell::new(None) };
+    pub(super) static UNBROUGHT_EXIT: Cell<Option<Exit>> = const { Cell::new(None) };
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -477,6 +479,7 @@ struct Scope<'d> {
     spared: AtomicBool,
     /// `offered` holds the accepted line and the spare from the start of `accepted`.
     offered: OnceLock<(String, String)>,
+    read: OnceLock<(u64, u64)>,
 }
 
 impl Scope<'_> {
@@ -600,7 +603,7 @@ impl Scope<'_> {
     /// note includes the removal error kind when removal fails.
     fn refused(&self, code: &str, fallback: Option<&str>) -> (Recorded, Option<String>) {
         let name = self.name();
-        let line = self.line(Opened::Refused, code, None, fallback);
+        let line = self.line(Opened::Refused, code, self.read.get().copied(), fallback);
         let stays = format!("{name} holds another writer's entry, which stays");
         let removal = match self.offered.get() {
             Some((accepted, spare)) if !self.foreign.load(Ordering::Acquire) => {
@@ -645,6 +648,16 @@ impl Scope<'_> {
             Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
         }
     }
+    fn noted(&self, record: &ShardRecord) {
+        let generation = record.generation.get();
+        let session = (u32::try_from(generation).ok())
+            .zip(record.attempts.checked_mul(2))
+            .map(|(generation, epoch)| session_of(generation, epoch))
+            .filter(|session| crate::storage::recovery::Session::is_activated(*session));
+        if let Some(session) = session {
+            let _ = self.read.set((generation, session));
+        }
+    }
 }
 
 fn store_code(error: &StoreError) -> String {
@@ -653,8 +666,8 @@ fn store_code(error: &StoreError) -> String {
 
 fn exit_code(exit: &Exit) -> String {
     match exit {
-        Exit::Refused(refusal) => format!("Exit::Refused {refusal:?}"),
-        exit => format!("Exit::{}", variant(exit)),
+        Exit::Refused(refusal) => format!("{} {refusal:?}", ended_code(Ended::Refused)),
+        exit => ended_code(Ended::from(exit)),
     }
 }
 
@@ -747,6 +760,7 @@ where
         foreign: AtomicBool::new(false),
         spared: AtomicBool::new(false),
         offered: OnceLock::new(),
+        read: OnceLock::new(),
     };
     let mut tenured = match opened(rig, inside, gated, &scope) {
         Ok(mut tenured) => {
@@ -850,7 +864,13 @@ fn refused(
         }
         _ => {
             let why = exit_reason(exit).or_else(|| refusal.map(|refusal| format!("{refusal:?}")));
-            (exit_code(exit), why)
+            let code = match (exit, &cause) {
+                (Exit::Retire(_), Cause::Fresh(check)) => retire_code(check),
+                (Exit::Retire(_), Cause::Restart(check)) => retire_code(check),
+                (Exit::Retire(_), Cause::Takeover(check)) => retire_code(check),
+                _ => exit_code(exit),
+            };
+            (code, why)
         }
     };
     let fallback = match &fallen {
@@ -860,7 +880,18 @@ fn refused(
         Some(Fell::Back(Fallback::Refused(StoreError::Log))) => Some("dropped-log-error"),
         Some(Fell::Back(Fallback::Refused(StoreError::Unknown | StoreError::Regression(_))))
         | Some(Fell::Unwound) => Some("unknown"),
-        Some(Fell::Back(Fallback::Refused(_))) => Some("refused"),
+        Some(Fell::Back(Fallback::Refused(
+            StoreError::Unavailable
+            | StoreError::Refused(_)
+            | StoreError::Absent
+            | StoreError::Codec(_)
+            | StoreError::Successor(_)
+            | StoreError::Flip(_)
+            | StoreError::Stale(_)
+            | StoreError::AttemptsExhausted
+            | StoreError::Withdrawn
+            | StoreError::Namespace,
+        ))) => Some("refused"),
     };
     if let Some(Some(status)) = taken {
         HANDED.set(Some(status));
@@ -913,12 +944,25 @@ fn pooled(
     }
     let retired = arena.report(PoolKind::ReceiveWrite).retired;
     let buffers = receive.count.saturating_sub(retired);
+    fills_held(buffers, storage).map_err(Ending::named("bounds"))
+}
+
+/// `fills_held` is the gated owner's one comparison of a tenure's receive-write buffers with its storage's fills,
+/// the bound the volume's attach holds behind it. [`pooled`] hands it the buffers of the arena as placed, less the
+/// retired ones, and the commands' preflight ([`super::commands::carried`]) those of the pool plan that the tenure
+/// places. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
+/// ahead of the launch with the same figures; where it has retired a buffer, the tenure's check alone refuses a
+/// width that the plan still holds.
+///
+/// # Errors
+///
+/// The sentence with both figures, where `buffers` fall below the storage's fill records and one.
+pub(super) fn fills_held(buffers: u32, storage: &Storage<TestPlatform>) -> Result<(), String> {
     let needed = storage.fill_records.saturating_add(1);
     if (buffers as usize) < needed {
-        let why = format!(
+        return Err(format!(
             "the arena's {buffers} receive-write buffers fall below the {needed} the storage's fills need"
-        );
-        return Err(Ending::named("bounds")(why));
+        ));
     }
     Ok(())
 }
@@ -981,6 +1025,7 @@ fn prepared(
     };
     let (role, recorded, record) = crate::host::survey(&mut client, shard, &holder)
         .map_err(|error| Ending::clean(store_code(&error)))?;
+    scope.noted(&record);
     let ours = matches!(role, Role::Fresh | Role::Restart);
     if ours && record.reach != Reach::Shared {
         let check = SingleReachCheck::Reach(record.reach);
@@ -1379,14 +1424,19 @@ where
     let storage = match &storage {
         Ok(storage) => storage,
         Err(ending) => {
-            // `prepared` sizes a storage for each role that runs a sequence of this host, so the role read named
-            // none: an incarnation would run no sequence and touch no device, and would end as that role does.
-            let code = match role {
-                Role::Retired => exit_code(&Exit::Retired),
-                Role::Standby { .. } | Role::Unnamed => "Recovery::Waits".to_owned(),
-                Role::Fresh | Role::Restart => ending.code.clone(),
+            // `prepared` returns a refused sizing only beside a role that is no owner's. A retired role and an
+            // unnamed one run no sequence and touch no device, so the tenure ends as an incarnation of that role
+            // does. A named standby waits inside its incarnation and may take over, which needs the storage: no
+            // wait ran, and the tenure ends on the refused sizing with its reason.
+            let ending = match role {
+                Role::Retired => Ending::clean(exit_code(&Exit::Retired)),
+                Role::Unnamed => Ending::clean(WAITS),
+                Role::Standby { .. } | Role::Fresh | Role::Restart => Ending {
+                    reason: ending.reason.clone(),
+                    ..Ending::clean(ending.code.clone())
+                },
             };
-            return Err(clocked(Ending::clean(code)));
+            return Err(clocked(ending));
         }
     };
     let endpoint = Endpoint {
@@ -1790,10 +1840,13 @@ where
         refusal: class,
         ..
     } = match incarnated {
-        Incarnated::Waits { .. } => return Err(clocked(Ending::clean("Recovery::Waits"))),
+        Incarnated::Waits { .. } => return Err(clocked(Ending::clean(WAITS))),
         Incarnated::Ended(ending) => ending,
     };
     PARKED.set(Some((left, link.status.take())));
+    if fallback.is_some() {
+        UNBROUGHT_EXIT.set(Some(exit.clone()));
+    }
     let released = match released {
         incarnation::Stopped::Custody(released) => released,
         incarnation::Stopped::Nothing(_) => Ok(()),

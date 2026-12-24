@@ -1,7 +1,11 @@
 //! The stand-in client of the dry run and of the driver's cases: an in-memory store that admits
 //! every request, decides it at the next turn in the order of admission, steps its own clock by
 //! [`TURN_US`] a turn, names the owner 0, reports no instant of an engine's admission, holds no
-//! member and reads the wall clock as 0. It keeps every published object in memory.
+//! member and reads the wall clock as 0. It reads no port and keeps no counter, so it answers a
+//! phase's bound as the interface's own body does: each of the port's six counts missing and no
+//! counter of its own. It has no thread of its own and takes a turn in each call of its `poll`
+//! alone, so the driver's thread turns its poll and a phase line of its file states the
+//! driver's count of those calls. It keeps every published object in memory.
 
 use std::collections::{BTreeMap, HashMap};
 

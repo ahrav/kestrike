@@ -1,7 +1,17 @@
 //! The writer of the driver's samples file, form 2: the header, the three phases `load`, `steady`
-//! and `saturation`, each an opening line, its rows and a closing line, and one last line, the
+//! and `saturation`, each an opening line, its rows and a closing line, with the read-back's two
+//! lines between `steady` and `saturation`, and one last line, the
 //! counts of a run that closed or the failure of a run that stopped. Every stamp is on the sample
 //! clock, which reads 0 as the driver starts.
+//!
+//! An opening and a closing line state what the client counted at that bound of the phase, read
+//! outside the phase's span: `counters`, the six counts of its port in the order of
+//! [`Port`]'s fields, each a number or `null` where the client gave none, and
+//! `handle_counters`, the client's own counters by the names the client gives them. Behind
+//! those two a line states `poll_turns`, the cumulative count of turns of the thread that turns
+//! the client's poll, where the driver has one for that bound, and no such member where it has
+//! none. The read-back opens no phase of rows: its opening and its closing line stand next to
+//! each other and hold the same members.
 //!
 //! The header's last member, `debug_assertions`, states the driver's build: `true` where the
 //! crate that compiles the driver was built with debug assertions on. The command that starts
@@ -33,6 +43,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
+use super::client::{Counters, POLL_TURNS, Port};
 use super::plan::{DIGEST_DIGITS, digest_formed};
 
 pub const FORM: u64 = 2;
@@ -89,7 +100,8 @@ pub struct Patches {
     pub owner: Option<Pair>,
 }
 
-/// `ReadBack` names the GETs behind the steady phase in a failed line; it opens no phase.
+/// `ReadBack` names the GETs behind the steady phase: it writes an opening and a closing line
+/// and no row between them, and a failed line names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Load,
@@ -187,6 +199,39 @@ fn or_null(value: Option<u64>) -> String {
     value.map_or("null".to_owned(), |value| value.to_string())
 }
 
+/// The members a phase line holds behind its stamp: `counters`, `handle_counters` and, where
+/// `poll_turns` is a count, [`POLL_TURNS`]. The six counts of the port stand in the order of
+/// [`Port`]'s fields, and this is the one statement of that order.
+fn counted(counters: &Counters, poll_turns: Option<u64>) -> String {
+    let Port {
+        bw_in_allowance_exceeded,
+        bw_out_allowance_exceeded,
+        pps_allowance_exceeded,
+        conntrack_allowance_exceeded,
+        linklocal_allowance_exceeded,
+        rx_missed_frames,
+    } = counters.port;
+    let port = [
+        bw_in_allowance_exceeded,
+        bw_out_allowance_exceeded,
+        pps_allowance_exceeded,
+        conntrack_allowance_exceeded,
+        linklocal_allowance_exceeded,
+        rx_missed_frames,
+    ]
+    .map(or_null);
+    let handle = counters.handle.iter();
+    let handle: Vec<String> = handle
+        .map(|(name, count)| format!("{}:{count}", quoted(name)))
+        .collect();
+    let turns = poll_turns.map_or(String::new(), |turns| format!(",\"{POLL_TURNS}\":{turns}"));
+    format!(
+        "\"counters\":[{}],\"handle_counters\":{{{}}}{turns}",
+        port.join(","),
+        handle.join(",")
+    )
+}
+
 /// The writer counts the rows it writes, so the closing line holds the counts the rows give.
 pub(super) struct Samples<W> {
     out: W,
@@ -241,11 +286,19 @@ impl<W: Write> Samples<W> {
         )
     }
 
-    pub(super) fn begin(&mut self, phase: Phase, begin_us: u64) -> io::Result<()> {
-        let phase = phase.word();
+    /// The opening line of `phase`, with what the client counted ahead of the phase's begin and
+    /// the count of the poll's turns there, where the driver has one.
+    pub(super) fn begin(
+        &mut self,
+        phase: Phase,
+        begin_us: u64,
+        ahead: &Counters,
+        poll_turns: Option<u64>,
+    ) -> io::Result<()> {
+        let (phase, counted) = (phase.word(), counted(ahead, poll_turns));
         writeln!(
             self.out,
-            "{{\"phase\":\"{phase}\",\"begin_us\":{begin_us}}}"
+            "{{\"phase\":\"{phase}\",\"begin_us\":{begin_us},{counted}}}"
         )
     }
 
@@ -281,9 +334,20 @@ impl<W: Write> Samples<W> {
         )
     }
 
-    pub(super) fn end(&mut self, phase: Phase, end_us: u64) -> io::Result<()> {
-        let phase = phase.word();
-        writeln!(self.out, "{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}")
+    /// The closing line of `phase`, with what the client counted behind the phase's end and the
+    /// count of the poll's turns there, where the driver has one.
+    pub(super) fn end(
+        &mut self,
+        phase: Phase,
+        end_us: u64,
+        behind: &Counters,
+        poll_turns: Option<u64>,
+    ) -> io::Result<()> {
+        let (phase, counted) = (phase.word(), counted(behind, poll_turns));
+        writeln!(
+            self.out,
+            "{{\"phase\":\"{phase}\",\"end_us\":{end_us},{counted}}}"
+        )
     }
 
     /// Writes the last line of a run that closed and flushes the file.

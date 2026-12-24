@@ -163,7 +163,7 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// and returns 2 where that write succeeds.
 ///
 /// The caller trusts the checkout at `top`: `check` and `digest` build the lister from it with Cargo
-/// and start the lister, the Python command and Git's listing of the tracked files there, each child
+/// and start the lister and Git's listing of the tracked files there, each child
 /// under the limit of the `Sources`, counted on [`std::time::Instant`] from the spawn's return to the
 /// end of both streams and the exit; `pin` runs in the calling process alone. `judge` starts those
 /// children too, the tool `verify-receipts` of this process's image under [`LANE_TIMEOUT`], and
@@ -282,12 +282,13 @@ fn commanded(word: &str, values: &Values, sources: &mut Sources) -> Result<(Stri
 }
 
 /// `checked` reads and parses the record at `given` ahead of the committed context's reads, then
-/// returns the report of [`check`] in document order at an indent of one, a line feed, the report's
-/// `verdict` and a line feed.
+/// returns the report of [`check`] in document order at an indent of one and a line feed: one JSON
+/// document, whose `verdict` member holds the verdict. A refusal of [`check`] passes through
+/// [`placed`], which adds the place of a runbook index entry's slip as a second line.
 ///
 /// # Errors
 ///
-/// A reservation that fails for the report's text or for the verdict's line returns
+/// A reservation that fails for the report's text or for its line feed returns
 /// [`Refusal::unfit`], which [`command`] writes as the refusal line `readiness: refused: ` with
 /// nothing on standard output.
 fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, Refusal> {
@@ -296,17 +297,11 @@ fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, R
     let record = recovery_packages::parse(&data, &subject)?;
     drop(data);
     let committed = committed(root, sources)?;
-    let report = check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)?;
-    let verdict = match report.get("verdict") {
-        Some(Value::String(verdict)) => verdict.to_string(),
-        _ => return Err(Refusal::fault(text!("the report holds no text verdict"))),
-    };
+    let report = check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)
+        .map_err(|refusal| placed(refusal, &record, None, &committed))?;
     let mut text = json::try_indented_in_order_by(&Value::Object(report), 1)?;
-    text.try_reserve(verdict.len().saturating_add(2))
-        .map_err(|_| Refusal::unfit())?;
-    for piece in ["\n", &verdict, "\n"] {
-        text.push_str(piece);
-    }
+    text.try_reserve(1).map_err(|_| Refusal::unfit())?;
+    text.push('\n');
     Ok(text)
 }
 
@@ -395,9 +390,6 @@ fn judged(
     .with_cargo(sources.cargo().to_owned())
     .with_limit(sources.limit())
     .with_blob_limit(sources.blob_limit());
-    if let Some(python) = sources.python() {
-        frame = frame.with_python(python.to_owned());
-    }
     let mut constants = Constants::new();
     let command = [OsString::from(LAUNCHER[0]), root.join(LAUNCHER[1]).into()];
     let target = root.join("target");
@@ -450,7 +442,7 @@ fn judged(
         owners: &GAMEDAY_JUDGES,
         confirms: CONFIRMS,
     };
-    let receipt = Value::Object(rd::judge(
+    let receipt = rd::judge(
         &parsed,
         &inputs,
         &committed,
@@ -458,7 +450,10 @@ fn judged(
         &record_sha256,
         &inputs_sha256,
         &mut caller,
-    )?);
+    );
+    let receipt = Value::Object(
+        receipt.map_err(|refusal| placed(refusal, &parsed, Some(&inputs), &committed))?,
+    );
     let text = rendered(&receipt)?;
     let exit = ready_exit(&receipt)?;
     let Some(output) = values
@@ -470,6 +465,34 @@ fn judged(
     let named = [record.to_path_buf(), inputs_path];
     published(output, judges.adapters(), &named, &text)?;
     Ok((String::new(), exit))
+}
+
+/// `placed` adds a second line to `refusal` where the runbook index or the inputs check names the
+/// member at fault behind it ([`rd::index_place`], [`rd::inputs_place`]): `readiness: the runbook
+/// index: ` or `readiness: the inputs file: ` and the place. `check` passes no `inputs`.
+fn placed(
+    refusal: Refusal,
+    record: &Value,
+    inputs: Option<&Value>,
+    committed: &Committed,
+) -> Refusal {
+    let indexed = rd::index_place(&refusal, committed).map(|place| ("runbook index", place));
+    let found = indexed.or_else(|| {
+        let place = rd::inputs_place(&refusal, record, inputs?, committed)?;
+        Some(("inputs file", place))
+    });
+    match found {
+        Some((file, place)) => Refusal::refused(text!(
+            refusal.sentence(),
+            "\n",
+            TOOL,
+            ": the ",
+            file,
+            ": ",
+            place
+        )),
+        None => refusal,
+    }
 }
 
 /// The value and its digest come from one read of the file.

@@ -270,6 +270,7 @@ fn takeover_around(
     mut window: impl FnMut(&mut World),
 ) -> Restarted {
     let (card, local) = world.host(host);
+    super::fence_ahead(&world.records, world.shard, host);
     let path = takeover_of(&world.records, host);
     let store = Dropping {
         store: world.records.clone(),
@@ -599,6 +600,7 @@ fn published(
     let counted = Captures {
         refused: Some(0),
         abandoned: Some(1),
+        side_list: false,
     };
     assert_eq!(
         capturing.duties.captures(),
@@ -683,7 +685,7 @@ fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
         let mut held = None;
         let dropped = (carried == Carried::Dropped).then_some(noted.suffix.0.session);
         let taken = takeover_around(world, (d_host(), dropped), |world| {
-            let moved = world.record_version() == noted.version + 1;
+            let moved = world.record_version() == noted.version + 2;
             assert!(
                 moved && !capturing.c.deposed(),
                 "the window lies behind the takeover's write and ahead of its preempt"
@@ -725,7 +727,7 @@ fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
         // the certified end included, since C certifies nothing in the window.
         assert_eq!(
             (world.record_version(), world.checkpoint_named()),
-            (noted.version + 1, Some(seeded)),
+            (noted.version + 2, Some(seeded)),
             "the record D takes over is at the version of the takeover's write and names the seeded checkpoint"
         );
         let (suffix, mut journal) = noted.suffix.clone();
@@ -790,6 +792,7 @@ fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
             let idle = Captures {
                 refused: Some(0),
                 abandoned: Some(0),
+                side_list: false,
             };
             assert!(
                 sent.is_empty() && capturing.duties.captures() == idle,
@@ -809,8 +812,8 @@ fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
         let record = (world.record_version(), world.checkpoint_named());
         assert_eq!(
             record,
-            (noted.version + 1, Some(seeded)),
-            "the store committed the takeover's write alone and the record names the seeded checkpoint"
+            (noted.version + 2, Some(seeded)),
+            "the store committed the fence's write-back and the takeover's write, and the record names the seeded checkpoint"
         );
         assert!(
             slot_bytes(world, seeded.slot) == noted.slot,

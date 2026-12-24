@@ -51,7 +51,7 @@ use crate::measurement_frame::{
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::recovery_packages as rp;
-use crate::sizing_worksheet::check_support::command_support::one_tree_under;
+use crate::sizing_worksheet::check_support::command_support::one_tree_for;
 use crate::sizing_worksheet::check_support::word;
 use crate::sizing_worksheet::{COUNTS, WORKSHEET};
 use crate::stream::Unbuffered;
@@ -182,13 +182,7 @@ impl Twin {
         }
         set(&mut environ, "KESTRIKE_TWIN_MARKER", "twin".into());
         let root = self.root().to_path_buf();
-        Sources::new(root.clone(), root, environ)
-            .with_cargo(base.cargo().to_owned())
-            .with_python(
-                base.python()
-                    .expect("the sources name a stand-in")
-                    .to_owned(),
-            )
+        Sources::new(root.clone(), root, environ).with_cargo(base.cargo().to_owned())
     }
 
     /// `starts` holds one list for each start the stand-in verifier logged: its working directory, its
@@ -1007,13 +1001,14 @@ fn the_cli_checks_and_judges_through_the_real_judges_and_refuses_with_exit_2() {
     judged_again(&twin, &bench, &mut sources);
 }
 
-/// The case builds the worksheet's recorded tree for the committed frame through
-/// [`one_tree_under`]. A committed worksheet that names a structural input the tree lacks leaves the
-/// worksheet's refusal under `evidence.sizing`, which requires an updated recording of the
-/// worksheet's check document.
 #[test]
 fn judge_over_the_worksheet_s_tree_gives_both_classes_their_sizing_scenarios() {
-    let tree = one_tree_under(committed_records().0.get(RecordKind::Frame).document());
+    let worksheet = String::from_utf8(committed(WORKSHEET)).expect("the worksheet is UTF-8");
+    let worksheet = json::parse(&worksheet).expect("the committed worksheet is JSON");
+    let tree = one_tree_for(
+        committed_records().0.get(RecordKind::Frame).document(),
+        &worksheet,
+    );
     for path in DOCUMENTS {
         added(&tree.root.join(path), &committed(path));
     }
@@ -1395,7 +1390,6 @@ fn the_digests_and_the_lane_adapter_are_the_build_time_ones_and_pin_under_the_to
     }
     let scratch = Scratch::new("acceptance-adapter");
     let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), Vec::new())
-        .with_python("python-of-the-sources".into())
         .with_limit(Duration::from_secs(7));
     let lane = adapter(&scratch.0, Path::new(crate::acceptance::IMAGE), &sources);
     assert_eq!(lane.limit, LANE_TIMEOUT);

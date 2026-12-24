@@ -40,15 +40,15 @@
 //!    `Restart::above`): `Lineage::Full` with no flip where the arm would take it, [`Check::Unobserved`] with no
 //!    flip where the own pair holds beside admitted rows, and the judgment's own refusal otherwise.
 //!    A handoff target, a successor whose takeover write committed with an unknown reply, and a tenure that
-//!    withdrew under another host's recorded holder while the record still names it owner take this arm.
+//!    withdrew under another host's recorded holder while the record still names it owner take this arm. A holder
+//!    whose entry the takeover fence ended and marked keeps its recorded pair, so the arm takes it as any recorded
+//!    holder (`VolumeRecord::recorded_beside`).
 //! 8. Report #2: the own pair as the one holder, with one own record and every other registrant a recorded pair of
 //!    the volume record or under an ended attach's key. `Fenced::restarted` reads Report #2 as the fencing
 //!    boundary over those admitted pairs, which the tenure's serving authority starts from. The lineage arm then
 //!    reads the shard record again, and that read must still name the bumped tenure and this active volume: its
 //!    preempt named another host's key, and a takeover can commit over the bumped tenure while that preempt runs.
-//! 9. Fence every coverage page under the new session (`Fencing::fenced`), so the acknowledged invalidations
-//!    precede the tenure's service; the shard record read at step 1, or for the lineage arm its read after
-//!    Report #2, names the checkpoint, cut and ancestry the tenure's warm bootstrap reads ([`WarmSource`]).
+//! 9. `Fencing::fenced` fences every coverage page under the new session, so the acknowledged invalidations precede the tenure's service. In the lineage arm, [`WarmSource`] takes the checkpoint, cut and ancestry from the shard record reread after Report #2. Otherwise, it takes them from the record committed by step 6, whose bump changes only `E` from step 1.
 //!
 //! Invariants:
 //!
@@ -167,7 +167,7 @@ use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::reconcile::foreign;
 use crate::failover::record::{LocalRecord, RecordError};
 use crate::failover::records::{
-    ATTEMPTS_MAX, Layout, NamedCheckpoint, Reach, ShardRecord, VolumeRecord,
+    ATTEMPTS_MAX, Layout, NamedCheckpoint, PastLimit, Reach, ShardRecord, VolumeRecord,
 };
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::net::ownership::Shard;
@@ -345,6 +345,9 @@ pub enum Check {
     /// Step 1: the shard record names this reach, which the single-reach restart serves; the refusal comes before any
     /// bump or flip request.
     Reach(Reach),
+    /// Step 1: the shard record's cut or a suffix end lies past the last LSN this build's journal issues
+    /// (`ShardRecord::within_limit`). The restart refuses before the bump or any device command.
+    PastLimit(PastLimit),
     /// Step 1, or at step 5 or 8 the volume record reread in `admit`: the volume record retires the volume: a state other than active under the shard record
     /// ([`Trigger::VolumeState`]), attachment events outside the owner rule of step 1 ([`Trigger::Events`]), a
     /// modification ([`Trigger::Modification`]), or a layout below the floor ([`Trigger::Layout`]).
@@ -457,14 +460,16 @@ pub struct Refused {
 /// What [`Restarted::into_parts`] moves into the serving authority: the session, the fencing-boundary value, the
 /// admitted pairs with the count of trailing ended-key pairs among them, the fencing, the volume record's layout with
 /// the warm source built under it, and the volume record's pairs for ended attaches.
-pub(crate) type Parts = (
-    Session,
-    Fenced,
-    (Vec<Pair>, usize),
-    Fencing,
-    (Layout, Option<WarmSource>),
-    Vec<Pair>,
-);
+pub(crate) struct Parts {
+    pub(crate) session: Session,
+    pub(crate) fenced: Fenced,
+    pub(crate) recorded: Vec<Pair>,
+    pub(crate) late: usize,
+    pub(crate) fencing: Fencing,
+    pub(crate) layout: Layout,
+    pub(crate) warm: Option<WarmSource>,
+    pub(crate) ended: Vec<Pair>,
+}
 
 /// A restart that reached FB, or a takeover that reached its admission capability: the session of its acknowledged
 /// bump or CAS, the fencing-boundary value, the recorded pairs of the volume record the sequence judged, the fencing
@@ -529,14 +534,16 @@ impl Restarted {
     }
 
     pub(crate) fn into_parts(self) -> Parts {
-        (
-            self.session,
-            self.fenced,
-            (self.recorded, self.late),
-            self.fencing,
-            (self.layout, self.warm),
-            self.ended,
-        )
+        Parts {
+            session: self.session,
+            fenced: self.fenced,
+            recorded: self.recorded,
+            late: self.late,
+            fencing: self.fencing,
+            layout: self.layout,
+            warm: self.warm,
+            ended: self.ended,
+        }
     }
 
     /// The layout of the volume record the sequence judged, which the tenure's attach binds.
@@ -868,6 +875,7 @@ impl Restart<'_> {
         if record.attempts == 0 {
             return Err(Check::Fresh);
         }
+        record.within_limit().map_err(Check::PastLimit)?;
         Ok((shard, volume.value().clone()))
     }
 
@@ -986,15 +994,20 @@ impl Restart<'_> {
             if tests::planted(tests::Plant::NoLineage) {
                 return Err(Check::RecordedHolder);
             }
-            return LineagePreempt::resolve_counted(
+            let preempt = LineagePreempt::resolve_counted(
                 report,
                 &census,
                 volume.recorded_beside(self.holder.host),
                 own,
                 &self.bounds,
             )
-            .map(Some)
-            .map_err(|_| Check::RecordedHolder);
+            .map_err(|_| Check::RecordedHolder)?;
+            let named = preempt.preempted();
+            let holder = volume.pairs.iter().find(|held| held.pair.key == named);
+            return match holder.is_some_and(|held| volume.preemptable(held)) {
+                true => Ok(Some(preempt)),
+                false => Err(Check::RecordedHolder),
+            };
         }
         if crate::storage::unheld_among_recorded(report, &census, own, &self.bounds) {
             return Err(Check::Unheld);
@@ -1281,6 +1294,7 @@ pub(crate) fn disposition(check: &Check) -> Disposition {
         | Check::Deposed
         | Check::Fresh
         | Check::Reach(_)
+        | Check::PastLimit(_)
         | Check::SuffixOnly
         | Check::Named
         | Check::Local(_) => Disposition::Neither,
