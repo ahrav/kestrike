@@ -715,7 +715,7 @@ fn dark_start(scene: &Scripted, plant: Option<Plant>) -> Runtime {
     (scene.start(config(), None, plant)).expect("the start returned with no owner reachable")
 }
 
-/// Record `b-start-needs-no-owner-and-runs-once`: with no owner reachable the start returns behind the bring-up's sixteen stages, a request ends `OwnerUnavailable`, and the stop releases every stage in order behind the port's proven stop.
+/// Record `b-start-needs-no-owner-and-runs-once`: with no owner reachable the start returns behind the bring-up's sixteen stages, a request ends `OwnerUnavailable`, and the stop releases every stage in order behind the port's proven stop. The runtime of this start, the production one, reads its endpoint's one row behind the completion and behind the stop, which rejects a start that reserves no row for its endpoint.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -750,11 +750,25 @@ fn a_start_returns_with_no_owner_reachable_and_its_request_ends_owner_unavailabl
         counters.fetch.is_some(),
         "a turn finished and left its report"
     );
+    // The production start reserved the rows' storage: the turn that decided the completion reported its one row ahead of it.
+    let row = one_row(&handle);
+    assert_eq!((row.slot, row.admitted, row.fault), (0, false, None));
+    assert_eq!(
+        (row.session.activations, row.session.active),
+        (0, None),
+        "no owner answered"
+    );
     let report = runtime.stop();
     assert_eq!(report.outcome, Some(Outcome::Stopped));
     let release = report.release.expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
     assert_eq!(handle.lend().unwrap_err().cause, Refusal::Stopped);
+    let behind = one_row(&handle);
+    assert_eq!(
+        (behind.slot, behind.session.active),
+        (0, None),
+        "the row stays readable behind the stop"
+    );
     assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
 }
 
@@ -1971,6 +1985,32 @@ fn a_runtime_whose_owner_is_silent_reads_its_one_row_with_no_session() {
     );
     assert_eq!(gate.readies.load(Ordering::SeqCst), 0);
     assert_eq!(handle.counters().strangers, 0);
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// A row holds the turn that changed it. The owner takes no turn until the polling thread waits at the shut gate; then the thread is let through one turn at a time until its transport hands in the owner's READY, and the row is read directly behind that turn, with no turn between: it reads admitted, active and under the declared shard.
+///
+/// The case rejects a polling side that hands the report its rows where the driver's word reads false in place of true, which writes the READY's row in the idle turn behind it, and one that reads the rows ahead of the turn's polls. It does not reject a word asked ahead of the driver's turn: the turn ahead of the READY's took the CHALLENGE and so set the word.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_row_reads_the_owner_s_ready_directly_behind_the_turn_that_took_it() {
+    let gate: Arc<Gate> = Arc::default();
+    gate.silent.store(true, Ordering::SeqCst);
+    let runtime = link_start(link_config(), None, &gate, Custody::Lent).expect("the link starts");
+    gate.passed(2);
+    let _shut = gate.stall();
+    gate.silent.store(false, Ordering::SeqCst);
+    let began = Instant::now();
+    while gate.readies.load(Ordering::SeqCst) == 0 {
+        assert!(began.elapsed() < PROMPT, "the owner's READY comes in");
+        gate.step();
+    }
+    // The polling thread waits at the shut gate behind the turn whose receive handed in the READY.
+    admitted_row(&runtime.handle(), gate.readies.load(Ordering::SeqCst));
+    gate.open();
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 

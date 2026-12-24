@@ -761,7 +761,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
     drop(lent);
 }
 
-/// One endpoint's row whose every value follows from `seed` and differs from the same value of a row of another seed: the slot, the admission, the fault, the count of activating READYs and the active session's nonce, shard and tenure. A row copied into another's place, and a row that lost a value, shows by any of them.
+/// One endpoint's row whose every value follows from `seed`: the slot, the fault, the count of activating READYs and the active session's nonce, shard and tenure each differ from the same value of a row of another seed, and the admission differs between an odd seed and an even one. A row copied into another's place, and a row that lost a value, shows by one of them.
 fn row(seed: u8) -> PeerRow {
     let number = u32::from(seed);
     let active = ActiveSession {
@@ -803,9 +803,9 @@ fn three_endpoints() -> Arc<Shell> {
     Shell::new(Table::new(1, LIMITS), 3)
 }
 
-/// A read of the rows copies the last report's rows, in endpoint order, into a slice that holds them all, and nothing into a shorter one. Ahead of the first report the call returns 0 and leaves the slice as it stood. Behind a report of three rows a slice of three holds them in order, a slice of four holds them with its fourth row as it stood, and a slice of two and one of no row are left as they stood while the call still returns 3. A second report replaces every row.
+/// A read of the rows copies the last report's rows, in endpoint order, into a slice that holds them all, and nothing into a shorter one. Ahead of the first report the call returns 0 and leaves the slice as it stood. Behind a report of three rows a slice of three holds them in order, a slice of four holds them with its fourth row as it stood, and a slice of two and one of no row are left as they stood while the call still returns 3. A second report replaces every row. No read leaves a note for the polling thread.
 ///
-/// The case rejects a copy of a prefix into a short slice, a write in another order, rows appended to an earlier report's, and a read that answers the room of the storage in place of the rows a report wrote.
+/// The case rejects a copy of a prefix into a short slice, a write in another order, rows appended to an earlier report's, a read that answers the room of the storage in place of the rows a report wrote, and a read that leaves the note a call of the counters leaves, which would ask the polling thread a read of the port.
 #[test]
 fn a_read_of_the_rows_copies_the_last_report_s_rows_in_endpoint_order_or_none() {
     let shell = three_endpoints();
@@ -831,6 +831,7 @@ fn a_read_of_the_rows_copies_the_last_report_s_rows_in_endpoint_order_or_none() 
     shell.report(quiet(), Some(&mut [row(4), row(5), row(6)].into_iter()), 0);
     assert_eq!(handle.peers(&mut read[..3]), 3);
     assert_eq!(read, [row(4), row(5), row(6), stood]);
+    assert!(!shell.take_note(), "a read of the rows left a note");
 }
 
 /// Neither a turn's report nor a read of the rows allocates: the rows stand in the storage the shell was made with. The case counts this thread's allocations around two reports and a read, behind one allocation of its own that shows the counter counts. The reports hand the shell one row more than it was made for, which a write that grew the storage would take with an allocation; the read then finds the three rows the storage holds.
