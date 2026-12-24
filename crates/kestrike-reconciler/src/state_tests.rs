@@ -248,6 +248,35 @@ fn a_spawn_that_waits_for_another_spawn_s_end_notes_its_wait_ahead_of_it() {
     );
 }
 
+/// Each child of the library's test process starts at the one `Command::spawn` of [`spawned_noting`]. The case
+/// reads each file of the crate's `src/` whose name marks it as test code, `fixture.rs` and each `*_tests.rs`,
+/// and counts three calls that start a `Command`. A start spelled another way, a file under another name and a
+/// case that takes a lock with no [`Counted`] are not seen.
+#[test]
+fn the_library_s_test_sources_start_a_child_at_the_guard_s_spawn_alone() {
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut starts = Vec::new();
+    for entry in fs::read_dir(&sources).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name != "fixture.rs" && !name.ends_with("_tests.rs") {
+            continue;
+        }
+        let text = fs::read_to_string(sources.join(&name)).unwrap();
+        for call in ["spawn", "output", "status"] {
+            let count = text.matches(&format!(".{call}()")).count();
+            if count > 0 {
+                starts.push((name.clone(), call, count));
+            }
+        }
+    }
+    starts.sort();
+    assert_eq!(
+        starts,
+        [("state_tests.rs".to_owned(), "spawn", 1)],
+        "left: each test source of the crate that holds a call that starts a `Command`, with the call and its count"
+    );
+}
+
 #[test]
 fn init_records_the_empty_watermark_once() {
     let scratch = Counted::new("init");
