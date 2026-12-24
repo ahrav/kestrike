@@ -2742,7 +2742,7 @@
    "document": "crates/kestrike/src/bind/wc.rs",
    "region": [{"flat": true}],
    "count": {"impl WcManifest {": 1,
-             ".custom_flags(libc::O_NOFOLLOW) .open(path) .map_err(failed(ManifestStep::Open))?; let meta = file.metadata().map_err(failed(ManifestStep::Fstat))?; if meta.mode() & 0o022 != 0 { return Err(WcError::Manifest(\"mode\")); } if meta.uid() != 0 { return Err(WcError::Manifest(\"owner\")); }": 1}},
+             "let mut file = super::held_directory::HeldDirectory::regular_at(path, false) .map_err(failed(ManifestStep::Open))?; let kind = super::binder::file_system_type(file.as_fd()).map_err(failed(ManifestStep::Fstatfs))?; if !super::local_fs::local(kind) { return Err(WcError::Manifest(\"file system\")); } let meta = file.metadata().map_err(failed(ManifestStep::Fstat))?; if meta.mode() & 0o022 != 0 { return Err(WcError::Manifest(\"mode\")); } if meta.uid() != 0 { return Err(WcError::Manifest(\"owner\")); }": 1}},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "3", "field": "Expected invariant"}],
