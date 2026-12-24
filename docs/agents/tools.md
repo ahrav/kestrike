@@ -2243,7 +2243,10 @@ judged with its own list, whatever the head's list holds. Each is also held to i
 row of the commit's list that the parent's list lacks is the fault
 `the port list holds a row that the first parent's list lacks`, where each occurrence in the parent's
 list matches one in the commit's, unless the parent's tree holds the row's line as a starting line at
-the row's path, which admits one row for each such line. To tell, the tool reads of the parent the
+the row's path, which admits one row for each such line that no row of the parent's list stands
+for: of one path and line the commit's list holds as many rows as the parent's list, or as many as
+the parent's tree holds such lines where that is more, and not the sum of the two. To tell, the
+tool reads of the parent the
 file at the row's path, by the reading it was built with, and no other file: for a commit whose list
 gains no row it asks nothing more of the parent than its port list and the shell files below, so a
 file of the parent that the tool cannot hold keeps no such commit from its verdict. So the list only
@@ -2265,7 +2268,10 @@ whether the parent holds a shell file. Git is asked for the port list and for th
 paths alone, and a path that ends in `.sh` tells a shell file with no byte of it read. No Rust
 source of such a parent is scanned, no line check runs on it and no file of it but the port list is
 held whole, so a file of such a parent that the comparison does not read keeps no commit of the
-range from its verdict. A
+range from its verdict. These sentences hold for a commit whose list gains no row. For a commit
+whose list holds a row that its first parent's list lacks, the tool reads one file more of that
+parent, in the range or outside it: the file at the row's path, whole and by the rule, a Rust source
+where the path names one, as the sentences above on a row that enters state. A
 commit that a merge brings in behind its second parent is outside the range. Two kinds of change get no run of the step: a
 pull request from a fork, which the job's condition leaves out, and a push to `main` whose run GitHub
 replaces while it waits behind a running one of the workflow's concurrency group; the run of the later
