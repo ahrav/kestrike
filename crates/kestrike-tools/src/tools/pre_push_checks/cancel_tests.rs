@@ -964,8 +964,11 @@ fn a_kept_leader_stays_unreaped_until_the_probe_of_its_group() {
     let _serial = serial();
     let waitable = |leader: &Child| super::ended(leader).map_err(|error| error.raw_os_error());
     let (mut passed, mut failed) = (leader("exit 0"), leader("exit 3"));
-    assert!(matches!(super::kept(&mut passed), Ok(true)));
-    assert!(matches!(super::kept(&mut failed), Ok(false)));
+    let reads = Cell::new(0);
+    let read = || reads.set(reads.get() + 1);
+    assert!(matches!(super::kept(&mut passed, read), Ok(true)));
+    assert!(reads.get() > 0, "the wait reads the leader's output");
+    assert!(matches!(super::kept(&mut failed, || ()), Ok(false)));
     let mut running = leader("exec sleep 600");
     let readings = Cell::new(0);
     let pauses = RefCell::new(Vec::new());

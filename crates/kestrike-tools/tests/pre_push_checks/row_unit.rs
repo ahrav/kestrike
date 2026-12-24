@@ -639,7 +639,7 @@ fn a_signal_while_the_row_s_cargo_runs_ends_its_group_and_unlocks() {
 }
 
 #[test]
-fn a_signal_while_the_row_s_cargo_runs_replays_the_output_the_row_captured() {
+fn a_signal_while_the_row_s_cargo_runs_leaves_the_row_s_output_on_standard_output() {
     let mut fx = Fixture::new();
     fx.set("STUB_HOLD", "1");
     let (held, _) = row(&fx);

@@ -5,9 +5,11 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+use super::file_size::{ROOM, started};
 use super::push::{ADMIT, Fixture, ZERO};
 #[cfg(target_os = "linux")]
-use super::push::{directory, masked};
+use super::push::{directory, finished, masked, spawn_with_input};
 use super::sent::tracks_an_unrelated_root;
 
 pub const CONTRACT_CHECK: &str = "chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
@@ -507,7 +509,7 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_cargo_row_replays_its_report_and_its_refusal_names_the_failed_cases() {
+fn a_cargo_row_s_report_reaches_standard_output_and_its_refusal_names_the_failed_cases() {
     let fx = Fixture::new();
     let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
     fx.commit(&[("tla/Lifecycle.cfg", "b\n")]);
@@ -553,18 +555,58 @@ fn a_cargo_row_replays_its_report_and_its_refusal_names_the_failed_cases() {
         assert_eq!(run.failures(), failed, "{}", run.stderr);
         assert_eq!(run.code, Some(i32::from(cases.is_some())), "{}", run.stderr);
     }
-    let tracked = fx.commit(&[(".pre-push-output", "the tip's own file\n")]);
-    fx.clear();
-    let run = fx.push(&[(&tracked, &held)]);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(cargo_runs(&fx), Vec::<String>::new());
-    assert_eq!(ended(&run.stderr, &tracked), 0, "{}", run.stderr);
-    let last = run.stderr.lines().last().unwrap_or_default();
-    assert!(
-        last.starts_with(&format!("pre-push-checks: {TLA_CHECK_RUN}: File exists")),
-        "{}",
-        run.stderr
-    );
+}
+
+/// The paired rows capture into `.pre-push-output` of their worktree. The TLC row runs at a tip
+/// whose tree holds that name, and its own exit decides the push.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plain_cargo_row_runs_at_a_tip_that_tracks_the_paired_rows_capture_name() {
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let output = "running 1 test\ntest tla_check::passes ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.02s\n";
+    let tracked = fx.commit(&[
+        ("tla/Lifecycle.cfg", "b\n"),
+        (".pre-push-output", "the tip's own file\n"),
+        ("row-output", output),
+    ]);
+    for code in [0, 101] {
+        fx.clear();
+        let run = fx.push_with(&[(&tracked, &held)], &[("cargo", code)]);
+        assert_eq!(run.code, Some(i32::from(code != 0)), "{}", run.stderr);
+        assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+        assert_eq!(run.stdout, output, "{}", run.stderr);
+        assert_eq!(
+            run.failures().len(),
+            usize::from(code != 0),
+            "{}",
+            run.stderr
+        );
+        assert_eq!(ended(&run.stderr, &tracked), 1, "{}", run.stderr);
+    }
+}
+
+/// Each check inherits the tool's soft file size limit of `ROOM` bytes. The TLC row prints more
+/// than that and exits 0: the push passes and standard output holds every byte.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plain_cargo_row_that_prints_past_the_soft_file_size_limit_passes() {
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let line = "test tla_check::passes ... ok\n";
+    let limit = usize::try_from(ROOM).expect("the limit fits usize");
+    let part = line.repeat(limit / 2 / line.len() + 1);
+    let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n"), ("row-output", &part)]);
+    let mut command = fx.tool();
+    command.env("STUB_PRINTS", "2");
+    started(&mut command, libc::SIG_DFL, Some(ROOM));
+    let input = Fixture::input(&[(&tip, &held)]);
+    let run = finished(spawn_with_input(&mut command, input));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+    assert!(part.len() < limit && 2 * part.len() > limit);
+    assert!(run.stdout == part.repeat(2), "{} bytes", run.stdout.len());
+    assert_eq!(run.failures(), Vec::<&str>::new(), "{}", run.stderr);
 }
 
 /// `root_reads` pushes `tip` over `base` and checks the exit status against `code`. It returns the

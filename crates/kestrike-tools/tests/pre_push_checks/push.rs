@@ -312,7 +312,7 @@ if [ -n "${STUB_BUILT-}" ]; then
   while [ "$(ls "$STUB_LOG".unit.* 2>/dev/null | wc -l)" -lt 2 ] && [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done
   printf '%s %s\n' "$own" "$(cat "$STUB_BUILT")" >> "$STUB_LOG.units"
 fi
-if [ -f row-output ]; then cat row-output; fi
+if [ -f row-output ]; then n=0; while [ "$n" -lt "${STUB_PRINTS:-1}" ]; do cat row-output || exit 98; n=$((n + 1)); done; fi
 if [ "${STUB_HOLD-}" = fifo ]; then
   mkfifo "$STUB_LOG.fifo" && printf '%s\n' "$$" > "$STUB_LOG.leader.tmp" && mv "$STUB_LOG.leader.tmp" "$STUB_LOG.leader"
   read -r held < "$STUB_LOG.fifo"

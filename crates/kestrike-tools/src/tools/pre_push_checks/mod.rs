@@ -118,6 +118,7 @@
 mod cancel;
 mod clock;
 mod lock;
+mod piped;
 mod place;
 mod selected;
 mod worktree;

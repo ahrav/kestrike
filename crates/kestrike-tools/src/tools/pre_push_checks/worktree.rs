@@ -67,7 +67,7 @@
 //! `.git/worktrees` directory that holds only its `locked` file; Git lists no such worktree, the removal
 //! names a tree Git does not know, and the entry stays.
 
-use std::cell::{Cell, LazyCell};
+use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::ffi::{CStr, CString};
@@ -96,6 +96,7 @@ use crate::text::{Text, strip_str};
 use super::cancel::{self, Lingering, Unwaited};
 use super::clock::{Monotonic, took};
 use super::lock::{self, Held, Unheld};
+use super::piped::Piped;
 use super::place::{self, Place};
 use super::{Exit, NAME, fail, failed, say, selected, shown};
 
@@ -623,7 +624,8 @@ fn checks_in(
             continue;
         }
         let paired = matches!(check, Check::Contract | Check::Judges);
-        let output = (paired || row.tools_target)
+        let mut piped = None;
+        let output = paired
             .then(|| comparison::capture(tree))
             .transpose()
             .map_err(|error| Ended::Fault(format!("{command}: {error}")))?;
@@ -693,6 +695,12 @@ fn checks_in(
                 started.env_clear();
                 crate::environ::give(&mut started, environ);
                 set(&mut started).map_err(|error| Ended::Fault(format!("{command}: {error}")))?;
+                if !paired {
+                    let (reader, writer) = Piped::new()
+                        .map_err(|error| Ended::Fault(format!("{command}: {error}")))?;
+                    started.stdout(writer);
+                    piped = Some(RefCell::new(reader));
+                }
                 started
                     .env("CARGO_TARGET_DIR", place.build())
                     .env("CARGO_BUILD_BUILD_DIR", place.build())
@@ -702,35 +710,31 @@ fn checks_in(
                     .spawn(started, true)
                     .map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
                 let locked = place.build().join(LOCK);
-                if paired {
-                    tracked(&mut unit.groups, leader, locked, cancel::kept_comparison).map(Some)
-                } else {
-                    tracked(&mut unit.groups, leader, locked, cancel::kept)
-                        .map(|passed| Some(i32::from(!passed)))
+                match &piped {
+                    None => {
+                        tracked(&mut unit.groups, leader, locked, cancel::kept_comparison).map(Some)
+                    }
+                    Some(piped) => {
+                        let read = || piped.borrow_mut().pass();
+                        let wait = |leader: &mut Child| cancel::kept(leader, read);
+                        let passed = tracked(&mut unit.groups, leader, locked, wait);
+                        piped.borrow_mut().pass();
+                        passed.map(|passed| Some(i32::from(!passed)))
+                    }
                 }
             }
         };
-        let code = match code {
-            Ok(code) => code,
-            Err(unwaited) => {
-                if !paired
-                    && let Some(file) = output
-                    && let Ok(text) = comparison::text(file)
-                {
-                    let _ = super::said(io::stdout().as_fd(), &text);
-                }
-                return Err(ended(program, unwaited));
-            }
-        };
+        let code = code.map_err(|unwaited| ended(program, unwaited))?;
+        let piped = piped.map(RefCell::into_inner);
         let line = format!("pre-push: {}: {}", short(tip), took(&command, &clock));
         if paired {
             say(&line).map_err(Ended::Stream)?;
         } else {
             pending = Some(line);
         }
-        let read = output.map(comparison::text);
-        if let Some(read) = read.as_ref().filter(|_| paired) {
+        if let Some(file) = output {
             let held = failures.len();
+            let read = comparison::text(file);
             let report = read
                 .as_ref()
                 .map_err(String::clone)
@@ -778,25 +782,21 @@ fn checks_in(
             }
             if failures.len() > held
                 && !listed
-                && let Ok(text) = read
+                && let Ok(text) = &read
             {
                 super::said(io::stdout().as_fd(), text).map_err(Ended::Stream)?;
             }
             continue;
         }
-        if let Some(Ok(text)) = &read {
-            super::said(io::stdout().as_fd(), text).map_err(Ended::Stream)?;
+        if let Some(piped) = &piped {
+            piped.sent().map_err(Ended::Stream)?;
         }
         if code != Some(0) {
             let mut failure = command;
-            if let Some(read) = read {
+            if let Some(piped) = piped {
                 let by = selected::clause(plan, tip, *check, None);
                 cancel::check().map_err(Ended::Cancelled)?;
-                let cases = read.map_or_else(
-                    |error| format!("its output was not read: {error}"),
-                    |text| comparison::failed(&text),
-                );
-                failure = format!("{failure}: {by}; {cases}");
+                failure = format!("{failure}: {by}; {}", piped.failed());
             }
             failures.push(match advice(*check) {
                 Some(advice) => format!("{failure}: {advice}"),

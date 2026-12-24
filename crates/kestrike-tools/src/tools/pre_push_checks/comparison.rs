@@ -23,29 +23,6 @@ use crate::hook::Check;
 use crate::selector::{READ_BYTES, parse_summaries};
 use crate::text::Text;
 
-use super::super::selected::{listed, plain};
-
-const NAMED_CASES: usize = 3;
-
-pub(super) fn failed(data: &str) -> String {
-    let summaries = match parse_summaries(&Text::from(data)) {
-        Ok(summaries) => summaries,
-        Err(error) => return format!("its output is no libtest report: {error}"),
-    };
-    let names: Vec<String> = summaries
-        .iter()
-        .flat_map(|(_, summary)| summary.failed_names())
-        .map(|name| plain(name))
-        .collect();
-    if !names.is_empty() {
-        format!("failed: {}", listed(&names, NAMED_CASES))
-    } else if summaries.iter().all(|(_, summary)| summary.lines() == 0) {
-        "its output holds no test summary".to_owned()
-    } else {
-        "its output names no failed case".to_owned()
-    }
-}
-
 pub(super) fn capture(tree: &Path) -> io::Result<File> {
     let path = tree.join(".pre-push-output");
     let file = OpenOptions::new()
@@ -375,35 +352,6 @@ mod tests {
 
     const INCOMPLETE: &str = "incomplete case results or unexpected cargo exit Some(101)";
     const DISAGREE: &str = "case names disagree with the summary";
-
-    #[test]
-    fn a_row_s_output_names_its_failed_cases_or_what_the_text_lacks() {
-        let two = "running 3 tests\ntest a ... FAILED\ntest b ... ok\ntest c ... FAILED\ntest result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
-        assert_eq!(failed(two), "failed: a, c");
-        let second = two.replace("test a", "test d").replace("test c", "test e");
-        assert_eq!(
-            failed(&format!("{two}\n{second}")),
-            "failed: a, c, d and 1 more"
-        );
-        assert_eq!(failed(&slow()), "failed: a::broken");
-        assert_eq!(
-            failed("test a ... FAILED\n"),
-            "failed: a",
-            "a name stands without a summary"
-        );
-        assert_eq!(
-            failed("running 1 test\n"),
-            "its output holds no test summary"
-        );
-        assert_eq!(failed(""), "its output holds no test summary");
-        let passed = "running 1 test\ntest b ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
-        assert_eq!(failed(passed), "its output names no failed case");
-        assert_eq!(
-            failed("running 1 test\nKilled\n"),
-            "its output is no libtest report: cancel or timeout marker: 'Killed'"
-        );
-        assert_eq!(failed("test a\u{7}b ... FAILED\n"), "failed: 'a\\x07b'");
-    }
 
     #[test]
     fn findings_keep_the_row_rule_and_complete_message_and_refuse_duplicates() {
