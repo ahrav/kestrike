@@ -10,7 +10,8 @@ row's `runbook` is the `id` of an index entry. A paging alarm is a row with
 
 Read [the header and step contract](#header-and-step-contract) before you write
 or change a runbook. Read [the rules every runbook follows](#rules-every-runbook-follows)
-before you execute one.
+before you execute one. With a host and no page or planned action in hand, start at
+[reading a host you were just given](#reading-a-host-you-were-just-given).
 
 ## Kinds of runbook
 
@@ -97,9 +98,17 @@ Each step is a heading `### Step N: <name>` followed by these fields:
 - **Rollback or roll-forward**: how the step is undone, or why it cannot be.
 - **Evidence**: what to record.
 
-Effect classes: READ-ONLY reads state and changes nothing. REVERSIBLE changes
+Effect classes: READ-ONLY reads state and changes no state of the system; where such a step
+saves what it read, its Evidence row names the new private file. REVERSIBLE changes
 state that a later step or a second run can return. IRREVERSIBLE changes state
 that nothing returns, such as a released replacement or a deleted volume.
+
+A REVERSIBLE or IRREVERSIBLE step is an acting step, and its one Effect holds for
+all its lines. **In the Action and the Deviation of an acting step, a line marked
+"Read:" changes nothing, also when it is run alone.** A line there with no mark
+counts as an act, and a line that makes a private copy, takes a lock or creates a
+file carries no mark. The fields Target proof, Expected invariant and Evidence hold
+observations by their definition, so their lines take no mark.
 
 ## Rehearsal
 
@@ -452,6 +461,42 @@ names the member at fault as a path from the index's top.
 ## Shared observations
 
 Procedures name these reads instead of repeating them.
+
+### Reading a host you were just given
+
+These reads change nothing on the host. Take them in this order where no page and
+no planned action names a runbook, as on a first day on a host or behind a shift
+change.
+
+1. **The control plane.** `systemctl status kestrike-reconciler`, then the first
+   command of [reading the reconciler status](#reading-the-reconciler-status) twice,
+   two tick periods apart: the service publishes where the second document's `tick`
+   is above the first's.
+   [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+   reads the rest.
+2. **The volume's driver.** As root, the first block of
+   [RB-bind-volume step 1](RB-bind-volume.md#step-1-read-the-volumes-type-and-name-the-controller-and-the-namespace)
+   with `{volume_id}`. A controller's line whose driver link ends in `/nvme`: the
+   volume is on the kernel's driver, and no bind stands on it. A line
+   `stop: no controller carries the serial`: the volume is not attached, or it is
+   bound already. That step's Deviation holds the two reads that tell which: the
+   addresses on `vfio-pci`, each with the count of the record's lines that name it,
+   and the record's type with the count of its lines that name the volume.
+3. **The store.** The commands of [reading a store record](#reading-a-store-record)
+   with the key `volume#{volume_id}`: the volume record's `shard:` line names the
+   shard. Then the same commands with `shard#<shard>`: `owner:` names the owner by
+   its fleet number.
+4. **The clock.** [The clock probe](#reading-the-clock-probe) is the read. Check 12.12
+   of [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)
+   states what a reader trusts on each architecture.
+5. **The programs that run.**
+   `ps -ww -C kestrike-bind,kestrike-client,kestrike-soak -o pid,user,lstart,args`
+   prints one line for each, and its heading alone where none runs.
+6. **The soak's receipt and the device's acceptance record.** No runbook holds a
+   read of either. A site keeps them where its operator file names the place,
+   `{soak_receipts}` for the receipts of its soak runs and `{acceptance_records}`
+   for the outputs of the device acceptance mode. Where the operator file names no
+   such place, ask `{escalation_owner}`.
 
 ### Reading the reconciler status
 
