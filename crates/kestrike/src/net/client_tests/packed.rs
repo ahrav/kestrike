@@ -1,5 +1,6 @@
 //! Packed GETs at the client over its test owner and a throttled transport: the GET frames one poll hands out leave
-//! as one block in the fewest datagrams of up to eight frames, every other frame keeps a datagram of its own, a
+//! as one block in the fewest datagrams of up to eight frames, the ACK frames it hands out next to each other leave
+//! packed in as few, every other frame keeps a datagram of its own, a
 //! transport that takes a prefix of the datagrams leaves exactly the frames of the rest due, a spent send sequence
 //! drops the frames it did not stage, and the fetch report counts GETs per datagram and the time from admission to
 //! each GET's first taken send. Assertions about what the client sent read literal lengths and parse each 192-byte
@@ -390,6 +391,45 @@ fn an_ack_or_cancel_handed_out_between_gets_follows_the_get_block() {
         [
             (384, vec![(Kind::Get, 8, 16), (Kind::Get, 2 << 48 | 9, 17)]),
             (192, vec![(Kind::Cancel, 1 << 48 | 1, 18)]),
+        ]
+    );
+}
+
+/// The ACK frames one poll hands out next to each other leave packed, as its GET frames do. Eight started requests at
+/// slots 0 to 7 each owe an ACK, and the poll that hands the eight out sends one datagram of eight ACK frames in slot
+/// order, each under the next session sequence, where a client that sent each ACK alone would send eight datagrams.
+/// The fetch report's GET counters stand still: they count GET datagrams alone. A CANCEL among the frames ends a run
+/// and leaves alone: with the request at slot 3 cancelled, the poll sends the ACKs of slots 0 to 2 as one datagram,
+/// the CANCEL as the next and the ACKs of slots 4 to 7 as a third.
+#[test]
+fn the_acks_of_one_poll_leave_packed_and_a_cancel_ends_a_run() {
+    let every = [0, 1, 2, 3, 4, 5, 6, 7];
+    let wire = |slot: u64| slot << 48 | slot;
+    let ack = |slot: u64, sequence: u64| (Kind::Ack, wire(slot), sequence);
+    let (pool, board) = (receive_pool(), releases());
+    let mut answered = eight_answered(&pool, &board, |end| end, &every);
+    for start in &answered.starts {
+        answered.net.borrow_mut().inject(0, start);
+    }
+    let before = counters(&answered.client);
+    assert_eq!(answered.client.poll(answered.now + 100).sent, 1);
+    assert_eq!(counters(&answered.client), before, "no GET datagram left");
+    let acks: Vec<_> = (0..8).map(|slot| ack(slot, 9 + slot)).collect();
+    assert_eq!(sent(&answered.net), [(8 * HEADER_LEN, acks)]);
+
+    let (pool, board) = (receive_pool(), releases());
+    let mut answered = eight_answered(&pool, &board, |end| end, &every);
+    for start in &answered.starts {
+        answered.net.borrow_mut().inject(0, start);
+    }
+    answered.client.cancel(answered.ids[3]);
+    assert_eq!(answered.client.poll(answered.now + 100).sent, 3);
+    assert_eq!(
+        sent(&answered.net),
+        [
+            (576, vec![ack(0, 9), ack(1, 10), ack(2, 11)]),
+            (192, vec![(Kind::Cancel, wire(3), 12)]),
+            (768, vec![ack(4, 13), ack(5, 14), ack(6, 15), ack(7, 16)]),
         ]
     );
 }

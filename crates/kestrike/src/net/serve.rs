@@ -70,7 +70,7 @@ pub struct ServeConfig {
     /// Capacity of each peer's reply ring, which queues refusals, cached-terminal replays, PUT replies, PARKED answers and the
     /// INVALIDATED acknowledgments the owner queues between polls, which occupy the ring when a receive step starts.
     /// A full ring drops the reply and counts it. One receive step of the owner, the part of a poll that handles one receive
-    /// call's datagrams, handles up to `OwnerConfig::batch * MAX_PACKED_GETS` GET frames. A peer's ring drops none of
+    /// call's datagrams, handles up to `OwnerConfig::batch * MAX_PACKED_GETS` GET or ACK frames. A peer's ring drops none of
     /// that step's replies when the step starts with the ring empty and `replies` is at least the replies that peer's
     /// frames in the step can draw: refusals, replays, PUT replies and one queued PARKED answer for each parked
     /// request, of which one peer may hold `FollowConfig::peer_followers`. Start does not check this.

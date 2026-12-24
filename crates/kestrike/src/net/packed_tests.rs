@@ -1,7 +1,8 @@
 //! Packed datagrams at the owner, driven by hand-built datagrams injected into one receive step: a datagram of 2 to
 //! `MAX_PACKED_GETS` GET frames back to back from a configured peer is handled as those frames delivered
 //! alone, in byte order, in the receiving poll. The shape is decided from the datagram's metadata, length and kind
-//! bytes; each frame meets the parse, its own tag and session admission, and a refused frame is dropped alone; one
+//! bytes; each frame meets the parse, its own tag and session admission, and a refused frame is dropped alone; a
+//! datagram of ACK frames alone takes the same path, and one that holds frames of two kinds takes the lone path; one
 //! receive step leaves the same serve, session and request state however its GET frames are cut into datagrams;
 //! each run of GET frames, lone or packed, forms the windows its length and the window capacity give, and no other
 //! frame joins one; one
@@ -186,6 +187,20 @@ fn a_ragged_length_a_mixed_kind_and_nine_frames_are_each_one_malformed_drop() {
     });
 }
 
+/// One datagram of a sealed frame for each of `kinds`, back to back from peer 0, each under a fresh sequence: a GET
+/// frame of key 1 at the wire slot of its place, and for every other kind the stale ACK of [`ack`] at that slot.
+fn sealed_kinds(scene: &mut Scene<'_, '_>, kinds: &[Kind]) -> Vec<u8> {
+    let mut datagram = Vec::new();
+    for (slot, kind) in kinds.iter().enumerate() {
+        let header = match kind {
+            Kind::Get => scene.get(0, request(slot as u16, 1), 1),
+            _ => ack(scene, 0, request(slot as u16, 9)),
+        };
+        datagram.extend(scene.sealed(0, &header, &[], |_| {}));
+    }
+    datagram
+}
+
 /// A chunk of another kind strictly inside a datagram of GET frames keeps the datagram off the packed path: a
 /// sealed ACK between two sealed GETs, and a sealed ACK third of four chunks, are each one `Malformed` drop that
 /// moves no frame account and changes no serve, session or request state. Every chunk is sealed under a fresh
@@ -194,19 +209,8 @@ fn a_ragged_length_a_mixed_kind_and_nine_frames_are_each_one_malformed_drop() {
 #[test]
 fn a_chunk_of_another_kind_inside_a_datagram_of_get_frames_is_one_malformed_drop() {
     windowed(8, 8, |mut scene| {
-        let sealed = |scene: &mut Scene<'_, '_>, kinds: &[Kind]| -> Vec<u8> {
-            let mut datagram = Vec::new();
-            for (slot, kind) in kinds.iter().enumerate() {
-                let header = match kind {
-                    Kind::Get => scene.get(0, request(slot as u16, 1), 1),
-                    _ => ack(scene, 0, request(slot as u16, 9)),
-                };
-                datagram.extend(scene.sealed(0, &header, &[], |_| {}));
-            }
-            datagram
-        };
-        let three = sealed(&mut scene, &[Kind::Get, Kind::Ack, Kind::Get]);
-        let four = sealed(&mut scene, &[Kind::Get, Kind::Get, Kind::Ack, Kind::Get]);
+        let three = sealed_kinds(&mut scene, &[Kind::Get, Kind::Ack, Kind::Get]);
+        let four = sealed_kinds(&mut scene, &[Kind::Get, Kind::Get, Kind::Ack, Kind::Get]);
         assert_eq!((three.len(), four.len()), (3 * 192, 4 * 192));
         for datagram in [&three, &four] {
             let kinds: Vec<u8> = datagram
@@ -227,6 +231,86 @@ fn a_chunk_of_another_kind_inside_a_datagram_of_get_frames_is_one_malformed_drop
         let (sessions, census) = (scene.owner.session_report(), scene.owner.census());
         scene.nets[0].borrow_mut().inject(1, &three);
         scene.nets[0].borrow_mut().inject(1, &four);
+        scene.polls(1);
+        let after = scene.owner.report();
+        assert_eq!(
+            moved(datagrams_of(&before), datagrams_of(&after)),
+            (2, 0, 2)
+        );
+        let malformed = DropReason::Malformed as usize;
+        assert_eq!(
+            after.dropped_by[malformed] - before.dropped_by[malformed],
+            2
+        );
+        assert_eq!(moved(frames(&before), frames(&after)), (0, 0, 0));
+        assert_eq!(scene.owner.serve_report(), serve);
+        assert_eq!(scene.owner.session_report(), sessions);
+        assert_eq!(scene.owner.census(), census);
+        assert!(scene.sent(0).is_empty());
+    });
+}
+
+/// A datagram of two to eight sealed ACK frames from a configured peer is one handled datagram, and each of its
+/// frames reaches the serve core as it does from a datagram of its own: the core counts each of these ACKs, which
+/// name a manifest no read of the owner's sent, as stale, and the session table refuses none. An owner that took GET
+/// frames alone in a packed datagram would drop the datagram whole as `Malformed`. A copy of the handled datagram
+/// is one handled datagram more whose frames the session's replay window each refuses as a duplicate, ahead of the
+/// serve core. No frame of another kind joins the ACK frames: an ACK frame ahead of a GET frame, and a GET frame
+/// between two ACK frames, are each one `Malformed` drop that moves no frame account and changes no serve, session
+/// or request state, where a shape test that read the first kind byte alone, or the first and the last, would admit
+/// the frames.
+#[test]
+fn a_datagram_of_ack_frames_is_handled_frame_by_frame_and_no_other_kind_joins_it() {
+    for count in [2, MAX_PACKED_GETS] {
+        windowed(8, 8, |mut scene| {
+            let datagram = sealed_kinds(&mut scene, &vec![Kind::Ack; count]);
+            assert_eq!(datagram.len(), count * HEADER_LEN);
+            let (before, serve) = (scene.owner.report(), scene.owner.serve_report());
+            let sessions = scene.owner.session_report();
+            scene.nets[0].borrow_mut().inject(1, &datagram);
+            scene.polls(1);
+            let after = scene.owner.report();
+            assert_eq!(
+                moved(datagrams_of(&before), datagrams_of(&after)),
+                (1, 1, 0),
+                "{count} ACK frames"
+            );
+            assert_eq!(moved(frames(&before), frames(&after)), (0, 0, 0));
+            assert_eq!(
+                scene.owner.serve_report().stale_acks - serve.stale_acks,
+                count as u64,
+                "each ACK frame reached the serve core"
+            );
+            assert_eq!(scene.owner.session_report(), sessions);
+            let (before, serve) = (scene.owner.report(), scene.owner.serve_report());
+            scene.nets[0].borrow_mut().inject(1, &datagram);
+            scene.polls(1);
+            let after = scene.owner.report();
+            assert_eq!(
+                moved(datagrams_of(&before), datagrams_of(&after)),
+                (1, 1, 0),
+                "a copy of {count} ACK frames"
+            );
+            let refused = DropReason::Session as usize;
+            assert_eq!(
+                after.packed_dropped_by[refused] - before.packed_dropped_by[refused],
+                count as u64
+            );
+            assert_eq!(
+                scene.owner.session_report().duplicate - sessions.duplicate,
+                count as u64
+            );
+            assert_eq!(scene.owner.serve_report(), serve);
+        });
+    }
+    windowed(8, 8, |mut scene| {
+        let two = sealed_kinds(&mut scene, &[Kind::Ack, Kind::Get]);
+        let three = sealed_kinds(&mut scene, &[Kind::Ack, Kind::Get, Kind::Ack]);
+        assert_eq!((two.len(), three.len()), (2 * 192, 3 * 192));
+        let (before, serve) = (scene.owner.report(), scene.owner.serve_report());
+        let (sessions, census) = (scene.owner.session_report(), scene.owner.census());
+        scene.nets[0].borrow_mut().inject(1, &two);
+        scene.nets[0].borrow_mut().inject(1, &three);
         scene.polls(1);
         let after = scene.owner.report();
         assert_eq!(

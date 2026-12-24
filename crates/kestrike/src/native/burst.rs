@@ -85,7 +85,12 @@
 //!   retry can overtake it on the path. When that flow differs from the flow
 //!   of the packed GET's own wire slot, the GET can also arrive ahead of the
 //!   CANCEL of that slot's previous request, and the owner refuses a GET
-//!   whose wire slot a request still holds. Packed datagrams whose first
+//!   whose wire slot a request still holds. An ACK packed behind another
+//!   request's ACK leaves on that request's flow as well, so a request's
+//!   later ACK or its CANCEL can overtake it on the path; the owner's
+//!   transfer core counts an ACK that lowers the base or the grant as stale
+//!   and changes nothing for it, and an ACK of a request that ended at most
+//!   replays that request's cached COMPLETE. Packed datagrams whose first
 //!   frames' wire slots are equal modulo the source-port count leave from one
 //!   source port.
 //! - An uncertain post ends admission. Each turn's reclaim services the

@@ -8,10 +8,10 @@
 //! Selectors read the end a message travels toward and its decoded header:
 //! kind, request, PUT serial or GET allocation, session epoch, fragment
 //! range and acknowledgement holes. A packed datagram, 2 to
-//! [`MAX_PACKED_GETS`] whole frames whose kind bytes say GET, is read by its
-//! first GET frame ([`frame_of`]): selectors, captures, the link's resend key
-//! and corruption see that frame, so a rule that selects by request misses a
-//! GET packed behind another. Containment judges that frame toward the owner,
+//! [`MAX_PACKED_GETS`] whole frames whose kind bytes all say GET or all say
+//! ACK, is read by its first frame ([`frame_of`]): selectors, captures, the
+//! link's resend key and corruption see that frame, so a rule that selects by
+//! request misses a GET or an ACK packed behind another. Containment judges that frame toward the owner,
 //! which handles a packed datagram frame by frame, and the whole datagram
 //! toward a client, which parses each datagram as one frame. Every field a rule sets, a later rule
 //! can set back. A rule's window keeps per-rule state, skipping its first matches
@@ -24,7 +24,7 @@
 //! header corruption the frame codec, tag corruption authentication, a GET
 //! body the body crc, a PUT body authentication (its tag covers the body),
 //! and truncation the datagram layer. Each class acts on a packed datagram's
-//! first frame as on a lone GET datagram of that frame's bytes. The unsupported class names no layer:
+//! first frame as on a lone datagram of that frame's bytes. The unsupported class names no layer:
 //! it is a containment control, excluded from witnesses.
 
 use crate::storage::Crc32c;
@@ -34,12 +34,13 @@ use super::datagram::{HEADER_LEN, MAX_PACKED_GETS, PeerId};
 use super::frame::{AUTHENTICATED_LEN, Direction, FrameError, Header, KIND_AT, Kind, parse};
 
 /// The bytes the rules read as `bytes`'s frame: the first frame of a packed datagram, 2 to [`MAX_PACKED_GETS`] whole
-/// 192-byte frames whose kind bytes say GET, and otherwise every byte.
+/// 192-byte frames whose kind bytes all say GET or all say ACK, and otherwise every byte.
 pub(crate) fn frame_of(bytes: &[u8]) -> &[u8] {
     let (frames, rest) = bytes.as_chunks::<HEADER_LEN>();
+    let all = |kind: Kind| frames.iter().all(|frame| frame[KIND_AT] == kind as u8);
     let packed = rest.is_empty()
         && (2..=MAX_PACKED_GETS).contains(&frames.len())
-        && frames.iter().all(|frame| frame[KIND_AT] == Kind::Get as u8);
+        && (all(Kind::Get) || all(Kind::Ack));
     if packed { &bytes[..HEADER_LEN] } else { bytes }
 }
 

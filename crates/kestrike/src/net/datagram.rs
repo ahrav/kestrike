@@ -39,12 +39,14 @@ pub const HEADER_LEN: usize = 192;
 /// The longest datagram either endpoint sends: a header and one whole fragment.
 pub const MAX_DATAGRAM: usize = HEADER_LEN + FRAGMENT_LEN as usize;
 
-/// The most GET frames one packed datagram carries: 2 to `MAX_PACKED_GETS` canonical GET frames back to back, each a
-/// 192-byte header with an empty body under its own session sequence and tag.
+/// The most frames one packed datagram carries: 2 to `MAX_PACKED_GETS` canonical frames back to back, each a
+/// 192-byte header with an empty body under its own session sequence and tag, and either every one a GET frame or
+/// every one an ACK frame.
 ///
-/// The value is part of the wire contract between builds: an owner accepts at least the largest pack any client
-/// build sends. An owner handles a packed datagram of up to this many frames frame by frame and drops a longer one
-/// whole, as malformed when it arrives untruncated from a configured peer.
+/// The value and the two shapes are part of the wire contract between builds: an owner accepts at least the largest
+/// pack of each shape any client build sends. An owner handles a packed datagram of up to this many frames frame by
+/// frame and drops a longer one, and one that holds frames of two kinds, whole, as malformed
+/// when it arrives untruncated from a configured peer.
 pub const MAX_PACKED_GETS: usize = 8;
 
 const _: () = assert!(MAX_PACKED_GETS >= 2 && MAX_PACKED_GETS * HEADER_LEN <= MAX_DATAGRAM);

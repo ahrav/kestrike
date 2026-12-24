@@ -178,7 +178,7 @@ pub(crate) struct Faults {
 }
 
 /// A datagram's resend key: the kind, session epoch, request, allocation, fragment index and offset of the header
-/// the rules decode from it, which for a packed datagram is its first GET frame's.
+/// the rules decode from it, which for a packed datagram is its first frame's.
 /// Each datagram that reaches the draws toward an end takes one of that direction's last [`MANIFEST`]`.captures`
 /// window slots at every setting, a dropped one included, and a datagram that decodes to no header takes an empty
 /// slot. A datagram is a resend when its key matches a key already in the window; a datagram with no decoded

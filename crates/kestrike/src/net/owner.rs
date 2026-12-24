@@ -8,10 +8,10 @@
 //!   exhaustion and close retire GET work before clearing namespace evidence.
 //!
 //! - GET reserves require positive `get_reserve` and `peer_get_reserve`, with `put.puts <= request_slots - get_reserve` and `put.peer_puts <= peer_requests - peer_get_reserve` validated by checked subtraction at start. PUTs count against both caps from admission until their records release, draining included. While every slot remains usable, a table-pressure refusal of a GET implies at least `get_reserve` live GET records, and a peer-share refusal implies at least `peer_get_reserve` GET records for that peer. Generation exhaustion retires a slot for good, reducing GET headroom by one, and the request census counts retired slots; a relaunch creates a fresh table. The reserves guarantee request-slot headroom alone: a GET admitted inside them still depends on its wire-slot binding, its generation and its lookup and read outcomes. Start provisions a read operation record and response buffers for every request slot the PUT cap leaves, `request_slots - put.puts`, which hold the GET reserve, and the serve core admits a GET only while the live GET records stand below the read-backed count, the lesser of the volume's read operation records and its response buffers over one read's, so every live GET's read has capacity and a GET past that count is refused `RequestPressure` whatever slots PUTs leave free. That count is one count over every peer's GET records: where `(peers - 1) * peer_requests + peer_get_reserve` passes it, the GETs of other peers can leave a peer fewer GETs than its reserve, and its GET is then refused with slots of its share free. A PUT's record starts no read and holds neither. Device-write and receive-pool limits apply independently; the PUT caps hold the reserves, and the request table's census counts every live and retired slot.
-//! - BOUNDED: [`start`](Owner::start) checks the bundle and charges every key, PUT grant, session, request, PUT, event and receive-window structure once; a refusal returns the whole bundle with the budget unchanged. Each [`poll`](Owner::poll) handles at most one receive batch of `batch` datagrams, one storage tick, `batch` sends, `follow.wake` parked-GET visits and at most one maintenance call funded with `maintain_work` steps, and the hit path allocates nothing. The receive step is the part of a poll that handles its one receive batch. It carries at most `batch * MAX_PACKED_GETS` GET frames, and the poll handles all of them under each datagram's one receive lease, shedding and buffering none. After a call that reports no more work, the maintenance stage rests until a turn's `now_us` reaches [`MAINTAIN_REST_US`] microseconds past that call's, so a caller passes advancing turn times; the events [`MAINTAIN_REST_US`] names end the rest, so the next turn's call sees the change.
+//! - BOUNDED: [`start`](Owner::start) checks the bundle and charges every key, PUT grant, session, request, PUT, event and receive-window structure once; a refusal returns the whole bundle with the budget unchanged. Each [`poll`](Owner::poll) handles at most one receive batch of `batch` datagrams, one storage tick, `batch` sends, `follow.wake` parked-GET visits and at most one maintenance call funded with `maintain_work` steps, and the hit path allocates nothing. The receive step is the part of a poll that handles its one receive batch. It carries at most `batch * MAX_PACKED_GETS` frames, GET or ACK frames where every datagram is a full packed one, and the poll handles all of them under each datagram's one receive lease, shedding and buffering none. After a call that reports no more work, the maintenance stage rests until a turn's `now_us` reaches [`MAINTAIN_REST_US`] microseconds past that call's, so a caller passes advancing turn times; the events [`MAINTAIN_REST_US`] names end the rest, so the next turn's call sees the change.
 //! - The bundle is coherent: the facade, the registration and the volume serve one storage, the read path admits a [`FragmentGeometry`], every request slot the PUT cap leaves has a read operation record, and the response pool holds two whole buffers, plus one for each command the volume reads ahead, for each of those slots. The integrator dedicates the read-response pool and the volume's read operation records to this owner, which start checks: no response buffer is borrowed and no read of the volume is live at that moment; under that condition, with the live GET records held to the read-backed count, a request's read is never short of its backing.
-//! - Every received frame is parsed with its datagram's truncation flag, authenticated under its peer's key, and admitted by the session table before any request state reads it. A packed datagram is 2 to [`MAX_PACKED_GETS`] canonical GET frames back to back, each under its own session sequence and tag. The owner takes the packed path for a leased datagram from a configured peer with a clear truncation flag whose length is 2 to [`MAX_PACKED_GETS`] whole 192-byte chunks and whose every chunk's kind byte says GET. That shape test reads the metadata, the length and the kind bytes alone, before any parse, and each chunk then goes as one frame to [`parse`], the check a lone datagram meets. Its frames are handled in byte order in the receiving poll, each to its end before the next, through the lone GET path: parse, the frame's own tag, session admission, the serve core and the read start. A frame that fails a check is dropped alone under the reason a lone datagram of the same bytes gets, and later frames continue. Every other datagram takes the path of a lone datagram, where the parse refuses whole an untruncated datagram from a configured peer whose first kind byte says GET and that holds more than [`MAX_PACKED_GETS`] frames, has a ragged length or has a later chunk of another kind.
-//! - Two accounts hold while no turn unwound. Every datagram the transport reports received is counted once: as handled, or as dropped under the one [`DropReason`] of the first check it failed on its kind's path, and [`OwnerReport::dropped`] moves with that reason's counter. A slot the transport counted and left empty, and every datagram it reports past the slots it was given, count as [`DropReason::Vacant`], so `received == handled + dropped`; a packed datagram counts as handled once it passes the shape test. Every frame of a packed datagram moves exactly one frame account: [`OwnerReport::get_frames`] when it reaches the serve core, or [`OwnerReport::packed_dropped_by`] under the reason of the first check it failed.
+//! - Every received frame is parsed with its datagram's truncation flag, authenticated under its peer's key, and admitted by the session table before any request state reads it. A packed datagram is 2 to [`MAX_PACKED_GETS`] canonical frames back to back, each under its own session sequence and tag: GET frames alone, or ACK frames alone. The owner takes the packed path for a leased datagram from a configured peer with a clear truncation flag whose length is 2 to [`MAX_PACKED_GETS`] whole 192-byte chunks and whose chunks' kind bytes all say GET or all say ACK. That shape test reads the metadata, the length and the kind bytes alone, before any parse, and each chunk then goes as one frame to [`parse`], the check a lone datagram meets. Its frames are handled in byte order in the receiving poll, each to its end before the next, through the path a lone datagram of its bytes takes: parse, the frame's own tag, session admission and the serve core, with the read start for a GET. A frame that fails a check is dropped alone under the reason a lone datagram of the same bytes gets, and later frames continue. Every other datagram takes the path of a lone datagram, where the parse refuses whole an untruncated datagram from a configured peer whose first kind byte says GET or ACK and that holds more than [`MAX_PACKED_GETS`] frames, has a ragged length or has a later chunk of another kind.
+//! - Two accounts hold while no turn unwound. Every datagram the transport reports received is counted once: as handled, or as dropped under the one [`DropReason`] of the first check it failed on its kind's path, and [`OwnerReport::dropped`] moves with that reason's counter. A slot the transport counted and left empty, and every datagram it reports past the slots it was given, count as [`DropReason::Vacant`], so `received == handled + dropped`; a packed datagram counts as handled once it passes the shape test. Every GET frame of a packed datagram moves exactly one frame account: [`OwnerReport::get_frames`] when it reaches the serve core, or [`OwnerReport::packed_dropped_by`] under the reason of the first check it failed. An ACK frame of a packed datagram moves [`OwnerReport::packed_dropped_by`] where a check refused it and no frame account where it reached the serve core, whose report counts it.
 //! - Receive windows: each frame of a receive step is a lone datagram or one frame of a packed datagram. Each has one ordinal, which ascends across the step, and its own key and tag slot in the window. When the turn reaches a frame outside a window, it takes the contiguous run of eligible GET frames from that frame, lone or packed and across datagram boundaries, at most `C = min(batch, BatchMax)` of them, with `BatchMax` zero when the storage has no index. An eligible GET is a frame of a packed datagram, or a leased datagram from a configured peer, that parses as a GET under its truncation flag; parsing checks the frame's structure and header CRC, and authentication runs when the frame is handled. A run of two or more is a window: the turn copies its keys and prepares their lookups, deriving each key's route once and hinting each search's first lines, then computes the tag under its peer's key of each frame whose principal is that peer's and whose key epoch is the ring's, up to four frames' hash chains interleaved, four while four frames remain and then the last three, two or one, while the hinted lines arrive, and stages the lookahead's first positions once the tags are done. A frame that fails those checks keeps no tag of its own, the other frames of its group hash two together or alone, and its authentication refuses it on the same checks before comparing a tag. Preparation only reads, hashes and hints; a frame's own handling takes any session, request, pin, credit, right, buffer or command it needs. Every frame of the window is handled at its own ordinal in receive order, so authentication, which compares the tag computed for the frame, session admission, request state, lookup, read start and refusal complete for one frame before the next begins. A GET looks up when the transfer core turns it into a read; its lookup starts from the route prepared for its ordinal when the prepared key equals its authenticated key, and validates and reserves as an unrouted lookup does. A run of one, a capacity below two, or a `lookup_work` below `AHEAD`, one lookup's guard bundle and hash charge, leaves its GETs on the scalar path with an empty lookahead. The first ineligible frame ends a run and a window ends at its capacity; the next run starts at the following frame, so a batch above `BatchMax`, or a packed datagram of more frames than `C`, can yield successive windows in one receive, each a run of two or more eligible frames, and a last frame without a neighbor takes the scalar path. Bare-frame pairing and the PUT DATA group stay indexed by receive slot, and the check that takes a pending PUT DATA group before a frame that would age it out runs before each frame with that frame's own sequence. Each frame's handling takes or replaces its own entry, so a handled window leaves the lookahead empty. A frame is parsed at most three times however runs form: at most once by a scan that started at an earlier frame, at most once by the scan that starts at it, and at most once when it is handled. A scan that starts at a frame of a packed datagram keeps each frame it parses from that datagram, and the handling of a kept frame reads it in place of a parse, so a frame of a packed datagram that parses is parsed once when the scan that reaches it first starts in its own datagram, and twice when the window of an earlier datagram holds it.
 //! - A GET completes its lookup before starting its read, and the read takes over the lookup's right through the volume's key read, which reserves no lease credit, so lookup protection ends before any wait or send. A lookup that proves the key missing joins the key's fill in progress within the follower caps, and the GET parks as the [`parked`](super::parked) module states until the turn's wake pass starts its read of the published version or ends it. Each read is bound to the request that started it; the read takes a further command only when the transfer core asks for one, a request that ends cancels its read, and a request's slot and peer share are released only once [`Volume::read_drained`] proves its read drained, every device reference to its chunks returned, and its ERROR, if any, was sent or cleared. Each turn drops the chunks whose last device reference returned before it releases drained requests and grants read commands, so a device's return alone lets a read continue and a request drain. A turn reaps only when the read-response pool counted a last-reference return since the previous reap, because a retained chunk a device reads becomes droppable only through such a return. The pass that cancels ended requests' reads runs only when a request ended since its last pass, the grant pass runs only on the first turn and after a read start that wants a command, an ACK, a chunk's delivery, a reap or a refused or merged grant, and the wake and detach pass runs only while a GET is parked and a parked GET is owed a visit, a check of its fill is under way or due, the read admission changed, or a PUT's fill departed; on any other turn each of the four passes costs a few counter or flag checks, whatever the number of live reads and parked GETs.
 //! - Lookup errors, read refusals and read statuses map to one fixed wire status each; a refusal that a correct owner never sees counts as a defect and answers `OwnerUnavailable`, and a lost volume closes admission for later GETs and PUT BEGINs; a turn that unwound refuses later GETs and PUT BEGINs `OwnerUnavailable` while every read keeps its custody, and the next turn, re-key or close first returns the receive leases it left unhandled and empties the lookahead.
@@ -2736,27 +2736,31 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         for at in 0..end {
             let here = ordinal;
             let meta = self.meta[at];
-            let packed = packed_gets(self.scratch[at].as_ref(), meta);
+            let packed = packed_frames(self.scratch[at].as_ref(), meta);
             ordinal += packed.map_or(1, |(frames, _)| frames);
             let mut early_tag = ahead.take();
-            // A packed datagram's frames are handled one by one, each to its end before the next, through the GET
+            // A packed datagram's frames are handled one by one, each to its end before the next, through the
             // path a lone datagram of the same bytes takes; a refused frame counts under its reason alone.
             if let Some((_, peer)) = packed {
-                // A tag settled ahead belongs to the later frame of a bare pair, an ACK or a PUT control frame,
-                // and a packed datagram's first kind byte says GET.
-                debug_assert!(early_tag.is_none());
                 let lease = self.scratch[at]
                     .take()
                     .expect("a packed datagram is leased");
                 self.tally(Ok(()));
                 let served = self.report.get_frames;
                 let (frames, _) = lease.bytes().as_chunks::<HEADER_LEN>();
+                // A packed datagram holds GET frames alone or ACK frames alone. A window takes GET frames, and a tag
+                // is settled ahead for an ACK frame: by the bare pair of the lone datagram before this one and this
+                // datagram's first frame, which that pair read through the first kind byte, or by a pair of this
+                // datagram's own frames.
+                let gets = frames.first().is_some_and(|frame| is_get(frame));
+                debug_assert!(early_tag.is_none() || !gets);
+                let mut settled = early_tag;
                 // The frame a window scan parsed each of this datagram's chunks to; that frame's handling reads it
                 // in place of a second parse.
                 let mut scanned = [None; MAX_PACKED_GETS];
                 for (frame, bytes) in frames.iter().enumerate() {
                     let ordinal = here + frame;
-                    if ordinal >= run.end {
+                    if gets && ordinal >= run.end {
                         let own = Own {
                             frames: &frames[frame..],
                             received: meta,
@@ -2769,6 +2773,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         .contains(&ordinal)
                         .then(|| self.window_entry(&run, ordinal));
                     let (prepared, tag) = entry.as_ref().map(|(p, t)| (p, *t)).unzip();
+                    let mut tag = tag.or(settled.take());
+                    // ADJACENT ACKS TAG IN PAIRS: two ACK frames of one packed datagram hash their chains together,
+                    // as two lone ACK datagrams next to each other do.
+                    if tag.is_none()
+                        && let Some(next) = frames.get(frame + 1)
+                        && let Some(tags) = self.pair_packed([bytes, next], peer)
+                    {
+                        tag = Some(tags[0]);
+                        settled = Some(tags[1]);
+                        #[cfg(test)]
+                        PAIRED_BARE.with(|count| count.set(count.get() + 2));
+                    }
                     let outcome = match scanned[frame] {
                         Some(frame) => self.take_frame(&frame, peer, prepared, tag, now_us),
                         None => self.accept(bytes, meta, prepared, tag, now_us),
@@ -2877,6 +2893,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let (first, peer_a) = input(at)?;
         let (second, peer_b) = input(at + 1)?;
         self.ring.tag_pair([peer_a, peer_b], [&first, &second])
+    }
+
+    /// The tags of two ACK frames that stand next to each other in one packed datagram from `peer`, from one computation of two chains, as [`pair_bare`](Self::pair_bare) gives them for two lone datagrams. `None` where either frame's kind byte says another kind or the ring admits either's principal and key epoch for no such peer, which leaves each frame's tag to its own handling.
+    fn pair_packed(
+        &self,
+        pair: [&[u8; HEADER_LEN]; 2],
+        peer: PeerId,
+    ) -> Option<[[u8; TAG_LEN]; 2]> {
+        if !pair.iter().all(|frame| is_ack(*frame)) {
+            return None;
+        }
+        let (ring, endpoint) = (&self.ring, self.config.endpoint);
+        let (first, _) = tag_input(ring, endpoint, pair[0].first_chunk()?, peer)?;
+        let (second, _) = tag_input(ring, endpoint, pair[1].first_chunk()?, peer)?;
+        ring.tag_pair([peer, peer], [&first, &second])
     }
 
     /// Prepares the window of eligible GET frames that starts at the frame
@@ -5317,6 +5348,12 @@ fn is_put_data(bytes: &[u8]) -> bool {
 fn is_get(bytes: &[u8]) -> bool {
     bytes.get(KIND_AT) == Some(&(Kind::Get as u8))
 }
+
+/// Whether the kind byte of `bytes` says ACK, the kind a client packs beside GET, in datagrams of its own; false for bytes that end before it.
+#[inline]
+fn is_ack(bytes: &[u8]) -> bool {
+    bytes.get(KIND_AT) == Some(&(Kind::Ack as u8))
+}
 type OwnershipReply = (Header, Option<super::ownership::Tenure>);
 
 /// The receive window's capacity `C = min(batch, BatchMax)`, `BatchMax` zero without an index, when `C >= 2` and `lookup_work >= AHEAD`; otherwise zero.
@@ -5345,12 +5382,12 @@ fn get_candidate<'l, 'm>(
 
 /// The number of 192-byte chunks of a datagram that has the packed shape and that datagram's peer, `None` for every
 /// other datagram. The shape
-/// is a leased datagram from a configured peer with a clear truncation flag, whose length is exactly `k` whole 192-byte frames for `k` from 2 to [`MAX_PACKED_GETS`], and whose every frame's kind
-/// byte says GET. The test reads the metadata, the length and the kind bytes alone, before any parse. `parse` refuses
-/// every datagram of that shape, because a GET frame declares an empty body, so the shape gives no datagram `parse`
+/// is a leased datagram from a configured peer with a clear truncation flag, whose length is exactly `k` whole 192-byte frames for `k` from 2 to [`MAX_PACKED_GETS`], and whose frames' kind
+/// bytes all say GET or all say ACK: a datagram that holds frames of two kinds, or of another kind, has no such shape. The test reads the metadata, the length and the kind bytes alone, before any parse. `parse` refuses
+/// every datagram of that shape, because a GET frame and an ACK frame each declare an empty body, so the shape gives no datagram `parse`
 /// accepts a second meaning.
 #[inline]
-fn packed_gets(lease: Option<&PacketLease<'_>>, meta: Received) -> Option<(usize, PeerId)> {
+fn packed_frames(lease: Option<&PacketLease<'_>>, meta: Received) -> Option<(usize, PeerId)> {
     let lease = lease?;
     // One frame's length is below the shape's two frames.
     if lease.len() == HEADER_LEN {
@@ -5361,7 +5398,7 @@ fn packed_gets(lease: Option<&PacketLease<'_>>, meta: Received) -> Option<(usize
     (!meta.truncated
         && rest.is_empty()
         && (2..=MAX_PACKED_GETS).contains(&frames.len())
-        && frames.iter().all(|frame| is_get(frame)))
+        && (frames.iter().all(|frame| is_get(frame)) || frames.iter().all(|frame| is_ack(frame))))
     .then_some((frames.len(), peer))
 }
 
@@ -5415,7 +5452,7 @@ fn window_frames<'l>(
         let lease = scratch[..end].get(slot)?;
         let received = meta[slot];
         let packed = *frames.get_or_insert_with(|| {
-            packed_gets(lease.as_ref(), received).map_or(0, |(frames, _)| frames)
+            packed_frames(lease.as_ref(), received).map_or(0, |(frames, _)| frames)
         });
         let bytes = if packed > 0 {
             let bytes = lease

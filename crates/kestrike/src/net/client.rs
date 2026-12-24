@@ -37,8 +37,8 @@ use super::fetch::{
     FragmentLease, Outcome, Releases, Terminal, Wanted,
 };
 use super::frame::{
-    Direction, Frame, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW, Status, encode, encode_with_body_crc,
-    mac_input_for, parse, seal,
+    Direction, Frame, Header, KIND_AT, Kind, MAX_SLOT_CAP, MAX_WINDOW, Status, encode,
+    encode_with_body_crc, mac_input_for, parse, seal,
 };
 use super::ownership::{OwnershipBody, Shard, Tenure};
 use super::packet::{PacketLease, PacketPool};
@@ -733,7 +733,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
 
     /// One bounded turn at `now_us`: GET deadlines, one receive batch, the shard-route check that ends the active session's requests once its route stops admitting its tenure, timers, then at most `batch` request frames staged together and handed to the transport in calls of up to 8 datagrams, ending the session's requests when its send sequence ran out, then the transport's device returns.
     ///
-    /// After a waiting HELLO or CONFIRM, the poll selects its frames in this order: the GET, ACK and CANCEL frames of the requests in request-table slot order from a cursor, wrapping, then PUT control frames, then PUT DATA frames. The frames leave in that order, except that each GET frame after the poll's first GET moves up behind it, and the poll's GET frames leave as packed GETs: datagrams of up to [`MAX_PACKED_GETS`] GET frames cut from the poll's first GET frame, each frame with its own session sequence and tag. Every other frame leaves in a datagram of its own, so a poll with fewer than two GET frames sends each frame in a datagram of its own, in the order it selected them. A packed datagram needs an owner that accepts packed datagrams: every owner this client can open a session with accepts them, and an owner that does not drops the datagram whole as `Malformed`, with no reply.
+    /// After a waiting HELLO or CONFIRM, the poll selects its frames in this order: the GET, ACK and CANCEL frames of the requests in request-table slot order from a cursor, wrapping, then PUT control frames, then PUT DATA frames. The frames leave in that order, except that each GET frame after the poll's first GET moves up behind it, and the poll's GET frames leave as packed GETs: datagrams of up to [`MAX_PACKED_GETS`] GET frames cut from the poll's first GET frame, each frame with its own session sequence and tag. The ACK frames that stand next to each other in that order leave packed as well, in datagrams of up to as many frames cut from the first of them: the ACK frames ahead of the first GET frame, and those behind the GET frames, up to a CANCEL or a PUT frame, which ends a run. A packed datagram holds GET frames alone or ACK frames alone. Every other frame leaves in a datagram of its own, and so does a GET or an ACK frame with no frame of its run beside it. A packed datagram needs an owner that accepts packed datagrams: every owner this client can open a session with accepts them, and an owner that does not drops the datagram whole as `Malformed`, with no reply.
     #[inline]
     pub fn poll(&mut self, now_us: u64) -> PollReport {
         let mut report = PollReport::default();
@@ -1146,17 +1146,14 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         }
         // Only the sealed prefix goes to the transport; every staged frame past the ones it took or lost stays due.
         let total = data + sealed;
-        // Where the datagram that starts at the poll's first frame ends: the GET block when it starts there.
-        let first = if block.contains(&0) {
-            block.end.min(MAX_PACKED_GETS)
-        } else {
-            1
-        };
+        // Where the datagram that starts at the poll's first frame ends: the GET block when it starts there, or the run of ACK frames that starts there.
+        let first = cut(&frames[..total], 0, &block);
         let (done, reached) = if total == 0 {
             (0, 0)
         } else if first == total && fetched == total {
-            // One fetch datagram holds the whole poll: a lone GET, ACK or CANCEL, or one GET block of at most
-            // `MAX_PACKED_GETS` frames. `send_batch` sends it inline in one transport call; `send_staged` is an
+            // One fetch datagram holds the whole poll: a lone GET, ACK or CANCEL, one GET block of at most
+            // `MAX_PACKED_GETS` frames, or as many ACK frames with no other frame beside them.
+            // `send_batch` sends it inline in one transport call; `send_staged` is an
             // out-of-line call that serves every other poll. `send_batch` and `send_staged` handle the result of a
             // one-datagram transport call the same way.
             match send_one(transport, &frames[..total], None) {
@@ -1665,9 +1662,10 @@ fn seal_tagged<'b>(
 
 /// Sends `frames` through `transport`, at most [`SEND_CHUNK`] datagrams per call, until every frame went out or a call
 /// returns `Ok(0)`. A call that takes a prefix of its datagrams is followed by a call that starts at the first
-/// datagram it left. The GET frames at `block` leave in datagrams of up to [`MAX_PACKED_GETS`] frames cut from the
-/// block's start; every other frame leaves in a datagram of its own with its payload. `taken` receives the frame range
-/// of each datagram of the block that a call reports taken.
+/// datagram it left. Two kinds of frame leave packed, as [`cut`] cuts them: the GET frames at `block` in datagrams of up
+/// to [`MAX_PACKED_GETS`] frames cut from the block's start, and each run of ACK frames outside the block in datagrams
+/// of as many, cut from the run's start; every other frame leaves in a datagram of its own with its payload. `taken`
+/// receives the frame range of each datagram of the block that a call reports taken.
 ///
 /// `block` lies within the fetch frames, `frames[..frames.len() - staged.len()]`, and holds GET frames only.
 ///
@@ -1692,13 +1690,7 @@ fn send_staged<'a, D: Datagrams<'a>>(
     let fetched = frames.len() - staged.len();
     debug_assert!(block.end <= fetched);
     // Where the datagram that starts at frame `at` ends.
-    let cut = |at: usize| {
-        if block.contains(&at) {
-            block.end.min(at + MAX_PACKED_GETS)
-        } else {
-            at + 1
-        }
-    };
+    let cut = |at: usize| cut(frames, at, &block);
     let piece = |at: usize| {
         at.checked_sub(fetched)
             .and_then(|at| staged[at].2)
@@ -1754,6 +1746,20 @@ fn send_staged<'a, D: Datagrams<'a>>(
         }
     }
     (done, reached)
+}
+
+/// Where the datagram that starts at frame `at` of a poll's staged `frames` ends. Two kinds of frame leave packed, up to [`MAX_PACKED_GETS`] frames a datagram: the GET frames at `block`, cut from the block's start, and each run of ACK frames that stand next to each other outside the block, cut from the run's start. Each such frame is a header with no body, so a packed datagram holds GET frames alone or ACK frames alone, and its frames keep the order the poll staged them in, which is the order of their session sequences. Every other frame, a CANCEL or a PUT frame, ends its own datagram, and so ends the run of ACK frames ahead of it.
+#[inline]
+fn cut(frames: &[[u8; HEADER_LEN]], at: usize, block: &Range<usize>) -> usize {
+    if block.contains(&at) {
+        return block.end.min(at + MAX_PACKED_GETS);
+    }
+    let acks = frames[at..]
+        .iter()
+        .take(MAX_PACKED_GETS)
+        .take_while(|frame| frame[KIND_AT] == Kind::Ack as u8)
+        .count();
+    at + acks.max(1)
 }
 
 /// One transport call for one datagram: `frames` back to back as its header, and `piece` as its payload when the
