@@ -343,6 +343,7 @@ fn a_lost_owner_s_last_device_hold_yields_to_quorum_unreachable() {
 fn a_live_owner_with_no_entry_for_the_shard_reads_protected_with_no_blocker() {
     for bumped in [false, true] {
         let mut fixture = Fixture::new(6, 1);
+        fixture.waiting = true;
         warm(&mut fixture, 12);
         designate_all(&fixture);
         if bumped {
