@@ -24,7 +24,7 @@ use crate::exact_child::{self, ExactChild};
 
 use super::fixture::{BDF, Fixture, data_opened, make_fifo, release};
 use super::fixture_tests::readable_within;
-use super::held_directory::{CALLS, opened_path};
+use super::held_directory::{CALLS, HeldDirectory, opened_path};
 use super::lock::{DeviceLock, OwnerLock, overflow_uid};
 use super::replay_control::{address, ahead_of};
 
@@ -388,25 +388,31 @@ fn the_device_lock_pins_a_standing_lock_file_by_the_module_s_bounded_open() {
 /// that handed the kernel another mode, or none, reads otherwise here; the standing case of the lock
 /// directory holds the made file within `0o600` and so admits `0o200`. The mode a new file reads is the
 /// create's less the bits of the process's umask, so under a umask of `0o022` a create handed `0o622` reads
-/// `0o600` as well: the case runs its body in a child of its own that a shell starts under a umask of zero,
-/// and the body reads that umask as its premise. A default ACL on the lock directory would take the umask's
-/// place, and the case reads no ACL: it rests on a scratch base that carries none.
+/// `0o600` as well: the case runs its body in a child of its own, which sets its umask to zero ahead of its
+/// fixture, and the body reads that umask as a premise. A default ACL on the lock directory would take the
+/// umask's place, and a directory inherits one from the base it is made under: ahead of the acquisitions the
+/// body asserts that the lock directory inherits none, so a base that carries one fails the case there.
 #[test]
 fn a_device_lock_file_reads_mode_0600_as_made() {
     const ID: &str = "bind::lock_link_tests::a_device_lock_file_reads_mode_0600_as_made";
     if !exact_child::is_child(ID) {
-        let unmasked = ["-c", "umask 0 && exec \"$@\"", "sh"];
-        let outcome = ExactChild::spawn_under("sh", &unmasked, ID, &[])
-            .unwrap_or_else(|error| panic!("spawn {ID}: {error}"))
-            .finish(Instant::now() + CHILD);
-        let credited = exact_child::credited(ID, &outcome);
-        return assert!(credited, "{ID} under a umask of zero: {outcome:?}");
+        return passed_in_a_child(ID);
     }
     exact_child::report(&exact_child::entered(ID));
+    // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees the changed mask.
+    unsafe { libc::umask(0) };
     let status = fs::read_to_string("/proc/self/status").unwrap();
     let umask = status.lines().find_map(|line| line.strip_prefix("Umask:"));
     let fixture = Fixture::new(4096);
     let locks = device_locks(&fixture);
+    let inherits = HeldDirectory::open(&locks).and_then(|held| held.inherits_acl());
+    let premise = (umask.map(str::trim), inherits.map_err(|error| error.kind()));
+    if premise != (Some("0000"), Ok(false)) {
+        drop(fixture);
+        panic!(
+            "premise: (the child's umask, whether the lock directory inherits a default ACL): {premise:?}"
+        );
+    }
     let entry = locks.join(format!("{BDF}.lock"));
     let absent = fs::symlink_metadata(&entry).is_err();
     let read = |taken: io::Result<()>| {
@@ -416,11 +422,6 @@ fn a_device_lock_file_reads_mode_0600_as_made() {
     let made = read(DeviceLock::acquire(&locks, BDF).map(drop));
     let found = read(DeviceLock::acquire(&locks, BDF).map(drop));
     drop(fixture);
-    assert_eq!(
-        umask.map(str::trim),
-        Some("0000"),
-        "premise: the child's umask"
-    );
     assert_eq!(
         (absent, made, found),
         (true, Ok(0o600), Ok(0o600)),
