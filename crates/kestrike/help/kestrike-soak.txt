@@ -79,9 +79,9 @@ receipt.
 returns `Table(DepthExceedsDevice { .. })` for an effective queue depth below
 16, then `Transfer { .. }` for a usable largest transfer below 262,144 bytes
 if the depth check passes. After a proven controller stop, `kestrike-soak`
-reports the refusal as `kestrike-soak: attach shape: {refusal:?} of
-{SHAPE:?}` and exits 2. A stop error takes precedence; an unproven stop
-parks the process.
+reports the refusal on a line that starts `kestrike-soak: attach shape: `
+and exits 2. A stop error takes precedence; an unproven stop parks the
+process.
 
 The state directory must be a 0700 directory of the running user under
 ancestors only root or that user can write, outside `/run` and `/var/run`.
@@ -100,6 +100,23 @@ ext4 at every boot: an overlay, and a disk file system on a RAM block
 device, pass both checks with a backing that a reboot discards. The disk
 under it writes each sector whole or not at all (SECTOR-ATOMIC in
 `docs/storage-assumptions.md`).
+
+The soak needs the instance metadata service on (HttpEndpoint enabled), its
+session tokens (IMDSv2) and a response hop limit that reaches this process
+(HttpPutResponseHopLimit). An attach refused behind a metadata read names no
+answer, a refused session token and another instance apart.
+
+One host and one state directory serve a volume: a second start's Register
+can end the first soak. The store stays with the volume for its whole life:
+copy `soak-store` with `cp -a` behind each run, and restore only the last
+copy, whole, into an absent `soak-store`. Make and restore a copy with no
+run, bind or owner at work on the state directory.
+
+SIGTERM asks a run to stop in order once the run has printed `owner serving
+until`; ahead of that line it can end the process where it stands. A drained
+stop exits 1 with `Interrupted` behind a teardown that succeeds, and the
+soak line of its receipt reads `lifecycle: drained`. SIGINT and SIGHUP end a
+run where it stands.
 
 `KESTRIKE_SOAK_RECEIPT` names the line-oriented receipt file. A receipt
 takes a terminal, a file or a pipe with a reader; the run refuses a FIFO
@@ -140,7 +157,8 @@ has a default ACL, in which case the receipt inherits that ACL with
 permissions limited by `0666`.
 
 With 4 KiB reservation buffers, the soak run maps four 2 MiB hugepages on
-NUMA node 0 for its DMA arena. Larger buffers require additional hugepages
+NUMA node 0 for its DMA arena. DPDK's own allocations draw from the same
+hugepage pool. Larger buffers require additional hugepages
 when the arena exceeds 8 MiB. In IOMMU mode the arena's registration
 requires a memlock limit of at least the arena's extent, 8 MiB for four
 hugepages.
@@ -157,7 +175,10 @@ the process can still run and hold the device behind a printed verdict. The
 attach and the stop each run under a deadline of 30 seconds, and the
 teardown (the unregistration, the detach and the environment finish) under a
 third. The mode maps one 2 MiB hugepage on NUMA node 0 for its DMA arena,
-which holds its two reservation buffers of 4 KiB.
+which holds its two reservation buffers of 4 KiB. Its verdict does not judge
+the soak's attach shape, and on `ebs` it can stand beside
+`reservations=false` or an atomic unit below 4,096 bytes, where an owner's
+attach can still refuse.
 
 Exit status, each with what stands behind it:
 
