@@ -3788,6 +3788,14 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
             1,
             "the owner received one INVALIDATE under the hold and dropped it as declined"
         );
+        assert_eq!(
+            (
+                scene.driver.admitted_us(first),
+                scene.driver.admitted_us(behind)
+            ),
+            (Some(submitted_us), None),
+            "under the hold the first INVALIDATE left in the turn of its submit, and the second stands unsent"
+        );
         hold_log(&scene, false);
         // From here the owner would remove the key, and no INVALIDATE reaches it: the key stays a hit.
         let got = scene.submit(key(1), Request::Get, &[], 10_000);
