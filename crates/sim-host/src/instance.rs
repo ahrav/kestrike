@@ -46,7 +46,12 @@ fn identified_at(text: &str) -> Result<(String, net::SocketAddr), String> {
 /// [`METADATA`], and an IPv4-mapped address shares the lock of its IPv4
 /// form.
 fn lock_name(instance: &str, service: net::SocketAddr) -> String {
-    let service = net::SocketAddr::new(service.ip().to_canonical(), service.port());
+    let service = match service {
+        net::SocketAddr::V6(mapped) => mapped.ip().to_ipv4_mapped().map_or(service, |plain| {
+            net::SocketAddr::new(plain.into(), mapped.port())
+        }),
+        plain => plain,
+    };
     match DEFAULT.parse() == Ok(service) {
         true => format!("sim-host-run.{instance}"),
         false => format!("sim-host-run.{instance}.{service}"),
@@ -255,6 +260,14 @@ mod tests {
         assert_eq!(name("127.0.0.1:8080"), loopback);
         assert_eq!(name("[::ffff:127.0.0.1]:8080"), loopback);
         assert_eq!(name("[::1]:8080"), "sim-host-run.i-0123abcd.[::1]:8080");
+        assert_eq!(
+            name("[fe80::1%2]:8080"),
+            "sim-host-run.i-0123abcd.[fe80::1%2]:8080"
+        );
+        assert_eq!(
+            name("[fe80::1%3]:8080"),
+            "sim-host-run.i-0123abcd.[fe80::1%3]:8080"
+        );
         assert_eq!(
             name("127.0.0.1:8081"),
             "sim-host-run.i-0123abcd.127.0.0.1:8081"
