@@ -307,8 +307,8 @@ use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
-    self, Binding, ReconcileError, bind_stated, detach_ready, end_binds, end_ready, end_refused,
-    foreign, misstated, relist_ready, reservable,
+    self, Binding, ReconcileError, bind_stated, detach_ready, end_binds, end_misstated, end_ready,
+    end_refused, foreign, relist_ready, reservable,
 };
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
@@ -455,9 +455,9 @@ pub struct Plan {
     /// nothing for it.
     pub refused: Vec<Step>,
     /// Each `End` in `Plan::capped` yields an `Alarm(EntryCap)` verdict.
-    pub mismatched: Vec<Step>,
     pub capped: Vec<Step>,
     pub relisted: Vec<Step>,
+    pub mismatched: Vec<Step>,
     pub shards: Vec<ShardPlan>,
     pub holds: Holds,
     pub inflight: usize,
@@ -1122,9 +1122,11 @@ impl<'a> Zone<'a> {
     }
 
     fn end_misstated(&self, volume: &VolumeRecord, host: Host) -> bool {
-        let row = self.view.directory.host(host);
+        let rows = || peers(self.view.directory.hosts().iter());
+        let listing = self.view.listing(volume.volume);
+        let stated = || self.stated();
         end_ready(volume, host).is_none()
-            && row.is_some_and(|row| misstated(&self.stated(), host, row.instance))
+            && listing.is_some_and(|ids| end_misstated(volume, &rows(), ids, &stated(), host))
     }
 
     /// BIND-LISTED for the `End` of `host`, over every directory row, which `ZoneLoop::end` hands

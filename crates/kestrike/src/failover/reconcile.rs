@@ -1636,7 +1636,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     if end_refused(held, rows, listing, host) {
                         return Err(ReconcileError::RowUnlisted);
                     }
-                    if misstated(stated, host, lookup) {
+                    if end_misstated(held, rows, listing, stated, host) {
                         return Err(ReconcileError::RowMismatch);
                     }
                     debug_assert!(
@@ -3669,7 +3669,28 @@ pub(crate) fn bind_stated(
     if misstated(binding.stated, host, binding.instance) || held.live_attaches().any(given) {
         return Err(ReconcileError::RowMismatch);
     }
+    let rows = uncontradicted(binding.unbound, binding.stated);
+    if rows.len() < binding.unbound.len() && bind_listed(held, &rows, binding.listing).is_err() {
+        return Err(ReconcileError::RowMismatch);
+    }
     Ok(filled)
+}
+
+pub(crate) fn end_misstated(
+    held: &VolumeRecord,
+    rows: &[Peer],
+    listing: &[String],
+    stated: &[Peer],
+    host: Host,
+) -> bool {
+    let own = row_of(rows, host).is_some_and(|row| misstated(stated, host, row));
+    let trusted = uncontradicted(rows, stated);
+    own || (trusted.len() < rows.len() && end_refused(held, &trusted, listing, host))
+}
+
+fn uncontradicted(rows: &[Peer], stated: &[Peer]) -> Vec<Peer> {
+    let stands = |peer: &&Peer| !misstated(stated, peer.host, peer.instance);
+    rows.iter().filter(stands).copied().collect()
 }
 
 /// `misstated` returns `true` when `stated` pairs `host` with a different instance or `instance` with a different host.

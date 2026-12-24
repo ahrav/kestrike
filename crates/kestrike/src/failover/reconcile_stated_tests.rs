@@ -41,16 +41,25 @@ fn first_record(
     listing: Option<&[InstanceId]>,
     stated: &[Peer],
 ) -> Recorded {
+    first_record_over(seed, &[peer(OWNER, row)], listing, stated)
+}
+
+fn first_record_over(
+    seed: &dyn Fn(&VolumeRecord) -> VolumeRecord,
+    rows: &[Peer],
+    listing: Option<&[InstanceId]>,
+    stated: &[Peer],
+) -> Recorded {
     let active = record().active;
     let store = seeded_with(seed(&stored_volume(&activated(), active)));
     let before = (
         commits(&store, Key::Volume(active)),
         stored_volume(&store, active),
     );
-    let (listing, rows) = (listing.map(ids), [peer(OWNER, row)]);
+    let listing = listing.map(ids);
     let binding = Binding {
         stated,
-        ..binding_of(SPARE, &rows, listing.as_deref())
+        ..binding_of(SPARE, rows, listing.as_deref())
     };
     let gate = StandbyGate::qualified();
     let recorded = reconciler(&store)
@@ -220,6 +229,19 @@ fn an_end_binds_no_entry_by_a_row_that_a_fresh_report_contradicts() {
     assert_eq!(attempt(beside_older, &truth, &relisted, &truth), unlisted);
     assert_eq!(attempt(beside_older, &truth, &gone, &truth), ends(own));
 
+    let lone = [peer(OWNER, wrong), peer(third, own)];
+    let beside = [wrong, standby];
+    assert_eq!(attempt(both, &lone, &beside, &[]), ends(own));
+    assert_eq!(
+        attempt(both, &lone, &beside, &[peer(OWNER, owner)]),
+        mismatch
+    );
+    let aged = [peer(third, own), peer(older, old)];
+    assert_eq!(attempt(beside_older, &aged, &relisted, &[]), ends(own));
+    assert_eq!(attempt(beside_older, &aged, &relisted, &truth), ends(own));
+    let moved = [peer(older, wrong)];
+    assert_eq!(attempt(beside_older, &aged, &relisted, &moved), mismatch);
+
     let bound_entry: Seed<'_> = &|_| {};
     let elsewhere = [peer(third, wrong)];
     let ended = attempt(bound_entry, &truth, &listed, &elsewhere);
@@ -272,4 +294,29 @@ fn a_replaced_host_s_row_that_names_a_third_instance_is_refused_by_its_fresh_rep
     assert_eq!(attempt(&[peer(OWNER, third)]), refused);
     assert_eq!(attempt(&[]), (Ok(()), Some(third), false));
     assert_eq!(attempt(&[peer(SPARE, third)]), (Ok(()), Some(third), false));
+}
+
+#[test]
+fn a_contradicted_row_of_an_older_ended_entry_accounts_for_no_listed_instance_at_a_first_record() {
+    let (own, old, wrong) = (owner_peer()[0].instance, id(OLDER), id(WRONG));
+    let older = |held: &VolumeRecord| with_older(held, SPARE + 5);
+    let rows = [peer(OWNER, own), peer(SPARE + 5, old)];
+    let listed: &[InstanceId] = &[old, own];
+    let binds = (Ok(()), Some(own), false);
+    assert_eq!(first_record_over(&older, &rows, Some(listed), &[]), binds);
+    let agrees = [peer(SPARE + 5, old), peer(OWNER, own)];
+    assert_eq!(
+        first_record_over(&older, &rows, Some(listed), &agrees),
+        binds
+    );
+    let moved = [peer(SPARE + 5, wrong)];
+    let mismatch = (Err(ReconcileError::RowMismatch), None, true);
+    assert_eq!(
+        first_record_over(&older, &rows, Some(listed), &moved),
+        mismatch
+    );
+    assert_eq!(
+        first_record_over(&older, &rows, Some(&[own]), &moved),
+        binds
+    );
 }
