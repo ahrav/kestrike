@@ -12302,6 +12302,26 @@
       "reference": "the layout's chunks(first, upto) range and the command's offset and len, from which the harness computes the bytes Command::handed_off must name; storage::volume::read's documentation of Command::plan, Command::following and hand_off"
     },
     {
+      "id": "kani-receipt-binds-each-local-package-a-build-of-the-cache-crate-compiles",
+      "property": "KANI-LISTING-WHOLE",
+      "transition": "one judgment of the tool judge-kani over a checkout: the walk of the manifests from the cache crate, the list of the committed files a receipt binds, and the checks of the manifests and of the sources",
+      "invariant": "a Kani receipt binds each local package that a build of the cache crate compiles: the judge's committed list names the manifest and the library source of each package that a path dependency reaches from crates/kestrike, crates/kept-threads among them, and the receipt of a complete run over the checkout holds the SHA-256 of each under its path, so a change to a source of such a package alone moves an input hash of a receipt; a kani:: path in a source of a reached package and a manifest of one that configures Kani are refused as the cache crate's own are; and the judge's list of packages is held to the build in both directions, so that a path dependency on a local package outside the list is refused by the manifest, the entry and the package, and a listed package with tracked files that no path dependency reaches is refused as a package the build does not compile",
+      "job": "workspace",
+      "tests": [
+        "kani::judge::tests::the_committed_list_names_each_local_package_that_a_path_dependency_reaches",
+        "kani::judge::tests::a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_of_the_judge",
+        "kani::surface::tests::a_kani_path_in_a_package_that_a_path_dependency_reaches_refuses",
+        "kani::surface::tests::a_path_dependency_on_a_package_outside_the_judge_s_list_refuses_by_the_package"
+      ],
+      "controls": [
+        {
+          "test": "kani::surface::tests::a_listed_package_with_tracked_files_that_no_path_dependency_reaches_refuses",
+          "violation": "git ls-files lists files of crates/kept-threads, a package the judge reads"
+        }
+      ],
+      "reference": "the manifests of the checkout, which the case of the committed list walks by its own reading of each manifest's dependency tables other than the dev-dependencies, apart from the judge's walk; the case of a complete run takes each digest of the checkout's own file by the judge's hash of a file, apart from the receipt it compares. The cases show what the judge lists, reads and binds of the packages; they run no Kani and do not show which sources a Kani run compiles"
+    },
+    {
       "id": "kani-reciprocal-span-count",
       "property": "P-E-139",
       "transition": "the reciprocal division that maps a payload offset to its backing buffer",
