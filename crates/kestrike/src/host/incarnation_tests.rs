@@ -1168,15 +1168,261 @@ fn named(record: &ShardRecord) -> (Host, Option<Host>, ShardGeneration, u32) {
 
 type Stored = fn() -> Storage<TestPlatform>;
 
-fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 6] {
+fn under(change: fn(&mut crate::storage::checkpoint::SuffixBounds)) -> Serving {
+    let mut bounds = crate::host::lane::tests::bounds();
+    change(&mut bounds);
+    Serving { bounds, ..linked() }
+}
+
+fn role_worlds() -> [(&'static str, World); 3] {
+    let unnamed = World::warm(false);
+    rewrite(&unnamed.store, |record| ShardRecord {
+        owner: c_host(),
+        standby: None,
+        ..record
+    });
+    [
+        ("fresh", World::fresh()),
+        ("retired", World::retired()),
+        ("unnamed", unnamed),
+    ]
+}
+
+fn shard_of(world: &World) -> ShardRecord {
+    match world.media {
+        Some(_) => shard_now(&world.store),
+        None => fresh_tests::shard_now(&world.store),
+    }
+}
+
+#[test]
+fn suffix_bounds_refused_from_the_inputs_alone_start_no_incarnation_of_a_fresh_a_retired_or_an_unnamed_role()
+ {
+    type Row = (
+        &'static str,
+        fn(&mut crate::storage::checkpoint::SuffixBounds),
+    );
+    let rows: [Row; 3] = [
+        ("suffix Margin { margin: 4, span: 5 }", |bounds| {
+            bounds.margin = 4
+        }),
+        ("suffix Step { step: 5, span: 5 }", |bounds| bounds.step = 5),
+        ("suffix Limits", |bounds| bounds.limits.uncertified = 0),
+    ];
+    for (text, change) in rows {
+        for (role, world) in role_worlds() {
+            let case = format!("{role}: {text}");
+            let link = Link::default();
+            let before = shard_of(&world);
+            let connected = Rc::new(Cell::new(false));
+            let connecting = Rc::clone(&connected);
+            let drive = Drive {
+                serving: under(change),
+                connecting: Box::new(move || connecting.set(true)),
+                ..Drive::plain()
+            };
+            let ran = incarnation(&world, &link, drive);
+            let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+            let ending = ran.ending.expect("refused bounds end the incarnation");
+            let fault = Exit::Fault(text.to_owned());
+            let line = format!(
+                "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Fault {text}"
+            );
+            assert_eq!(lines, [line], "{case}");
+            assert_eq!(
+                (ending.exit, ending.stopped, ending.left),
+                (fault, Stopped::Nothing(()), None),
+                "{case}"
+            );
+            assert_eq!(ran.events, ["told"], "{case}: no stop, no lane, no turn");
+            assert_eq!(ran.waits, None, "{case}");
+            assert_eq!(link.status.take(), None, "{case}: no Starting status");
+            let requests = ran.recorder.take();
+            assert!(requests.is_empty(), "{case}: store requests {requests:?}");
+            assert!(!connected.get(), "{case}: no connect");
+            let issued = commands(&world.registry);
+            assert!(issued.is_empty(), "{case}: reservation commands {issued:?}");
+            assert_eq!(shard_of(&world), before, "{case}: the shard record");
+        }
+    }
+    for (role, world) in role_worlds() {
+        let link = Link::default();
+        let ran = incarnation(&world, &link, Drive::plain());
+        let ended = ran.ending.map(|ending| ending.exit);
+        let (exit, waits) = match role {
+            "fresh" => (Some(Exit::Stopped), None),
+            "retired" => (Some(Exit::Retired), None),
+            _ => (None, Some(Role::Unnamed)),
+        };
+        assert_eq!((ended, ran.waits), (exit, waits), "{role}: the control");
+    }
+}
+
+fn region_of(world: &World) -> u64 {
+    let mut reader = Client::open(world.store.clone(), MemLog::default()).unwrap();
+    let key = Key::Volume(inputs().holder().volume);
+    let volume = reader.read::<VolumeRecord>(key).unwrap();
+    crate::failover::records::delta_blocks(&volume.value().layout)
+}
+
+fn narrowed(world: &World, region: u64) {
+    let key = Key::Volume(inputs().holder().volume);
+    crate::host::duties::tests::rewrite::<VolumeRecord>(&world.store, key, |volume| {
+        let layout = volume.layout;
+        let units = layout.units - crate::failover::records::delta_blocks(&layout) + region;
+        VolumeRecord {
+            layout: crate::failover::records::Layout { units, ..layout },
+            ..volume
+        }
+    });
+}
+
+#[test]
+fn suffix_bounds_that_the_volume_s_delta_region_refuses_end_a_tenured_role_at_its_role_read_with_no_write()
+ {
+    use crate::failover::restart::tests::writes;
+    type Change = fn(&mut crate::storage::checkpoint::SuffixBounds, u64);
+    let past: Change = |bounds, region| bounds.step = region + 1;
+    let reaching: Change = |bounds, region| bounds.margin = region;
+    let admitted: Change = |_, _| {};
+    type Row = (&'static str, fn() -> World, Option<u64>, Change, bool);
+    let rows: [Row; 9] = [
+        (
+            "restart, a step past the region",
+            || World::warm(false),
+            None,
+            past,
+            true,
+        ),
+        (
+            "restart, a margin at the region",
+            || World::warm(false),
+            None,
+            reaching,
+            true,
+        ),
+        (
+            "restart, a region of 5 blocks",
+            || World::warm(false),
+            Some(5),
+            admitted,
+            true,
+        ),
+        (
+            "restart, a region of 1 block",
+            || World::warm(false),
+            Some(1),
+            admitted,
+            true,
+        ),
+        (
+            "fresh, a step past the region",
+            World::fresh,
+            None,
+            past,
+            true,
+        ),
+        (
+            "fresh, a region of 5 blocks",
+            World::fresh,
+            Some(5),
+            admitted,
+            true,
+        ),
+        (
+            "standby, a step past the region",
+            World::standby,
+            None,
+            past,
+            true,
+        ),
+        (
+            "standby, a region of 5 blocks",
+            World::standby,
+            Some(5),
+            admitted,
+            true,
+        ),
+        (
+            "retired, a step past the region",
+            World::retired,
+            None,
+            past,
+            false,
+        ),
+    ];
+    for (case, world, narrow, change, refuses) in rows {
+        let (world, link) = (world(), Link::default());
+        if let Some(region) = narrow {
+            narrowed(&world, region);
+        }
+        let region = region_of(&world);
+        let mut bounds = crate::host::lane::tests::bounds();
+        change(&mut bounds, region);
+        assert_eq!(bounds.admitted(), Ok(()), "{case}");
+        let refusal = bounds.admitted_over(region).err();
+        assert_eq!(
+            refusal.is_some(),
+            refuses || case.starts_with("retired"),
+            "{case}"
+        );
+        let (before, written) = (shard_of(&world), writes(&world.store));
+        let connected = Rc::new(Cell::new(false));
+        let connecting = Rc::clone(&connected);
+        let drive = Drive {
+            serving: Serving { bounds, ..linked() },
+            connecting: Box::new(move || connecting.set(true)),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+        let ending = ran.ending.expect("the incarnation ends");
+        if !refuses {
+            assert_eq!(
+                ending.exit,
+                Exit::Retired,
+                "{case}: a role with no tenure parks"
+            );
+            continue;
+        }
+        let (step, margin) = (bounds.step, bounds.margin);
+        let text = format!("suffix Region {{ step: {step}, margin: {margin}, region: {region} }}");
+        let fault = Exit::Fault(text.clone());
+        let line =
+            format!("open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Fault {text}");
+        assert_eq!(lines, [line], "{case}");
+        assert_eq!(
+            ending.open,
+            Opening::Refused(Cause::Exit(fault.clone())),
+            "{case}"
+        );
+        assert_eq!(
+            (ending.exit, ending.stopped, ending.left),
+            (fault, Stopped::Nothing(()), None),
+            "{case}"
+        );
+        assert_eq!(ran.events, ["told"], "{case}: no stop, no lane, no turn");
+        let starting = link.status.take().map(|status| status.phase);
+        assert_eq!(starting, Some(Phase::Starting), "{case}");
+        let requests = ran.recorder.take();
+        assert!(
+            matches!(
+                requests[..],
+                [Request::Read(Key::Volume(_)), Request::Read(Key::Shard(_))]
+            ),
+            "{case}: the role read alone: {requests:?}"
+        );
+        assert_eq!(writes(&world.store), written, "{case}: no store write");
+        assert_eq!(shard_of(&world), before, "{case}: the shard record");
+        let issued = commands(&world.registry);
+        assert!(issued.is_empty(), "{case}: reservation commands {issued:?}");
+        assert!(!connected.get(), "{case}: no connect");
+        assert!(ending.client.is_some(), "{case}: the client returns");
+    }
+}
+
+fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 9] {
     let plain: Stored = || storage(1);
-    let margined = |margin| Serving {
-        bounds: crate::storage::checkpoint::SuffixBounds {
-            margin,
-            ..crate::host::lane::tests::bounds()
-        },
-        ..linked()
-    };
     let captured = |change: fn(&mut CaptureConfig, &mut EngineBudget)| {
         let mut serving = capturing();
         let (config, headroom) = serving
@@ -1189,8 +1435,23 @@ fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 6] {
     [
         (
             "suffix Margin { margin: 4, span: 5 }",
-            (margined(4), plain),
-            margined(5),
+            (under(|bounds| bounds.margin = 4), plain),
+            under(|bounds| bounds.margin = 5),
+        ),
+        (
+            "suffix Step { step: 5, span: 5 }",
+            (under(|bounds| bounds.step = 5), plain),
+            under(|bounds| bounds.step = 6),
+        ),
+        (
+            "suffix Step { step: 0, span: 5 }",
+            (under(|bounds| bounds.step = 0), plain),
+            under(|bounds| bounds.step = 6),
+        ),
+        (
+            "suffix Limits",
+            (under(|bounds| bounds.limits.queue_blocks = 0), plain),
+            under(|bounds| bounds.limits.queue_blocks = 1),
         ),
         (
             "capture InvalidConfig",
@@ -1482,6 +1743,7 @@ fn begun(
         &announce,
         (
             &inputs(),
+            crate::host::lane::tests::bounds(),
             &unbound,
             Execution::new([0; EXECUTION]),
             admitted,
@@ -1660,6 +1922,7 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
             &announce,
             (
                 &inputs(),
+                crate::host::lane::tests::bounds(),
                 &unbound,
                 Execution::new([0; EXECUTION]),
                 admitted,
@@ -2240,7 +2503,13 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
         let begun = begin(
             (&gate, &StandbyGate::qualified()),
             &announce,
-            (&inputs, &unbound, Execution::new([0; EXECUTION]), admitted),
+            (
+                &inputs,
+                crate::host::lane::tests::bounds(),
+                &unbound,
+                Execution::new([0; EXECUTION]),
+                admitted,
+            ),
             Sources {
                 client: &mut client,
                 local: &mut local,
@@ -5292,6 +5561,7 @@ fn started_under<R: HoldSource + HoldRecords>(
         &announce,
         (
             &inputs(),
+            crate::host::lane::tests::bounds(),
             &unbound,
             Execution::new([0; EXECUTION]),
             admitted,
@@ -5447,6 +5717,7 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
             &announce,
             (
                 &inputs(),
+                crate::host::lane::tests::bounds(),
                 &instance,
                 Execution::new([0; EXECUTION]),
                 admitted,
@@ -5678,7 +5949,13 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
         let begun = begin(
             (&HostGate::qualified(), &StandbyGate::qualified()),
             &announce,
-            (&fixed, &unbound, Execution::new([0; EXECUTION]), vet),
+            (
+                &fixed,
+                crate::host::lane::tests::bounds(),
+                &unbound,
+                Execution::new([0; EXECUTION]),
+                vet,
+            ),
             Sources {
                 client: &mut client,
                 local: &mut local,

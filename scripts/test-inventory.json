@@ -2993,6 +2993,8 @@
             "host::incarnation::tests::standby::control_a_fencer_started_ahead_of_the_arm_ends_a_standby_s_begin_before_any_view_period",
             "host::incarnation::tests::standby::control_a_park_that_ends_at_once_and_stores_no_stop_fails_the_one_view_period_rule",
             "host::incarnation::tests::standby::serving_inputs_refused_from_the_inputs_alone_end_a_nominated_standby_beside_an_owner_that_serves_on",
+            "host::incarnation::tests::suffix_bounds_refused_from_the_inputs_alone_start_no_incarnation_of_a_fresh_a_retired_or_an_unnamed_role",
+            "host::incarnation::tests::suffix_bounds_that_the_volume_s_delta_region_refuses_end_a_tenured_role_at_its_role_read_with_no_write",
             "host::incarnation::tests::the_capture_policy_s_side_list_is_charged_to_the_engine_budget",
             "host::incarnation::tests::the_duties_hold_each_of_the_four_builders_whose_inputs_the_caller_gave",
             "host::incarnation::tests::the_open_line_of_a_driven_open_names_its_run_s_incarnation_at_full_width",

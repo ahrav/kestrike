@@ -190,7 +190,13 @@ fn paced(
     let begun = begin(
         (&HostGate::qualified(), &StandbyGate::qualified()),
         &announce,
-        (&inputs, &lookup, Execution::new([0; EXECUTION]), admitted),
+        (
+            &inputs,
+            crate::host::lane::tests::bounds(),
+            &lookup,
+            Execution::new([0; EXECUTION]),
+            admitted,
+        ),
         Sources {
             client: &mut client,
             local: &mut local,

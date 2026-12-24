@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-incarnation-ends-through-one-exit-suffix-bounds-for-every-role-and-over-the-delta-region",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of a-incarnation-ends-through-one-exit, behind the one on inputs refused ahead of begin. The first: suffix bounds that SuffixBounds::admitted refuses start no incarnation of a fresh, a retired or an unnamed role either, where the record stated it for a restart role and a nominated standby. SuffixBounds::admitted now refuses limits that are not bounded and a step at or below the widest record's span beside a margin below that span, and the open of the duties reads that function alone. The second: suffix bounds that the function admits and that the delta region of the volume read's layout refuses, a step past the region or a margin that reaches it (SuffixBounds::admitted_over), end a restart, a fresh and a standby role at the role read, with the Starting status published, the two role reads as the only store requests, no write, no connect and no reservation command, while a retired role parks as before. The record lists the two cases that hold the clauses, and its transition names the nine refused inputs of the table, where it named six. No other word of the invariant changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-incarnation-ends-through-one-exit"
+  }
+}
