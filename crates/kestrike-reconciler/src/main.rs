@@ -48,6 +48,15 @@ fn main() -> ExitCode {
         Command::Init { config } => (config, init),
         Command::Run { config } => (config, run),
         Command::Verdict { config } => (config, verdict),
+        Command::Help => {
+            let _ = writeln!(
+                std::io::stdout(),
+                "{}guide: {} (in the source repository)",
+                cli::USAGE,
+                cli::GUIDE
+            );
+            return ExitCode::from(cli::EXIT_OK);
+        }
     };
     let service = match config::load(&config) {
         Ok(service) => service,

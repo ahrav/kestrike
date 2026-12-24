@@ -20,6 +20,10 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --prior /etc/kestrike-reconciler/directory.json.kept
 ```
 
+`kestrike-reconciler --help`, or `-h`, prints the usage and this guide's
+path on standard output and exits 0. A word behind either is a refused
+command line.
+
 - `init` validates the configuration and every file it names, creates the
   state directory with mode 0700 when it is absent (its parent must exist),
   syncs the directory's parent, takes the directory's lock and records the
@@ -160,7 +164,12 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
 directory file, then
 the zone values, then the status key file, then that the zone name extends
 the region's name, and stop at the first failed check, which the error
-message names. Every input file must be a regular file that belongs to root
+message names. A line on the directory file or on the status key file
+holds that file's path behind its label, as
+`directory file: /etc/kestrike-reconciler/directory.json: ...`. A
+`directory` or `status_key` value that is no absolute path names no file:
+its line reads `directory file: the path is not absolute`, or
+`status key file: the path is not absolute`, and holds no path. Every input file must be a regular file that belongs to root
 or to the service's user and that neither its group nor others may write.
 The checks read the opened file; protect the directories above it so that
 only root or the service's user can replace an entry.
@@ -323,7 +332,7 @@ shard.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, or `check` read a candidate that a loop admits behind the file it was compared with. |
+| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or `--help` or `-h` printed the usage. |
 | 1 | The store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
 | 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or an input file stands in the state directory (`init`, `run`). For `check`: the candidate failed a check of the directory file, the file it is compared with failed one, or the loop's succession rule refuses the candidate behind that file. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
@@ -360,6 +369,21 @@ three times the `detach_settle_us` in force. The service refuses to start
 on a `debt_max_us` of zero, with
 `zone configuration refused: Zero(DebtMaxUs)`, and on one at or below
 `detach_settle_us`, with `zone configuration refused: DebtMax`.
+Each `zone configuration refused:` line states, behind the name of the
+first failed check, the requirement of that check: each field of it
+between backquotes, as this file spells it, and each fixed bound by its
+value.
+
+```text
+zone configuration refused: Tick: `tick_us` must be at most `report_period_us`
+```
+
+The owners' bounds and the replacement layout print their own refusal
+behind `owner` and `replacement`, as
+``zone configuration refused: Bounds(Zero(Window)): `owner` refused: Zero(Window)``.
+A line that names `population_cap` beside a file with no such field
+names the directory file's shard count, which an absent `population_cap`
+takes.
 The file takes no `controller` field and refuses one as an unknown field.
 `ZoneConfig::controller` states whether a deploy controller serves the
 loop. The service opens no deploy phase, so its loop runs with

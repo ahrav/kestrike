@@ -54,7 +54,7 @@ pub(crate) struct Input {
     field: Option<&'static str>,
     path: PathBuf,
     /// `unread` maps a path-walk failure to the `ConfigError` for this input.
-    unread: fn(FileError) -> ConfigError,
+    unread: fn(&Path, FileError) -> ConfigError,
     /// `loaded` holds the directory identities `file::read_passed` returned for `path` in `load`.
     loaded: Vec<file::Place>,
 }
@@ -74,7 +74,8 @@ impl Service {
     /// passes one in this call.
     pub fn outside(&self, state: &LockedState) -> Result<(), ConfigError> {
         for input in &self.inputs {
-            let locked = file::passed(&input.path).map_err(input.unread)?;
+            let locked =
+                file::passed(&input.path).map_err(|error| (input.unread)(&input.path, error))?;
             let mut passed = input.loaded.iter().chain(&locked);
             if passed.any(|directory| state.holds(*directory)) {
                 return Err(ConfigError::InState(input.field, self.state.clone()));
@@ -172,17 +173,30 @@ pub enum ConfigError {
     Format(u32),
     /// The named field's value is outside its type.
     Value(&'static str),
-    Directory(DirectoryError),
+    Directory(PathBuf, DirectoryError),
     /// The directory lists another zone than the configuration.
     DirectoryZone {
+        path: PathBuf,
         config: Zone,
         directory: Zone,
     },
     Zone(ConfigRefusal),
-    StatusKey(FileError),
+    StatusKey(PathBuf, FileError),
     /// The status key file holds something other than 64 lowercase hexadecimal digits and an optional newline.
-    StatusKeyDigits,
+    StatusKeyDigits(PathBuf),
     InState(Option<&'static str>, PathBuf),
+}
+
+fn named(
+    f: &mut fmt::Formatter<'_>,
+    label: &str,
+    path: &Path,
+    error: &dyn fmt::Display,
+) -> fmt::Result {
+    match path.is_absolute() {
+        true => write!(f, "{label}: {}: {error}", path.display()),
+        false => write!(f, "{label}: {error}"),
+    }
 }
 
 impl fmt::Display for ConfigError {
@@ -194,17 +208,25 @@ impl fmt::Display for ConfigError {
                 write!(f, "configuration file: format {format}, expected {FORMAT}")
             }
             Self::Value(field) => write!(f, "configuration field {field:?}: invalid value"),
-            Self::Directory(error) => write!(f, "directory file: {error}"),
-            Self::DirectoryZone { config, directory } => write!(
+            Self::Directory(path, error) => named(f, "directory file", path, error),
+            Self::DirectoryZone {
+                path,
+                config,
+                directory,
+            } => write!(
                 f,
-                "directory file: zone {}, the configuration's zone is {}",
-                directory.0, config.0
+                "directory file: {}: zone {}, the configuration's zone is {}",
+                path.display(),
+                directory.0,
+                config.0
             ),
-            Self::Zone(refusal) => write!(f, "zone configuration refused: {refusal:?}"),
-            Self::StatusKey(error) => write!(f, "status key file: {error}"),
-            Self::StatusKeyDigits => {
-                f.write_str("status key file: expected 64 lowercase hexadecimal digits")
-            }
+            Self::Zone(refusal) => write!(f, "zone configuration refused: {refusal:?}: {refusal}"),
+            Self::StatusKey(path, error) => named(f, "status key file", path, error),
+            Self::StatusKeyDigits(path) => write!(
+                f,
+                "status key file: {}: expected 64 lowercase hexadecimal digits",
+                path.display()
+            ),
             Self::InState(field, state) => {
                 match field {
                     Some(field) => write!(f, "configuration field {field:?}: its file")?,
@@ -341,13 +363,13 @@ fn table_name(name: &str) -> bool {
 /// `status_key` returns the key derived from the reconciler key the file at `path` spells, with the directory
 /// identities `file::read_passed` recorded for that read.
 fn status_key(path: &Path) -> Result<(StatusKey, Vec<file::Place>), ConfigError> {
-    let (bytes, passed) =
-        file::read_passed(path, 65, Access::Private).map_err(ConfigError::StatusKey)?;
+    let (bytes, passed) = file::read_passed(path, 65, Access::Private)
+        .map_err(|error| ConfigError::StatusKey(path.to_owned(), error))?;
     let digits = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
     let key = std::str::from_utf8(digits)
         .ok()
         .and_then(file::key)
-        .ok_or(ConfigError::StatusKeyDigits)?;
+        .ok_or_else(|| ConfigError::StatusKeyDigits(path.to_owned()))?;
     Ok((StatusKey::derive(&key), passed))
 }
 
@@ -398,15 +420,17 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
         return Err(ConfigError::Value("state"));
     }
     let writer = Host::new(parsed.writer).ok_or(ConfigError::Value("writer"))?;
-    let directory_file: fn(FileError) -> ConfigError =
-        |error| ConfigError::Directory(DirectoryError::File(error));
+    let directory_file: fn(&Path, FileError) -> ConfigError =
+        |path, error| ConfigError::Directory(path.to_owned(), DirectoryError::File(error));
     let (bytes, directory_passed) =
         file::read_passed(&parsed.directory, directory::LIMIT, Access::Private)
-            .map_err(directory_file)?;
-    let (directory, _) = directory::checked(&bytes).map_err(ConfigError::Directory)?;
+            .map_err(|error| directory_file(&parsed.directory, error))?;
+    let (directory, _) = directory::checked(&bytes)
+        .map_err(|error| ConfigError::Directory(parsed.directory.clone(), error))?;
     let zone = Zone(parsed.zone);
     if directory.zone() != zone {
         return Err(ConfigError::DirectoryZone {
+            path: parsed.directory,
             config: zone,
             directory: directory.zone(),
         });
@@ -438,14 +462,19 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
     }
     let bounds = config.validate().map_err(ConfigError::Zone)?;
     let (status_key, key_passed) = status_key(&parsed.status_key)?;
-    let input = |field, path: &Path, unread, loaded| Input {
+    let input = |field, path: &Path, unread: fn(&Path, FileError) -> ConfigError, loaded| Input {
         field,
         path: path.to_owned(),
         unread,
         loaded,
     };
     let inputs = [
-        input(None, path, ConfigError::File, config_passed),
+        input(
+            None,
+            path,
+            |_, error| ConfigError::File(error),
+            config_passed,
+        ),
         input(
             Some("directory"),
             &parsed.directory,
@@ -455,7 +484,7 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
         input(
             Some("status_key"),
             &parsed.status_key,
-            ConfigError::StatusKey,
+            |path, error| ConfigError::StatusKey(path.to_owned(), error),
             key_passed,
         ),
     ];
