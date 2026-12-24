@@ -375,7 +375,7 @@ fn complete(line: &mut Line, result: &Result<Reply, Lost>, done: u64) {
     line.insert("complete".into(), json!(done));
     let reply = match result {
         Ok(reply) => reply,
-        Err(Lost { at, kind }) => {
+        Err(Lost { at, kind, .. }) => {
             line.insert("code".into(), json!(format!("lost {at:?} {kind:?}")));
             return;
         }
@@ -1905,6 +1905,7 @@ fn the_recorder_reads_its_fields_from_the_request_and_reply_bytes() {
             &read,
             Err(Lost {
                 at: LostAt::Exchange,
+                step: None,
                 kind: ErrorKind::TimedOut,
             }),
             json!(["unknown", "lost Exchange TimedOut"]),
@@ -2070,7 +2071,12 @@ fn the_recorder_reads_its_fields_from_the_request_and_reply_bytes() {
     for (at, kind, code) in lost {
         for base in [&read, &write] {
             let mut line = pending(base);
-            complete(&mut line, &Err(Lost { at, kind }), 42);
+            let lost = Lost {
+                at,
+                step: None,
+                kind,
+            };
+            complete(&mut line, &Err(lost), 42);
             assert_eq!(
                 (&line["outcome"], &line["code"]),
                 (&json!("unknown"), &json!(code)),

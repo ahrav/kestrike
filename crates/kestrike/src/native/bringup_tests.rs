@@ -134,6 +134,8 @@ pub(super) enum Plant {
     LatePayload,
     /// The arena stage fails with a rollback whose unmap the kernel refused.
     KeptMapping,
+    /// The arena stage's hugepage map fails with `ENOMEM`.
+    ShortMap,
     /// The kernel refuses the unmap of the arena's release.
     Unmappable,
     /// The registration stage fails with a cleanup that failed too, so its
@@ -399,6 +401,15 @@ impl Stages<TestPlatform> for Scripted {
             overlap();
         }
         if self.script.up(Stage::Arena) {
+            if self.script.plants(Plant::ShortMap) {
+                platform.fail_at(Fail {
+                    op: Op::MapHuge(config.hugepage()),
+                    ordinal: 1,
+                    code: OsCode(libc::ENOMEM),
+                    region: None,
+                });
+                return BufferArena::initialize(config, platform, budget);
+            }
             if !self.script.plants(Plant::KeptMapping) {
                 return Err(ArenaFailure {
                     error: InitError::PageSizeUnavailable(OsCode(libc::ENOMEM)),
