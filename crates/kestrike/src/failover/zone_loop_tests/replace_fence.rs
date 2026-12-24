@@ -2999,6 +2999,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
     let witness = peer(&cell).displacement(&gate, shard(1), target, named, &peers);
     let witness = witness.unwrap();
     let owner = instance(lost.owner.get()).as_str().to_owned();
+    let waiting = BTreeSet::new();
     let tick = |fresh: BTreeMap<VolumeId, Vec<String>>| Tick {
         view,
         ordered: view.shards.iter().collect(),
@@ -3008,6 +3009,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
         ended: BTreeSet::new(),
         fresh,
         named: BTreeSet::new(),
+        silent: &waiting,
     };
     let mut clean = tick(BTreeMap::new());
     let waited = cell
