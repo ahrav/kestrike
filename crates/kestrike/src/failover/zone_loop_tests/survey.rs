@@ -8753,7 +8753,7 @@ fn a_bare_slot_whose_host_cannot_take_a_new_attach_plans_no_attach_record() {
         scene.reports.get_mut(&16).unwrap().host.build.era = crate::failover::records::MIN_ERA - 1;
     };
     let shown = |scene: &mut Scene| {
-        scene.volumes = vec![listed(volume(1), &[16])];
+        scene.volumes = vec![listed(volume(1), &[OWNER, 16])];
     };
     let records_attach = |plan: &Plan, at: u64| {
         (plan.steps.iter())
@@ -8762,6 +8762,10 @@ fn a_bare_slot_whose_host_cannot_take_a_new_attach_plans_no_attach_record() {
     let open = scene(12, &|scene| {
         below(scene);
         shown(scene);
+        let active = &mut scene.shards[0].active;
+        let seq = active.live(host(OWNER)).unwrap();
+        let entry = active.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = Some(instance(OWNER));
     })
     .plan();
     assert!(records_attach(&open, 12), "{:?}", open.steps);
