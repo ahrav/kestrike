@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 
 use super::handoff::edit;
-use super::head::{Replacement, TAKEOVER_HOLDER, arm, fence};
+use super::head::{OWNER_ALONE, Replacement, TAKEOVER_HOLDER, arm, fence};
 use super::runs::REUSED_KEY;
 
 pub const TAKEOVER_IGNORES_E: Replacement = (
@@ -114,7 +114,7 @@ pub static REATTACHED: LazyLock<Vec<String>> = LazyLock::new(|| [
 ].concat());
 #[rustfmt::skip]
 pub static ENDED_PREDECESSOR: LazyLock<Vec<String>> = LazyLock::new(|| [
-    r_fenced_cas(&["h1"], "h2", 2).as_slice(), &["takeoverCrash(2)"].map(String::from),
+    r_fenced_cas(&["h1", "h3"], "h2", 2).as_slice(), &["takeoverCrash(2)"].map(String::from),
 ].concat());
 #[rustfmt::skip]
 pub static RACED: LazyLock<Vec<String>> = LazyLock::new(|| [
@@ -124,7 +124,7 @@ pub static RACED: LazyLock<Vec<String>> = LazyLock::new(|| [
 /// of `h1` while request 3 stays outstanding.
 #[rustfmt::skip]
 pub static SECOND_START_OUTLIVES_MARK: LazyLock<Vec<String>> = LazyLock::new(|| [
-    fence(&["h1"]).as_slice(),
+    fence(&["h1", "h3"]).as_slice(),
     &["takeoverStart(\"h2\")", "takeoverStart(\"h2\")", "decideOf(2)"].map(String::from), &r_takeover("h2", 2)[2..],
     &["reportPoll", "dropPair(1)"].map(String::from),
 ].concat());
@@ -132,7 +132,7 @@ pub static SECOND_START_OUTLIVES_MARK: LazyLock<Vec<String>> = LazyLock::new(|| 
 /// the pair of `h1` while request 2 stays outstanding.
 #[rustfmt::skip]
 pub static TIMED_OUT_START_OUTLIVES_MARK: LazyLock<Vec<String>> = LazyLock::new(|| [
-    fence(&["h1"]).as_slice(),
+    fence(&["h1", "h3"]).as_slice(),
     &["takeoverStart(\"h2\")", "timeout(2)", "takeoverStart(\"h2\")", "decideOf(3)"].map(String::from),
     &r_takeover("h2", 3)[2..], &["reportPoll", "dropPair(1)"].map(String::from),
 ].concat());
@@ -148,16 +148,21 @@ pub static RESTART_ENDED_BEFORE_REPORT_1: LazyLock<Vec<String>> = LazyLock::new(
 pub static TAKEOVER_ENDED_BEFORE_REPORT_1: LazyLock<Vec<String>> = LazyLock::new(|| [
     r_fenced_cas(&["h1"], "h2", 2).as_slice(), &["nameStandby(\"h3\")", "fenceEnd(\"h2\")", "takeoverReport1(2)"].map(String::from),
 ].concat());
+/// `h2`'s takeover behind the fence of `set` stands outstanding while the end of `h2`'s first attach lands, the
+/// attach is reclaimed and `h2` attaches again; the CAS then commits over the unenrolled new attach.
 #[rustfmt::skip]
-pub static STALE_CAS: LazyLock<Vec<String>> = LazyLock::new(|| [
+pub fn stale_cas(set: &[&str]) -> Vec<String> {
     [
-        "nameStandby(\"h3\")", "endRead(2)", "nameStandby(\"h2\")", "fenceEnd(\"h1\")", "fenceMark(\"h1\")", "takeoverStart(\"h2\")", "endWrite(2)",
-    ].map(String::from).as_slice(),
-    &r_reclaim(2),
-    &[
-        "recordAttach(\"h2\")", "attachRequest(4, true)", "decideAny", "reply(2)", "takeoverReport1(2)",
-    ].map(String::from),
-].concat());
+        ["nameStandby(\"h3\")", "endRead(2)", "nameStandby(\"h2\")"].map(String::from).as_slice(),
+        &fence(set),
+        &["takeoverStart(\"h2\")", "endWrite(2)"].map(String::from),
+        &r_reclaim(2),
+        &[
+            "recordAttach(\"h2\")", "attachRequest(4, true)", "decideAny", "reply(2)", "takeoverReport1(2)",
+        ].map(String::from),
+    ].concat()
+}
+pub static STALE_CAS: LazyLock<Vec<String>> = LazyLock::new(|| stale_cas(&["h1", "h3"]));
 #[rustfmt::skip]
 pub static FAILED_LATE: LazyLock<Vec<String>> = LazyLock::new(|| [
     r_end(3).as_slice(), &["recordAttach(\"h4\")", "attachRequest(4, false)"].map(String::from), &r_end(4),
@@ -165,20 +170,30 @@ pub static FAILED_LATE: LazyLock<Vec<String>> = LazyLock::new(|| [
 ].concat());
 #[rustfmt::skip]
 pub static STALE_CAS_RECOVERY: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let commit = position("STALE_CAS_RECOVERY", &STALE_CAS, "decideAny");
+    let stale = stale_cas(&["h1"]);
+    let commit = position("STALE_CAS_RECOVERY", &stale, "decideAny");
     [
-        &STALE_CAS[..commit], &["enroll(4)".to_owned()], &STALE_CAS[commit..], &["nameStandby(\"h3\")".to_owned()],
+        &stale[..commit], &["enroll(4)".to_owned()], &stale[commit..], &["nameStandby(\"h3\")".to_owned()],
         &r_fenced_takeover(&["h2"], "h3", 3),
     ].concat()
 });
+/// `h2`'s takeover behind the fence of `set` commits with its reply lost after `h2` attached again, and `h2`'s
+/// restart under the new attach takes the lineage arm through its reread.
 #[rustfmt::skip]
-pub static REKEYED: LazyLock<Vec<String>> = LazyLock::new(|| [
-    &STALE_CAS[..position("REKEYED", &STALE_CAS, "decideAny")],
-    &[
-        "enroll(4)", "decideAny", "timeout(2)", "restartRecords(\"h2\")", "restartReady(3)", "restartReport1(3)",
-        "restartBump(3)", "decideAny", "reply(3)", "restartRegister(3)", "restartReread(3)",
-    ].map(String::from),
-].concat());
+pub fn rekeyed(set: &[&str]) -> Vec<String> {
+    let stale = stale_cas(set);
+    [
+        &stale[..position("REKEYED", &stale, "decideAny")],
+        &[
+            "enroll(4)", "decideAny", "timeout(2)", "restartRecords(\"h2\")", "restartReady(3)", "restartReport1(3)",
+            "restartBump(3)", "decideAny", "reply(3)", "restartRegister(3)", "restartReread(3)",
+        ].map(String::from),
+    ].concat()
+}
+pub static REKEYED: LazyLock<Vec<String>> = LazyLock::new(|| rekeyed(&["h1", "h3"]));
+/// [`REKEYED`] behind the owner's fence alone: `h3` stays attached for its later takeover, and each case over it
+/// carries [`OWNER_ALONE`].
+pub static REKEYED_ALONE: LazyLock<Vec<String>> = LazyLock::new(|| rekeyed(&["h1"]));
 #[rustfmt::skip]
 pub static REKEYED_POLL: LazyLock<Vec<String>> = LazyLock::new(|| [
     REKEYED.as_slice(),
@@ -186,11 +201,11 @@ pub static REKEYED_POLL: LazyLock<Vec<String>> = LazyLock::new(|| [
 ].concat());
 #[rustfmt::skip]
 pub static REKEYED_SUCCESSOR: LazyLock<Vec<String>> = LazyLock::new(|| [
-    REKEYED.as_slice(), &["restartLineagePreempt(3)", "nameStandby(\"h3\")"].map(String::from), &r_fenced_takeover(&["h2"], "h3", 4),
+    REKEYED_ALONE.as_slice(), &["restartLineagePreempt(3)", "nameStandby(\"h3\")"].map(String::from), &r_fenced_takeover(&["h2"], "h3", 4),
 ].concat());
 #[rustfmt::skip]
 pub static REKEYED_OLDER: LazyLock<Vec<String>> = LazyLock::new(|| [
-    REKEYED.as_slice(), &["nameStandby(\"h3\")"].map(String::from), &r_fenced_takeover(&["h2"], "h3", 4),
+    REKEYED_ALONE.as_slice(), &["nameStandby(\"h3\")"].map(String::from), &r_fenced_takeover(&["h2"], "h3", 4),
 ].concat());
 pub const TENURE_KEY_REKEYS: &str =
     "\n      .union(rc.rekeys.filter(x => x._1 == h).map(x => (x._2, x._4)))";
@@ -210,7 +225,8 @@ pub static UNREGISTERED_PREEMPT: LazyLock<Vec<String>> = LazyLock::new(|| [
 ].concat());
 #[rustfmt::skip]
 pub static ENDED_ARM: LazyLock<Vec<String>> = LazyLock::new(|| [
-    "nameStandby(\"h3\")", "endRead(2)", "nameStandby(\"h2\")", "fenceEnd(\"h1\")", "fenceMark(\"h1\")", "takeoverStart(\"h2\")", "decideAny", "timeout(2)",
+    "nameStandby(\"h3\")", "endRead(2)", "nameStandby(\"h2\")", "fenceEnd(\"h1\")", "fenceMark(\"h1\")", "fenceEnd(\"h3\")", "fenceMark(\"h3\")",
+    "takeoverStart(\"h2\")", "decideAny", "timeout(2)",
     "restartRecords(\"h2\")", "restartReady(3)", "restartReport1(3)", "restartBump(3)", "decideAny", "reply(3)",
     "restartRegister(3)", "endWrite(2)", "restartReread(3)",
 ].map(String::from).into());
@@ -263,18 +279,19 @@ pub const UNREGISTERED_END: &str = concat!(
 #[rustfmt::skip]
 pub static MISSING_OWNER: LazyLock<Vec<String>> = LazyLock::new(|| [
     [
-        "nameStandby(\"h3\")", "endRead(2)", "nameStandby(\"h2\")", "fenceEnd(\"h1\")", "fenceMark(\"h1\")", "takeoverStart(\"h2\")", "endWrite(2)",
+        "nameStandby(\"h3\")", "endRead(2)", "nameStandby(\"h2\")", "fenceEnd(\"h1\")", "fenceMark(\"h1\")", "fenceEnd(\"h3\")", "fenceMark(\"h3\")",
+        "takeoverStart(\"h2\")", "endWrite(2)",
     ].map(String::from).as_slice(),
     &r_reclaim(2)[..4], &["decideAny", "reply(2)", "readListing", "pollEntries"].map(String::from),
 ].concat());
 #[rustfmt::skip]
 pub static ENDED_BEFORE_REPORT_2: LazyLock<Vec<String>> = LazyLock::new(|| [
-    ["endRead(3)", "nameStandby(\"h3\")"].map(String::from).as_slice(), &r_fenced_cas(&["h1"], "h3", 2),
+    ["endRead(3)", "nameStandby(\"h3\")"].map(String::from).as_slice(), &r_fenced_cas(&["h1", "h2"], "h3", 2),
     &["takeoverReport1(2)", "takeoverPreempt(2)", "endWrite(3)", "restartReport2(2)"].map(String::from),
 ].concat());
 #[rustfmt::skip]
 pub static OWNER_ENDED: LazyLock<Vec<String>> = LazyLock::new(|| [
-    ["endRead(3)", "nameStandby(\"h3\")"].map(String::from).as_slice(), &r_fenced_takeover(&["h1"], "h3", 2),
+    ["endRead(3)", "nameStandby(\"h3\")"].map(String::from).as_slice(), &r_fenced_takeover(&["h1", "h2"], "h3", 2),
     &["endWrite(3)", "readListing", "pollEntries"].map(String::from),
 ].concat());
 #[rustfmt::skip]
@@ -289,7 +306,7 @@ pub static DEPOSED_SERVING: LazyLock<Vec<String>> = LazyLock::new(|| {
 pub static SUPERSEDED_POLL: LazyLock<Vec<String>> = LazyLock::new(|| [
     ["readListing", "planDrain(1)", "transferStart(1)", "decideAny", "transferReply(1)", "nameStandby(\"h1\")"]
         .map(String::from).as_slice(),
-    &r_fenced_cas(&["h2"], "h1", 2), &["any { pollEntries, pollSuperseded }"].map(String::from),
+    &r_fenced_cas(&["h2", "h3"], "h1", 2), &["any { pollEntries, pollSuperseded }"].map(String::from),
 ].concat());
 pub static RECLAIMED_3: LazyLock<Vec<String>> = LazyLock::new(|| [r_end(3), r_reclaim(3)].concat());
 #[rustfmt::skip]
@@ -341,7 +358,7 @@ pub const REJUDGED_HOLDER_END: &str = concat!(
 pub const RECORDED: &str = "val recorded = if (own and owning.size() > 0)";
 #[rustfmt::skip]
 pub static DRAINING_OWNER_ENDED: LazyLock<Vec<String>> = LazyLock::new(|| [
-    ["endRead(3)", "nameStandby(\"h3\")"].map(String::from).as_slice(), &r_fenced_takeover(&["h1"], "h3", 2),
+    ["endRead(3)", "nameStandby(\"h3\")"].map(String::from).as_slice(), &r_fenced_takeover(&["h1", "h2"], "h3", 2),
     &["planDrain(2)", "endWrite(3)", "readListing", "pollEntries"].map(String::from),
 ].concat());
 #[rustfmt::skip]
@@ -376,7 +393,7 @@ pub static SELF_PREEMPT_UNREGISTERED: LazyLock<Vec<String>> = LazyLock::new(|| [
         "midTenure(1, \"reset\", true)", "restartRecords(\"h1\")", "land", "restartReady(2)", "restartReport1(2)",
         "restartBump(2)", "decideAny", "reply(2)",
     ].map(String::from).as_slice(),
-    &r_fenced_takeover(&["h1"], "h2", 3), &["restartPreempt(2, false)"].map(String::from),
+    &r_fenced_takeover(&["h1", "h3"], "h2", 3), &["restartPreempt(2, false)"].map(String::from),
 ].concat());
 pub const SELF_PREEMPT_END: &str = concat!(
     "procs.get(2).phase == \"refused\" and fencing.contains(2) and queued == 1 ",
@@ -410,7 +427,8 @@ pub const SELF_PREEMPT_RELEASES: &str =
     "val releases = issuerKept and unregisters and holder == q.key";
 #[rustfmt::skip]
 pub static ABSENT_THEN_TAKEOVER: LazyLock<Vec<String>> = LazyLock::new(|| [
-    r_end(3).as_slice(), &["reportPoll"].map(String::from), &r_fenced_takeover(&["h1"], "h2", 2),
+    r_end(3).as_slice(), &["reportPoll"].map(String::from), &fence(&["h1"]),
+    &["fenceMark(\"h3\")"].map(String::from), &r_takeover("h2", 2),
 ].concat());
 #[rustfmt::skip]
 pub static PAUSED_ABSENT_REGISTERED: LazyLock<Vec<String>> = LazyLock::new(|| [
@@ -451,6 +469,7 @@ pub fn chain_settings(depth: u32) -> Vec<(String, String)> {
         constant("EMAX", 3, depth + 2),
         constant("REQUESTS", 4, depth + 2),
         constant("MAX_EVENTS", 4, depth + 1),
+        edit(OWNER_ALONE),
     ]
 }
 
@@ -529,6 +548,10 @@ pub fn stale_register() -> Vec<(String, String)> {
 pub fn unfenced() -> Vec<(String, String)> {
     UNFENCED.map(edit).to_vec()
 }
+/// [`OWNER_ALONE`] as a row's list of model edits.
+pub fn owner_alone() -> Vec<(String, String)> {
+    vec![edit(OWNER_ALONE)]
+}
 pub const FENCEABLE: &str = "def fenceable: bool = rec.e > 0 and";
 pub const FENCEABLE_STANDBY: &str =
     "live(rec.standby) and paired(attachKey(rec.standby))\n    and not(";
@@ -537,11 +560,14 @@ pub static REFUSES_ENDED_HOLDER: LazyLock<Replacement> = LazyLock::new(|| {
     let refuses = format!("{TAKEOVER_HOLDER} and not(endedKey(holder))");
     (TAKEOVER_HOLDER, refuses.leak())
 });
+/// The roots whose prefix holds a second successor among three hosts: each of their searches carries
+/// [`OWNER_ALONE`].
+pub const ALONE_ROOTS: [&str; 1] = ["paused"];
 /// Each root is its name, its prefix of actions from `reclaimInit`, and the turns allowed past the prefix.
 #[rustfmt::skip]
 pub static RECLAIM_ROOTS: LazyLock<[(&str, Vec<String>, usize); 4]> = LazyLock::new(|| [
     ("serving", Vec::new(), 10),
-    ("takenOver", r_fenced_takeover(&["h1"], "h2", 2), 10),
-    ("ended", [r_fenced_takeover(&["h1"], "h2", 2), vec!["reportPoll".into(), "dropPair(1)".into()]].concat(), 10),
+    ("takenOver", r_fenced_takeover(&["h1", "h3"], "h2", 2), 10),
+    ("ended", [r_fenced_takeover(&["h1", "h3"], "h2", 2), vec!["reportPoll".into(), "dropPair(1)".into()]].concat(), 10),
     ("paused", RECLAIM_ROOTS_PAUSED.clone(), 10),
 ]);
