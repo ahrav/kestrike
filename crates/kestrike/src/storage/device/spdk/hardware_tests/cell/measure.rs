@@ -1627,6 +1627,7 @@ fn driven<T>(
         cycle: of.scope.1,
         bytes: of.shape.bytes,
         depth: of.shape.values().table_depth,
+        budget: of.shape.attach_budget(),
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -2592,6 +2593,10 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     checked_over(var, Arena::Stand)
 }
 
+#[cfg(test)]
+pub(crate) const STAND_COMPOSITION: &str =
+    "KESTRIKE_CELL_WORKLOAD: composition: the stand's run holds no composition";
+
 fn checked_over(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     arena: Arena,
@@ -2628,6 +2633,10 @@ fn checked_over(
     }
     let mut plan = workload.plan(&inputs.run, inputs.bytes, limit_us);
     plan.shape.cpus = Some(cpus);
+    #[cfg(test)]
+    if arena == Arena::Stand && plan.shape.composition.is_some() {
+        return Err(STAND_COMPOSITION.to_owned());
+    }
     if inputs.bytes != workload.volume_bytes() {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }

@@ -486,7 +486,7 @@ impl<'a, R: Rig<'a>> Ops for Journaled<'_, '_, 'a, R> {
             (Op::Get, _) => self.get(id, request.key, class),
             (Op::Fill, None) => Some(Outcome::Refused),
             (Op::Fill, Some(bytes)) => self.fill(id, request, (class, bytes)),
-            (Op::Invalidate, _) => Some(Outcome::Error),
+            (Op::Invalidate | Op::Replace, _) => Some(Outcome::Error),
         }
     }
 

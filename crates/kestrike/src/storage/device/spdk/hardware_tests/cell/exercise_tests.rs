@@ -49,6 +49,7 @@ pub(crate) fn shape() -> Shape {
         concurrency: 1,
         record: None,
         cpus: None,
+        composition: None,
     }
 }
 
