@@ -4948,12 +4948,26 @@ fn the_build_s_first_program_starts_with_no_caller_variable() {
     fs::write(
         &recorder,
         format!(
-            "#!/bin/sh\n/usr/bin/cat /proc/self/environ > '{}'\nexec /usr/bin/env \"$@\"\n",
+            "#!/bin/sh\n/usr/bin/cat \"/proc/$$/environ\" > '{}' || exit\nexec /usr/bin/env \"$@\"\n",
             record.display()
         ),
     )
     .expect("the recorder is written");
     fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).expect("the mode is set");
+    let mut control = Command::new(&recorder);
+    control
+        .arg("/usr/bin/true")
+        .env_clear()
+        .env("KESTRIKE_OUTSIDE", "caller");
+    let output = finish(control, b"");
+    assert!(output.status.success(), "the control: {output:?}");
+    let fields = fs::read(&record).expect("the recorder ran");
+    fs::remove_file(&record).expect("the record is removed");
+    assert_eq!(
+        String::from_utf8_lossy(&fields),
+        "KESTRIKE_OUTSIDE=caller\0",
+        "the control: the record is the environment the recorder starts with"
+    );
     let start = "/usr/bin/env -i \"${fields[@]}\"";
     let recorded = format!("'{}' -i \"${{fields[@]}}\"", recorder.display());
     patch(&tree, "the recorder", start, &recorded, 2);
