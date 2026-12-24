@@ -86,10 +86,16 @@ struct ReadFault {
     skip: u64,
 }
 
+/// [`Tap::observe`] attempts to inject `DeviceStatus::Kernel(-5)` into submitted reads and writes selected by `reads`
+/// and `writes` whose ranges meet the `span` units from `unit`. The injections that the device accepted share the
+/// limit `times`.
 #[derive(Debug, Clone, Copy)]
 struct Defect {
     unit: u64,
     span: u64,
+    reads: bool,
+    writes: bool,
+    times: u64,
 }
 
 #[derive(Default)]
@@ -102,7 +108,8 @@ struct Tap {
     covered: u64,
     overflow: bool,
     defect: Option<Defect>,
-    failed: u64,
+    failed: [u64; 2],
+    missed: u64,
     hit: Option<(u64, u64)>,
 }
 
@@ -123,14 +130,18 @@ impl Tap {
             let unit = device.start() / UNIT;
             let units = (device.end() - device.start()).div_ceil(UNIT);
             let write = operation == Operation::Write;
-            let hit = (self.defect).filter(|defect| {
-                !write
-                    && unit < defect.unit.saturating_add(defect.span)
-                    && defect.unit < unit + units
-            });
+            let hit = (self.defect)
+                .filter(|defect| {
+                    unit < defect.unit.saturating_add(defect.span) && defect.unit < unit + units
+                })
+                .filter(|defect| if write { defect.writes } else { defect.reads })
+                .filter(|defect| self.failed[0] + self.failed[1] < defect.times);
             let failed = Fault::Status(DeviceStatus::Kernel(-5));
-            if hit.is_some() && control.try_fault(token, failed).is_ok() {
-                self.failed += 1;
+            if hit.is_some() {
+                match control.try_fault(token, failed) {
+                    Ok(()) => self.failed[usize::from(write)] += 1,
+                    Err(_) => self.missed += 1,
+                }
             }
             if write {
                 self.wrote.push((unit, units));
@@ -268,7 +279,7 @@ struct Inc {
     spans: Vec<(u64, u64)>,
     wrote: Vec<(u64, u64)>,
     applied: u64,
-    failed: u64,
+    failed: [u64; 2],
     hit: Option<(u64, u64)>,
 }
 
@@ -1409,6 +1420,9 @@ fn a_unit_two_reads_fail_alike_beside_a_block_that_stays_unread_holds_with_the_c
     let unread = Defect {
         unit: base.certified[0],
         span: 1,
+        reads: true,
+        writes: false,
+        times: u64::MAX,
     };
     let mut control = base.world.fork();
     let twice = (base.slot[1], Form::Twice(Bad::Lying));
@@ -1421,7 +1435,7 @@ fn a_unit_two_reads_fail_alike_beside_a_block_that_stays_unread_holds_with_the_c
     let incs = recover_beside(&mut world, twice, Some(unread), [1, 0]);
     let inc = &incs[0];
     assert_eq!((inc.applied, issues(inc, base.slot[1])), (2, 2));
-    assert_eq!(inc.failed, 1, "the block's read fails");
+    assert_eq!(inc.failed[0], 1, "the block's read fails");
     assert!(
         inc.held_on("Unloadable(Unreadable)", ("Hold(Cause)", "Held(Cause)")),
         "{:?} {}",
@@ -1488,3 +1502,6 @@ mod span;
 
 #[path = "duties_unreadable_tail_tests.rs"]
 mod unreadable_tail;
+
+#[path = "duties_storm_tests.rs"]
+mod storm;

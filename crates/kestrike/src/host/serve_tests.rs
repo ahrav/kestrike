@@ -715,7 +715,7 @@ fn unbrought_reading(
     (exit, kind, outcome)
 }
 
-pub(super) fn custody_reading<'a>(
+pub(crate) fn custody_reading<'a>(
     custody: &Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
 ) -> (&'static str, Option<MetadataOutcome>) {
     match custody {
@@ -2319,6 +2319,7 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
         let load = RefusedLoad {
             refusal,
             cause: entry.load_cause,
+            class: entry.clock_class,
             retention: entry.retention,
             served: 0,
         };

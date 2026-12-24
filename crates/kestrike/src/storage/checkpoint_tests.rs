@@ -13,7 +13,7 @@ use crate::storage::recovery::checkpoint_tests::{
     canon, canonical, colliding, damaged, loaded, outside, routing, settle, whole,
 };
 use crate::storage::recovery::delta::Record;
-use crate::storage::recovery::{Capture, CutIntact, SideCap};
+use crate::storage::recovery::{Capture, CutIntact, LSN_SHIFT, SideCap};
 use crate::storage::recovery::{CaptureEntry, GuardedLoad, LoadRefusal, guarded_load};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{Arm, MemLog, Shared};
@@ -5159,6 +5159,156 @@ fn a_suffix_read_of_a_pending_read_s_range_waits_for_that_read_s_terminal() {
 }
 
 #[test]
+fn a_suffix_read_of_a_pending_range_waits_through_the_terminals_of_every_other_pending_suffix_read()
+{
+    let count = 600;
+    let entries = entries(count);
+    let mut limits = load_limits(count);
+    limits.slot_count = 8 * count + 64;
+    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+    let mut levels = dense_levels(0, count, &limits);
+    let half = levels[0].len() / 2;
+    let second = levels[0].split_off(half);
+    levels.push(second);
+    let (layout, ck, mut ancestry, bytes) = suffix_image(&entries, &levels, (&[], false));
+    let (unit, region) = (
+        IO_UNIT as u64,
+        crate::storage::recovery::delta::blocks(&layout),
+    );
+    let delta = (layout.units - region) * unit;
+    let read = |range: DeviceRange| {
+        let start = range.start() as usize;
+        &bytes[start..start + range.byte_len() as usize]
+    };
+    let mut probe = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    let mut issued = Vec::new();
+    while let Some(range) = probe.next_read().filter(|range| range.start() >= delta) {
+        issued.push(range);
+        probe.complete(range, read(range));
+    }
+    assert!(
+        (2..READ_DEPTH).contains(&issued.len()),
+        "premise: the two suffixes issue two reads or more and fewer than the depth: {issued:?}"
+    );
+    let last = *ancestry.last().unwrap();
+    let aliased = *issued.last().unwrap();
+    let blocks = u64::from(aliased.byte_len()) / unit;
+    let lsn = last.end - blocks;
+    assert_eq!((aliased.start() - delta) / unit, lsn % region);
+    ancestry.push(Suffix {
+        session: last.session + 2,
+        start: lsn + region,
+        certified: lsn + region,
+        end: lsn + region + blocks,
+    });
+    let mut late_alias = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    assert!(issued.len() >= 3, "premise: three pending reads");
+    for &range in &issued {
+        assert_eq!(late_alias.next_read(), Some(range));
+    }
+    assert_eq!(late_alias.next_read(), None, "the match is last");
+    late_alias.complete(issued[0], read(issued[0]));
+    assert_eq!(late_alias.next_read(), None, "the match moved to the front");
+    late_alias.complete(aliased, read(aliased));
+    assert_eq!(
+        late_alias.next_read(),
+        Some(aliased),
+        "another read is pending"
+    );
+    ancestry.pop();
+
+    let aliased = issued[1];
+    let blocks = u64::from(aliased.byte_len()) / unit;
+    let block = (aliased.start() - delta) / unit;
+    let lsn = (ancestry[0].start..last.end)
+        .find(|lsn| lsn % region == block)
+        .expect("premise: the middle read starts at an LSN of the two suffixes");
+    ancestry.push(Suffix {
+        session: last.session + 2,
+        start: lsn + region,
+        certified: lsn + region,
+        end: lsn + region + blocks,
+    });
+    let mut amid = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    for &range in &issued {
+        assert_eq!(amid.next_read(), Some(range));
+    }
+    assert_eq!(
+        amid.next_read(),
+        None,
+        "the later suffix's read of {aliased:?} waits behind the middle pending read"
+    );
+    for (_, &other) in issued.iter().enumerate().filter(|(at, _)| *at != 1) {
+        amid.complete(other, read(other));
+        assert_eq!(amid.next_read(), None, "behind the terminal of {other:?}");
+    }
+    amid.complete(aliased, read(aliased));
+    assert_eq!(
+        amid.next_read(),
+        Some(aliased),
+        "the later suffix reads the range once the middle read ended"
+    );
+    ancestry.pop();
+
+    let aliased = issued[0];
+    let blocks = u64::from(aliased.byte_len()) / unit;
+    let first = ancestry[0];
+    assert_eq!(
+        (aliased.start() - delta) / unit,
+        first.start % region,
+        "premise: the first read starts the first suffix"
+    );
+    // Shifting the first read's LSNs by `region` makes a later suffix read the same device range.
+    let last = *ancestry.last().expect("two suffixes");
+    ancestry.push(Suffix {
+        session: last.session + 2,
+        start: first.start + region,
+        certified: first.start + region,
+        end: first.start + region + blocks,
+    });
+    let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    let pending: Vec<DeviceRange> = (0..issued.len())
+        .map(|_| reader.next_read().expect("the earlier suffixes' reads"))
+        .collect();
+    assert_eq!(
+        pending, issued,
+        "premise: every read of the earlier suffixes is pending, the read of {aliased:?} issued first"
+    );
+    assert_eq!(
+        reader.next_read(),
+        None,
+        "the later suffix's read of {aliased:?} waits behind {} pending reads",
+        pending.len()
+    );
+    // Each other pending read's terminal lands, the last issued first, and the wait stands behind each.
+    for &other in pending[1..].iter().rev() {
+        reader.complete(other, read(other));
+        assert_eq!(
+            reader.next_read(),
+            None,
+            "behind the terminal of {other:?} the read of {aliased:?} waits for its own range's terminal"
+        );
+    }
+    reader.fail_read(aliased);
+    assert_eq!(
+        reader.next_read(),
+        Some(aliased),
+        "the later suffix reads the range once the earlier read of it ended"
+    );
+    reader.complete(aliased, read(aliased));
+    while let Some(range) = reader.next_read() {
+        reader.complete(range, read(range));
+    }
+    let slot = reader.load();
+    assert_eq!(
+        slot.suffix.unread,
+        (first.start..first.start + blocks).collect::<Vec<_>>(),
+        "the failed terminal lands on the first suffix's LSNs"
+    );
+    assert!(!slot.installable());
+}
+
+#[test]
 fn a_tail_s_later_reads_are_issued_twice_behind_the_region_s_wrap_and_one_that_differs_is_unread() {
     let count = 300;
     let entries = entries(count);
@@ -7025,7 +7175,7 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
         );
         let continued = stepped.map(|read| read.value().ancestry.as_slice().to_vec());
         let insert = Record::Insert(entry(99, 1, 800));
-        let wrote = attached.with_suffix(|log| log.append(0, &insert).map(|at| at >> 32));
+        let wrote = attached.with_suffix(|log| log.append(0, &insert).map(|at| at >> LSN_SHIFT));
         let mut successor = client(&store);
         let viewed = read(&mut successor);
         let started = successor
@@ -7075,6 +7225,88 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
             "{case}: the chain the tenure's step leaves, its signals, and the live log's next append"
         );
         assert_eq!(log_state(&later), (true, mine), "{case}");
+    }
+}
+
+#[test]
+fn a_second_opening_after_a_publish_at_the_last_cut_refuses_spent_and_keeps_the_record_and_the_open_log()
+ {
+    use crate::storage::LSN_LIMIT;
+    let layout = *suffix_set(1).layout();
+    let bounds = open_bounds();
+    let end = LSN_LIMIT + 1;
+    let start = end - bounds.step;
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let attached = attached_as(write, Some((shard(), SESSION)));
+        let store = Shared::new();
+        let seeded = ShardRecord {
+            attempts: 1,
+            checkpoint: Some(prior()),
+            cut: start,
+            ..record()
+        };
+        client(&store).create_shard(seeded).unwrap();
+        let mut host = client(&store);
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let current = (read(&mut host), own());
+        let (first, decided) =
+            open_suffix(&mut host, &mut possible, current, (&attached, &[]), bounds);
+        let (retained, opened) = first.expect("premise: the tenure opens its suffix");
+        assert!(opened && !decided, "premise: {write:?}: the log opens");
+        let reserved = (true, suffix(SESSION, start, start, end));
+        assert_eq!(log_state(&attached), reserved, "premise: {write:?}");
+        let cut = attached.with_suffix(|log| {
+            let mut unit = Box::new([0; crate::storage::recovery::delta::UNIT_LEN]);
+            for at in 0..bounds.step {
+                let insert = Record::Insert(entry(at as usize, 1, 8 * at));
+                log.append(0, &insert).expect("premise: a reserved block");
+                log.seal_cut();
+                let lsn = log.take(&mut unit).expect("premise: the sealed block");
+                log.written(lsn);
+            }
+            log.seal_cut()
+        });
+        assert_eq!(cut, Ok(end), "premise: {write:?}: the head at the end");
+        let mut proof = walked_at(1);
+        proof.cut_at(end);
+        let intact = proof.intact((shard(), SESSION), CaptureEpoch::default());
+        let mut stage = staged(&mut possible, named(1, 1));
+        let published = publish(
+            &mut host,
+            &mut possible,
+            &retained,
+            (own(), Some(prior())),
+            (&intact.unwrap(), CaptureEpoch::default()),
+            &mut stage,
+        )
+        .expect("premise: the tenure's Publish at the last cut commits");
+        assert_eq!(
+            (published.value().cut, published.value().ancestry.as_slice()),
+            (end, &[][..]),
+            "premise: {write:?}: the Publish drops the tenure's suffix"
+        );
+        let state = || {
+            let head = attached.with_suffix(|log| log.head());
+            (record_state(&store, shard()), log_state(&attached), head)
+        };
+        let before = state();
+        let (again, decided) = open_suffix(
+            &mut host,
+            &mut possible,
+            (published, own()),
+            (&attached, &[]),
+            bounds,
+        );
+        assert_eq!(
+            (again.map(|_| ()), decided),
+            (Err(WriteRefused::Spent), true),
+            "{write:?}: the second opening"
+        );
+        assert_eq!(state(), before, "{write:?}: the record and the open log");
+        assert_eq!(
+            before.1, reserved,
+            "{write:?}: the log stands as its tenure opened it"
+        );
     }
 }
 
