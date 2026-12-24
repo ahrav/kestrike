@@ -246,7 +246,7 @@ use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, closed_by_takeover, complete_loss, created, displaced, drained,
     listed_layout, next_generation, peers, pending, unissuable,
 };
-use crate::failover::zone_loop::reclaim::serves;
+use crate::failover::zone_loop::reclaim::{Fresh, serves};
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
 use crate::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, LoopClock, RequestSink,
@@ -862,7 +862,7 @@ pub(super) struct Tick<'a> {
     pub(super) surveyed_us: u64,
     pub(super) started_us: u64,
     pub(super) ended: BTreeSet<(Shard, Host)>,
-    pub(super) fresh: BTreeMap<VolumeId, Vec<String>>,
+    pub(super) fresh: Fresh,
     pub(super) named: BTreeSet<Shard>,
     pub(super) settling: BTreeSet<Shard>,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
@@ -2036,7 +2036,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         view: &ZoneView,
         (shard, host, target): (Shard, Host, Target),
-        (now_us, fresh): (u64, &mut BTreeMap<VolumeId, Vec<String>>),
+        (now_us, fresh): (u64, &mut Fresh),
         budget: &mut Budget,
         effects: &mut (impl Attacher + ControlPlane),
     ) -> (Verdict, Option<AttachReply>) {

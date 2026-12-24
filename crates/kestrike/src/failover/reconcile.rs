@@ -4384,8 +4384,18 @@ pub(crate) fn standby_listed(
     let shows = |instance: Option<InstanceId>| {
         instance.is_some_and(|instance| listing.iter().any(|id| id == instance.as_str()))
     };
+    let of_other = |instance: &InstanceId| {
+        let mut entries = held.events.iter().filter(|event| event.host != standby);
+        let binds = |event: &AttachmentEvent| {
+            matches!(event.kind, EventKind::Attach | EventKind::Ended)
+                && event.instance == Some(*instance)
+        };
+        let names = |peer: &Peer| peer.host != standby && peer.instance == *instance;
+        entries.any(binds) || peers.iter().any(names)
+    };
+    let looked_up = || row_of(peers, standby).filter(|instance| !of_other(instance));
     let read = listing.iter().all(|id| InstanceId::new(id).is_some());
-    read && (shows(bound.or_else(|| row_of(peers, standby))) || !shows(own))
+    read && (shows(bound.or_else(looked_up)) || !shows(own))
 }
 
 /// `UNREAD` represents a failed listing read. Its single empty string makes [`omits`] return `false` for every
