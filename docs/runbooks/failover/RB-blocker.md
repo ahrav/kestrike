@@ -405,11 +405,13 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
   Report and a listing read for each poll, until one retires or deposes (POST-WITHDRAWAL-POLL in
   `failover/poll.rs`), so a later poll judges a holder that appears; the rest of this Deviation reads its
   outcomes. The stop and restart of an owner process is `TBD - BLOCKS EXECUTION`. Escalate to
-  `{escalation_owner}` with the read. For the parked restart, a later report with no such entry has one of three
+  `{escalation_owner}` with the read. For the parked restart, read the shard record again while the entry stands
+  as well as behind a report that lacks it: the park stays through a role read that returns a retired role, so a
+  standing entry does not show what the record names. A later report with no such entry has one of three
   causes: the agent's last receipt of the park's status is older than 3 s, as where its process stopped or a park
   call and the role read behind it together outlasted that bound; a later status of the volume replaced the parked
-  status, as a successor incarnation's does; or the report held 128 entries without it. Keep the report that carried the entry and read the shard record
-  again. Where its owner changed, return to step 2. Where its active volume is no longer the entry's, the entry
+  status, as a successor incarnation's does; or the report held 128 entries without it. Keep the report that carried the entry.
+  Where the record's owner changed, return to step 2. Where its active volume is no longer the entry's, the entry
   states the earlier hold on that volume: keep it and return to step 1 for the active volume. Otherwise escalate
   with both, the volume retained. For the
   withdrawn tenure: `entries.flip` turns true or `retirement-requested` pages: open [RB-retirement](RB-retirement.md);

@@ -474,7 +474,7 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   synced record names the host owner of the volume beside a standby on another host, the health bit reads false
   once that status, other than a parked or closing one, is older than `RESTART_GRACE_US` (`healthy` in
   `host/agent.rs`; the parked status of a restart refused for want of a holder ages as an unparked one does)
-  and no next incarnation has published a status of the volume, and the standby of each shard
+  and the agent has received no status of a next incarnation, and the standby of each shard
   the host owns by then can take it over as in
   [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host). While the agent's record names the
   host standby or in no role for the volume, the stop leaves the health bit as it is.
