@@ -7669,13 +7669,14 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
             attempts: 2,
             ..own()
         };
+        let cut = 42;
         for over in [1, 0] {
             let recorded = suffix(LATER, 44, 44, 44 + region + over);
             let store = Shared::new();
             let seeded = ShardRecord {
                 attempts: 2,
                 checkpoint: Some(prior()),
-                cut: 40,
+                cut,
                 ancestry: Ancestry::new(&[predecessor, recorded]).unwrap(),
                 ..record()
             };
@@ -7689,7 +7690,7 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
                 &mut host,
                 &mut possible,
                 (current, second),
-                (&attached, &[(SESSION, 42)]),
+                (&attached, &[(SESSION, cut)]),
                 open_bounds(),
             );
             let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
@@ -7701,10 +7702,14 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
                 let unplaced = (false, suffix(0, 0, 0, 0));
                 assert_eq!(after, (before, unplaced), "{case}: no request, no log");
             } else {
-                let certified = suffix(SESSION, 40, 42, 44);
+                let certified = suffix(SESSION, 40, cut, 44);
                 let chain = Ancestry::new(&[certified, recorded]).unwrap();
-                assert_eq!(opened, Ok((chain, true)), "{case}: the control certifies");
-                let admitted = suffix(LATER, 44, 44, 40 + region);
+                assert_eq!(
+                    opened,
+                    Ok((chain, true)),
+                    "{case}: the control certifies the predecessor's end at the record's cut"
+                );
+                let admitted = suffix(LATER, 44, 44, cut + region);
                 assert_eq!(
                     after.1,
                     (true, admitted),
