@@ -210,7 +210,7 @@ pub(super) fn take_over(
 }
 
 fn invalidate(cell: &Cell, done: Restarted) -> bool {
-    let (_, _, _, mut fencing, _, _) = done.into_parts();
+    let mut fencing = done.into_parts().fencing;
     let entry = ([0x1d; 32], Interval::new(VERSION, VERSION).unwrap());
     let mut client = Client::open(cell.store().clone(), MemLog::default()).unwrap();
     for _ in 0..3 {

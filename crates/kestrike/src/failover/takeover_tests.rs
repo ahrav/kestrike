@@ -706,7 +706,12 @@ fn the_named_standby_takes_over_the_retained_volume() {
             ]
         };
         assert_eq!(card.log, log, "registered: {registered}");
-        let (session, fenced, (recorded, _), _, _, _) = taken_over.into_parts();
+        let crate::failover::restart::Parts {
+            session,
+            fenced,
+            recorded,
+            ..
+        } = taken_over.into_parts();
         assert_eq!(session.target().owner, c_host());
         assert_eq!(fenced.own(), c_pair());
         assert_eq!(recorded, with_c().recorded_pairs());
@@ -831,7 +836,7 @@ fn a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair() {
         (entry, ended.kind, ended.instance),
         (seq, EventKind::Ended, Some(instance))
     );
-    let (_, _, (recorded, _), _, _, _) = taken_over.into_parts();
+    let recorded = taken_over.into_parts().recorded;
     assert!(recorded.contains(&owner_pair()));
 }
 
@@ -2424,6 +2429,35 @@ fn a_takeover_carries_its_volume_records_layout_to_its_attach() {
         authority.bound_layout(),
         Some(stored),
         "with the source taken, for an attach that starts cold"
+    );
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "the warm source reads under the carried layout")]
+fn a_capability_whose_carried_layout_differs_from_its_warm_sources_panics_at_the_authority() {
+    use crate::storage::gate_fixture::ZeroClock;
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let stored = with_c().layout;
+    let path = takeover_of(&store, c_host());
+    let mut taken = path
+        .run(
+            &mut client(&store),
+            &stored_c(),
+            &mut Card::new(c_pair(), &a_holds_c_registered()),
+        )
+        .unwrap();
+    assert_eq!(
+        taken.warm().map(|source| *source.layout()),
+        Some(stored),
+        "premise: the source reads under the stored layout"
+    );
+    taken.layout.entries += 1;
+    let _ = crate::storage::ServingAuthority::restarted(
+        path.restart.bounds,
+        Box::new(ZeroClock),
+        taken,
     );
 }
 
@@ -4282,12 +4316,12 @@ fn a_late_register_under_an_ended_key_is_admitted_at_both_takeover_reports() {
             .run(&mut client(&store), &stored_c(), &mut card)
             .unwrap();
         assert_eq!(card.log, FULL, "at Report #1 {at_first}");
-        let (_, fenced, (recorded, ended), _, _, _) = taken_over.into_parts();
-        assert_eq!(ended, 1, "at Report #1 {at_first}");
-        assert_eq!(fenced.own(), c_pair());
+        let parts = taken_over.into_parts();
+        assert_eq!(parts.late, 1, "at Report #1 {at_first}");
+        assert_eq!(parts.fenced.own(), c_pair());
         let mut expected = volume.recorded_pairs();
         expected.push(late);
-        assert_eq!(recorded, expected, "at Report #1 {at_first}");
+        assert_eq!(parts.recorded, expected, "at Report #1 {at_first}");
         assert!(
             reservation
                 .borrow()
@@ -4364,7 +4398,7 @@ fn a_takeover_registers_into_a_full_table_and_its_restart_completes_after_a_fail
         .run(&mut client(&store), &stored_c(), &mut card)
         .unwrap();
     assert_eq!(card.log, registering, "the takeover registers and preempts");
-    assert_eq!(taken_over.into_parts().1.own(), c_pair());
+    assert_eq!(taken_over.into_parts().fenced.own(), c_pair());
     assert_eq!(
         reservation.borrow().entries.len(),
         n_reg,
@@ -5173,7 +5207,12 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
             .unwrap();
         assert_eq!(card.log, FULL, "gone {gone}");
         assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
-        let (_, fenced, (recorded, late), _, _, _) = taken_over.into_parts();
+        let crate::failover::restart::Parts {
+            fenced,
+            recorded,
+            late,
+            ..
+        } = taken_over.into_parts();
         assert_eq!(fenced.own(), c_pair());
         let mut expected = record.recorded_pairs();
         expected.push(b);
