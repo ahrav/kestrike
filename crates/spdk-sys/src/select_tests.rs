@@ -5070,7 +5070,8 @@ fn a_build_refuses_an_install_whose_nvme_archive_calls_the_doorbell_buffer_confi
     let archive = warm.lib.join("libspdk_nvme.a");
     let prefix = warm.lib.parent().unwrap().display().to_string();
     let driver = "int nvme_ctrlr_cmd_doorbell_buffer_config(void);\n\
-                  int nvme_driver_init(void) { return 0; }\n";
+                  int nvme_driver_init(void) { return 0; }\n\
+                  unsigned long spdk_nvme_kept_ctrlr_count(void) { return 0; }\n";
     let caller = "int attach(void) { return nvme_ctrlr_cmd_doorbell_buffer_config(); }\n";
     let sender = "int nvme_ctrlr_cmd_doorbell_buffer_config(void) { return 0; }\n";
     stand_in_archive(&warm.tree.0, &archive, &std::format!("{driver}{caller}"));
@@ -5130,6 +5131,57 @@ fn the_patch_the_doorbell_check_names_alone_removes_the_call_of_the_sender() {
         }
     }
     assert_eq!(removing, [crate::metadata::DOORBELL_PATCH]);
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_build_refuses_an_install_whose_nvme_archive_defines_no_kept_controller_count() {
+    let warm = Warm::new("kept-controllers");
+    let archive = warm.lib.join("libspdk_nvme.a");
+    let prefix = warm.lib.parent().unwrap().display().to_string();
+    let driver = "int nvme_driver_init(void) { return 0; }\n\
+                  int nvme_ctrlr_cmd_doorbell_buffer_config(void) { return 0; }\n";
+    stand_in_archive(&warm.tree.0, &archive, driver);
+    let refused = warm.cargo(&["build"], "measured", None);
+    let line = std::format!(
+        "{} defines no spdk_nvme_kept_ctrlr_count, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/0007-nvme-keep-what-a-controller-holds.patch and a \
+         connect that fails frees its admin queue rings while the controller is enabled; rebuild \
+         it with crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty \
+         prefix\n",
+        archive.display()
+    );
+    assert!(
+        !refused.passed && refused.stderr.contains(&line),
+        "the build of an archive that defines no spdk_nvme_kept_ctrlr_count ended with no \
+         `{line}`:\n{}",
+        refused.stderr
+    );
+    let counted = "unsigned long spdk_nvme_kept_ctrlr_count(void) { return 0; }\n";
+    stand_in_archive(&warm.tree.0, &archive, &std::format!("{driver}{counted}"));
+    let admitted = warm.cargo(&["build"], "measured", None);
+    assert!(
+        admitted.passed,
+        "the build refused the same archive with spdk_nvme_kept_ctrlr_count defined:\n{}",
+        admitted.stderr
+    );
+}
+
+#[test]
+fn the_patch_the_kept_controller_check_names_alone_defines_the_count() {
+    let patches = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/patches");
+    let mut defining = Vec::new();
+    for entry in std::fs::read_dir(&patches).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let patch = std::fs::read_to_string(patches.join(&name)).unwrap();
+        let (_, controller) = patch
+            .split_once("\n+++ b/lib/nvme/nvme_ctrlr.c\n")
+            .unwrap_or_default();
+        if controller.contains("\n+uint64_t\n+spdk_nvme_kept_ctrlr_count(void)\n+{\n") {
+            defining.push(name);
+        }
+    }
+    assert_eq!(defining, [crate::metadata::KEPT_CONTROLLER_PATCH]);
 }
 
 #[cfg(not(spdk_sys_asan))]

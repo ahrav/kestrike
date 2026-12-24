@@ -475,6 +475,28 @@ pub fn check_sigbus_chain(archive: &Path, prefix: &[u8], symbols: &str) -> Resul
     ))
 }
 
+/// The patch file that defines `spdk_nvme_kept_ctrlr_count` in SPDK's NVMe library.
+pub const KEPT_CONTROLLER_PATCH: &str = "0007-nvme-keep-what-a-controller-holds.patch";
+
+/// `symbols` is the `nm --format=posix` listing for `libspdk_nvme.a` at `archive`.
+pub fn check_kept_controllers(archive: &Path, prefix: &[u8], symbols: &str) -> Result<(), String> {
+    let defined = symbols.lines().any(|record| {
+        let mut fields = record.split_whitespace();
+        (fields.next(), fields.next()) == (Some("spdk_nvme_kept_ctrlr_count"), Some("T"))
+    });
+    if defined {
+        return Ok(());
+    }
+    let prefix = shown(prefix);
+    Err(std::format!(
+        "{} defines no spdk_nvme_kept_ctrlr_count, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/{KEPT_CONTROLLER_PATCH} and a connect that fails frees \
+         its admin queue rings while the controller is enabled; rebuild it with \
+         crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty prefix",
+        archive.display()
+    ))
+}
+
 /// The patch file that removes the NVMe library's call of `nvme_ctrlr_cmd_doorbell_buffer_config`.
 pub const DOORBELL_PATCH: &str = "0006-nvme-ask-for-no-doorbell-buffers.patch";
 

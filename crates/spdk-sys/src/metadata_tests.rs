@@ -20,8 +20,8 @@ use std::vec::Vec;
 
 use crate::metadata::{
     Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_archive_members,
-    check_doorbell_request, check_env_init_log, check_sigbus_chain, check_spdk_version, link_plan,
-    modules_link_from,
+    check_doorbell_request, check_env_init_log, check_kept_controllers, check_sigbus_chain,
+    check_spdk_version, link_plan, modules_link_from,
 };
 use crate::select::{digest_words, include_root, sanitizer};
 use crate::select_tests::JOINED;
@@ -794,6 +794,64 @@ fn an_nvme_archive_that_calls_the_doorbell_buffer_config_sender_is_refused_by_it
     }
     let listing = std::format!("{sender}{unpatched}");
     let reason = |prefix: &[u8]| check_doorbell_request(archive, prefix, &listing).unwrap_err();
+    assert_eq!(reason(b"/opt/spdk"), named);
+    assert_eq!(reason(b"/opt/spdk\n\n"), named);
+    let lossy = reason(b"/opt/sp\xffdk\n");
+    assert!(
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+        "{lossy}"
+    );
+}
+
+#[test]
+fn an_nvme_archive_that_defines_no_kept_controller_count_is_refused_by_its_patch_and_prefix() {
+    let archive = Path::new("/opt/spdk/lib/libspdk_nvme.a");
+    let member =
+        |name: &str, records: &str| std::format!("{}[{name}]:\n{records}", archive.display());
+    let controller = |records: &str| member("nvme_ctrlr.o", records);
+    let patched = controller(
+        "g_nvme_kept_ctrlrs b 0 8\nspdk_nvme_kept_ctrlr_count T 3aa8 10\n\
+         nvme_ctrlr_destruct_poll_async T 3b00 1a4\n",
+    );
+    let other = member("nvme.o", "spdk_nvme_connect T 1f00 14c\n");
+    for admitted in [
+        std::format!("{other}{patched}"),
+        std::format!("{patched}{other}"),
+        patched.clone(),
+    ] {
+        assert_eq!(
+            check_kept_controllers(archive, b"/opt/spdk\n", &admitted),
+            Ok(()),
+            "{admitted}"
+        );
+    }
+    let named = "/opt/spdk/lib/libspdk_nvme.a defines no spdk_nvme_kept_ctrlr_count, so the install \
+                 under /opt/spdk lacks \
+                 crates/spdk-sys/native/patches/0007-nvme-keep-what-a-controller-holds.patch and a \
+                 connect that fails frees its admin queue rings while the controller is enabled; \
+                 rebuild it with crates/spdk-sys/native/install.sh build /opt/spdk, which takes an \
+                 absent or empty prefix";
+    let unpatched = controller("nvme_ctrlr_destruct_poll_async T 3a40 138\n");
+    for refused in [
+        String::new(),
+        unpatched.clone(),
+        std::format!("{other}{unpatched}"),
+        controller("spdk_nvme_kept_ctrlr_count t 3aa8 10\n"),
+        controller("spdk_nvme_kept_ctrlr_count D 3aa8 10\n"),
+        controller("spdk_nvme_kept_ctrlr_count U         \n"),
+        controller("spdk_nvme_kept_ctrlr_count_all T 3aa8 10\n"),
+        controller("a_spdk_nvme_kept_ctrlr_count T 3aa8 10\n"),
+        controller("g_nvme_kept_ctrlrs b 0 8\n"),
+        controller("T spdk_nvme_kept_ctrlr_count 3aa8 10\n"),
+    ] {
+        assert_eq!(
+            check_kept_controllers(archive, b"/opt/spdk\n", &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
+    let reason = |prefix: &[u8]| check_kept_controllers(archive, prefix, &unpatched).unwrap_err();
     assert_eq!(reason(b"/opt/spdk"), named);
     assert_eq!(reason(b"/opt/spdk\n\n"), named);
     let lossy = reason(b"/opt/sp\xffdk\n");

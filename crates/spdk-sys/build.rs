@@ -332,7 +332,8 @@ fn main() {
     archive_symbols(&nvme_archive)
         .and_then(|symbols| {
             check_nvme_listener(&nvme_archive, &symbols)?;
-            metadata::check_doorbell_request(&nvme_archive.installed, &prefix, &symbols)
+            metadata::check_doorbell_request(&nvme_archive.installed, &prefix, &symbols)?;
+            metadata::check_kept_controllers(&nvme_archive.installed, &prefix, &symbols)
         })
         .unwrap_or_else(|reason| fail(&reason));
     let env_archive = archive("spdk_env_dpdk");
