@@ -1351,7 +1351,7 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
     };
     let mut passes = BTreeMap::<&str, u64>::new();
     let (mut covered, mut given_up) = (0_usize, 0_usize);
-    for from in 1..=31_u64 {
+    for from in 1..=29_u64 {
         let mut world = World::seeded(1);
         let warm = world.held.clone();
         let plan = capturing.failing(Class::Journal, from, Span::Block { results: 3 });

@@ -239,7 +239,8 @@ fn one_misread_of_the_second_issue_of_the_read_that_holds_the_log_s_end_holds_th
 }
 
 #[test]
-fn a_restart_with_no_fault_reads_each_unit_once_and_the_block_of_the_tail_twice() {
+fn a_restart_with_no_fault_reads_each_unit_once_and_each_block_from_the_tail_to_the_recorded_end_twice()
+ {
     let base = base(1);
     let mut reads = base.reads.clone();
     reads.sort_unstable();
@@ -247,8 +248,8 @@ fn a_restart_with_no_fault_reads_each_unit_once_and_the_block_of_the_tail_twice(
         .filter(|pair| pair[0] == pair[1])
         .map(|pair| pair[0])
         .collect();
-    assert_eq!(twice, [base.unwritten], "{reads:?}");
-    assert_eq!(reads.len(), 18, "{reads:?}");
+    assert_eq!(twice, base.tail, "{reads:?}");
+    assert_eq!(reads.len(), 24, "{reads:?}");
 }
 
 #[test]
