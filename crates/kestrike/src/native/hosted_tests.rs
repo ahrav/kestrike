@@ -298,13 +298,14 @@ struct Shown {
     contained: u32,
 }
 
-/// What a case keeps of the scripted process its start's polling thread builds: the count of the steps its script records, and its supervisor; and what it gives that process: the command register its scripted network function reads from the environment's stage on, where the case sets one, and whether that function refuses the open a start makes for its clear.
+/// What a case keeps of the scripted process its start's polling thread builds: the count of the steps its script records, and its supervisor; and what it gives that process: the command register its scripted network function reads from the environment's stage on, where the case sets one, whether that function refuses the open a start makes for its clear, and whether it has no `reset` entry by then.
 #[derive(Default)]
 struct Scene {
     steps: OnceLock<Arc<Steps>>,
     supervisor: OnceLock<Arc<super::registration_tests::Recorder>>,
     function: Option<u16>,
     unopenable: bool,
+    resetless: bool,
 }
 
 impl Scene {
@@ -426,6 +427,7 @@ fn run_scene(
             process.script.plant.set(plant);
             process.script.function.set(scene.function);
             process.script.unopenable.set(scene.unopenable);
+            process.script.resetless.set(scene.resetless);
             scene.keep(process);
             Hooks::default()
         }
@@ -1261,9 +1263,9 @@ fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_
     }
 }
 
-/// The same failed starts over a network function whose clear cannot be shown do not return: each makes its attempt at its end record, which names the stage that refused and the stage that held, and then parks, behind one attempt at the clear. A command register that reads all zeroes refuses the clear ahead of its write. A register whose only set bit is bus-master enable takes a clear that writes zero, whose read-back proves nothing. A function whose open is refused takes no write at all. A start whose state directory takes no record parks all the same. And a start refused behind an attached port whose own stop the function refused the same way holds its release at the port's stop, and parks behind the same one attempt.
+/// The same failed starts over a network function whose clear cannot be shown do not return: each makes its attempt at its end record, which names the stage that refused and the stage that held, and then parks, behind one attempt at the clear. A command register that reads all zeroes refuses the clear ahead of its write. A register whose only set bit is bus-master enable takes a clear that writes zero, whose read-back proves nothing. A function whose open is refused takes no write at all. Its control is a function that has lost its `reset` entry alone: its command register still opens, so its clear reads back and the start returns. A start whose state directory takes no record parks all the same. And a start refused behind an attached port whose own stop the function refused the same way holds its release at the port's stop, and parks behind the same one attempt.
 ///
-/// The case rejects a start that returns where the clear is not shown; a park ahead of the end record's attempt, and one only behind a published record; a write taken as the proof with no read-back; a function that cannot be opened read as one with nothing to clear; and a rule that returns once a port attached.
+/// The case rejects a start that returns where the clear is not shown; a park ahead of the end record's attempt, and one only behind a published record; a write taken as the proof with no read-back; a function that cannot be opened read as one with nothing to clear; a clear that needs more of the function than its command register; and a rule that returns once a port attached.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1304,6 +1306,21 @@ fn a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record() 
         };
         assert!(parked.stood, "a function that refuses its open");
         assert_eq!(parked.clears, 1, "a function that refuses its open");
+        assert_eq!(failed_and_held(&state), [failed, held, "false"]);
+        let _ = std::fs::remove_dir_all(&state);
+
+        // The control of the row above: the clear needs the function's command register alone.
+        let state = scratch("shown-resetless");
+        let resetless = Scene {
+            resetless: true,
+            ..Scene::default()
+        };
+        let ended = started_over(resetless, false, start, &state, UNROUTED, script, &counts);
+        let Ended::Returned(shown) = ended else {
+            panic!("a function with no `reset`: the start parked in place of returning");
+        };
+        assert_eq!(shown.function, Some(QUIET), "a function with no `reset`");
+        assert_eq!(shown.clears, 1, "a function with no `reset`");
         assert_eq!(failed_and_held(&state), [failed, held, "false"]);
         let _ = std::fs::remove_dir_all(&state);
 
