@@ -60,12 +60,40 @@ pub(super) fn mappings(volume: bool) -> Mappings {
             net: NetState {
                 mtu: NonZeroU32::new(9001).unwrap(),
                 up: true,
-                addresses: Vec::new(),
+                addresses: vec!["10.0.1.5/24".into()],
                 routes: Vec::new(),
             },
             next_hops: vec![(Ipv4Addr::new(10, 0, 2, 7), [0x0a, 0, 0, 0, 1, 1])],
         }),
     }
+}
+
+/// One text of the client's inventory that [`mappings`] makes, replaced so that the mappings read refuses the
+/// record for a well-formed value: (the text, its replacement, the field the read names). The rows are the
+/// ENI's address at `198.51.100.5`, outside the inventory's `10.0.1.0/24`, the ENI's address at `10.0.1.6`,
+/// inside that subnet and beside the one saved address `10.0.1.5`, the ENI's MAC as the group MAC
+/// `01:00:5e:90:10:01`, and the next hop's MAC with its group bit set.
+pub(super) const REFUSED_VALUES: [(&str, &str, &str); 4] = [
+    ("eni.ipv4=10.0.1.5\n", "eni.ipv4=198.51.100.5\n", "eni.ipv4"),
+    ("eni.ipv4=10.0.1.5\n", "eni.ipv4=10.0.1.6\n", "eni.ipv4"),
+    (
+        "eni.mac=0a:11:22:33:44:55\n",
+        "eni.mac=01:00:5e:90:10:01\n",
+        "eni.mac",
+    ),
+    ("@0a:00:00:00:01:01", "@0b:00:00:00:01:01", "eni.next_hops"),
+];
+
+/// Writes the client's inventory at `entry` with its one `from` replaced by `to`.
+pub(super) fn written_with(entry: &std::path::Path, from: &str, to: &str) {
+    mappings(false).write(entry).unwrap();
+    let text = std::fs::read_to_string(entry).unwrap();
+    assert_eq!(
+        text.matches(from).count(),
+        1,
+        "premise: the inventory holds {from:?} once: {text}"
+    );
+    std::fs::write(entry, text.replace(from, to)).unwrap();
 }
 
 /// An owner's environment may attach its controller and its ENI, a client's its ENI alone.
