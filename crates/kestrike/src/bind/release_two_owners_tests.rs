@@ -17,7 +17,8 @@
 //! second release starts once the first stands at its route read, so one
 //! release at a time changes the fixture's tree, and the host holds each
 //! route read's answer back until the other release's read stands as well
-//! or cannot be made.
+//! or cannot be made. The control releases the same two records with the
+//! second owner's device lock directory in a tree of its own.
 
 use std::fs::{self, File};
 use std::io;
@@ -483,4 +484,16 @@ fn each_route_stands(left: Left) {
 fn two_releases_of_two_owners_at_once_write_over_no_route_of_one_another() {
     let host = with_secondary();
     each_route_stands(released_at_once(&host, &host));
+}
+
+/// The control of the case above: the same binds and releases with the
+/// second owner's device lock directory in a tree of its own, so the
+/// route-step lock each release holds is no lock of the other's. Each
+/// release then reads before the other writes, the later replace writes
+/// over the earlier one's route, and the judgment of the case fails on the
+/// one gateway route the host is left with.
+#[test]
+#[should_panic(expected = "a release wrote over the other owner's route")]
+fn two_releases_that_share_no_route_step_lock_leave_one_route_written_over() {
+    each_route_stands(released_at_once(&with_secondary(), &with_secondary()));
 }

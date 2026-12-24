@@ -40,7 +40,7 @@ use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
 use super::local_fs;
-use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
+use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock, RouteStepLock};
 use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding};
 use super::metadata::Metadata;
 use super::wc::{WcError, WcManifest};
@@ -1357,6 +1357,16 @@ impl<K: Kernel> Binder<K> {
     /// The check compares the recorded MAC with the hardware address
     /// following `link/ether` in the link-type field. A `link/ipip` or
     /// `link/none` line fails the MAC check, whatever its alias reads.
+    ///
+    /// ROUTE-STEP: behind the addresses the replay takes the host's
+    /// route-step lock ([`RouteStepLock`]) in the device lock directory and
+    /// holds it from ahead of the route read to its return, behind its last
+    /// route command, so no replay of another owner on the host reads or
+    /// writes a route in between. The caller holds its owner lock and the
+    /// ENI's device lock by then, and the replay acquires no lock under
+    /// this one. The lock waits for its holder. An acquisition that fails,
+    /// as on a lock directory that no longer passes its checks, fails the
+    /// step behind the addresses and ahead of the route read.
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
         let failed = |error| BindError::Step {
             step: "network",
@@ -1428,6 +1438,12 @@ impl<K: Kernel> Binder<K> {
                 .map_err(failed)
         };
         ahead.iter().try_for_each(run)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("routeStepLock");
+        // ROUTE-STEP: held to this function's return. A release or a rollback of another owner waits here
+        // until this replay's last route command has run, and then reads the routes this replay wrote.
+        let locks = self.host.under_root(Path::new(DEVICE_LOCKS));
+        let _route_step = RouteStepLock::acquire(&locks).map_err(failed)?;
         // The read prints every link line beside the routes, so its run captures up to twice one run's bound.
         let shown = self
             .kernel

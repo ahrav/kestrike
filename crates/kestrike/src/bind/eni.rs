@@ -2966,10 +2966,10 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// restores otherwise than a host with no such route:
 ///
 /// - A route another device gains between this read and a route's command:
-///   the command can still fail on it, or write over it. Two releases at
-///   once of two devices that record one route with no address behind it,
-///   such as one gateway route, can each read before the other writes, and
-///   the later replace then writes over the earlier one's route.
+///   the command can still fail on it, or write over it. A release or a
+///   rollback of another owner writes no route in that gap: each replay
+///   holds the host's route-step lock from ahead of this read to behind
+///   its last route command (`RouteStepLock` in `lock.rs`).
 /// - A route that stood through the whole read and that its listing left
 ///   out. The kernel answers a listing in several replies once the routes
 ///   pass one reply's size, holds no lock between two replies and marks no

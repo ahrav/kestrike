@@ -316,7 +316,14 @@
 //! hold behind the other route, and replaces every other recorded route. It
 //! tells the ENI's routes in the host's listing by the name the ENI's link
 //! line gives in that same read, and writes over no route it read as
-//! another device's. What it can still write over, or fail on: a route
+//! another device's. From ahead of that read to behind its last route
+//! command a release holds one host-wide lock, an entry of the device lock
+//! directory, and so does the rollback of a failed bind: a release waits
+//! there while another owner's release or rollback reads and writes its
+//! routes, for one route read and the route commands behind it, and then
+//! reads the routes that owner wrote. So two owners released at once
+//! write over no route of one another. What it can still write over, or
+//! fail on: a route
 //! gained between that read and a route's command; a route that stood
 //! through the read while the kernel's listing left it out, as the listing
 //! of a route table that changes while it is listed can; and the route of a

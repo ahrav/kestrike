@@ -1202,7 +1202,11 @@ pub(super) fn release(fifo: &Path) -> Option<File> {
 /// `/proc/locks` lists a waiting request behind `->`, and each request with
 /// its file's inode number as the last part of the third word from the
 /// line's end. The inode alone is compared: a file system can list its
-/// locks under another device number than its files read.
+/// locks under another device number than its files read. The kernel
+/// hands the list out in parts and holds no lock between two of them, so
+/// a read made while other locks of the host come and go can leave a
+/// request out: a caller that waits for a request reads again, and none
+/// takes one read for every lock that stands.
 ///
 /// # Panics
 ///

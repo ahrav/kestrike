@@ -25530,6 +25530,27 @@
       "reference": "the sizing rule and the mixed world's limits recorded in the controller tests' module documentation"
     },
     {
+      "id": "two-owners-releases-at-once-write-over-no-route-of-one-another",
+      "property": "O5.108",
+      "transition": "Binder::release of two owners of one host at once on the fake kernel, each of an interface alone whose record holds one gateway route of one destination and metric behind its prefix route, each interface bound while the other's routes were off the host, over one scripted host that holds the routes the two releases write and answers each route read from them, the second release started once the first stands at its route read and each read's answer held back until the other release's read stands as well, that release has ended, or a lock request waits on an entry of the device lock directory; a release and a failed bind's rollback of the fixture's ENI, with each regular file of the state directory and of the device lock directory probed for a lock ahead of the route-step lock's acquisition, at the first listing of the route read, at the last route command and behind the return; two acquisitions of the route-step lock in one directory, the second on a thread of its own; and an acquisition over a link to a directory, a dangling link, a directory with a group permission bit and a directory of the caller's own",
+      "invariant": "a release writes over no route that another owner's release or rollback wrote, and its record leaves only once its routes stand: every replay of an ENI's network state, in a release and in a failed bind's rollback, holds the host's one route-step lock, an entry of the device lock directory, from ahead of its read of the host's routes to behind its last route command; of two owners' releases at once both end Ok with their records removed and their interfaces on ena, and the host then holds the gateway route of each interface; the lock is taken last, with the owner lock and the ENI's device lock held, and no entry of the state directory or of the device lock directory is locked under it but those three; a second acquisition waits while the first holds the lock and returns the lock once the first lets go; the lock's directory is held to the device lock's checks, so a link to a directory, a dangling link and a directory with a group permission bit refuse it with the device lock's code and no entry made",
+      "job": "workspace",
+      "tests": [
+        "bind::release_two_owners_tests::two_releases_of_two_owners_at_once_write_over_no_route_of_one_another",
+        "bind::route_step_lock_tests::a_release_takes_the_route_step_lock_behind_its_other_locks_and_no_lock_under_it",
+        "bind::route_step_lock_tests::a_failed_bind_s_rollback_holds_the_route_step_lock_as_a_release_does",
+        "bind::route_step_lock_tests::a_second_holder_of_the_route_step_lock_waits_and_goes_on_once_the_first_ends",
+        "bind::lock_directory_tests::the_route_step_lock_holds_its_directory_to_the_device_lock_s_checks"
+      ],
+      "controls": [
+        {
+          "test": "bind::release_two_owners_tests::two_releases_that_share_no_route_step_lock_leave_one_route_written_over",
+          "violation": "a release wrote over the other owner's route"
+        }
+      ],
+      "reference": "the scripted host's route table, written from the kernel's answers as the bind module's text states them and apart from the release's code: a route replace with no exact match writes over the first route of its destination and metric or adds that key's first route, a replace whose exact match stands first changes nothing, a route append with no exact match adds its route behind the key's routes, and every other write is refused; a second open file's refused lock request, which tells a held lock of a file; the kernel's own list of lock requests in /proc/locks, read by inode, which tells a waiting one; the device lock's refusal codes for the same directories; and the fake kernel's driver links. The first case fails at the commit that adds it alone, ahead of the lock, with one gateway route left on the host. The control is that case's own judgment over the same binds and releases with the second owner's device lock directory in a tree of its own, so neither release holds a lock of the other's: it fails on the one gateway route left, with the words the control names. The namespace cases of bind::network_tests replay under the lock in a child that mounts a file system of its own at /run, and are no evidence of this record"
+    },
+    {
       "id": "unit-zero-verdict-requests-no-replacement",
       "property": "u8-p9-r1-r8; UnitZeroInert",
       "transition": "the fresh activation's write and read-back of the activation unit when a predecessor's activation record lands over it or the read-back tears twice, the rerun at E = 1, and the restart sequence after it",
