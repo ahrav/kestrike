@@ -1628,8 +1628,10 @@ standard error and exits 1. Its variants:
 `run`, the command's entry, installs process-wide handlers that record SIGHUP, SIGINT and SIGTERM
 and a SIGXFSZ handler that does nothing, as `process::install_handlers` and
 `stream::catch_file_size_signal` state. A signal of the three that the process inherited as
-ignored stays ignored, and its record stays empty. A signal keeps one recording action however
-often `run` is called in the process. `run` blocks the three signals in the calling thread alone
+ignored stays ignored, and its record stays empty. Each call of `run` registers a further
+recording action for each signal it handles, and an action stays registered while the process
+lives: a process that calls `run` twice records one signal through two actions, and
+`Interrupt::deliveries` counts that signal twice. `run` blocks the three signals in the calling thread alone
 while the handlers register, so its caller calls it before it starts another thread. The record
 keeps the first signal after `run` returns, and a later `run` in the same process ends at that
 signal.
