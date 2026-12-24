@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use super::chaos_checks::{GAMEDAY_RUN, HOST_STOP_CASES, HOST_STOP_RUN};
 use super::push::{
-    Fixture, LIMIT, ROW_LOCK, Tool, alive, directory, finished, group_ended, process_id, signal,
-    waited,
+    Fixture, LIMIT, ROW_LOCK, Tool, alive, directory, filled, finished, group_ended, process_id,
+    signal, waited,
 };
 use super::row_place::{INPUT, entries, own, real, row};
 use crate::restart::{executable, shell_token, shell_word, started_by_shell};
@@ -970,18 +970,7 @@ fn the_tool_closes_the_lock_s_descriptor_ahead_of_the_notice() {
     drop(early);
     let id = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
     let held_open = holds(id);
-    let mut filled = 0;
-    for size in [4096, 1] {
-        let chunk = vec![0u8; size];
-        loop {
-            match (&filler).write(&chunk) {
-                Ok(count) => filled += count,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => panic!("the pipe is filled: {error}"),
-            }
-        }
-    }
+    let filled = filled(&filler);
     drop(filler);
     // SAFETY: `getpgid` takes one integer and touches no memory of the caller.
     let group = unsafe { libc::getpgid(ended) };
@@ -1110,18 +1099,7 @@ fn cleanup_line_waits(refused: bool) {
     drop(early);
     let id = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
     let held_open = holds(id);
-    let mut filled = 0;
-    for size in [4096, 1] {
-        let chunk = vec![0u8; size];
-        loop {
-            match (&filler).write(&chunk) {
-                Ok(count) => filled += count,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => panic!("the pipe is filled: {error}"),
-            }
-        }
-    }
+    let filled = filled(&filler);
     drop(filler);
     let probe = opened(&fx);
     let held_through_removal = !locked(&probe);

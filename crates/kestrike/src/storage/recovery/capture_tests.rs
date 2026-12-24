@@ -5,6 +5,7 @@ use super::super::owner::Storage;
 use super::super::publish_tests::{TRIES, budget, completed, index_config, key, storage};
 use super::super::test_platform::TestPlatform;
 use super::capture_trace::{CaptureOracle, CaptureTrace, TraceEvent};
+use super::durable::LSN_SHIFT;
 use super::*;
 
 pub(crate) fn entry(slot: usize, incarnation: u32, start: u64) -> CaptureEntry {
@@ -2267,7 +2268,7 @@ fn a_capture_start_seals_the_suffix_cut_between_the_records_before_and_after_it(
             .suffix
             .append(0, &super::delta::Record::Insert(entry(0, 1, 0)))
             .unwrap();
-        assert_eq!(before >> 32, 5);
+        assert_eq!(before >> LSN_SHIFT, 5);
     }
     let started = s
         .try_start_capture(&mut policy, 0, false, false, true)
@@ -2282,7 +2283,7 @@ fn a_capture_start_seals_the_suffix_cut_between_the_records_before_and_after_it(
         .append(0, &super::delta::Record::Insert(entry(1, 1, 8)))
         .unwrap();
     assert_eq!(
-        after >> 32,
+        after >> LSN_SHIFT,
         cut,
         "a record after the start lands at the cut"
     );
@@ -2362,7 +2363,7 @@ fn append(capture: &mut Capture, slot: usize) -> Result<u64, super::suffix::Suff
     capture
         .suffix
         .append(0, &insert(slot))
-        .map(|position| position >> 32)
+        .map(|position| position >> LSN_SHIFT)
 }
 /// The cut the proof of the pass in flight carries, under the tenure `open_suffix` opens the log for.
 fn proven_cut(capture: &Capture) -> Result<u64, CaptureError> {
@@ -2451,6 +2452,57 @@ fn a_poisoned_capture_closes_the_suffix_and_keeps_its_sealed_blocks_draining() {
         "the open block was dropped"
     );
     assert_eq!(capture.suffix.seal_cut(), 7);
+}
+
+#[test]
+fn the_membership_try_reads_a_poisoned_capture_as_it_stands_and_settles_it_for_the_mutable_guard() {
+    let explicit = storage(4, &index_config(&[4], (1, 1), 2));
+    explicit.pool().capture_lock().unwrap().poison();
+    assert!(!explicit.pool().capture.is_poisoned());
+    assert!(
+        explicit
+            .pool()
+            .capture_membership_lock()
+            .unwrap()
+            .poisoned()
+    );
+
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    {
+        let mut capture = s.pool().capture_lock().unwrap();
+        open_suffix(&mut capture.suffix);
+        capture.suffix.append(0, &insert(0)).unwrap();
+    }
+    let pool = s.pool();
+    let sound = pool.capture_membership_lock().unwrap();
+    assert!(!sound.poisoned(), "premise: a sound mutex");
+    let capture = sound.settle();
+    assert!(
+        capture.suffix.is_open() && !capture.suffix.idle(),
+        "a sound mutex settles to its guard as it stood"
+    );
+    drop(capture);
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _held = pool.capture_lock().unwrap();
+        panic!("poison the capture mutex");
+    }));
+    assert!(poisoned.is_err());
+    for read in 0..2 {
+        let found = pool.capture_membership_lock().unwrap();
+        assert!(
+            found.poisoned() && !Capture::poisoned(&found),
+            "read {read}: only the mutex is poisoned"
+        );
+        assert!(
+            found.suffix.is_open() && !found.suffix.idle(),
+            "read {read}: the try leaves the log open with its record"
+        );
+    }
+    let capture = pool.capture_membership_lock().unwrap().settle();
+    assert!(
+        !capture.suffix.is_open() && capture.suffix.idle(),
+        "the settle closes the log and drops its open block"
+    );
 }
 
 /// A capture with a pass in flight whose suffix holds block 5, sealed by the pass's start, block 6, sealed after it,
