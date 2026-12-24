@@ -22,7 +22,7 @@ use crate::bind::{DeviceLock, Host, Metadata, OwnerLock};
 use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
 use crate::native::{
-    ArenaRegistration, RegistrationError, Reserved, Supervisor, Unregistered, Watchdog,
+    ArenaRegistration, Kept, RegistrationError, Reserved, Supervisor, Unregistered, Watchdog,
 };
 use crate::storage::device::{
     CommandTable, DeviceAcceptance, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits,
@@ -273,8 +273,13 @@ pub(crate) fn attach_or_hold<D>(
     let leased = registration.devices();
     attach(registration).inspect_err(|error| {
         if registration.devices() > leased {
+            let kept = match registration.kept() {
+                Some(Kept::Unproven) => " with its stop unproven",
+                Some(Kept::Undetached) => " behind a refused detach",
+                None => "",
+            };
             hold(&format!(
-                "attach: {error}\nkestrike: the refused attach kept the controller attached"
+                "attach: {error}\nkestrike: the refused attach kept the controller attached{kept}"
             ));
         }
     })

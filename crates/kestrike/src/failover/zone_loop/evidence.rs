@@ -396,6 +396,7 @@ struct Seen {
     latest: Option<Arc<HostReport>>,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
+    gap_us: Option<u64>,
     // The loop time of the last answered read of the host's report source.
     read_us: Option<u64>,
     // The value of `read_us` ahead of the last stamped advance.
@@ -426,6 +427,7 @@ impl ReportMemory {
                 latest: None,
                 advanced_us: None,
                 unanswered_us: None,
+                gap_us: None,
                 read_us: None,
                 preceded_us: None,
             };
@@ -453,9 +455,13 @@ impl ReportMemory {
         self.hosts.get(&host)?.latest.as_ref()
     }
 
+    /// Marks `host`'s report read at `now_us` unanswered and clears the held report's [`ReportMemory::gap_us`]. The
+    /// next advance sets the gap to `None` where `now_us` is at or after the host's previous advance, or its baseline
+    /// before the first advance. The held report stays [`ReportMemory::latest`].
     pub fn unanswered(&mut self, host: Host, now_us: u64) {
         if let Some(seen) = self.hosts.get_mut(&host) {
             seen.unanswered_us = Some(now_us);
+            seen.gap_us = None;
         }
     }
 
@@ -473,6 +479,16 @@ impl ReportMemory {
         self.hosts.remove(&host);
     }
 
+    /// The loop time from the host's previous advance, or its baseline before the first advance, to the held
+    /// report's advance. It reads `None` for a baseline, for a report of a boot the reader admitted as
+    /// [`BootAdmission::New`], for an advance whose unanswered mark is at or after the preceding advance's stamp (the
+    /// baseline stamp for the first advance), for an advance at a loop time below that stamp, after an unanswered
+    /// read until the next advance, and after a report of a kept earlier boot marks that boot risen until the next
+    /// advance.
+    pub(crate) fn gap_us(&self, host: Host) -> Option<u64> {
+        self.hosts.get(&host)?.gap_us
+    }
+
     pub fn answered_us(&self, host: Host, now_us: u64) -> u64 {
         let Some(seen) = self.hosts.get(&host) else {
             return 0;
@@ -484,7 +500,8 @@ impl ReportMemory {
     /// Records `report` in the slot of its boot and returns whether it took the host's baseline or stamped an
     /// advance. It returns `false` for a slot at or above [`BOOTS`] and for a sequence at or below the one the slot
     /// holds for the boot, each of which leaves the memory as it was, and for a report that marks its boot as risen
-    /// (`Boot::rose`) and restarts the answered window.
+    /// (`Boot::rose`), which restarts the answered window and clears the held report's gap as
+    /// [`ReportMemory::unanswered`] does.
     fn advance(
         seen: &mut Seen,
         report: &HostReport,
@@ -516,6 +533,7 @@ impl ReportMemory {
         let Some(current) = seen.current else {
             seen.current = Some(slot);
             seen.baseline_us = now_us;
+            seen.unanswered_us = None;
             return true;
         };
         let promoted = match (admission, recorded) {
@@ -529,6 +547,10 @@ impl ReportMemory {
             for kept in seen.boots.iter_mut().flatten() {
                 kept.rose = false;
             }
+            let since = seen.advanced_us.unwrap_or(seen.baseline_us);
+            let unanswered = seen.unanswered_us.take().is_some_and(|at| at >= since);
+            let blind = unanswered || matches!(admission, BootAdmission::New { .. });
+            seen.gap_us = (!blind).then(|| now_us.checked_sub(since)).flatten();
             seen.advanced_us = Some(now_us);
             seen.preceded_us = seen.read_us;
         } else {
@@ -537,6 +559,7 @@ impl ReportMemory {
                 ..arrived
             });
             seen.unanswered_us = Some(now_us);
+            seen.gap_us = None;
         }
         promoted
     }
@@ -907,6 +930,15 @@ impl VolumeMemory {
     pub fn erring(&self, volume: VolumeId, tick: u64) -> bool {
         let entry = self.current(tick).and_then(|listed| listed.get(&volume));
         entry.is_some_and(|&(_, errors)| errors > 0)
+    }
+
+    /// `errored` yields IDs from the complete listing for `tick` when `state` is `ListedVolumeState::Error`, for
+    /// every `status` value.
+    pub fn errored(&self, tick: u64) -> impl Iterator<Item = VolumeId> + '_ {
+        let listed = self.current(tick).into_iter().flat_map(BTreeMap::iter);
+        listed
+            .filter(|(_, (condition, _))| condition.state == ListedVolumeState::Error)
+            .map(|(&volume, _)| volume)
     }
 
     /// The volumes of tick `tick`'s complete listing whose health is `Some(Health::Impaired)`,

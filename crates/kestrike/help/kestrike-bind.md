@@ -13,6 +13,16 @@ kestrike-bind --help
 <eni>     --eni eni-0123456789abcdef0 --peer <ipv4> [--peer <ipv4>]...
 ```
 
+`--state-dir` names the state directory, `/run/kestrike` where the option
+is absent, which the tool creates with mode 0700 where it is missing. For
+a volume that a `kestrike-soak` run follows, `--state-dir` names a
+directory of mode 0700 that belongs to the user that runs the soak, under
+ancestors that only root or that user can write, outside `/run` and
+`/var/run`: a reboot empties those two, and the soak refuses a state
+directory under them. The bind admits a directory that root owns and
+alone can write, so one directory passes both where the soak runs as
+root. The default `/run/kestrike` serves a bind that no soak follows.
+
 The options stand in any order. A bind names a volume, an ENI with one
 `--peer` or more, or both; each `--peer` and each `--other-state-dir`
 takes one value and stands once for each. An ENI bind takes 1 to 65,535
@@ -122,7 +132,11 @@ directory above it, the manifest and each approved module file must be
 root-owned and writable by root only.
 For the state directory, and for every entry on the way to it, the kernel
 must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs,
-F2FS, bcachefs or overlayfs. The state directory's file system must take
+F2FS, bcachefs or overlayfs. The manifest must be a regular file on one of
+those file system types: the tool refuses with `Manifest("file system")` a
+manifest on another type, and with `Manifest("file")` a path that names a
+symbolic link, a FIFO, a directory or a device, and a manifest whose open,
+file system type read, `fstat` or read fails. The state directory's file system must take
 an unnamed file (`O_TMPFILE`): a bind stages its mappings record in one,
 and refuses at its `mappings` step, before any driver write, where the
 file system refuses that open. A volume owner gives `--state-dir` a 0700
@@ -134,8 +148,10 @@ the attach then refuses. The running
 kernel's configuration leaves `CONFIG_IOMMUFD` and
 `CONFIG_VFIO_DEVICE_CDEV` unassigned, and holds `CONFIG_VFIO_IOMMU_TYPE1`
 at `y` or `m` on a host with a guest IOMMU and `CONFIG_VFIO_NOIOMMU` at `y`
-on one without; a bind and a release refuse another configuration with
-`Wc(Interface("<symbol>"))`. A bind needs `vfio-pci` registered as a
+on one without; a bind and a release that restores devices refuse another
+configuration with `Wc(Interface("<symbol>"))`, and a release that clears
+the record of an earlier boot reads no configuration. A bind needs
+`vfio-pci` registered as a
 driver, and refuses with `Posture` without it, and needs each device it
 moves alone in its IOMMU group, or without a group on a host with no guest
 IOMMU, and refuses with `Group` otherwise.
@@ -560,7 +576,8 @@ file, kernel or metadata effect. Every other refusal and failure exits 1;
 a failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not
 standard error takes its line, and a bind or release that completes exits
-0 whether or not standard output takes its `bound` or `released` line.
+0 whether or not standard output takes its `bound` or `released` line, or
+the line of a release that cleared the record of an earlier boot.
 Where standard output loses the `bound` line, the state directory's
 mappings file holds the mappings that line prints: the bind writes it
 before its first driver write and keeps it once the bind completes. A
@@ -605,10 +622,12 @@ another instance or of another boot at a release (`Mappings(Instance)`,
 `Eni(NotFound)`, `Eni(Primary)` and `Eni(NextHop(..))`. Every other
 refusal prints its first line alone. The exit status is the code's with
 the two lines or without them, and, as for the first line, whether or not
-standard error takes each of them. A remedy names no removal of a record and no
+standard error takes each of them. A remedy names no removal of a record
+by hand and no
 change of an entry another user could have written: it names another
 `--state-dir`, a file the approving deployment installs again, the
-release of a binding that its owner has confirmed, or the escalation
+release of a binding that its owner has confirmed, the release that
+clears the record of an earlier boot, or the escalation
 that leaves the record in place. A remedy that gives a release command
 names `--other-state-dir` for each other owner's state directory beside
 the binding's own `--state-dir`: a release reads another owner's records
@@ -656,10 +675,13 @@ entry the lock kept, as
 `kept the staging entry "<name>" in <state-dir>: <cause>; see RB-bind-volume step 3`,
 and once for a failure of its sweep, as
 `the staging sweep listed no entry: <error>`. The lines stand ahead of a
-refusal's line and also beside a `bound` or `released` line, and the exit
+refusal's line and also beside a `bound` or `released` line or the line
+of a release that cleared the record of an earlier boot, and the exit
 status is the bind's or the release's with them or without.
 RB-bind-volume step 3 routes the line of a kept entry, which names the
-step; the line of a failed sweep names no entry and no step.
+step unless its cause is that the mount of the entry or of its directory
+could not be read: that line ends at its cause. The line of a failed
+sweep names no entry and no step.
 
 The first line of a bind or a release that refused or failed names one of
 these codes:
@@ -729,8 +751,9 @@ these codes:
 - `Mappings(<code>)`. `Io(<error>)`: the record, or another owner's state
   directory or record, could not be read. `Format("<field>")`: a field of
   a record is missing, repeated, unknown or malformed, or a record names
-  no device. `Version`, `Instance` and `Boot`: a record of another
-  format, instance or boot.
+  no device. `Version` and `Instance`: a record of another format or
+  instance. `Boot`, at a release: a record of an earlier boot of this
+  instance that the release kept, as stated below.
 - `NotRecorded(<device>)`: at a release, the device at a recorded address
   has other PCI IDs than the record's, or sits on a driver other than
   `vfio-pci` and the recorded one.
@@ -757,14 +780,50 @@ link stands at `<state-dir>/mappings`, and reads neither its contents nor
 the boot that wrote it. A state directory on a file system that a reboot
 clears, as a tmpfs is, loses its record with the reboot. A state
 directory on persistent storage keeps the record through a reboot: the
-record then names a bind of an earlier boot, a bind in that directory
-refuses with `AlreadyBound`, and a release of it refuses with
-`Mappings(Boot)` before any driver write and keeps the record.
+record then names a bind of an earlier boot, and a bind in that directory
+refuses with `AlreadyBound`.
+
+A release of such a directory clears the record. Where the record names
+this instance and a boot ID of the kernel's form other than this boot's,
+and each device it names stands at its recorded address with PCI IDs the
+record admits, on its kernel driver, `nvme` for a controller and `ena` for
+an ENI, which the record names as its original driver, the release
+removes the record and moves no device: it writes no driver, no
+override and no network state, leaves the directory's `bind.lock` and
+`soak-store` in place, prints
+`cleared the record of the earlier boot <boot>` on standard output and
+exits 0. The bind then runs in that directory as a first bind does. The
+release takes the state directory's lock, whose taking removes a whole or
+empty staging file of the directory's records as for every bind and
+release, and the lock of each recorded
+device, and refuses a device that the record of an `--other-state-dir`
+names, as every release does: on a host with other owners, give it their
+directories as the bind gives them. A release decides by the record it
+reads under the state directory's lock: where a bind of this boot has put
+its record there since the record of the earlier boot was seen, the same
+command restores that record's devices and prints `released`. So keep
+every other bind, release and client start off the directory until the
+release has returned. The state directory's lock refuses ahead of every
+condition, and a device's lock and another owner's record ahead of the
+conditions of the devices, each with its own line and with the record
+kept. Where the release reaches a condition of the boot ID or of a device
+and that condition fails, it keeps the record byte for byte
+and refuses with `Mappings(Boot)`, before any driver write: a boot ID of
+another form, in the record or as the host reads its own, a record that
+names another original driver, or a recorded device that is absent,
+holds other PCI IDs, sits on another driver or on none, as one bound to
+`vfio-pci` again does, or whose driver link could not be read. For a
+device, the cause line names it with the PCI IDs and the driver the
+release read and the original driver the record names.
 
 Release each binding before installing another build or changing the
-running kernel or VFIO modules: a release applies the running
+running kernel or VFIO modules: a release that restores devices applies
+the running
 binary's kernel and VFIO checks to the running host against the manifest
 the mappings file records, and refuses a binding those checks reject
-with `Wc` before any driver write, keeping the mappings file.
+with `Wc` before any driver write, keeping the mappings file. A release
+that clears the record of an earlier boot writes no driver file and runs
+none of those checks, so it clears under another kernel or other VFIO
+modules than the record's manifest names.
 The tool refuses a mappings file whose `format` differs from the one
 this build writes.
