@@ -2834,11 +2834,12 @@ fn the_outcome_read_past_a_rule_names_the_first_failing_rule_that_is_not_passed_
 /// that no version stands at the stall, where the count falls inside one generation, and where the sum passes
 /// the count's range.
 ///
-/// The report's credit names the first rule of the outcome that fails and no rule behind it. The last line
-/// therefore lists each rule the outcome judges behind the stall rule, to the host health rule, with the figure
-/// the rule read and its verdict ([`hosts::behind_stall`]), and then what the outcome reads with the stall rule
-/// and each listed rule that fails passed over ([`hosts::expected_past`]): the first rule behind them that
-/// fails, the first witness the scenario misses, or a pass. The line asserts nothing on a rule.
+/// Where nothing that the report's credit reads ahead of the scenario's outcome fails, the credit names
+/// the first rule of the outcome that fails and no rule behind it. The last line therefore lists each rule
+/// the outcome judges behind the stall rule, to the host health rule, with the figure the rule read and
+/// its verdict ([`hosts::behind_stall`]), and then what the outcome reads with the stall rule and each
+/// listed rule that fails passed over ([`hosts::expected_past`]): the first rule behind them that fails,
+/// the first witness the scenario misses, or a pass. The line asserts nothing on a rule.
 fn rerun_figures(name: &str, report: &Report, at: usize) -> Vec<String> {
     let shard = &report.shards[at];
     let number = shard.placement.shard.get();
