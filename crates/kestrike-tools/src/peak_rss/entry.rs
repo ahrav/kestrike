@@ -5,8 +5,8 @@ use std::{
     io::{self, Write},
 };
 
-const USAGE: &str =
-    "usage: peak-rss run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY";
+const USAGE: &str = "usage: peak-rss run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | \
+                     own RECORD NAME BOUND_MIB TREE_BOUND_MIB | holds DIRECTORY";
 
 /// Call in a dedicated process with stable standard descriptors, SIGPIPE ignored and the
 /// file-size signal handler installed. A failed verdict write returns 120. Usage and refused
@@ -36,6 +36,9 @@ pub fn entry(words: &[OsString]) -> u8 {
         [cmd, directory] if cmd == "holds" => Ok(super::hold::holds(directory)),
         [cmd, record, name, bound, what @ ..] if cmd == "check" && what.len() <= 1 => {
             super::check::check(record, name, bound, what.first())
+        }
+        [cmd, record, name, bound, tree_bound] if cmd == "own" => {
+            super::check::own(record, name, bound, tree_bound)
         }
         _ => {
             let _ = writeln!(io::stderr().lock(), "{USAGE}");

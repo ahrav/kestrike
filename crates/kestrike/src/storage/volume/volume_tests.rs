@@ -212,6 +212,52 @@ fn storage_edited(
     Ok(Storage::initialize(&validated, &placement, TestPlatform::heap(PAGE)).expect("storage"))
 }
 
+pub(super) fn storage_for_shape(
+    shape: &crate::storage::AttachShape,
+    body_cap: usize,
+) -> Storage<TestPlatform> {
+    let record = RecordConfig { chunk_len: CHUNK };
+    let units = sized_units(record, body_cap);
+    let reads = (shape.read_ops, shape.read_commands, shape.read_ahead);
+    storage_edited(units * IO_UNIT, reads, record, body_cap, |volume| {
+        volume.metadata_commands = shape.metadata_commands;
+        volume.write_join = shape.write_join;
+    })
+    .expect("a valid storage of the shape")
+}
+
+pub(super) fn device_granting(
+    shape: &crate::storage::AttachShape,
+    granted: u32,
+) -> (SimDisk, SimControl) {
+    attached(SimConfig {
+        queue_depth: u32::from(shape.table_depth),
+        max_transfer: granted,
+        ..sim_config(7, CAPACITY)
+    })
+}
+
+pub(super) fn attach_shaped<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    shape: &crate::storage::AttachShape,
+    (disk, control): (SimDisk, SimControl),
+) -> Result<(TestVolume<'s, 'a>, SimControl), AttachError> {
+    let mut volume = Volume::attach(
+        storage,
+        arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        crate::storage::ServingAuthority::fixture(),
+        shape.table_depth,
+        TICK,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .map_err(|(error, _)| error)?;
+    bootstrap(&mut volume, &control);
+    Ok((volume, control))
+}
+
 pub(super) fn storage(read_ops: u32) -> Storage<TestPlatform> {
     storage_with(read_ops, RecordConfig { chunk_len: CHUNK }).expect("valid")
 }
@@ -1600,7 +1646,7 @@ fn a_start_of_call_loss_query_that_unwinds_with_no_room_for_a_poll_leaves_the_vo
 }
 
 /// `UnwindingClock` unwinds on the next reading after its flag is set and returns zero otherwise.
-struct UnwindingClock(std::rc::Rc<std::cell::Cell<bool>>);
+pub(super) struct UnwindingClock(pub(super) std::rc::Rc<std::cell::Cell<bool>>);
 
 impl crate::storage::ServingClock for UnwindingClock {
     fn now_us(&self) -> Option<u64> {
