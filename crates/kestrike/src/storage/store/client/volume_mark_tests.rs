@@ -2,13 +2,15 @@
 //! client reports [`Regression::Value`] and withdraws. Each open starts with an empty set of volume marks.
 
 use std::cell::RefCell;
+use std::io;
 use std::rc::Rc;
 
 use super::volume_memo_tests::{key, put, volume};
-use crate::failover::records::{CodecError, ERA, Record, ShardRecord, VolumeRecord};
+use crate::failover::records::{CodecError, ERA, Record, ShardRecord, VolumeId, VolumeRecord};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{
-    Alarm, Client, Item, Key, Outcome, Regression, Store, StoreError, Unavailable, Write,
+    Alarm, Client, Item, Key, Outcome, Regression, Store, StoreError, Unavailable, Version,
+    Watermark, WatermarkLog, Write,
 };
 use crate::storage::store_tests::{client, record, seeded, shard, withdrawn};
 
@@ -20,7 +22,7 @@ fn versions(eras: &[u32]) -> Shared {
     store
 }
 
-fn read<S: Store>(host: &mut Client<S, MemLog>) -> Result<u64, StoreError> {
+fn read<S: Store, L: WatermarkLog>(host: &mut Client<S, L>) -> Result<u64, StoreError> {
     let read = host.read::<VolumeRecord>(key())?;
     Ok(read.version().get())
 }
@@ -136,4 +138,72 @@ fn an_absent_or_undecodable_volume_record_reads_the_same_under_a_mark_and_keeps_
         assert_eq!(read(&mut host), expected, "marked {marked} absent {absent}");
         assert!(!host.withdrawn(), "marked {marked} absent {absent}");
     }
+}
+
+struct Marked(Version);
+
+impl WatermarkLog for Marked {
+    fn load(&self) -> io::Result<Watermark> {
+        let mut mark = Watermark::default();
+        mark.observe_volume(record().active, self.0)
+            .expect("a first mark");
+        Ok(mark)
+    }
+
+    fn record(&mut self, _: &Watermark) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_client_opens_with_no_volume_mark_whatever_watermark_its_log_returns() {
+    let store = versions(&[ERA, ERA + 1, ERA + 2]);
+    let log = Marked(Version::new(3).unwrap());
+    let mut host = Client::open(store.clone(), log).unwrap();
+    store.schedule(Arm::StaleCurrentRead);
+    assert_eq!(read(&mut host), Ok(2));
+    assert_eq!(host.alarm(), Alarm::Clear);
+}
+
+#[test]
+fn a_volume_commit_acknowledged_at_the_marked_version_regresses() {
+    let store = versions(&[ERA]);
+    let mut host = client(&store);
+    let first = host.read::<VolumeRecord>(key()).unwrap();
+    store.schedule(Arm::LostWrite);
+    let lost = host.replace(&first, first.value().clone()).unwrap();
+    assert_eq!(lost.version().get(), 2);
+    let again = host.replace(&first, first.value().clone());
+    assert_eq!(again.map(|read| read.version().get()), regressed());
+    assert_eq!(host.alarm(), Alarm::Regression);
+    withdrawn(&mut host);
+
+    let store = versions(&[]);
+    let mut host = client(&store);
+    store.schedule(Arm::LostWrite);
+    let lost = host.create(key(), volume(ERA)).unwrap();
+    assert_eq!(lost.version(), Version::FIRST);
+    let again = host.create(key(), volume(ERA));
+    assert_eq!(again.map(|read| read.version().get()), regressed());
+    withdrawn(&mut host);
+}
+
+#[test]
+fn each_volume_holds_its_own_mark() {
+    let store = versions(&[ERA, ERA + 1, ERA + 2]);
+    let other = VolumeId::new("vol-0b").unwrap();
+    let beside = VolumeRecord {
+        volume: other,
+        ..volume(ERA)
+    };
+    let created =
+        (store.0.borrow_mut()).write(&Key::Volume(other), &Write::Create(beside.encode()));
+    assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+    let mut host = client(&store);
+    assert_eq!(read(&mut host), Ok(3));
+    let lower = host.read::<VolumeRecord>(Key::Volume(other));
+    assert_eq!(lower.map(|read| read.version().get()), Ok(1));
+    store.schedule(Arm::StaleCurrentRead);
+    assert_eq!(read(&mut host), regressed());
+    withdrawn(&mut host);
 }

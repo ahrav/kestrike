@@ -342,6 +342,21 @@ impl Watermark {
         Ok(())
     }
 
+    pub(super) fn without_volume_marks(self) -> Self {
+        Self {
+            volumes: Volumes::default(),
+            ..self
+        }
+    }
+
+    pub(super) fn reuses(&self, key: &Key, version: Version) -> bool {
+        let held = match key {
+            Key::Volume(volume) => self.volumes.0.get(volume).copied(),
+            key => self.held(key),
+        };
+        held.is_some_and(|held| version <= held)
+    }
+
     /// Refuses an absent record of `key` when the watermark holds a mark for it: shard records and pages are never
     /// deleted, so the record's absence is a lost or rolled-back write.
     pub(super) fn absent(&self, key: Key) -> Result<(), Regression> {

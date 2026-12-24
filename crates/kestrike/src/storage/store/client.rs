@@ -793,7 +793,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ///
     /// The log's reload error; a log that holds no watermark reports `NotFound`.
     pub fn open(store: S, mut log: L) -> io::Result<Self> {
-        let mark = log.reload()?;
+        let mark = log.reload()?.without_volume_marks();
         Ok(Self {
             store,
             log,
@@ -1477,7 +1477,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 return Err(StoreError::Unknown);
             }
         };
-        let reused = self.mark.held(key).is_some_and(|held| version <= held);
+        let reused = self.mark.reuses(key, version);
         let expected = match write {
             Write::Create(_) => Some(Version::FIRST),
             Write::Exact { expect, .. } => expect.next(),
