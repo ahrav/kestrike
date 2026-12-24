@@ -620,25 +620,23 @@ impl<'s, P: Platform> PlacingFill<'s, P> {
     ///
     /// [`Builder::place`]'s refusals as [`FillReserveError`]: `TornDown`, `BudgetExhausted` for a budget below `place_steps`, `Contended` for a busy gate, `Bootstrapping`, `Withdrawn` or `Closed` from the readiness word read under the gate, and `PayloadFull` when the first pass finds no free run. Every refusal leaves the placement as it was, apart from `PayloadFull`, which sets [`waiting`](Self::waiting), so the caller retries with another budget, once extents return, or aborts.
     pub fn place(&mut self, budget: &mut WorkBudget) -> Result<bool, FillReserveError> {
-        if self.builder.is_complete() {
-            return Ok(true);
-        }
-        let kept = KeepOnUnwind(&mut self.attempt);
-        let placed = self.builder.place(budget).map_err(promise_refusal);
-        std::mem::forget(kept);
-        debug_assert!(
-            !matches!(placed, Err(FillReserveError::PayloadFull)) || self.builder.waiting(),
-            "a placement's no-run refusal waits"
-        );
-        placed
+        self.guarded(|builder| builder.place(budget))
     }
 
     pub fn retry(&mut self, budget: &mut WorkBudget) -> Result<bool, FillReserveError> {
+        self.guarded(|builder| builder.retry(budget))
+    }
+
+    /// A `call` that panics while the builder holds the pool gate leaves the attempt's record occupied.
+    fn guarded(
+        &mut self,
+        call: impl FnOnce(&mut Builder<'s, P>) -> Result<bool, PromiseError>,
+    ) -> Result<bool, FillReserveError> {
         if self.builder.is_complete() {
             return Ok(true);
         }
         let kept = KeepOnUnwind(&mut self.attempt);
-        let placed = self.builder.retry(budget).map_err(promise_refusal);
+        let placed = call(&mut self.builder).map_err(promise_refusal);
         std::mem::forget(kept);
         debug_assert!(
             !matches!(placed, Err(FillReserveError::PayloadFull)) || self.builder.waiting(),
