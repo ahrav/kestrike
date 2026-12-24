@@ -1173,10 +1173,16 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
                 loaded.installable()
             ));
         }
-        let read_lsns = (chain.iter())
-            .flat_map(|suffix| suffix.start.max(cut)..suffix.end.min(suffix.start + blocks))
+        // A suffix that another one follows takes no read at or above its certified end, so a failed read there
+        // changes nothing of the load.
+        let withheld = (chain.iter().enumerate())
+            .flat_map(|(level, suffix)| {
+                let closed = level + 1 < chain.len();
+                (suffix.start.max(cut)..suffix.end.min(suffix.start + blocks))
+                    .map(move |lsn| (lsn, closed && lsn >= suffix.certified))
+            })
             .filter(|_| PLANT.with(std::cell::Cell::get).is_none());
-        for withheld in read_lsns {
+        for (withheld, past) in withheld {
             let unread = replay(
                 reader,
                 (&layout(blocks), &super::delta_replay_tests::limits()),
@@ -1186,7 +1192,11 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
                 |lsn, unit| lsn != withheld && region.read(lsn, unit),
             )
             .unwrap();
-            if unread.installable() || !unread.report.unread.contains(&withheld) {
+            let judged = match past {
+                true => unread.report.unread.is_empty() && unread.entries == loaded.entries,
+                false => !unread.installable() && unread.report.unread.contains(&withheld),
+            };
+            if !judged {
                 return Err(format!(
                     "epoch {epoch}: with the read of LSN {withheld} failed the load is installable {} and \
                      lists unread {:?}",
@@ -1194,7 +1204,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
                     unread.report.unread
                 ));
             }
-            reach.unread += 1;
+            reach.unread += usize::from(!past);
         }
         reach.damage += usize::from(!loaded.report.damage.is_empty());
         reach.dropped += usize::from(!loaded.report.dropped.is_empty());

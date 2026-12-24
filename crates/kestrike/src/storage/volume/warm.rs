@@ -328,9 +328,8 @@ pub(super) fn lowest_missed(
     layout: &Layout,
     report: &SuffixReport,
 ) -> Option<u64> {
-    let read = |lsn: &u64| {
-        replayed(ancestry.as_slice(), cut, layout).any(|range| range.contains(lsn))
-    };
+    let read =
+        |lsn: &u64| replayed(ancestry.as_slice(), cut, layout).any(|range| range.contains(lsn));
     let missed = report.unread.iter().copied().filter(read).min();
     missed.filter(|_| report.missed > 0)
 }
