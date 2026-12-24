@@ -74,11 +74,7 @@ pub(crate) fn below(top: &Path, found: &Output) -> Option<String> {
     if !found.status.success() {
         return None;
     }
-    let printed = found
-        .stdout
-        .strip_suffix(b"\n")
-        .unwrap_or(found.stdout.as_slice());
-    let level = Path::new(OsStr::from_bytes(printed));
+    let level = named(&found.stdout);
     let same = level.is_absolute()
         && matches!(
             (paths::resolve(top), paths::resolve(level)),
@@ -87,9 +83,19 @@ pub(crate) fn below(top: &Path, found: &Output) -> Option<String> {
     if same {
         return None;
     }
-    Some(format!(
+    Some(refusal(top, level))
+}
+
+pub(crate) fn named(printed: &[u8]) -> &Path {
+    Path::new(OsStr::from_bytes(
+        printed.strip_suffix(b"\n").unwrap_or(printed),
+    ))
+}
+
+pub(crate) fn refusal(top: &Path, level: &Path) -> String {
+    format!(
         "{} is not the top level of its repository, {}",
         top.display(),
         level.display()
-    ))
+    )
 }
