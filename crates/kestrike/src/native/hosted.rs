@@ -315,7 +315,28 @@ use runtime::{Observer, Rig, Wire};
 use trust::{client_inventory, outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, --place 0 to 154, and --limit-ms a count of milliseconds above zero";
+
+/// The usage a refused command line reads, where `step` is its first word: the line of that step, a check's two lines among them, and the notes that close [`USAGE`]; every step's line where the word names none. A line names its steps behind the program's name, parted by `|`. The sentence that names a refused word stands above the usage, and the usage of every step is longer than a screen of 24 rows of 80 columns: behind it the sentence has left the screen, and behind its own step's line and the notes it has not.
+fn usage(step: Option<&OsStr>) -> String {
+    let step = step.and_then(OsStr::to_str).unwrap_or_default();
+    // What a line holds behind the usage's indent, and whether it is a step's line that names `step`; `None` for the notes, which name no step.
+    let named = |line: &'static str| {
+        let line = line.trim_start_matches("usage:").trim_start();
+        let steps = line.strip_prefix("kestrike-client ")?.split(' ').next()?;
+        Some(steps.split('|').any(|name| name == step))
+    };
+    if !USAGE.lines().any(|line| named(line) == Some(true)) {
+        return USAGE.to_owned();
+    }
+    let own = USAGE.lines().filter(|line| named(line) != Some(false));
+    let own = own.map(|line| line.trim_start_matches("usage:").trim_start());
+    let lines: Vec<String> = own
+        .enumerate()
+        .map(|(at, line)| format!("{}{line}", if at == 0 { "usage: " } else { "       " }))
+        .collect();
+    lines.join("\n")
+}
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status or loaded-stop";
@@ -2341,12 +2362,14 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
 /// while another start of the process holds its SIGTERM guard ends at 1
 /// ahead of its first lock and leaves that guard's handler in place.
 pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsString>) -> u8 {
+    let mut args = args.into_iter().peekable();
+    let first = args.peek().cloned();
     let step = match parse(args) {
         Ok(step) => step,
         Err(error) => {
             // SIGNAL: the usage goes out with SIGXFSZ blocked on this thread, so a line that meets the file size limit fails as a write and the refused words end at 2. A thread whose mask the kernel did not change writes no line.
             if file_size_signal_blocked() {
-                complain(format_args!("{error}\n{USAGE}"));
+                complain(format_args!("{error}\n{}", usage(first.as_deref())));
             }
             return 2;
         }

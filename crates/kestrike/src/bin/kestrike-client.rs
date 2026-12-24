@@ -427,8 +427,11 @@
 //! check's words give 1.8:Published` is a start of seed 7 under a check
 //! of seed 8. It exits 0 once the `RESULT` line went out, as `check` does.
 //!
-//! Every step exits 2 for words it refuses, with the usage line, before any
-//! effect. A start, a stop and a check exit 1 where the step could not run
+//! Every step exits 2 for words it refuses, before any effect, with the
+//! sentence that names the word and under it the usage line of that step
+//! and the usage's closing notes; a command line whose first word names
+//! no step reads the usage of every step. A start, a stop and a check
+//! exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
 //! error stream, but for a start that parks, which does not exit; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.

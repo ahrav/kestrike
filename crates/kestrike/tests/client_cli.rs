@@ -327,7 +327,8 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     entries(dir).into_iter().filter_map(whole).collect()
 }
 
-/// Every refused command line exits 2 with the usage line, prints nothing
+/// Every refused command line exits 2 with the usage line of its step,
+/// or with every step's where its first word names none, prints nothing
 /// on standard output and leaves the state directory it names as it was,
 /// the records an earlier start left there byte for byte: no
 /// first word, an unknown step, a start without one of its words, with an
@@ -512,8 +513,57 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         let output = client(&line);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{line:?}: {stderr}");
+        // The usage behind the sentence is the line of the step the first word names, a check's two among them, and every step's nine for a first word that names none; the notes close each. The lines are written here as the program's reference gives them.
+        let first = line.first().and_then(|word| word.to_str());
+        let own: &[&str] = match first.unwrap_or_default() {
+            "serve" | "start-fail" => {
+                &["usage: kestrike-client serve|start-fail --state <dir> --mappings "]
+            }
+            "stop" => &["usage: kestrike-client stop --state <dir> -- <words>\n"],
+            "check" => &[
+                "usage: kestrike-client check --state <dir>\n",
+                "       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n",
+            ],
+            "fill" | "get" | "miss" => {
+                &["usage: kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n"]
+            }
+            "put" => &[
+                "usage: kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n",
+            ],
+            "concurrent-gets" => &[
+                "usage: kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n",
+            ],
+            "loaded-stop" => &[
+                "usage: kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n",
+            ],
+            "status" => &["usage: kestrike-client status --state <dir>\n"],
+            _ => &[
+                "usage: kestrike-client serve|start-fail --state <dir> --mappings ",
+                "       kestrike-client stop --state <dir> -- <words>\n",
+                "       kestrike-client check --state <dir>\n",
+                "       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n",
+                "       kestrike-client put --state <dir> ",
+                "       kestrike-client concurrent-gets --state <dir> ",
+                "       kestrike-client loaded-stop --state <dir> ",
+                "       kestrike-client status --state <dir>\n",
+                "       kestrike-client check requests --state <dir> ",
+            ],
+        };
+        for usage in own {
+            assert!(stderr.contains(usage), "{line:?}: {usage}: {stderr}");
+        }
+        let steps = |text: &&str| {
+            text.trim_start_matches("usage:")
+                .trim_start()
+                .starts_with("kestrike-client ")
+        };
+        assert_eq!(
+            stderr.lines().filter(steps).count(),
+            own.len(),
+            "{line:?}: {stderr}"
+        );
         assert!(
-            stderr.contains("usage: kestrike-client serve|start-fail"),
+            stderr.ends_with("and --limit-ms a count of milliseconds above zero\n"),
             "{line:?}: {stderr}"
         );
         assert!(output.stdout.is_empty(), "{line:?}");
