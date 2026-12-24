@@ -637,7 +637,10 @@ fn the_constants_are_the_scripts() {
     assert_eq!(set("STORE"), rust(&STORE));
     assert_eq!(set("AT"), rust(&AT));
     assert_eq!(set("LEVELS"), rust(&LEVELS));
-    assert_eq!(set("RESOURCES"), rust(&RESOURCES));
+    let mut resources = set("RESOURCES");
+    resources.push("journal".to_owned());
+    resources.sort_unstable();
+    assert_eq!(resources, rust(&RESOURCES));
     assert_eq!(set("ROW_KEYS"), rust(&ROW_KEYS));
     assert_eq!(set("SCENARIO_KEYS"), rust(&SCENARIO_KEYS));
     let one = |name: &str| {

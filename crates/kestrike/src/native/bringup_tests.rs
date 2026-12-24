@@ -134,6 +134,8 @@ pub(super) enum Plant {
     LatePayload,
     /// The arena stage fails with a rollback whose unmap the kernel refused.
     KeptMapping,
+    /// The arena stage's hugepage map fails with `ENOMEM`.
+    ShortMap,
     /// The kernel refuses the unmap of the arena's release.
     Unmappable,
     /// The registration stage fails with a cleanup that failed too, so its
@@ -399,6 +401,15 @@ impl Stages<TestPlatform> for Scripted {
             overlap();
         }
         if self.script.up(Stage::Arena) {
+            if self.script.plants(Plant::ShortMap) {
+                platform.fail_at(Fail {
+                    op: Op::MapHuge(config.hugepage()),
+                    ordinal: 1,
+                    code: OsCode(libc::ENOMEM),
+                    region: None,
+                });
+                return BufferArena::initialize(config, platform, budget);
+            }
             if !self.script.plants(Plant::KeptMapping) {
                 return Err(ArenaFailure {
                     error: InitError::PageSizeUnavailable(OsCode(libc::ENOMEM)),
@@ -1155,6 +1166,8 @@ fn bench(
             stages: process.stages,
             platform: TestPlatform::heap(4096),
             supervisor: process.supervisor,
+            // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.
+            wire: hosted::runtime::Wire::Silent,
             between,
             crossed,
         }
@@ -1166,7 +1179,7 @@ pub(super) fn hosted_started(
     given: Given<'_>,
     prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
     counts: &Counts,
-    at_ready: impl FnOnce(&Record) -> Result<(), String>,
+    at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
 ) -> Ran {
     let latch = process_latch();
     let reserve = move || Reservation::of(latch);
@@ -2531,20 +2544,24 @@ fn a_start_without_a_caller_s_stage_or_a_peer_runs_every_other_stage() {
 /// each peer's station in the configuration's order, which is the order of
 /// their `PeerId`s: a base port other than the fixture's, and two peers in
 /// an order that sorting by address, by port or by next-hop MAC would
-/// change.
+/// change. The first is the fixture's peer behind the subnet's router and
+/// the second a peer of the subnet under a MAC of its own, as a record the
+/// mappings read admits holds two next-hop MACs. The inventory records the
+/// two in the other order, so a start that paired the configured peers with
+/// the recorded MACs by position would address each peer to the other's.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn the_wire_gets_the_configured_base_port_and_the_peers_in_their_order() {
-    let far = (Ipv4Addr::new(10, 0, 2, 9), 9400, [0x0a, 0, 0, 0, 1, 9]);
-    let near = (PEERS[0].0, PEERS[0].1, [0x0a, 0, 0, 0, 1, 1]);
+    let routed = (PEERS[0].0, PEERS[0].1, [0x0a, 0, 0, 0, 1, 1]);
+    let inside = (Ipv4Addr::new(10, 0, 1, 9), 8400, [0x0a, 0, 0, 0, 1, 0]);
     let mut process = Process::new();
     let eni = process.inventory.eni.as_mut().expect("the fixture's ENI");
-    eni.next_hops.push((far.0, far.2));
+    eni.next_hops.insert(0, (inside.0, inside.2));
     let (ip, mac) = (eni.eni.ipv4, eni.eni.mac);
-    let peers = [(far.0, far.1), (near.0, near.1)];
+    let peers = [(routed.0, routed.1), (inside.0, inside.1)];
     let ordered = DataplaneConfig {
         port: 7411,
         peers: &peers,
@@ -2565,8 +2582,8 @@ fn the_wire_gets_the_configured_base_port_and_the_peers_in_their_order() {
     let expected = (
         station(ip, 7411, mac, SOURCE_PORTS),
         vec![
-            station(far.0, far.1, far.2, SOURCE_PORTS),
-            station(near.0, near.1, near.2, SOURCE_PORTS),
+            station(routed.0, routed.1, routed.2, SOURCE_PORTS),
+            station(inside.0, inside.1, inside.2, SOURCE_PORTS),
         ],
     );
     assert_eq!(addressed, Some(expected));

@@ -11,7 +11,8 @@ use crate::failover::poll::Holder;
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, enroll_standby};
 use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{
-    CoveragePage, EventKind, Host, Layout, Namespace, Record, ShardRecord, VolumeId, VolumeRecord,
+    CoveragePage, EventKind, Host, Layout, Namespace, Record, RecordedPair, ShardRecord, VolumeId,
+    VolumeRecord,
 };
 use crate::failover::report::{Gauge, Headroom, VolumeEntry};
 use crate::failover::retire::Target;
@@ -588,15 +589,19 @@ impl Cell {
     pub(super) fn drop_ended_pairs(&mut self) {
         let mut client = owner(self.store());
         for number in 1..=self.fixture.shards {
-            let active = self.shard(number).active;
-            let read = client.read::<VolumeRecord>(Key::Volume(active)).unwrap();
+            let record = self.shard(number);
+            let read = client
+                .read::<VolumeRecord>(Key::Volume(record.active))
+                .unwrap();
             let held = read.value();
-            let ended = |attach: u32| {
-                (held.event(attach)).is_some_and(|event| event.kind == EventKind::Ended)
+            let ended = |pair: &RecordedPair| {
+                let ended = held.event(pair.attach);
+                pair.host != record.owner
+                    && ended.is_some_and(|event| event.kind == EventKind::Ended)
             };
-            if held.pairs.iter().any(|pair| ended(pair.attach)) {
+            if held.pairs.iter().any(ended) {
                 let mut next = held.clone();
-                next.pairs.retain(|pair| !ended(pair.attach));
+                next.pairs.retain(|pair| !ended(pair));
                 client.replace(&read, next).unwrap();
             }
         }
@@ -739,7 +744,17 @@ pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
             let found = view.shards.iter().find(|held| held.shard == shard);
             let records = found.and_then(|held| held.records.as_ref().ok()?.as_ref());
             let record = records.map(|records| records.record);
-            if record.is_some_and(|record| record.owner == host || record.standby == Some(host)) {
+            let fenced = records.is_some_and(|records| {
+                let (record, volume) = (&records.record, &records.active);
+                let enrolled = |standby| {
+                    volume
+                        .live(standby)
+                        .and_then(|seq| volume.pinned(standby, seq))
+                };
+                host == record.owner && record.standby.and_then(enrolled).is_some()
+            });
+            let named = |record: ShardRecord| record.owner == host || record.standby == Some(host);
+            if !fenced && record.is_some_and(named) {
                 breaks.push(format!("{shard:?}: {step:?} names role host {host:?}"));
             }
         }
@@ -1571,13 +1586,14 @@ fn the_loop_reserves_a_fresh_need_before_a_standby_need() {
     cell.lose(fresh.owner.get());
     cell.lose(fresh.standby.unwrap().get());
     cell.lose(standby.standby.unwrap().get());
+    cell.ends = false;
     let reserving = |step: &Step, number: u32| matches!(*step, Step::Reserve { shard: at, .. } if at == shard(number));
     let survey = cell.planned(|step| reserving(step, 1));
-    assert!(
-        reserving(&survey.plan().steps[0], 3),
-        "{:?}",
-        survey.plan().steps
-    );
+    let steps = &survey.plan().steps;
+    let first = steps
+        .iter()
+        .find(|step| matches!(step, Step::Reserve { .. }));
+    assert!(first.is_some_and(|step| reserving(step, 3)), "{steps:?}");
     let outcomes = cell.actuate(&survey);
     let verdict = |number| {
         let found = outcomes
@@ -1739,6 +1755,7 @@ fn entries(cell: &Cell) -> usize {
 #[test]
 fn a_host_loss_storm_designates_every_shard_within_the_in_flight_and_start_rate_bounds() {
     let mut cell = Cell::with(12, 9, true, config_of(9).validate().unwrap());
+    cell.fixture.waiting = true;
     let config = cell.bounds.config().clone();
     let mut starts = Vec::new();
     let mut check = |cell: &mut Cell, ticks: usize, done: fn(&Cell) -> bool| {
@@ -2030,6 +2047,28 @@ fn a_fresh_host_the_loop_designates_takes_the_retained_volume_over() {
     }
     let designated = shard_now(&store);
     assert_eq!((designated.owner, designated.standby), (a, Some(d)));
+    let nomination = super::takeover_fence::nominating(&designated, Some(S));
+    for _ in 0..80 {
+        let held: VolumeRecord = stored(&store, Key::Volume(volume_id()));
+        if held.deposed(a).is_some() {
+            break;
+        }
+        for (writer, h) in writers.iter_mut().zip(&live) {
+            let entries = match *h == d {
+                true => std::slice::from_ref(&nomination),
+                false => &[],
+            };
+            let sealed = writer.seal(&state, entries, now_us, now_us).unwrap();
+            world.reports.insert(*h, sealed);
+        }
+        let survey = zone.survey(Ok(directory()), &mut world, now_us);
+        let outcomes = zone.actuate(&gate, &survey, now_us, &mut world).unwrap();
+        let alarmed = |outcome: &Outcome| matches!(outcome.verdict, Verdict::Alarm(_));
+        assert!(!outcomes.iter().any(alarmed), "{outcomes:?}");
+        now_us += 10 * S;
+    }
+    let held: VolumeRecord = stored(&store, Key::Volume(volume_id()));
+    assert!(held.deposed(a).is_some(), "the loop fenced the lost owner");
     assert_eq!(
         (designated.generation, designated.active),
         (takeover::shard_record().generation, volume_id())
@@ -3195,7 +3234,11 @@ fn a_full_record_sheds_its_oldest_unlisted_gone_entry_for_the_candidates_attach(
     let recording = |step: &Step| matches!(step, Step::RecordAttach { .. });
     let candidate = candidate_of(&cell.planned(recording));
     let gone = 40..40 + MAX_EVENTS as u64 - 1;
+    let owner = cell.shard(1).owner;
     plant_volume(&cell, 1, |held| {
+        let seq = held.live(owner).unwrap();
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = Some(instance(owner.get()));
         for n in gone.clone() {
             let seq = held.push(EventKind::Attach, host(n), ERA).unwrap();
             let event = held.events.iter_mut().find(|event| event.seq == seq);

@@ -29,7 +29,7 @@ pub const BINARY_BOUND: u64 = 4 << 30;
 pub const ARCHIVE_BOUND: u64 = crate::store::PUT_BOUND;
 const ENTRIES_MAX: usize = 100_000;
 const DEPTH_MAX: usize = 16;
-const PROBE_WAIT: Duration = Duration::from_secs(600);
+pub(crate) const PROBE_WAIT: Duration = Duration::from_secs(600);
 
 /// A commit record: the build `commit` produced and the SHA-256 of its
 /// `campaign` binary.

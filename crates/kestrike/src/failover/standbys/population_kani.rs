@@ -737,6 +737,7 @@ mod verification {
             captures: Captures {
                 refused: None,
                 abandoned: None,
+                side_list: false,
             },
             exit: None,
             pressure: Pressure {
@@ -751,6 +752,7 @@ mod verification {
             metadata: None,
             load_refusal: None,
             load_cause: None,
+            clock_class: None,
             recovery: Recovery::UNAVAILABLE,
             phase: None,
             ended: None,

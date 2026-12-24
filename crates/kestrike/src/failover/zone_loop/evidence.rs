@@ -24,6 +24,14 @@
 //!   between two higher sequences of one boot the memory stamps an advance, on the second at the latest. A report of
 //!   a boot the reader already kept stamps no advance on its first higher sequence, after a restart of the memory
 //!   too; a delayed report of a boot the reader admits as new stamps once.
+//! - WAITS-SEEN: for each host the memory keeps, per shard and volume, the loop time of the last report it took
+//!   for the host that holds a wait entry of that shard and volume ([`ReportMemory::waited`]). `keep_waits`
+//!   stamps entries that satisfy [`waits`] and have `named == Some(true)`. The
+//!   memory reads presence only: a report with no such entry changes nothing, whatever left the entry out. It
+//!   stamps every report it records, of the current boot and of each other boot the reader keeps, and keeps the
+//!   loop time of the last one ([`ReportMemory::taken_us`]). [`ReportMemory::expire_waits`] drops a stamp once it
+//!   stands further ahead of that time than the caller's bound. The stamps leave with the host's record: on a
+//!   directory that names another instance for the host and on a change of its report key.
 //! - [`ReportMemory::track`] keeps a record for every host of the directory's own zone and drops the rest. A host of
 //!   another zone reads as unknown, or as lost when the directory retired it.
 //! - Every dwell restarts on a contrary observation. A listing that shows the instance in a state other than
@@ -62,9 +70,10 @@ use std::sync::Arc;
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::records::{Host, VolumeId};
-use crate::failover::report::{BOOTS, BootAdmission, HostReport};
+use crate::failover::report::{BOOTS, BootAdmission, HostReport, Phase, RecordedRole, VolumeEntry};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostEntry};
+use crate::net::ownership::Shard;
 
 /// Dwells and error runs continue across complete listings at most `LISTING_GAP_TICKS` numbered ticks and at most
 /// `LISTING_GAP_TICKS` tick periods of loop time apart, the later listing at no lower tick number or loop time.
@@ -371,6 +380,10 @@ fn listing_gap_us(bounds: &ZoneBounds) -> u64 {
     bounds.config().tick_us.saturating_mul(LISTING_GAP_TICKS)
 }
 
+pub(crate) fn waits(entry: &VolumeEntry) -> bool {
+    entry.phase == Some(Phase::Standby) && entry.role == Some(RecordedRole::Standby)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ReportMemory {
     hosts: BTreeMap<Host, Seen>,
@@ -385,11 +398,20 @@ struct Seen {
     // The slot of the current boot: each higher sequence of it stamps an advance.
     current: Option<usize>,
     latest: Option<Arc<HostReport>>,
+    // WAITS-SEEN: per shard and volume, the loop time of the last report taken that holds their wait entry.
+    waits: Vec<(Shard, VolumeId, u64)>,
+    // WAITS-SEEN: the loop time of the last report recorded.
+    taken_us: Option<u64>,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
+    gap_us: Option<u64>,
+    // The loop time of the last answered read of the host's report source.
+    read_us: Option<u64>,
+    // The value of `read_us` ahead of the last stamped advance.
+    preceded_us: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Boot {
     boot: [u8; 16],
     /// The highest sequence recorded from the boot.
@@ -411,8 +433,13 @@ impl ReportMemory {
                 boots: [None; BOOTS],
                 current: None,
                 latest: None,
+                waits: Vec::new(),
+                taken_us: None,
                 advanced_us: None,
                 unanswered_us: None,
+                gap_us: None,
+                read_us: None,
+                preceded_us: None,
             };
             (entry.host, kept.unwrap_or_else(untracked))
         };
@@ -426,9 +453,51 @@ impl ReportMemory {
         let Some(seen) = self.hosts.get_mut(&report.writer.host) else {
             return;
         };
-        if Self::advance(seen, &report, admission, now_us) {
+        let boots = seen.boots;
+        let promoted = Self::advance(seen, &report, admission, now_us);
+        // WAITS-SEEN: `advance` records a report by its slot of `boots`, also where it promotes no boot.
+        if seen.boots == boots {
+            return;
+        }
+        Self::keep_waits(&mut seen.waits, &report, now_us);
+        seen.taken_us = Some(now_us);
+        if promoted {
             seen.latest = Some(Arc::new(report));
         }
+        seen.read_us = Some(now_us);
+    }
+
+    /// WAITS-SEEN: stamps `now_us` for the shard and volume of each wait entry `report` holds.
+    fn keep_waits(waits: &mut Vec<(Shard, VolumeId, u64)>, report: &HostReport, now_us: u64) {
+        let named = |entry: &&VolumeEntry| self::waits(entry) && entry.named == Some(true);
+        let waiting = report.entries.iter().filter(named);
+        for entry in waiting {
+            waits.retain(|&(shard, volume, _)| (shard, volume) != (entry.shard, entry.volume));
+            waits.push((entry.shard, entry.volume, now_us));
+        }
+    }
+
+    /// WAITS-SEEN: drops each stamp that stands more than `bound_us` ahead of the last report recorded for its
+    /// host. A later report of the host is recorded later still, so a dropped stamp is outside `bound_us` of
+    /// every later reading.
+    pub(crate) fn expire_waits(&mut self, bound_us: u64) {
+        for seen in self.hosts.values_mut() {
+            let taken_us = seen.taken_us.unwrap_or(0);
+            (seen.waits).retain(|&(.., at_us)| taken_us.saturating_sub(at_us) <= bound_us);
+        }
+    }
+
+    /// WAITS-SEEN: the loop time of the last report the memory recorded for `host`, `None` when it recorded none.
+    pub(crate) fn taken_us(&self, host: Host) -> Option<u64> {
+        self.hosts.get(&host)?.taken_us
+    }
+
+    /// WAITS-SEEN: the loop time of the last report the memory took for `host` that holds a wait entry of `shard`
+    /// and `volume`, `None` when it keeps none.
+    pub(crate) fn waited(&self, host: Host, shard: Shard, volume: VolumeId) -> Option<u64> {
+        let waits = &self.hosts.get(&host)?.waits;
+        let seen = waits.iter().find(|&&(s, v, _)| (s, v) == (shard, volume));
+        seen.map(|&(.., at)| at)
     }
 
     /// The report of `host` that took its baseline or stamped its last advance, so the held report and the stamp
@@ -437,14 +506,38 @@ impl ReportMemory {
         self.hosts.get(&host)?.latest.as_ref()
     }
 
+    /// Marks `host`'s report read at `now_us` unanswered and clears the held report's [`ReportMemory::gap_us`]. The
+    /// next advance sets the gap to `None` where `now_us` is at or after the host's previous advance, or its baseline
+    /// before the first advance. The held report stays [`ReportMemory::latest`].
     pub fn unanswered(&mut self, host: Host, now_us: u64) {
         if let Some(seen) = self.hosts.get_mut(&host) {
             seen.unanswered_us = Some(now_us);
+            seen.gap_us = None;
         }
+    }
+
+    pub fn answered(&mut self, host: Host, now_us: u64) {
+        if let Some(seen) = self.hosts.get_mut(&host) {
+            seen.read_us = Some(now_us);
+        }
+    }
+
+    pub(crate) fn preceded_us(&self, host: Host) -> Option<u64> {
+        self.hosts.get(&host)?.preceded_us
     }
 
     pub fn forget(&mut self, host: Host) {
         self.hosts.remove(&host);
+    }
+
+    /// The loop time from the host's previous advance, or its baseline before the first advance, to the held
+    /// report's advance. It reads `None` for a baseline, for a report of a boot the reader admitted as
+    /// [`BootAdmission::New`], for an advance whose unanswered mark is at or after the preceding advance's stamp (the
+    /// baseline stamp for the first advance), for an advance at a loop time below that stamp, after an unanswered
+    /// read until the next advance, and after a report of a kept earlier boot marks that boot risen until the next
+    /// advance.
+    pub(crate) fn gap_us(&self, host: Host) -> Option<u64> {
+        self.hosts.get(&host)?.gap_us
     }
 
     pub fn answered_us(&self, host: Host, now_us: u64) -> u64 {
@@ -458,7 +551,8 @@ impl ReportMemory {
     /// Records `report` in the slot of its boot and returns whether it took the host's baseline or stamped an
     /// advance. It returns `false` for a slot at or above [`BOOTS`] and for a sequence at or below the one the slot
     /// holds for the boot, each of which leaves the memory as it was, and for a report that marks its boot as risen
-    /// (`Boot::rose`) and restarts the answered window.
+    /// (`Boot::rose`), which restarts the answered window and clears the held report's gap as
+    /// [`ReportMemory::unanswered`] does.
     fn advance(
         seen: &mut Seen,
         report: &HostReport,
@@ -490,6 +584,7 @@ impl ReportMemory {
         let Some(current) = seen.current else {
             seen.current = Some(slot);
             seen.baseline_us = now_us;
+            seen.unanswered_us = None;
             return true;
         };
         let promoted = match (admission, recorded) {
@@ -503,13 +598,19 @@ impl ReportMemory {
             for kept in seen.boots.iter_mut().flatten() {
                 kept.rose = false;
             }
+            let since = seen.advanced_us.unwrap_or(seen.baseline_us);
+            let unanswered = seen.unanswered_us.take().is_some_and(|at| at >= since);
+            let blind = unanswered || matches!(admission, BootAdmission::New { .. });
+            seen.gap_us = (!blind).then(|| now_us.checked_sub(since)).flatten();
             seen.advanced_us = Some(now_us);
+            seen.preceded_us = seen.read_us;
         } else {
             seen.boots[slot] = Some(Boot {
                 rose: true,
                 ..arrived
             });
             seen.unanswered_us = Some(now_us);
+            seen.gap_us = None;
         }
         promoted
     }
@@ -847,6 +948,15 @@ impl VolumeMemory {
     pub fn erring(&self, volume: VolumeId, tick: u64) -> bool {
         let entry = self.current(tick).and_then(|listed| listed.get(&volume));
         entry.is_some_and(|&(_, errors)| errors > 0)
+    }
+
+    /// `errored` yields IDs from the complete listing for `tick` when `state` is `ListedVolumeState::Error`, for
+    /// every `status` value.
+    pub fn errored(&self, tick: u64) -> impl Iterator<Item = VolumeId> + '_ {
+        let listed = self.current(tick).into_iter().flat_map(BTreeMap::iter);
+        listed
+            .filter(|(_, (condition, _))| condition.state == ListedVolumeState::Error)
+            .map(|(&volume, _)| volume)
     }
 
     /// The volumes of tick `tick`'s complete listing whose health is `Some(Health::Impaired)`,
