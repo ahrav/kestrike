@@ -1233,67 +1233,73 @@ fn a_reply_held_inside_tls_behind_another_is_never_the_next_sends_reply() {
     }
 }
 
-const INTERIMS: [&str; 3] = [
-    "HTTP/1.1 100 Continue\r\n\r\n",
-    "HTTP/1.1 103 Early Hints\r\nLink: </a>; rel=preload\r\n\r\n",
-    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\nConnection: Upgrade\r\n\r\n",
+const SWITCHING: &str =
+    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\nConnection: Upgrade\r\n\r\n";
+
+/// Each row pairs an interim response with whether the server writes the
+/// first request's `200` behind it or keeps the socket quiet.
+const INTERIMS: [(&str, bool); 4] = [
+    ("HTTP/1.1 100 Continue\r\n\r\n", true),
+    (
+        "HTTP/1.1 103 Early Hints\r\nLink: </a>; rel=preload\r\n\r\n",
+        true,
+    ),
+    (SWITCHING, true),
+    (SWITCHING, false),
 ];
 
-fn behind_an_interim(interim: &'static str, nth: usize) -> Vec<Vec<u8>> {
-    let body = if nth == 0 {
-        "{\"own\":1}"
-    } else {
-        "{\"own\":2}"
+fn behind_an_interim(interim: &'static str, followed: bool, nth: usize) -> Vec<Vec<u8>> {
+    let own = |body: &str| {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        (head + body).into_bytes()
     };
-    let own = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    match nth {
-        0 => vec![interim.as_bytes().to_vec(), own.into_bytes()],
-        _ => vec![own.into_bytes()],
+    match (nth, followed) {
+        (0, true) => vec![interim.as_bytes().to_vec(), own("{\"own\":1}")],
+        (0, false) => vec![interim.as_bytes().to_vec()],
+        _ => vec![own("{\"own\":2}")],
     }
 }
 
-fn reads_its_own(interim: &str, sends: [Result<Reply, Lost>; 2], connections: usize) {
-    let [first, second] = sends;
+fn reads_its_own(row: &str, sends: [Result<Reply, Lost>; 2], connections: usize) {
     let own = |body: &[u8]| Reply {
         status: 200,
         body: body.to_vec(),
     };
-    let switched = Reply {
-        status: 101,
-        body: Vec::new(),
+    let (first, expected) = if row.starts_with(SWITCHING) {
+        let switched = Reply {
+            status: 101,
+            body: Vec::new(),
+        };
+        (switched, 2)
+    } else {
+        (own(b"{\"own\":1}"), 1)
     };
-    match &first {
-        Ok(reply) if *reply == own(b"{\"own\":1}") => {}
-        Ok(reply) if interim.starts_with("HTTP/1.1 101") => {
-            assert_eq!((reply, connections), (&switched, 2), "{interim}");
-        }
-        Ok(reply) => panic!("{interim}: the first send read {reply:?}"),
-        Err(lost) => assert_eq!((lost.at, connections), (LostAt::Exchange, 2), "{interim}"),
-    }
-    assert_eq!(second, Ok(own(b"{\"own\":2}")), "{interim}");
+    assert_eq!(sends, [Ok(first), Ok(own(b"{\"own\":2}"))], "{row}");
+    assert_eq!(connections, expected, "{row}");
 }
 
+/// After `100` or `103` the first send returns its request's `200`, and
+/// both sends use one connection. The first send returns `101` whether
+/// the server follows it with that `200` or keeps the socket quiet, and
+/// the second send reads its own reply on a second connection.
 #[test]
 fn a_status_below_200_ahead_of_a_reply_leaves_each_send_its_own_reply() {
     const GAP: Duration = Duration::from_millis(50);
-    for interim in INTERIMS {
+    for (interim, followed) in INTERIMS {
+        let row = format!("{interim}followed by the 200: {followed}");
         let count = AtomicUsize::new(0);
         let server = serve(move |_| {
             let nth = count.fetch_add(1, Ordering::SeqCst);
-            Answer::Apart(behind_an_interim(interim, nth), GAP)
+            Answer::Apart(behind_an_interim(interim, followed, nth), GAP)
         });
         let wire = Https::plain();
         let send = || send_to(&wire, &server.host(), Duration::from_secs(1)).0;
         let sends = [send(), send()];
-        reads_its_own(interim, sends, server.served.connections());
+        reads_its_own(&row, sends, server.served.connections());
 
-        let server = kept_tls(GAP, move |nth| behind_an_interim(interim, nth));
-        let anchor = RootCerts::from([Certificate::from_der(&UNTRUSTED_CERTIFICATE)]);
-        let wire = Https::build(true, Lookup::default(), anchor);
+        let server = kept_tls(GAP, move |nth| behind_an_interim(interim, followed, nth));
+        let wire = anchored();
         let sends = [server.try_send(&wire), server.try_send(&wire)];
-        reads_its_own(interim, sends, server.counts().0);
+        reads_its_own(&row, sends, server.counts().0);
     }
 }
