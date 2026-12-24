@@ -73,7 +73,7 @@ pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result
     })
 }
 
-pub(super) fn no_entry(entry: &Path) -> Option<String> {
+fn no_entry(entry: &Path) -> Option<String> {
     let absent = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
     let absent = std::fs::symlink_metadata(entry).is_err_and(absent);
     absent.then(|| format!("{entry:?} names no entry"))

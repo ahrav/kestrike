@@ -281,7 +281,7 @@ pub use runtime::{
     Failure, OUTSTANDING_PERIOD_US, Runtime, Stage, StageRefusal, StartError, StopReport, start,
 };
 use runtime::{Observer, Rig, Wire};
-use trust::{client_inventory, held_by, no_entry, outside_proc, owned, private, trust};
+use trust::{client_inventory, held_by, outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
 pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
@@ -932,6 +932,9 @@ impl Record {
                     "holds {len} bytes, above the {RECORD_BYTES} a record holds at most"
                 ))
             }
+            (std::io::ErrorKind::InvalidData, Some((true, len, _))) => unmade(format!(
+                "held {len} bytes when it was opened, and the read took another count"
+            )),
             _ => unmade(format!("could not be read: {error}")),
         })?;
         let text = String::from_utf8(bytes);
@@ -971,7 +974,7 @@ impl Record {
 }
 
 /// `Unread` distinguishes a missing state-directory entry from a record that `read` rejects.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum Unread {
     /// The named entry is missing from the state directory.
     Absent,
@@ -984,17 +987,32 @@ const SHOWN: usize = 48;
 
 /// `shown` returns the first [`SHOWN`] characters of `text`, quoted and escaped, and appends `...` where `text` holds more.
 fn shown(text: &str) -> String {
-    let head: String = text.chars().take(SHOWN).collect();
-    let rest = if head.len() < text.len() { "..." } else { "" };
+    let (head, rest) = clipped(text, SHOWN);
     format!("{head:?}{rest}")
 }
 
 const LINE: usize = 1024;
 
-fn cut(text: &str, bound: usize) -> String {
-    let head: String = text.chars().take(bound).collect();
-    let rest = if head.len() < text.len() { "..." } else { "" };
-    format!("{}{rest}", head.escape_debug())
+fn clipped(text: &str, bound: usize) -> (&str, &'static str) {
+    match text.char_indices().nth(bound) {
+        Some((end, _)) => (&text[..end], "..."),
+        None => (text, ""),
+    }
+}
+
+fn bounded(line: String) -> String {
+    match clipped(&line, LINE) {
+        (_, "") => line,
+        (head, rest) => format!("{head}{rest}"),
+    }
+}
+
+fn kernel_run(run: &str) -> bool {
+    let spelled = |(at, byte): (usize, u8)| match at {
+        8 | 13 | 18 | 23 => byte == b'-',
+        _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+    };
+    run.len() == 36 && run.bytes().enumerate().all(spelled)
 }
 
 /// The run `state`'s ready record names, where the record is one a `serve`
@@ -1012,7 +1030,7 @@ pub(crate) fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<Stri
 fn served(pairs: &BTreeMap<String, String>, last: &str) -> Option<String> {
     let text = |key: &str| pairs.get(key).map(String::as_str);
     let served = text("word")? == Kind::Serve.word();
-    let run = text("run").filter(|run| !run.is_empty())?;
+    let run = text("run").filter(|run| kernel_run(run))?;
     let counted = count_of(text("first")?).is_some() && count_of(text("second")?).is_some();
     let took = text("start_us")?;
     let timed = number::<u128>(took).is_some_and(|micros| micros.to_string() == took);
@@ -1061,6 +1079,10 @@ impl End {
     /// The third count must be at or above the level and the second count lower than the level.
     /// After process exit, `check` compares the host's count with the first count.
     fn unmet(&self) -> Option<&'static str> {
+        self.unmet_with(self.third.as_ref())
+    }
+
+    fn unmet_with(&self, third: Option<&Free>) -> Option<&'static str> {
         let came_up = self.failed == "none";
         let at_stations = self.failed == format!("{:?}", bringup::Stage::Stations);
         match self.kind {
@@ -1085,7 +1107,7 @@ impl End {
             &self.arena,
             &self.environment,
             &self.second,
-            &self.third,
+            third,
         )
         else {
             return Some("a count is unread");
@@ -1220,6 +1242,9 @@ impl End {
         let page = page_of(size).ok_or_else(|| spelled("page", size))?;
         if run.is_empty() {
             return Err("names no run".to_owned());
+        }
+        if !kernel_run(run) {
+            return Err(spelled("run", run));
         }
         let backing = text("backing")?;
         let end = Self {
@@ -1364,7 +1389,10 @@ fn complain(line: impl Display) {
         eprintln!("{PROGRAM}: {line}");
     }
     #[cfg(not(test))]
-    let _ = writeln!(std::io::stderr().lock(), "{PROGRAM}: {line}");
+    {
+        let line = format!("{PROGRAM}: {line}\n");
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    }
 }
 
 /// A case's listener on the error stream: it gets each line where the line
@@ -1531,9 +1559,12 @@ fn failed_at(refused: &StartError) -> String {
     }
 }
 
-/// The `--mappings` diagnostic places the file path immediately before the text `unread` returns.
-fn unread(error: &MappingsError) -> String {
+fn file_fault(error: &MappingsError) -> String {
     match error {
+        MappingsError::Io(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            "the file is no regular file, is longer than a mappings file may be, or holds bytes that are no UTF-8"
+                .to_owned()
+        }
         MappingsError::Io(error) => format!("the file cannot be read: {error}"),
         MappingsError::Format(field) => {
             format!("the file's `{field}` is missing, repeated, unknown or malformed")
@@ -1552,11 +1583,10 @@ fn other_instance(words: &Start, refused: &StartError) -> Option<String> {
     };
     let file = &words.mappings;
     let instance = DataplaneError::Inventory("instance");
-    let directory = file.parent()?;
-    let written = unread(&MappingsError::Instance);
+    let written = file_fault(&MappingsError::Instance);
     (*said == format!("{file:?}: {instance:?}")).then(|| {
         format!(
-            "the mappings: {file:?}: {written}, so {directory:?} is a state directory of another instance's bind; `kestrike-bind` writes this file when it binds this host's network device: "
+            "the mappings: {file:?}: {written}; `kestrike-bind` writes this file when it binds this host's network device: "
         )
     })
 }
@@ -1962,14 +1992,15 @@ pub(crate) fn admitted_on(
     words: &Start,
     wait: Duration,
 ) -> Result<(Locks, Mappings, String), String> {
-    if !words.state.is_dir() {
-        return Err(match no_entry(&words.state) {
-            Some(absent) => format!("--state: {absent}"),
-            None => format!("--state names no directory: {:?}", words.state),
-        });
+    let found = std::fs::metadata(&words.state);
+    if found.as_ref().is_ok_and(|entry| !entry.is_dir()) {
+        return Err(format!("--state names no directory: {:?}", words.state));
     }
     let trusted = trust()?;
     private(host, &words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
+    if let Err(error) = found {
+        return Err(format!("--state: {:?}: {error}", words.state));
+    }
     let directory = words.mappings.parent();
     let directory = directory.ok_or("--mappings names no directory")?;
     let parent = private(host, directory, trusted)
@@ -2020,7 +2051,7 @@ pub(crate) fn admitted_on(
         ));
     }
     let mappings =
-        mappings.map_err(|error| format!("the mappings: {named:?}: {}", unread(&error)))?;
+        mappings.map_err(|error| format!("the mappings: {named:?}: {}", file_fault(&error)))?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the guard, the first count and every stage.
     client_inventory(&mappings).map_err(|refused| format!("the mappings: {named:?}: {refused}"))?;
     let run = std::fs::read_to_string(RUN);
@@ -2145,20 +2176,19 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
     };
     match End::read(state, trusted) {
         Ok(end) if end.run != run => failed(format_args!(
-            "the end record is another start's than the one that was up: it names run={}, and the ready record named run={}",
-            end.run.escape_debug(),
-            run.escape_debug()
+            "the end record is another start's than the one that was up: it names run={}, and the ready record named run={run}",
+            end.run
         )),
         Ok(end) if end.kind == Kind::Serve && end.ok() => 0,
-        Ok(end) => failed(format_args!(
+        Ok(end) => failed(bounded(format!(
             "the end record reads no stop that freed: {}: {}",
             end.unmet().unwrap_or("it is the record of a start-fail"),
             end.record(&[]).line("END").escape_debug()
-        )),
+        ))),
         Err(Unread::Absent) => failed("the state directory holds no whole end record: none stands"),
-        Err(Unread::Unmade(why)) => failed(format_args!(
+        Err(Unread::Unmade(why)) => failed(bounded(format!(
             "the state directory holds no whole end record: {why}"
-        )),
+        ))),
     }
 }
 
@@ -2195,75 +2225,66 @@ pub(crate) fn check(
         })
     });
     let host = counts();
-    let reason = match (&end, &host) {
-        (Err(refused), _) => Some((*refused, None)),
+    let (code, cause) = match (&end, &host) {
+        (Err(refused), _) => (Some(*refused), None),
         (Ok(end), None) => {
             let read = end.as_ref().map_or_else(String::clone, judged);
             let cause =
                 format!("the host's free hugepages under {HUGEPAGES} could not be read; {read}");
-            Some(("check:count", Some(cause)))
+            (Some("check:count"), Some(cause))
         }
-        (Ok(Err(unread)), _) => Some(("check:record", Some(unread.clone()))),
+        (Ok(Err(unread)), _) => (Some("check:record"), Some(unread.clone())),
         (Ok(Ok(end)), Some(host)) => {
-            let cause = match &end.first {
-                None => Some((
-                    "check:first",
-                    "it holds first=unread, so the host's count has no first count to equal"
-                        .to_owned(),
-                )),
-                Some(first) if first != host => Some((
-                    "check:unequal",
-                    format!(
-                        "the host's count reads {}, and the record holds first={}",
-                        counted(Some(host)),
-                        counted(Some(first))
-                    ),
-                )),
-                Some(_) if end.held != "none" => Some((
-                    "check:release",
-                    format!("the release held at {}", cut(&end.held, SHOWN)),
-                )),
-                Some(_) => {
-                    let third = Some(host.clone());
-                    let unmet = End {
-                        third,
-                        ..end.clone()
-                    }
-                    .unmet();
-                    unmet.map(|unmet| {
-                        let host = counted(Some(host));
-                        let cause =
-                            format!("with the host's count, {host}, as its third count: {unmet}");
-                        ("check:start", cause)
-                    })
-                }
-            };
-            cause.map(|(code, cause)| (code, Some(format!("{}: {cause}", judged(end)))))
+            let (code, cause) = compared(end, host);
+            (code, Some(format!("{}: {cause}", judged(end))))
         }
     };
-    let said = match (&reason, &end, &host) {
-        (None, Ok(Ok(end)), Some(host)) => Some(format!(
-            "check: ok: {}: the host's count, {}, equals its first count",
-            judged(end),
-            counted(Some(host))
-        )),
-        (Some((code, cause)), ..) => cause.as_ref().map(|cause| format!("{code}: {cause}")),
-        (None, ..) => None,
-    };
-    let said = said.map(|said| match said.char_indices().nth(LINE) {
-        Some((end, _)) => format!("{}...", &said[..end]),
-        None => said,
-    });
-    let ok = reason.is_none();
-    let reason = reason.map_or("null".to_owned(), |(code, _)| format!("\"{code}\""));
+    let said = cause.map(|cause| bounded(format!("{}: {cause}", code.unwrap_or("check: ok"))));
+    let ok = code.is_none();
+    let reason = code.map_or("null".to_owned(), |code| format!("\"{code}\""));
     let line = format!(
         "RESULT {{\"ok\": {ok}, \"open\": null, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}}\n"
     );
     (line, said)
 }
 
+fn compared(end: &End, host: &Free) -> (Option<&'static str>, String) {
+    let counted_host = counted(Some(host));
+    match &end.first {
+        None => (
+            Some("check:first"),
+            "it holds first=unread, so the host's count has no first count to equal".to_owned(),
+        ),
+        Some(first) if first != host => (
+            Some("check:unequal"),
+            format!(
+                "the host's count reads {counted_host}, and the record holds first={}",
+                counted(Some(first))
+            ),
+        ),
+        Some(_) if end.held != "none" => {
+            let (held, rest) = clipped(&end.held, SHOWN);
+            let held = held.escape_debug();
+            (
+                Some("check:release"),
+                format!("the release held at {held}{rest}"),
+            )
+        }
+        Some(_) => match end.unmet_with(Some(host)) {
+            Some(unmet) => (
+                Some("check:start"),
+                format!("{unmet}, with the host's count, {counted_host}, as its third count"),
+            ),
+            None => (
+                None,
+                format!("the host's count, {counted_host}, equals its first count"),
+            ),
+        },
+    }
+}
+
 fn judged(end: &End) -> String {
-    let (run, word) = (cut(&end.run, SHOWN), end.kind.word());
+    let (run, word) = (&end.run, end.kind.word());
     match end.unmet() {
         None => format!("the end record names run={run} word={word} ok=true"),
         Some(unmet) => format!("the end record names run={run} word={word} ok=false ({unmet})"),
@@ -2272,15 +2293,10 @@ fn judged(end: &End) -> String {
 
 fn unended(state: &HeldDirectory, trusted: Trusted) -> String {
     match Record::read(state, READY, trusted) {
-        Err(Unread::Absent) => {
-            "no end record and no ready record stand: no start has left a record here".to_owned()
-        }
+        Err(Unread::Absent) => "no end record and no ready record stand".to_owned(),
         Err(Unread::Unmade(why)) => format!("no end record stands, and {why}"),
         Ok((pairs, last)) => match served(&pairs, &last) {
-            Some(run) => format!(
-                "no end record stands, and the ready record names run={}: that start came up, and its process ended with no end record written",
-                cut(&run, SHOWN)
-            ),
+            Some(run) => format!("no end record stands, and the ready record names run={run}"),
             None => "no end record stands, and the ready record is none a `serve` published whole"
                 .to_owned(),
         },
