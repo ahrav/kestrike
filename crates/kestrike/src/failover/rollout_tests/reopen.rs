@@ -2524,7 +2524,7 @@ fn a_refused_tick_keeps_a_report_against_an_unreleased_handoff_and_none_against_
 
 #[test]
 fn a_takeover_that_a_report_shows_of_a_handoff_the_rebuild_ended_halts_the_gate_of_a_reopen() {
-    for halted in [true, false] {
+    for (halted, resumed) in [(true, false), (false, false), (false, true)] {
         let mut world = World::new();
         let mut replaced = gate();
         let command = handoff(&world, 1, 7);
@@ -2570,13 +2570,18 @@ fn a_takeover_that_a_report_shows_of_a_handoff_the_rebuild_ended_halts_the_gate_
         world.entries.insert(shard(1), serving_entry(&record));
         world.later(1);
         let abandon = Command::Abandon { id: moved[0].id };
-        let on_replaced = tick(&mut standing, &mut world.clone(), vec![abandon]);
-        let on_reopened = tick(&mut gate, &mut world.clone(), Vec::new());
+        let early = vec![Command::Resume; usize::from(resumed)];
+        let both = [vec![abandon], early.clone()].concat();
+        let on_replaced = tick(&mut standing, &mut world.clone(), both);
+        let on_reopened = tick(&mut gate, &mut world.clone(), early);
         if !halted {
             assert_eq!(
                 (read(&on_replaced), read(&on_reopened)),
                 (TAKEOVER, TAKEOVER),
-                "tick 4, with the store halt resumed ahead of the rebuild: host 3 serves at that attempt"
+                "tick 4, with the store halt resumed ahead of the rebuild, resume on this tick \
+                 {resumed}: host 3 serves at that attempt. The replaced gate takes an abandon, and where \
+                 resume on this tick holds each gate takes a resume behind it, which leaves the \
+                 takeover latched"
             );
         }
         world.later(1);
@@ -2589,7 +2594,8 @@ fn a_takeover_that_a_report_shows_of_a_handoff_the_rebuild_ended_halts_the_gate_
         assert_eq!(
             (read(&on_replaced), read(&on_reopened)),
             (expected, expected),
-            "tick 5, halted {halted}: a resume behind the tick on which host 3's report showed it serving"
+            "tick 5, halted {halted}, resume on tick 4 {resumed}: a resume behind the tick on which \
+             host 3's report showed it serving"
         );
         world.later(1);
         tick(&mut gate, &mut world, vec![Command::Resume]);
