@@ -3,17 +3,13 @@
 
 use std::cell::OnceCell;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::{self, File};
+use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use rustix::fs::{CWD, FileType, Mode, mknodat};
+use rustix::fs::inotify;
 
 use super::{Checkout, Rejudges, bounds, request};
 use crate::args::Parsed;
@@ -295,83 +291,57 @@ fn the_judges_read_the_checkout_at_their_first_judgment_and_keep_that_read() {
 const STARTED: &str = "KESTRIKE_REJUDGE_CHILD_STARTED";
 const ROLE: &str = "KESTRIKE_REJUDGE_CHILD_ROLE";
 
-/// The inventory a case writes into the FIFO at the checkout's inventory path.
-const FED: &str = r#"{"qualified": {"fuzz": {"rows": []}}}"#;
+const PLANTED: &str = r#"{"qualified": {"fuzz": {"rows": []}}}"#;
 
-/// `WAIT` bounds the role's run and the feeder's loop.
+/// `WAIT` bounds the role's run.
 const WAIT: Duration = Duration::from_secs(120);
 
-/// The role serves the aggregate's child that the lines of `words` spell, for the checkout `top`,
-/// both in the directory `ROLE` names. It writes its process id there ahead of the child's first
-/// step, and the child's exit code and document behind its last.
+const MAPPED: &str = "/proc/self/statm";
+
 #[test]
 fn role_of_a_child_of_the_aggregate() {
     if started_again(STARTED).is_none() {
         return;
     }
     let directory = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
-    let id = std::process::id().to_string();
-    fs::write(directory.join("pid"), id).expect("the role writes its id");
     let words = fs::read_to_string(directory.join("words")).expect("the words are read");
     let words: Vec<OsString> = words.lines().map(OsString::from).collect();
+    let top = directory.join("top");
+    let queue = inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC)
+        .expect("the watch's queue is made");
+    let watched = |path: &Path| {
+        inotify::add_watch(&queue, path, inotify::WatchFlags::OPEN).expect("the watch is added")
+    };
+    let bound = watched(Path::new(MAPPED));
+    let inventory = watched(&top.join(super::INVENTORY));
     let mut out = Vec::new();
-    let code = super::child(&directory.join("top"), &words, &mut out);
+    let code = super::child(&top, &words, &mut out);
+    let mut records = [MaybeUninit::<u8>::uninit(); 4096];
+    let mut reader = inotify::Reader::new(&queue, &mut records);
+    let mut opens = Vec::new();
+    loop {
+        match reader.next() {
+            Ok(record) if record.wd() == bound => opens.push("bound"),
+            Ok(record) if record.wd() == inventory => opens.push("inventory"),
+            Ok(record) => panic!("the queue holds a record of watch {}", record.wd()),
+            Err(rustix::io::Errno::AGAIN) => break,
+            Err(error) => panic!("the watch's queue reads: {error}"),
+        }
+    }
+    fs::write(directory.join("opens"), opens.join(" ")).expect("the role writes the opens");
     let document = format!("exit {code}: {}", String::from_utf8_lossy(&out));
     fs::write(directory.join("document"), document).expect("the role writes the document");
 }
 
-/// The soft limit of the address space that the `limits` file of a process states.
-fn address_space(limits: &Path) -> String {
-    let limits = fs::read_to_string(limits).expect("the limits are read");
-    let line = limits
-        .lines()
-        .find_map(|line| line.strip_prefix("Max address space"));
-    let soft = line.and_then(|line| line.split_whitespace().next());
-    soft.expect("the limits state the address space").to_owned()
-}
-
-/// `fed` offers the FIFO `inventory` a writer once each millisecond until `done` holds. The
-/// kernel admits a writer that does not block only while a reader holds the FIFO open, so each
-/// writer it admits shows an open by the role, whose id stands in `pid`. For the first writer of
-/// each open that `fed` tells apart, it notes whether the role's address-space limit differs from
-/// the limit of this process, which the role started with, and writes [`FED`].
-fn fed(inventory: PathBuf, pid: PathBuf, done: Arc<AtomicBool>) -> thread::JoinHandle<Vec<bool>> {
-    thread::spawn(move || {
-        let own = address_space(Path::new("/proc/self/limits"));
-        let ends = Instant::now() + WAIT;
-        let mut bounded = Vec::new();
-        let mut held = false;
-        let mut writing = OpenOptions::new();
-        writing.write(true).custom_flags(libc::O_NONBLOCK);
-        while !done.load(Ordering::Relaxed) && Instant::now() < ends {
-            match writing.open(&inventory) {
-                Ok(mut end) if !held => {
-                    let role = fs::read_to_string(&pid).expect("the role wrote its id");
-                    let limits = PathBuf::from(format!("/proc/{role}/limits"));
-                    bounded.push(address_space(&limits) != own);
-                    end.write_all(FED.as_bytes())
-                        .expect("the role holds the FIFO");
-                    held = true;
-                }
-                Ok(_) => {}
-                Err(_) => held = false,
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-        bounded
-    })
-}
-
-/// `served` runs the role on `words` for a checkout whose inventory is a FIFO, with the evidence
-/// directory `evidence` beside it holding `receipt` as its `receipt.json` where one is given.
-/// `words` holds `EVIDENCE` for the directory's path. It returns what [`fed`] noted at each open
-/// of the inventory, and the role's document.
-fn served(evidence: &str, receipt: Option<&str>, words: &[&str]) -> (Vec<bool>, String) {
+/// `served` runs the role on `words` for a checkout whose one file is the inventory [`PLANTED`].
+/// When `receipt` is `Some`, `served` writes its contents to `receipt.json` in the sibling
+/// `evidence` directory, whose path replaces the word `EVIDENCE`. It returns the text of `opens`
+/// and the text of `document`, with `SCRATCH` in place of the scratch directory's path.
+fn served(evidence: &str, receipt: Option<&str>, words: &[&str]) -> (String, String) {
     let scratch = Scratch::new("verify-receipts-child");
-    let inventory = scratch.0.join("top/scripts/test-inventory.json");
+    let inventory = scratch.0.join("top").join(super::INVENTORY);
     fs::create_dir_all(inventory.parent().expect("a directory")).expect("the directory is made");
-    let mode = Mode::from_raw_mode(0o600);
-    mknodat(CWD, inventory.as_path(), FileType::Fifo, mode, 0).expect("the FIFO is made");
+    fs::write(&inventory, PLANTED).expect("the inventory is written");
     let lane = scratch.0.join(evidence);
     fs::create_dir(&lane).expect("the evidence directory is made");
     if let Some(receipt) = receipt {
@@ -392,11 +362,7 @@ fn served(evidence: &str, receipt: Option<&str>, words: &[&str]) -> (Vec<bool>, 
         ])
         .env(ROLE, &scratch.0);
     let start = Start::of(&mut command, STARTED);
-    let done = Arc::new(AtomicBool::new(false));
-    let feeder = fed(inventory, scratch.0.join("pid"), Arc::clone(&done));
     let output = crate::restart::bounded(command, WAIT);
-    done.store(true, Ordering::Relaxed);
-    let bounded = feeder.join().expect("the feeder ends");
     assert!(
         output.status.success(),
         "{}{}",
@@ -404,32 +370,30 @@ fn served(evidence: &str, receipt: Option<&str>, words: &[&str]) -> (Vec<bool>, 
         String::from_utf8_lossy(&output.stderr)
     );
     start.expect_taken();
+    let opens = fs::read_to_string(scratch.0.join("opens")).expect("the role recorded the opens");
     let document = fs::read_to_string(scratch.0.join("document")).expect("the role served");
-    (bounded, document)
+    let shown = scratch.0.to_str().expect("the scratch path is text");
+    (opens, document.replace(shown, "SCRATCH"))
 }
 
 #[test]
 fn a_reading_child_opens_no_inventory_of_the_checkout() {
     let words = [READ, "EVIDENCE", "r1", "unselected", "classify"];
     let (opens, document) = served("evidence-x-77-2", None, &words);
-    assert_eq!(opens, [false; 0], "the child opened the inventory");
+    assert_eq!(opens, "bound", "the child opened the inventory");
     assert_eq!(document, "exit 0: {\"value\": {\"unread\": true}}\n");
 }
 
-/// A judging child opens the checkout's inventory under its address-space bound alone: at each
-/// open the feeder tells apart, the child's limit differs from the limit it started with. The
-/// lane's judge then reads the checkout, whose inventory is no regular file, and the child
-/// answers with that read's fault as the lane's refusal.
 #[test]
 fn a_judging_child_reads_the_checkout_under_its_address_space_bound() {
     let receipt = r#"{"job": "fuzz", "module": null}"#;
     let digest = python::hexdigest(br#"{"job":"fuzz","module":null}"#);
     let words = [JUDGE, "EVIDENCE", "r1", "77", "2", digest.as_str()];
     let (opens, document) = served("evidence-fuzz-77-2", Some(receipt), &words);
-    assert!(!opens.is_empty(), "the child opened no inventory");
-    assert_eq!(opens, vec![true; opens.len()], "an open ahead of the bound");
+    assert_eq!(opens, "bound inventory", "an open ahead of the bound");
     let refused = "exit 0: {\"value\": [{\"code\": \"unbound-input\", \"record\": null, \
-                   \"reason\": \"the lane's evidence cannot be judged again: unreadable ";
+                   \"reason\": \"the lane's evidence cannot be judged again: unreadable \
+                   SCRATCH/top/verification/obligations.json: ";
     assert!(document.starts_with(refused), "{document}");
 }
 
