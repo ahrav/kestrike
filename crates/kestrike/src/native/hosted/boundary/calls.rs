@@ -41,7 +41,7 @@ pub fn guarded<T: Guarded>(call: impl FnOnce() -> T) -> T {
 ///
 /// # Safety
 ///
-/// `out` is null or, where `call` answers, valid for the write of a `T`.
+/// `out` is null, off `T`'s alignment, which is refused ahead of `call` and of any write, or, where `call` answers, valid for the write of a `T`.
 pub(super) unsafe fn answer<T>(out: *mut T, call: impl FnOnce() -> Result<T, i32>) -> i32 {
     if !checks::placed(out.cast_const()) {
         return REFUSED;
@@ -71,7 +71,7 @@ pub fn version() -> u32 {
 ///
 /// # Safety
 ///
-/// `config` is null, off a word's alignment, or points to a record whose two head words are readable and initialized; where those are the library's own size and version and `config` stands on the record's alignment, it points to a whole record whose every member is initialized, a pointer beside a count of zero among them; each of its lists and paths whose count or length is neither zero nor above its cap is null, off its element's alignment, or points to that count of initialized elements or bytes in one allocation, each slot's list of endpoints likewise, and its credential is null or points to 32 initialized bytes; the record and what its pointers name, a slot's endpoints among them, stay allocated, and nothing writes them, while the call runs; `result` is null or, where the start comes up, valid for the write of a result.
+/// `config` is null, off a word's alignment, or points to a record whose two head words are readable and initialized; where those are the library's own size and version and `config` stands on the record's alignment, it points to a whole record whose every member is initialized, a pointer beside a count of zero among them; each of its lists and paths whose count or length is neither zero nor above its cap is null, off its element's alignment, or points to that count of initialized elements or bytes in one allocation, each slot's list of endpoints likewise, and its credential is null or points to 32 initialized bytes; the record and what its pointers name, a slot's endpoints among them, stay allocated, and nothing writes them, while the call runs; `result` is null, off its record's alignment, which is refused ahead of any write, or, where the start comes up, valid for the write of a result.
 ///
 /// # Panics
 ///
@@ -154,7 +154,7 @@ fn refused(error: &StartError) -> i32 {
 ///
 /// # Safety
 ///
-/// `report` is null or valid for the write of a report.
+/// `report` is null, off its record's alignment, which is refused ahead of any write, or valid for the write of a report.
 ///
 /// # Panics
 ///
@@ -180,7 +180,7 @@ pub unsafe fn stop(runtime: abi::RuntimeToken, report: *mut abi::StopReport) -> 
 ///
 /// # Safety
 ///
-/// `handle` is null or valid for the write of a token.
+/// `handle` is null, off a token's alignment, which is refused ahead of any write, or valid for the write of a token.
 pub unsafe fn handle(runtime: abi::RuntimeToken, handle: *mut abi::HandleToken) -> i32 {
     // SAFETY: the caller's contract.
     unsafe { answer(handle, || tables::handle(runtime).ok_or(REFUSED)) }
@@ -192,20 +192,20 @@ pub unsafe fn handle(runtime: abi::RuntimeToken, handle: *mut abi::HandleToken) 
 ///
 /// # Safety
 ///
-/// `now_us` is null or valid for the write of a `u64`.
+/// `now_us` is null, off a `u64`'s alignment, which is refused ahead of any write, or valid for the write of a `u64`.
 pub unsafe fn now_us(handle: abi::HandleToken, now_us: *mut u64) -> i32 {
     let read = || Ok(tables::resolve(handle).ok_or(REFUSED)?.now_us());
     // SAFETY: the caller's contract.
     unsafe { answer(now_us, read) }
 }
 
-/// Writes one snapshot of the runtime's counters through `record`, for a caller whose own size of the record is `size`.
+/// Writes one snapshot of the runtime's counters through `record`, for a caller whose own size of the record is `size`. The call copies the handle's snapshot and leaves no note for the polling thread: the record maps none of the client port's members, so a call through the boundary asks no read of the port.
 ///
 /// Returns [`OK`], or [`REFUSED`] for a `size` that is not the library's own size of the record, for a null or misplaced `record` and for a token that names no handle.
 ///
 /// # Safety
 ///
-/// `record` is null or, where `size` is the library's own size of the record, valid for the write of a record.
+/// `record` is null, off the record's alignment, which is refused ahead of any write, or, where `size` is the library's own size of the record, valid for the write of a record.
 pub unsafe fn counters(
     handle: abi::HandleToken,
     size: u32,
@@ -216,14 +216,14 @@ pub unsafe fn counters(
             return Err(REFUSED);
         }
         Ok(snapshot(
-            &tables::resolve(handle).ok_or(REFUSED)?.counters(),
+            &tables::resolve(handle).ok_or(REFUSED)?.counters_unnoted(),
         ))
     };
     // SAFETY: the caller's contract.
     unsafe { answer(record, read) }
 }
 
-/// The record of `counters`. Every field of the handle's counters and of the engine's two reports is named here with no rest pattern, so a later member of one stops the build until the record maps it.
+/// The record of `counters`. Every field of the handle's counters and of the engine's two reports is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map.
 pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
     let Counters {
         fetch,
@@ -231,6 +231,14 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         entries_in_use,
         busy,
         late_results,
+        // The client port's six counts and the instant of their read: the record maps none of the seven and has no member for them. A C mapping of them is a change of its own, with a test of the record's layout and of the exported symbols.
+        bw_in_allowance_exceeded: _,
+        bw_out_allowance_exceeded: _,
+        pps_allowance_exceeded: _,
+        conntrack_allowance_exceeded: _,
+        linklocal_allowance_exceeded: _,
+        rx_missed: _,
+        port_read_us: _,
     } = *counters;
     let FetchReport {
         get_retries,
