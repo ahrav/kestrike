@@ -2111,6 +2111,7 @@ impl<'a> Zone<'a> {
         open.then_some(host)
     }
 
+    /// `fences` returns at most one step for each displaced host of the active volume.
     fn fences(&mut self, records: &ShardRecords, ends: &[Host]) -> Vec<Step> {
         let record = &records.record;
         let volume = &records.active;
