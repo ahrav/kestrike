@@ -2247,17 +2247,7 @@ fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
     let (lesser, greater) = (numbers[0].min(numbers[1]), numbers[0].max(numbers[1]));
     let to = path.clone();
     let apart = std::thread::spawn(move || {
-        // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a
-        // copy of the descriptor table, which ends with the thread.
-        let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
-        assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
-        let given_up = |number| {
-            // SAFETY: `close` takes a descriptor's number. This thread's table holds at
-            // `number` its copy of a descriptor of the test's thread, which no value of this
-            // thread owns, and the close leaves the shared table's descriptor open.
-            let closed = unsafe { libc::close(number) };
-            assert_eq!(closed, 0, "{}", io::Error::last_os_error());
-        };
+        own_descriptors();
         given_up(greater);
         let mut filled = Vec::new();
         loop {
@@ -2297,13 +2287,22 @@ fn own_descriptors() {
     assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
 }
 
-/// Closes standard output in the calling thread's own descriptor table.
-fn close_output() {
-    // SAFETY: `close` takes a descriptor's number. The calling thread's own table holds at 1 a
-    // descriptor that no value of the thread owns, and the close leaves the test process's
-    // shared table as it is.
-    let closed = unsafe { libc::close(libc::STDOUT_FILENO) };
+/// Gives up the descriptor `number` in the calling thread's own descriptor table, which
+/// [`own_descriptors`] gave it.
+fn given_up(number: libc::c_int) {
+    // SAFETY: `close` takes a descriptor's number. The calling thread's own table holds at
+    // `number` its copy of a descriptor that no value of the thread owns, and the close
+    // leaves the test process's shared table as it is.
+    let closed = unsafe { libc::close(number) };
     assert_eq!(closed, 0, "{}", io::Error::last_os_error());
+}
+
+/// A new empty file of `desk` that its owner reads and writes whatever mask the test process
+/// was started under, for a case that opens one file for writing more than once.
+fn log(desk: &Desk) -> PathBuf {
+    let log = desk.put("log", "");
+    fs::set_permissions(&log, Permissions::from_mode(0o600)).expect("the log takes its mode");
+    log
 }
 
 /// A standard output that is closed is an error of the streams' comparison: the two streams
@@ -2319,7 +2318,7 @@ fn close_output() {
 fn a_closed_standard_output_is_an_error_of_the_streams_comparison() {
     let apart = std::thread::spawn(|| {
         own_descriptors();
-        close_output();
+        given_up(libc::STDOUT_FILENO);
         let err = Behind::new(io::stderr());
         let written = err.output()("a line\n");
         (err.compared(), written.map_err(|error| error.to_string()))
@@ -2344,7 +2343,7 @@ fn a_closed_standard_output_is_an_error_of_the_streams_comparison() {
 #[test]
 fn a_standard_output_closed_behind_the_comparison_refuses_the_text() {
     let desk = Desk::new();
-    let log = desk.put("log", "");
+    let log = log(&desk);
     let both = log.clone();
     let apart = std::thread::spawn(move || {
         own_descriptors();
@@ -2362,7 +2361,7 @@ fn a_standard_output_closed_behind_the_comparison_refuses_the_text() {
             .map_err(|error| error.to_string());
         let first = err.output()("a line\n").map_err(|error| error.to_string());
         let held = fs::read_to_string(&both).ok();
-        close_output();
+        given_up(libc::STDOUT_FILENO);
         let second = err.output()("a second line\n").map_err(|error| error.to_string());
         (err.compared(), noted, first, held, second)
     });

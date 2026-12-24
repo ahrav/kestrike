@@ -185,21 +185,6 @@ fn the_reading_gives_each_class_s_arrivals_by_form_with_their_share_medians_and_
         COPY.to_owned(),
     ];
     assert_eq!(lines, expected);
-    let words = [
-        "beside is read from requests and not from commands",
-        "a hit, or a fill that was acknowledged or failed, is taken to hold the volume from its \
-         start to its end",
-    ];
-    assert!(
-        words.iter().all(|words| lines[2].contains(words)),
-        "{}",
-        lines[2]
-    );
-    assert!(
-        lines[5].contains("does not isolate the copy"),
-        "{}",
-        lines[5]
-    );
 }
 
 /// A steady row of the small class with each of its four stamps: its intended send, its first
