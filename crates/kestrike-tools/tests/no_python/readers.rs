@@ -733,18 +733,20 @@ const TIGHT: usize = 120 << 20;
 ///   blob passes the reader's bound.
 /// - `S + B > L`: `B` alone exceeds `L`, 125,829,121 > 125,829,120 bytes for the shorter blob,
 ///   so the blob does not fit whatever the tool holds.
-/// - `S + A + margin <= L`: the tool reaches its judgment. `MALLOC_ARENA_MAX=1` makes `A` zero,
-///   and `S` is the larger figure of the two kinds of host the lanes use. In KiB, a
-///   dev-profile build holds at most 70,752 on x86-64 and 59,428 on aarch64: 70,752 + 0 +
-///   52,128 = 122,880. A build with the workspace lane's profile values holds at most 42,628
-///   on x86-64 and 37,352 on aarch64: 42,628 + 0 + 80,252 = 122,880.
+/// - `S + A + margin <= L`: the tool reaches its judgment. `MALLOC_ARENA_MAX=1` makes `A` zero.
+///   On the two kinds of host the lanes use, a dev-profile build holds about 69 MiB on x86-64
+///   and about 59 MiB on aarch64, and a build with the workspace lane's profile values about
+///   42 MiB and about 37 MiB, so more than 40 MiB remain under `L`. These figures were read
+///   when the case was written: `S` grows with the tool's binary, and the margin shrinks by
+///   as much.
 ///
 /// Without that variable glibc gives each thread that allocates an arena of its own. It asks
 /// for 128 MiB with no access, which `L` refuses, and then for 64 MiB, which `L` grants while
 /// the tool holds 57,344 KiB or less. glibc unmaps those 64 MiB again unless they start at a
-/// multiple of 64 MiB. A dev-profile build for aarch64 holds 57,328 KiB when they are granted,
-/// so 16 KiB remain while they stand: the kernel refuses the stack of the tool's next thread,
-/// and the tool ends with another sentence before it reads the blob.
+/// multiple of 64 MiB. A dev-profile build for aarch64 holds about 55 MiB when they are
+/// granted, so less than one thread's stack remains while they stand: the kernel refuses a
+/// stack of one of the tool's next threads, and the tool ends with another sentence before it
+/// reads the blob.
 #[test]
 fn a_file_within_the_bound_that_fits_no_memory_has_no_verdict_in_one_line() {
     assert!(u64::try_from(TIGHT).is_ok_and(|tight| tight < WHOLE));
