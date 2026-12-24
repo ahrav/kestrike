@@ -105,7 +105,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   and orders no repeat of this step and no set: judge the confirming read by the Expected invariant, Timeout and
   Deviation of step 1 of RB-zone-hold. Where an
   admitted sample reads false, start no host and run this step again: where its read under the lock still shows
-  false, it sets the hold as this run's own; where it reads true, it writes nothing, and the hold is inherited
+  false, it sets the hold as this run's own; where it reads true, it writes no flag, and the hold is inherited
   unless this run is still the run that set it.
   Once a fresh admitted sample reads `holds.operator` true without calling for another read under the lock,
   repeat step 2 before the next start or clearing.
