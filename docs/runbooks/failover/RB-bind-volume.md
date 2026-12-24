@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 39 |
+| Revision | 40 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -215,8 +215,10 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   states its failure with no act: escalate with it. A `registration:` line with `Capacity` names each cause
   that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below the extent
   (raise it to the extent and run again); where both held, run again only once a list is free as well.
-- An `attach shape:` line words an effective queue of the driver's that takes fewer than the shape's 16 commands, and a largest transfer
-  below the shape's 262,144-byte buffer; where both hold, the queue's line stands. No input changes the
+- An `attach shape:` line words a largest transfer of the driver's whose buffer is below the record chunk, and an
+  effective queue that takes fewer commands than the selected shape's table, which holds 16 at a largest
+  transfer of 262,144 bytes or more and 24 at a smaller one whose buffer holds the record chunk; where both hold, the
+  transfer's line stands. No input changes the
   shape, and each run spends a soak store attempt: stop soaking this volume, keep the line and escalate to
   `{escalation_owner}`.
 - The `attach:` line keeps its code, and a second line names the state file at fault: `host.key` (the key

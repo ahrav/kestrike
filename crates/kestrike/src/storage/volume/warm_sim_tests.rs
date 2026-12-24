@@ -153,6 +153,12 @@ pub(super) fn storage_with(
     storage_shaped(commands, maintenance, None, (65, [32, 32]), |_| {})
 }
 
+pub(crate) fn storage_bodied(payload_units: usize, body_cap: usize) -> Storage<TestPlatform> {
+    storage_shaped(1, None, None, (payload_units, [32, 32]), |config| {
+        config.body_cap = body_cap;
+    })
+}
+
 /// [`storage`] whose owner's recovery runs under the host's recovery I/O share `io`.
 pub(crate) fn storage_shared(
     commands: u32,
