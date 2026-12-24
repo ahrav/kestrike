@@ -5762,6 +5762,21 @@ fn a_status_with_values_past_the_sealed_schema_seals_folded_beside_the_host_s_ot
         operation: ExitOperation::new([7; 16]).unwrap(),
         status: ExitStatus::Overtaken,
     };
+    let account = |expired| Retention {
+        first_damage: None,
+        installed: Some(5),
+        omitted: Some(0),
+        expired,
+        held_units: 0,
+        failed_units: 0,
+        unread_units: 0,
+        suffix_damage: 0,
+        suffix_tails: 0,
+        suffix_dropped: 0,
+        suffix_unread: 0,
+        slot_superseded: 0,
+        slot_withheld: 0,
+    };
     let rows: [(&str, Option<Ended>, VolumeEntry, Option<Ended>); 4] = [
         (
             "role-changed",
@@ -5781,6 +5796,7 @@ fn a_status_with_values_past_the_sealed_schema_seals_folded_beside_the_host_s_ot
             VolumeEntry {
                 exit: Some(exit),
                 witness: Some(true),
+                retention: Some(account(Some(4))),
                 ..reporting_status(2).entry.unwrap()
             },
             None,
@@ -5789,21 +5805,7 @@ fn a_status_with_values_past_the_sealed_schema_seals_folded_beside_the_host_s_ot
             "an expired count",
             None,
             VolumeEntry {
-                retention: Some(Retention {
-                    first_damage: None,
-                    installed: Some(5),
-                    omitted: Some(0),
-                    expired: Some(3),
-                    held_units: 0,
-                    failed_units: 0,
-                    unread_units: 0,
-                    suffix_damage: 0,
-                    suffix_tails: 0,
-                    suffix_dropped: 0,
-                    suffix_unread: 0,
-                    slot_superseded: 0,
-                    slot_withheld: 0,
-                }),
+                retention: Some(account(Some(3))),
                 ..reporting_status(2).entry.unwrap()
             },
             None,
