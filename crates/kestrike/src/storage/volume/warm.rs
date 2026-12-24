@@ -31,8 +31,9 @@
 //! - ONE-CONTRACT: a checkpoint carries no clock contract; its portable expiry pairs convert under the shard's
 //!   configured [`ClockContract`], which the writer and the recovering host share and whose scale the attach checks the
 //!   clock against, so the conversion's contract comparison holds by construction and `Recovery` applies the local
-//!   rate and uncertainty bounds. The shared contract is a deployment precondition the warm path does not check: no
-//!   record carries the writer's scale, so attach compares the clock with the local configuration alone.
+//!   rate and uncertainty bounds. Deployment must configure the writer and recovering host with the same
+//!   [`ClockContract`]. A RESET root carries its writer's clock contract, and the warm attach compares the clock
+//!   with the scale in the recovering host's [`ClockContract`].
 //! - BOUNDED (read): a read is staged only under a window's reserved helper charge, a destination job under the
 //!   decode's guard bytes, and the reader's decode and replay estimate and [`warm_bytes`] are charged to the volume's
 //!   budget, a budget of exactly the warm envelope that attach charged to the caller's engine budget (empty for a cold
