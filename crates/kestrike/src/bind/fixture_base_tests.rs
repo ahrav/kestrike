@@ -731,7 +731,8 @@ fn a_sticky_directory_on_a_mount_of_its_own_and_a_level_on_that_mount_are_admitt
 
 /// Where a mount covers an entry directly below a sticky directory that others can write, the walk's
 /// descriptor names the mount's root, and nothing reads the covered entry, which another account can own.
-/// The walk refuses a level whose mount ID differs from that sticky directory's.
+/// The walk refuses a level whose mount ID differs from that sticky directory's, where the level is the
+/// base and where the base stands below it.
 #[test]
 fn a_level_on_another_mount_than_the_sticky_directory_directly_above_it_is_refused() {
     let Some(sticky) = shared_sticky() else {
@@ -753,6 +754,17 @@ fn a_level_on_another_mount_than_the_sticky_directory_directly_above_it_is_refus
             at.display()
         );
     }
+    let below = dir_at(level, "below", 0o700);
+    assert_eq!(
+        checked_on(&below, euid(), &type_of, &mount_of),
+        Ok(below.clone()),
+        "the control: the kernel's readings admit a base below the level"
+    );
+    assert_eq!(
+        checked_on(&below, euid(), &type_of, &mount_at(level, Some(other))),
+        Err(level.clone()),
+        "another mount ID at the level refuses a base below it, at the level that crosses"
+    );
 }
 
 /// Two mount IDs that the walk read are its one ground for ruling a crossing out, so an ID that fails to
