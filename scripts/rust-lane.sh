@@ -39,6 +39,9 @@ set +m
 # `-f` or `noglob` in an inherited SHELLOPTS leaves a pathname pattern literal, so the lane turns both expansions on.
 set -B +f
 shopt -u failglob nocaseglob nocasematch nullglob
+# Inherited `xtrace` writes the expanded bearer token to standard error, which `step` redirects into a log under
+# `EVIDENCE`.
+set +x
 # A `GLOBIGNORE` that the startup file set drops matches of the lane's pathname patterns.
 # If `GLOBIGNORE` is readonly, `unset` fails and the lane exits with status 2.
 unset GLOBIGNORE || {
