@@ -2825,3 +2825,6 @@ fn an_exhausted_probe_cycle_keeps_a_fresh_declaration_out_of_self_suspicion() {
     }
     assert!(unknown, "a spent cycle read UNKNOWN");
 }
+
+#[path = "detect_attempt_tests.rs"]
+mod attempt;

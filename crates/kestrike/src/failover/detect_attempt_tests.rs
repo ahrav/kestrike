@@ -1,0 +1,289 @@
+use super::*;
+
+fn at(attempts: u32) -> ShardRecord {
+    record(1, 11, attempts)
+}
+
+fn declaring(w: &mut Watch, from: u64, sequence: u64) -> Vec<Nominated> {
+    w.heartbeat(&held(11, sequence), key, from + 5).unwrap();
+    answer_one_class(w, from, &|_| DECLARED);
+    tick(w, from + H);
+    w.published().to_vec()
+}
+
+fn read(w: &Watch) -> Option<Failure> {
+    match w.liveness(host(11)) {
+        Some(Liveness::Dead(suspicion)) => Some(suspicion.failure),
+        _ => None,
+    }
+}
+
+fn declared(records: &[ShardRecord], b: WatchBounds) -> Watch {
+    let mut w = watch_with(records, b);
+    for n in 1..=3 {
+        let published = declaring(&mut w, (n - 1) * H, n);
+        assert!(published.is_empty(), "window {n} publishes nothing");
+    }
+    assert_eq!(read(&w), Some(Failure::Declared), "three declaring windows");
+    w
+}
+
+#[test]
+fn a_rise_of_the_attempt_count_alone_keeps_the_declared_count_and_both_graces() {
+    let mut two_windows = bounds();
+    two_windows.arbiter.holder_grace = 2 * H;
+    let mut short_peer_grace = two_windows;
+    short_peer_grace.detect.peer_grace = H;
+    let rows = [
+        ("the detector's test bounds", bounds()),
+        ("a holder grace of two windows", two_windows),
+        (
+            "that holder grace with a new-peer grace of one window",
+            short_peer_grace,
+        ),
+    ];
+    for (name, b) in rows {
+        let mut w = declared(&[at(2)], b);
+        let ahead = request_for(&w, 11);
+        w.sync(&[at(3)], &placement(), 32).unwrap();
+        assert_eq!(
+            w.liveness(host(11)),
+            Some(Liveness::Alive),
+            "{name}: the suspicion starts again"
+        );
+        assert_eq!(w.probes().count(), 0, "{name}: the probe cycle too");
+        assert_eq!(
+            w.probe(reply(ahead, 21, DECLARED), 33),
+            Err(WatchRefusal::Stale),
+            "{name}: a vote on the cycle ahead of the rise"
+        );
+        let first = declaring(&mut w, 32, 4);
+        assert_eq!(
+            read(&w),
+            Some(Failure::Declared),
+            "{name}: the first window behind the rise reads declared"
+        );
+        assert!(first.is_empty(), "{name}: that close holds no vote");
+        let second = declaring(&mut w, 42, 5);
+        let nominated: Vec<_> = second.iter().map(|n| (n.shard, n.nomination)).collect();
+        let target = Target::of(&at(3));
+        assert_eq!(
+            nominated,
+            [(at(3).shard, FlipNomination { target })],
+            "{name}: the second close nominates the record's new E"
+        );
+        assert!(second[0].generation > ahead.generation, "{name}");
+        assert!(valid(&w, &second[0], 52), "{name}");
+    }
+}
+
+#[test]
+fn a_kept_count_reads_declared_only_at_a_declaring_window_behind_the_rise() {
+    let mut w = declared(&[at(2)], bounds());
+    w.heartbeat(&held(11, 4), key, 31).unwrap();
+    w.sync(&[at(3)], &placement(), 32).unwrap();
+    for t in [42, 52] {
+        answer_one_class(&mut w, t - H, &|_| DECLARED);
+        tick(&mut w, t);
+        assert_eq!(read(&w), None, "{t}: no heartbeat behind the rise");
+        assert_eq!(w.probes().count(), 0, "{t}");
+        assert!(w.published().is_empty(), "{t}");
+    }
+    tick(&mut w, 62);
+    assert_eq!(read(&w), Some(Failure::Silent), "three empty windows");
+}
+
+#[test]
+fn a_healthy_heartbeat_ahead_of_the_rise_or_behind_it_ends_the_kept_count() {
+    let mut ahead = declared(&[at(2)], bounds());
+    ahead.heartbeat(&beat(11, 7, 4, &[]), key, 31).unwrap();
+    ahead.sync(&[at(3)], &placement(), 32).unwrap();
+    let mut read_ahead = Vec::new();
+    for (from, sequence) in [(32, 5), (42, 6), (52, 7)] {
+        declaring(&mut ahead, from, sequence);
+        read_ahead.push(read(&ahead));
+    }
+    assert_eq!(read_ahead, [None, None, Some(Failure::Declared)]);
+
+    let mut behind = declared(&[at(2)], bounds());
+    behind.sync(&[at(3)], &placement(), 32).unwrap();
+    behind.heartbeat(&beat(11, 7, 4, &[]), key, 37).unwrap();
+    tick(&mut behind, 42);
+    let mut read_behind = vec![read(&behind)];
+    for (from, sequence) in [(42, 5), (52, 6), (62, 7)] {
+        declaring(&mut behind, from, sequence);
+        read_behind.push(read(&behind));
+    }
+    assert_eq!(read_behind, [None, None, None, Some(Failure::Declared)]);
+}
+
+type Change = fn(&mut Vec<ShardRecord>, &mut Vec<(Host, Partition)>);
+
+fn behind(changes: &[Change]) -> [Option<Failure>; 3] {
+    let mut records = vec![at(2), record(4, 11, 2), record(2, 12, 2)];
+    let mut w = watch(&records);
+    let mut sequence = 0;
+    let mut window = |w: &mut Watch, from: u64| {
+        sequence += 1;
+        if w.liveness(host(12)).is_some() {
+            let healthy = beat(12, 7, sequence, &[]);
+            w.heartbeat(&healthy, key, from + 5).unwrap();
+        }
+        declaring(w, from, sequence);
+        read(w)
+    };
+    for from in [0, 10, 20] {
+        window(&mut w, from);
+    }
+    let mut placement = placement();
+    for change in changes {
+        change(&mut records, &mut placement);
+    }
+    w.sync(&records, &placement, 32).unwrap();
+    [32, 42, 52].map(|from| window(&mut w, from))
+}
+
+#[test]
+fn every_other_change_opens_the_observation_anew_alone_and_beside_a_rise() {
+    let rise: Change = |records, _| records[0] = at(3);
+    let kept = [Some(Failure::Declared); 3];
+    let second_rise: Change = |records, _| records[1] = record(4, 11, 5);
+    let dropped: Change = |records, _| {
+        records.remove(1);
+    };
+    assert_eq!(behind(&[rise]), kept, "one target's E rises");
+    assert_eq!(behind(&[rise, second_rise]), kept, "both targets' E rise");
+    assert_eq!(
+        behind(&[rise, dropped]),
+        kept,
+        "a rise beside a dropped target"
+    );
+
+    let designated: Change = |records, _| records.push(record(3, 11, 2));
+    let regenerated: Change = |records, _| {
+        records[1] = ShardRecord {
+            generation: ShardGeneration::new(4).unwrap(),
+            ..record(4, 11, 3)
+        };
+    };
+    let reowned: Change = |records, _| records[2] = record(2, 11, 2);
+    let lowered: Change = |records, _| records[1] = record(4, 11, 1);
+    let moved: Change = |_, placement| {
+        let owner = placement.iter_mut().find(|(h, _)| *h == host(11));
+        owner.unwrap().1 = Partition(4);
+    };
+    let anew = [None, None, Some(Failure::Declared)];
+    let others = [
+        ("a new designation", designated),
+        ("a new generation", regenerated),
+        ("a changed owner", reowned),
+        ("a lower attempt count", lowered),
+        ("a move between partitions", moved),
+    ];
+    for (name, other) in others {
+        assert_eq!(behind(&[other]), anew, "{name} alone");
+        assert_eq!(behind(&[rise, other]), anew, "{name} beside a rise");
+    }
+}
+
+#[test]
+fn an_admitted_reboot_behind_a_rise_opens_the_observation_anew() {
+    let mut w = declared(&[at(2)], bounds());
+    w.sync(&[at(3)], &placement(), 32).unwrap();
+    let rebooted = |sequence: u64| {
+        let header = Header {
+            healthy: false,
+            io: 0,
+            completions: 0,
+            pending: 0,
+            ..header(11, 8, sequence)
+        };
+        sealed(&header, &[], OWN)
+    };
+    let mut readings = Vec::new();
+    for (n, at) in [(1, 33), (2, 48), (3, 58)] {
+        w.heartbeat(&rebooted(n), key, at).unwrap();
+        tick(&mut w, 33 + n * H);
+        readings.push(read(&w));
+    }
+    assert_eq!(readings, [None, None, Some(Failure::Declared)]);
+}
+
+#[test]
+fn a_rise_of_the_attempt_count_keeps_the_brake_on_the_other_declared_owners() {
+    let mut records = vec![record(1, 11, 2), record(2, 12, 2), record(3, 23, 2)];
+    let mut w = watch(&records);
+    let three = |n: u64| vec![held(11, n), held(12, n), held(23, n)];
+    let (shards, repair) = run_one_class(&mut w, 5, &three, &|_| DECLARED);
+    assert_eq!(repair, None);
+    assert!(shards.is_empty(), "three declarations brake: {shards:?}");
+
+    records[0] = record(1, 11, 3);
+    w.sync(&records, &placement(), 52).unwrap();
+    let mut published = Vec::new();
+    for t in 53..=90 {
+        if t % H == 5 {
+            for owner in [12, 23] {
+                w.heartbeat(&held(owner, t / H + 1), key, t).unwrap();
+            }
+        }
+        match t {
+            57 | 67 => w.heartbeat(&held(11, t / H + 1), key, t).unwrap(),
+            77 => w.heartbeat(&beat(11, 7, 8, &[]), key, t).unwrap(),
+            _ => {}
+        }
+        if w.deadline() == Some(t) {
+            answer_one_class(&mut w, t, &|_| DECLARED);
+            assert_eq!(tick(&mut w, t), None, "{t}: no repair demand");
+            let mut shards: Vec<_> = w.published().iter().map(|n| n.shard.get()).collect();
+            shards.sort_unstable();
+            published.push((t, shards));
+        }
+    }
+    let none = Vec::new;
+    let expected = [
+        (60, none()),
+        (62, none()),
+        (70, none()),
+        (72, none()),
+        (80, none()),
+        (82, vec![2, 3]),
+        (90, none()),
+    ];
+    assert_eq!(published, expected);
+}
+
+fn nominated_under_restarts(period: u64) -> Vec<u32> {
+    let mut w = declared(&[at(2)], bounds());
+    let (mut attempts, mut sequence, mut open) = (2, 3, 30);
+    let mut nominated = Vec::new();
+    for t in 31..=600 {
+        if t >= 32 && (t - 32) % period == 0 {
+            attempts += 1;
+            w.sync(&[at(attempts)], &placement(), t).unwrap();
+            open = t;
+        }
+        if t == open + 5 {
+            sequence += 1;
+            w.heartbeat(&held(11, sequence), key, t).unwrap();
+        }
+        if w.deadline() == Some(t) {
+            answer_one_class(&mut w, t, &|_| DECLARED);
+            tick(&mut w, t);
+            open = t;
+            let targets = w.published().iter().map(|n| n.nomination.target);
+            nominated.extend(targets.map(|target| target.attempts));
+        }
+    }
+    nominated
+}
+
+#[test]
+fn an_owner_that_restarts_less_often_than_every_two_windows_is_nominated_at_each_attempt_count() {
+    assert_eq!(nominated_under_restarts(25), (3..=24).collect::<Vec<_>>());
+    assert_eq!(nominated_under_restarts(21), (3..=29).collect::<Vec<_>>());
+    for (period, name) in [(20, "each second close"), (15, "a window and a half")] {
+        let nominated = nominated_under_restarts(period);
+        assert!(nominated.is_empty(), "a rise at {name}: {nominated:?}");
+    }
+}
