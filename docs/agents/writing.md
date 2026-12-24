@@ -40,7 +40,10 @@ Read the [review policy](../../REVIEW.md) before a code review.
 and runs, in its workspace suite, the hook's Rust cases and the
 review-workflow contract cases, which also check that every link,
 anchor, and backticked repository path in `REVIEW.md`, `AGENTS.md`, and
-`docs/agents/` resolves in a clean clone.
+`docs/agents/` resolves in a clean clone, and the same of `README.md`,
+`SECURITY.md` and `docs/runbooks/failover/` but for the references that
+`SHOWN` of those cases lists: a script of another project's tree and the
+link forms the runbooks' rules show.
 `.github/workflows/tracker-references.yml`, a workflow of one job on a
 GitHub-hosted runner that starts on pull requests and on pushes to `main`,
 rejects tracker references in the head's tree. Run the same checks locally:

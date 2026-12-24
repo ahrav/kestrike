@@ -1,5 +1,6 @@
 //! The cases check `.github/workflows/claude-code-review.yml`, the lane workflow's toolchain pin,
-//! `REVIEW.md` and the agent guides. The workflow cases read the checkout's files; the reference check's
+//! `REVIEW.md` and the agent guides, and the references of the front page, `SECURITY.md` and the failover
+//! runbooks. The workflow cases read the checkout's files; the reference check's
 //! cases build scratch trees under [`scratch_root`]. The cases that run script text with `bash` put
 //! `/bin/sh` stand-ins first on the child's `PATH`, and each such run sets the environment and scratch
 //! working directory on its own `Command`.
@@ -189,17 +190,43 @@ fn base64_encodes_the_vectors_of_the_standard() {
     );
 }
 
-/// `guidance` returns `REVIEW.md` first, `AGENTS.md` second, then every entry named `*.md` at any depth
-/// under `docs/agents/` of the working tree, sorted by path. The walk starts where the status read of
-/// `docs/agents/` finds a directory, which may stand behind a link, and descends into the
-/// [`directories`] of each listing.
+/// `guidance` returns `REVIEW.md` first, `AGENTS.md` second, then [`markdown_below`] `docs/agents/` of the
+/// working tree.
 ///
 /// # Panics
 ///
-/// `guidance` panics where the status read of `docs/agents/` fails with an error other than `ENOENT`,
-/// `ENOTDIR`, `EBADF` or `ELOOP`, or where [`listed`] or [`linked_dir`] panics.
+/// `guidance` panics where [`markdown_below`] panics.
 fn guidance(root: &Path) -> Vec<PathBuf> {
-    let start = root.join("docs/agents");
+    [root.join("REVIEW.md"), root.join("AGENTS.md")]
+        .into_iter()
+        .chain(markdown_below(root.join("docs/agents")))
+        .collect()
+}
+
+/// `front_documents` returns `README.md` first, `SECURITY.md` second, then [`markdown_below`]
+/// `docs/runbooks/failover/` of the working tree: the front page, the security policy and the failover
+/// runbooks. The two records that the tool `record-places` reads and `docs/DECISIONS.md`, whose entries
+/// name paths they removed, stand outside.
+///
+/// # Panics
+///
+/// `front_documents` panics where [`markdown_below`] panics.
+fn front_documents(root: &Path) -> Vec<PathBuf> {
+    [root.join("README.md"), root.join("SECURITY.md")]
+        .into_iter()
+        .chain(markdown_below(root.join("docs/runbooks/failover")))
+        .collect()
+}
+
+/// `markdown_below` returns every entry named `*.md` at any depth under `start`, sorted by path. The walk
+/// starts where the status read of `start` finds a directory, which may stand behind a link, and descends
+/// into the [`directories`] of each listing.
+///
+/// # Panics
+///
+/// `markdown_below` panics where the status read of `start` fails with an error other than `ENOENT`,
+/// `ENOTDIR`, `EBADF` or `ELOOP`, or where [`listed`] or [`linked_dir`] panics.
+fn markdown_below(start: PathBuf) -> Vec<PathBuf> {
     let status = ownership::status(&start).unwrap_or_else(|error| panic!("{error}"));
     let mut pending = Vec::new();
     if status.is_some_and(|status| status.is_dir()) {
@@ -218,10 +245,7 @@ fn guidance(root: &Path) -> Vec<PathBuf> {
         pending.extend(directories(&entries, false, linked_dir));
     }
     found.sort();
-    [root.join("REVIEW.md"), root.join("AGENTS.md")]
-        .into_iter()
-        .chain(found)
-        .collect()
+    found
 }
 
 /// The type of a listed entry as its own type read found it, links unfollowed. `Absent` stands for a
@@ -2059,6 +2083,49 @@ fn guidance_references_resolve() {
         .filter(|(_, missing)| !missing.as_ref().is_ok_and(Vec::is_empty))
         .collect();
     assert!(broken.is_empty(), "{broken:?}");
+}
+
+/// The references of the [`front_documents`] that no clean clone follows, and that stand: a script of
+/// another project's tree, and the forms the runbooks' own rules show as examples.
+const SHOWN: [(&str, &[&str]); 2] = [
+    ("README.md", &["scripts/pkgdep.sh"]),
+    (
+        "docs/runbooks/failover/README.md",
+        &[
+            "destination",
+            "destination",
+            "RB-name.md#anchor",
+            "crates/.../restart.rs",
+        ],
+    ),
+];
+
+/// A link of a runbook names its step by the anchor of the step's heading, so a heading that changes
+/// leaves each link written to its earlier words on the page's top with no step in view.
+#[test]
+fn front_document_references_resolve() {
+    let root = root();
+    let broken: Vec<(PathBuf, Result<Vec<Text>, String>)> = front_documents(&root)
+        .into_iter()
+        .map(|doc| {
+            let missing = std::panic::catch_unwind(|| unresolved(&doc, &root));
+            let missing = missing.map_err(|_| "the check panicked".to_owned());
+            let shown = doc
+                .strip_prefix(&root)
+                .expect("a document stands under the root");
+            (shown.to_path_buf(), missing)
+        })
+        .filter(|(doc, missing)| {
+            let shown = SHOWN.iter().find(|(name, _)| Path::new(name) == doc);
+            let shown = shown.map_or(&[][..], |(_, texts)| *texts);
+            !missing.as_ref().is_ok_and(|missing| missing == shown)
+        })
+        .collect();
+    assert!(
+        broken.is_empty(),
+        "each document with what a clean clone cannot follow, where that is not what SHOWN holds for it: \
+         {broken:?}"
+    );
 }
 
 #[test]
