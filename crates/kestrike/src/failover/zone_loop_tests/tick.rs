@@ -1675,7 +1675,8 @@ fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_re
     );
     let reads = super::loss::reads(&every.world)[before..].to_vec();
     tick(&mut every, START + 210 * S);
-    let (holed, behind) = tick_failing_volume_2(&mut every, &reads, START + 220 * S);
+    tick(&mut every, START + 220 * S);
+    let (holed, behind) = tick_failing_volume_2(&mut every, &reads, START + 230 * S);
     assert!(!holed.part.flags.store, "the store flag reads false");
     assert_eq!(
         holed.part.budgets.attempts,
@@ -1798,7 +1799,8 @@ fn the_lsn_budget_reads_the_highest_chain_end_of_the_listed_shards_and_its_row_f
     assert_eq!(fired(std::slice::from_ref(&whole)), 1, "at ratio 1");
     let reads = super::loss::reads(&every.world)[before..].to_vec();
     tick(&mut every, START + 210 * S);
-    let (holed, behind) = tick_failing_volume_2(&mut every, &reads, START + 220 * S);
+    tick(&mut every, START + 220 * S);
+    let (holed, behind) = tick_failing_volume_2(&mut every, &reads, START + 230 * S);
     assert!(!holed.part.flags.store, "shard 2's volume read failed");
     assert_eq!(
         holed.part.budgets.lsn,
