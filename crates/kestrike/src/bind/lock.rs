@@ -107,7 +107,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 
 use super::behind_open::Opened;
-use super::held_directory::{HeldDirectory, reopened_write_only};
+use super::held_directory::{HeldDirectory, opened_path, reopened_write_only};
 use super::mappings::{
     Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep,
 };
@@ -160,8 +160,8 @@ pub(crate) const LOCK_NAME: &str = "bind.lock";
 /// LOCK-FILE: the mode of an owner lock's file.
 const LOCK_MODE: u32 = 0o600;
 
-/// The flags of the create that makes an owner lock's file: the open is for writing alone, follows no final link
-/// and waits on no FIFO.
+/// The flags of the create that makes a lock's file: the open is for writing alone, follows no final link and
+/// waits on no FIFO.
 const LOCK_FLAGS: libc::c_int = libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
 
 /// The flags a lock entry that stands is pinned with: the pin follows no final link and opens nothing of the
@@ -190,28 +190,18 @@ fn standing(name: &OsStr, pinned: &File) -> io::Result<File> {
 
 /// Takes the lock of the device lock entry at `path`. An entry that stands is pinned and opened as [`standing`]
 /// opens it. An absent entry is made with `mode` by an exclusive create, and an entry that stands by then is
-/// pinned in its turn.
+/// pinned in its turn. The pins and the create go through the held directory's bounded open.
 fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
     let name = path.file_name().unwrap_or(path.as_os_str());
-    let pinned = || {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(LOCK_PIN)
-            .open(path)
-    };
-    let file = match pinned() {
+    let pin = || opened_path(path, LOCK_PIN, 0);
+    let file = match pin() {
         Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
             #[cfg(test)]
             super::replay_control::act_ahead_of("deviceLockMade");
-            let made = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(mode)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(path);
-            match made {
+            let create = LOCK_FLAGS | libc::O_CREAT | libc::O_EXCL;
+            match opened_path(path, create, mode) {
                 Err(stands) if stands.kind() == io::ErrorKind::AlreadyExists => {
-                    standing(name, &pinned()?)?
+                    standing(name, &pin()?)?
                 }
                 made => made?,
             }
