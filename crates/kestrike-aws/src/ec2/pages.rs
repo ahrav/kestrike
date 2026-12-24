@@ -262,12 +262,12 @@ impl ZoneListing {
             let Some(token) = token else {
                 return Ok(());
             };
+            if followed.iter().any(|seen| seen == token) {
+                return Err(Refusal::Reply { action });
+            }
             let pages = self.pages.get();
             if followed.len() + 1 >= usize::from(pages) {
                 return Err(Refusal::Pages { action, pages });
-            }
-            if followed.iter().any(|seen| seen == token) {
-                return Err(Refusal::Reply { action });
             }
             followed.push(token.to_owned());
         }
