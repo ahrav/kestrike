@@ -17,8 +17,8 @@
 //! stand on that sticky directory's mount, by the mount IDs of the two
 //! descriptors it holds: other accounts can make entries there, and a mount
 //! shows the walk its own root in place of the entry it covers, which
-//! another account can own. Linux
-//! reports a mount ID from release 5.8 on; where the kernel reports none,
+//! another account can own. `statx`
+//! reports a mount ID from Linux 5.8 on; where it reports none,
 //! such a directory is refused. The rule judges the mounts the walk's
 //! descriptors stand on when it reads them, and no mount made or moved
 //! afterwards. [`temp_base`] returns the
@@ -90,9 +90,9 @@ pub(crate) fn mount_of(file: BorrowedFd<'_>) -> io::Result<u64> {
 ///
 /// # Errors
 ///
-/// `Unsupported` where the answer's mask reports no mount ID. A kernel that
-/// answers `statx` and knows no mount ID leaves the field zero, so two such
-/// answers would read as one mount.
+/// `Unsupported` where the answer's mask reports no mount ID. A kernel whose
+/// `statx` reports no mount ID leaves the field zero, so two such answers
+/// would read as one mount.
 pub(crate) fn mount_id(found: &libc::statx) -> io::Result<u64> {
     if found.stx_mask & libc::STATX_MNT_ID == 0 {
         return Err(ErrorKind::Unsupported.into());
@@ -160,15 +160,18 @@ pub(crate) fn own_dir(base: &Path, prefix: &str, mode: u32) -> PathBuf {
 }
 
 /// Returns the canonical form of `base` where each entry from `/` down to
-/// that form is a directory that root or `owner` owns with its group and
-/// other write bits clear, or a sticky directory that root owns, and where
-/// each entry directly below a sticky directory that its group or others can
+/// that form stands on a file system type that `local_fs::local` accepts and
+/// is either a directory that root or `owner` owns with its group and other
+/// write bits clear or a sticky directory that root owns, and where each
+/// entry directly below a sticky directory that its group or others can
 /// write reads the same mount ID as that directory.
 ///
 /// Canonicalization makes [`checked_on`] check the resolved `base` and its
 /// ancestors. [`checked_on`] passes the same directory descriptor to
-/// [`admitted`], to the mount reader and, on acceptance, to the next
-/// `level_below` call.
+/// [`admitted`] and, on acceptance, to the next `level_below` call. On an
+/// edge whose upper level [`Arm::Sticky`] admitted, once [`admitted`]
+/// accepts the lower level, the mount reader reads those two descriptors,
+/// and it runs on such an edge alone.
 ///
 /// # Errors
 ///
@@ -184,8 +187,10 @@ pub(crate) fn checked(base: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
     checked_on(base, owner, &local_fs::type_of, &mount_of)
 }
 
-/// [`checked_on`] opens `/` with [`LEVEL`] and passes each child name to
-/// `level_below` with the admitted parent's descriptor.
+/// [`checked_on`] is [`checked`] with `read_type` as the type reader and
+/// `read_mount` as the mount reader of the walk. It opens `/` with [`LEVEL`]
+/// and passes each child name to `level_below` with the admitted parent's
+/// descriptor.
 pub(crate) fn checked_on(
     base: &Path,
     owner: u32,
@@ -197,7 +202,8 @@ pub(crate) fn checked_on(
     walked(base, owner, read_type, read_mount)
 }
 
-/// `walked` is [`checked_on`]'s walk of `base` for an `owner` that [`distinct_owner`] has accepted.
+/// `walked` is the walk of `base` that [`checked_on`] and [`select_on`] take, with their two readers, for an
+/// `owner` that [`distinct_owner`] has accepted.
 fn walked(
     base: &Path,
     owner: u32,
@@ -230,7 +236,8 @@ fn walked(
 /// Other accounts can make entries in such a directory. A mount over one of them shows the walk its own root
 /// in the entry's place, and the covered entry, which another account can own, stays the name's holder
 /// wherever the mount does not stand. Below a private directory only root and the owner make or rename
-/// entries, so the entry a mount covers there is theirs, and the walk reads no ID.
+/// entries, so no other account can make or rename the name a mount covers there, whoever owns the covered
+/// entry, and the walk reads no ID.
 fn crossed(above: Option<&(Arm, File)>, level: &File, read_mount: ReadMount<'_>) -> bool {
     let Some((Arm::Sticky, above)) = above else {
         return false;
@@ -383,8 +390,8 @@ fn push_steps(pending: &mut Vec<Step>, path: &Path) {
 /// returns the path of the final held directory.
 ///
 /// The walk opens each child with [`LEVEL`] relative to its parent's
-/// descriptor and takes its next step only after the child passes
-/// [`admitted`] under the private rule.
+/// descriptor and takes its next step only after [`admitted`] returns
+/// [`Arm::Private`] for the child.
 /// After creating a child, the walk opens it and applies the same check.
 /// The walk admits a link through [`link_below`], walks its target in its
 /// place, and a `..` step returns to the parent the walk held.

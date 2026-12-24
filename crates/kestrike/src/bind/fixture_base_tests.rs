@@ -685,7 +685,7 @@ fn another_mount(dir: &Path) -> u64 {
     mount_of(held.as_fd()).unwrap().wrapping_add(1)
 }
 
-/// The mount reader of a kernel that reports no mount ID: it fails for every descriptor.
+/// The mount reader on a kernel whose `statx` reports no mount ID: it fails for every descriptor.
 fn unreported(_: BorrowedFd<'_>) -> std::io::Result<u64> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
@@ -767,8 +767,9 @@ fn a_level_on_another_mount_than_the_sticky_directory_directly_above_it_is_refus
     );
 }
 
-/// Two mount IDs that the walk read are its one ground for ruling a crossing out, so an ID that fails to
-/// read, the level's or the sticky directory's above it, refuses the level.
+/// Directly below a sticky directory that others can write, two mount IDs that the walk read are its one
+/// ground for ruling a crossing out, so an ID that fails to read, the level's or that directory's, refuses
+/// the level.
 #[test]
 fn a_level_directly_below_a_sticky_directory_is_refused_where_either_mount_id_is_unread() {
     let Some(sticky) = shared_sticky() else {
@@ -792,7 +793,7 @@ fn a_level_directly_below_a_sticky_directory_is_refused_where_either_mount_id_is
     assert_eq!(
         checked_on(level, euid(), &type_of, &unreported),
         Err(level.clone()),
-        "two unread mount IDs are no equal pair: a kernel that reports none refuses the level"
+        "two unread mount IDs are no equal pair: a kernel whose `statx` reports none refuses the level"
     );
 }
 
@@ -837,8 +838,8 @@ fn the_walk_reads_the_mount_ids_of_the_two_descriptors_it_holds() {
     );
 }
 
-/// A temporary directory that the walk refuses for its mount gives the home fallback, and the selection
-/// makes nothing in the refused directory.
+/// Where the walk refuses a temporary directory for its mount, the selection returns the fallback under an
+/// absolute home that the fallback's walk admits, and makes nothing in the refused directory.
 #[test]
 fn the_selection_takes_the_home_fallback_for_a_temporary_directory_on_another_mount_than_its_sticky_parent()
  {
@@ -883,9 +884,9 @@ fn the_selection_takes_the_home_fallback_for_a_temporary_directory_on_another_mo
     );
 }
 
-/// Only root and the owner make or rename an entry of a private directory, so a mount below one covers an
-/// entry of theirs. The walk judges no mount ID on such an edge: another ID passes, and so does a kernel
-/// that reports none.
+/// Only root and the owner make or rename an entry of a private directory, so no other account can make or
+/// rename the name a mount covers there, whoever owns the covered entry. The walk judges no mount ID on such
+/// an edge: another ID passes, and so does a kernel whose `statx` reports none.
 #[test]
 fn a_level_below_a_private_directory_is_admitted_whatever_its_mount_id_reads() {
     let own = Own(own_dir(
@@ -929,8 +930,8 @@ fn the_mount_reader_reads_the_mount_id_that_a_held_directory_s_place_holds() {
     );
 }
 
-/// A kernel that answers `statx` and knows no mount ID leaves the field zero, and two such answers would
-/// read as one mount. [`mount_id`] takes the field only from an answer whose mask reports it.
+/// A kernel whose `statx` reports no mount ID leaves the field zero, and two such answers would read as one
+/// mount. [`mount_id`] takes the field only from an answer whose mask reports it.
 #[test]
 fn a_statx_answer_whose_mask_reports_no_mount_id_is_unread() {
     let answer = |mask: u32| {
