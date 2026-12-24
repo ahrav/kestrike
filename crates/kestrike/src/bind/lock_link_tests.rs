@@ -10,11 +10,13 @@
 //! Each test reads what `acquire` did into a value, lets the fixture go, and
 //! asserts afterwards.
 
+use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use super::fixture::{BDF, Fixture, data_opened, make_fifo, release};
@@ -424,6 +426,108 @@ fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
          a writer came to and left the FIFO behind it, a writer of the case opened the FIFO, the FIFO \
          hung up behind that writer, the acquisition over a regular file made ahead of the create, the \
          file holds the bytes the case wrote)"
+    );
+}
+
+/// What one acquisition did where a FIFO took the lock's name between the type's read and the open.
+#[derive(Debug, PartialEq, Eq)]
+struct Reopened {
+    /// The case's act ran at the step between the type's read on the pin and the open.
+    acted: bool,
+    /// The acquisition's result and, where it took the lock, whether a second open of the file moved aside
+    /// read it as locked while the guard lived.
+    taken: Option<Result<bool, io::ErrorKind>>,
+    /// A watch of the FIFO read an open while the acquisition ran.
+    fifo_opened: bool,
+    /// The FIFO's reader read a hang-up behind the acquisition.
+    hung_up: Option<bool>,
+    /// The control: a writer of the case opened the FIFO at the lock's name, a watch read that open, and the
+    /// reader then read a hang-up.
+    control: (bool, bool, Option<bool>),
+}
+
+/// An acquisition opens the file whose type it read: the open of a regular lock file goes through the pin and
+/// not by the lock's name again. The case makes a FIFO beside each lock's name, holds a reader on it and, at
+/// the step between the type's read on the pin and the open, moves the lock file aside and renames the FIFO
+/// onto the lock's name. The open reaches the file the pin holds: the reader sees no writer come and a watch
+/// of the FIFO reads no open. The device lock is taken on the file moved aside. The owner lock takes that
+/// file's lock and refuses with `Other` at its last lookup, which finds another entry at the name than the
+/// file it locked. An open by the lock's name would open the FIFO for writing. The control: a writer the case
+/// opens on the FIFO under a watch reads as an open and, once dropped, as a hang-up.
+#[test]
+fn a_fifo_that_takes_a_lock_name_behind_the_type_s_read_is_not_opened() {
+    let fixture = Fixture::new(4096);
+    let locks = device_locks(&fixture);
+    let state = state_dir(&fixture);
+    let entries = [locks.join(format!("{BDF}.lock")), state.join("bind.lock")];
+    let observed = [false, true].map(|owner| {
+        let entry = &entries[usize::from(owner)];
+        let (aside, moved) = (entry.with_extension("aside"), entry.with_extension("moved"));
+        fs::write(entry, "").unwrap();
+        make_fifo(&aside);
+        let reader = release(&aside);
+        let hung_up = || {
+            let reader = reader.as_ref()?;
+            readable_within(reader.as_raw_fd(), Duration::ZERO).ok()
+        };
+        let acted = Rc::new(Cell::new(false));
+        let (ran, at, fifo, kept) = (
+            Rc::clone(&acted),
+            entry.clone(),
+            aside.clone(),
+            moved.clone(),
+        );
+        let ahead = ahead_of("lockEntryOpened", move || {
+            fs::rename(&at, &kept).unwrap();
+            fs::rename(&fifo, &at).unwrap();
+            ran.set(true);
+        });
+        let mut taken = None;
+        let fifo_opened = data_opened(&aside, || {
+            // Each guard lives until its closure ends, so the probe reads the lock while it is held.
+            let acquired = match owner {
+                false => DeviceLock::acquire(&locks, BDF).map(|_guard| locked(&moved)),
+                true => OwnerLock::acquire(&state).map(|_guard| locked(&moved)),
+            };
+            taken = Some(acquired.map_err(|error| error.kind()));
+        });
+        drop(ahead);
+        let hung_up_behind = hung_up();
+        let mut writer_came = false;
+        let writer_opened = data_opened(entry, || {
+            let writer = fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(entry);
+            writer_came = writer.is_ok();
+        });
+        Reopened {
+            acted: acted.get(),
+            taken,
+            fifo_opened,
+            hung_up: hung_up_behind,
+            control: (writer_came, writer_opened, hung_up()),
+        }
+    });
+    drop(fixture);
+    let expected = |taken| Reopened {
+        acted: true,
+        taken: Some(taken),
+        fifo_opened: false,
+        hung_up: Some(false),
+        control: (true, true, Some(true)),
+    };
+    assert_eq!(
+        observed.each_ref().map(|seen| seen.acted),
+        [true; 2],
+        "premise: for the device lock and for the owner lock, the case's act ran at the step between the \
+         type's read and the open"
+    );
+    assert_eq!(
+        observed,
+        [expected(Ok(true)), expected(Err(io::ErrorKind::Other))],
+        "for the device lock and for the owner lock: an acquisition opened the FIFO that took the lock's \
+         name behind the type's read"
     );
 }
 
