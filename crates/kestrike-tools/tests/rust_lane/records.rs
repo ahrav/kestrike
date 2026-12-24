@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::pre_push_checks::push::top;
+use crate::pre_push_checks::push::{Run, top};
 use crate::restart::executable;
 
 use super::Lane;
@@ -79,4 +79,84 @@ fn a_step_whose_command_returns_124_records_the_exit() {
     let failure = lane.read("evidence/failure.txt");
     assert!(failure.contains("list failed"), "{failure}");
     assert_eq!(lane.read("evidence/exit.txt"), "124\n");
+}
+
+const SHADOWS: &str = "unset() { echo unset >> \"$STARTUP_RECORD\"; return 0; }\n\
+                       exit() { echo exit >> \"$STARTUP_RECORD\"; return 0; }\n\
+                       trap 'echo \"target ${LANE_TARGET-unset}\" >> \"$STARTUP_RECORD\"' EXIT\n";
+
+/// Bash prefixes `OFF` with the script name and line number when the lane's head finds posix mode
+/// off.
+const OFF: &str = ": SHELLOPTS[1]: posix mode stays off behind the assignment of POSIXLY_CORRECT, \
+                   so a function can stand in for a builtin the lane runs\n";
+
+fn started(lane: &Lane, state: &str) -> Run {
+    let text = format!("echo ran >> \"$STARTUP_RECORD\"\n{state}");
+    lane.tree()
+        .create(Path::new("startup"), text.as_bytes())
+        .expect("the startup file is created");
+    let mut command = lane.lane(top(), Path::new(SCRIPT), &[]);
+    command
+        .env("BASH_ENV", lane.path("startup"))
+        .env("STARTUP_RECORD", lane.path("startup-record.txt"));
+    lane.run(command)
+}
+
+fn numbered(stderr: &str, words: &str) -> bool {
+    stderr
+        .strip_prefix("scripts/rust-lane.sh: line ")
+        .and_then(|rest| rest.strip_suffix(words))
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[test]
+fn a_lane_that_cannot_enter_posix_mode_ends_at_its_head_ahead_of_a_function_named_for_a_builtin() {
+    let control = Lane::new();
+    let got = started(&control, SHADOWS);
+    assert_eq!(got.code, Some(2), "{got:?}");
+    assert!(got.stderr.starts_with("usage: rust-lane.sh "), "{got:?}");
+    assert_eq!(
+        control.read("startup-record.txt"),
+        "ran\ntarget unset\n",
+        "the head clears both functions"
+    );
+    assert!(control.path("evidence").is_dir(), "{got:?}");
+
+    for state in [
+        "declare -r POSIXLY_CORRECT\n",
+        "declare -n POSIXLY_CORRECT=LANE_TARGET\n",
+    ] {
+        let lane = Lane::new();
+        let got = started(&lane, &format!("{SHADOWS}{state}"));
+        assert_eq!(got.code, Some(1), "{state}: {got:?}");
+        assert!(numbered(&got.stderr, OFF), "{state}: {got:?}");
+        assert_eq!(got.stdout, "", "{state}: {got:?}");
+        assert_eq!(
+            lane.read("startup-record.txt"),
+            "ran\ntarget unset\n",
+            "{state}: neither function runs and the reference's target stays unset"
+        );
+        assert!(
+            !lane.path("evidence").exists(),
+            "{state}: the lane made its evidence"
+        );
+    }
+}
+
+/// The readonly function `printf` exits with status 0 when called. The head's `unset -f` fails on
+/// the function, Bash reports the function on standard error, and the lane ends with status 2
+/// before any call of `printf`.
+#[test]
+fn a_readonly_function_named_printf_leaves_the_head_s_refusal_at_status_2() {
+    let lane = Lane::new();
+    let got = started(&lane, "printf() { builtin exit 0; }\nreadonly -f printf\n");
+    assert_eq!(got.code, Some(2), "{got:?}");
+    let words = ": unset: printf: cannot unset: readonly function\n";
+    assert!(numbered(&got.stderr, words), "{got:?}");
+    assert_eq!(got.stdout, "", "{got:?}");
+    assert_eq!(lane.read("startup-record.txt"), "ran\n");
+    assert!(
+        !lane.path("evidence").exists(),
+        "the lane made its evidence"
+    );
 }

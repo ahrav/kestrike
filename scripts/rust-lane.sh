@@ -6,9 +6,14 @@
 # The lane clears the shadowing functions and every alias there, so each later call of those names runs
 # the builtin. A readonly shadowing function ends the lane with status 2. Code such a file ran before
 # the script keeps its effects.
-[[ :$SHELLOPTS: == *:posix:* ]] || POSIXLY_CORRECT=1
+# An assignment through a name reference writes the variable that the reference names, so the lane skips
+# the assignment when POSIXLY_CORRECT is a name reference.
+[[ -R POSIXLY_CORRECT || :$SHELLOPTS: == *:posix:* ]] || { POSIXLY_CORRECT=1; } 2> /dev/null
+[[ :$SHELLOPTS: == *:posix:* ]] ||
+  POSIX_MODE=${SHELLOPTS[1]:?posix mode stays off behind the assignment of POSIXLY_CORRECT, so a function can stand in for a builtin the lane runs}
 \unset -f unset exit set shopt unalias printf && \unalias -a || {
-  \printf 'rust-lane.sh: a function under the name of a builtin the lane runs does not unset\n' >&2 || :
+  { \unset -f printf; } 2> /dev/null &&
+    \printf 'rust-lane.sh: a function under the name of a builtin the lane runs does not unset\n' >&2 || :
   \exit 2
 }
 # Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
