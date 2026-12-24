@@ -104,8 +104,9 @@ fn listed(dir: &Path) -> Result<Vec<String>, io::ErrorKind> {
     Ok(names)
 }
 
-/// Counts this thread's open descriptors whose link names `dir`. `dir` must be canonical because procfs reports
-/// the resolved path for directory descriptors.
+/// Counts this thread's open descriptors whose link equals `dir`. `dir` must be canonical because procfs reports
+/// the resolved path for directory descriptors. A descriptor on an unlinked directory is outside the count: its
+/// link reads as the path with ` (deleted)` behind it, a text the count does not compare.
 ///
 /// The listing holds the descriptors of every test of this process. The count passes over two failures of a
 /// link's read and returns every other failure as its error:
@@ -114,10 +115,12 @@ fn listed(dir: &Path) -> Result<Vec<String>, io::ErrorKind> {
 /// - `ENAMETOOLONG`: the kernel writes a link's text into `PATH_MAX` bytes and fails the read of a path that
 ///   exceeds them with its terminator and, for an unlinked file, its ` (deleted)`. A lock entry whose joined path
 ///   exceeds `PATH_MAX` reads so for as long as its lock is held. The count passes over this failure where `dir`
-///   with that suffix fits `PATH_MAX`: there the link of each descriptor on `dir` reads whole and is compared.
+///   fits `PATH_MAX` with its terminator: a text that fails so is longer than `dir`, the one text the count
+///   compares, and the link of each descriptor on `dir` reads whole. Where `dir` does not fit, the failure is the
+///   count's error.
 fn descriptors_of(dir: &Path) -> Result<usize, io::ErrorKind> {
     let limit = usize::try_from(libc::PATH_MAX).unwrap();
-    let dir_reads_whole = dir.as_os_str().len() + " (deleted)".len() < limit;
+    let dir_reads_whole = dir.as_os_str().len() < limit;
     let mut count = 0;
     for entry in fs::read_dir("/proc/thread-self/fd").map_err(|error| error.kind())? {
         match fs::read_link(entry.map_err(|error| error.kind())?.path()) {
@@ -925,9 +928,9 @@ fn the_lock_directory_s_descriptor_is_closed_when_an_acquisition_returns() {
 
 /// A file whose path exceeds `PATH_MAX` stays open in this thread's table, as the lock entry of a directory at
 /// the limit does while its lock is held, and the read of its link fails with `ENAMETOOLONG`. The count of a
-/// directory whose link reads whole passes over that descriptor: it reads zero, one beside a descriptor of the
-/// directory, and zero again behind that descriptor's close. The count of the directory at the limit, whose own
-/// link exceeds `PATH_MAX` once ` (deleted)` stands behind it, returns the failure as its error.
+/// directory whose path fits `PATH_MAX` passes over that descriptor: it reads zero, one beside a descriptor of
+/// the directory, and zero again behind that descriptor's close, for a short directory and for the directory at
+/// the limit alike. The count of the file's own path, which exceeds `PATH_MAX`, returns the failure as its error.
 #[test]
 fn the_descriptor_count_passes_over_a_link_past_path_max_but_no_link_of_its_directory() {
     use std::os::fd::AsRawFd;
@@ -942,26 +945,28 @@ fn the_descriptor_count_passes_over_a_link_past_path_max_but_no_link_of_its_dire
     let link = fs::read_link(format!("/proc/thread-self/fd/{}", past.as_raw_fd()))
         .map_err(|error| error.raw_os_error());
     let dir = fs::canonicalize(scratch("lock-directory-count")).unwrap();
-    let beside = descriptors_of(&dir);
-    let held = fs::File::open(&dir).unwrap();
-    let counted = descriptors_of(&dir);
-    drop(held);
-    let closed = descriptors_of(&dir);
-    let of_the_limit = descriptors_of(&at_the_limit);
+    let counts = [&dir, &at_the_limit].map(|counted| {
+        let beside = descriptors_of(counted);
+        let held = fs::File::open(counted).unwrap();
+        let with_one = descriptors_of(counted);
+        drop(held);
+        (beside, with_one, descriptors_of(counted))
+    });
+    let of_the_file = descriptors_of(&at_the_limit.join("past"));
     drop(past);
     fs::remove_dir_all(&base).unwrap();
     fs::remove_dir_all(&dir).unwrap();
+    let zero_one_zero = (Ok(0), Ok(1), Ok(0));
     assert_eq!(
-        (link, beside, counted, closed, of_the_limit),
+        (link, counts, of_the_file),
         (
             Err(Some(libc::ENAMETOOLONG)),
-            Ok(0),
-            Ok(1),
-            Ok(0),
+            [zero_one_zero, zero_one_zero],
             Err(io::ErrorKind::InvalidFilename)
         ),
-        "(the link of the file past PATH_MAX, the count beside it, with a descriptor of the directory held, \
-         behind its close, the count of the directory at the limit)"
+        "(the link of the file past PATH_MAX; for a short directory and for the directory at the limit, the \
+         count beside that file, with a descriptor of the counted directory held, and behind its close; the \
+         count of the file's own path)"
     );
 }
 
