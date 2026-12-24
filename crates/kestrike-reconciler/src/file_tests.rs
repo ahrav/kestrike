@@ -3,7 +3,7 @@ use std::fs;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -16,7 +16,7 @@ fn mode(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-const UNSHARE: libc::c_int = libc::CLOSE_RANGE_UNSHARE as libc::c_int;
+const UNSHARE: libc::c_uint = libc::CLOSE_RANGE_UNSHARE;
 
 #[test]
 fn a_file_of_the_limit_reads_and_one_byte_more_is_too_large() {
@@ -62,6 +62,29 @@ fn a_fifo_without_a_writer_is_refused_at_once() {
     assert!(matches!(result, Err(FileError::NotRegular)), "{result:?}");
 }
 
+/// Whether an inotify watch on `path` receives `IN_OPEN` while `act` runs. The kernel queues `IN_OPEN` for an
+/// open of the watched inode for reading or writing; an `O_PATH` pin takes a reference to the inode alone.
+fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
+    // SAFETY: `inotify_init1` takes flags alone.
+    let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(watch >= 0, "{}", io::Error::last_os_error());
+    // SAFETY: a nonnegative result is a new descriptor that no other value owns.
+    let watch = unsafe { OwnedFd::from_raw_fd(watch) };
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that outlives the call, and `watch` is an open inotify descriptor.
+    let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+    assert!(added >= 0, "{}", io::Error::last_os_error());
+    act();
+    let mut events = [0; 4096];
+    match io::Read::read(&mut fs::File::from(watch), &mut events) {
+        Ok(read) => read > 0,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
+        Err(error) => panic!("the watch's read: {error}"),
+    }
+}
+
+/// A writer's open of a FIFO waits for a data open of its read end, so a read that makes none leaves a waiting
+/// writer blocked. The watch reports the case's own read open of the FIFO, and none while `read` refuses it.
 #[test]
 fn a_fifo_is_refused_with_no_data_open_so_a_waiting_writer_stays_blocked() {
     let scratch = Scratch::new("fifo-writer");
@@ -69,24 +92,22 @@ fn a_fifo_is_refused_with_no_data_open_so_a_waiting_writer_stays_blocked() {
     let name = CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: `name` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    let (send, receive) = mpsc::channel();
-    let writer = path.clone();
-    let waiting = std::thread::spawn(move || {
-        let opened = fs::OpenOptions::new().write(true).open(&writer);
-        let _ = send.send(());
-        opened
-    });
-    std::thread::sleep(Duration::from_millis(200));
-    let result = read(&path, 4, Access::Readable);
-    assert!(matches!(result, Err(FileError::NotRegular)), "{result:?}");
-    let released = receive.recv_timeout(Duration::from_millis(300));
-    assert!(released.is_err(), "the read opened the FIFO for data");
-    let reader = fs::OpenOptions::new().read(true).open(&path).unwrap();
-    waiting.join().unwrap().unwrap();
-    drop(reader);
+    let mut reader = fs::OpenOptions::new();
+    reader.read(true).custom_flags(libc::O_NONBLOCK);
+    let control = data_opened(&path, || drop(reader.open(&path).unwrap()));
+    assert!(control, "the watch reports a data open of the FIFO");
+    let mut result = None;
+    let opened = data_opened(&path, || result = Some(read(&path, 4, Access::Readable)));
+    assert!(
+        matches!(result, Some(Err(FileError::NotRegular))),
+        "{result:?}"
+    );
+    assert!(!opened, "the read opened the FIFO for data");
 }
 
-/// `read` must reopen the pin through the calling thread's descriptor table.
+/// `read` must reopen the pin through the calling thread's descriptor table. The reader thread has a table of
+/// its own, in which it fills every number below the one where the leader's table holds a second file, so the
+/// pin takes that number: a reopen through the leader's table reaches the second file.
 #[test]
 fn a_thread_with_its_own_descriptor_table_reads_the_file_its_path_names() {
     let scratch = Scratch::new("own-table");
@@ -95,22 +116,31 @@ fn a_thread_with_its_own_descriptor_table_reads_the_file_its_path_names() {
     let (number, numbered) = mpsc::channel();
     let (placed, place) = mpsc::channel();
     let reader = std::thread::spawn(move || {
-        // SAFETY: On success, `CLOSE_RANGE_UNSHARE` gives the calling thread a private descriptor table. The
-        // private table retains only the descriptors that were open below 3.
-        let own = unsafe { libc::close_range(3, libc::c_uint::MAX, UNSHARE) };
-        assert_eq!(own, 0, "{}", std::io::Error::last_os_error());
-        let lowest_free = fs::File::open("/dev/null").unwrap().as_raw_fd();
-        number.send(lowest_free).unwrap();
-        place.recv().unwrap();
+        // SAFETY: `close_range` takes integers alone. On success, `CLOSE_RANGE_UNSHARE` gives the calling
+        // thread a private descriptor table that retains only the descriptors open below 3.
+        let own = unsafe { libc::syscall(libc::SYS_close_range, 3_u32, u32::MAX, UNSHARE) };
+        assert_eq!(own, 0, "{}", io::Error::last_os_error());
+        let lowest_free = || fs::File::open("/dev/null").unwrap().as_raw_fd();
+        number.send(lowest_free()).unwrap();
+        let second = place.recv().unwrap();
+        let mut below = Vec::new();
+        while lowest_free() < second {
+            below.push(fs::File::open("/dev/null").unwrap());
+        }
+        assert_eq!(
+            lowest_free(),
+            second,
+            "the pin takes the number of the second file"
+        );
         read(&path, 4, Access::Readable)
     });
     let free = numbered.recv().unwrap();
     // SAFETY: `decoy` is an open descriptor, and `F_DUPFD_CLOEXEC` takes an integer argument.
     let held = unsafe { libc::fcntl(decoy.as_raw_fd(), libc::F_DUPFD_CLOEXEC, free) };
-    assert!(held >= free, "{}", std::io::Error::last_os_error());
+    assert!(held >= free, "{}", io::Error::last_os_error());
     // SAFETY: `fcntl` returned `held` as a new descriptor that no other value owns.
     let held = unsafe { OwnedFd::from_raw_fd(held) };
-    placed.send(()).unwrap();
+    placed.send(held.as_raw_fd()).unwrap();
     let result = reader.join().unwrap();
     drop(held);
     assert_eq!(result.unwrap(), b"abcd");
@@ -166,6 +196,31 @@ fn a_walk_fails_as_the_kernel_does_where_a_name_it_passes_is_no_directory() {
             "{path:?}: {walk:?}"
         );
     }
+}
+
+/// The kernel follows 40 symbolic links in one resolution and answers `ELOOP` at the next; `fs::metadata` shows
+/// both for a chain of links that ends at a file. The walk has the same bound.
+#[test]
+fn a_walk_follows_forty_links_and_fails_at_the_next_as_the_kernel_does() {
+    let scratch = Scratch::new("links");
+    let mut last = scratch.write("input", "abcd");
+    let mut chain = Vec::new();
+    for number in 1..=41 {
+        let link = scratch.path().join(format!("link-{number}"));
+        symlink(&last, &link).unwrap();
+        chain.push(link.clone());
+        last = link;
+    }
+    let (forty, next) = (&chain[39], &chain[40]);
+    assert!(fs::metadata(forty).is_ok());
+    assert!(passed(forty).is_ok());
+    let kernel = fs::metadata(next).unwrap_err();
+    assert_eq!(kernel.raw_os_error(), Some(libc::ELOOP));
+    let walk = passed(next).map(drop);
+    assert!(
+        matches!(&walk, Err(FileError::Io(error)) if error.raw_os_error() == Some(libc::ELOOP)),
+        "{walk:?}"
+    );
 }
 
 /// Five relative links, each over four directories whose names are 240 bytes long: the path names the five

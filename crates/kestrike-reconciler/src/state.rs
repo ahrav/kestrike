@@ -3,9 +3,10 @@
 //! so one process at a time uses a state directory (ONE-WRITER, which `FileLog` requires of its log).
 //!
 //! LOCKED-DIRECTORY: every file operation in the directory names it through the descriptor `State` holds, the path
-//! `/proc/thread-self/fd/<descriptor>` of the calling thread's descriptor table, so it reaches the directory
-//! `State::open` checked and locked even after the
-//! configured path is renamed or rebound. `State` keeps the configured path for messages. [`State::log`] consumes
+//! `/proc/thread-self/fd/<descriptor>` of the calling thread's descriptor table. While the handle lives and the
+//! calling thread shares the descriptor table the handle was opened in, that path reaches the directory
+//! `State::open` checked and locked, even after the configured path is renamed or rebound. `State` keeps the
+//! configured path for messages. [`State::log`] consumes
 //! the `State` into the [`Watermarks`] that hold the log, so the lock and the descriptor last as long as the log.
 //!
 //! WATERMARK: [`State::open`] answers [`StateError::Staging`] where [`FileLog::swept`] keeps an entry at

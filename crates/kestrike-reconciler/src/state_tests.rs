@@ -58,10 +58,10 @@ fn a_thread_with_its_own_descriptor_table_creates_and_initializes_a_state_direct
     let path = scratch.path().join("state");
     let named = path.clone();
     let opener = std::thread::spawn(move || {
-        let unshare = libc::CLOSE_RANGE_UNSHARE as libc::c_int;
-        // SAFETY: On success, `CLOSE_RANGE_UNSHARE` gives the calling thread a private descriptor table. The
-        // private table retains only the descriptors that were open below 3.
-        let own = unsafe { libc::close_range(3, libc::c_uint::MAX, unshare) };
+        let unshare = libc::CLOSE_RANGE_UNSHARE;
+        // SAFETY: `close_range` takes integers alone. On success, `CLOSE_RANGE_UNSHARE` gives the calling
+        // thread a private descriptor table that retains only the descriptors open below 3.
+        let own = unsafe { libc::syscall(libc::SYS_close_range, 3_u32, u32::MAX, unshare) };
         assert_eq!(own, 0, "{}", std::io::Error::last_os_error());
         State::create(&named).and_then(|state| state.init())
     });
