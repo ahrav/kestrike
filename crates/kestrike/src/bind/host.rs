@@ -655,8 +655,15 @@ impl Host {
     /// piece of at most [`CHUNK`] bytes in file order and retrying a read the
     /// kernel interrupts; `None` when opening or a read fails, after `sink`
     /// has seen every earlier piece.
-    pub(crate) fn stream(path: &Path, mut sink: impl FnMut(&[u8])) -> Option<()> {
-        let mut file = File::open(path).ok()?;
+    pub(crate) fn stream(path: &Path, sink: impl FnMut(&[u8])) -> Option<()> {
+        Self::drain(File::open(path).ok()?, sink)
+    }
+
+    pub(crate) fn stream_regular(path: &Path, sink: impl FnMut(&[u8])) -> Option<()> {
+        Self::drain(Self::regular(path).ok()?, sink)
+    }
+
+    fn drain(mut file: File, mut sink: impl FnMut(&[u8])) -> Option<()> {
         let mut buffer = [0u8; CHUNK];
         loop {
             match file.read(&mut buffer) {
