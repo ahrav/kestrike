@@ -1041,6 +1041,23 @@ fn a_signal_recorded_while_a_kept_leader_s_output_drains_stops_its_group() {
     );
     let (mut child, sleeper) = pair();
     end(&mut child);
+    let done = || {
+        RECORD.store(libc::SIGTERM, Ordering::SeqCst);
+        true
+    };
+    let cancelled = super::kept(&mut child, || Ok(()), done);
+    RECORD.store(0, Ordering::SeqCst);
+    assert!(
+        matches!(cancelled, Err(Unwaited::Cancelled(143))),
+        "a signal recorded as the drain ends cancels the wait"
+    );
+    assert_eq!(
+        stopped(sleeper),
+        Some(libc::SIGKILL),
+        "the sleeper ends where the drain's last turn records the signal"
+    );
+    let (mut child, sleeper) = pair();
+    end(&mut child);
     assert!(matches!(
         super::kept(&mut child, || Ok(()), || true),
         Ok(true)
@@ -1073,6 +1090,20 @@ fn a_failed_read_of_a_kept_leader_s_output_ends_the_wait_and_stops_its_group() {
         "the running leader's sleeper ends"
     );
     assert!(gone(&mut child));
+    let (mut child, sleeper) = pair();
+    end(&mut child);
+    let failed = Cell::new(false);
+    let read = || match failed.replace(true) {
+        false => Err(std::io::Error::other("the pipe gave no byte")),
+        true => Ok(()),
+    };
+    let failed = super::kept(&mut child, read, || false);
+    assert!(matches!(&failed, Err(Unwaited::Failed(_))));
+    assert_eq!(
+        stopped(sleeper),
+        Some(libc::SIGKILL),
+        "the sleeper an ended leader left ends"
+    );
 }
 
 /// A comparison leader of a row that holds the lock stays this process's unreaped child behind

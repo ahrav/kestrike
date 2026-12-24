@@ -266,14 +266,19 @@ fn watched<T>(
             }
             Err(error) => return Err(abandoned(error, stop(child, false))),
         };
-        if let Err(code) = check() {
+        let mut finished = false;
+        let recorded = check().and_then(|()| {
+            finished = ended.is_some() && done();
+            check()
+        });
+        if let Err(code) = recorded {
             return Err(match stop(child, ended.is_some()) {
                 Ok(()) => Unwaited::Cancelled(code),
                 Err(error) => Unwaited::Unstopped(code, error),
             });
         }
         if let Some(ended) = ended
-            && done()
+            && finished
         {
             return Ok(ended);
         }
