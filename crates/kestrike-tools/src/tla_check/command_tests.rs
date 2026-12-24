@@ -2179,7 +2179,11 @@ fn a_failed_draw_and_a_parent_of_taken_names_end_the_search_and_a_refused_parent
         }
     });
     assert_eq!(made.unwrap(), Path::new("/second/made"));
-    assert_eq!(asked, parents()[..2], "the search ends at its first directory");
+    assert_eq!(
+        asked,
+        parents()[..2],
+        "the search ends at its first directory"
+    );
     asked.clear();
     let drawn = first_made(parents(), |parent| {
         asked.push(parent.to_owned());
