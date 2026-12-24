@@ -1,7 +1,10 @@
+//! `shard` lists one shard's case names, and a usage fault of `shard`, `judge` or `pins` prints
+//! the usage block and one line.
+
 use kestrike_tools::json::Value;
 
 use super::evidence::{runner, shard_of, text, top};
-use super::started;
+use super::observed::started;
 
 /// The usage block ahead of each usage fault's line.
 const USAGE: &str = "usage: judge-quint [-h] [--shard {0,1}] [--java JAVA] [--node NODE]\n\
@@ -56,7 +59,7 @@ fn a_usage_fault_of_shard_judge_or_pins_exits_2_with_the_usage_and_one_line() {
         (&["judge", "--shard", "0", "--evidence", "evidence"], beside),
         (&["pins", "--shard", "0", "--evidence", "evidence"], beside),
     ];
-    let scratch = super::made();
+    let scratch = super::observed::made();
     for (args, fault) in rows {
         let ended = started(&scratch.0, args, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (Some(2), ""), "{args:?}");
@@ -67,7 +70,7 @@ fn a_usage_fault_of_shard_judge_or_pins_exits_2_with_the_usage_and_one_line() {
         );
     }
     assert!(
-        super::snapshot(&scratch.0).is_empty(),
+        super::observed::snapshot(&scratch.0).is_empty(),
         "a usage fault writes no file"
     );
 }

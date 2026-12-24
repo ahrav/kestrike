@@ -8,8 +8,9 @@ use kestrike_tools::python::hexdigest;
 use kestrike_tools::quint_check::Command as Form;
 
 use super::evidence::{GITHUB, HOST, Made, Run, declared, object, runner, shard_name};
+use super::observed::{Observed, Passed, Stated, indented, laid, observed, parsed};
 use super::scenarios::{Lay, Scenario, Variables, refused, shards_directory};
-use super::{Observed, Passed, Stated, derive, indented, judge, laid, observed, parsed, pins};
+use super::{derive, judge, pins};
 
 fn blocked() -> BTreeMap<String, String> {
     let gates = object(

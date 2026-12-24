@@ -1,9 +1,11 @@
+//! `bash scripts/tool.sh judge-quint` against a direct start of the binary.
+
 use std::fs;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use super::evidence::GITHUB;
-use super::{BINARY, made};
+use super::observed::{BINARY, made};
 use crate::judge_verus_command::launcher;
 use crate::restart::bounded;
 

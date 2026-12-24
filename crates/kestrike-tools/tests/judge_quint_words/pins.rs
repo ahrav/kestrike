@@ -1,5 +1,7 @@
+//! `pins` on each evidence of [`super::scenarios`] that the judgment refuses.
+
+use super::observed::{Observed, laid, observed};
 use super::scenarios::{Scenario, cases, identities, joins, records, shards};
-use super::{Observed, laid, observed};
 
 /// `refused` holds a refusing start of `pins` to its scenario: the judgment's code as the exit
 /// status, an empty standard output, the reason on standard error and no entry changed.

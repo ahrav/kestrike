@@ -1,9 +1,12 @@
+//! `judge` on each evidence of [`super::scenarios`] that it refuses, and on a report's name that
+//! holds a link.
+
 use kestrike_tools::json::{self, Value};
 
-use super::scenarios::{Scenario, cases, identities, joins, records, shards};
-use super::{
+use super::observed::{
     Observed, Passed, Stated, head_commit, indented, laid, observed, parsed, quoted, verdict,
 };
+use super::scenarios::{Scenario, cases, identities, joins, records, shards};
 
 /// `refused` holds a refusing start of `judge` to its scenario: the judgment's code as the exit
 /// status, the report as one line of standard output, the reason on standard error, and the

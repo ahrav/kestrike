@@ -7,7 +7,7 @@ use std::fs;
 use kestrike_tools::python::hexdigest;
 
 use super::evidence::top;
-use super::{made, snapshot, started};
+use super::observed::{made, snapshot, started};
 
 /// Each model under `quint/` with the names `properties` prints for it: the property of each
 /// passing, unmutated check or simulation of the model's family, and each name of the model that

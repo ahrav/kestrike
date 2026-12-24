@@ -1,8 +1,10 @@
+//! `derive` on each evidence of [`super::scenarios`] that the judgment refuses.
+
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python::hexdigest;
 
+use super::observed::{Observed, Passed, Stated, laid, observed, parsed, quoted, verdict};
 use super::scenarios::{Scenario, cases, identities, joins, records, shards};
-use super::{Observed, Passed, Stated, laid, observed, parsed, quoted, verdict};
 
 /// `refused` holds a start of `derive` on refused evidence to its scenario: exit 0, one object of
 /// the receipt and the report with the judgment's code, verdict and reason on standard output,
