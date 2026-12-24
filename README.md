@@ -81,6 +81,14 @@ another artifact. `kestrike-measure` is built only with the feature `measure`,
 so none of the commands above builds it. Run with no subcommand, it names its
 subcommands.
 
+The commands above give a build no source revision. Each of the five programs
+of the second command then answers `--version` with `unrecorded` in the
+revision's place, names `KESTRIKE_SOURCE_REVISION` on the error stream and
+exits 1. The help of `kestrike-bind`, `crates/kestrike/help/kestrike-bind.md`,
+gives the lines that read the checkout's revision and hand it to the build in
+that variable; behind them, the second command gives five programs that print
+the revision and exit 0.
+
 ## A first result without a device
 
 `kestrike_version`, a call of the C library, returns the generation of the
