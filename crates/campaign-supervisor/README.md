@@ -1481,8 +1481,8 @@ A run goes through these steps:
    stages its bytes in `.corpus.swap.tmp`, syncs that file, renames it
    over `corpus.swap`, checks that `corpus.swap` gives the file it
    synced, and syncs the root. Up to the rename the write changes
-   `.corpus.swap.tmp` alone, so `corpus.swap` is as that write found
-   it, a record or none. Where no other party changes
+   `.corpus.swap.tmp` alone and no entry at `corpus.swap`. Where no
+   other party changes
    `.corpus.swap.tmp`, a write that fails there leaves at that name:
 
    - at the removal of an earlier entry there: that entry;
