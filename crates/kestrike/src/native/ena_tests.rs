@@ -15,7 +15,7 @@ use super::dma::DmaPolicy;
 use super::ena::{
     CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, RESET_CAUSES,
     Written, all_found, counted, each_found, errno_of, holds_frame, llq, metrics, on_reset,
-    qualify, received, reset_due, resolved, rx_ring_for, uncertain, unmarked,
+    qualify, received, reset_due, resolved, rx_ring_for, uncertain, unmarked, unreset,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role};
@@ -558,7 +558,7 @@ fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
     assert_eq!(counted(wrote(5)), Some([11, 12, 13, 14, 15]));
 }
 
-/// The port reads a customer metric only over a linked ENA driver that defines the statistics mark of the native install's patch set. Over a driver without the mark the read is never started, so the driver runs no admin command and no value the device did not send comes back, and the attach's one line names the mark and the install script's build. Over a driver with the mark the read's own answer stands, a failed read's `None` among them, and the attach writes no line.
+/// The port reads a customer metric only over a linked ENA driver that defines the statistics mark of the native install's patch set. Over a driver without the mark the read is never started, so the driver runs no admin command and no value the device did not send comes back, and the start's one line names the mark and the install script's build. Over a driver with the mark the read's own answer stands, a failed read's `None` among them, and the start writes no line.
 #[test]
 fn the_port_reads_a_metric_only_over_a_driver_that_defines_the_statistics_mark() {
     let mut started = false;
@@ -584,6 +584,18 @@ fn the_port_reads_a_metric_only_over_a_driver_that_defines_the_statistics_mark()
         )
     );
     assert_eq!(unmarked(true, "the_mark"), None);
+}
+
+/// Over a linked ENA driver without the probe's mark a start's line names the mark, what such a driver's failed probe may do and the install script's build. Over a driver with the mark there is no line. A line that spoke of the statistics reads, or stood over a driver that defines the mark, fails here.
+#[test]
+fn a_start_s_line_names_the_probe_s_mark_only_over_a_driver_without_it() {
+    assert_eq!(
+        unreset(false, "the_mark").as_deref(),
+        Some(
+            "the linked ENA driver lacks the_mark: it predates the repair of its probe, which on a failure may free memory the device still holds; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+        )
+    );
+    assert_eq!(unreset(true, "the_mark"), None);
 }
 
 /// Transmit queue 0 exists from start to stop. `tx_cleanup` returns zero locally for configured and stopped ports; `rte_eth_tx_done_cleanup` returns `-ENODEV` for the detached port ID.

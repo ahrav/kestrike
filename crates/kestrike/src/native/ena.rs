@@ -497,6 +497,15 @@ pub(crate) fn unmarked(marked: bool, mark: &str) -> Option<String> {
     })
 }
 
+/// The line a start writes beside that of [`unmarked`] over a linked ENA driver that lacks the probe's mark `mark`, and `None` over one that defines it (`marked`). The driver's probe of the port's device has run by then, inside the environment's initialization, so the line says what the driver is and stops nothing.
+pub(crate) fn unreset(marked: bool, mark: &str) -> Option<String> {
+    (!marked).then(|| {
+        format!(
+            "the linked ENA driver lacks {mark}: it predates the repair of its probe, which on a failure may free memory the device still holds; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+        )
+    })
+}
+
 /// The values of the statistics `ids`, each by itself: absent where its ID was not found, and every one absent where `read` fails. `read` is given one whole array, in which an ID not found stands as the first ID found, so one call reads every ID found; it is not called where none was found.
 pub(crate) fn each_found<const N: usize>(
     ids: &[Option<u64>; N],

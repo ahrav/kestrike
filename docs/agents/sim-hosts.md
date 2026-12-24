@@ -1685,12 +1685,13 @@ Prepare the host once, as root unless a step says otherwise:
    The install holds the patch set of one revision, and every archive
    the host builds links it. The archive build checks two of the
    patches, by the symbols of the NVMe archive and of the environment
-   archive, and reads the ENA driver's archive for the mark of a third,
-   for which it refuses no install. So it links an install built from a
-   patch set that differs in another patch, and its build reports
+   archive, and reads the ENA driver's archive for the marks of two
+   more, for which it refuses no install. So it links an install built
+   from a patch set that differs in another patch, and its build reports
    nothing; an executable that attaches an ENA port over a driver
-   without the mark reads no allowance counter and says so in one line
-   of its native log. Take the patches from a
+   without a mark says so in one line of its native log, and over one
+   without the mark of the statistics reads it reads no allowance
+   counter. Take the patches from a
    clean checkout of the revision the first archive is built at, and
    keep that revision's commit id with the host's records as the
    install's once `make install` has exited 0. A later build of the

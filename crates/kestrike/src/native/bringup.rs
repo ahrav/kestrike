@@ -99,7 +99,7 @@ use super::dataplane::{
     stop_port,
 };
 use super::dma::{DmaPolicy, DmaReport};
-use super::ena::{EnaPort, PortError, unmarked};
+use super::ena::{EnaPort, PortError, unmarked, unreset};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished, echo};
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::recovery::RecoveryWatch;
@@ -735,8 +735,12 @@ impl<P: Platform> Stages<P> for Native {
         let port = attach_port(env, registration, &host, mappings, receive, supervisor)?;
         // What the linked driver lacks stands behind the driver's probe log, once for the
         // attached port.
-        if let Some(line) = unmarked(sys::ENA_STATISTICS_MARKED, sys::ENA_STATISTICS_MARK) {
-            self.note(&line, echo);
+        let lacks = [
+            unmarked(sys::ENA_STATISTICS_MARKED, sys::ENA_STATISTICS_MARK),
+            unreset(sys::ENA_PROBE_MARKED, sys::ENA_PROBE_MARK),
+        ];
+        for line in lacks.iter().flatten() {
+            self.note(line, echo);
         }
         Ok(port)
     }
