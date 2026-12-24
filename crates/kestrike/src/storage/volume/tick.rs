@@ -75,6 +75,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.poll_storage_turn(now, out, true)
     }
 
+    pub(crate) fn holds_terminals(&self) -> bool {
+        !self.scratch.is_empty()
+    }
+
     /// Applies deadlines and certified terminals before network receives while
     /// output has two spare slots; loss halts metadata before terminals apply.
     /// Ahead of the terminals it marks the waiting reads as a tick does, so a read admitted or granted between this call and the turn's tick waits behind every read that waited while the read share was full.
@@ -194,6 +198,21 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     pub(super) fn observe_unwound(&mut self) -> bool {
         let armed = self.armed.get();
         self.observe_loss(|_| armed)
+    }
+
+    /// If `call` unwinds inside `with_arm`, the volume reads lost from then on.
+    /// When `call` returns normally, `with_arm` disarms the withdrawal and restores the arm's prior value.
+    pub(super) fn with_arm<V, R>(mut volume: V, call: impl FnOnce(&mut V) -> R) -> R
+    where
+        V: std::ops::Deref<Target = Self>,
+    {
+        let storage = volume.storage;
+        let earlier = volume.armed.replace(true);
+        let withdrawal = WithdrawOnUnwind(&storage.readiness);
+        let result = call(&mut volume);
+        withdrawal.returned();
+        volume.armed.set(earlier);
+        result
     }
 
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.

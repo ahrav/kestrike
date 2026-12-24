@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{
-    CHANGED, Deadline, Judged, PHASE, STOPPED, Stepped, UNREAD, Unjudged, attach, concluded,
-    exit_status, limits, ordered, output, printed, reported, reserved, selected, step,
+    CHANGED, Deadline, Judged, PHASE, STOPPED, Selected, Stepped, UNREAD, Unjudged, attach,
+    concluded, exit_status, limits, ordered, output, printed, reported, reserved, selected, step,
 };
 use super::bound::{Recorded, SMOKE_BOUND, conclude, names_mappings, recorded, soak_bound};
 use super::inputs::Given;
@@ -2895,7 +2895,7 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                 let (began, out) = (began(&deadlines), String::from_utf8(out));
                 if phase == "attach" {
                     assert_eq!((began, out.as_deref()), (vec![Deadline::Attach], Ok("")));
-                    assert!(!calls().contains(&Call::Disconnect), "{:?}", calls());
+                    assert!(!calls().contains(&Call::Free), "{:?}", calls());
                 } else {
                     let all = vec![Deadline::Attach, Deadline::Stop, Deadline::Teardown];
                     assert_eq!((began, out), (all, Ok(accepted_ebs(bdf))));
@@ -3288,7 +3288,7 @@ fn a_refused_unregistration_at_the_teardown_s_deadline_is_contained_and_one_insi
                     usize::from(late),
                     "{bdf}: the containment requests"
                 );
-                let stopped = calls().contains(&Call::Disconnect);
+                let stopped = calls().contains(&Call::Free);
                 assert_eq!(stopped, function >= 2, "{bdf}: {:?}", calls());
             }
         },
@@ -4614,22 +4614,25 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
                 );
             };
             default();
-            let soak = selected(None, ignored, |_| panic!("the acceptance mode started"));
+            let soak = selected(std::iter::empty(), None, ignored, |_| {
+                panic!("the acceptance mode started")
+            });
             assert_eq!(
                 soak.map_err(|error| error.to_string()),
-                Ok(true),
+                Ok(Selected::Ran(true)),
                 "the soak run's start"
             );
             default();
             let selector = std::ffi::OsStr::new("2");
             let acceptance = selected(
+                std::iter::empty(),
                 Some(selector),
                 || panic!("the soak run started"),
                 |given| (given == selector, ignored()),
             );
             assert_eq!(
                 acceptance.map_err(|error| error.to_string()),
-                Ok((true, true)),
+                Ok(Selected::Ran((true, true))),
                 "the acceptance mode's start, with its selector"
             );
         },

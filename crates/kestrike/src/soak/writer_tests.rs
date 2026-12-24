@@ -407,12 +407,19 @@ impl Slow {
     }
 
     fn opened(&self, mut stall: impl FnMut() + Send + 'static) -> Receipt {
-        output::AHEAD.set(Some(Box::new(move |attempt| {
+        self.behind(move |attempt| {
             if attempt == output::Attempt::Part {
                 stall();
             }
             Ok(())
-        })));
+        })
+    }
+
+    fn behind(
+        &self,
+        ahead: impl FnMut(output::Attempt) -> io::Result<()> + Send + 'static,
+    ) -> Receipt {
+        output::AHEAD.set(Some(Box::new(ahead)));
         let file = std::fs::OpenOptions::new()
             .write(true)
             .open(&self.receipt)
@@ -497,6 +504,47 @@ fn a_receipt_that_stalls_past_a_fill_s_patience_ends_the_run_as_receipt_with_the
     assert!(
         ended_in < 2 * DEADLINE,
         "the close waits for no line the cut gave up: {ended_in:?}"
+    );
+}
+
+#[test]
+fn a_receipt_whose_emptying_fails_for_good_keeps_the_earlier_run_s_bytes_and_the_run_exits_1_and_names_it()
+ {
+    let slow = Slow::new("soak-receipt-unemptied");
+    let (tried, tries) = std::sync::mpsc::channel();
+    let receipt = slow.behind(move |attempt| match attempt {
+        output::Attempt::Kind => Ok(()),
+        attempt => {
+            let _ = tried.send(attempt);
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        }
+    });
+    let (cut, ended) = slowed(receipt, DEADLINE, |mut soak| {
+        soak.checkpoint();
+        let cut = soak.failure();
+        soak.stepped = 1;
+        (cut, soak.close().failure)
+    });
+    let tries: Vec<_> = tries.iter().collect();
+    let kept = std::fs::read(&slow.receipt).unwrap();
+    std::fs::remove_dir_all(&slow.state).unwrap();
+    assert_eq!(
+        (cut, tries),
+        (Some(SoakFailure::Receipt), vec![output::Attempt::Emptying]),
+        "the first cut fails, and neither it nor a later line tries again"
+    );
+    assert_eq!(kept, b"an earlier receipt");
+    let shared = crate::failover::records::Reach::Shared;
+    assert_eq!(
+        soak_status(Ok(ended.map(|failure| (failure, shared))), &slow.receipt),
+        (
+            1,
+            Some(format!(
+                "kestrike-soak: Receipt\nkestrike-soak: the receipt {} lacks lines of this run, and where this run could \
+                 not empty the file it still holds an earlier run's",
+                slow.receipt.display()
+            ))
+        )
     );
 }
 

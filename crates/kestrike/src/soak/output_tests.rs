@@ -510,8 +510,10 @@ fn the_drop_of_a_sink_keeps_the_handle_of_a_thread_inside_its_close_and_a_later_
 #[test]
 fn a_probe_of_the_output_s_kind_that_stalls_ends_the_line_at_its_bound_and_no_byte_follows_it() {
     let (release, gate) = std::sync::mpsc::channel::<()>();
+    let (names, named) = std::sync::mpsc::channel();
     AHEAD.set(Some(Box::new(move |attempt| {
         if attempt == Attempt::Kind {
+            let _ = names.send(std::thread::current().name().map(str::to_owned));
             let _ = gate.recv_timeout(SETTLED);
         }
         Ok(())
@@ -523,7 +525,12 @@ fn a_probe_of_the_output_s_kind_that_stalls_ends_the_line_at_its_bound_and_no_by
     drop(writer);
     drop(release);
     timed_out(stalled);
-    assert!(waited < SETTLED / 2, "{waited:?}");
+    assert!(waited >= BOUND && waited < SETTLED / 2, "{waited:?}");
+    assert_eq!(
+        named.try_iter().collect::<Vec<_>>(),
+        [Some("soak-output".to_owned())],
+        "the output thread alone reads the kind, once"
+    );
     assert_eq!(drained(reader), b"");
 }
 

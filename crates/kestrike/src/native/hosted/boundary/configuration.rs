@@ -14,23 +14,10 @@ use std::time::Duration;
 
 use super::super::{Config, Dataplane, PrincipalKey, Slot};
 use super::abi::{self, LIST_CAP, PATH_CAP};
-use super::checks::counted;
+use super::reads::{key, list};
 use crate::native::dma::DmaPolicy;
 use crate::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
 use crate::storage::{NodeMask, PoolSpec};
-
-/// The elements of the list of `count` at `pointer`, or `None` for a list [`counted`] refuses under `cap`.
-///
-/// # Safety
-///
-/// Where `count` is neither zero nor above `cap`, `pointer` is null, off `T`'s alignment, or points to `count` initialized elements in one allocation, which stays allocated, and which nothing writes, for the whole of the lifetime `'a` the caller gives the returned slice.
-unsafe fn list<'a, T>(pointer: *const T, count: u32, cap: u32) -> Option<&'a [T]> {
-    match counted(pointer, count, cap)? {
-        0 => Some(&[]),
-        // SAFETY: the pointer is not null and stands on the element's alignment, and by the caller's contract it points to this many initialized elements in one allocation that stands unwritten for the slice's lifetime.
-        count => Some(unsafe { std::slice::from_raw_parts(pointer, count) }),
-    }
-}
 
 /// The path of the `len` bytes at `pointer`, each byte as given.
 ///
@@ -76,11 +63,8 @@ pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
             endpoints: endpoints.to_vec(),
         })
     };
-    if record.key.is_null() {
-        return None;
-    }
-    // SAFETY: the credential is not null, and by the caller's contract it points to 32 initialized bytes, which have no alignment.
-    let key = unsafe { record.key.cast::<[u8; 32]>().read() };
+    // SAFETY: by the caller's contract the credential is null or points to 32 initialized bytes.
+    let key = unsafe { key(record.key) }?;
     let pool = |pool: &abi::Pool| {
         Some(PoolSpec {
             kind: abi::pool_kind_of(pool.kind)?,

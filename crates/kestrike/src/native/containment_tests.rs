@@ -150,7 +150,7 @@ fn port_child(mut registration: ArenaRegistration<'_>) {
     let dir = pci_tests::Dir::new(0x0406, None);
     let lease = registration.device_attached();
     let mut port = EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         None,
         registration.id(),
         true,

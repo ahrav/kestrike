@@ -290,7 +290,7 @@ impl Fleet<'_> {
                     world,
                     serving,
                     invalidate,
-                    super::actors::duties,
+                    &mut super::actors::duties_alone,
                 ),
             )
         };
@@ -351,7 +351,9 @@ impl Fleet<'_> {
         let held = super::super::hold(serving, invalidate) == Ok(true);
         let world = &mut self.cells[at].world;
         let turn = super::actors::duties_between_reports;
-        let acknowledged = held && super::duties_acknowledged(world, serving, invalidate, turn);
+        let mut turn = |_: &mut super::World, serving: &mut super::Serving<'_>| turn(serving);
+        let acknowledged =
+            held && super::duties_acknowledged(world, serving, invalidate, &mut turn);
         assert_eq!(
             super::super::reports(serving),
             reports,
