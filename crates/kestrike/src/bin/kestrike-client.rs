@@ -22,6 +22,8 @@
 //! kestrike-client build
 //! ```
 //!
+//! `docs/client-host.md` gives a client host's unit, its size words, its hugepages and its stop timeout.
+//!
 //! `main` answers through `version::answer` and returns its status where `--version` or `-V` stands among
 //! the words ahead of a `--`, or the first word is `version`. The words behind a `--` are the command a
 //! `stop` runs.
