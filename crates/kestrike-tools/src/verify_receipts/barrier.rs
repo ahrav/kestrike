@@ -11,7 +11,7 @@ use super::credit::Refused;
 use super::domains::BARRIERS;
 use super::evidence::{named, opened, read_open};
 use super::fault::Fault;
-use super::shared::{Crash, READ_LIMIT, read_json, same_json};
+use super::shared::{Crash, NUMBER_BYTES, READ_LIMIT, json_of, read_json, same_json};
 use super::starts::{Limit, Starts};
 use super::values::{listed, member, members, said};
 use crate::json::{self, Integer, Object, Text, Value};
@@ -83,11 +83,12 @@ pub fn callers_gaps(starts: &Starts, evidence: &Path, names: &[Text]) -> Result<
 ///
 /// `barrier_scan` returns a `Crash` fault for a declaration the scan refuses, and the fault of
 /// a declaration or an extents record nested past the judge's depth.
-fn barrier_scan(top: &Path, evidence: &Path) -> Result<Result<Object, Text>, Fault> {
-    let sites = scan_barriers::load_declaration(&top.join(BARRIERS)).map_err(|end| match end {
-        End::Refused(refusal) => Fault::new("Crash", refusal.sentence().clone()),
-        End::Fault(fault) => Fault::new(fault.class().name(), fault.statement().clone()),
-    })?;
+fn barrier_scan(
+    declared: &Path,
+    declaration: &[u8],
+    evidence: &Path,
+) -> Result<Result<Object, Text>, Fault> {
+    let sites = scan_barriers::declared_in(declared, declaration).map_err(scan_fault)?;
     let extents = match read_json(&named(evidence, "extents.json")) {
         Ok(extents) => extents,
         Err(crash) => {
@@ -118,6 +119,13 @@ fn barrier_scan(top: &Path, evidence: &Path) -> Result<Result<Object, Text>, Fau
     scan.insert("sites", Value::Array(judgment.entries().to_vec()));
     scan.insert("machine", member(&extents, "machine")?.clone());
     Ok(Ok(scan))
+}
+
+fn scan_fault(end: End) -> Fault {
+    match end {
+        End::Refused(refusal) => Fault::new("Crash", refusal.sentence().clone()),
+        End::Fault(fault) => Fault::new(fault.class().name(), fault.statement().clone()),
+    }
 }
 
 /// `refused` is a refusal that names no record.
@@ -177,7 +185,9 @@ pub fn barrier_receipt(
     };
     let identity = truthy_or_empty(held(&report, "identity"));
     let identity = members(&identity)?;
-    let scan = barrier_scan(top, evidence)?;
+    let declared = top.join(BARRIERS);
+    let declaration = scan_barriers::read_declaration(&declared).map_err(scan_fault)?;
+    let scan = barrier_scan(&declared, &declaration, evidence)?;
     let judged = scan.as_ref().ok();
     let no_scan = Object::new();
     let judged_or_empty = judged.unwrap_or(&no_scan);
@@ -194,7 +204,8 @@ pub fn barrier_receipt(
         }
     }
     passed.sort();
-    let declaration = read_json(&top.join(BARRIERS))?;
+    let digest = python::hexdigest(&declaration);
+    let declaration = json_of(&declared, &declaration, NUMBER_BYTES, json::try_parse)?;
     let Value::Array(names) = member(&declaration, "callers")? else {
         return Err(Fault::new("TypeError", "the declared callers are no list"));
     };
@@ -288,10 +299,7 @@ pub fn barrier_receipt(
             inputs.insert(name, Value::String(python::hexdigest(&bytes).into()));
         }
     }
-    let declared = top.join(BARRIERS);
-    let file = std::fs::File::open(&declared).map_err(|error| Fault::system(&declared, &error))?;
-    let bytes = read_open(file, &declared, READ_LIMIT)?;
-    inputs.insert(BARRIERS, Value::String(python::hexdigest(&bytes).into()));
+    inputs.insert(BARRIERS, Value::String(digest.into()));
     let sited = python::truthy(held(judged.unwrap_or(&report), "sites"));
     let mut receipt = Object::new();
     receipt.insert("job", Value::String("barriers".into()));
