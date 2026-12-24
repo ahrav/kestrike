@@ -351,6 +351,8 @@ mod record_reads_tests;
 mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
+mod refusal_marker_tests;
+#[cfg(test)]
 mod release_record_states_tests;
 #[cfg(test)]
 mod release_replay_tests;
