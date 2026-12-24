@@ -922,48 +922,10 @@ impl Held {
     /// Renames the entry `from` of the held directory to `to` with
     /// `RENAME_NOREPLACE` and records `to` for removal.
     fn renamed(&mut self, from: &str, to: &str) -> io::Result<()> {
-        let (from, named) = (entry_name(from)?, entry_name(to)?);
-        let at = libc::c_long::from(self.directory.as_raw_fd());
-        // SAFETY: `renameat2` reads the two NUL-terminated names, which live
-        // through the call, and `self.directory` holds its descriptor open
-        // across it. `libc::syscall` reads six `long` operands after the
-        // number, and each operand here is a `c_long`.
-        let moved = unsafe {
-            libc::syscall(
-                libc::SYS_renameat2,
-                at,
-                from.as_ptr() as usize as libc::c_long,
-                at,
-                named.as_ptr() as usize as libc::c_long,
-                libc::c_long::from(libc::RENAME_NOREPLACE),
-                libc::c_long::from(0_u8),
-            )
-        };
-        if moved != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let at = self.directory.as_raw_fd();
+        renamed_at(at, &entry_name(from)?, &entry_name(to)?)?;
         let made = entry_identity(&self.directory, to).ok_or_else(io::Error::last_os_error)?;
         self.made.push((to.to_owned(), made, 0));
-        Ok(())
-    }
-
-    /// Makes the entry `name` of the held directory a symbolic link to
-    /// `target` and records it for removal.
-    fn planted(&mut self, target: &Path, name: &str) -> io::Result<()> {
-        let (target, entry) = (
-            CString::new(target.as_os_str().as_bytes())?,
-            entry_name(name)?,
-        );
-        // SAFETY: `symlinkat` reads the two NUL-terminated strings, which
-        // live through the call, and `self.directory` holds its descriptor
-        // open across it.
-        let made =
-            unsafe { libc::symlinkat(target.as_ptr(), self.directory.as_raw_fd(), entry.as_ptr()) };
-        if made != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let made = entry_identity(&self.directory, name).ok_or_else(io::Error::last_os_error)?;
-        self.made.push((name.to_owned(), made, 0));
         Ok(())
     }
 
@@ -978,27 +940,35 @@ impl Held {
     fn moved_aside(&mut self, to: &Path) -> io::Result<()> {
         let from = CString::new(self.path.as_os_str().as_bytes())?;
         let named = CString::new(to.as_os_str().as_bytes())?;
-        let at = libc::c_long::from(libc::AT_FDCWD);
-        // SAFETY: `renameat2` reads the two NUL-terminated paths, which live
-        // through the call. `libc::syscall` reads six `long` operands after
-        // the number, and each operand here is a `c_long`.
-        let moved = unsafe {
-            libc::syscall(
-                libc::SYS_renameat2,
-                at,
-                from.as_ptr() as usize as libc::c_long,
-                at,
-                named.as_ptr() as usize as libc::c_long,
-                libc::c_long::from(libc::RENAME_NOREPLACE),
-                libc::c_long::from(0_u8),
-            )
-        };
-        if moved != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        renamed_at(libc::AT_FDCWD, &from, &named)?;
         to.clone_into(&mut self.path);
         Ok(())
     }
+}
+
+/// Renames `from` to `to` with `RENAME_NOREPLACE`. `at` is the directory
+/// descriptor, or `AT_FDCWD`, that a relative name starts from.
+fn renamed_at(at: libc::c_int, from: &CString, to: &CString) -> io::Result<()> {
+    let at = libc::c_long::from(at);
+    // SAFETY: `renameat2` reads the two NUL-terminated names, which live
+    // through the call. `at` is either `AT_FDCWD` or a directory descriptor
+    // that the caller keeps open through the call. `libc::syscall` reads six
+    // `long` operands after the number, and each operand here is a `c_long`.
+    let moved = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            at,
+            from.as_ptr() as usize as libc::c_long,
+            at,
+            to.as_ptr() as usize as libc::c_long,
+            libc::c_long::from(libc::RENAME_NOREPLACE),
+            libc::c_long::from(0_u8),
+        )
+    };
+    if moved != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 impl Drop for Held {
@@ -1310,7 +1280,8 @@ fn a_name_under_the_held_descriptor_s_path_resolves_in_the_held_directory_when_i
     let mut held = Held::made(scratch("held-directory-within"));
     let mut other = Held::made(scratch("held-directory-within-other"));
     let (recorded, aside) = (held.path.clone(), scratch("held-directory-within-aside"));
-    fs::rename(&recorded, &aside).expect("premise: the case moves the held directory aside");
+    held.moved_aside(&aside)
+        .expect("premise: the case moves the held directory aside");
     other
         .moved_aside(&recorded)
         .expect("premise: the other directory takes the recorded path");
@@ -1319,7 +1290,6 @@ fn a_name_under_the_held_descriptor_s_path_resolves_in_the_held_directory_when_i
         .expect("premise: the case plants a probe");
     let (in_held, in_other) = (first_entry(&held.directory), first_entry(&other.directory));
     drop(probe);
-    aside.clone_into(&mut held.path);
     assert_eq!(
         in_held.ok().flatten(),
         Some(OsString::from("probe")),
@@ -1335,6 +1305,7 @@ fn a_name_under_the_held_descriptor_s_path_resolves_in_the_held_directory_when_i
 #[test]
 fn a_planted_link_replaced_by_one_of_equal_target_reads_as_replaced() {
     let mut held = Held::made(scratch("planted-link-replaced"));
+    let recorded = held.path.clone();
     let target = std::path::absolute(&held.path).unwrap().join("target");
     let path = held.within().join("link");
     let planted =
@@ -1342,17 +1313,25 @@ fn a_planted_link_replaced_by_one_of_equal_target_reads_as_replaced() {
     let stood = planted.stands();
     let replaced = held
         .renamed("link", "aside")
-        .and_then(|()| held.planted(&target, "link"));
+        .and_then(|()| Planted::new(target, path));
     let stands = planted.stands();
     drop(planted);
-    let left = fs::read_link(&path).map(drop).map_err(|error| error.kind());
     assert!(stood, "premise: the planted link stands");
-    assert!(
-        replaced.is_ok(),
-        "premise: a link of equal target replaces it: {replaced:?}"
-    );
+    let replacing = replaced
+        .unwrap_or_else(|error| panic!("premise: a link of equal target replaces it: {error}"));
     assert!(!stands, "the replacing link reads as replaced");
-    assert_eq!(left, Ok(()), "the drop leaves the replacing link");
+    assert!(
+        replacing.stands(),
+        "the drop leaves the replacing link, with its target"
+    );
+    drop(replacing);
+    drop(held);
+    let left = fs::symlink_metadata(&recorded).map(drop);
+    assert_eq!(
+        left.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound),
+        "the guards remove both links and the held directory"
+    );
 }
 
 fn faulted(end: libc::c_int) -> bool {
@@ -1724,7 +1703,7 @@ fn a_watch_behind_a_filter_that_answers_openat_with_0_where_0_is_closed_refuses_
 #[test]
 fn a_name_in_a_held_directory_that_gives_another_file_is_left_as_it_stands() {
     let mut held = Held::made(scratch("held-directory-remove"));
-    let within = format!("/proc/self/fd/{}", held.directory.as_raw_fd());
+    let within = held.within();
     let made = held
         .create("entry")
         .expect("premise: the case adds an entry");
@@ -1733,7 +1712,7 @@ fn a_name_in_a_held_directory_that_gives_another_file_is_left_as_it_stands() {
             .metadata()
             .expect("premise: the made file has a status"),
     );
-    let moved = fs::rename(format!("{within}/entry"), format!("{within}/moved"));
+    let moved = fs::rename(within.join("entry"), within.join("moved"));
     let other = held.create("entry");
     remove_made(&held.directory, "entry", made, 0);
     let kept = entry_identity(&held.directory, "entry");
