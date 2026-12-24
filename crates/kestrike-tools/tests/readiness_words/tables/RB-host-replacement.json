@@ -631,4 +631,5 @@
   {"case": "a_committed_capacity_proof_counts_a_deposed_owner_from_its_first_report_with_no_standing_serving_machine",
    "document": "crates/kestrike/src/failover/report.rs",
    "region": [{"after": "pub fn unobserved("}, {"before": "\n    }\n"}],
-   "count": {"serving: None,": 1}}]}
+   "count": {"serving: None,": 1}}
+]}

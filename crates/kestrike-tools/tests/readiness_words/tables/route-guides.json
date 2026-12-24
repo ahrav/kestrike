@@ -3431,4 +3431,5 @@
    "document": "crates/kestrike/src/storage/recovery/block.rs",
    "region": [{"written": true}, {"after": "impl std::fmt::Display for Roots {"}],
    "in": ["f.write_str(\"whole block format \")?;",
-          "\"version {version:#06x} of another encoding, crc holds\""]}]}
+          "\"version {version:#06x} of another encoding, crc holds\""]}
+]}
