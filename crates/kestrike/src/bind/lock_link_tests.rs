@@ -290,11 +290,30 @@ fn a_directory_and_a_socket_at_a_lock_path_are_refused_with_permission_denied() 
     );
 }
 
+/// The access modes of the calling process's open descriptors of `path`, read from procfs: for each descriptor
+/// whose link names `path`, the access bits of the `flags` its `fdinfo` states. The reading holds for a caller
+/// whose capabilities override a file's mode, where the mode of a lock file shows nothing of the open.
+fn access_modes(path: &Path) -> Vec<libc::c_int> {
+    let path = fs::canonicalize(path).unwrap();
+    let mut modes = Vec::new();
+    for entry in fs::read_dir("/proc/self/fd").unwrap().flatten() {
+        if fs::read_link(entry.path()).is_ok_and(|named| named == path) {
+            let info = Path::new("/proc/self/fdinfo").join(entry.file_name());
+            let flags = fs::read_to_string(info).ok().and_then(|info| {
+                let flags = info.lines().find_map(|line| line.strip_prefix("flags:"))?;
+                libc::c_int::from_str_radix(flags.trim(), 8).ok()
+            });
+            modes.extend(flags.map(|flags| flags & libc::O_ACCMODE));
+        }
+    }
+    modes
+}
+
 /// A regular lock file whose mode withholds reading, here `0o200`, is taken at either lock path: each lock
 /// opens its file for writing alone. A second acquisition is refused with `WouldBlock` while the first is
 /// held, which shows that the first took the file's lock. Where the caller's capabilities override a file's
-/// mode, as root's do, an open that also asked to read passes as well: the case reads that premise by an open
-/// of its own for reading and ends through [`not_run`] where the open succeeds.
+/// mode, as root's do, an open that also asked to read passes as well, so the case reads the access mode of
+/// each held lock's descriptor from procfs beside it: write alone.
 #[test]
 fn a_lock_file_whose_mode_withholds_reading_is_taken_at_either_lock_path() {
     let fixture = Fixture::new(4096);
@@ -305,15 +324,9 @@ fn a_lock_file_whose_mode_withholds_reading_is_taken_at_either_lock_path() {
         fs::write(path, "").unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o200)).unwrap();
     }
-    if paths.iter().any(|path| fs::File::open(path).is_ok()) {
-        drop(fixture);
-        return not_run(
-            "the caller reads a file of mode 0o200, so an open that also reads takes such a lock file and \
-             the case does not tell it from an open for writing alone",
-        );
-    }
     let device = DeviceLock::acquire(&locks, BDF).map_err(|error| error.kind());
     let owner = OwnerLock::acquire(&state).map_err(|error| error.kind());
+    let modes = paths.each_ref().map(|path| access_modes(path));
     let second = [
         DeviceLock::acquire(&locks, BDF).map(drop),
         OwnerLock::acquire(&state).map(drop),
@@ -322,9 +335,14 @@ fn a_lock_file_whose_mode_withholds_reading_is_taken_at_either_lock_path() {
     let first = [device.map(drop), owner.map(drop)];
     drop(fixture);
     assert_eq!(
-        (first, second),
-        ([Ok(()); 2], [Err(io::ErrorKind::WouldBlock); 2]),
-        "([the device lock, the owner lock] taken, a second acquisition of each while the first is held)"
+        (first, second, modes),
+        (
+            [Ok(()); 2],
+            [Err(io::ErrorKind::WouldBlock); 2],
+            [vec![libc::O_WRONLY], vec![libc::O_WRONLY]]
+        ),
+        "([the device lock, the owner lock] taken, a second acquisition of each while the first is held, \
+         the access modes of each held lock's descriptors)"
     );
 }
 
