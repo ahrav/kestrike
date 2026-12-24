@@ -923,16 +923,11 @@ impl Interrupted {
     ///
     /// It resolves `last`'s own interruption first. Where `clean` returns `true` for `last`, or
     /// [`Interrupted::read`] returns `None` for `last`, `all` returns an empty list before reading an older
-    /// interruption's records.
-    ///
-    /// Between its listing of the open records and its read of the first it runs the thread's
-    /// [`instants::LISTED`] hook, which holds nothing unless a case installed one.
+    /// interruption's records. The older interruptions are those of [`Interrupted::older`].
     ///
     /// # Errors
     ///
-    /// `all` returns the failure of the listing, the refusal of a record it reads, and an error for an open
-    /// record that the listing named and that is absent at its read: the list would then be a part of the
-    /// cycle's interruptions. An open record that stands and reads refused is skipped.
+    /// `all` returns the refusal of a record it reads and the errors of [`Interrupted::older`].
     pub(super) fn all(
         dir: &Path,
         base: &Base,
@@ -944,6 +939,25 @@ impl Interrupted {
         let Some(latest) = Self::read(dir, base, last)? else {
             return Ok(Vec::new());
         };
+        let mut interrupted = Self::older(dir, base, last)?;
+        interrupted.push(latest);
+        Ok(interrupted)
+    }
+
+    /// `older` returns the interrupted starts of the cycle that lie below the one `last` stands behind, oldest
+    /// first, whether or not `last` itself stands behind an interruption: each accepted open with an ordinal in
+    /// `2..last` for which `clean` returns `false` contributes the start that [`Interrupted::read`] finds behind
+    /// it, if any.
+    ///
+    /// Between its listing of the open records and its read of the first it runs the thread's
+    /// [`instants::LISTED`] hook, which holds nothing unless a case installed one.
+    ///
+    /// # Errors
+    ///
+    /// `older` returns the failure of the listing, the refusal of a record it reads, and an error for an open
+    /// record that the listing named and that is absent at its read: the list would then be a part of the
+    /// cycle's interruptions. An open record that stands and reads refused is skipped.
+    fn older(dir: &Path, base: &Base, last: u64) -> Result<Vec<Self>, String> {
         let any_launch = Base {
             launch: None,
             ..base.clone()
@@ -969,7 +983,6 @@ impl Interrupted {
                 interrupted.extend(Self::read(dir, base, ordinal)?);
             }
         }
-        interrupted.push(latest);
         Ok(interrupted)
     }
 
@@ -2463,6 +2476,15 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// `cell-check.<ordinal>` as [`ruled`] returns it, with the `RESULT` object and the `CLOCK` text to
 /// print.
 ///
+/// A clean stop between an interruption and the judged start leaves that interruption unjudged. So behind no
+/// interruption, where the reuse records read with no hit, `judged` reads the older interrupted starts of the
+/// cycle, as [`Interrupted::older`] lists them, ahead of its `None`, of the judged start's own instant and of
+/// a carried miss. Where one of them was armed with a pass instant the judgment is refused with the reason
+/// [`unjudged`] names for that start, the one [`withheld`] gives behind an interruption. That refusal and an
+/// error of that read stand where a rule of [`ruled`] that withholds a result stands behind an interruption:
+/// behind a standing failure of rule 1 or of rule 2, as each refusal below, and ahead of a carried miss. An
+/// older interruption that was armed with no pass instant stays none of the judged start's.
+///
 /// A hit with other bytes in the reuse record of any recovery of the cycle, as [`changed`] reads those records,
 /// fails the cycle with `check:1`: `judged` takes the standing verdict as a failure of rule 1 then, whatever
 /// that verdict reads, so the hit stands wherever a standing `check:1` stands, ahead of every rule of [`ruled`]
@@ -2519,7 +2541,8 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// its name and ordinal alone), that the standing report is not the
 /// judged start's own, as [`reported`] reads it; and, where the standing verdict is no failure of
 /// rule 1 or of rule 2 and no reuse record of the cycle names a hit with other bytes, that the last start was
-/// given an instant and stands behind no interrupted start, or the refusal of a record or of a ledger that has
+/// given an instant and stands behind no interrupted start, that it stands behind none and an older start of
+/// the cycle was interrupted under a pass instant, or the refusal of a record or of a ledger that has
 /// left its name, the
 /// failed listing of the reuse records and a reuse record whose evidence was not read among them, also for a
 /// last start that stands behind no interrupted start, and the error of [`in_flight`] for a parked owner's hold
@@ -2528,7 +2551,8 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// with no act in
 /// flight, beside a reuse record or a check report of its tenure and a ledger that lacks an act of the
 /// pattern. Behind no interrupted start a
-/// carried miss that fails a verdict that holds stands ahead of those refusals too.
+/// carried miss that fails a verdict that holds stands ahead of those refusals too, the refusal of an older
+/// start's pass instant and an error of the read of the older interruptions excepted.
 fn judged(
     exercise: &Exercise,
     read: u64,
@@ -2558,7 +2582,21 @@ fn judged(
         named: std::cell::OnceCell::new(),
     };
     let met = changed(&held, &pattern, last);
-    // The judged start stands behind no interrupted start.
+    // A clean stop ahead of the judged start judged no interruption, and `withheld` reads no start for a judged
+    // start behind none. An older start that was interrupted under a pass instant is refused here, in
+    // `withheld`'s words for it, where the reuse records read with no hit: ahead of the start's `None`, of its
+    // own instant and of a carried miss. The read stands behind `changed`'s reads of the history.
+    let interruptions = match (interruptions, &met) {
+        (Ok(all), Ok(Carried::Misses(_))) if all.is_empty() => {
+            let older = Interrupted::older(dir, base, last);
+            match older.map(|older| older.iter().find_map(unjudged)) {
+                Ok(None) => Ok(all),
+                Ok(Some(why)) | Err(why) => Err(why),
+            }
+        }
+        (interruptions, _) => interruptions,
+    };
+    // The judged start stands behind no interrupted start, and that read refused nothing.
     let lone = matches!(&interruptions, Ok(all) if all.is_empty());
     let line_of = |tag: &str| {
         let line = |line: &str| line.strip_prefix(tag)?.strip_prefix(' ').map(str::to_owned);

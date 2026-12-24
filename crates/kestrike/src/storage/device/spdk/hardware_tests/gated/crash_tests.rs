@@ -5831,6 +5831,106 @@ fn a_last_start_behind_a_clean_stop_and_an_entered_start_with_no_open_stands_beh
     );
 }
 
+/// The refusal that `check` gives for start 1 where that start was interrupted under `walk-done`.
+const WALK_DONE_UNJUDGED: &str =
+    "start 1 was armed with walk-done, and check judges no pass instant";
+
+/// `behind_a_pass_armed_kill_and_a_clean_stop` runs the first tenure of `cycle` to the end of a fill and kills
+/// it, lodges the armed record of `walk-done` at start 1, runs `check` in the second tenure, which stops clean,
+/// and runs `commands` in the third. It returns what `commands` returned, behind its hold of the second
+/// tenure's `check` to the refusal that names start 1.
+fn behind_a_pass_armed_kill_and_a_clean_stop<T: Send>(
+    cycle: &Cycle,
+    commands: impl FnOnce() -> T + Send,
+) -> T {
+    let given = Given::default();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, sent, _) = tenure(cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(
+        sent,
+        (0, String::new()),
+        "the fill behind which the kill lands"
+    );
+    arm(dir, base, 1, Instant::WalkDone);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, behind, _) = tenure(cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+        check(exercise)
+    });
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    assert_eq!(
+        (behind, &cycle.report(2)["no_result"]),
+        ((1, String::new()), &json!(WALK_DONE_UNJUDGED)),
+        "premise: the check of start 2, which stands behind the interruption, is no result"
+    );
+    cycle.ended(2);
+    let latest = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &latest);
+    let (third, done, _) = tenure(cycle, (&mut rig, &mut doubled), (3, &given), |_| commands());
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    done
+}
+
+#[test]
+fn a_pass_armed_interruption_ahead_of_a_clean_stop_withholds_the_result_of_a_later_start_s_check() {
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let (plain, tapped) = behind_a_pass_armed_kill_and_a_clean_stop(&cycle, || {
+        (standing_check(exercise), check(exercise))
+    });
+    let standing = tagged(&plain.1, "RESULT").expect("a standing RESULT line");
+    assert_eq!(
+        (plain.0, &standing["ok"]),
+        (0, &json!(true)),
+        "premise: the standing check of start 3 holds: {}",
+        plain.1
+    );
+    assert_eq!(
+        tapped,
+        (1, String::new()),
+        "the clean stop of start 2 judged no interruption of start 1: the check of start 3 prints no line"
+    );
+    let report = cycle.report(3);
+    assert_eq!(
+        (result_of(&report), &report["no_result"]),
+        (&Value::Null, &json!(WALK_DONE_UNJUDGED)),
+        "the report of start 3 names start 1: {report}"
+    );
+}
+
+#[test]
+fn a_standing_failure_is_reported_ahead_of_the_refusal_of_a_pass_armed_interruption_ahead_of_a_clean_stop()
+ {
+    let cycle = Cycle::new();
+    let (exercise, acts) = (&cycle.exercise, &cycle.acts);
+    let (exit, out) = behind_a_pass_armed_kill_and_a_clean_stop(&cycle, || {
+        check_reading((exercise, acts), Standing::Other, || ())
+    });
+    let result = tagged(&out, "RESULT").expect("a RESULT line");
+    assert_eq!(
+        (exit, result["reason_code"].as_str()),
+        (0, Some("check:1")),
+        "{out}"
+    );
+    let report = cycle.report(3);
+    assert_eq!(
+        (result_of(&report), &report["no_result"], &report["refused"]),
+        (&result, &Value::Null, &json!(WALK_DONE_UNJUDGED)),
+        "the report of start 3 holds the standing failure with the refusal that names start 1: {report}"
+    );
+}
+
 /// A hit with other bytes that an earlier recovery's `reuse` recorded fails the check of a later start that
 /// stands behind a clean stop and was given no instant: `check` reads the reuse records of the cycle ahead of
 /// its pass-through of the standing check's lines. The same history under a reuse record that names no key
