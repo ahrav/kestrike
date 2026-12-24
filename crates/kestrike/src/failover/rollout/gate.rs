@@ -1805,7 +1805,6 @@ impl Gate {
         let mut index: BTreeMap<[u8; 16], usize> = (actions.iter().enumerate())
             .map(|(at, admitted)| (admitted.action.id.bytes(), at))
             .collect();
-        let mut receipts = self.receipts();
         let mut added = Vec::new();
         let mut handed = None;
         if let Some(canary) = canary {
@@ -1849,11 +1848,6 @@ impl Gate {
                 Some(_) => continue,
                 None => None,
             };
-            let receipt = place.is_none() && target(&action).is_some() && action.retry == 0;
-            if receipt && receipts >= MAX_HOSTS {
-                return Err(RebuildError::Length);
-            }
-            receipts += usize::from(receipt);
             if let Some(at) = place {
                 actions[at].progress = Progress::Unverified;
                 added.push(at);
@@ -1900,6 +1894,9 @@ impl Gate {
                     actions[at].progress = Progress::Replaced;
                 }
             }
+        }
+        if receipts_of(&actions) > MAX_HOSTS.max(self.receipts()) {
+            return Err(RebuildError::Length);
         }
         let flying = |admitted: &&Admitted| admitted.progress == Progress::Unverified;
         if added.iter().any(|&at| flying(&&actions[at])) {
@@ -3335,9 +3332,7 @@ impl Gate {
     /// A retry is its command's second row and counts for none, so the gate holds at most [`MAX_HOSTS`] such
     /// commands and twice as many transfer rows.
     fn receipts(&self) -> usize {
-        (self.actions.iter())
-            .filter(|admitted| target(&admitted.action).is_some() && admitted.action.retry == 0)
-            .count()
+        receipts_of(&self.actions)
     }
 
     /// Ends the evidence of each verified restart that the install of `release` follows under another release id,
@@ -4548,6 +4543,25 @@ fn retry_identity(parent: ExitOperation, retry: u8) -> ExitOperation {
     hash.update(parent.bytes());
     hash.update([retry]);
     nonzero(hash)
+}
+
+fn receipts_of(rows: &[Admitted]) -> usize {
+    let transfers = || {
+        let actions = rows.iter().map(|admitted| &admitted.action);
+        actions.filter(|action| target(action).is_some())
+    };
+    if transfers().all(|action| action.retry == 0) {
+        return transfers().count();
+    }
+    let parents: BTreeMap<[u8; 16], &Action> = (transfers())
+        .filter(|action| action.retry == 0)
+        .map(|action| (retry_identity(action.id, 1).bytes(), action))
+        .collect();
+    let second = |row: &&Action| {
+        let parent = parents.get(&row.id.bytes());
+        row.retry > 0 && parent.is_some_and(|parent| replaces(parent, row))
+    };
+    transfers().filter(|row| !second(row)).count()
 }
 
 fn follows(parent: &Action, row: &Action) -> bool {

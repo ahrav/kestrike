@@ -6662,3 +6662,53 @@ fn a_rebuild_counts_and_compares_the_rows_that_stay_unverified_behind_its_retry_
     };
     assert_eq!(unreleased, [newer.id]);
 }
+
+#[test]
+fn a_handoff_that_the_gate_holds_by_its_retry_alone_counts_as_one_receipt() {
+    use crate::failover::zone_loop::directory::MAX_HOSTS;
+    let (parent, retry) = {
+        let mut world = World::new();
+        let mut first = gate();
+        let command = handoff(&world, 1, 7);
+        let moved = (first.tick(&world.observation(), vec![command])).admitted;
+        world.later(1);
+        world.entry(1).exit = exit(moved[0].id, resumed());
+        tick(&mut first, &mut world, Vec::new());
+        world.later(100);
+        let retry = tick(&mut first, &mut world, Vec::new()).admitted;
+        assert_eq!(
+            (retry[0].retry, retry[0].shard),
+            (1, moved[0].shard),
+            "a handoff of shard 1 resumed in place and took its retry"
+        );
+        (moved[0], retry[0])
+    };
+    let (world, mut full, _) = receipts(MAX_HOSTS);
+    assert_eq!(
+        (
+            full.rebuild([retry], [], [], None, world.now_us),
+            full.rebuilt()
+        ),
+        (Err(RebuildError::Length), false),
+        "the state is a gate at its bound of receipts, and the command a rebuild whose log holds the retry \
+         of a handoff the gate lacks"
+    );
+    let (mut world, mut short, _) = receipts(MAX_HOSTS - 1);
+    assert_eq!(
+        short.rebuild([retry], [], [], None, world.now_us),
+        Ok(()),
+        "one receipt below the bound the gate takes the retry alone"
+    );
+    let commands = vec![receipt_command(&world, MAX_HOSTS)];
+    let refused = tick(&mut short, &mut world, commands);
+    assert_eq!(
+        refused.decisions,
+        [Decision::Refused(Reason::Receipts)],
+        "the retry is its handoff's receipt, so a handoff under a new id is past the bound"
+    );
+    assert_eq!(
+        short.rebuild([retry, parent], [], [], None, world.now_us),
+        Ok(()),
+        "the row of the retry's own handoff adds no receipt at the bound"
+    );
+}
