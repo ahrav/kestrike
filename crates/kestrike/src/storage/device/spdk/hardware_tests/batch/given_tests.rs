@@ -727,7 +727,7 @@ fn a_hard_link_of_a_file_below_a_kept_directory_is_refused_at_both_gates() {
     }
 }
 
-/// The soak store's three names, each with its staging name, are looked up in the state directory, and an input below a directory that one of them resolves to is refused at both gates, under the input's own variable and with the input's inode and bytes as they stood. The case asks for no directory that folds case: a symbolic link at the store's name stands in for the directory that a state directory that folds case stores under another spelling: the link names a directory outside the state directory that holds the input, no name of the input's own route is a kept one, and the listing reserves the link and not the directory it names. With no entry at the name the input passes both gates.
+/// The soak store's three names, each also under the suffix `.tmp`, are looked up in the state directory, and an input below a directory that one of them resolves to is refused at both gates, under the input's own variable and with the input's inode and bytes as they stood. The case asks for no directory that folds case: a symbolic link at the store's name stands in for the directory that a state directory that folds case stores under another spelling: the link names a directory outside the state directory that holds the input, no name of the input's own route is a kept one, and the listing reserves the link and not the directory it names. With no entry at the name the input passes both gates.
 #[test]
 fn an_input_below_a_directory_that_a_store_s_name_resolves_to_is_refused_at_both_gates() {
     use std::os::unix::fs::{MetadataExt, symlink};

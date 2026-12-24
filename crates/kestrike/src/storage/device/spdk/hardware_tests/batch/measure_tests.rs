@@ -545,7 +545,7 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
         &own,
         &[
             admission,
-            "letclaim=matchClaim::of(&lock){Ok(claim)=>claim,Err(error)=>{let(name,kind)=(Reader::name(\"\"),error.kind());returnusage(&format!(\"\"));}};",
+            "letclaim=matchClaim::of(&lock){Ok(claim)=>claim,Err(error)=>{let(variable,kind)=(Reader::name(\"\"),error.kind());returnusage(&format!(\"\"));}};",
             "ifletErr(reason)=held_inputs(given,&binding::held_state(&lock)){returnusage(&reason);}",
             "ifletErr(reason)=record::retired(&binding::held_state(&lock),&name){returnusage(",
             "begun(",
@@ -568,9 +568,9 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
             "parted(sealing,unstopped);exit",
         ],
     );
-    let refused = "let (name, kind) = (Reader::name(\"STATE\"), error.kind());";
+    let refused = "let (variable, kind) = (Reader::name(\"STATE\"), error.kind());";
     assert_eq!(OWN.matches(refused).count(), 1, "{refused}");
-    let words = "\"{name}: the directory the admission lock holds: {kind:?}\"";
+    let words = "\"{variable}: the directory the admission lock holds: {kind:?}\"";
     assert_eq!(OWN.matches(words).count(), 1, "{words}");
     assert_eq!(own.matches("Claim::of(").count(), 1, "one claim");
     assert_eq!(own.matches("claim").count(), 6, "the claim's uses: {own}");

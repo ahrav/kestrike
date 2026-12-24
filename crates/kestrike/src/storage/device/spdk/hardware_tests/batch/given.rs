@@ -75,10 +75,10 @@ printed is read by no later run and may be removed. A state directory that is ye
 to be made keeps nothing: an input is then refused by its own last name alone.
 The name of the run's record and the fixed names at which a step of the run removes or replaces an entry by
 name (cell-record, cell-samples, cell-identity, cell-unstopped, cell-owner, cell-owner-scope, mappings and
-cell-release), each with its staging name, are also looked up through any link there: an input that one of
+cell-release), each also under the suffix .tmp, are looked up through any link there: an input that one of
 them resolves to is refused, as in a directory that folds case the file stored under another spelling of the
-name. The soak store's three names (soak-store, soak-store.kept and soak-store.removed), each with its staging
-name, are looked up the same way, and an input below a directory that one of them resolves to is refused: the
+name. The soak store's three names (soak-store, soak-store.kept and soak-store.removed), each also under the
+suffix .tmp, are looked up the same way, and an input below a directory that one of them resolves to is refused: the
 entries below that directory are listed as those below a directory the state directory keeps, inside the same
 bounds. Every other name the state directory keeps by a prefix, cell-batch. and the soak store's further names,
 its two markers among them, is known by that prefix as it is spelled, and a name that differs behind the prefix
@@ -136,7 +136,7 @@ pub(super) struct Given {
     pub(super) workload_file: Identity,
 }
 
-/// The fixed names of the state directory at which a step of the run removes or replaces an entry by name, each by the cell's own constant: the cell's record and samples, which the cell's `begun` removes; the identity record of the admission; the stop mark, which a tenure's custody unlinks and installs; the owner file and its scope, which the zeroing, the opens and the clean stop remove and publish; the mappings record of the bind; and the handoff directory. The lock file is none of them: the run opens it and removes or replaces no entry there. Nor are the staging names at which the acquisition of the owner lock sweeps a file, `authority.tmp` and `authority-refused-` or `authority-unconfirmed-` with 64 lowercase hexadecimal digits and `.tmp`: the state directory keeps an entry at one of them by its name, through the binder's own rule in `kept_name`, and none is looked up through a link, since the sweep removes no link. The soak store's names stand apart, in [`stores`].
+/// The fixed names of the state directory at which a step of the run removes or replaces an entry by name, each by the constant of the module that owns the name, the cell's but for the mappings record's, which is the binder's: the cell's record and samples, which the cell's `begun` removes; the identity record of the admission; the stop mark, which a tenure's custody unlinks and installs; the owner file and its scope, which the zeroing, the opens and the clean stop remove and publish; the mappings record of the bind; and the handoff directory. The lock file is none of them: the run opens it and removes or replaces no entry there. Nor are the staging names at which the acquisition of the owner lock sweeps a file, `authority.tmp` and `authority-refused-` or `authority-unconfirmed-` with 64 lowercase hexadecimal digits and `.tmp`: the state directory keeps an entry at one of them by its name, through the binder's own rule in `kept_name`, and none is looked up through a link, since the sweep removes no link. The soak store's names stand apart, in [`stores`]. The list is not every fixed name a step acts at: the store's two markers, `soak-store.retiring` and `soak-store.keeping`, stand in neither list.
 const ACTED: [&str; 8] = [
     super::super::cell::record::RECORD,
     super::super::cell::record::SAMPLES,
@@ -148,13 +148,13 @@ const ACTED: [&str; 8] = [
     binding::HANDOFF,
 ];
 
-/// The soak store's names in the state directory, at which the zeroing's store removal acts on a directory by name: the live store and the kept store, each by the cell's own constant, and the removed store, the name that removal moves a store aside to and empties it under, which the cell builds from the live store's name and this suffix.
+/// The soak store's names in the state directory at which a step of the run moves or removes a directory: the live store, by the soak module's constant, which the zeroing's store removal moves aside; the kept store, by the cell's constant, which that removal only admits and which the frame's recovery moves back to the live name or retires; and the removed store, the name a store is moved aside to and emptied under, which the cell builds from the live store's name and this suffix. The store's two markers, `soak-store.retiring` and `soak-store.keeping`, are also acted on by name and are not looked up: they are compared as spelled.
 fn stores() -> [String; 3] {
     let live = crate::soak::STORE_DIR;
     [live.to_owned(), KEPT.to_owned(), format!("{live}.removed")]
 }
 
-/// The names that a gate looks up in the state directory for the run of `base`: the name of the run's record, each name of [`ACTED`] and each of [`stores`], and each one's staging name, which a publication at the name writes and renames. Each stands with the word whether it is one of the store's names, below which a directory that the name resolves to is reserved with every entry below it.
+/// The names that a gate looks up in the state directory for the run of `base`: the name of the run's record, each name of [`ACTED`] and each of [`stores`], and each one's name with the suffix `.tmp`. For a published file that is the staging name its publication writes and renames. For a directory, a store's or the handoff's, no step writes it: it is looked up because the cell's `owned` rule keeps it with the name. Each stands with the word whether it is one of the store's names, below which a directory that the name resolves to is reserved with every entry below it.
 fn acted(base: &Base) -> Vec<(String, bool)> {
     let record = record::name(&base.run, base.cycle);
     let fixed = std::iter::once(record.as_str()).chain(ACTED);
@@ -165,7 +165,7 @@ fn acted(base: &Base) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// What a gate reads of the state directory at `dir` for the run of `base`: the entries a route of an input must not pass, among them what each name of [`acted`] resolves to there, the names at which the command or a step of the cell that it calls removes or replaces an entry, and every entry below a directory that one of the soak store's names resolves to. `made` says that the directory must stand. The first gate takes a state directory that is yet to be made as one that keeps nothing, and then refuses an input by the input's own last name alone; the second gate, behind the admission, reads the directory the admission lock holds and is the one that lists it.
+/// What a gate reads of the state directory at `dir` for the run of `base`: the entries a route of an input must not pass, among them what each name of [`acted`] resolves to there, and every entry below a directory that one of the soak store's names resolves to. The names of `acted` are the ones looked up, and not every name at which a step acts: the store's two markers are among the names kept as they are spelled, and the `.tmp` form of a directory's name is one no step writes. `made` says that the directory must stand. The first gate takes a state directory that is yet to be made as one that keeps nothing, and then refuses an input by the input's own last name alone; the second gate, behind the admission, reads the directory the admission lock holds and is the one that lists it.
 ///
 /// # Errors
 ///
