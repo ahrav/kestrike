@@ -605,7 +605,10 @@ fn a_created_replacement_s_step_pairs_no_later_listing_s_health_with_its_survey_
         let (mut twin, _, replacement, survey) = staged(VolumeStatus::Warning);
         let before = stands(&twin, replacement);
         let outcomes = twin.actuate(&survey);
-        let unhealthy = Some((Verdict::Wait(Reason::Unhealthy), None));
+        let unhealthy = match effect {
+            Replaced::Flipped => Some((Verdict::Alarm(Reason::Fence), None)),
+            _ => Some((Verdict::Wait(Reason::Unhealthy), None)),
+        };
         assert_eq!(replaced(&outcomes), unhealthy, "{stage}");
         assert_eq!(stands(&twin, replacement), before, "{stage}");
 
@@ -1167,6 +1170,7 @@ pub(super) fn open_at(
         phase: Phase::Open,
         held: false,
         released,
+        fence: None,
     };
     reconciler_client(cell.store())
         .create(Key::Replacement(lost.shard), open.clone())
@@ -2856,32 +2860,28 @@ fn the_flip_activates_only_the_verified_spare() {
     assert_eq!(cell.shard(1).active, spare);
 }
 
-/// VERIFY-BEFORE-NAMING for the attaching host: once the host the replacement's attach event names reads lost, the
-/// loop sends no attach request, names no spare and flips nothing, and raises `Attacher`; the replacement volume
-/// stays as recorded.
+/// When host evidence is `Lost` for the host named in the replacement's attach event, the loop retires the
+/// unnamed replacement and opens the receipt's next attempt.
 #[test]
-fn a_lost_attaching_host_stops_the_replacement() {
+fn a_lost_attaching_host_ends_the_attempt_of_an_unnamed_replacement() {
     let (mut cell, lost) = lost_zone();
     let replacement = recorded(&mut cell);
     let attacher = record_of(&cell, replacement).events[0].host;
     cell.lose(attacher.get());
-    let before = cell.attach_calls().len();
-    let mut alarms = 0;
-    for _ in 0..30 {
-        let (_, outcomes) = cell.tick();
-        alarms += (outcomes.iter())
-            .filter(|outcome| outcome.verdict == Verdict::Alarm(Reason::Attacher))
-            .count();
-    }
-    assert!(alarms > 0);
-    let sent = &cell.attach_calls()[before..];
-    assert!(
-        sent.iter().all(|(volume, _)| *volume != replacement),
-        "{sent:?}"
+    let retired = |cell: &Cell| record_of(cell, replacement).state == VolumeState::Retired;
+    let outcomes = cell.run_until(30, retired);
+    assert_eq!(effects(&outcomes), [Replaced::Abandoned]);
+    let alarm = |outcome: &Outcome| matches!(outcome.verdict, Verdict::Alarm(_));
+    assert!(!outcomes.iter().any(alarm), "{outcomes:?}");
+    let next = receipt(&cell, 1).unwrap();
+    assert_eq!(
+        (next.attempt, next.phase, next.held),
+        (2, Phase::Open, false)
     );
+    assert_eq!(attach_requests(&cell, replacement), 0);
     assert_eq!(cell.shard(1).spare, None);
     assert_eq!(cell.shard(1).generation, lost.generation);
-    assert_eq!(record_of(&cell, replacement).state, VolumeState::Fresh);
+    cell.clean();
 }
 
 /// VERIFY-BEFORE-NAMING for the record: a fresh replacement record whose history holds more than its attaching
@@ -3287,6 +3287,7 @@ fn a_receipt_past_the_next_generation_takes_no_effect() {
         phase: Phase::Issued,
         held: false,
         released: false,
+        fence: None,
     };
     let mut client = reconciler_client(cell.store());
     client
@@ -3329,6 +3330,7 @@ fn a_superseded_issued_receipt_alarms_on_the_next_loss() {
         phase: Phase::Issued,
         held: false,
         released: false,
+        fence: None,
     };
     let mut client = reconciler_client(cell.store());
     client
@@ -6885,24 +6887,33 @@ fn a_foreign_attachment_in_the_survey_s_listing_rejects_the_replacement() {
 #[test]
 fn a_foreign_attachment_retires_a_replacement_whose_attaching_host_reads_lost() {
     let foreign = crate::failover::attachments::InstanceId::new("i-0000beef").unwrap();
-    let (mut cell, lost) = lost_zone();
-    let replacement = attached(&mut cell);
-    let attacher = record_of(&cell, replacement).events[0].host;
-    cell.lose(attacher.get());
-    let mut verdicts = Vec::new();
-    let lost_host = Some(Verdict::Alarm(Reason::Attacher));
-    for _ in 0..40 {
+    let waits = Some(Verdict::Wait(Reason::Attacher));
+    let lose_attacher = |cell: &mut Cell| {
+        let replacement = attached(cell);
+        let attacher = record_of(cell, replacement).events[0].host;
+        cell.lose(attacher.get());
+        replacement
+    };
+    let (mut cell, _) = lost_zone();
+    let replacement = lose_attacher(&mut cell);
+    let mut waited = 0;
+    let abandoned = loop {
         let (_, outcomes) = cell.tick();
-        verdicts.push(replace_verdict(&outcomes));
-        if verdicts.last() == Some(&lost_host) {
-            break;
+        if replace_verdict(&outcomes) != waits {
+            break outcomes;
         }
+        waited += 1;
+        assert!(waited < 40, "{outcomes:?}");
+    };
+    assert_eq!(replaced(&abandoned), [Replaced::Abandoned], "{abandoned:?}");
+    assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
+    let (mut cell, lost) = lost_zone();
+    let replacement = lose_attacher(&mut cell);
+    for tick in 0..waited {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), waits, "tick {tick}");
     }
-    assert_eq!(verdicts.last(), Some(&lost_host), "{verdicts:?}");
-    assert!(
-        record_of(&cell, replacement).state < VolumeState::Retired,
-        "{verdicts:?}"
-    );
+    assert!(record_of(&cell, replacement).state < VolumeState::Retired);
     let rows = cell.fixture.world.volumes.iter_mut();
     for row in rows.filter(|row| row.volume == replacement) {
         row.attachments.push(foreign.as_str().to_owned());
@@ -6911,14 +6922,11 @@ fn a_foreign_attachment_retires_a_replacement_whose_attaching_host_reads_lost() 
     assert_eq!(
         replace_verdict(&outcomes),
         Some(Verdict::Alarm(Reason::Foreign)),
-        "{verdicts:?}"
+        "{outcomes:?}"
     );
-    assert_eq!(
-        record_of(&cell, replacement).state,
-        VolumeState::Retired,
-        "{verdicts:?}"
-    );
-    assert_eq!(cell.shard(1).generation, lost.generation, "{verdicts:?}");
+    assert_eq!(replaced(&outcomes), [Replaced::Rejected], "{outcomes:?}");
+    assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
+    assert_eq!(cell.shard(1).generation, lost.generation);
 }
 
 /// FLIP-ENTRY reports a flip only when this step committed it: the loop surveys its named, verified spare, another
@@ -7801,6 +7809,15 @@ fn a_draining_attaching_host_is_admitted_only_as_the_shard_s_owner() {
     assert_eq!(cell.attach_calls().len(), sent);
     assert_eq!(cell.shard(1).spare, None);
     assert_eq!(cell.shard(1).generation, lost.generation);
+    cell.list(attacher, DirectoryState::Retired);
+    let (_, outcomes) = cell.tick();
+    assert_eq!(effects(&outcomes), [Replaced::Abandoned]);
+    cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    let now = cell.shard(1);
+    assert!(
+        now.active != replacement && now.owner != attacher,
+        "{now:?}"
+    );
 
     let (mut cell, lost) = lost_zone();
     let replacement = recorded(&mut cell);
@@ -8200,7 +8217,7 @@ fn impaired_over_a_created_receipt(requested: bool) -> Impaired {
             row: (plan.state, plan.blocker),
             replace: (survey.plan().steps.iter())
                 .any(|step| matches!(step, Step::Replace { shard: at, .. } if *at == shard(1))),
-            due: hold_due(records(view, shard(1)).unwrap()),
+            due: hold_due(records(view, shard(1)).unwrap(), false),
         });
     }
     Impaired {
@@ -8216,7 +8233,7 @@ fn impaired_over_a_created_receipt(requested: bool) -> Impaired {
 const ENDED_TICKS: usize = 120;
 /// The tick of [`ENDED_TICKS`], counted from 0, on which the loop flips shard 1 over its created, unheld receipt
 /// when shard 2's volume reads in use.
-const FLIP_TICK: usize = 64;
+const FLIP_TICK: usize = 65;
 
 /// ONE-STATE ahead of CORRELATED-HOLD: while shard 1's owner requests its volume's retirement the shard reads
 /// `RetirementRequested` on every tick, also on each tick its records meet `plan::hold_due` over a created, unheld
@@ -8275,11 +8292,19 @@ fn a_retirement_request_over_a_created_receipt_writes_no_hold_beside_an_impaired
         (false, false, unheld.attempt),
         "the receipt takes no hold, no release and no further attempt"
     );
-    assert_eq!(after, unheld);
+    let mark = after
+        .fence
+        .expect("the fence's first barrier writes its mark");
+    assert_eq!(mark.volume, lost.active);
+    let unmarked = crate::failover::loss::Receipt {
+        fence: None,
+        ..after.clone()
+    };
+    assert_eq!(unmarked, unheld);
     assert_eq!(
         effects_of(&cell).versions,
-        effects.versions,
-        "no write of the receipt follows the request's end"
+        effects.versions + 2,
+        "the receipt takes the fence's two write-backs alone after the request's end"
     );
     replaced_once(&cell, &lost, false).unwrap();
     cell.clean();
@@ -8344,5 +8369,11 @@ fn without_the_request_the_impairment_latches_the_created_receipt_until_the_rele
     cell.clean();
 }
 
+#[path = "replace_attach_host.rs"]
+mod attach_host;
+#[path = "replace_barrier.rs"]
+mod barrier;
 #[path = "replace_fence.rs"]
 pub(super) mod fence;
+#[path = "replace_stage.rs"]
+mod stage;

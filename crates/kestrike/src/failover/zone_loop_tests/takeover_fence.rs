@@ -208,6 +208,54 @@ fn a_lost_owners_fence_ends_then_detaches_then_marks_behind_two_settled_listings
     cell.clean();
 }
 
+/// A whole survey listing that omits the volume's row, supplies another zone's rows or was read late counts as an
+/// unread answer for the volume: it drops the owner's kept listing, and the mark follows two new clean listings of
+/// later surveys at least `detach_settle_us` apart.
+#[test]
+fn a_whole_listing_that_omits_the_volume_between_the_two_clean_listings_restarts_the_mark_s_pair() {
+    for unread in ["omitted", "elsewhere", "late"] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby;
+        let config = cell.bounds.config();
+        let (settle, tick) = (config.detach_settle_us, config.tick_us);
+        cell.lose(owner.get());
+        run(&mut cell, standby, TICKS, |cell| {
+            !cell.zone.clean.is_empty()
+        });
+        assert!(
+            !cell.zone.clean.is_empty(),
+            "no kept listing within {TICKS} ticks"
+        );
+        let active = cell.shard(1).active;
+        let world = &mut cell.fixture.world;
+        match unread {
+            "omitted" => {
+                let rows = world.omitting(active);
+                world.faults.surveys.push_back(rows);
+            }
+            "elsewhere" => {
+                let rows = world.elsewhere();
+                world.faults.surveys.push_back(rows);
+            }
+            _ => world.faults.late.1 = true,
+        }
+        let answered = cell.now_us;
+        run(&mut cell, standby, 1, |_| false);
+        cell.fixture.world.faults.late = (false, false);
+        assert!(!marked(&cell.volume(1), owner), "{unread}");
+        let seen = run(&mut cell, standby, TICKS, |cell| {
+            marked(&cell.volume(1), owner)
+        });
+        assert!(marked(&cell.volume(1), owner), "{unread}: no mark");
+        let mark = seen.last().unwrap().0;
+        assert!(
+            mark >= answered + tick + settle,
+            "{unread}: the mark at {mark}, the unread answer at {answered}"
+        );
+        cell.clean();
+    }
+}
+
 #[test]
 fn a_fence_detach_ahead_of_the_owners_end_fails_the_order_check() {
     let (mut cell, owner) = fenced_cell();
@@ -2655,6 +2703,379 @@ fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
         "the EntryCap row stands ahead of the Fence row"
     );
     cell.clean();
+}
+
+fn fence_steps(survey: &Survey, owner: Host) -> (bool, bool) {
+    let of = |step: &&Step| step.shard().get() == 1;
+    let mut steps = survey.plan().steps.iter().filter(of);
+    let end = steps
+        .clone()
+        .any(|step| matches!(*step, Step::End { host, .. } if host == owner));
+    let release =
+        steps.any(|step| matches!(*step, Step::ReleaseAttach { host, .. } if host == owner));
+    (end, release)
+}
+
+/// `awaits_flip` samples shard 1 before the tick so the test can pair the next survey's plan with the records it
+/// read.
+fn awaits_flip(cell: &Cell) -> bool {
+    use super::replace::receipt;
+    use crate::failover::loss::Phase;
+    let record = cell.shard(1);
+    let Some(held) = receipt(cell, 1).filter(|held| held.request.generation > record.generation)
+    else {
+        return false;
+    };
+    let named = (record.spare).is_some_and(|(spare, _)| held.phase == Phase::Created(spare));
+    named && (!held.held || held.fence.is_some())
+}
+
+fn nominated_step(cell: &mut Cell, owner: Host) -> ((bool, bool), bool, Vec<Outcome>) {
+    let awaits = awaits_flip(cell);
+    let (survey, outcomes) = match cell.shard(1).standby {
+        Some(standby) => nominated_tick(cell, standby, FRESH_US),
+        None => cell.tick(),
+    };
+    (fence_steps(&survey, owner), awaits, outcomes)
+}
+
+/// ONE-FENCE (`flip_awaits` in `zone_loop::plan`): abandoning shard 1's spare reopens the takeover fence for the
+/// owner's `End` on the next survey.
+#[test]
+fn an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence() {
+    use super::replace::{flipped, lost_zone, named};
+    use super::turns::replace_of;
+    use crate::failover::zone_loop::replace::Replaced;
+    let (mut cell, lost) = lost_zone();
+    let owner = cell.shard(1).owner;
+    named(&mut cell);
+    let host = cell.shard(1).spare.map(|(_, host)| host).unwrap();
+    let mut rows = Vec::new();
+    while !flipped(&cell, &lost) && rows.len() < TICKS {
+        let (steps, awaits, outcomes) = nominated_step(&mut cell, owner);
+        let replaced = replace_of(&outcomes, 1).and_then(|outcome| outcome.replaced);
+        let ended = outcomes.iter().any(advanced_end(owner));
+        rows.push((steps, awaits, replaced, ended));
+        if matches!(replaced, Some(Replaced::Fenced(_))) && !cell.silent.contains(&host.get()) {
+            cell.lose(host.get());
+        }
+    }
+    assert!(flipped(&cell, &lost), "no flip within {TICKS} ticks");
+    let abandon = (rows.iter())
+        .position(|row| row.2 == Some(Replaced::Abandoned))
+        .expect("the abandon");
+    let awaited: Vec<bool> = rows.iter().map(|row| row.1).collect();
+    assert!(
+        awaited[..=abandon].iter().all(|&awaits| awaits),
+        "{awaited:?}"
+    );
+    assert!(
+        !awaited[abandon + 1],
+        "the next attempt names no spare at once"
+    );
+    for (at, row) in rows.iter().enumerate() {
+        if row.1 {
+            assert_eq!(row.0, (false, false), "survey {at}: {rows:?}");
+        }
+    }
+    assert_eq!(
+        (rows[abandon + 1].0, rows[abandon + 1].3),
+        ((true, false), true),
+        "the survey behind the abandon ends the owner's attach: {rows:?}"
+    );
+    let renamed = (rows.iter().skip(abandon + 1)).position(|row| row.1);
+    assert!(renamed.is_some(), "the next attempt's spare is named");
+    cell.clean();
+}
+
+/// The helper writes the modified shard 1 record directly to the store.
+fn plant_shard(cell: &Cell, change: impl FnOnce(&mut ShardRecord)) {
+    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
+    let key = Key::Shard(super::actuate::shard(1));
+    let mut store = cell.store().clone();
+    let item = store.0.borrow().current(&key).cloned().unwrap();
+    let mut planted = cell.shard(1);
+    change(&mut planted);
+    let write = Write::Exact {
+        expect: item.version,
+        value: planted.encoded(&key).unwrap(),
+    };
+    let written = store.write(&key, &write);
+    assert!(matches!(written, Written::Committed(_)), "{written:?}");
+}
+
+#[test]
+fn a_landed_flip_gives_the_owner_s_end_back_to_the_takeover_fence() {
+    use super::actuate::plant_record;
+    use super::replace::{flipped, lost_zone, named};
+    use crate::failover::records::RecordedPair;
+    let (mut cell, lost) = lost_zone();
+    let (owner, standby) = (lost.owner, lost.standby.unwrap());
+    let displaced = cell.volume(1);
+    let seq = displaced.live(standby).unwrap();
+    let era = displaced.event(seq).unwrap().era;
+    let pair = displaced.enrolled(standby).unwrap();
+    named(&mut cell);
+    let mut rows = Vec::new();
+    while !flipped(&cell, &lost) && rows.len() < TICKS {
+        let (steps, awaits, _) = nominated_step(&mut cell, owner);
+        rows.push((steps, awaits));
+    }
+    assert!(flipped(&cell, &lost), "no flip within {TICKS} ticks");
+    assert!(
+        rows.iter().all(|row| row == &((false, false), true)),
+        "{rows:?}"
+    );
+    let flipped = cell.shard(1);
+    plant_record(&cell, flipped.active, |held| {
+        let attach = held.next;
+        held.push(EventKind::Attach, standby, era).unwrap();
+        let entry = held
+            .events
+            .iter_mut()
+            .find(|event| event.seq == attach)
+            .unwrap();
+        entry.instance = Some(instance(standby.get()));
+        let host = standby;
+        held.pairs.push(RecordedPair { host, pair, attach });
+    });
+    plant_shard(&cell, |record| {
+        record.attempts = 1;
+        record.standby = Some(standby);
+    });
+    (cell.fixture.world).attach(flipped.active, instance(standby.get()));
+    assert!(!awaits_flip(&cell));
+    let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(fence_steps(&survey, flipped.owner), (true, false));
+}
+
+#[test]
+fn a_loss_fence_past_its_bound_with_no_detach_gives_the_owner_s_end_back_to_the_takeover_fence() {
+    use super::replace::{flipped, lost_zone, named};
+    let (mut cell, lost) = lost_zone();
+    let owner = cell.shard(1).owner;
+    named(&mut cell);
+    cell.fixture
+        .world
+        .volume(lost.active, super::observe::in_use());
+    let mut rows = Vec::new();
+    while rows.len() < TICKS {
+        let (steps, awaits, outcomes) = nominated_step(&mut cell, owner);
+        let sent = outcomes
+            .iter()
+            .any(|outcome| matches!(outcome.step, Step::Replace { .. }) && outcome.reply.is_some());
+        rows.push((steps.0, awaits, sent));
+        if steps.0 {
+            break;
+        }
+    }
+    let ended = (rows.iter())
+        .position(|row| row.0)
+        .expect("the owner's End is planned once the loss fence passes its bound");
+    assert!(
+        rows[ended].1,
+        "the replacement still awaits its flip: {rows:?}"
+    );
+    assert!(
+        ended > 0,
+        "the End waits behind the loss fence's bound: {rows:?}"
+    );
+    assert!(
+        rows.iter().all(|row| !row.2),
+        "the loss fence sent no detach: {rows:?}"
+    );
+    assert!(!flipped(&cell, &lost));
+}
+
+#[test]
+fn a_loss_fence_past_its_bound_over_a_receipt_that_holds_a_fence_mark_keeps_the_owner_s_end_deferred()
+ {
+    use super::replace::{flipped, lost_zone, named, peer};
+    use crate::failover::loss::FenceMark;
+    use crate::failover::reconcile::StandbyGate;
+    for marked in [false, true] {
+        let (mut cell, lost) = lost_zone();
+        let owner = cell.shard(1).owner;
+        named(&mut cell);
+        cell.fixture
+            .world
+            .volume(lost.active, super::observe::in_use());
+        if marked {
+            let record = cell.shard(1);
+            let gate = StandbyGate::qualified();
+            let mut other = peer(&cell);
+            let (target, spare) = (Target::of(&record), record.spare.unwrap());
+            let witness = other.displacement(&gate, record.shard, target, spare, &[]);
+            let mark = FenceMark {
+                volume: lost.active,
+                streak: 1,
+                origin_us: cell.now_us,
+            };
+            (other.bar_marked(&gate, &witness.unwrap(), Some(mark))).unwrap();
+        }
+        let mut ended = false;
+        for _ in 0..TICKS {
+            let (steps, awaits, _) = nominated_step(&mut cell, owner);
+            assert!(awaits, "{marked}: the replacement awaits its flip");
+            ended = steps.0;
+            if ended {
+                break;
+            }
+        }
+        assert_eq!(
+            ended, !marked,
+            "the owner's End is planned behind the bound of a loss fence with no mark alone"
+        );
+        assert!(!flipped(&cell, &lost), "{marked}");
+    }
+}
+
+#[test]
+fn a_takeover_the_loss_stage_defers_with_no_fence_alarms_fence_from_the_stage_s_bound_with_no_replace_step()
+ {
+    use super::replace::{flipped, lost_zone, named};
+    use super::turns::replace_of;
+    for ended in [false, true] {
+        let (mut cell, lost) = lost_zone();
+        named(&mut cell);
+        let (owner, shard) = (lost.owner, lost.shard);
+        let host = owner;
+        let deferred = match ended {
+            false => Step::End { shard, host },
+            true => {
+                plant_volume(&cell, 1, |held| {
+                    let seq = held.live(owner).unwrap();
+                    let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+                    entry.unwrap().kind = EventKind::Ended;
+                });
+                (cell.fixture.world).detach(lost.active, instance(owner.get()));
+                Step::ReleaseAttach { shard, host }
+            }
+        };
+        let mut held = cell.fixture.listing.clone().unwrap();
+        held.version += 1;
+        held.zone_hold = true;
+        cell.fixture.listing = Some(held);
+        let bound = cell.zone.stage_from(shard).expect("the loss stage") + cell.bounds.fence_us();
+        let mut alarms = 0;
+        while cell.now_us < bound + 30_000_000 {
+            let at = cell.now_us;
+            let (steps, awaits, outcomes) = nominated_step(&mut cell, owner);
+            assert!(awaits, "{ended} {at}");
+            assert_eq!(steps, (false, false), "{ended} {at}: the deferral stays");
+            assert_eq!(replace_of(&outcomes, 1), None, "{ended} {at}");
+            let lines = outcomes.iter().filter(|line| owner_step(owner)(line));
+            let lines: Vec<(Step, Verdict)> = lines.map(|line| (line.step, line.verdict)).collect();
+            match at >= bound {
+                true => assert_eq!(lines, [(deferred, Verdict::Alarm(Reason::Fence))]),
+                false => assert_eq!(lines, [], "{ended} {at} {bound}"),
+            }
+            alarms += usize::from(at >= bound);
+        }
+        assert_eq!(alarms, 3, "{ended}");
+        assert_eq!(cell.zone.fence_from(shard), None, "{ended}");
+        assert!(!flipped(&cell, &lost), "{ended}");
+    }
+}
+
+#[test]
+fn an_overdue_fence_of_an_earlier_attempt_keeps_the_next_attempt_s_deferral() {
+    use super::replace::{lost_zone, named};
+    use crate::failover::loss::Receipt;
+    use crate::failover::records::Record;
+    use crate::storage::store::{Store, Write};
+    let run = |plant_at: Option<usize>| {
+        let (mut cell, lost) = lost_zone();
+        let owner = cell.shard(1).owner;
+        named(&mut cell);
+        cell.fixture
+            .world
+            .volume(lost.active, super::observe::in_use());
+        for at in 0..TICKS {
+            if plant_at == Some(at) {
+                let key = Key::Replacement(super::actuate::shard(1));
+                let item = cell.store().0.borrow().current(&key).cloned().unwrap();
+                let mut next = Receipt::decode(&item.value).unwrap();
+                next.attempt += 1;
+                let write = Write::Exact {
+                    expect: item.version,
+                    value: next.encode(),
+                };
+                let mut raw = cell.store().clone();
+                assert!(matches!(
+                    raw.write(&key, &write),
+                    crate::storage::store::Outcome::Committed(_)
+                ));
+            }
+            let (steps, awaits, _) = nominated_step(&mut cell, owner);
+            if steps.0 || plant_at == Some(at) {
+                return (at, steps.0, awaits);
+            }
+        }
+        panic!("no End within {TICKS} ticks");
+    };
+    let (lapse, ended, _) = run(None);
+    assert!(ended && lapse > 0, "the control's End waits for the lapse");
+    let (_, ended, awaits) = run(Some(lapse));
+    assert!(awaits, "the next attempt's receipt awaits its flip");
+    assert!(
+        !ended,
+        "an earlier attempt's overdue fence lifts the next attempt's deferral"
+    );
+}
+
+#[test]
+fn a_held_mark_writer_keeps_the_owner_s_end_deferred_past_the_loss_fence_s_bound_under_fence() {
+    use super::replace::{flipped, lost_zone, named};
+    use super::turns::replace_of;
+    use crate::failover::zone_loop::actuate::{Reason, Verdict};
+    crate::failover::loss::MARK_WRITER.set(false);
+    let (mut cell, lost) = lost_zone();
+    let owner = cell.shard(1).owner;
+    named(&mut cell);
+    cell.fixture
+        .world
+        .volume(lost.active, super::observe::in_use());
+    let (mut ended, mut alarms) = (false, 0);
+    for _ in 0..TICKS {
+        let (steps, awaits, outcomes) = nominated_step(&mut cell, owner);
+        ended |= steps.0;
+        assert!(awaits, "the replacement awaits its flip");
+        let fenced = replace_of(&outcomes, 1).map(|step| step.verdict);
+        alarms += usize::from(fenced == Some(Verdict::Alarm(Reason::Fence)));
+    }
+    crate::failover::loss::MARK_WRITER.set(true);
+    assert!(
+        !ended,
+        "the writer-held build plans the owner's End behind the bound"
+    );
+    assert!(alarms > 0, "the loss fence's bound raises no Fence alarm");
+    assert!(!flipped(&cell, &lost));
+}
+
+#[test]
+fn a_receipt_past_the_next_generation_leaves_the_owner_s_end_to_the_takeover_fence() {
+    use super::replace::{lost_zone, named};
+    use crate::failover::loss::Receipt;
+    let (mut cell, _lost) = lost_zone();
+    let owner = cell.shard(1).owner;
+    named(&mut cell);
+    assert!(
+        awaits_flip(&cell),
+        "the named spare's receipt awaits its flip"
+    );
+    let mut other = super::actuate::reconciler_client(cell.store());
+    let key = Key::Replacement(super::actuate::shard(1));
+    let read = other.read::<Receipt>(key).unwrap();
+    let mut far = read.value().clone();
+    far.request.generation =
+        crate::net::ownership::ShardGeneration::new(far.request.generation.get() + 1).unwrap();
+    other.replace(&read, far).unwrap();
+    let (steps, _, _) = nominated_step(&mut cell, owner);
+    assert!(
+        steps.0,
+        "a receipt the Replace step refuses leaves the owner's End planned"
+    );
 }
 
 #[test]
