@@ -36,6 +36,8 @@ use crate::host::link::Run;
 use crate::host::time_namespace::Source;
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
+use crate::storage::SpdkAttachError;
+use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{SimControl, sim_attached};
 use crate::storage::gate_fixture::{OwnerClock, Reserving, limits, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
@@ -320,8 +322,12 @@ where
         tries: HAND_OVER_TRIES,
         taken_us: 1,
     };
+    let gone = super::ended::absent(cell.placement.volume, of.host);
     let device = host::incarnation::Device {
-        connect: move || Ok((disk, pair)),
+        connect: move || match gone {
+            true => Err(ConnectError::Attach(SpdkAttachError::Connect)),
+            false => Ok((disk, pair)),
+        },
         arena: &grounds.buffers,
         clock: &grounds.fencer,
     };
@@ -393,6 +399,7 @@ where
         )
     });
     cell.mark(of.host, recovery);
+    cell.keep_unheld(of.host, None);
     // The fencer reads its clock only inside `begin`.
     drop(released);
     let (requests, commands) = counted();
@@ -424,8 +431,10 @@ where
                 refusal,
                 role,
                 unpublished,
+                unheld,
                 ..
             } = *ended;
+            cell.keep_unheld(of.host, unheld);
             assert!(
                 unpublished.is_none(),
                 "the volume's cell refused the held status of an incarnation on every try"
@@ -667,6 +676,9 @@ where
         let own = acked.is_some_and(|acked| acked.last_acknowledged(shard));
         if !follows(met, host, own) {
             early_call.set(Some(met));
+        }
+        if super::ended::absent(cell.placement.volume, host) {
+            return Err(ConnectError::Attach(SpdkAttachError::Connect));
         }
         let (disk, control) = device(cell, pair);
         grounds.fencer.drive(&control);

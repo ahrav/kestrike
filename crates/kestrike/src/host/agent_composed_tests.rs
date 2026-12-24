@@ -548,6 +548,58 @@ fn the_control_that_reads_a_declared_hold_as_a_stall_nominates_no_held_owner() {
     assert_eq!(nominations, 0, "the control nominates no held owner");
 }
 
+const SCALED_GRACE: u64 = 50 * H;
+
+fn unheld_park_turns(standing: bool) -> (usize, Vec<bool>) {
+    let store = warm_volume_certified(0).0.clone();
+    let (mut owner, mut standby) = agents(&store);
+    owner.agent.set_restart_grace(SCALED_GRACE);
+    standby.reading = DECLARED;
+    let parked = Status {
+        volume: volume_id(),
+        shard: shard(),
+        ..super::agent::tests::unheld_parked(shard().get())
+    };
+    let parked = Status {
+        entry: parked
+            .entry
+            .map(|entry| crate::failover::report::VolumeEntry {
+                volume: volume_id(),
+                ..entry
+            }),
+        ..parked
+    };
+    let mut bits = Vec::new();
+    for n in 1..=100 {
+        let now = n * H;
+        let published = [parked];
+        let statuses: &[Status] = if standing || n == 1 { &published } else { &[] };
+        let inputs = Inputs {
+            statuses,
+            clock: clock(now),
+            ..Inputs::NONE
+        };
+        let out = owner.agent.turn(now, inputs);
+        (standby.inbound.borrow_mut()).extend(beats_to(&out, c_host()));
+        bits.push(owner.agent.healthy(now));
+        standby.turn(now);
+    }
+    (standby.nominations.get(), bits)
+}
+
+#[test]
+fn a_stopped_unheld_park_reads_silent_past_the_grace_and_its_standby_is_nominated() {
+    let (nominations, bits) = unheld_park_turns(false);
+    let received = H;
+    let silent_from = ((received + SCALED_GRACE) / H) as usize;
+    assert_eq!(bits.iter().position(|healthy| !healthy), Some(silent_from));
+    assert!(bits[silent_from..].iter().all(|healthy| !healthy));
+    assert!(nominations >= 1, "C's agent nominates A's target");
+    let (nominations, bits) = unheld_park_turns(true);
+    assert!(bits.iter().all(|healthy| *healthy), "a standing park");
+    assert_eq!(nominations, 0, "a standing park");
+}
+
 /// One GET of A's client: the object, the request, whether the client issued it after C's preempt, the network
 /// ordinal its first datagram carries, the bytes it surfaced and its outcome.
 struct Asked {

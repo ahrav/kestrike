@@ -102,7 +102,8 @@ use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey}
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HostState, MAX_ENTRIES, Members,
-    Phase, RecordedRole, SealError, VolumeEntry, Writer, held_tenure, producer_missing,
+    Phase, RecordedRole, RecoveryCheck, RecoveryOutcome, SealError, VolumeEntry, Writer,
+    held_tenure, producer_missing,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::directory::{HostProjection, Projection};
@@ -1033,8 +1034,9 @@ impl Agent {
             let status = &kept.status;
             let held = status.phase == Phase::Held
                 || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
-            let silent = now.saturating_sub(kept.at) > grace
-                && !matches!(status.phase, Phase::Parked | Phase::Closing);
+            let exempt = matches!(status.phase, Phase::Parked | Phase::Closing)
+                && !Self::unheld_park(status);
+            let silent = now.saturating_sub(kept.at) > grace && !exempt;
             held || silent
         };
         let named = |kept: &Received| {
@@ -1048,6 +1050,18 @@ impl Agent {
 
     fn grace(&self) -> u64 {
         self.grace_us
+    }
+
+    fn unheld_park(status: &Status) -> bool {
+        let unheld = |entry: VolumeEntry| {
+            entry.tenure.is_none()
+                && entry.recovery.outcome == Some(RecoveryOutcome::Refused)
+                && entry.recovery.check == Some(RecoveryCheck::Unheld)
+                && entry.role == Some(RecordedRole::Owner)
+        };
+        status.phase == Phase::Parked
+            && status.ended == Some(Ended::Refused)
+            && Self::own_entry(status).is_some_and(unheld)
     }
 
     /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
