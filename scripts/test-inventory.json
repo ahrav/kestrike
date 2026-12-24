@@ -2555,6 +2555,7 @@
             "failover::zone_loop::tests::successor::a_deposed_owner_s_host_named_behind_a_takeover_is_succeeded_behind_the_bound",
             "failover::zone_loop::tests::successor::a_device_failure_hold_beside_the_silent_standby_starts_no_successor_and_the_row_names_the_standby",
             "failover::zone_loop::tests::successor::a_silent_standby_s_successor_is_enrolled_behind_the_bound_and_the_standby_stays_named_until_then",
+            "failover::zone_loop::tests::successor::a_slot_whose_named_standby_reads_unknown_holds_no_in_flight_unit",
             "failover::zone_loop::tests::successor::a_standby_whose_entry_is_absent_for_less_than_the_bound_keeps_its_slot",
             "failover::zone_loop::tests::successor::a_successor_takes_the_designation_once_its_own_wait_entry_stands",
             "failover::zone_loop::tests::successor::a_successor_that_is_lost_leaves_the_row_naming_the_silent_standby",

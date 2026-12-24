@@ -600,3 +600,57 @@ fn an_enrolled_successor_that_seals_no_wait_entry_holds_no_in_flight_unit() {
         assert_eq!(named, Some(successor));
     }
 }
+
+#[test]
+fn a_slot_whose_named_standby_reads_unknown_holds_no_in_flight_unit() {
+    let mut config = config_of(8);
+    config.enroll_inflight_max = 1;
+    let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let silent = cell.shard(1).standby.unwrap();
+    let other = cell.shard(2).standby.unwrap();
+    let owners = [cell.shard(1).owner, cell.shard(2).owner];
+    assert!(silent != other && !owners.contains(&silent));
+    cell.fixture.stopped.insert((silent.get(), 1));
+    let reserved = |survey: &Survey, number: u32| {
+        let steps = survey.plan().steps.iter();
+        let mut hosts = steps.filter_map(|step| match *step {
+            Step::Reserve {
+                shard: of, host, ..
+            } if of == shard(number) => Some(host),
+            _ => None,
+        });
+        hosts.next()
+    };
+    let mut successor = None;
+    for _ in 0..12 {
+        let (survey, ..) = tick(&mut cell);
+        successor = reserved(&survey, 1);
+        if successor.is_some() {
+            break;
+        }
+    }
+    let successor = successor.expect("a successor behind the bound");
+    cell.fixture.stopped.insert((successor.get(), 1));
+    for _ in 0..3 {
+        tick(&mut cell);
+    }
+    assert!(cell.volume(1).enrolled(successor).is_some());
+    cell.silent.push(silent.get());
+    for _ in 0..5 {
+        tick(&mut cell);
+    }
+    cell.fixture.stopped.remove(&(successor.get(), 1));
+    cell.fixture.stopped.insert((other.get(), 2));
+    let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
+    let mut second = None;
+    for at in 0..14 {
+        let (survey, named, slot) = tick(&mut cell);
+        assert_eq!(state_of(survey.plan(), 1), unknown, "tick {at}");
+        assert_eq!((named, slot), (Some(silent), Some(successor)), "tick {at}");
+        assert_eq!(survey.plan().shards[0].unit, Unit::Absent, "tick {at}");
+        second = second.or(reserved(&survey, 2));
+    }
+    assert!(second.is_some(), "shard 2 takes its reservation");
+}
