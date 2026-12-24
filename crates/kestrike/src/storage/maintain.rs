@@ -1032,12 +1032,7 @@ impl<P: Platform> Storage<P> {
                 report.domain = Some(read);
                 short
             };
-            let stepped = if first {
-                self.evict_step(budget, admit)
-            } else {
-                self.evict_step_sparing(budget, 1, admit)
-            };
-            let evicted = match stepped {
+            let evicted = match self.evict_step(budget, admit) {
                 Ok(evicted) => evicted,
                 Err(EvictError::Gate(error)) => {
                     // A poisoned pool gate stays poisoned; only a busy one may

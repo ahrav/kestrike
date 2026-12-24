@@ -6,6 +6,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
 use super::allocation::AllocationId;
+use super::attempt_tests::invalidate;
 use super::budget::{BudgetDimension, WorkBudget};
 use super::evict::{Commit, OBSERVE_COMMIT, SELECT_MIN};
 use super::lookup_tests::{key, lookup, publish};
@@ -13,7 +14,6 @@ use super::maintain::{MaintainReport, MaintainStage, RemovedMember};
 use super::maintain_tests::{fill_big, ready, storage_arena, storage_with};
 use super::owner::Storage;
 use super::publish_tests::RETRIES;
-use super::reserve::ReserveError;
 use super::test_platform::TestPlatform;
 use super::volume::VolumeWatermarks;
 use super::{LookupError, Maintained};
@@ -250,7 +250,8 @@ fn held_members_behind_the_second_victim_end_the_stage_blocked() {
 }
 
 #[test]
-fn the_retired_allowance_ends_the_stage_one_unit_below_it_and_the_next_call_may_fill_it() {
+fn two_calls_with_no_return_between_them_leave_one_unit_of_the_retired_allowance_and_admit_a_fill()
+{
     let largest = super::publish_tests::storage_config(40)
         .validate()
         .unwrap()
@@ -258,18 +259,19 @@ fn the_retired_allowance_ends_the_stage_one_unit_below_it_and_the_next_call_may_
         .total_units();
     let allowance = largest.max(3);
     let storage = storage_with(Some(VolumeWatermarks {
-        low_units: allowance + 3,
+        low_units: 10,
         min_free_slots: 1,
         retired_units: allowance,
     }));
-    fill_big(&storage);
+    for n in 1..=12 {
+        publish(&storage, key(n), u64::MAX, &[n; 100]);
+    }
     let mut pinned = storage.register().unwrap();
     let protected = pinned.enter().unwrap();
     let claim = || {
         storage
             .reserve(Some(4), Some(100), &mut generous())
-            .map(drop)
-            .err()
+            .map(|owner| owner.cancel().unwrap())
     };
     let report = open(&storage, &mut generous());
     let domain = storage.domain_report().unwrap();
@@ -288,16 +290,60 @@ fn the_retired_allowance_ends_the_stage_one_unit_below_it_and_the_next_call_may_
         credited < low,
         "the allowance ended a short stage: {report:?}"
     );
-    assert_eq!(claim(), Some(ReserveError::CleanReserve));
+    assert_eq!(claim(), Ok(()));
     let next = open(&storage, &mut generous());
     let domain = storage.domain_report().unwrap();
+    let (credited, low) = settled(&next);
+    assert!(
+        credited < low,
+        "premise: the second call reads the volume short: {next:?}"
+    );
+    assert_eq!(
+        claim(),
+        Ok(()),
+        "a one-unit fill is admitted behind the second call: {next:?}"
+    );
     assert_eq!(
         (next.evicted, domain.retired_units),
-        (1, allowance),
-        "a call's first step may fill the allowance: {next:?}"
+        (0, allowance - 1),
+        "the pinned reader holds every return, so the second call's first step keeps the spare unit: {next:?}"
     );
-    assert_eq!(claim(), Some(ReserveError::RetiredPressure));
     drop(protected);
+}
+
+#[test]
+fn a_retired_charge_past_the_allowance_refuses_the_victim_and_keeps_the_gate() {
+    let largest = super::publish_tests::storage_config(40)
+        .validate()
+        .unwrap()
+        .largest_geometry()
+        .total_units();
+    let storage = storage_with(Some(VolumeWatermarks {
+        low_units: 2,
+        min_free_slots: 1,
+        retired_units: largest,
+    }));
+    let invalidated = largest as u8 + 1;
+    for n in 1..=invalidated + 2 {
+        publish(&storage, key(n), u64::MAX, &[n; 100]);
+    }
+    for n in 1..=invalidated {
+        invalidate(&storage, &key(n)).unwrap();
+    }
+    let before = storage.domain_report().unwrap();
+    assert!(
+        before.retired_units > before.retired_limit && before.members == 2,
+        "premise: invalidation retires past the allowance beside two members: {before:?}"
+    );
+    let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+    assert_eq!((step.commit, step.beyond_allowance), (None, true));
+    let after = storage
+        .domain_report()
+        .expect("the step left the pool gate unpoisoned");
+    assert_eq!(
+        (after.members, after.retired_units),
+        (before.members, before.retired_units)
+    );
 }
 
 #[test]
@@ -423,37 +469,4 @@ fn a_parked_retirement_ends_the_stage_behind_its_victim() {
         (1, 0, true, true),
         "a repeat behind the parked victim would meet the held gate: {report:?}"
     );
-}
-
-#[test]
-fn a_spare_the_allowance_cannot_leave_refuses_the_victim_and_keeps_the_gate() {
-    for retired_first in [false, true] {
-        let storage = ready(LOW);
-        fill_big(&storage);
-        let mut pinned = storage.register().unwrap();
-        let protected = pinned.enter().unwrap();
-        if retired_first {
-            let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
-            assert!(matches!(step.commit, Some(Commit::Evicted { .. })));
-        }
-        let before = storage.domain_report().unwrap();
-        assert_eq!(before.retired_units, u64::from(retired_first));
-        let step = storage
-            .evict_step_sparing(&mut generous(), u64::MAX, |_, _| true)
-            .unwrap();
-        assert_eq!(
-            (step.commit, step.beyond_allowance),
-            (None, true),
-            "retired first {retired_first}"
-        );
-        let after = storage
-            .domain_report()
-            .expect("the step left the pool gate unpoisoned");
-        assert_eq!(
-            (after.members, after.retired_units),
-            (before.members, before.retired_units),
-            "retired first {retired_first}"
-        );
-        drop(protected);
-    }
 }
