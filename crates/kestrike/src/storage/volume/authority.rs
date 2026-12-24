@@ -403,6 +403,11 @@ impl ServingAuthority {
         self.faulted_at.is_some_and(|at| submitted_at <= at)
     }
 
+    /// A Report is unreadable if `submitted_at` is at or below the last clock fault's sample or if the Report is at least one serving window old at the latest deadline sample.
+    fn unreadable(&self, submitted_at: u64) -> bool {
+        self.faulted(submitted_at) || self.now.saturating_sub(submitted_at) >= self.bounds.window()
+    }
+
     fn since_fault<T>(
         &self,
         observed: Result<T, PolledRefusal>,
@@ -1096,8 +1101,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         };
         let lineage = token.map_or(0, |t| t.lineage);
         let limits = self.table.reservation_limits();
-        let unreadable = self.authority.faulted(submitted_at)
-            || self.authority.now.saturating_sub(submitted_at) >= self.authority.bounds.window();
+        let unreadable = self.authority.unreadable(submitted_at);
         let parsed = match (limits, self.table.reservation_report(command)) {
             (Some(limits), Some(bytes)) => super::super::device::parse_extended_report(
                 bytes,
@@ -1482,7 +1486,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     pub fn poll_report(&self) -> Result<PolledReport, PolledRefusal> {
         let a = &self.authority;
         let (submitted_at, parsed) = a.polled.ok_or(PolledRefusal::UNREADABLE)?;
-        if a.now.saturating_sub(submitted_at) >= a.bounds.window() || a.faulted(submitted_at) {
+        if a.unreadable(submitted_at) {
             return Err(PolledRefusal::UNREADABLE);
         }
         let (rtype, regctl, len) =
