@@ -930,9 +930,7 @@ impl FileLog {
         })?;
         let held = crate::bind::HeldDirectory::duplicate(directory)?;
         let file = held.regular_placed(&self.name, true).map_err(refused)?;
-        let bytes =
-            crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| private(meta, owner))
-                .map_err(refused)?;
+        let bytes = own_bytes(&file, owner, || ()).map_err(refused)?;
         let (mark, _, slots, _) = Watermark::decode_slots(&bytes)
             .map_err(|_| refused(io::ErrorKind::InvalidData.into()))?;
         if !held.links_placed(&self.name, &file).map_err(refused)? {
@@ -1201,12 +1199,11 @@ impl WatermarkLog for FileLog {
         let owner = owner()?;
         let file = self.dir.regular_placed(&self.name, true)?;
         // The read is the load's, made on the descriptor the reload writes through.
-        let bytes = read_log(&file, |meta| {
+        let bytes = own_bytes(&file, owner, || {
             #[cfg(test)]
             if let Some(change) = SIZED.take() {
                 change();
             }
-            private(meta, owner)
         })?;
         let (mark, slots, capacity, version) =
             Watermark::decode_slots(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -1324,12 +1321,25 @@ fn unconverted(error: io::Error) -> io::Error {
     }
 }
 
+fn own_bytes(file: &File, owner: u32, looked: impl FnOnce()) -> io::Result<Vec<u8>> {
+    let mut shared = false;
+    let read = read_log(file, |meta| {
+        looked();
+        shared = !private(meta, owner);
+        !shared
+    });
+    match shared {
+        true => Err(io::Error::new(io::ErrorKind::InvalidData, Shared)),
+        false => read,
+    }
+}
+
 fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
     meta.mode() & 0o777 == 0o600 && meta.uid() == owner
 }
 
 fn decoded(file: &File, owner: u32) -> io::Result<Watermark> {
-    let bytes = read_log(file, |meta| private(meta, owner))?;
+    let bytes = own_bytes(file, owner, || ())?;
     Watermark::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
@@ -1415,6 +1425,23 @@ impl std::fmt::Display for Linked {
 }
 
 impl std::error::Error for Linked {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Shared;
+
+impl FileLog {
+    pub(crate) fn unowned(error: &io::Error) -> bool {
+        (error.get_ref()).is_some_and(|cause| cause.is::<Shared>())
+    }
+}
+
+impl std::fmt::Display for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the watermark file is not a regular file of this user with mode 0600")
+    }
+}
+
+impl std::error::Error for Shared {}
 
 #[cfg(test)]
 #[path = "watermark_decode_tests.rs"]

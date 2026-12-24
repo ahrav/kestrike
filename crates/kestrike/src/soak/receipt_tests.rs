@@ -879,8 +879,9 @@ fn a_receipt_whose_guard_cannot_look_up_the_store_directory_is_refused_and_creat
 
 fn no_store_directory() -> String {
     format!(
-        "receipt: the soak-store directory: {}",
-        std::io::Error::from(std::io::ErrorKind::NotADirectory)
+        "receipt: the soak-store directory: {}; {}",
+        std::io::Error::from(std::io::ErrorKind::NotADirectory),
+        crate::soak::store::PRIVATE_STORE
     )
 }
 
@@ -992,7 +993,10 @@ fn an_existing_receipt_beside_a_soak_store_it_cannot_list_is_refused_and_keeps_i
     assert_eq!(
         (refusal, kept.as_slice()),
         (
-            Some(format!("receipt: the soak-store directory: {denied}")),
+            Some(format!(
+                "receipt: the soak-store directory: {denied}; {}",
+                super::super::store::PRIVATE_STORE
+            )),
             &b"an earlier receipt"[..]
         ),
         "the alias scan names the soak store it cannot list and leaves the receipt's bytes"
@@ -1031,10 +1035,12 @@ fn an_existing_receipt_beside_a_store_spelling_it_cannot_list_is_refused_under_t
     assert_eq!(
         (refusal, kept.as_slice()),
         (
-            Some(format!("receipt: the Soak-Store directory: {denied}")),
+            Some(format!(
+                "receipt: the Soak-Store directory: {denied}; soak-store names no entry here: where this volume was soaked before, {RESTORE}; where this is its first run, move Soak-Store out of the state directory and run again"
+            )),
             &b"an earlier receipt"[..]
         ),
-        "the alias scan names the spelling it cannot list and leaves the receipt's bytes"
+        "the alias scan names the spelling it cannot list, gives the act of a spelling that is no store, and leaves the receipt's bytes"
     );
 }
 
@@ -1564,7 +1570,10 @@ fn another_spelling_of_the_store_s_name_admits_an_outside_receipt_where_it_names
         let Some((refused, kept)) = inside else {
             assert_eq!(
                 opened,
-                Err(no_store_directory().replace(STORE_DIR, "Soak-Store")),
+                Err(format!(
+                    "receipt: the Soak-Store directory: {}; soak-store names no entry here: where this volume was soaked before, {RESTORE}; where this is its first run, move Soak-Store out of the state directory and run again",
+                    std::io::ErrorKind::NotADirectory
+                )),
                 "{case}: an entry at the spelling that is no directory refuses the receipt under that spelling"
             );
             assert_eq!(

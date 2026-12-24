@@ -165,10 +165,10 @@ fn successive_soak_runs_take_increasing_sessions() {
         (Reach::Shared, None, None)
     );
     drop(store);
-    assert!(
-        volume_session(&mut lock, "vol-0b")
-            .unwrap_err()
-            .contains("not vol-0b")
+    assert_eq!(
+        volume_session(&mut lock, "vol-0b").unwrap_err(),
+        format!("soak store: shard 1 names vol-0a, not vol-0b; {RESTORE}"),
+        "the refusal names both volume IDs as text"
     );
     fs::remove_file(state.join("soak-store/watermark")).unwrap();
     assert!(
@@ -352,7 +352,7 @@ fn an_absent_shard_beside_a_watermark_refuses_with_no_write() {
     *corrupt.last_mut().unwrap() ^= 1;
     fs::write(&watermark, &corrupt).unwrap();
     let error = volume_session(&mut lock, "vol-0a").unwrap_err();
-    assert!(error.contains("soak watermark"), "{error}");
+    assert_eq!(error, format!("soak watermark: invalid data; {RESTORE}"));
     assert_eq!(fs::read(&watermark).unwrap(), corrupt);
     assert!(!shard.exists());
     drop(lock);
@@ -524,7 +524,23 @@ fn a_rolled_back_shard_record_refuses() {
     volume_session(&mut lock, "vol-0a").unwrap();
     fs::write(&shard, &earlier).unwrap();
     let error = volume_session(&mut lock, "vol-0a").unwrap_err();
-    assert!(error.contains("Regression"), "{error}");
+    assert_eq!(
+        error,
+        format!(
+            "soak store: shard 1 fell below or reused the mark its watermark holds \
+             (Regression(Value(Shard(Shard(1))))); {RESTORE}"
+        )
+    );
+    assert_eq!(fs::read(&shard).unwrap(), earlier);
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let volume = VolumeId::new("vol-0a").unwrap();
+    assert!(
+        matches!(
+            open_typed(dir, owner, &volume, Reach::Shared),
+            Err(Unopened::Other(_))
+        ),
+        "a regressed record keeps the class of a refused store result"
+    );
     assert_eq!(fs::read(&shard).unwrap(), earlier);
     drop(lock);
     remove(&state);
@@ -543,8 +559,12 @@ fn records_and_directories_other_than_private_files_refuse() {
     let fifo = std::ffi::CString::new(shard.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    assert!(
-        volume_session(&mut lock, "vol-0a").is_err(),
+    let shared = format!(
+        "soak store: the record file shard-1 is not a regular file of this user with mode 0600; {PRIVATE_RECORD}"
+    );
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(shared.clone()),
         "a FIFO record"
     );
     fs::remove_file(&shard).unwrap();
@@ -557,15 +577,28 @@ fn records_and_directories_other_than_private_files_refuse() {
     );
     fs::remove_file(&shard).unwrap();
     let past = SECOND as usize + SLOT_HEAD + ITEM_LIMIT + 1;
-    Mappings::write_bytes(&shard, &vec![0; past]).unwrap();
-    assert!(
-        volume_session(&mut lock, "vol-0a").is_err(),
-        "an oversized record"
+    let mut long = held.clone();
+    long.resize(past, 0);
+    Mappings::write_bytes(&shard, &long).unwrap();
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(format!(
+            "soak store: the record file shard-1 holds {past} bytes, more than the {} of a record file; {RESTORE}",
+            past - 1
+        )),
+        "a record file with a whole slot, longer than two slots"
+    );
+    Mappings::write_bytes(&shard, &vec![0; SECOND as usize + SLOT_HEAD]).unwrap();
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(format!("soak store: invalid data; {UNREAD_RECORD}")),
+        "a zeroed record"
     );
     Mappings::write_bytes(&shard, &held).unwrap();
     fs::set_permissions(&shard, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(
-        volume_session(&mut lock, "vol-0a").is_err(),
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(shared),
         "a record of another mode"
     );
     fs::set_permissions(&shard, fs::Permissions::from_mode(0o600)).unwrap();
@@ -574,7 +607,13 @@ fn records_and_directories_other_than_private_files_refuse() {
     let store = state.join("soak-store");
     fs::set_permissions(&store, fs::Permissions::from_mode(0o750)).unwrap();
     let error = volume_session(&mut lock, "vol-0a").unwrap_err();
-    assert!(error.contains("private directory"), "{error}");
+    assert_eq!(
+        error,
+        format!(
+            "soak store: {} is not a private directory of this user; {PRIVATE_STORE}",
+            store.display()
+        )
+    );
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
     let moved = state.join("moved");
     fs::rename(&store, &moved).unwrap();
@@ -706,6 +745,30 @@ fn a_volume_id_that_does_not_parse_refuses_before_the_store_directory_is_created
 /// A FIFO, a symbolic link or a file past the load limit in the watermark's place refuses the run, the FIFO
 /// without blocking, and the shard record keeps its bytes.
 #[test]
+fn a_record_and_a_watermark_of_another_mode_are_refusals_of_the_store_s_own_records() {
+    let state = state("shared-class");
+    let mut held = lock(&state);
+    volume_session(&mut held, "vol-0a").unwrap();
+    let volume = VolumeId::new("vol-0a").unwrap();
+    for (name, act) in [
+        ("shard-1", PRIVATE_RECORD),
+        ("watermark", PRIVATE_WATERMARK),
+    ] {
+        let path = state.join("soak-store").join(name);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let (dir, owner) = store_dir(&held).unwrap();
+        let refused = open_typed(dir, owner, &volume, Reach::Shared).err();
+        let Some(Unopened::Records(text)) = refused else {
+            panic!("{name}: the refusal is of another class");
+        };
+        assert!(text.ends_with(act), "{name}: {text}");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    drop(held);
+    remove(&state);
+}
+
+#[test]
 fn a_fifo_link_or_oversized_watermark_refuses() {
     let state = state("watermark");
     let mut lock = lock(&state);
@@ -742,11 +805,49 @@ fn a_fifo_link_or_oversized_watermark_refuses() {
         volume_session(&mut lock, "vol-0a").is_err(),
         "an oversized watermark"
     );
-    assert_eq!(fs::read(&shard).unwrap(), held.1);
     Mappings::write_bytes(&watermark, &held.0).unwrap();
+    fs::set_permissions(&watermark, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(format!(
+            "soak watermark: the watermark file is not a regular file of this user with mode 0600; {PRIVATE_WATERMARK}"
+        )),
+        "a watermark of another mode"
+    );
+    fs::set_permissions(&watermark, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read(&shard).unwrap(), held.1);
     assert_eq!(
         volume_session(&mut lock, "vol-0a").unwrap().epoch().get(),
         4
+    );
+    drop(lock);
+    remove(&state);
+}
+
+/// With shard 1 absent, `volume_session` refuses a watermark of mode 0644 with `PRIVATE_WATERMARK`. With the
+/// watermark at mode 0600 again, it refuses the absent shard record whose mark the watermark holds.
+#[test]
+fn a_watermark_of_another_mode_beside_no_shard_record_refuses_with_the_watermark_s_act() {
+    let state = state("watermark-first");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let watermark = state.join("soak-store/watermark");
+    fs::remove_file(state.join("soak-store/shard-1")).unwrap();
+    fs::set_permissions(&watermark, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(format!(
+            "soak watermark: the watermark file is not a regular file of this user with mode 0600; {PRIVATE_WATERMARK}"
+        )),
+        "a watermark of another mode beside no shard record"
+    );
+    fs::set_permissions(&watermark, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(format!(
+            "soak store: shard 1 is absent while the watermark holds its mark; {RESTORE}"
+        )),
+        "the watermark's act, applied, leaves the lost shard record's refusal"
     );
     drop(lock);
     remove(&state);
@@ -940,7 +1041,7 @@ fn a_record_with_a_second_hard_link_refuses_and_both_names_keep_their_bytes() {
     fs::write(&record, b"no record\n").unwrap();
     assert_eq!(
         volume_session(&mut lock, "vol-0a").map(|session| session.get()),
-        Err("soak store: invalid data".to_owned()),
+        Err(format!("soak store: invalid data; {UNREAD_RECORD}")),
         "control: a record under one name whose slots hold no item"
     );
     drop(lock);
@@ -988,6 +1089,41 @@ fn a_record_whose_last_name_goes_behind_the_write_s_name_pin_refuses_the_write_a
             vec![SlotStep::Sync]
         ),
         "(the unlink ran behind the look's pin; the open file's links; the write; the slot steps heard)"
+    );
+}
+
+#[test]
+fn each_store_act_names_the_owner_and_the_mode_its_check_holds() {
+    let replace = "restore the soak store that last attached this volume, or bind a replacement volume into a new \
+                   state directory";
+    assert_eq!(RESTORE, replace);
+    assert_eq!(
+        PRIVATE_RECORD,
+        format!(
+            "where the file is this store's own record, give it this user and mode 0600 (`chown` and `chmod 600`) \
+             and run again; otherwise {replace}"
+        )
+    );
+    assert_eq!(
+        PRIVATE_WATERMARK,
+        format!(
+            "where the file is this store's own watermark, give it this user and mode 0600 (`chown` and `chmod \
+             600`) and run again; otherwise {replace}"
+        )
+    );
+    assert_eq!(
+        PRIVATE_STORE,
+        format!(
+            "where the directory is this volume's soak store, give it this user and mode 0700 (`chown` and `chmod \
+             700`) and run again; a symbolic link or another file at that name is no store: {replace}"
+        )
+    );
+    assert_eq!(
+        UNREAD_RECORD,
+        format!(
+            "a record file whose slots hold no whole record, as a record cut short or zeroed is, does not come \
+             back by a further run: {replace}"
+        )
     );
 }
 
@@ -1282,7 +1418,7 @@ fn a_store_value_in_another_process_is_refused_while_this_process_holds_the_dire
         return;
     }
     let state = state("one-value-two-processes");
-    let env = [(HELD, state.to_str().unwrap())];
+    let env = [(HELD, state.as_os_str())];
     let child = || {
         let spawned = ExactChild::spawn(ID, &env).unwrap();
         match spawned.finish(Instant::now() + Duration::from_secs(60)) {
@@ -3048,10 +3184,11 @@ fn a_private_directory_at_the_state_path_behind_the_rule_refuses_as_another_than
         "premise: the lock holds the directory set aside, and another stands at its path"
     );
     let refused = refused.unwrap_err();
-    assert!(
-        refused.starts_with("soak store: the state directory must be")
-            && refused.ends_with("the opened directory differs"),
-        "{refused}"
+    assert_eq!(
+        refused,
+        "soak store: the state directory must be a 0700 directory of this user under ancestors only root or this \
+         user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs: \
+         the opened directory differs"
     );
     assert_eq!(
         [&state, &aside].map(|dir| dir.join(STORE_DIR).exists()),
@@ -3064,9 +3201,6 @@ fn a_private_directory_at_the_state_path_behind_the_rule_refuses_as_another_than
     remove(&state);
 }
 
-/// `store_dir` creates and syncs through the state directory it opened: behind that open and its check, a
-/// private directory takes the state directory's name, and the store directory appears in the directory that was
-/// opened while the directory under the name is neither opened nor changed.
 #[test]
 fn a_state_directory_replaced_behind_its_open_receives_no_store_directory() {
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
@@ -3199,7 +3333,9 @@ fn a_store_directory_replaced_behind_its_open_is_judged_as_opened() {
             _ => {
                 let refused = judged.unwrap_err();
                 assert!(
-                    refused.ends_with("is not a private directory of this user"),
+                    refused.ends_with(&format!(
+                        "is not a private directory of this user; {PRIVATE_STORE}"
+                    )),
                     "{case}: {refused}"
                 );
             }
@@ -3935,7 +4071,7 @@ fn a_created_store_directory_is_listed_behind_its_mount_link_count_owner_and_mod
         let refusal = match row {
             MADE => None,
             SHARED => Some(format!(
-                "soak store: {path} is not a private directory of this user"
+                "soak store: {path} is not a private directory of this user; {PRIVATE_STORE}"
             )),
             UNREAD => Some("soak store: unsupported".to_owned()),
             REMOVED => Some(format!(

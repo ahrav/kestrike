@@ -1398,10 +1398,8 @@ fn the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_hom
             temp.display()
         );
     }
-    let text = refused
-        .to_str()
-        .expect("premise: the refused directory's path is text");
-    let told = |env: &[(&str, &str)]| {
+    let text = refused.as_os_str();
+    let told = |env: &[(&str, &std::ffi::OsStr)]| {
         let told = super::super::tools_tests::told_by_a_child_this_process_reaps(ID, env);
         let made = |line: &String| line.starts_with(UNDER) || line.starts_with(REFUSED);
         told.into_iter().filter(made).collect::<Vec<_>>()
@@ -1412,7 +1410,7 @@ fn the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_hom
         "a child's `Scratch::new` and its simulator make their roots under the home fallback"
     );
     assert_eq!(
-        told(&[("TMPDIR", text), ("HOME", "relative")]),
+        told(&[("TMPDIR", text), ("HOME", "relative".as_ref())]),
         vec![format!("{REFUSED}{:?}", Some(&refusal)); 2],
         "with no absolute home a child's `Scratch::new` panics with the selection's refusal, under its simulator too"
     );
