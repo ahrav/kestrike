@@ -38,10 +38,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 
-use kestrike::bind::{Host, is_serial};
 use kestrike::failover::rollout::Family;
 use kestrike::storage::{
-    Crc32c, Node, Opened, Sha256Value, Stated, Target, Window, Withheld, inspect, withheld,
+    Crc32c, Node, Opened, Stated, Target, Window, Withheld, inspect, withheld,
 };
 use kestrike::version::{self, Access, Format};
 
@@ -882,20 +881,16 @@ fn words(args: impl Iterator<Item = OsString>) -> Result<Words, String> {
     let stated = match (serial, sha256) {
         (Some(_), Some(_)) => return Err("--serial and --sha256 are given together".to_owned()),
         (Some(serial), None) => {
-            let serial = serial.to_str().filter(|serial| is_serial(serial));
-            let serial =
-                serial.ok_or("--serial needs 1 to 20 printable characters, no space or =")?;
-            Some(Stated::Serial(serial.to_owned()))
+            let serial = serial.to_str().and_then(Stated::serial);
+            Some(serial.ok_or("--serial needs 1 to 20 printable characters, no space or =")?)
         }
         (None, Some(digest)) => {
-            let digest = digest.to_str().and_then(Sha256Value::stated);
-            Some(Stated::Sha256(digest.ok_or(
-                "--sha256 needs 64 hexadecimal digits in lowercase",
-            )?))
+            let digest = digest.to_str().and_then(Stated::sha256);
+            Some(digest.ok_or("--sha256 needs 64 hexadecimal digits in lowercase")?)
         }
         (None, None) => None,
     };
-    if range.is_some() && matches!(stated, Some(Stated::Sha256(_))) {
+    if range.is_some() && stated.as_ref().is_some_and(Stated::is_digest) {
         return Err("--sha256 and --range are given together".to_owned());
     }
     Ok(Words { range, stated })
@@ -960,9 +955,9 @@ fn images(args: &[OsString]) -> Result<Option<(String, Read)>, ExitCode> {
         });
         apart(named, &shown)?;
         if at % 2 == 0 && image.is_none() {
-            let opened = file.map_err(|error| ("opening", error)).and_then(|file| {
-                Opened::of(file, &Host::system()).map_err(|error| ("sizing", error))
-            });
+            let opened = file
+                .map_err(|error| ("opening", error))
+                .and_then(|file| Opened::of(file).map_err(|error| ("sizing", error)));
             image = Some((shown, opened));
         }
     }
@@ -1014,9 +1009,9 @@ fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> 
     let identity = opened.identity();
     let result = emit(&format_args!("image {shown}: {identity}; {compared}"))
         .and_then(|()| inspect(opened.file(), window, Crc32c::detect(), |f| emit(&f)))
-        .and_then(|report| match words.stated {
-            Some(Stated::Sha256(_)) => Ok((report, opened.moved()?)),
-            _ => Ok((report, None)),
+        .and_then(|report| match &words.stated {
+            Some(_) => Ok((report, opened.moved()?)),
+            None => Ok((report, None)),
         });
     let result = match result {
         Ok((_, Some(differs))) => return refused(format_args!("{shown}: {differs}")),
