@@ -593,15 +593,15 @@ fn an_answer_of_an_earlier_lookup_leaves_a_later_lookups_answer_kept() {
         Ok(vec![local()])
     }
     let lookup = Lookup::new(resolve);
-    let send = || {
-        let timeout = within(Duration::from_millis(50));
-        outcome(lookup.found("raced.invalid:80".to_owned(), timeout))
-    };
-    assert_eq!(send(), Err(io::ErrorKind::TimedOut));
-    assert_eq!(send(), Ok(vec![other()]));
+    let send = |wait| outcome(lookup.found("raced.invalid:80".to_owned(), within(wait)));
+    assert_eq!(
+        send(Duration::from_millis(50)),
+        Err(io::ErrorKind::TimedOut)
+    );
+    assert_eq!(send(WAIT), Ok(vec![other()]));
     RELEASED.store(true, Ordering::SeqCst);
     assert!(eventually(|| lookup.helpers.busy() == 0));
-    assert_eq!(send(), Ok(vec![other()]));
+    assert_eq!(send(WAIT), Ok(vec![other()]));
     assert_eq!(RAN.load(Ordering::SeqCst), 2);
 }
 
