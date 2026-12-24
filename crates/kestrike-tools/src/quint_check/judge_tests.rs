@@ -2861,6 +2861,28 @@ fn a_lasso_s_event_is_the_record_of_its_state_outside_the_record_s_strings() {
         lasso(&log.replace(displaced, quoted)),
         refused("[]", "['c1']", "['c1']")
     );
+    for inside in [
+        "x, pendingForeign |-> TRUE, y",
+        "x, pendingForeign |-> TRUE ]",
+    ] {
+        let noted = format!("pendingForeign |-> FALSE, note |-> \"{inside}\" ]\n");
+        assert_eq!(
+            lasso(&log.replace(foreign, &noted)),
+            refused("['c1']", "['c1']", "[]"),
+            "{inside}"
+        );
+    }
+    for inside in [
+        "x, pendingDisplaced |-> TRUE, y",
+        "x, pendingDisplaced |-> TRUE ]",
+    ] {
+        let noted = format!("pendingDisplaced |-> FALSE, note |-> \"{inside}\" ]\n");
+        assert_eq!(
+            lasso(&log.replace(displaced, &noted)),
+            refused("[]", "['c1']", "['c1']"),
+            "{inside}"
+        );
+    }
     for note in [
         "note: pendingForeign |-> TRUE\n",
         "  pendingForeign |-> TRUE\n",
