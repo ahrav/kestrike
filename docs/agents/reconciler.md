@@ -50,7 +50,7 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. A
   line whose cause is the `watermark`'s mount gives no such step
   ([State directory](#state-directory)). A line that names a format version
-  of the `watermark` names a whole file that another build wrote: run that
+  of the `watermark` names a file whose header another build wrote: run that
   build and restore nothing ([State directory](#state-directory)).
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
@@ -345,16 +345,19 @@ file of its own. `ln`, `cp -l` and `rsync --link-dest` give the same file a
 second name.
 
 A `watermark` whose header states a format version that the build does not
-read is refused whole and left as it stands. `run` exits 4 with
+read is refused and left as it stands. `run` exits 4 with
 `state directory: watermark: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the watermark stands as it was written`
 ahead of the store table's open, and the same line ends a start whose
 reload meets such a file. The line names a version only where the first 64
 bytes of the file pass their digest and hold the format's magic, the
 header layout that formats 2 and 3 share; a file that fails either check
 reads `state directory: invalid data`, as a damaged one does. The build
-that wrote the file reads it with every mark, so keep the file, restore no
-copy over it and run that build. A marked `watermark.tmp` beside such a
-file is kept, and its line names the same version.
+reads nothing behind that header, so the line shows no damage in the rest
+of the file and rules none out. Keep the file, restore no copy over it and
+run the build that wrote it, which reads the file or names its damage. A
+marked `watermark.tmp` beside such a file is kept; where it is kept for the
+log beside it, its line names the same version and its step says to keep
+such a `watermark`.
 
 The `watermark` stands on the state directory's own mount. Each open of
 the file, by the sweep of a `watermark.tmp` that holds marks, by `run`'s

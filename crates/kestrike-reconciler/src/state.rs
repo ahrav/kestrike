@@ -55,7 +55,8 @@ impl StateError {
 
 const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry aside by hand, put no staging \
                           entry in the place of `watermark`, restore a missing or damaged `watermark` as the \
-                          store-degraded runbook states, and open the directory again";
+                          store-degraded runbook states, keep a `watermark` whose format version a line names \
+                          and run the binary that wrote it, and open the directory again";
 
 impl fmt::Display for StateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

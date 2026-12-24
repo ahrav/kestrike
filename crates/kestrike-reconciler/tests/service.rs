@@ -571,7 +571,7 @@ mod runs {
 
     #[test]
     fn run_over_a_watermark_of_an_unread_version_exits_4_naming_the_version_and_its_writer() {
-        let mut rows: Vec<(String, Vec<u8>, String)> = UNREAD_HEADERS
+        let mut rows: Vec<(String, Vec<u8>, String, String)> = UNREAD_HEADERS
             .iter()
             .map(|(version, digest)| {
                 let mut file = MARKED.to_vec();
@@ -579,24 +579,27 @@ mod runs {
                 for (byte, pair) in file[32..64].iter_mut().zip(digest.as_bytes().chunks(2)) {
                     *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
                 }
+                let cause =
+                    format!("format version {version}, this build reads versions 2 and 3");
                 let line = format!(
-                    "kestrike-reconciler: state directory: watermark: format version {version}, this build \
-                     reads versions 2 and 3; run the binary that wrote it; the watermark stands as it was \
-                     written\n"
+                    "kestrike-reconciler: state directory: watermark: {cause}; run the binary that wrote it; \
+                     the watermark stands as it was written\n"
                 );
-                (format!("version {version}"), file, line)
+                (format!("version {version}"), file, line, cause)
             })
             .collect();
         let mut torn = MARKED.to_vec();
         torn[70] ^= 1;
         let damaged = "kestrike-reconciler: state directory: invalid data\n".to_owned();
-        rows.push(("a changed byte in a slot".to_owned(), torn, damaged));
-        for (case, file, line) in rows {
+        let case = "a changed byte in a slot".to_owned();
+        rows.push((case, torn, damaged, "invalid data".to_owned()));
+        for (case, file, line, cause) in rows {
             let scratch = Scratch::new("unread-watermark");
             let config = scratch.config(|_| {});
             let init = command("init", &config);
             assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
-            let watermark = scratch.path().join("state").join("watermark");
+            let state = scratch.path().join("state");
+            let watermark = state.join("watermark");
             fs::write(&watermark, &file).unwrap();
             let run = command("run", &config);
             let stands = fs::read(&watermark).unwrap() == file;
@@ -604,6 +607,28 @@ mod runs {
                 (run.status.code(), stderr(&run), stands),
                 (Some(4), line, true),
                 "(the exit, standard error, the watermark holds its bytes): {case}"
+            );
+            stage_marked(&state);
+            let staged = command("run", &config);
+            let said = stderr(&staged);
+            let beside = format!(
+                "the log \"watermark\" beside it does not load: {cause}; with the service stopped"
+            );
+            let step = "keep a `watermark` whose format version a line names and run the binary that wrote it";
+            let stand = (
+                fs::read(&watermark).unwrap() == file,
+                fs::read(state.join("watermark.tmp")).unwrap() == MARKED,
+            );
+            assert_eq!(
+                (
+                    staged.status.code(),
+                    said.contains(&beside),
+                    said.contains(step),
+                    stand
+                ),
+                (Some(4), true, true, (true, true)),
+                "(the exit, the kept line names the cause, its step keeps such a watermark, both files hold \
+                 their bytes): {case}: {said}"
             );
         }
     }
