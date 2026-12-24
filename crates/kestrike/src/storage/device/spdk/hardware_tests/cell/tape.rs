@@ -1,5 +1,6 @@
 //! The reader of a tape: each line is accepted only if writing its parsed value again gives the line's bytes.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, Read};
 
 use serde_json::Value;
@@ -148,7 +149,7 @@ impl<R: BufRead> Lines<R> {
     }
 }
 
-/// When `given` is `Some(n)`, `section` rejects a declared count other than `n` before reserving space. It reserves space for all declared rows in one call and returns `Err` if the reservation fails, before reading the first row.
+/// When `given` is `Some(n)`, `section` rejects a declared count other than `n` before reserving space. It reserves space for all declared rows in one call and returns `Err` if the reservation fails, before reading the first row. Each replace of the open section states a version above every earlier replace of its key in that section.
 fn section<R: BufRead>(
     lines: &mut Lines<R>,
     section: Section,
@@ -190,6 +191,7 @@ fn section<R: BufRead>(
     let room = usize::try_from(rows).unwrap_or(usize::MAX);
     read.try_reserve_exact(room)
         .map_err(|_| format!("line {at}: no memory for the {rows} rows of section {name}"))?;
+    let mut replaced: BTreeMap<u64, u64> = BTreeMap::new();
     for index in 0..rows {
         let (at, line) = lines
             .next()?
@@ -210,6 +212,18 @@ fn section<R: BufRead>(
         let row = row(line, section, due_us)
             .filter(|row| keyed(row.request.key))
             .ok_or_else(unread)?;
+        let Request {
+            op, key, version, ..
+        } = row.request;
+        let earlier = match op {
+            Op::Replace => replaced.insert(key, version),
+            Op::Get | Op::Fill | Op::Invalidate => None,
+        };
+        if let Some(earlier) = earlier.filter(|&earlier| earlier >= version) {
+            return Err(format!(
+                "line {at}: a replace of key {key} at version {version} behind its replace at version {earlier}"
+            ));
+        }
         read.push(row);
     }
     Ok((read, rate))

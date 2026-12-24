@@ -343,7 +343,8 @@ check holds sizes.population_objects to the largest count whose weighted mean ch
 less its reserve, the payload of a tenure planned for the population's keys alone: the new keys of a tape's
 open section take metadata units from the payload of the tenure that runs, and a tape's rows may charge more
 than the payload offers. The tape's open section may hold
-invalidate and replace rows of loaded keys in their class, a replace at version 2 or more and each other row at
+invalidate and replace rows of loaded keys in their class, each where the member states its share above 0, a
+replace at version 2 or more and above each earlier replace of its key, and each other row at
 version 1; the owner starts a replace as a fill at its version, and the samples file states each of the two
 words acked, refused or error in steady and restart. Each turn of a timed loop ends with one call of the
 storage's maintenance between two readings of the run's clock, behind the readings of the operations that
@@ -780,6 +781,8 @@ pub(crate) struct Workload {
     restart_span_s: u64,
     refill_cap_s: u64,
     composition: Option<Composition>,
+    /// The flags record which operations the composition permits in the tape's open section: invalidate at index 0 and replace at index 1. Each flag is `true` exactly when the corresponding share exceeds zero. `None` yields `[false, false]`.
+    mutations: [bool; 2],
 }
 
 fn integers(
@@ -821,7 +824,7 @@ fn portion(field: &Field<'_>) -> Result<(u64, u64), String> {
     }
 }
 
-fn composed(field: &Field<'_>) -> Result<Composition, String> {
+fn composed(field: &Field<'_>) -> Result<(Composition, [bool; 2]), String> {
     let [retired, invalidate, replace, budget] = field.members([
         "retired_units",
         "invalidate_share",
@@ -847,10 +850,11 @@ fn composed(field: &Field<'_>) -> Result<Composition, String> {
             "is not a power of two from {ATTACH_BUDGET_MIN} to {ATTACH_BUDGET_MAX}"
         ))
     })?;
-    Ok(Composition {
+    let composition = Composition {
         retired_units,
         attach_budget,
-    })
+    };
+    Ok((composition, [invalidated.0 > 0, replaced.0 > 0]))
 }
 
 fn room(shape: &Shape) -> Result<(u64, Vec<u64>), String> {
@@ -876,7 +880,8 @@ impl Workload {
                 ["kind", "inputs", "sizes", "rates", "durations", "seeds"],
                 ["composition"],
             )?;
-        let composition = composition.as_ref().map(composed).transpose()?;
+        let (composition, mutations) = composition.as_ref().map(composed).transpose()?.unzip();
+        let mutations = mutations.unwrap_or_default();
         let named = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
         let kind_text = kind.text()?;
         if !(1..=KIND_MAX_BYTES).contains(&kind_text.len()) || !kind_text.bytes().all(named) {
@@ -980,6 +985,7 @@ impl Workload {
             restart_span_s,
             refill_cap_s,
             composition,
+            mutations,
         };
         read.bounded(&metadata)?;
         Ok(read)
@@ -1157,6 +1163,17 @@ impl Workload {
             if !get && self.composition.is_none() {
                 return Err(format!(
                     "the tape: open row {at} is no get, and the workload holds no composition"
+                ));
+            }
+            let unshared = match row.request.op {
+                Op::Invalidate if !self.mutations[0] => Some("an invalidate"),
+                Op::Replace if !self.mutations[1] => Some("a replace"),
+                Op::Get | Op::Fill | Op::Invalidate | Op::Replace => None,
+            };
+            if let Some(word) = unshared {
+                return Err(format!(
+                    "the tape: open row {at} is {word}, and composition.{}_share is 0",
+                    row.request.op.word()
                 ));
             }
             let new = get && row.request.key == keys;

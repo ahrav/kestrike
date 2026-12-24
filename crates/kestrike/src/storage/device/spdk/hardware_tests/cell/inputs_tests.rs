@@ -1810,6 +1810,45 @@ fn a_tape_s_invalidate_and_replace_rows_read_loaded_keys_under_a_composition_and
 }
 
 #[test]
+fn a_tape_s_invalidate_or_replace_row_is_refused_where_the_composition_states_its_share_as_0() {
+    let mixed = |text: String| text.replacen("\"weights\":[0,1]", "\"weights\":[1,1]", 1);
+    let load = [1, 0, 1, 1, 1, 1, 1, 1];
+    let gets = |at: u64| ("get", at % 8, load[(at % 8) as usize], 1);
+    let read: Vec<(&str, u64, usize, u64)> = (0..9).map(gets).collect();
+    let mut open = read.clone();
+    (open[2], open[5]) = (("invalidate", 1, 0, 1), ("replace", 2, 1, 7));
+    let sized = |text: String, open: &[(&str, u64, usize, u64)]| {
+        let workload = Workload::parse(mixed(text).as_bytes()).unwrap();
+        let plan = workload.plan("made-run-1", 1 << 30, u64::MAX);
+        workload.sized(&plan, &mutated(&load, open)).map(drop)
+    };
+    assert_eq!(sized(composed(COMPOSITION), &open), Ok(()));
+    let invalidate = "the tape: open row 2 is an invalidate, and composition.invalidate_share is 0";
+    let replace = "the tape: open row 5 is a replace, and composition.replace_share is 0";
+    for zero in ["0", "0.000"] {
+        let unshared = member(
+            "\"invalidate_share\":0.01",
+            &format!("\"invalidate_share\":{zero}"),
+        );
+        assert_eq!(sized(unshared, &open), Err(invalidate.to_owned()), "{zero}");
+        let unshared = member(
+            "\"replace_share\":0.125",
+            &format!("\"replace_share\":{zero}"),
+        );
+        assert_eq!(sized(unshared, &open), Err(replace.to_owned()), "{zero}");
+    }
+    let neither = COMPOSITION
+        .replacen("\"invalidate_share\":0.01", "\"invalidate_share\":0", 1)
+        .replacen("\"replace_share\":0.125", "\"replace_share\":0", 1);
+    assert_eq!(sized(composed(&neither), &open), Err(invalidate.to_owned()));
+    assert_eq!(
+        sized(composed(&neither), &read),
+        Ok(()),
+        "a tape of gets alone stands under two shares of 0"
+    );
+}
+
+#[test]
 fn a_composition_holds_the_population_by_its_mean_charge_and_admits_a_tape_that_charges_more_than_the_payload()
  {
     let full = |population: u64, composition: Option<(u64, u64)>| {

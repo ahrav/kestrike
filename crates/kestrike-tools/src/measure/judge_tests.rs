@@ -909,21 +909,27 @@ fn a_line_clamps_its_bounds_around_its_value_and_prints_each_unit() {
     );
 }
 
-fn composed_workload() -> Workload {
+fn shared_workload(invalidate: &str, replace: &str) -> Workload {
     let text = std::str::from_utf8(WORKLOAD).expect("the made workload is UTF-8");
     let seeds = "\"seeds\": [6, 5]";
     assert_eq!(text.matches(seeds).count(), 1);
-    let member = r#""composition": {"retired_units": 531, "invalidate_share": 0.01, "replace_share": 0.01, "attach_budget_bytes": 536870912}"#;
+    let member = format!(
+        r#""composition": {{"retired_units": 531, "invalidate_share": {invalidate}, "replace_share": {replace}, "attach_budget_bytes": 536870912}}"#
+    );
     let composed = text.replace(seeds, &format!("{member}, {seeds}"));
     Workload::read(composed.as_bytes()).expect("the made workload with a composition reads")
 }
 
-fn composed() -> (Workload, Made) {
-    let (plain, composed) = (workload(), composed_workload());
+fn shared(invalidate: &str, replace: &str) -> (Workload, Made) {
+    let (plain, composed) = (workload(), shared_workload(invalidate, replace));
     let mut made = made();
     assert_eq!(made.header.matches(plain.sha256()).count(), 1);
     made.header = made.header.replace(plain.sha256(), composed.sha256());
     (composed, made)
+}
+
+fn composed() -> (Workload, Made) {
+    shared("0.01", "0.01")
 }
 
 fn judged(workload: &Workload, made: &Made) -> Result<Verdict, Refusal> {
@@ -1706,7 +1712,7 @@ fn a_hit_behind_an_acknowledged_replace_of_its_key_in_the_restart_is_no_recovere
     for word in ["invalidate", "replace"] {
         for outcome in ["acked", "refused", "error"] {
             made.rows(1)
-                .push(row(3_000_100, 3_200_000, word, 900, LARGE, outcome));
+                .push(row(3_000_100, 3_200_000, word, 1, LARGE, outcome));
         }
     }
     assert_eq!(
@@ -1746,7 +1752,7 @@ fn a_mutation_row_under_a_workload_with_no_composition_is_refused_with_its_line(
     for (phase, word) in [(1, "invalidate"), (3, "replace")] {
         let mut made = made();
         let at = match phase {
-            1 => row(3_000_100, 3_200_000, word, 900, LARGE, "acked"),
+            1 => row(3_000_100, 3_200_000, word, 1, LARGE, "acked"),
             _ => row(7_000_100, 7_299_999, word, 3, LARGE, "acked"),
         };
         made.rows(phase).push(at.clone());
@@ -1786,7 +1792,7 @@ fn a_composed_samples_file_of_two_units_gives_no_first_recovered_hit_line_and_sa
         (stands, noted)
     };
     made.rows(3)
-        .push(row(7_000_100, 7_050_000, "replace", 9, LARGE, "acked"));
+        .push(row(7_000_100, 7_050_000, "replace", 7, LARGE, "acked"));
     assert_eq!(unit(&made), (true, false), "one unit keeps its line");
     let second: Vec<String> = made.phases[0].1.clone();
     made.rows(0).extend(second);
@@ -1813,4 +1819,59 @@ fn a_composed_samples_file_of_two_units_gives_no_first_recovered_hit_line_and_sa
         stands,
         "a file of a workload with no composition keeps its line"
     );
+}
+
+#[test]
+fn a_mutation_row_under_a_composition_is_held_to_a_share_above_0_and_to_a_loaded_key_at_its_bytes()
+{
+    let at = |word: &str, key: u64, bytes: u64| match word {
+        "invalidate" => (1, row(3_000_100, 3_200_000, word, key, bytes, "acked")),
+        _ => (3, row(7_000_100, 7_299_999, word, key, bytes, "refused")),
+    };
+    let refusal = |(workload, mut made): (Workload, Made), (phase, row): (usize, String)| {
+        made.rows(phase).push(row.clone());
+        let text = made.text();
+        let line = 1 + text.lines().position(|line| line == row).expect("the row");
+        let refused = judged(&workload, &made)
+            .map(drop)
+            .map_err(|refused| refused.to_string());
+        (line, refused)
+    };
+    for word in ["invalidate", "replace"] {
+        let article = match word {
+            "invalidate" => "an invalidate",
+            _ => "a replace",
+        };
+        let (_, admitted) = refusal(composed(), at(word, 3, LARGE));
+        assert_eq!(admitted, Ok(()), "{word} of a loaded key at its bytes");
+        for zero in ["0", "0.000"] {
+            let unshared = match word {
+                "invalidate" => shared(zero, "0.01"),
+                _ => shared("0.01", zero),
+            };
+            let (line, refused) = refusal(unshared, at(word, 3, LARGE));
+            let named = format!(
+                "line {line} holds {article}, and the workload's composition states {word}_share as 0"
+            );
+            assert_eq!(refused, Err(named), "{word} under a share of {zero}");
+            let other = match word {
+                "invalidate" => shared("0.01", zero),
+                _ => shared(zero, "0.01"),
+            };
+            let (_, admitted) = refusal(other, at(word, 3, LARGE));
+            assert_eq!(
+                admitted,
+                Ok(()),
+                "{word} under the other word's share of {zero}"
+            );
+        }
+        for (key, bytes) in [(900, LARGE), (8, LARGE), (3, 4096)] {
+            let (line, refused) = refusal(composed(), at(word, key, bytes));
+            let named = format!(
+                "line {line} holds {article} of key {key} at {bytes} bytes, and phase load holds no \
+                 acknowledged fill of that key at those bytes below population_objects"
+            );
+            assert_eq!(refused, Err(named), "{word} of key {key} at {bytes} bytes");
+        }
+    }
 }

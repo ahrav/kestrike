@@ -339,3 +339,30 @@ fn an_invalidate_or_a_replace_outside_the_open_section_or_at_another_version_is_
         assert!(refusal(&refused).ends_with(": a row"), "{refused}");
     }
 }
+
+#[test]
+fn a_replace_at_or_below_an_earlier_replace_of_its_key_in_the_open_section_is_refused() {
+    let first = "[666666,\"replace\",2,0,6]\n";
+    let second = "[1833333,\"replace\",2,0,13]\n";
+    for row in [first, second] {
+        assert_eq!(COMPOSED_TAPE.matches(row).count(), 1, "{row}");
+    }
+    let at = |version: u64| {
+        let row = format!("[1833333,\"replace\",2,0,{version}]\n");
+        COMPOSED_TAPE.replacen(second, &row, 1)
+    };
+    assert!(Tape::parse(&at(7)).is_ok(), "version 7 behind version 6");
+    for version in [2, 5, 6] {
+        let refused = format!(
+            "line 23: a replace of key 2 at version {version} behind its replace at version 6"
+        );
+        assert_eq!(refusal(&at(version)), refused);
+    }
+    let other = "[2833333,\"replace\",1,1,19]\n";
+    assert_eq!(COMPOSED_TAPE.matches(other).count(), 1);
+    let lower = COMPOSED_TAPE.replacen(other, "[2833333,\"replace\",1,1,2]\n", 1);
+    assert!(
+        Tape::parse(&lower).is_ok(),
+        "key 1's first replace stands below the other keys' versions"
+    );
+}

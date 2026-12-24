@@ -171,7 +171,14 @@ pub enum Refusal {
     Absent(PhaseName),
     Rows { measure: &'static str, count: usize },
     Mismatched { phase: PhaseName, count: usize },
-    Mutation { line: usize, op: Op },
+    Mutation { line: usize, op: Op, unmet: Unmet },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unmet {
+    Composition,
+    Share,
+    Loaded { key: u64, bytes: u64 },
 }
 
 impl fmt::Display for Refusal {
@@ -188,15 +195,28 @@ impl fmt::Display for Refusal {
                     "{measure} counts {count} rows, above the limit of one measure"
                 )
             }
-            Refusal::Mutation { line, op } => {
-                let word = match op {
-                    Op::Invalidate => "an invalidate",
-                    _ => "a replace",
+            Refusal::Mutation { line, op, unmet } => {
+                let (word, article) = match op {
+                    Op::Invalidate => ("invalidate", "an invalidate"),
+                    _ => ("replace", "a replace"),
                 };
-                write!(
-                    f,
-                    "line {line} holds {word}, and the workload holds no composition"
-                )
+                match unmet {
+                    Unmet::Composition => write!(
+                        f,
+                        "line {line} holds {article}, and the workload holds no composition"
+                    ),
+                    Unmet::Share => write!(
+                        f,
+                        "line {line} holds {article}, and the workload's composition states \
+                         {word}_share as 0"
+                    ),
+                    Unmet::Loaded { key, bytes } => write!(
+                        f,
+                        "line {line} holds {article} of key {key} at {bytes} bytes, and phase load \
+                         holds no acknowledged fill of that key at those bytes below \
+                         population_objects"
+                    ),
+                }
             }
             Refusal::Mismatched { phase, count } => {
                 write!(
@@ -227,19 +247,7 @@ fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verd
     if !workload.seeds().contains(&header.seed()) {
         return Err(Refusal::Seed);
     }
-    if workload.composition().is_none() {
-        let mut line = 1;
-        for phase in samples.phases() {
-            line += 1;
-            for row in phase.rows() {
-                line += 1;
-                if matches!(row.op(), Op::Invalidate | Op::Replace) {
-                    return Err(Refusal::Mutation { line, op: row.op() });
-                }
-            }
-            line += 1;
-        }
-    }
+    mutations(workload, samples)?;
     for phase in samples.phases() {
         let mismatched = |row: &&Row| row.outcome() == Outcome::Mismatched;
         let count = gets(phase).filter(mismatched).count();
@@ -317,6 +325,41 @@ fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verd
         gets: phases.iter().map(|phase| Gets::of(phase)).collect(),
         notes: tally.notes,
     })
+}
+
+fn mutations(workload: &Workload, samples: &Samples) -> Result<(), Refusal> {
+    let population = workload.population_objects();
+    let mut loaded: Option<HashMap<u64, u64>> = None;
+    let mut line = 1;
+    for phase in samples.phases() {
+        line += 1;
+        for row in phase.rows() {
+            line += 1;
+            let op = row.op();
+            let refuse = |unmet| Err(Refusal::Mutation { line, op, unmet });
+            let share = match (op, workload.composition()) {
+                (Op::Get | Op::Fill, _) => continue,
+                (_, None) => return refuse(Unmet::Composition),
+                (Op::Invalidate, Some(composition)) => composition.invalidate_share(),
+                (Op::Replace, Some(composition)) => composition.replace_share(),
+            };
+            if share.numerator() == 0 {
+                return refuse(Unmet::Share);
+            }
+            let loaded = loaded.get_or_insert_with(|| {
+                let load = samples.phase(PhaseName::Load);
+                let fills = load.into_iter().flat_map(acked);
+                let fills = fills.filter(|fill| fill.key() < population);
+                fills.map(|fill| (fill.key(), fill.bytes())).collect()
+            });
+            let (key, bytes) = (row.key(), row.bytes());
+            if loaded.get(&key) != Some(&bytes) {
+                return refuse(Unmet::Loaded { key, bytes });
+            }
+        }
+        line += 1;
+    }
+    Ok(())
 }
 
 fn acknowledged(restart: &Phase, span_end: u128, population: u64) -> HashMap<u64, u64> {
