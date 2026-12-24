@@ -1028,6 +1028,7 @@ fn pruned(runs: &Path) -> io::Result<()> {
 /// reads. A record states its `merge` as an object or `null`.
 #[derive(Deserialize)]
 struct Closed {
+    run: u64,
     ended: u64,
     ending: String,
     failed: u64,
@@ -1061,7 +1062,11 @@ fn summary(runs: &Path, number: u64) -> Value {
         Err(error) => Err(error.to_string()),
     };
     let closed = match closed {
-        Ok(closed) => closed,
+        Ok(closed) if closed.run == number => closed,
+        Ok(closed) => {
+            let reason = format!("the record names run {}", closed.run);
+            return json!({"run": number, "record": "unread", "reason": reason});
+        }
         Err(reason) => return json!({"run": number, "record": "unread", "reason": reason}),
     };
     let mut keys: BTreeMap<String, (u64, Option<String>)> = BTreeMap::new();

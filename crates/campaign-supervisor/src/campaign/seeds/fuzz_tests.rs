@@ -1175,12 +1175,12 @@ fn the_status_lists_each_kept_run_by_its_record() {
     };
     write(
         "3",
-        r#"{"ended": 30, "ending": "deadline", "failed": 0, "merge": {"adopted": true},
+        r#"{"run": 3, "ended": 30, "ending": "deadline", "failed": 0, "merge": {"adopted": true},
             "workers": [{"key": null, "rerun": null}], "seconds": 60}"#,
     );
     write(
         "4",
-        r#"{"ended": 40, "ending": "failed workers", "failed": 4, "merge": null,
+        r#"{"run": 4, "ended": 40, "ending": "failed workers", "failed": 4, "merge": null,
             "workers": [{"key": "b", "rerun": null}, {"key": "a", "rerun": null},
                         {"key": null, "rerun": null}, {"key": "b", "rerun": "unreproduced"},
                         {"key": "b", "rerun": null}]}"#,
@@ -1188,15 +1188,21 @@ fn the_status_lists_each_kept_run_by_its_record() {
     std::fs::create_dir(runs.join("5")).unwrap();
     write(
         "6",
-        r#"{"ended": "x", "ending": "deadline", "failed": 0, "workers": []}"#,
+        r#"{"run": 6, "ended": "x", "ending": "deadline", "failed": 0, "workers": []}"#,
     );
-    write("7", r#"{"ended": 70, "ending": "deadline", "workers": []}"#);
+    write(
+        "7",
+        r#"{"run": 7, "ended": 70, "ending": "deadline", "workers": []}"#,
+    );
     std::fs::create_dir_all(runs.join("8/run.json")).unwrap();
     write(
         "9",
-        r#"{"ended": 90, "ending": "deadline", "failed": 0, "merge": {"adopted": false},
+        r#"{"run": 9, "ended": 90, "ending": "deadline", "failed": 0, "merge": {"adopted": false},
                    "workers": []}"#,
     );
+    let whole = r#""ended": 1, "ending": "deadline", "failed": 0, "merge": null, "workers": []"#;
+    write("11", &format!(r#"{{"run": 12, {whole}}}"#));
+    write("12", &format!("{{{whole}}}"));
     for other in ["x", "07", "+1"] {
         write(other, "{}");
     }
@@ -1231,7 +1237,9 @@ fn the_status_lists_each_kept_run_by_its_record() {
         json!({"run": 9, "ended": 90, "ending": "deadline", "failed": 0, "merge": false,
                "keys": {}})
     );
-    assert_eq!(listed.len(), 7);
+    unread(&listed[7], 11, "the record names run 12");
+    unread(&listed[8], 12, "missing field `run`");
+    assert_eq!(listed.len(), 9);
     assert_eq!(snapshot(&root), before);
 }
 
@@ -1255,6 +1263,8 @@ fn a_run_record_that_lacks_a_member_reads_unread() {
     for (number, record) in [&whole].into_iter().chain(&lacking).enumerate() {
         let run = runs.join(number.to_string());
         std::fs::create_dir(&run).unwrap();
+        let mut record = record.clone();
+        record["run"] = json!(number);
         std::fs::write(run.join("run.json"), record.to_string()).unwrap();
     }
     let status = status(&root).unwrap().unwrap();
