@@ -47,8 +47,10 @@ use super::reading::{
     refusal, replay, replay_within, replayed, standing, standing_within, timed,
 };
 use super::sizing;
-use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
+use crate::bind::authority_tests::{Setup, marker_path, owner_records, owner_setup};
+use crate::failover::record::LocalRecord;
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, ROOT_UNITS, VolumeRecord};
+use crate::failover::restart::{Local, LocalSource};
 use crate::storage::device::identify_fixture;
 use crate::storage::device::sim::{Fault as DeviceFault, QuiesceMode, SimControl, Unwind};
 use crate::storage::owner_fixture::TestPlatform;
@@ -8754,15 +8756,22 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
         std::fs::remove_file(dir.join(record_name("open", 1))).unwrap();
         // At `activation-write`, the unit remains parked before its tenure writes the retained-refusal
         // marker. When the case's park returns, the tenure adds the refused open record and that marker.
-        let retained = |entries: &[String]| {
-            let refusal = |entry: &String| entry.starts_with("authority-refused-");
-            entries.iter().any(refusal)
-        };
-        assert!(!retained(&at_park.entries), "{name}: at the park");
-        for entry in entries_of(&dir) {
-            if retained(std::slice::from_ref(&entry)) {
-                std::fs::remove_file(dir.join(&entry)).unwrap();
-            }
+        let refusal = |entry: &String| entry.starts_with("authority-refused-");
+        assert!(!at_park.entries.iter().any(refusal), "{name}: at the park");
+        if instant == Instant::ActivationWrite {
+            let stood = owner_records(&setup);
+            let records = Records {
+                host: stood.host,
+                metadata: stood.metadata,
+            };
+            assert_eq!(
+                LocalSource::local(&local_records(&setup.lock, &records)),
+                Err(Local::Retained),
+                "the commands' local source over the marker of the returned tenure's refusal"
+            );
+            let stored = std::fs::read(dir.join("authority")).unwrap();
+            let record = LocalRecord::decode(&stored).unwrap();
+            std::fs::remove_file(marker_path(&setup, &record)).unwrap();
         }
         assert_eq!(entries_of(&dir), at_park.entries, "{name}: behind the park");
         restarted(&dir);

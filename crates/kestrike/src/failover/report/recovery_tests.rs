@@ -287,7 +287,6 @@ fn fresh_refusals_read_their_check_store_class_and_next_step() {
         "Acquire",
         "Report",
         "NotSole",
-        "Hold",
         "Write",
         "Read",
         "Activation",
@@ -296,7 +295,6 @@ fn fresh_refusals_read_their_check_store_class_and_next_step() {
         "Fencing",
         "Fence",
         "UnresolvedPage",
-        "Release",
         "Retention",
     ];
     let target = Target::of(&shard_record(0));

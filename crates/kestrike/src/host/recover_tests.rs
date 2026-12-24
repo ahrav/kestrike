@@ -1750,26 +1750,6 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
     // A retirement request comes first, before any wrapper is followed, including a retention that failed after an
     // unknown bump.
     let own = Target { attempts: 1, ..at };
-    let retiring = [
-        fresh::Check::Register(crate::failover::restart::Failed(None)),
-        wrapped(fresh::Check::Bump(StoreError::Unknown)),
-        wrapped(fresh::Check::Fence(malformed)),
-    ];
-    for check in retiring {
-        let refused = fresh::Refused {
-            check: check.clone(),
-            flip: Some(own),
-        };
-        let target = refused
-            .retirement(volume)
-            .expect("a retirement request")
-            .target;
-        assert_eq!(
-            fresh_exit(&refused, volume),
-            Exit::Retire(target),
-            "{check:?}"
-        );
-    }
     let late = [
         fresh::Check::Write(crate::failover::restart::Failed(None)),
         fresh::Check::Confirm(StoreError::Refused(
@@ -1777,19 +1757,20 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         )),
         fresh::Check::Named,
     ];
-    for check in late {
-        let exit = |check: fresh::Check| {
-            let refused = fresh::Refused {
-                check,
-                flip: Some(own),
-            };
-            fresh_exit(&refused, volume)
+    let retiring = [
+        fresh::Check::Register(crate::failover::restart::Failed(None)),
+        wrapped(fresh::Check::Bump(StoreError::Unknown)),
+        wrapped(fresh::Check::Fence(malformed)),
+    ]
+    .into_iter()
+    .chain(late.iter().cloned())
+    .chain(late.iter().cloned().map(wrapped));
+    for check in retiring {
+        let refused = fresh::Refused {
+            check: check.clone(),
+            flip: Some(own),
         };
-        assert_eq!(
-            (exit(wrapped(check.clone())), exit(check.clone())),
-            (Exit::Retire(own), Exit::Retire(own)),
-            "{check:?}: a failed retention takes the exit of the refusal it wraps"
-        );
+        assert_eq!(fresh_exit(&refused, volume), Exit::Retire(own), "{check:?}");
     }
     let fresh_parks = [
         fresh::Check::Fence(malformed),

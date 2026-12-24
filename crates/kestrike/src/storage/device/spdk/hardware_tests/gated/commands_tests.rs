@@ -294,11 +294,6 @@ pub(super) fn judge(
     judge_behind(dir, Some(call), open, (false, event))
 }
 
-/// The cell's judgment of the refused open `open`, behind which no owner answers.
-pub(super) fn judge_refused(dir: &std::path::Path, open: &Opening, event: (Event, Arm)) -> Judged {
-    judge_behind(dir, None, open, (false, event))
-}
-
 fn judge_behind(
     dir: &std::path::Path,
     call: Option<&mut dyn Call>,

@@ -65,7 +65,7 @@ impl Setup {
     }
     /// Assigning the lock of `root` to `self.lock` drops the setup's lock before `OwnerLock::acquire(&self.state)`
     /// runs.
-    fn relock(&mut self) {
+    pub(crate) fn relock(&mut self) {
         self.lock = OwnerLock::acquire(&self.root).unwrap();
         self.lock = OwnerLock::acquire(&self.state).unwrap();
     }
@@ -1282,8 +1282,13 @@ fn a_refusal_marker_that_cannot_be_written_reports_the_retention_and_removes_the
         let log = Log::default();
         let mut card = Card::new(&log);
         card.fail = Some("write");
+        let landed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
+        let mut outcomes = vec![(step, Scripted::Pass), (step, Scripted::Errno(libc::EIO))];
+        if landed {
+            outcomes.push((step, Scripted::Errno(libc::EIO)));
+        }
         SCRIPT.set(Some(Script {
-            outcomes: vec![(step, Scripted::Pass), (step, Scripted::Errno(libc::EIO))],
+            outcomes,
             reached: vec![],
             observe: Box::new(|_| {}),
         }));
@@ -1344,7 +1349,6 @@ fn a_refusal_marker_that_cannot_be_written_reports_the_retention_and_removes_the
             .unwrap();
         assert_eq!(current.value().attempts, 1);
         drop(local);
-        let landed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
         assert_eq!(
             marker_path(&setup, &tests::local_record()).exists(),
             landed,
@@ -1357,6 +1361,178 @@ fn a_refusal_marker_that_cannot_be_written_reports_the_retention_and_removes_the
         } else {
             assert!(rerun.is_ok(), "{step:?}: {rerun:?}");
         }
+    }
+}
+
+/// What a fresh run whose activation write fails leaves under the scripted record steps, and what the restart
+/// behind it returns.
+struct MarkerFault {
+    refused: crate::failover::fresh::Refused,
+    failed: Vec<RecordStep>,
+    renames: usize,
+    record: bool,
+    marker: bool,
+    restarted: Option<(
+        crate::failover::restart::Check,
+        Option<crate::failover::retire::Target>,
+    )>,
+    restart_commands: usize,
+    attempts: u32,
+}
+
+fn marker_fault(outcomes: Vec<(RecordStep, Scripted)>) -> MarkerFault {
+    use crate::failover::fresh::Refusals;
+    use crate::failover::fresh::tests::{self, Card, Log};
+    use crate::failover::restart::LocalSource;
+    use crate::storage::store_tests::{client, shard};
+    let setup = owner_setup();
+    let store = tests::store(tests::shard_record(0), tests::volume_record());
+    let log = Log::default();
+    let mut card = Card::new(&log);
+    card.fail = Some("write");
+    SCRIPT.set(Some(Script {
+        outcomes,
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let local = &mut owner_records(&setup);
+    let refused = tests::fresh_of(shard(), tests::holder())
+        .run(
+            &mut client(&store),
+            &mut tests::plane(),
+            local,
+            &mut card,
+            &mut Refusals::default(),
+        )
+        .unwrap_err();
+    let script = SCRIPT.take().unwrap();
+    let record = local.local() != Err(crate::failover::restart::Local::Absent);
+    let before = log.borrow().len();
+    let restarted = crate::failover::restart::tests::restart_of(shard(), tests::holder())
+        .run(&mut client(&store), local, &mut card)
+        .map(drop)
+        .err();
+    MarkerFault {
+        refused,
+        failed: (script.reached.iter())
+            .filter(|(_, outcome)| matches!(outcome, Some(Scripted::Errno(_))))
+            .map(|(step, _)| *step)
+            .collect(),
+        renames: (script.reached.iter())
+            .filter(|(step, _)| *step == RecordStep::Rename)
+            .count(),
+        record,
+        marker: marker_path(&setup, &tests::local_record()).exists(),
+        restarted: restarted.map(|refused| (refused.check, refused.flip)),
+        restart_commands: log.borrow().len() - before,
+        attempts: tests::shard_now(&store).attempts,
+    }
+}
+
+#[test]
+fn a_marker_that_landed_ahead_of_a_failed_directory_step_is_written_once_more() {
+    use crate::failover::fresh::{Check, tests};
+    use crate::failover::restart::{self, Failed, Local};
+    let bumped = crate::failover::retire::Target {
+        attempts: 1,
+        ..crate::failover::retire::Target::of(&tests::shard_record(0))
+    };
+    for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+        let fault = marker_fault(vec![
+            (step, Scripted::Pass),
+            (step, Scripted::Errno(libc::EIO)),
+        ]);
+        assert_eq!(
+            (fault.refused.check, fault.refused.flip),
+            (Check::Write(Failed(None)), Some(bumped)),
+            "{step:?}"
+        );
+        assert_eq!(
+            (fault.failed, fault.renames, fault.record, fault.marker),
+            (vec![step], 3, true, true),
+            "{step:?}: the local record's rename, the marker's and the marker's second"
+        );
+        assert_eq!(
+            (fault.restarted, fault.restart_commands, fault.attempts),
+            (
+                Some((restart::Check::Local(Local::Retained), Some(bumped))),
+                0,
+                1
+            ),
+            "{step:?}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_retention_reads_by_the_step_its_marker_write_and_its_removal_failed_at() {
+    use crate::failover::fresh::{Check, tests};
+    use crate::failover::restart::{self, Failed, Local};
+    use RecordStep::{Create, DirectoryOpen, DirectorySync, Unlink};
+    let bumped = crate::failover::retire::Target {
+        attempts: 1,
+        ..crate::failover::retire::Target::of(&tests::shard_record(0))
+    };
+    let io = Scripted::Errno(libc::EIO);
+    let rows = [
+        (
+            "the marker landed, its second write failed and the unlink failed",
+            vec![
+                (DirectorySync, Scripted::Pass),
+                (DirectorySync, io),
+                (DirectorySync, io),
+                (Unlink, io),
+            ],
+            (true, true),
+            (restart::Check::Local(Local::Retained), Some(bumped)),
+        ),
+        (
+            "no marker landed and the removal's directory open failed behind its unlink",
+            vec![
+                (Create, Scripted::Pass),
+                (Create, io),
+                (DirectoryOpen, Scripted::Pass),
+                (DirectoryOpen, io),
+            ],
+            (false, false),
+            (restart::Check::Local(Local::Absent), None),
+        ),
+        (
+            "no marker landed and the removal's directory sync failed behind its unlink",
+            vec![
+                (Create, Scripted::Pass),
+                (Create, io),
+                (DirectorySync, Scripted::Pass),
+                (DirectorySync, io),
+            ],
+            (false, false),
+            (restart::Check::Local(Local::Absent), None),
+        ),
+    ];
+    for (name, outcomes, stands, restarted) in rows {
+        let scripted: Vec<RecordStep> = (outcomes.iter())
+            .filter(|(_, outcome)| *outcome == io)
+            .map(|(step, _)| *step)
+            .collect();
+        let fault = marker_fault(outcomes);
+        assert_eq!(
+            (fault.refused.check, fault.refused.flip),
+            (
+                Check::Retention {
+                    original: Box::new(Check::Write(Failed(None))),
+                    error: AdmissionError::DurableWrite,
+                },
+                Some(bumped)
+            ),
+            "{name}"
+        );
+        assert_eq!(fault.failed, scripted, "{name}");
+        assert_eq!((fault.record, fault.marker), stands, "{name}");
+        assert_eq!(
+            (fault.restarted, fault.restart_commands, fault.attempts),
+            (Some(restarted), 0, 1),
+            "{name}"
+        );
     }
 }
 
@@ -1430,6 +1606,15 @@ fn a_failed_retention_whose_removal_also_fails_keeps_the_local_record_and_the_re
         ),
         (false, Ok(tests::local_record()))
     );
+    let request = refused.retirement(tests::holder().volume).unwrap();
+    let read = |store: &crate::storage::store::sim::Shared| {
+        let record = client(store).read::<ShardRecord>(Key::Shard(shard()));
+        *record.unwrap().value()
+    };
+    assert!(
+        request.admit(&read(&store)).is_ok(),
+        "at E = 1 the record admits the request"
+    );
     card.fail = None;
     log.borrow_mut().clear();
     let restarted = restart::tests::restart_of(shard(), tests::holder())
@@ -1445,6 +1630,11 @@ fn a_failed_retention_whose_removal_also_fails_keeps_the_local_record_and_the_re
     assert_eq!(
         (current.value().attempts, restarted.session().epoch().get()),
         (2, 4)
+    );
+    assert_eq!(
+        request.admit(current.value()),
+        Err(crate::failover::retire::Stale::Target),
+        "behind the restart's bump the returned request reads stale"
     );
 }
 
@@ -2032,7 +2222,7 @@ fn reached(run: impl FnOnce()) -> Vec<RecordStep> {
 }
 
 /// The durable replacement's steps, which a write of the local record takes.
-const WRITE: [RecordStep; 7] = [
+pub(super) const WRITE: [RecordStep; 7] = [
     RecordStep::Create,
     RecordStep::Write,
     RecordStep::FileSync,
@@ -6412,8 +6602,7 @@ impl StandIn {
 /// The lock's record reads, writes and removals act in the directory the lock holds. Each row re-points the state
 /// path at a stand-in once the directory check has passed and ahead of the act. A retention writes its marker in
 /// the locked directory and leaves the stand-in empty, so a restart on the restored path reads the attachment as
-/// retained. A release removes the locked directory's marker and leaves the stand-in's entry, a marker of the same
-/// name or none. A read of the local record returns the locked directory's record, not the stand-in's.
+/// retained. A local record read returns the locked directory's record.
 #[test]
 fn a_state_path_re_pointed_behind_the_directory_check_leaves_each_record_act_in_the_locked_directory()
  {
@@ -6534,8 +6723,7 @@ fn a_state_path_re_pointed_behind_the_directory_check_leaves_the_hold_s_acts_in_
 /// A removal counts an absent record as removed only behind a sync of the locked directory, and an open or sync
 /// of that directory that fails refuses with `DurableWrite` whatever its errno. The retention rows fail the
 /// directory check through the directory's mode, so the retention's own error is `StateDirectory` and the cleanup's
-/// is `DurableWrite`. A release whose marker is absent and whose sync fails records the marker again, as a release
-/// that fails behind its unlink does.
+/// is `DurableWrite`.
 #[test]
 fn a_removal_counts_an_absent_record_as_removed_only_behind_a_sync_of_the_locked_directory() {
     use crate::failover::fresh::LocalRecords;

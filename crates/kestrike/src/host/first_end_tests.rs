@@ -1,6 +1,6 @@
 //! The host restarts after the first process exits during the activation write of a fresh acquisition.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -24,7 +24,7 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::{Failed, LocalSource};
 use crate::failover::retire::Target;
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
-use crate::storage::activation::{Activation, RECORD_LEN};
+use crate::storage::activation::RECORD_LEN;
 use crate::storage::device::Operation;
 use crate::storage::device::sim::{Captured, Fault, Media, media};
 use crate::storage::gate_fixture::{Control, arena_with};
@@ -38,23 +38,26 @@ use crate::storage::{DeviceStatus, Fenced, IO_UNIT, MetadataOutcome};
 struct Exited;
 
 /// `Exiting` unwinds with [`Exited`] when the wrapped device's activation write fails.
-struct Exiting<'f, F>(&'f mut F);
+struct Exiting<'f, F> {
+    device: &'f mut F,
+    activation: &'f Cell<Option<(u64, [u8; RECORD_LEN])>>,
+}
 
 impl<F: fresh::Device> fresh::Device for Exiting<'_, F> {
     fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
-        self.0.set_host_id(exhid)
+        self.device.set_host_id(exhid)
     }
 
     fn register(&mut self, own: Pair) -> Result<(), Failed> {
-        self.0.register(own)
+        self.device.register(own)
     }
 
     fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
-        self.0.acquire(own)
+        self.device.acquire(own)
     }
 
     fn report(&mut self) -> Result<Vec<u8>, Failed> {
-        self.0.report()
+        self.device.report()
     }
 
     fn write(
@@ -63,14 +66,15 @@ impl<F: fresh::Device> fresh::Device for Exiting<'_, F> {
         unit: u64,
         bytes: &[u8; RECORD_LEN],
     ) -> Result<(), Failed> {
-        match self.0.write(fenced, unit, bytes) {
+        self.activation.set(Some((unit, *bytes)));
+        match self.device.write(fenced, unit, bytes) {
             Ok(()) => Ok(()),
             Err(_) => resume_unwind(Box::new(Exited)),
         }
     }
 
     fn read(&mut self, fenced: &Fenced, unit: u64) -> Result<Vec<u8>, Failed> {
-        self.0.read(fenced, unit)
+        self.device.read(fenced, unit)
     }
 }
 
@@ -83,6 +87,7 @@ struct Volume {
     store: Shared,
     registry: Control,
     media: Media,
+    activation: [u8; RECORD_LEN],
 }
 
 /// `Written` is the state of the activation write when the first process exits.
@@ -97,12 +102,14 @@ enum Written {
 /// Runs the fresh first acquisition to its activation write and exits the process there.
 /// The returned volume holds `E = 1`, the own pair's reservation and one activation write at the device.
 fn first_start(written: Written) -> Volume {
-    let volume = Volume {
+    let mut volume = Volume {
         setup: owner_setup(),
         store: fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record()),
         registry: shared_table(Vec::new()),
         media: media(MEDIA),
+        activation: [0; RECORD_LEN],
     };
+    let submitted = Cell::new(None);
     let own = fresh_tests::own();
     let (disk, control) = host_over(&volume.registry, &volume.media, own);
     let arena = arena_with(16, 9);
@@ -118,7 +125,10 @@ fn first_start(written: Written) -> Volume {
                 &mut client(&volume.store),
                 &mut fresh_tests::plane(),
                 &mut owner_records(&volume.setup),
-                &mut Exiting(&mut fencer),
+                &mut Exiting {
+                    device: &mut fencer,
+                    activation: &submitted,
+                },
                 &mut Refusals::default(),
             )
             .map(drop)
@@ -158,41 +168,34 @@ fn first_start(written: Written) -> Volume {
         (false, Ok(record)),
         "{written:?}: the state directory holds the local record and no marker"
     );
+    let (unit, bytes) = submitted.get().expect("the activation write");
+    assert_eq!(unit, ACTIVATION_UNIT, "{written:?}");
+    volume.activation = bytes;
     volume
 }
 
 /// The writes of the second start that complete with [`FAILING`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Faulting {
+pub(crate) enum Faulting {
     Nothing,
     /// Each write whose range covers the activation unit.
     ActivationUnit,
     EveryWrite,
 }
 
-/// The medium commands the second start's tenure submitted.
+/// The medium commands a tenure submitted.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct Census {
-    /// The first unit of each write, in submission order.
-    written: Vec<u64>,
-    reads: u64,
+pub(crate) struct Census {
+    pub(crate) commands: u64,
+    pub(crate) writes: u64,
     /// Commands whose range covers the activation unit.
-    at_activation_unit: u64,
+    pub(crate) at_activation_unit: u64,
     faulted: u64,
 }
 
-/// Runs the role read, the restart through `recover` and the bring-up over `volume`, then passes `body` the
-/// stage and the census.
-fn second_start<R>(
-    volume: &Volume,
-    faulting: Faulting,
-    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>, &RefCell<Census>) -> R,
-) -> R {
-    let holder = fresh_tests::holder();
-    assert_eq!(
-        role(&mut client(&volume.store), shard(), &holder),
-        Ok(Role::Restart)
-    );
+/// Counts the medium commands of each serving round until [`counted`], completing the writes `faulting` names
+/// with [`FAILING`].
+pub(crate) fn counting(faulting: Faulting) -> Rc<RefCell<Census>> {
     let census = Rc::new(RefCell::new(Census::default()));
     let counted = Rc::clone(&census);
     ROUND_START.with(|observer| {
@@ -211,12 +214,11 @@ fn second_start<R>(
                 };
                 let at_unit = device.start() < (ACTIVATION_UNIT + 1) * unit
                     && device.end() > ACTIVATION_UNIT * unit;
+                let write = operation == Operation::Write;
+                census.commands += 1;
+                census.writes += u64::from(write);
                 census.at_activation_unit += u64::from(at_unit);
-                match operation {
-                    Operation::Write => census.written.push(device.start() / unit),
-                    Operation::Read => census.reads += 1,
-                }
-                let faulted = operation == Operation::Write
+                let faulted = write
                     && match faulting {
                         Faulting::Nothing => false,
                         Faulting::ActivationUnit => at_unit,
@@ -229,6 +231,27 @@ fn second_start<R>(
             control.clear_capture();
         })))
     });
+    census
+}
+
+/// Ends the count [`counting`] began.
+pub(crate) fn counted() {
+    ROUND_START.with(|observer| observer.replace(None));
+}
+
+/// Runs the role read, the restart through `recover` and the bring-up over `volume`, then passes `body` the
+/// stage and the census.
+fn second_start<R>(
+    volume: &Volume,
+    faulting: Faulting,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>, &RefCell<Census>) -> R,
+) -> R {
+    let holder = fresh_tests::holder();
+    assert_eq!(
+        role(&mut client(&volume.store), shard(), &holder),
+        Ok(Role::Restart)
+    );
+    let census = counting(faulting);
     let (store, setup, registry) = (volume.store.clone(), &volume.setup, volume.registry.clone());
     let result = staged_reading_by(
         (volume.registry.clone(), fresh_tests::own(), false),
@@ -260,7 +283,7 @@ fn second_start<R>(
         },
         |staged| body(staged, &census),
     );
-    ROUND_START.with(|observer| observer.replace(None));
+    counted();
     result
 }
 
@@ -349,7 +372,7 @@ fn a_restart_completes_and_serves_after_a_failed_activation_write_whose_process_
             (2, 0, 0),
             "{faulting:?}: the restart bumps to E = 2 and no command names the activation unit"
         );
-        assert!(!census.written.is_empty(), "{faulting:?}: the tenure wrote");
+        assert!(census.writes > 0, "{faulting:?}: the tenure wrote");
     }
 }
 
@@ -372,40 +395,43 @@ fn a_restart_s_first_write_meets_a_fault_of_every_write() {
     );
     assert_eq!(
         (census.faulted, census.at_activation_unit),
-        (census.written.len() as u64, 0)
+        (census.writes, 0)
     );
-    assert!(!census.written.is_empty());
+    assert!(census.writes > 0);
     assert!(volume.media.borrow().iter().all(|byte| *byte == 0));
 }
 
 #[test]
 fn a_late_landing_of_an_outstanding_activation_write_changes_nothing_the_restart_reads() {
-    let volume = first_start(Written::Outstanding);
-    let mut record = [0; RECORD_LEN];
-    Activation::of(
-        fresh_tests::holder().volume,
-        &crate::storage::session_at(3, 2),
-    )
-    .encode(crate::storage::Crc32c::detect(), &mut record);
-    let at = ACTIVATION_UNIT as usize * IO_UNIT;
-    let media = Rc::clone(&volume.media);
-    let landing = move || media.borrow_mut()[at..at + RECORD_LEN].copy_from_slice(&record);
-    let (served, census) = second_start(&volume, Faulting::Nothing, |staged, census| {
-        let stage = staged.unwrap_or_else(|short| panic!("{short:?}"));
-        (
-            serve_one_fill(stage, Some(&landing)),
-            census.borrow().clone(),
-        )
-    });
-    assert_eq!(
-        served,
-        Served {
-            exit: Exit::Stopped,
-            filled: Some(Fetched::Complete),
-            bytes: content(1, 0x5c),
-            unfilled: Some(Fetched::Missing),
+    for ahead_of_the_restart in [true, false] {
+        let volume = first_start(Written::Outstanding);
+        let record = volume.activation;
+        let at = ACTIVATION_UNIT as usize * IO_UNIT;
+        let media = Rc::clone(&volume.media);
+        let landing = move || media.borrow_mut()[at..at + RECORD_LEN].copy_from_slice(&record);
+        if ahead_of_the_restart {
+            landing();
         }
-    );
-    assert_eq!(volume.media.borrow()[at..at + RECORD_LEN], record);
-    assert_eq!(census.at_activation_unit, 0);
+        let serving: Option<&dyn Fn()> = match ahead_of_the_restart {
+            true => None,
+            false => Some(&landing),
+        };
+        let (served, census) = second_start(&volume, Faulting::Nothing, |staged, census| {
+            let stage = staged.unwrap_or_else(|short| panic!("{short:?}"));
+            (serve_one_fill(stage, serving), census.borrow().clone())
+        });
+        assert_eq!(
+            served,
+            Served {
+                exit: Exit::Stopped,
+                filled: Some(Fetched::Complete),
+                bytes: content(1, 0x5c),
+                unfilled: Some(Fetched::Missing),
+            },
+            "ahead of the restart: {ahead_of_the_restart}"
+        );
+        assert!(record.iter().any(|byte| *byte != 0));
+        assert_eq!(volume.media.borrow()[at..at + RECORD_LEN], record);
+        assert_eq!(census.at_activation_unit, 0);
+    }
 }

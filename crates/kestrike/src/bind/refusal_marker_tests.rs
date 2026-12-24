@@ -3,7 +3,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 
 use super::authority::FreshRecords;
-use super::authority_tests::{Setup, marker_path, owner_records, owner_setup};
+use super::authority_tests::{Setup, WRITE, marker_path, owner_records, owner_setup};
 use super::record_step::{RecordStep, SCRIPT, Script};
 use crate::failover::admission::AdmissionError;
 use crate::failover::detect::host::Revalidated;
@@ -67,6 +67,13 @@ impl Life {
         self.trace.borrow_mut().push(name.into());
         true
     }
+
+    fn cut(&self) {
+        if self.left.get() == Some(0) && !self.exited.get() {
+            self.exited.set(true);
+            resume_unwind(Box::new(Exited));
+        }
+    }
 }
 
 fn guarded<T>(run: impl FnOnce() -> T) -> Option<T> {
@@ -82,7 +89,9 @@ enum Answer {
     Unknown,
     Garble,
     Name,
+    NameOutside,
     Depose,
+    Retry(Refusal),
 }
 
 struct Wire {
@@ -90,6 +99,7 @@ struct Wire {
     life: Rc<Life>,
     bump: Option<Refusal>,
     confirm: Option<Answer>,
+    retry: Option<Refusal>,
     shard_writes: usize,
 }
 
@@ -120,13 +130,28 @@ impl Store for Wire {
                     Some(Answer::Refuse(refusal)) => return Outcome::NotCommitted(refusal),
                     Some(Answer::Unknown) => return Outcome::Unknown,
                     Some(Answer::Garble) => raw(&self.inner, |_| vec![0; 3]),
-                    Some(Answer::Name) => raw(&self.inner, |record| named(record).encode()),
+                    Some(Answer::Name) => raw(&self.inner, |record| named(record, 0).encode()),
+                    Some(Answer::NameOutside) => {
+                        let slots = layout_of(&self.inner).slots;
+                        raw(&self.inner, |record| named(record, slots).encode());
+                    }
                     Some(Answer::Depose) => raw(&self.inner, |record| deposed(record).encode()),
+                    Some(Answer::Retry(refusal)) => {
+                        raw(&self.inner, |record| record.encode());
+                        self.retry = Some(refusal);
+                    }
                     None => {}
                 }
             }
+            if self.shard_writes == 3
+                && let Some(refusal) = self.retry.take()
+            {
+                return Outcome::NotCommitted(refusal);
+            }
         }
-        self.inner.write(key, write)
+        let written = self.inner.write(key, write);
+        self.life.cut();
+        written
     }
 
     fn namespace(&self) -> crate::failover::records::Namespace {
@@ -145,10 +170,17 @@ fn raw(store: &Shared, edit: impl FnOnce(ShardRecord) -> Vec<u8>) {
     assert!(matches!(written, Outcome::Committed(_)));
 }
 
-fn named(record: ShardRecord) -> ShardRecord {
+fn layout_of(store: &Shared) -> crate::failover::records::Layout {
+    let volume = client(store)
+        .read::<VolumeRecord>(Key::Volume(holder().volume))
+        .unwrap();
+    volume.value().layout
+}
+
+fn named(record: ShardRecord, slot: u32) -> ShardRecord {
     ShardRecord {
         checkpoint: Some(crate::failover::records::NamedCheckpoint {
-            slot: 0,
+            slot,
             session: (record.generation.get() << 32) | 2,
             capture: 1,
             units: 1,
@@ -410,6 +442,7 @@ struct World {
     setup: Setup,
     store: Shared,
     disk: Disk,
+    log: MemLog,
 }
 
 #[derive(Debug)]
@@ -430,6 +463,39 @@ struct Start {
     marker: Marker,
 }
 
+impl Start {
+    fn exit_behind(effect: &str, occurrence: usize) -> Self {
+        let named = |(_, name): &(usize, &&str)| **name == effect;
+        let (at, _) = (EFFECTS.iter().enumerate().filter(named).nth(occurrence))
+            .unwrap_or_else(|| panic!("no effect {effect} number {occurrence}"));
+        Self {
+            exits: Some(at + 1),
+            ..Self::default()
+        }
+    }
+
+    fn faulty(faults: Faults) -> Self {
+        Self {
+            faults,
+            ..Self::default()
+        }
+    }
+
+    fn failing_write(failed: Failed) -> Self {
+        Self::faulty(Faults {
+            write: Some(failed),
+            ..Faults::default()
+        })
+    }
+
+    fn confirming(answer: Answer) -> Self {
+        Self {
+            confirm: Some(answer),
+            ..Self::default()
+        }
+    }
+}
+
 struct Ran {
     end: End,
     trace: Vec<String>,
@@ -442,19 +508,22 @@ impl World {
             setup: owner_setup(),
             store,
             disk: Disk::default(),
+            log: MemLog::default(),
         }
     }
 
     fn start(&mut self, start: Start) -> Ran {
+        self.setup.relock();
         let life = Life::of(start.exits);
         let wire = Wire {
             inner: self.store.clone(),
             life: life.clone(),
             bump: start.bump,
             confirm: start.confirm,
+            retry: None,
             shard_writes: 0,
         };
-        let mut client = Client::open(wire, MemLog::default()).unwrap();
+        let mut client = Client::open(wire, self.log.clone()).unwrap();
         let read = role(&mut client, shard(), &holder());
         let mut desk = Desk {
             inner: owner_records(&self.setup),
@@ -514,6 +583,15 @@ impl World {
     fn attempts(&self) -> u32 {
         shard_now(&self.store).attempts
     }
+
+    fn staged(&self) -> Vec<String> {
+        let mut names: Vec<String> = (std::fs::read_dir(&self.setup.state).unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        names.sort();
+        names
+    }
 }
 
 fn new_shard() -> Shared {
@@ -571,17 +649,43 @@ const EFFECTS: [&str; 12] = [
     "store page 1",
 ];
 
+type Origin = (&'static str, fn() -> Shared);
+
+const ORIGINS: [Origin; 2] = [
+    ("a new shard", new_shard),
+    ("a flipped shard", flipped_shard),
+];
+
 fn own_target(store: &Shared) -> Target {
     Target::of(&shard_now(store))
+}
+
+fn bumped_target(store: &Shared) -> Target {
+    Target {
+        attempts: 1,
+        ..own_target(store)
+    }
+}
+
+fn locals(trace: &[String]) -> Vec<&str> {
+    trace
+        .iter()
+        .map(String::as_str)
+        .filter(|effect| effect.starts_with("local"))
+        .collect()
+}
+
+fn shard_writes(trace: &[String]) -> usize {
+    trace
+        .iter()
+        .filter(|effect| *effect == "store shard")
+        .count()
 }
 
 #[test]
 fn a_first_acquisition_whose_process_exits_leaves_no_marker_and_the_second_start_follows_the_records()
  {
-    for (kind, shard_of) in [
-        ("a new shard", new_shard as fn() -> Shared),
-        ("a flipped shard", flipped_shard),
-    ] {
+    for (kind, shard_of) in ORIGINS {
         let mut twin = World::over(shard_of());
         let whole = twin.start(Start::default());
         assert!(
@@ -602,17 +706,12 @@ fn a_first_acquisition_whose_process_exits_leaves_no_marker_and_the_second_start
                 ..Start::default()
             });
             assert_eq!(first.trace, EFFECTS[..behind], "{name}");
-            assert_eq!(
-                matches!(first.end, End::Exited),
-                behind < EFFECTS.len(),
-                "{name}: {:?}",
-                first.end
-            );
+            assert!(matches!(first.end, End::Exited), "{name}: {:?}", first.end);
             assert!(!world.marked(), "{name}: no refusal, no marker");
             let second = world.start(Start::default());
             assert_eq!((first.late, second.late), (0, 0), "{name}");
-            match behind {
-                1 | 2 => {
+            match EFFECTS[behind - 1] {
+                "local record" | "store volume" => {
                     assert!(
                         matches!(second.end, End::Activated),
                         "{name}: {:?}",
@@ -620,7 +719,7 @@ fn a_first_acquisition_whose_process_exits_leaves_no_marker_and_the_second_start
                     );
                     assert_eq!(world.attempts(), 1, "{name}");
                 }
-                3..=5 => {
+                "store shard" | "device host id" | "device register" if behind <= 5 => {
                     let End::Restart(refused) = &second.end else {
                         panic!("{name}: {:?}", second.end);
                     };
@@ -649,145 +748,129 @@ fn a_first_acquisition_whose_process_exits_leaves_no_marker_and_the_second_start
     }
 }
 
-fn locals(trace: &[String]) -> Vec<&str> {
-    trace
-        .iter()
-        .map(String::as_str)
-        .filter(|effect| effect.starts_with("local"))
-        .collect()
+type Judge = fn(&Check) -> bool;
+
+fn flipping_rows() -> Vec<(&'static str, Start, Judge, bool, usize)> {
+    let status = Failed(Some(DeviceStatus::Nvme(0x02 << 1)));
+    vec![
+        (
+            "a write with no completion",
+            Start::failing_write(Failed(None)),
+            |check| *check == Check::Write(Failed(None)),
+            true,
+            1,
+        ),
+        (
+            "a write with a status that does not end the tenure",
+            Start::failing_write(status),
+            |check| matches!(check, Check::Write(Failed(Some(_)))),
+            true,
+            1,
+        ),
+        (
+            "a Confirm the store rejects",
+            Start::confirming(Answer::Refuse(Refusal::Rejected)),
+            |check| *check == Check::Confirm(StoreError::Refused(Refusal::Rejected)),
+            true,
+            2,
+        ),
+        (
+            "a Confirm the store denies",
+            Start::confirming(Answer::Refuse(Refusal::Denied)),
+            |check| *check == Check::Confirm(StoreError::Refused(Refusal::Denied)),
+            true,
+            2,
+        ),
+        (
+            "a Confirm whose retry behind a reread the store denies",
+            Start::confirming(Answer::Retry(Refusal::Denied)),
+            |check| *check == Check::Confirm(StoreError::Refused(Refusal::Denied)),
+            true,
+            3,
+        ),
+        (
+            "a Confirm whose reread does not decode",
+            Start::confirming(Answer::Garble),
+            |check| matches!(check, Check::Confirm(StoreError::Codec(_))),
+            false,
+            2,
+        ),
+        (
+            "a Confirm whose reread names a checkpoint",
+            Start::confirming(Answer::Name),
+            |check| *check == Check::Named,
+            true,
+            2,
+        ),
+    ]
 }
 
 #[test]
 fn each_refusal_from_the_activation_write_on_that_requests_a_flip_retains_it_before_the_run_returns()
  {
-    let status = Failed(Some(DeviceStatus::Nvme(0x02 << 1)));
-    let write = |failed| Start {
-        faults: Faults {
-            write: Some(failed),
-            ..Faults::default()
-        },
-        ..Start::default()
-    };
-    let confirm = |answer| Start {
-        confirm: Some(answer),
-        ..Start::default()
-    };
-    type Judge = fn(&Check) -> bool;
-    let rows: Vec<(&str, Start, Judge, bool)> = vec![
-        (
-            "a write with no completion",
-            write(Failed(None)),
-            |check| *check == Check::Write(Failed(None)),
-            true,
-        ),
-        (
-            "a write with a status that does not end the tenure",
-            write(status),
-            |check| matches!(check, Check::Write(Failed(Some(_)))),
-            true,
-        ),
-        (
-            "a Confirm the store rejects",
-            confirm(Answer::Refuse(Refusal::Rejected)),
-            |check| *check == Check::Confirm(StoreError::Refused(Refusal::Rejected)),
-            true,
-        ),
-        (
-            "a Confirm the store denies",
-            confirm(Answer::Refuse(Refusal::Denied)),
-            |check| *check == Check::Confirm(StoreError::Refused(Refusal::Denied)),
-            true,
-        ),
-        (
-            "a Confirm whose reread does not decode",
-            confirm(Answer::Garble),
-            |check| matches!(check, Check::Confirm(StoreError::Codec(_))),
-            false,
-        ),
-        (
-            "a Confirm whose reread names a checkpoint",
-            confirm(Answer::Name),
-            |check| *check == Check::Named,
-            true,
-        ),
-    ];
-    for (name, start, judge, readable) in rows {
-        let mut world = World::over(new_shard());
-        let first = world.start(start);
-        let End::Fresh(refused) = &first.end else {
-            panic!("{name}: {:?}", first.end);
-        };
-        let own = Target {
-            attempts: 1,
-            ..Target::of(&shard_record(0))
-        };
-        assert!(judge(&refused.check), "{name}: {:?}", refused.check);
-        assert_eq!(refused.flip, Some(own), "{name}");
-        assert_eq!(
-            (locals(&first.trace), first.trace.last().map(String::as_str)),
-            (
-                vec!["local record", "local retention"],
-                Some("local retention")
-            ),
-            "{name}: the one retention is the run's last effect"
-        );
-        assert_eq!(
-            LocalRecord::decode(
-                &std::fs::read(marker_path(&world.setup, &local_record())).unwrap()
-            ),
-            Ok(local_record()),
-            "{name}"
-        );
-        assert_eq!(world.local(), Err(Local::Retained), "{name}");
-        if !readable {
-            continue;
+    for (kind, shard_of) in ORIGINS {
+        for (row, start, judge, readable, writes) in flipping_rows() {
+            let name = format!("{kind}, {row}");
+            let mut world = World::over(shard_of());
+            let own = bumped_target(&world.store);
+            let first = world.start(start);
+            let End::Fresh(refused) = &first.end else {
+                panic!("{name}: {:?}", first.end);
+            };
+            assert!(judge(&refused.check), "{name}: {:?}", refused.check);
+            assert_eq!(refused.flip, Some(own), "{name}");
+            assert_eq!(
+                (
+                    locals(&first.trace),
+                    first.trace.last().map(String::as_str),
+                    shard_writes(&first.trace)
+                ),
+                (
+                    vec!["local record", "local retention"],
+                    Some("local retention"),
+                    writes
+                ),
+                "{name}: the one retention is the run's last effect"
+            );
+            let marker = std::fs::read(marker_path(&world.setup, &local_record())).unwrap();
+            assert_eq!(LocalRecord::decode(&marker), Ok(local_record()), "{name}");
+            assert_eq!(world.local(), Err(Local::Retained), "{name}");
+            if !readable {
+                continue;
+            }
+            let second = world.start(Start::default());
+            let End::Restart(again) = &second.end else {
+                panic!("{name}: {:?}", second.end);
+            };
+            assert_eq!(
+                (again.check.clone(), again.flip, again.recovery),
+                (restart::Check::Local(Local::Retained), Some(own), None),
+                "{name}"
+            );
+            assert!(second.trace.is_empty(), "{name}: {:?}", second.trace);
+            assert_eq!((world.attempts(), world.marked()), (1, true), "{name}");
         }
-        let second = world.start(Start::default());
-        let End::Restart(again) = &second.end else {
-            panic!("{name}: {:?}", second.end);
-        };
-        assert_eq!(
-            (again.check.clone(), again.flip, again.recovery),
-            (restart::Check::Local(Local::Retained), Some(own), None),
-            "{name}"
-        );
-        assert!(second.trace.is_empty(), "{name}: {:?}", second.trace);
-        assert_eq!((world.attempts(), world.marked()), (1, true), "{name}");
     }
 }
 
-#[test]
-fn a_refusal_that_requests_no_flip_or_precedes_the_boundary_and_a_whole_activation_leave_no_marker()
-{
+fn unretained_rows() -> Vec<(&'static str, Start, Judge, bool)> {
     let ending = Failed(Some(DeviceStatus::Nvme(0x83 << 1)));
-    let faulty = |faults| Start {
-        faults,
-        ..Start::default()
-    };
     let failing = |name| {
-        faulty(Faults {
+        Start::faulty(Faults {
             fail: Some(name),
             ..Faults::default()
         })
     };
-    let confirm = |answer| Start {
-        confirm: Some(answer),
-        ..Start::default()
-    };
-    type Judge = fn(&Check) -> bool;
-    let rows: Vec<(&str, Start, Judge, bool)> = vec![
+    vec![
         (
             "a write that ends the tenure",
-            faulty(Faults {
-                write: Some(ending),
-                ..Faults::default()
-            }),
+            Start::failing_write(ending),
             |check| matches!(check, Check::Write(_)),
             false,
         ),
         (
             "a read-back that ends the tenure",
-            faulty(Faults {
+            Start::faulty(Faults {
                 read: Some(ending),
                 ..Faults::default()
             }),
@@ -796,7 +879,7 @@ fn a_refusal_that_requests_no_flip_or_precedes_the_boundary_and_a_whole_activati
         ),
         (
             "two torn read-backs",
-            faulty(Faults {
+            Start::faulty(Faults {
                 torn: 2,
                 ..Faults::default()
             }),
@@ -805,19 +888,19 @@ fn a_refusal_that_requests_no_flip_or_precedes_the_boundary_and_a_whole_activati
         ),
         (
             "a Confirm of unknown outcome",
-            confirm(Answer::Unknown),
+            Start::confirming(Answer::Unknown),
             |check| *check == Check::Confirm(StoreError::Unknown),
             false,
         ),
         (
             "a Confirm that was not sent",
-            confirm(Answer::Refuse(Refusal::Unsent)),
+            Start::confirming(Answer::Refuse(Refusal::Unsent)),
             |check| *check == Check::Confirm(StoreError::Refused(Refusal::Unsent)),
             false,
         ),
         (
             "a Confirm whose reread names another owner",
-            confirm(Answer::Depose),
+            Start::confirming(Answer::Depose),
             |check| *check == Check::Superseded,
             false,
         ),
@@ -845,27 +928,49 @@ fn a_refusal_that_requests_no_flip_or_precedes_the_boundary_and_a_whole_activati
             |check| matches!(check, Check::Report(_)),
             true,
         ),
-    ];
-    for (name, start, judge, flips) in rows {
-        let mut world = World::over(new_shard());
-        let first = world.start(start);
-        let End::Fresh(refused) = &first.end else {
-            panic!("{name}: {:?}", first.end);
-        };
-        assert!(judge(&refused.check), "{name}: {:?}", refused.check);
-        assert_eq!(refused.flip.is_some(), flips, "{name}");
-        assert_eq!(locals(&first.trace), ["local record"], "{name}");
+    ]
+}
+
+#[test]
+fn a_refusal_that_requests_no_flip_or_precedes_the_boundary_and_a_whole_activation_leave_no_marker()
+{
+    for (kind, shard_of) in ORIGINS {
+        for (row, start, judge, flips) in unretained_rows() {
+            let name = format!("{kind}, {row}");
+            let mut world = World::over(shard_of());
+            let first = world.start(start);
+            let End::Fresh(refused) = &first.end else {
+                panic!("{name}: {:?}", first.end);
+            };
+            assert!(judge(&refused.check), "{name}: {:?}", refused.check);
+            assert_eq!(refused.flip.is_some(), flips, "{name}");
+            assert_eq!(locals(&first.trace), ["local record"], "{name}");
+            assert_eq!(
+                (world.marked(), world.local()),
+                (false, Ok(local_record())),
+                "{name}"
+            );
+        }
+        let mut world = World::over(shard_of());
+        let whole = world.start(Start::default());
+        assert!(
+            matches!(whole.end, End::Activated),
+            "{kind}: {:?}",
+            whole.end
+        );
+        assert_eq!(locals(&whole.trace), ["local record"], "{kind}");
         assert_eq!(
             (world.marked(), world.local()),
             (false, Ok(local_record())),
-            "{name}"
+            "{kind}"
         );
     }
-    let mut world = World::over(new_shard());
-    let whole = world.start(Start::default());
-    assert!(matches!(whole.end, End::Activated), "{:?}", whole.end);
-    assert_eq!(locals(&whole.trace), ["local record"]);
-    assert_eq!((world.marked(), world.local()), (false, Ok(local_record())));
+}
+
+enum Next {
+    Restarts,
+    Holds(Refusal),
+    Parks,
 }
 
 #[test]
@@ -874,45 +979,45 @@ fn a_process_exit_between_a_late_flip_and_its_marker_leaves_no_refusal_and_the_r
         marker: Marker::ExitAhead,
         ..start
     };
-    let write = || Start {
-        faults: Faults {
-            write: Some(Failed(None)),
-            ..Faults::default()
-        },
-        ..Start::default()
-    };
-    let confirm = |answer| Start {
-        confirm: Some(answer),
-        ..Start::default()
-    };
-    let rows: Vec<(&str, Start, &str, Option<Refusal>)> = vec![
-        ("a failed write", write(), "device activation write", None),
+    let rows: Vec<(&str, Start, &str, Next)> = vec![
+        (
+            "a failed write",
+            Start::failing_write(Failed(None)),
+            "device activation write",
+            Next::Restarts,
+        ),
         (
             "a rejected Confirm that then passes",
-            confirm(Answer::Refuse(Refusal::Rejected)),
+            Start::confirming(Answer::Refuse(Refusal::Rejected)),
             "store shard",
-            None,
+            Next::Restarts,
         ),
         (
             "a rejected Confirm whose store still rejects",
-            confirm(Answer::Refuse(Refusal::Rejected)),
+            Start::confirming(Answer::Refuse(Refusal::Rejected)),
             "store shard",
-            Some(Refusal::Rejected),
+            Next::Holds(Refusal::Rejected),
         ),
         (
             "a denied Confirm whose store still denies",
-            confirm(Answer::Refuse(Refusal::Denied)),
+            Start::confirming(Answer::Refuse(Refusal::Denied)),
             "store shard",
-            Some(Refusal::Denied),
+            Next::Holds(Refusal::Denied),
         ),
         (
             "a Confirm whose reread names a checkpoint",
-            confirm(Answer::Name),
+            Start::confirming(Answer::Name),
             "store shard",
-            None,
+            Next::Restarts,
+        ),
+        (
+            "a Confirm whose reread names a checkpoint outside the layout",
+            Start::confirming(Answer::NameOutside),
+            "store shard",
+            Next::Parks,
         ),
     ];
-    for (name, start, last, stays) in rows {
+    for (name, start, last, next) in rows {
         let mut world = World::over(new_shard());
         let first = world.start(ahead(start));
         assert!(matches!(first.end, End::Exited), "{name}: {:?}", first.end);
@@ -926,12 +1031,16 @@ fn a_process_exit_between_a_late_flip_and_its_marker_leaves_no_refusal_and_the_r
             (false, Ok(local_record()), 1),
             "{name}"
         );
+        let stays = match next {
+            Next::Holds(refusal) => Some(refusal),
+            Next::Restarts | Next::Parks => None,
+        };
         let second = world.start(Start {
             bump: stays,
             ..Start::default()
         });
-        match stays {
-            None => {
+        match next {
+            Next::Restarts => {
                 assert!(
                     matches!(second.end, End::Restarted),
                     "{name}: {:?}",
@@ -939,7 +1048,7 @@ fn a_process_exit_between_a_late_flip_and_its_marker_leaves_no_refusal_and_the_r
                 );
                 assert_eq!(world.attempts(), 2, "{name}");
             }
-            Some(refusal) => {
+            Next::Holds(refusal) => {
                 let End::Restart(held) = &second.end else {
                     panic!("{name}: {:?}", second.end);
                 };
@@ -958,6 +1067,18 @@ fn a_process_exit_between_a_late_flip_and_its_marker_leaves_no_refusal_and_the_r
                 );
                 assert_eq!(world.attempts(), 1, "{name}");
             }
+            Next::Parks => {
+                let End::Restart(parked) = &second.end else {
+                    panic!("{name}: {:?}", second.end);
+                };
+                assert_eq!(
+                    (parked.check.clone(), parked.flip, parked.recovery),
+                    (restart::Check::Named, None, None),
+                    "{name}"
+                );
+                assert!(second.trace.is_empty(), "{name}: {:?}", second.trace);
+                assert_eq!(world.attempts(), 1, "{name}");
+            }
         }
         assert!(!world.marked(), "{name}");
     }
@@ -967,12 +1088,8 @@ fn a_process_exit_between_a_late_flip_and_its_marker_leaves_no_refusal_and_the_r
 fn a_process_exit_behind_the_durable_marker_reads_retained_on_the_next_start() {
     let mut world = World::over(new_shard());
     let first = world.start(Start {
-        faults: Faults {
-            write: Some(Failed(None)),
-            ..Faults::default()
-        },
         marker: Marker::ExitBehind,
-        ..Start::default()
+        ..Start::failing_write(Failed(None))
     });
     assert!(matches!(first.end, End::Exited), "{:?}", first.end);
     assert_eq!(
@@ -1025,15 +1142,17 @@ fn standby_takes_over_and_names_the_first_owner(world: &mut World) {
 }
 
 fn first_owner_takes_over(world: &mut World) -> (Result<(), takeover::Refused>, Vec<String>) {
+    world.setup.relock();
     let life = Life::of(None);
     let wire = Wire {
         inner: world.store.clone(),
         life: life.clone(),
         bump: None,
         confirm: None,
+        retry: None,
         shard_writes: 0,
     };
-    let mut client = Client::open(wire, MemLog::default()).unwrap();
+    let mut client = Client::open(wire, world.log.clone()).unwrap();
     let witness = Revalidated {
         shard: shard(),
         target: own_target(&world.store),
@@ -1061,21 +1180,16 @@ fn a_former_owner_named_standby_again_takes_over_unless_it_retained_a_refusal() 
     for refuses in [false, true] {
         let mut world = World::over(new_shard());
         let first = world.start(match refuses {
-            false => Start {
-                exits: Some(11),
-                ..Start::default()
-            },
-            true => Start {
-                faults: Faults {
-                    write: Some(Failed(None)),
-                    ..Faults::default()
-                },
-                ..Start::default()
-            },
+            false => Start::exit_behind("store page 0", 0),
+            true => Start::failing_write(Failed(None)),
         });
         assert_eq!(
-            (matches!(first.end, End::Fresh(_)), world.marked()),
-            (refuses, refuses),
+            (
+                matches!(first.end, End::Exited),
+                matches!(first.end, End::Fresh(_)),
+                world.marked()
+            ),
+            (!refuses, refuses, refuses),
             "{:?}",
             first.end
         );
@@ -1094,6 +1208,16 @@ fn a_former_owner_named_standby_again_takes_over_unless_it_retained_a_refusal() 
                 (after.owner, after.attempts),
                 (holder().host, before.attempts + 1)
             );
+            let device = |effect: &&String| effect.starts_with("device");
+            let at_unit = |effect: &&String| effect.contains("activation");
+            assert_eq!(
+                (
+                    trace.iter().filter(device).count() > 0,
+                    trace.iter().filter(at_unit).count()
+                ),
+                (true, 0),
+                "{trace:?}: the takeover's commands name no activation unit"
+            );
         }
         assert_eq!(world.marked(), refuses);
     }
@@ -1110,10 +1234,7 @@ fn a_marker_an_earlier_run_left_reads_retained_in_a_restart_a_takeover_and_a_fre
     let kept = |world: &World| std::fs::read(marker_path(&world.setup, &local_record())).unwrap();
 
     let mut world = World::over(new_shard());
-    let first = world.start(Start {
-        exits: Some(6),
-        ..Start::default()
-    });
+    let first = world.start(Start::exit_behind("device acquire", 0));
     assert!(matches!(first.end, End::Exited), "{:?}", first.end);
     let marker = mark(&world);
     let own = own_target(&world.store);
@@ -1128,10 +1249,7 @@ fn a_marker_an_earlier_run_left_reads_retained_in_a_restart_a_takeover_and_a_fre
     assert_eq!((kept(&world), own_target(&world.store)), (marker, own));
 
     let mut world = World::over(new_shard());
-    let first = world.start(Start {
-        exits: Some(11),
-        ..Start::default()
-    });
+    let first = world.start(Start::exit_behind("store page 0", 0));
     assert!(matches!(first.end, End::Exited), "{:?}", first.end);
     let marker = mark(&world);
     standby_takes_over_and_names_the_first_owner(&mut world);
@@ -1157,19 +1275,9 @@ fn a_marker_an_earlier_run_left_reads_retained_in_a_restart_a_takeover_and_a_fre
     assert_eq!((kept(&world), own_target(&world.store)), (marker, read));
 }
 
-const MARKER_WRITE: [RecordStep; 7] = [
-    RecordStep::Create,
-    RecordStep::Write,
-    RecordStep::FileSync,
-    RecordStep::Link,
-    RecordStep::Rename,
-    RecordStep::DirectoryOpen,
-    RecordStep::DirectorySync,
-];
-
 #[test]
 fn a_process_exit_inside_the_marker_s_write_retains_the_refusal_only_behind_the_rename() {
-    for step in MARKER_WRITE {
+    for step in WRITE {
         let mut world = World::over(new_shard());
         let reached = Rc::new(Cell::new(0));
         let counted = Rc::clone(&reached);
@@ -1185,13 +1293,7 @@ fn a_process_exit_inside_the_marker_s_write_retains_the_refusal_only_behind_the_
                 }
             }),
         }));
-        let first = world.start(Start {
-            faults: Faults {
-                write: Some(Failed(None)),
-                ..Faults::default()
-            },
-            ..Start::default()
-        });
+        let first = world.start(Start::failing_write(Failed(None)));
         SCRIPT.take().unwrap();
         assert!(
             matches!(first.end, End::Exited),
@@ -1211,8 +1313,30 @@ fn a_process_exit_inside_the_marker_s_write_retains_the_refusal_only_behind_the_
         );
         let renamed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
         assert_eq!(world.marked(), renamed, "{step:?}");
+        let staging = format!(
+            "{}.tmp",
+            marker_path(&world.setup, &local_record())
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+        );
+        let staged = match step {
+            RecordStep::Rename => vec![staging],
+            _ => Vec::new(),
+        };
+        assert_eq!(
+            world.staged(),
+            staged,
+            "{step:?}: the staging entry at the exit"
+        );
         let own = own_target(&world.store);
         let second = world.start(Start::default());
+        assert_eq!(
+            world.staged(),
+            [""; 0],
+            "{step:?}: the next start's lock sweeps the staging entry"
+        );
         match renamed {
             true => {
                 let End::Restart(refused) = &second.end else {
