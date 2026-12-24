@@ -198,7 +198,11 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// omits, which the scan would pass unread with the file it names; a path
 /// out of the root whose raw literal holds a line break written as CR LF,
 /// under a feature's gate, where a file stands at that name and at the
-/// name with LF alone, which the compiler reads; a link at a file or at a
+/// name with LF alone, which the compiler reads; a declaration with a
+/// `path` inside an inline module of a followed file's child, in a
+/// function's block, where a file stands under the directory of the
+/// child's name, which the module map reads, and under the directory
+/// beside the child, which the compiler reads; a link at a file or at a
 /// directory on the way, and at the package's directory, which a key that
 /// leaves the package does not name; and a file that is no text. A reader
 /// that passed any of them by would return a corpus. The scan judges that
@@ -244,6 +248,9 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let broken =
         "#[cfg(feature = \"measure\")]\n#[path = r\"../../benches/ca\r\nse.rs\"]\nmod case;\n";
     let case = raises("case");
+    let parted = format!("{}mod part;\n", raises("entry"));
+    let blocked = "fn f() {\n    mod m {\n        #[path = \"x.rs\"]\n        mod x;\n    }\n}\n";
+    let (first, second) = (raises("first"), raises("second"));
     let raw = format!("{}mod r#mod;\n", raises("entry"));
     let flat = format!("{}mod leaf;\n", raises("flat"));
     let leaf = raises("leaf");
@@ -257,7 +264,7 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     );
     let macros =
         "../benches/tool/entry.rs: a macro of a file outside the source root can declare a module";
-    let rows: [(&[(&str, &str)], &str); 18] = [
+    let rows: [(&[(&str, &str)], &str); 19] = [
         (
             &[(ENTRY, &ghost)],
             "../benches/tool/entry.rs:2:5: module ghost names no file outside the source root",
@@ -347,6 +354,15 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
                 ("crates/app/benches/ca\nse.rs", &case),
             ],
             "bin/tool.rs:4:5: a module path out of the source root holds a control character",
+        ),
+        (
+            &[
+                (ENTRY, &parted),
+                ("crates/app/benches/tool/part.rs", blocked),
+                ("crates/app/benches/tool/part/m/x.rs", &first),
+                ("crates/app/benches/tool/m/x.rs", &second),
+            ],
+            "../benches/tool/part.rs:4:13: a `path` inside an inline module of a file outside the source root",
         ),
     ];
     let ended = rows.map(|(files, _)| {

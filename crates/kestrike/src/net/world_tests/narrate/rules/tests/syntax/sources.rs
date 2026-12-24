@@ -37,7 +37,11 @@
 //! module map would pass by; at a macro of a followed file that can
 //! declare a module; at a declaration `mod r#mod;` of a followed file,
 //! whose flat file the module map reads as one that owns its directory
-//! where the compiler looks for its children under `mod/`; at each
+//! where the compiler looks for its children under `mod/`; at a
+//! declaration with a `path` inside an inline module of a followed file,
+//! since the module map takes the directory of such a module from the
+//! file's name where the compiler, for a module inside a function's
+//! block, does not; at each
 //! `include!` of a followed file that the scan
 //! records, since the reader follows no include and the module map does
 //! not fail on each; at an inline module of a file under `src` whose `path`
@@ -238,7 +242,8 @@ fn named_under(sources: &[&(String, String)]) -> Vec<Named> {
 /// # Panics
 ///
 /// For a file outside `src`, where a macro of it can declare a module,
-/// where it declares `mod r#mod;`, and
+/// where it declares `mod r#mod;`, where a declaration with a `path`
+/// stands inside an inline module, and
 /// where the scan records an `include!` of it. The reader follows no
 /// include, and the module map does not fail on every include of such a
 /// file: one whose file a declaration in a dead file also names is taken
@@ -311,6 +316,13 @@ fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
         assert!(
             !keys.iter().any(|key| key.contains(char::is_control)),
             "{site}: a module path out of the source root holds a control character"
+        );
+        // Inside a function's block the compiler looks for such a module's file
+        // under another directory than the module map does.
+        let nested = declaration.external.path.is_some() && !declaration.inline.is_empty();
+        assert!(
+            by_path.is_none() || !nested,
+            "{site}: a `path` inside an inline module of a file outside the source root"
         );
         (!keys.is_empty()).then(|| Named {
             site,
