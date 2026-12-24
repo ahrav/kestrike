@@ -1210,12 +1210,17 @@ pub(super) fn release(fifo: &Path) -> Option<File> {
         .ok()
 }
 
-/// The lock requests `/proc/locks` lists on the entries of the directory
-/// `locks`: for each, the entry's name and whether the request waits.
+/// The lock requests of this process that `/proc/locks` lists on the
+/// entries of the directory `locks`: for each, the entry's name and whether
+/// the request waits.
 /// `/proc/locks` lists a waiting request behind `->`, and each request with
-/// its file's inode number as the last part of the third word from the
-/// line's end. The inode alone is compared: a file system can list its
-/// locks under another device number than its files read. The kernel
+/// its process ID as the fourth word from the line's end and its file's
+/// inode number as the last part of the third. A request counts where its
+/// process ID is this process's, as procfs numbers it in `/proc/self`, and
+/// its inode is an entry's. The device number is not compared: a file
+/// system can list its locks under another device number than its files
+/// read. So a request of this process on a file of another file system
+/// that holds an entry's inode number still counts. The kernel
 /// hands the list out in parts and holds no lock between two of them, so
 /// a read made while other locks of the host come and go can leave a
 /// request out: a caller that waits for a request reads again, and none
@@ -1223,7 +1228,7 @@ pub(super) fn release(fifo: &Path) -> Option<File> {
 ///
 /// # Panics
 ///
-/// Where `/proc/locks` cannot be read.
+/// Where `/proc/locks` or the link `/proc/self` cannot be read.
 #[cfg(test)]
 pub(super) fn lock_requests(locks: &Path) -> Vec<(String, bool)> {
     let entries: Vec<(u64, String)> = (fs::read_dir(locks).into_iter().flatten())
@@ -1235,12 +1240,14 @@ pub(super) fn lock_requests(locks: &Path) -> Vec<(String, bool)> {
             ))
         })
         .collect();
+    let own = fs::read_link("/proc/self").expect("premise: procfs names this process");
     let listed = fs::read_to_string("/proc/locks").expect("premise: procfs lists the locks");
     let requests = listed.lines().filter_map(|line| {
         let mut words = line.split_whitespace().rev();
         let inode: u64 = words.nth(2)?.rsplit(':').next()?.parse().ok()?;
+        let process = words.next()?;
         let (_, name) = entries.iter().find(|(entry, _)| *entry == inode)?;
-        Some((name.clone(), line.contains("->")))
+        (Path::new(process) == own).then(|| (name.clone(), line.contains("->")))
     });
     requests.collect()
 }

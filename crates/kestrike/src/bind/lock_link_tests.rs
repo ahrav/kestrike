@@ -4,7 +4,8 @@
 //! path (`bind.lock`) is refused with `ELOOP`, whether it names a missing
 //! path or a regular file: the link stays, a missing target is not created
 //! and an existing target is not locked. A regular file at the same paths is
-//! locked in place, and a FIFO there is refused without waiting.
+//! locked in place, and a FIFO there, or at the route-step lock's path
+//! (`route-step.lock`), is refused without waiting.
 //!
 //! Each test reads what `acquire` did into a value, lets the fixture go, and
 //! asserts afterwards.
@@ -15,7 +16,7 @@ use std::os::unix::fs::{FileTypeExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::fixture::{BDF, Fixture, make_fifo, release};
-use super::lock::{DeviceLock, OwnerLock};
+use super::lock::{DeviceLock, OwnerLock, ROUTE_STEP_LOCK, RouteStepLock};
 
 /// What one `acquire` did at a lock path that holds a link to `target`.
 #[derive(Debug, PartialEq, Eq)]
@@ -160,14 +161,19 @@ fn a_regular_file_at_a_lock_path_is_locked_in_place() {
     );
 }
 
-/// A FIFO at either lock path is refused without waiting: with `ENXIO` while it has no reader, with
-/// `PermissionDenied` as a non-regular entry once it has one, and it stays a FIFO.
+/// A FIFO at the device lock's path, the owner lock's or the route-step lock's is refused without waiting: with
+/// `ENXIO` while it has no reader, with `PermissionDenied` as a non-regular entry once it has one, and it stays a
+/// FIFO. The route-step lock waits for a holder, and makes no lock request on an entry that is no regular file.
 #[test]
 fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
     let fixture = Fixture::new(4096);
     let locks = device_locks(&fixture);
     let state = state_dir(&fixture);
-    let fifos = [locks.join(format!("{BDF}.lock")), state.join("bind.lock")];
+    let fifos = [
+        locks.join(format!("{BDF}.lock")),
+        state.join("bind.lock"),
+        locks.join(ROUTE_STEP_LOCK),
+    ];
     for fifo in &fifos {
         make_fifo(fifo);
     }
@@ -175,6 +181,7 @@ fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
         [
             DeviceLock::acquire(&locks, BDF).map(drop),
             OwnerLock::acquire(&state).map(drop),
+            RouteStepLock::acquire(&locks).map(drop),
         ]
     };
     let without_reader = acquire().map(|result| result.map_err(|error| error.raw_os_error()));
@@ -193,9 +200,9 @@ fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
     assert_eq!(
         (without_reader, with_reader, still_fifos),
         (
-            [Err(Some(libc::ENXIO)); 2],
-            [Err(io::ErrorKind::PermissionDenied); 2],
-            [true, true]
+            [Err(Some(libc::ENXIO)); 3],
+            [Err(io::ErrorKind::PermissionDenied); 3],
+            [true, true, true]
         )
     );
 }

@@ -31,9 +31,10 @@ use super::binder::{BindRequest, Binder, EniRequest, mappings_path};
 use super::binder_tests::{
     ALLOWLISTED, PEERS, SECONDARY_BDF, bind_eni, new_binder, with_secondary,
 };
-use super::eni::IP_SHOW;
+use super::eni::{HostRoutes, IP_SHOW};
 use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture, lock_requests, neighbor_entry};
 use super::host::{Host, Kernel, Started, run_once_finished};
+use super::lock::ROUTE_STEP_LOCK;
 
 /// The gateway route both records hold: one destination and one metric, and
 /// no address of either interface derives it.
@@ -177,19 +178,20 @@ impl Routes {
 
     /// Answers the route read of `interface`, made at this call, once the
     /// other release's read stands as well, that release has ended, or a
-    /// release waits on a lock of the device locks' directory: a release
-    /// that waits there makes no read until the lock's holder lets go.
+    /// release waits on the route-step lock of the device locks'
+    /// directory: a release that waits there makes no read until the lock's
+    /// holder lets go.
     fn read(&self, interface: Interface, links: &str) -> String {
         let mut held = self.held();
         let listed = held.listed(interface, links);
         held.reads += 1;
         self.changed.notify_all();
         let until = Instant::now() + HELD;
-        let waits = || lock_requests(&self.locks).iter().any(|(_, waits)| *waits);
+        let waits = || lock_requests(&self.locks).contains(&(ROUTE_STEP_LOCK.to_owned(), true));
         while held.reads < 2 && held.ended == 0 && !waits() {
             assert!(
                 Instant::now() < until,
-                "the other release neither read its routes, nor ended, nor waited on a lock"
+                "the other release neither read its routes, nor ended, nor waited on the route-step lock"
             );
             held = self.looked(held);
         }
@@ -218,18 +220,28 @@ impl Routes {
 /// The fake kernel of one release over the scripted host: it takes the
 /// release's route commands to the host's routes and answers the release's
 /// route read from them, and leaves every other run and write to the fake
-/// kernel.
+/// kernel. It holds the release's record to its place at each route
+/// command it takes.
 struct Hosted<'r> {
     inner: FakeKernel,
     routes: &'r Routes,
     interface: Interface,
+    /// The mappings file of the release's state directory.
+    record: PathBuf,
 }
 
 impl Hosted<'_> {
     /// Runs each line of `input` as `ip -batch -` does, stopping at the
-    /// first that fails. A route command writes to the host's routes. The
-    /// kernel derives the interface's prefix route once an address command
-    /// has put its address back.
+    /// first that fails. A route command writes to the host's routes, and
+    /// the release's record still stands behind it. The kernel derives the
+    /// interface's prefix route once an address command has put its
+    /// address back, and adds it behind the routes of its key, as an
+    /// append does.
+    ///
+    /// # Panics
+    ///
+    /// Where a route command names another device than the release's own,
+    /// and where the release's record is gone at one of its route commands.
     fn batch(&self, input: &str) -> io::Result<String> {
         let device = format!("if{}", self.interface.index);
         for line in input.lines() {
@@ -244,6 +256,10 @@ impl Hosted<'_> {
                 ] => {
                     assert_eq!(named, device, "a release names its own interface");
                     (self.routes.held()).write(verb, &route.join(" "), self.interface.index)?;
+                    assert!(
+                        self.record.exists(),
+                        "a release's record left ahead of one of its route commands: {line}"
+                    );
                 }
                 _ => {
                     self.inner.run("ip", &["-batch", "-"], line)?;
@@ -251,7 +267,7 @@ impl Hosted<'_> {
                     let returned = |held: &Interface| held.index == self.interface.index;
                     if words.first() == Some(&"addr") && !held.addressed.iter().any(returned) {
                         held.addressed.push(self.interface);
-                        held.write("replace", self.interface.prefix, self.interface.index)?;
+                        held.write("append", self.interface.prefix, self.interface.index)?;
                     }
                 }
             }
@@ -270,18 +286,12 @@ impl Kernel for Hosted<'_> {
     }
 
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
-        let read = ["route", "show", "table", "all", "dev"];
-        let first: Vec<&str> = (input.lines().next())
-            .map(|line| line.split_whitespace().collect())
-            .unwrap_or_default();
+        // The route read of a restore: its three listings and no other line, the first by the
+        // interface index of the release's device.
+        let read = HostRoutes::shows(&format!("if{}", self.interface.index));
         match (program, args) {
             ("ip", ["-batch", "-"]) => self.batch(input),
-            // The route read of a restore names its device by its interface index.
-            ("ip", shows)
-                if shows == IP_SHOW
-                    && first.strip_prefix(&read)
-                        == Some(&[format!("if{}", self.interface.index).as_str()]) =>
-            {
+            ("ip", shows) if shows == IP_SHOW && read.as_deref() == Some(input) => {
                 let links = self.inner.run("ip", &["-4", "-o", "link", "show"], "")?;
                 Ok(self.routes.read(self.interface, &links))
             }
@@ -353,6 +363,7 @@ fn release(
         inner: FakeKernel::new(host),
         routes,
         interface,
+        record: mappings_path(&state_dir),
     };
     let binder = Binder {
         host: host.clone(),
@@ -368,7 +379,6 @@ type Tree = (Fixture, FakeMetadata);
 /// What two releases at once left: each release's answer, whether each
 /// record stayed, each interface's driver, and the interface index of each
 /// device that holds the gateway route on the scripted host.
-#[derive(Debug, PartialEq, Eq)]
 struct Left {
     answers: [Result<(), String>; 2],
     kept: [bool; 2],
@@ -406,12 +416,8 @@ fn released_at_once(first: &Tree, second: &Tree) -> Left {
     };
     let (listing, routes) = captured(SECOND);
     binder.kernel.outputs.borrow_mut().insert(listing, routes);
-    for (hop, mac) in [
-        ("10.0.1.9", "0a:00:00:00:01:09"),
-        ("10.0.1.1", "0a:00:00:00:01:01"),
-    ] {
-        fixture.neighbor(SECOND.name, &neighbor_entry(hop, Some(mac), "REACHABLE"));
-    }
+    let entry = neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "REACHABLE");
+    fixture.neighbor(SECOND.name, &entry);
     let manifest = Fixture::manifest_of(&fixture.host);
     let request = BindRequest {
         device: None,
@@ -491,9 +497,18 @@ fn two_releases_of_two_owners_at_once_write_over_no_route_of_one_another() {
 /// route-step lock each release holds is no lock of the other's. Each
 /// release then reads before the other writes, the later replace writes
 /// over the earlier one's route, and the judgment of the case fails on the
-/// one gateway route the host is left with.
+/// one gateway route the host is left with. Ahead of that judgment the
+/// control holds what was left to one of the two interfaces alone: a host
+/// left with no gateway route, or with another holder, is no route written
+/// over.
 #[test]
 #[should_panic(expected = "a release wrote over the other owner's route")]
 fn two_releases_that_share_no_route_step_lock_leave_one_route_written_over() {
-    each_route_stands(released_at_once(&with_secondary(), &with_secondary()));
+    let left = released_at_once(&with_secondary(), &with_secondary());
+    assert!(
+        left.holders == [FIRST.index] || left.holders == [SECOND.index],
+        "premise: one of the two interfaces alone holds the gateway route: {:?}",
+        left.holders
+    );
+    each_route_stands(left);
 }

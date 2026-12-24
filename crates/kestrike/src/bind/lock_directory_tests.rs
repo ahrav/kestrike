@@ -262,8 +262,8 @@ fn each_refused_state_of_the_lock_directory_path_keeps_its_code() {
 
 /// ROUTE-STEP: the route-step lock holds its directory to the device lock's checks. A link to a directory, a
 /// dangling link and a directory with a group permission bit refuse it with the code that refuses the device lock
-/// there, and no entry is made in the directory with the bit. In a directory of the caller's own it is taken, and
-/// its one entry is `route-step.lock`.
+/// there, and no entry is made in the link's target or in the directory with the bit. In a directory of the
+/// caller's own it is taken, and its one entry is `route-step.lock`.
 #[test]
 fn the_route_step_lock_holds_its_directory_to_the_device_lock_s_checks() {
     let base = scratch("lock-directory-route-step");
@@ -280,22 +280,25 @@ fn the_route_step_lock_holds_its_directory_to_the_device_lock_s_checks() {
         let device = kind(&DeviceLock::acquire(&dir, BDF));
         (kind(&RouteStepLock::acquire(&dir)), device)
     });
+    // The link's target is listed ahead of the acquisition that makes its entry there.
+    let behind_the_link = names(&real);
     let taken = kind(&RouteStepLock::acquire(&real));
     let (made, unmade) = (names(&real), names(&open));
     fs::remove_dir_all(&base).unwrap();
     let denied = Err(io::ErrorKind::PermissionDenied);
     let exists = Err(io::ErrorKind::AlreadyExists);
     assert_eq!(
-        (refused, taken, made, unmade),
+        (refused, behind_the_link, taken, made, unmade),
         (
             [(denied, denied), (exists, exists), (denied, denied)],
+            Vec::new(),
             Ok(()),
             vec![ROUTE_STEP_LOCK.to_owned()],
             Vec::new()
         ),
         "((the route-step lock's answer, the device lock's answer) for a link to a directory, a dangling link \
-         and a directory with a group bit, the lock in a directory of the caller's own, that directory's \
-         entries, the entries of the directory with the bit)"
+         and a directory with a group bit, the entries of the link's target behind the refusals, the lock in \
+         a directory of the caller's own, that directory's entries, the entries of the directory with the bit)"
     );
 }
 
