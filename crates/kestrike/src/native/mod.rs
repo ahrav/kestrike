@@ -172,7 +172,8 @@ pub use bringup::{
     ReleaseStage, Returned, Stage, StartError, bring_up,
 };
 pub use burst::{
-    Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, Prepared, TxBurst, Unproven,
+    Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, PortCounts, Prepared,
+    TxBurst, Unproven,
 };
 pub use containment::{ControllerSupervisor, EndpointError, FRAME};
 pub(crate) use dataplane::pci_address;
@@ -201,7 +202,7 @@ pub use registration::{
     ArenaRegistration, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep, Retained,
     Unregistered,
 };
-pub(crate) use registration::{Readiness, RegistrationId};
+pub(crate) use registration::{Kept, Readiness, RegistrationId};
 pub(crate) use watchdog::{Disarm, Reserved};
 pub use watchdog::{Supervisor, Watchdog};
 pub use wire::{Refused, RxMeta, Station, Wire, WireError};
