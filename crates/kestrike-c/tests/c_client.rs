@@ -614,7 +614,7 @@ mod program {
         let none = failed("the state directory holds no whole end record");
         let unwritten = [
             whole.trim_end().to_owned(),
-            whole.replace("held=none\n", "held=none\nheld=none\n"),
+            whole.replace("ok=true\n", "ok=true\nok=true\n"),
             whole.replace("failed=none\n", ""),
             whole.replace("format=c1", "format=1"),
             record("a", "none", first, first, "true"),
