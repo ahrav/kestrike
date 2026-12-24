@@ -1114,6 +1114,7 @@ fn cargo_replay_requires_the_locked_insertion_and_preserves_declared_argv() {
     for changed in [
         "arg=test\narg=--locked\narg=--locked\narg=-p\narg=keyops\nreport\n",
         "arg=test\narg=--locked\narg=-p\narg=keyops\na different report\n",
+        "arg=test\narg=--locked\narg=-p\narg=keyops\n",
     ] {
         found.files.insert(log_path.into(), changed.into());
         assert_eq!(

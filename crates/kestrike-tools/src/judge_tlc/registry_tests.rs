@@ -1495,6 +1495,7 @@ fn the_runner_digest_covers_each_module_the_runner_compiles_on_linux_alone() {
         "#[cfg(\n    target_os = \"linux\"\n)]\nmod command;\n",
         "#[cfg(\n    unix\n)]\nmod command;\n",
         "#[cfg(all(unix, target_os = \"linux\"))]\nmod command;\n",
+        "#![cfg(target_os = \"linux\")]\nmod command;\n",
     ] {
         let refused = std::panic::catch_unwind(|| linux_gated(package, spread));
         assert!(
