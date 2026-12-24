@@ -1131,6 +1131,16 @@ fn an_unreadable_record_holds_the_start_and_stays() {
         std::fs::write(&path, refusing("b".repeat(64), refused)).unwrap();
         assert!(status(&plan.root).unwrap().is_some(), "{refused}");
     }
+    let keyed = |next: u64, run: u64, keys: &str| {
+        let last = format!(r#"{{"run": {run}, "build": "{}"}}"#, "b".repeat(64));
+        let record = format!(r#""failed_merges": 0, "last": {last}, "keys": {{{keys}}}"#);
+        format!(r#"{{"next": {next}, {record}}}"#).into_bytes()
+    };
+    let long = |length: usize| format!(r#""{}": 1"#, "k".repeat(length));
+    for keys in [r#""a": 1, "b": 2"#, &long(256)] {
+        std::fs::write(&path, keyed(8, 7, keys)).unwrap();
+        assert!(status(&plan.root).unwrap().is_some(), "{keys}");
+    }
     let expected = |found: &Result<u64, Error>, oversized: bool| match found {
         Err(Error::Unreadable(crate::store::Unreadable::Oversize)) => oversized,
         Err(Error::Held(_)) => !oversized,
@@ -1142,6 +1152,17 @@ fn an_unreadable_record_holds_the_start_and_stays() {
         (refusing("b".repeat(64), r#""w00""#), false),
         (refusing("b".repeat(64), r#""1""#), false),
         (refusing("b".repeat(64), r#""merge", "merge""#), false),
+        (refusing("b".repeat(64), r#""w0", "w00""#), false),
+        (keyed(2, 0, ""), false),
+        (keyed(1, 1, ""), false),
+        (keyed(0, 1, ""), false),
+        (keyed(1, 0, r#""a": 1, "a": 2"#), false),
+        (keyed(1, 0, &long(257)), false),
+        (keyed(1, 0, r#""a": 0"#), false),
+        (
+            br#"{"next": 0, "next": 0, "failed_merges": 0}"#.to_vec(),
+            false,
+        ),
         (padded, true),
     ] {
         std::fs::write(&path, &bytes).unwrap();

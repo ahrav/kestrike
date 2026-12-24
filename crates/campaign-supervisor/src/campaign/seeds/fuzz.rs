@@ -180,8 +180,35 @@ struct Record {
     #[serde(default)]
     alarm: bool,
     /// Each key's failures, [`super::OTHER`] among them.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "counted")]
     keys: BTreeMap<String, u64>,
+}
+
+fn counted<'de, D: serde::Deserializer<'de>>(source: D) -> Result<BTreeMap<String, u64>, D::Error> {
+    struct Keys;
+    impl<'de> serde::de::Visitor<'de> for Keys {
+        type Value = BTreeMap<String, u64>;
+
+        fn expecting(&self, text: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            text.write_str("a map of each key to its count")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut keys = BTreeMap::new();
+            while let Some((key, count)) = map.next_entry::<String, u64>()? {
+                if super::key(&key) != key || count == 0 || keys.insert(key, count).is_some() {
+                    return Err(serde::de::Error::custom(
+                        "keys holds a key twice, a key past the key bound or a count of 0",
+                    ));
+                }
+            }
+            Ok(keys)
+        }
+    }
+    source.deserialize_map(Keys)
 }
 
 /// The state the record lock of a [`Session`] guards.
@@ -1132,6 +1159,11 @@ fn decoded(bytes: Option<Vec<u8>>) -> Result<Option<Record>, Error> {
         ));
     }
     if let Some(last) = &record.last {
+        if last.run.checked_add(1) != Some(record.next) {
+            return Err(Error::Held(
+                "fuzz.json: the last run's number is not one below the next".into(),
+            ));
+        }
         let canonical = |number: &str| {
             let parsed = number.parse::<u64>();
             parsed.is_ok_and(|parsed| parsed.to_string() == number)
@@ -1358,7 +1390,7 @@ fn opened<'a>(
                 .into(),
         ));
     }
-    if intake::known(root, super::OTHER)? {
+    if record.keys.contains_key(super::OTHER) {
         return Err(Error::Held(format!(
             "the root holds a failure past its {} keys; keep it as the record and start a \
              new root with its corpus",
@@ -1421,11 +1453,12 @@ impl Session<'_> {
             refused: Vec::new(),
         });
         store(self.root, record).map_err(held)?;
+        drop(filing);
         let runs = self.plan.root.join("runs");
         let seeds = self.directory.join("seeds");
         let run = crate::store::create_dirs(&runs)
             .and_then(|()| crate::store::create_dir(&self.directory))
-            .map_err(held)?;
+            .map_err(|error| self.refusing(self.number.to_string(), held(error)))?;
         if self.run.set(run).is_err() {
             return Err(Error::Held("the run already has its directory".into()));
         }
