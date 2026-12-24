@@ -44,7 +44,12 @@
 //! holds each file it reaches outside `src` to no mention of `chaos`. A
 //! file it reaches under the `benches` of a crate whose `benches` the
 //! closed-gates rule does not read is a finding, as it is for a binary's
-//! sources in the closed-clients guard. The
+//! sources in the closed-clients guard. So is a file it reaches under
+//! another member's `src/bin`, which it still walks: the closed-gates rule
+//! knows one binary's own sources by that place and admits a lab item's
+//! name there, and a module of the library that took such a file by a
+//! followed path would compile it as library code. A path that stays under
+//! this crate's `src` is read as before. The
 //! library does not export the macro: a module of the library could expand
 //! it from such a file, and a source of a binary cannot. The scan of the
 //! built binaries searches each for the marks.
@@ -1098,9 +1103,12 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
 /// row with an empty reason; an admitted row whose point has no row of
 /// `catalog` in its file, or that names the point of an earlier admitted
 /// row; more than [`ADMITTED_MAX`] admitted rows; a file outside `src`
-/// that names `chaos`, since the catalog guard reads `src` alone; and a
+/// that names `chaos`, since the catalog guard reads `src` alone; a
 /// file reached under the `benches` of a crate whose `benches` the
-/// closed-gates rule does not read ([`unread_benches`]).
+/// closed-gates rule does not read ([`unread_benches`]); and a file reached
+/// under another member's `src/bin`, the place by which the closed-gates
+/// rule knows one binary's own sources and admits names there that it
+/// admits in no library source.
 /// A call is any mention of a kind's method name: a method or path call,
 /// a path or a bare name passed as a value, a closure called by that name,
 /// or a name a macro receives and may write a call from. Three mentions
@@ -1126,6 +1134,14 @@ fn attempt_violations(
         if unread_benches(file.file) {
             found.push(format!(
                 "{}: a file under a `benches` that the closed-gates rule does not read",
+                file.file
+            ));
+        }
+        let member = file.file.strip_prefix("../../");
+        let member = member.and_then(|rest| rest.split_once('/'));
+        if member.is_some_and(|(_, tree)| tree.starts_with("src/bin/")) {
+            found.push(format!(
+                "{}: a file under another member's `src/bin`, which the closed-gates rule reads as a binary's own source",
                 file.file
             ));
         }
@@ -2394,6 +2410,29 @@ fn each_attempt_fixture_fails_its_own_rule() {
         [format!(
             "{third}: a file under a `benches` that the closed-gates rule does not read"
         )]
+    );
+    // The closed-gates rule admits a lab item's name in a file under the
+    // owner binary's directory of `src/bin`, by the file's place. A module of
+    // the library that takes a file under another member's `src/bin` by the
+    // followed form compiles it as library code, so the file is a finding: a
+    // walk that followed the path in silence passes the first tree. A file of
+    // another member's `src` outside `bin`, reached the same way, is none.
+    let owned = "../../other/src/bin/tool/shared.rs";
+    assert_eq!(
+        leaving(
+            "#[path = \"../../../other/src/bin/tool/shared.rs\"]\nmod shared;",
+            &[(owned, "")]
+        ),
+        [format!(
+            "{owned}: a file under another member's `src/bin`, which the closed-gates rule reads as a binary's own source"
+        )]
+    );
+    assert_eq!(
+        leaving(
+            "#[path = \"../../../other/src/far.rs\"]\nmod far;",
+            &[("../../other/src/far.rs", "")]
+        ),
+        [""; 0]
     );
     // The compiler drops a first line `#!` that opens no inner attribute and
     // reads the function behind it; the tokens read the line as the opening
