@@ -615,7 +615,9 @@ pub(super) fn storage_indexed<P: Platform>(
 /// The run takes its device claim behind its store and ahead of its storage, its arena and its environment ([`claimed`]), and each attach connects under a share of that claim.
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`. On refusal, the run returns an error prefixed with `attach shape: `.
+/// The `nvme` kind expects a table depth of 24 and 131,072-byte buffers. The `ebs` and `hdd` kinds expect [`AttachShape::EBS`].
 /// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
+/// The [`AttachShape::EBS`] pools occupy 6,316,032 bytes, which rounds up to four 2 MiB hugepages.
 pub fn soak_bound<W: Write>(
     mappings: &Path,
     config: SoakConfig,
@@ -685,16 +687,25 @@ fn bound_run<W: Write>(
     let recovery = recovery(core)?;
     // The storage and the arena come before the native environment, so a
     // configuration they refuse leaves the environment uninitialized.
-    let mut storage = storage(&config, bound, recovery, &SHAPE)?;
-    let arena = match arena_with(
-        LinuxPlatform,
-        &mut EngineBudget::new(usize::MAX),
+    let mut steps = Shipped::<crate::storage::device::Spdk> {
+        host: Host::system(),
+        lock,
+        metadata: Box::new(|| {
+            crate::bind::Imds::connect(60)
+                .map(|session| Box::new(session) as Box<dyn crate::bind::Metadata>)
+                .map_err(|error| unconnected(&error))
+        }),
+        nvme: &nvme,
         limits,
-        &SHAPE,
-    ) {
-        Ok(arena) => arena,
-        Err(error) => return Err(early_exit(error, &mut storage, None)),
+        claim,
+        policy: DmaPolicy {
+            allow_no_iommu: bound.allow_no_iommu,
+        },
+        built: (&config, bound, recovery),
+        native: std::marker::PhantomData,
     };
+    let first = steps.first();
+    let (mut storage, arena) = steps.build(&first)?;
     let env = match Environment::initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
@@ -709,28 +720,10 @@ fn bound_run<W: Write>(
             ));
         }
     };
-    let policy = DmaPolicy {
-        allow_no_iommu: bound.allow_no_iommu,
-    };
     // SIGTERM asks the run to close while the arena is registered or the
     // controller attached; the default disposition would end the process
     // with both live, and in no-IOMMU mode that proves nothing about DMA.
     *guard = Some(announced(bound.run));
-    let mut steps = Shipped::<crate::storage::device::Spdk> {
-        host: Host::system(),
-        lock,
-        metadata: Box::new(|| {
-            crate::bind::Imds::connect(60)
-                .map(|session| Box::new(session) as Box<dyn crate::bind::Metadata>)
-                .map_err(|error| unconnected(&error))
-        }),
-        nvme: &nvme,
-        limits,
-        claim,
-        policy,
-        built: (&config, bound, recovery),
-        native: std::marker::PhantomData,
-    };
     let (outcome, watchdog, arena) = attach_and_drive(
         &env,
         (storage, arena),
@@ -811,6 +804,9 @@ pub(super) trait Attaching<'l, P: Platform, N: Native> {
     ) -> Result<SpdkDisk<'l, N>, String>;
 
     fn build(&mut self, shape: &AttachShape) -> Result<(Storage<P>, BufferArena<P>), String>;
+
+    /// The caller must use this shape to build the storage and arena for [`attach_and_drive`].
+    fn first(&self) -> AttachShape;
 }
 
 /// Each call opens an instance metadata session. [`Shipped`] opens one per attach because a stop, drain, and
@@ -886,6 +882,10 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
             Err(error) => Err(early_exit(error, &mut storage, None)),
         }
     }
+
+    fn first(&self) -> AttachShape {
+        AttachShape::expected(self.nvme.kind, CHUNK)
+    }
 }
 
 pub(super) fn attach_and_drive<'l, P: Platform, N: Native, W: Write>(
@@ -898,11 +898,12 @@ pub(super) fn attach_and_drive<'l, P: Platform, N: Native, W: Write>(
     receipt: (&str, W),
 ) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
     let mut registration = steps.register(env, &arena)?;
-    let disk = steps.attach(&mut registration, SPDK)?;
+    let built = steps.first();
+    let disk = steps.attach(&mut registration, spdk_for(&built))?;
     let selected = match AttachShape::granted(&disk, CHUNK) {
-        Ok(selected) if selected != SHAPE => selected,
+        Ok(selected) if selected != built => selected,
         _ => {
-            let first = (SHAPE, Ok(()));
+            let first = (built, Ok(()));
             let (outcome, watchdog) = drive_under(
                 &mut storage,
                 &arena,
