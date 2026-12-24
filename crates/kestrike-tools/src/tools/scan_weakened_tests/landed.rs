@@ -261,13 +261,13 @@ fn changes(environ: &Environ, head: &str) -> Result<Vec<(String, Vec<String>)>, 
     Ok(commits.collect())
 }
 
-/// `cut` returns `true` when Git lists `commit` alone in `rev-list --parents --max-count=1` and identifies
-/// the repository as shallow.
-fn cut(environ: &Environ, commit: &str) -> Result<bool, Failure> {
+fn own_parents(environ: &Environ, commit: &str) -> Result<Vec<String>, Failure> {
     let walked = git_text(environ, &["rev-list", "--parents", "--max-count=1", commit])?;
-    if walked.split_whitespace().count() > 1 {
-        return Ok(false);
-    }
+    let parents = walked.split_whitespace().skip(1).map(str::to_owned);
+    Ok(parents.collect())
+}
+
+fn shallow(environ: &Environ) -> Result<bool, Failure> {
     let shallow = git_text(environ, &["rev-parse", "--is-shallow-repository"])?;
     Ok(shallow.trim() == "true")
 }
@@ -285,7 +285,8 @@ fn shown((name, [read_low, read_high, write_low, write_high]): &Row) -> String {
 /// When at least one parent of the last change has a `TABLE`, `held` requires `LANDED` to match one
 /// parent's `TABLE`. `held` also returns an error for a file that declares `TABLE` without `LANDED`, for a
 /// table that [`table`] refuses at the head or at a commit of the walk, for an entry at [`SOURCE`] that
-/// [`files`] refuses, for a walk that ends at a commit that [`cut`] reports, and for a failed Git read.
+/// [`files`] refuses, for a last change that Git walks as parentless in a shallow repository, and for a
+/// failed Git read.
 pub(super) fn held(environ: &Environ, head: &str) -> Result<(), Failure> {
     let Some(text) = source(environ, head)? else {
         return Ok(());
@@ -307,55 +308,56 @@ pub(super) fn held(environ: &Environ, head: &str) -> Result<(), Failure> {
     };
     let mut at = first.as_str();
     loop {
-        let ahead = parents.get(at).copied().unwrap_or_default();
-        let mut others = Vec::new();
         let mut carried = None;
-        for parent in ahead {
-            match built(environ, parent)? {
-                Some(rows) if rows == table => {
-                    carried = Some(parent.as_str());
-                    break;
-                }
-                Some(rows) => others.push((parent.as_str(), rows)),
-                None => {}
+        for parent in parents.get(at).copied().unwrap_or_default() {
+            if built(environ, parent)?.as_ref() == Some(&table) {
+                carried = Some(parent.as_str());
+                break;
             }
         }
-        if let Some(parent) = carried {
-            at = parent;
-            continue;
+        match carried {
+            Some(parent) => at = parent,
+            None => break,
         }
-        if ahead.is_empty() && cut(environ, at)? {
-            return Err(refusal(
-                head,
-                &format!(
-                    "this clone's history ends at {} with the last change of TABLE unread; fetch the whole \
-                     history",
-                    short(at)
-                ),
-            ));
-        }
-        if others.is_empty() || others.iter().any(|(_, rows)| *rows == landed) {
-            return Ok(());
-        }
-        let mut reason = format!(
-            "LANDED differs from each TABLE ahead of {}, the last change of TABLE",
-            short(at)
-        );
-        for (parent, rows) in &others {
-            let lacks = rows.iter().filter(|row| !landed.contains(row));
-            let holds = landed.iter().filter(|row| !rows.contains(row));
-            let differences: Vec<String> = lacks
-                .map(|row| format!("LANDED lacks {}", shown(row)))
-                .chain(holds.map(|row| format!("LANDED holds {}", shown(row))))
-                .collect();
-            reason.push_str(&format!(
-                "; the TABLE of {}: {}",
-                short(parent),
-                differences.join(", ")
-            ));
-        }
-        return Err(refusal(head, &reason));
     }
+    let ahead = own_parents(environ, at)?;
+    if ahead.is_empty() && shallow(environ)? {
+        return Err(refusal(
+            head,
+            &format!(
+                "this clone's history ends at {} with the last change of TABLE unread; fetch the whole \
+                 history",
+                short(at)
+            ),
+        ));
+    }
+    let mut others = Vec::new();
+    for parent in &ahead {
+        if let Some(rows) = built(environ, parent)? {
+            others.push((parent.as_str(), rows));
+        }
+    }
+    if others.is_empty() || others.iter().any(|(_, rows)| *rows == landed) {
+        return Ok(());
+    }
+    let mut reason = format!(
+        "LANDED differs from each TABLE ahead of {}, the last change of TABLE",
+        short(at)
+    );
+    for (parent, rows) in &others {
+        let lacks = rows.iter().filter(|row| !landed.contains(row));
+        let holds = landed.iter().filter(|row| !rows.contains(row));
+        let differences: Vec<String> = lacks
+            .map(|row| format!("LANDED lacks {}", shown(row)))
+            .chain(holds.map(|row| format!("LANDED holds {}", shown(row))))
+            .collect();
+        reason.push_str(&format!(
+            "; the TABLE of {}: {}",
+            short(parent),
+            differences.join(", ")
+        ));
+    }
+    Err(refusal(head, &reason))
 }
 
 #[cfg(test)]
