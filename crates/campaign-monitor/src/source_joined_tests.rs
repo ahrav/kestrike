@@ -1395,8 +1395,8 @@ fn a_command_that_leaves_an_empty_slot_in_its_pipe_ends_at_its_deadline() {
         "the runner kills the command at its deadline"
     );
     assert!(
-        took < deadline + Duration::from_secs(5),
-        "the run returns inside its deadline's slack: {took:?}"
+        took >= deadline && took < deadline + Duration::from_secs(5),
+        "the run returns at its deadline and inside its slack: {took:?}"
     );
 }
 
