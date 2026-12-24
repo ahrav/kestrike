@@ -5251,6 +5251,21 @@ impl ServingClock for Stepping {
     }
 }
 
+/// A [`Stepping`] clock whose cell holds `None` for a failed reading.
+struct FaultyStepping {
+    time: Rc<Cell<Option<u64>>>,
+    then: Rc<Cell<Option<u64>>>,
+}
+impl ServingClock for FaultyStepping {
+    fn now_us(&self) -> Option<u64> {
+        let now = self.time.get();
+        if let Some(then) = self.then.take() {
+            self.time.set(Some(then));
+        }
+        now
+    }
+}
+
 /// A closed machine keeps the snapshot it closed with past a Report's deadline. A periodic Report outstanding at
 /// the close passes its deadline and leaves the recorded refusal and the Report the poll reads as they were, while
 /// the open machine records `ReportTimeout`. The rows: an uncollected Report, which the deadline detaches, which
@@ -7529,6 +7544,107 @@ fn a_rejudge_report_applied_one_serving_window_late_leaves_the_rejudge_owed() {
         ),
         (1, HoldState::Clear, Ok(submitted + WINDOW)),
         "that Report reaches the poll and discharges the rejudge"
+    );
+}
+
+#[test]
+fn a_report_the_poll_cannot_read_still_requests_the_flip_its_retirement_trigger_carries() {
+    use super::gate_fixture::{arena, attach_reserving, bounds_with, foreign, limits, own, ticks};
+    use crate::failover::evidence::{NotSole, Registrant};
+    use crate::failover::serving::{Machine, ReportTrigger};
+    use crate::storage::PolledRefusal;
+    const WINDOW: u64 = 1_000;
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Unread {
+        AcrossAFault,
+        AWindowLate,
+    }
+    let mut observed = Vec::new();
+    for unread in [Unread::AcrossAFault, Unread::AWindowLate] {
+        let arm = format!("{unread:?}");
+        let bounds = bounds_with(limits(), WINDOW, 0);
+        let session = crate::storage::next_session();
+        let time = Rc::new(Cell::new(Some(0)));
+        let then = Rc::new(Cell::new(None));
+        let authority = super::ServingAuthority::new(
+            bounds,
+            Machine::issued(bounds, &session, own()),
+            Box::new(FaultyStepping {
+                time: Rc::clone(&time),
+                then: Rc::clone(&then),
+            }),
+            session,
+        );
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        ticks(&mut volume, &control, 64);
+        assert!(
+            matches!(volume.authority_state(), State::Recovering | State::Serving)
+                && volume.authority.report.is_none()
+                && volume.authority_report().flip.is_none(),
+            "{arm}: premise: a standing tenure with no Report outstanding and no flip request"
+        );
+        registry.borrow_mut().budget = Some(0);
+        time.set(Some(bounds.report_period()));
+        let mut rounds = 0;
+        while volume.authority.report.is_none() {
+            ticks(&mut volume, &control, 1);
+            rounds += 1;
+            assert!(rounds < 8, "{arm}: premise: a periodic Report is submitted");
+        }
+        let (_, _, submitted) = volume.authority.report.expect("the periodic Report");
+        {
+            // A type-2 reservation has one holder: an unrecorded pair took it before the device ran the Report.
+            let mut registry = registry.borrow_mut();
+            for entry in &mut registry.entries {
+                entry.holder = false;
+            }
+            registry.entries.push(Registrant {
+                cntlid: 20,
+                holder: true,
+                pair: foreign(),
+            });
+        }
+        match unread {
+            Unread::AcrossAFault => {
+                time.set(None);
+                ticks(&mut volume, &control, 1);
+                assert_eq!(
+                    volume.authority.faulted_at,
+                    Some(submitted),
+                    "{arm}: premise: a clock fault at the Report's submission reading"
+                );
+                time.set(Some(submitted));
+                registry.borrow_mut().budget = None;
+                ticks(&mut volume, &control, 8);
+            }
+            Unread::AWindowLate => {
+                registry.borrow_mut().budget = None;
+                then.set(Some(submitted + WINDOW));
+                ticks(&mut volume, &control, 1);
+            }
+        }
+        let report = volume.authority_report();
+        observed.push((
+            volume.poll_report().err(),
+            report.state,
+            report.withdrawal,
+            report.flip.is_some(),
+        ));
+    }
+    let retired = (
+        Some(PolledRefusal::UNREADABLE),
+        State::Withdrawn,
+        ReportTrigger::new(NotSole::ForeignHolder).map(Cause::Report),
+        true,
+    );
+    assert_eq!(
+        observed,
+        [retired, retired],
+        "a Report submitted at a clock fault's sample, and one whose terminal applies one serving window \
+         after its submission, is no evidence for the poll, and the unrecorded holder it shows still \
+         withdraws the tenure with the flip request"
     );
 }
 
