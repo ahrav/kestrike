@@ -1109,10 +1109,11 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
 - `tick <n> made no progress for <s> us, longer than two reads' deadlines and one tick period (<b> us), so its listings count from its start`:
   a standstill inside a tick. `<s>` is the longest time between two of the tick's marks of progress. The run
   takes a mark at the tick's start, behind each listing and each store read, behind the seal, behind the
-  publish and behind the print of the tick's lines. The time between two marks can hold two acts: the read of
-  the directory file and the instance listing stand between the first two marks, and the loop's judgment and
+  publish and behind the print of the tick's lines. The time between two marks can hold more than one act: the
+  print of the gap line where the tick prints one, the read of the directory file and the instance listing
+  stand between the first two marks, and the loop's judgment and
   the seal between the last store read's mark and the next. The line names no act. The host suspended, the
-  process was stopped, or what stands between two marks took `<s>`: one act, or the two that share a span.
+  process was stopped, or what stands between two marks took `<s>`: one act, or those that share a span.
   The bound `<b>` is twice the longest deadline of one read, a
   listing's 10 s, and one tick period, 30 s at the default `tick_us`. The run counts that tick's listings from the
   tick's start, and the next tick prints the gap line where it starts more than two tick periods behind that
@@ -1158,7 +1159,8 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   the zone: the reads answer; escalate the measured overrun to `{escalation_owner}` with the readings. The row
   fires again on each status while the ticks stay longer than its window: add the repeats to that escalation.
   `status-absent` beside these lines of an active unit: compare each `<d>` with that row's 60 s. A `<d>` above
-  it explains the row; a shorter one leaves step 1's reads of the seal and the delivery to do.
+  it explains the row where the two statuses' collection delays do not take the excess back; a shorter one
+  leaves step 1's reads of the seal and the delivery to do.
   Leave the unit running.
 - The unit is active and the journal holds a line on a slow publish, on the tick of the late status or the one
   ahead of it: the tick's reads ended and its publish or its print took long, so the status came late with no

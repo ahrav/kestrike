@@ -123,8 +123,11 @@
     another exit status or a signal (`Restart=always`,
     `RestartSec=75`, `RestartPreventExitStatus=2 3 4`). `status.json` is then the last run's document and shows
     nothing of this outage: read the outage from the hosts' entries and the provider's check. The unit's exit
-    status and `InvocationID` stand in `systemctl status` and `systemctl show` only on an enabled unit or on
-    one that ended `failed`; for a unit that is not enabled and reads `inactive (dead)` with no status, read
+    status and `InvocationID` stand in `systemctl status` and `systemctl show` while the service manager keeps
+    the unit loaded: on a unit that ended `failed`, and on a stopped unit that another loaded unit refers to,
+    as `multi-user.target` does to an enabled unit. The reply classes a stopped unit, and its enablement does
+    not: for one whose reply of `systemctl show -p ActiveState -p InvocationID kestrike-reconciler` prints an
+    empty `InvocationID`, read
     the journal's `Main process exited, code=exited, status=<n>/<NAME>` line of its last run, whose
     `INVALIDARGUMENT`, `NOTIMPLEMENTED` and `NOPERMISSION` are the service manager's names for exits 2, 3 and
     4 and carry no cause. By the last
