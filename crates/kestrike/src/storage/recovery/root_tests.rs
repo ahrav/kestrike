@@ -692,6 +692,50 @@ fn a_flipped_crc_byte_reads_its_slot_invalid() {
 }
 
 #[test]
+fn a_slot_whose_root_payload_the_decoder_refuses_reads_invalid() {
+    let crc = Crc32c::detect();
+    let mut backwards = block(FORMAT, &golden(10..10), Slot::A);
+    backwards[88..96].copy_from_slice(&9u64.to_le_bytes());
+    reseal(&mut backwards);
+    let ahead = Root {
+        sequence: 0,
+        incarnation: 8,
+        ..golden(9..10)
+    };
+    let ahead = block(FORMAT, &ahead, Slot::B);
+    for (refused, slot, sequence) in [(&backwards, Slot::A, 3), (&ahead, Slot::B, 0)] {
+        assert_eq!(
+            verified(crc, refused, BlockWrite::Atomic, slot.block()),
+            Ok((FORMAT, 7, sequence)),
+            "premise: the header and the crc of the block at {slot:?} hold"
+        );
+        assert_eq!(
+            decode(crc, LAYOUT, refused, slot),
+            Err(Undecodable::Invalid),
+            "premise: the decoder refuses the payload of the block at {slot:?}"
+        );
+    }
+
+    let both = slots(&root_area(&[(0, &backwards), (4096, &ahead)]));
+    assert_eq!(
+        (both.a, both.b),
+        (SLOT_INVALID, [Some(SLOT_INVALID), None, None, None])
+    );
+    assert!(!both.whole());
+    assert_eq!(
+        both.to_string(),
+        "slot A at 0 not whole (invalid); slot B at 4096 not whole (invalid)"
+    );
+
+    let beside = slots(&root_area(&[(0, &backwards), (4096, ONE)]));
+    assert_eq!(
+        (beside.a, beside.b),
+        (SLOT_INVALID, [Some(SLOT_WHOLE), None, None, None])
+    );
+    assert!(beside.whole());
+}
+
+#[test]
 fn a_16_kib_unit_slot_a_puts_slot_b_at_16384() {
     let layout = Layout {
         unit: 16384,
