@@ -2620,6 +2620,16 @@
      "path": "crates/kestrike/src/net/driver/mod.rs",
      "symbol": "fn acknowledge",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike-aws/src/client.rs",
+     "symbol": "pub enum Stage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/run.rs",
+     "symbol": "pub fn serve",
+     "sha256": null
     }
    ],
    "alarms": [
