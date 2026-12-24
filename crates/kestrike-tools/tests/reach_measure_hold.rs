@@ -1838,6 +1838,7 @@ fn a_gate_takes_its_line_through_the_fifo_it_pinned_behind_a_change_of_its_name(
     let mut ends = fs::OpenOptions::new();
     ends.read(true).write(true).custom_flags(libc::O_NONBLOCK);
     let mut reader = ends.open(&aside).expect("a reader of the FIFO");
+    fs::remove_file(&aside).expect("the FIFO loses its name");
     assert!(held.opened(), "the gate takes no line");
     let mut read = [0; 4];
     let count = loop {
