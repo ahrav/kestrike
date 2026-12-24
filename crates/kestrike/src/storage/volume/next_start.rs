@@ -233,8 +233,10 @@ impl StartRefusal {
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
-    /// `admit_restart` returns `Unsized` when `record` names a checkpoint, the authority has a bound layout, and
-    /// `coverage_bytes` is `None`. Otherwise, [`admit_start`](Self::admit_start) determines the result.
+    /// `admit_restart` returns `Named` when `restart::layout_holds` refuses `record` under the bound layout, then
+    /// `PageCap` when `Fencing::page_bytes` refuses `record`, then `Unsized` when `record` names a checkpoint, the
+    /// authority has a bound layout, and `coverage_bytes` is `None`. Otherwise, [`admit_start`](Self::admit_start)
+    /// determines the result.
     pub(crate) fn admit_restart(
         &self,
         next: &NextStart<'_>,
