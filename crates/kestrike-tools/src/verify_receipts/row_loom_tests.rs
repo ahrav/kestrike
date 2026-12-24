@@ -9,6 +9,7 @@ use super::super::credit::Refused;
 use super::super::pointer_links::{Judge, Selection};
 use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
+use super::super::quint_declaration::QuintDeclaration;
 use super::super::row::{Arm, Mutant, Run, verdict};
 use super::super::row_receipt::Outcome;
 use super::super::starts::Starts;
@@ -48,6 +49,7 @@ fn checkout(top: &Path) -> Checkout<'_> {
     Checkout {
         top,
         quint: Runner::new(Starts::own(top)),
+        declaration: QuintDeclaration::new(top),
         catalog: catalog(),
         inventory: inventory(),
         fuzz: Vec::new(),
