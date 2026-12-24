@@ -2597,6 +2597,7 @@
             "failover::zone_loop::tests::takeover_fence::a_fence_reads_the_directory_row_of_an_unbound_entry_s_host_in_another_zone",
             "host::agent::health_tests::a_starting_status_renews_the_silence_clock_for_eight_starts_that_serve_nothing",
             "host::agent::health_tests::a_second_starting_status_of_one_incarnation_neither_counts_nor_renews_the_clock",
+            "host::agent::health_tests::eight_starts_that_each_follow_the_last_by_one_grace_read_healthy_for_eight_graces",
             "host::agent::health_tests::past_the_eighth_start_only_a_serving_status_renews_the_clock_and_sets_the_count_back",
             "host::agent::health_tests::a_parked_or_closing_row_is_exempt_from_silence_only_while_its_receipt_is_fresh",
             "host::agent::health_tests::a_park_behind_a_spent_count_is_exempt_while_it_publishes_and_silent_once_its_row_is_stale",

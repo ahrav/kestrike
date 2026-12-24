@@ -38,7 +38,9 @@
 //!   Under the supervisor's working backoff of 1 s doubling to 8 s ([`supervise`](super::supervise)), the eighth
 //!   start follows the first by 39 s when each start ends at once and by 95 s when each runs for 8 s. If the
 //!   eighth start's first status is the last renewal, the silence deadline falls 99 s or 155 s after the first
-//!   start's status, respectively. The agent keeps the count in memory, so a restarted agent counts from zero and
+//!   start's status, respectively. If each of eight starts publishes `Starting` alone and follows the previous
+//!   one by one restart grace, the silence deadline falls eight restart graces after the agent receives the first
+//!   start's status. The agent keeps the count in memory, so a restarted agent counts from zero and
 //!   can renew the clock for eight more starts. If the agent keeps sending heartbeats and restarts before each
 //!   restart grace expires, its host's bit stays true.
 //!   A `Parked` or `Closing` row is exempt from silence while its receipt is at most [`STALE_US`] old. A receipt is

@@ -101,6 +101,27 @@ fn a_second_starting_status_of_one_incarnation_neither_counts_nor_renews_the_clo
     );
 }
 
+#[test]
+fn eight_starts_that_each_follow_the_last_by_one_grace_read_healthy_for_eight_graces() {
+    let mut agent = agent();
+    let first = start(1, Phase::Starting, None);
+    turn(&mut agent, 0, Some(&named()), &[first]);
+    for number in 2..=9_u64 {
+        let at = (number - 1) * GRACE;
+        assert!(agent.healthy(at), "one grace behind start {}", number - 1);
+        let starting = start(number, Phase::Starting, Some(Ended::Rerun));
+        turn(&mut agent, at, None, &[starting]);
+    }
+    assert!(
+        agent.healthy(8 * GRACE),
+        "eight graces behind the first start's status"
+    );
+    assert!(
+        !agent.healthy(8 * GRACE + 1),
+        "start 9, at 480 s, is the ninth start"
+    );
+}
+
 /// Past the eighth unserved start only a `Serving` status renews the silence clock, and it resets the count.
 #[test]
 fn past_the_eighth_start_only_a_serving_status_renews_the_clock_and_sets_the_count_back() {
