@@ -879,7 +879,10 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   makes: each tick rereads the directory file at the path that the unit loaded
   at its start ([the reconciler guide](../../agents/reconciler.md#commands)), and
   `status.json` prints no path. Where `{config}` changed since the start, or the
-  change cannot be read, stop.
+  change cannot be read, stop. For a restore, identify the refused file by the
+  last rule's time comparisons under the lock and the failed check named in that
+  tick's journal line, not by a matching `directory_version` and the shard reads
+  above.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
   ([the reconciler guide](../../agents/reconciler.md#directory-file)).
@@ -900,7 +903,10 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   read, and the journal's line for that tick names the cause: where it names a
   failed read, or cannot be read, keep the file as it is and escalate the same
   way. Only where the journal names a check that this file failed, restore the
-  previous content at a version above both and stop.
+  previous content at a version above both and stop. If that would write
+  `zone_hold` `false`, first follow
+  [RB-zone-hold step 1's Rollback](RB-zone-hold.md#step-1-set-or-clear-the-flag)
+  for the read.
 
 ## Production reach on this tree
 
