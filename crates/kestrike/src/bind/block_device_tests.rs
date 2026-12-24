@@ -81,6 +81,18 @@ fn a_device_that_is_no_listed_controller_s_namespace_shows_neither_part_nor_seri
     let fixture = planted();
     assert_eq!(fixture.host.block_device((7, 0)), unread(FOREIGN));
     assert_eq!(fixture.host.block_device((259, 9)), unread(UNNAMED));
+    named(
+        &fixture,
+        "259:7",
+        "nvme1n9",
+        &format!("{DEVICES}/nvme1/nvme1n9"),
+    );
+    assert_eq!(
+        fixture.host.block_device((259, 7)),
+        unread(FOREIGN),
+        "a device with a namespace's name that its controller's listing does not hold is none of its \
+         namespaces: a lookup by the name alone gives it the controller's serial"
+    );
     fs::remove_file(fixture.host.sys.join("dev/block/259:5")).unwrap();
     named(
         &fixture,
