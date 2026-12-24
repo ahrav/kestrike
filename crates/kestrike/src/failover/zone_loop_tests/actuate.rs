@@ -3234,7 +3234,11 @@ fn a_full_record_sheds_its_oldest_unlisted_gone_entry_for_the_candidates_attach(
     let recording = |step: &Step| matches!(step, Step::RecordAttach { .. });
     let candidate = candidate_of(&cell.planned(recording));
     let gone = 40..40 + MAX_EVENTS as u64 - 1;
+    let owner = cell.shard(1).owner;
     plant_volume(&cell, 1, |held| {
+        let seq = held.live(owner).unwrap();
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = Some(instance(owner.get()));
         for n in gone.clone() {
             let seq = held.push(EventKind::Attach, host(n), ERA).unwrap();
             let event = held.events.iter_mut().find(|event| event.seq == seq);

@@ -1,5 +1,5 @@
 use crate::failover::reconcile::Reconciler;
-use crate::failover::report::{Phase, RecordedRole, VolumeEntry};
+use crate::failover::report::{Health, Phase, RecordedRole, VolumeEntry};
 use crate::failover::sim::host;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::failover::zone_loop::{Tick, ZoneLoop};
@@ -343,6 +343,45 @@ fn a_survey_with_no_instance_listing_keeps_the_run_and_reads_no_standby_silent()
     }
 }
 
+#[test]
+fn a_report_key_that_changes_on_a_survey_with_no_instance_listing_ends_the_run() {
+    use crate::failover::report::ReportKey;
+    use crate::failover::zone_loop::directory::{DerivedKey, Directory};
+    const ROTATED: [u8; 32] = [0x91; 32];
+    for rekeyed in [2, 3] {
+        let mut fixture = zone(1);
+        designate_all(&fixture);
+        fixture.stopped.insert((3, 1));
+        let rotated = |fixture: &mut Fixture, now_us: u64| {
+            for number in 1..=fixture.hosts {
+                fixture.publish(number, &[]);
+            }
+            let mut listing = super::directory::listing(fixture.hosts, fixture.shards);
+            listing.version = 2;
+            let mut keys = super::directory::report_keys(&listing);
+            let report = |(of, key): &&mut (_, DerivedKey)| {
+                *of == host(rekeyed) && matches!(key, DerivedKey::Report(_))
+            };
+            let key = keys.iter_mut().find(report).unwrap();
+            key.1 = DerivedKey::Report(ReportKey::derive(&ROTATED));
+            let directory = Directory::new(listing, keys).unwrap();
+            fixture.zone.tick(Ok(directory), &mut fixture.world, now_us)
+        };
+        for at in 0..=16 {
+            fixture.world.faults.instances = at == 5;
+            if at == 5 {
+                fixture.rekey(rekeyed, &ROTATED);
+            }
+            let seen = match at < 5 {
+                true => tick(&mut fixture, &[], NAMED + at * 10 * S),
+                false => rotated(&mut fixture, NAMED + at * 10 * S),
+            };
+            let silent = seen.survey.silent().len();
+            assert_eq!(silent, usize::from(at == 16), "host {rekeyed}: {at}0 s");
+        }
+    }
+}
+
 /// The loop makes no survey between 40 s and `resumed`. A gap of the fresh window, 30 s, keeps the run; a longer
 /// one starts a new run at the first survey behind it. A rule that keeps the run across every gap reads the
 /// standby silent at 100 s in both rows.
@@ -421,47 +460,218 @@ fn a_report_key_that_changes_on_a_survey_that_leaves_the_shard_unread_ends_the_r
 }
 
 #[test]
+fn a_failed_read_of_the_shard_keeps_the_run_of_two_hosts_that_read_live() {
+    use crate::failover::report::ReportKey;
+    use crate::failover::zone_loop::directory::{DerivedKey, Directory};
+    use crate::storage::store::sim::Arm;
+    const ROTATED: [u8; 32] = [0x91; 32];
+    for (rekeyed, silent_at) in [(None, 10), (Some(2), 20), (Some(3), 20)] {
+        let mut fixture = zone(1);
+        designate_all(&fixture);
+        fixture.stopped.insert((3, 1));
+        let survey = |fixture: &mut Fixture, rotated: Option<u64>, now_us: u64| {
+            let Some(number) = rotated else {
+                return tick(fixture, &[], now_us);
+            };
+            for number in 1..=fixture.hosts {
+                fixture.publish(number, &[]);
+            }
+            let mut listing = super::directory::listing(fixture.hosts, fixture.shards);
+            listing.version = 2;
+            let mut keys = super::directory::report_keys(&listing);
+            let report = |(of, key): &&mut (_, DerivedKey)| {
+                *of == host(number) && matches!(key, DerivedKey::Report(_))
+            };
+            let key = keys.iter_mut().find(report).unwrap();
+            key.1 = DerivedKey::Report(ReportKey::derive(&ROTATED));
+            let directory = Directory::new(listing, keys).unwrap();
+            fixture.zone.tick(Ok(directory), &mut fixture.world, now_us)
+        };
+        for at in 0..=20 {
+            let rotated = rekeyed.filter(|_| at >= 9);
+            if at == 9 {
+                if let Some(number) = rekeyed {
+                    fixture.rekey(number, &ROTATED);
+                }
+                fixture.store.schedule(Arm::Pass);
+                fixture.store.schedule(Arm::Unavailable);
+            }
+            let row = read(&survey(&mut fixture, rotated, NAMED + at * 10 * S), 1);
+            let told = format!("host {rekeyed:?} rekeyed, {at}0 s");
+            match at {
+                9 => assert!(matches!(row.0.0, ShardState::Unobserved(_)), "{told}"),
+                _ if at < silent_at => assert_eq!(row, (PROTECTED, 0, false), "{told}"),
+                _ => assert_eq!(row, (SILENT, 1, true), "{told}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn a_standby_that_enrolls_a_new_attach_and_pair_starts_a_new_bound() {
-    use crate::failover::records::{EventKind, ShardRecord, VolumeRecord};
+    use crate::failover::evidence::Pair;
+    use crate::failover::records::{EventKind, RecordedPair, ShardRecord, VolumeRecord};
     use crate::storage::store::Key;
+    for changed in ["both", "the attach alone", "the pair alone"] {
+        let mut fixture = zone(1);
+        designate_all(&fixture);
+        fixture.stopped.insert((3, 1));
+        for at in 0..=8 {
+            let inside = tick(&mut fixture, &[], NAMED + at * 10 * S);
+            assert_eq!(read(&inside, 1), (PROTECTED, 0, false), "{at}0 s");
+        }
+        let shard = crate::net::ownership::Shard::new(1).unwrap();
+        let record: ShardRecord = super::actuate::stored(&fixture.store, Key::Shard(shard));
+        let held = |fixture: &Fixture| -> VolumeRecord {
+            super::actuate::stored(&fixture.store, Key::Volume(record.active))
+        };
+        let before = held(&fixture);
+        let (seq, pair) = (before.live(host(3)), before.enrolled(host(3)));
+        let (seq, pair) = (seq.unwrap(), pair.unwrap());
+        super::actuate::plant_stored(&fixture.store, record.active, |next| {
+            next.pairs.retain(|pair| pair.host != host(3));
+            let attach = match changed {
+                "the pair alone" => seq,
+                _ => {
+                    let era = next.events[0].era;
+                    let entry = next.events.iter_mut().find(|event| event.seq == seq);
+                    entry.unwrap().kind = EventKind::Ended;
+                    next.push(EventKind::Attach, host(3), era).unwrap()
+                }
+            };
+            let other = Pair {
+                exhid: crate::failover::evidence_tests::exhid(77),
+                ..pair
+            };
+            let recorded = match changed {
+                "the attach alone" => pair,
+                "the pair alone" => other,
+                _ => super::survey::standby_pair(next, host(3)),
+            };
+            next.pairs.push(RecordedPair {
+                host: host(3),
+                pair: recorded,
+                attach,
+            });
+        });
+        let after = held(&fixture);
+        let moved = (
+            Some(seq) != after.live(host(3)),
+            Some(pair) != after.enrolled(host(3)),
+        );
+        let expected = match changed {
+            "the attach alone" => (true, false),
+            "the pair alone" => (false, true),
+            _ => (true, true),
+        };
+        assert_eq!(moved, expected, "{changed}");
+        assert!(after.enrolled(host(3)).is_some(), "{changed}");
+        for at in 9..=18 {
+            let inside = tick(&mut fixture, &[], NAMED + at * 10 * S);
+            assert_eq!(
+                read(&inside, 1),
+                (PROTECTED, 0, false),
+                "{changed}: {at}0 s"
+            );
+        }
+        let past = tick(&mut fixture, &[], NAMED + 190 * S);
+        assert_eq!(read(&past, 1), (SILENT, 1, true), "{changed}");
+    }
+}
+
+#[test]
+fn an_owner_that_reads_unhealthy_on_one_survey_ends_the_run() {
     let mut fixture = zone(1);
     designate_all(&fixture);
     fixture.stopped.insert((3, 1));
-    for at in 0..=8 {
+    for at in 0..=17 {
+        match at {
+            6 => assert!(fixture.health.insert(2, Health::Unhealthy).is_none()),
+            _ => drop(fixture.health.remove(&2)),
+        }
+        let seen = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        let silent = seen.survey.silent().len();
+        assert_eq!(silent, usize::from(at == 17), "{at}0 s");
+        if at != 6 {
+            let expected = match at < 17 {
+                true => (PROTECTED, 0, false),
+                false => (SILENT, 1, true),
+            };
+            assert_eq!(read(&seen, 1), expected, "{at}0 s");
+        }
+    }
+}
+
+#[test]
+fn a_record_that_names_another_owner_starts_a_new_bound() {
+    use crate::failover::records::ShardRecord;
+    use crate::storage::store::{Key, Outcome as Written, Store, Tracked, Write};
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    fixture.stopped.insert((3, 1));
+    for at in 0..=15 {
+        if at == 5 {
+            let key = Key::Shard(crate::net::ownership::Shard::new(1).unwrap());
+            let mut store = fixture.store.clone();
+            let item = store.0.borrow().current(&key).cloned().unwrap();
+            let mut planted: ShardRecord = super::actuate::stored(&store, key);
+            assert_eq!(planted.owner, host(2));
+            planted.owner = host(4);
+            let write = Write::Exact {
+                expect: item.version,
+                value: planted.encoded(&key).unwrap(),
+            };
+            let written = store.write(&key, &write);
+            assert!(matches!(written, Written::Committed(_)), "{written:?}");
+        }
+        let seen = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        let silent = seen.survey.silent().len();
+        assert_eq!(silent, usize::from(at == 15), "{at}0 s");
+    }
+}
+
+#[test]
+fn a_report_key_that_changes_between_two_surveys_ends_the_run() {
+    use crate::failover::report::ReportKey;
+    use crate::failover::zone_loop::directory::{DerivedKey, Directory};
+    const ROTATED: [u8; 32] = [0x91; 32];
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    fixture.stopped.insert((3, 1));
+    let rotated = |fixture: &mut Fixture| {
+        for number in 1..=fixture.hosts {
+            fixture.publish(number, &[]);
+        }
+        let mut listing = super::directory::listing(fixture.hosts, fixture.shards);
+        listing.version = 2;
+        let mut keys = super::directory::report_keys(&listing);
+        let report = |(of, key): &&mut (_, DerivedKey)| {
+            *of == host(3) && matches!(key, DerivedKey::Report(_))
+        };
+        let key = keys.iter_mut().find(report).unwrap();
+        key.1 = DerivedKey::Report(ReportKey::derive(&ROTATED));
+        Directory::new(listing, keys).unwrap()
+    };
+    for at in 0..=4 {
         let inside = tick(&mut fixture, &[], NAMED + at * 10 * S);
         assert_eq!(read(&inside, 1), (PROTECTED, 0, false), "{at}0 s");
     }
-    let mut owner = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
-    let shard = crate::net::ownership::Shard::new(1).unwrap();
-    let record = owner.read::<ShardRecord>(Key::Shard(shard)).unwrap();
-    let held = owner
-        .read::<VolumeRecord>(Key::Volume(record.value().active))
-        .unwrap();
-    let before = (held.value().live(host(3)), held.value().enrolled(host(3)));
-    let mut ended = held.value().clone();
-    let era = ended.events[0].era;
-    let entry = ended
-        .events
-        .iter_mut()
-        .find(|event| Some(event.seq) == before.0);
-    entry.unwrap().kind = EventKind::Ended;
-    let held = owner.replace(&held, ended).unwrap();
-    let mut dropped = held.value().clone();
-    dropped.pairs.retain(|pair| pair.host != host(3));
-    let held = owner.replace(&held, dropped).unwrap();
-    let mut attached = held.value().clone();
-    attached.push(EventKind::Attach, host(3), era).unwrap();
-    let held = owner.replace(&held, attached).unwrap();
-    let pair = super::survey::standby_pair(held.value(), host(3));
-    let bounds = fixture.zone.bounds.bounds();
-    let enrolled = held.value().enroll(host(3), pair, bounds).unwrap().unwrap();
-    let after = (enrolled.live(host(3)), enrolled.enrolled(host(3)));
-    assert!(before.0 != after.0 && before.1 != after.1 && after.1.is_some());
-    owner.replace(&held, enrolled).unwrap();
-    for at in 9..=18 {
-        let inside = tick(&mut fixture, &[], NAMED + at * 10 * S);
-        assert_eq!(read(&inside, 1), (PROTECTED, 0, false), "{at}0 s");
+    fixture.rekey(3, &ROTATED);
+    for behind in [3, 6] {
+        let directory = rotated(&mut fixture);
+        let now_us = NAMED + (40 + behind) * S;
+        fixture
+            .zone
+            .observe(Ok(directory), &mut fixture.world, now_us);
     }
-    let past = tick(&mut fixture, &[], NAMED + 190 * S);
-    assert_eq!(read(&past, 1), (SILENT, 1, true));
+    for at in 5..=15 {
+        let directory = rotated(&mut fixture);
+        let now_us = NAMED + at * 10 * S;
+        let seen = fixture.zone.tick(Ok(directory), &mut fixture.world, now_us);
+        let expected = match at < 15 {
+            true => (PROTECTED, 0, false),
+            false => (SILENT, 1, true),
+        };
+        assert_eq!(read(&seen, 1), expected, "{at}0 s");
+    }
 }

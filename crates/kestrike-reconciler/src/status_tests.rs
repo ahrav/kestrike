@@ -85,6 +85,7 @@ fn context(alarm: StoreAlarm) -> Context<'static> {
         wall_us: 1_000,
         classes: &ROWS,
         unread: &RUNS,
+        fault: None,
     }
 }
 
@@ -209,6 +210,48 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     let withdrawn = document(&status, &part(), &context(StoreAlarm::Regression));
     assert_eq!(withdrawn["client"], json!("ClientWithdrawn"));
     assert_eq!(withdrawn["store_alarm"], json!("Regression"));
+}
+
+/// A row whose store error is `Unavailable` names the context's fault behind it, and no other row's `error`
+/// changes: under a fault the `Unavailable` row reads `Unavailable(AccessDeniedException)`, a row whose store
+/// error is `Absent`, the succession row and the directory row read as they do under no fault, and under no fault
+/// the row reads `Unavailable` alone.
+#[test]
+fn an_unavailable_row_names_the_fault_its_context_holds_and_no_other_row_changes() {
+    let mut status = status();
+    status.shards[0] = row(
+        1,
+        ShardState::Unobserved(Source::Store(StoreError::Absent)),
+        None,
+    );
+    let errors = |fault| {
+        let context = Context {
+            fault,
+            ..context(StoreAlarm::Clear)
+        };
+        let rendered = document(&status, &part(), &context);
+        let rows = rendered["shards"].as_array().unwrap();
+        let errors: Vec<Value> = rows.iter().map(|row| row["error"].clone()).collect();
+        errors
+    };
+    let rest = |unavailable: &str| {
+        let departed = json!("Departed(Host(13))");
+        let absent = json!("Absent");
+        let unset = json!(null);
+        [
+            absent,
+            unset.clone(),
+            unset.clone(),
+            unset,
+            json!(unavailable),
+            departed,
+        ]
+    };
+    assert_eq!(errors(None), rest("Unavailable"));
+    assert_eq!(
+        errors(Some("AccessDeniedException")),
+        rest("Unavailable(AccessDeniedException)")
+    );
 }
 
 /// Each row's `class` is the class the context holds at the row's place, under its variant name. Seven rows of the

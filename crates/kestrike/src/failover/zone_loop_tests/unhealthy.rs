@@ -264,8 +264,7 @@ fn the_successor_of_a_standby_that_yields_as_unhealthy_is_designated_once_its_ow
 }
 
 #[test]
-fn a_successor_whose_report_reads_unhealthy_takes_no_designation_and_at_the_count_another_host_takes_its_slot()
- {
+fn a_successor_whose_report_reads_unhealthy_takes_no_designation_until_a_report_reads_healthy() {
     let mut cell = Cell::new(8, 1);
     cell.fixture.waiting = true;
     cell.run_until(80, Cell::designated);
@@ -289,12 +288,15 @@ fn a_successor_whose_report_reads_unhealthy_takes_no_designation_and_at_the_coun
         let held = (cell.shard(1).standby, slot(&cell));
         assert_eq!(held, (Some(named), Some(successor)), "report {at}");
     }
-    let moved = |cell: &Cell| {
-        let standby = cell.shard(1).standby;
-        standby.is_some_and(|host| host != named && host != successor)
-    };
-    cell.run_until(20, moved);
-    assert_eq!(slot(&cell), cell.shard(1).standby);
+    for at in 0..8 {
+        let (survey, _) = cell.tick();
+        assert_eq!(state_of(survey.plan(), 1), UNHEALTHY, "tick {at}");
+        assert_eq!(steps(&survey), [0u32; 0], "tick {at}");
+        let held = (cell.shard(1).standby, slot(&cell));
+        assert_eq!(held, (Some(named), Some(successor)), "tick {at}");
+    }
+    declare(&mut cell, &[successor.get()], Health::Healthy);
+    cell.run_until(4, |cell| cell.shard(1).standby == Some(successor));
 }
 
 #[test]

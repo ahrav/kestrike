@@ -11,10 +11,7 @@
 //!   takes the shard over and its wait entry leaves the reports, and a host that reads unknown, in conflict or
 //!   lost is judged by that verdict.
 //! - A shard's run ([`Run`]) holds the surveys on which the evidence stands for one standby and one active
-//!   volume. A survey preserves the run and defers silence classification when the shard's records are unread,
-//!   or, with an incomplete instance listing, when the run matches the standby and active volume, at least one
-//!   host reads `Unknown`, each `Unknown` host has a stamped report advance with `silent_us <= fresh_us`, and
-//!   any remaining host reads `Live`.
+//!   volume.
 //!   A survey that reads either host unknown beside a whole listing, lost or in conflict, or the record with
 //!   another standby, volume or enrollment, ends the run, and a survey more than the fresh window behind the
 //!   run's latest starts a new one.
@@ -53,6 +50,7 @@ pub(crate) struct Run {
     enrolled: (u32, Pair),
     since_us: u64,
     stood_us: u64,
+    silenced: bool,
 }
 
 #[cfg(test)]
@@ -62,12 +60,6 @@ thread_local! {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    /// SILENT-STANDBY: the shards of `observation` whose named standby is silent on the survey at `now_us`. The
-    /// call drops the wait stamps outside the bound and keeps the run of each shard it leaves unread. With an
-    /// incomplete instance listing, the call preserves a matching run when at least one host reads `Unknown`,
-    /// each `Unknown` host has a stamped report advance with `silent_us <= fresh_us`, and any remaining host
-    /// reads `Live`. When the evidence stands, the call starts or continues the run. It drops every other run,
-    /// including runs for unlisted shards.
     pub(super) fn silent(&mut self, observation: &Observation, now_us: u64) -> BTreeSet<Shard> {
         let mut silent = BTreeSet::new();
         let bound_us = self.bounds.standby_silent_us();
@@ -100,13 +92,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Some(&view.hosts[at])
         };
         let verdict = |host: Host| seen(host).map(|seen| seen.verdict);
-        let unhealthy = |host: Host| {
-            let report = seen(host).and_then(|seen| seen.report.as_ref());
-            report.is_some_and(|report| report.host.health == Some(Health::Unhealthy))
-        };
-        let owner_of = |host: Host| match owner_unread {
-            true => Some(HostEvidence::Live),
-            false => verdict(host).filter(|_| !unhealthy(host)),
+        let owner_of = |host: Host| {
+            if owner_unread {
+                return Some(HostEvidence::Live);
+            }
+            let seen = seen(host)?;
+            let health = seen.report.as_ref().and_then(|report| report.host.health);
+            (health != Some(Health::Unhealthy)).then_some(seen.verdict)
         };
         let stands = |(verdict, host): (Option<HostEvidence>, Host)| match verdict {
             Some(HostEvidence::Live) => true,
@@ -127,8 +119,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let named = records.as_ref().and_then(|records| {
                 let (record, active) = (&records.record, &records.active);
                 let standby = record.standby.filter(|_| record.reach == Reach::Shared)?;
-                let enrolled = (active.live(standby)).zip(active.enrolled(standby));
-                let enrolled = enrolled.filter(|_| active.volume == record.active)?;
+                let attach = active.live(standby)?;
+                let enrolled = (attach, active.pinned(standby, attach)?);
+                let enrolled = (active.volume == record.active).then_some(enrolled)?;
                 Some((records, standby, enrolled))
             });
             let run = runs.get(&held.shard).copied();
@@ -137,9 +130,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 continue;
             };
             let (holder, volume) = (records.record.owner, records.record.active);
-            let run = run.filter(|run| {
-                (run.standby, run.volume, run.enrolled) == (standby, volume, enrolled)
-            });
+            let named = (holder, standby, volume, enrolled);
+            let run = run.filter(|run| (run.owner, run.standby, run.volume, run.enrolled) == named);
             let live = |host: Host| verdict(host) == Some(HostEvidence::Live);
             let stated = seen(standby).and_then(|seen| seen.report.as_deref());
             let yields = self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS
@@ -162,6 +154,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             let run = run.filter(|run| now_us.saturating_sub(run.stood_us) <= fresh_us);
             let since_us = run.map_or(now_us, |run| run.since_us);
+            let waited = self.reports.waited(standby, held.shard, volume);
+            let taken_us = self.reports.taken_us(standby).unwrap_or(0);
+            let past = taken_us.saturating_sub(since_us.max(waited.unwrap_or(0))) > bound_us;
             let stood = Run {
                 owner: holder,
                 standby,
@@ -169,14 +164,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 enrolled,
                 since_us,
                 stood_us: now_us,
+                silenced: past || run.is_some_and(|run| run.silenced),
             };
             runs.insert(held.shard, stood);
-            let waited = self.reports.waited(standby, held.shard, volume);
-            let taken_us = self.reports.taken_us(standby).unwrap_or(0);
-            if taken_us.saturating_sub(since_us.max(waited.unwrap_or(0))) > bound_us {
+            if past {
                 silent.insert(held.shard);
             }
         }
         silent
+    }
+
+    pub(super) fn forget_runs(&mut self, host: Host) {
+        let names = |run: &Run| run.owner == host || run.standby == host;
+        self.survey.named.retain(|_, run| !names(run));
+    }
+
+    pub(super) fn silenced(&self) -> BTreeSet<Shard> {
+        let silenced = (self.survey.named.iter()).filter(|(_, run)| run.silenced);
+        silenced.map(|(shard, _)| *shard).collect()
     }
 }

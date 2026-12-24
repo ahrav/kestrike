@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -297,7 +297,9 @@
   `stat -L -c %Y -- {directory_file}` print the last modification of the name and of the file it resolves
   to. The tick is later only where its whole seconds read above both counts. The three counts are readings
   of one clock, the wall clock of `{reconciler_host}`, where that host's kernel stamped each file time at a
-  write: a time that a tool set or a file server stamped is no such reading and shows no order. Record each
+  write: a time that a tool set or a file server stamped is no such reading and shows no order. Neither do counts
+  between which the wall clock stepped: where a step cannot be ruled out, this proof is unmet until the rule
+  for that case in [editing the directory file](README.md#editing-the-directory-file) is met. Record each
   count with its time in UTC, which `date -u -d @<seconds>` prints for a count of `stat`. The version
   comparison binds the document to the file. Without it the two other
   checks pass on a file written before a tick and renamed into place after it, since a rename keeps the write's
@@ -308,12 +310,29 @@
   names and `{config}` has not changed since the unit's start, by the comparison that
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
   makes: each tick rereads the directory file at the path that the unit loaded at its start
-  ([the reconciler guide](../../agents/reconciler.md#commands)), and `status.json` prints no path. Where
-  `{config}` changed since
-  the start, or the change cannot be read, stop.
+  ([the reconciler guide](../../agents/reconciler.md#commands)), and `status.json` prints no path. Take the
+  unit's state, `InvocationID` and start in one reply first, as that step takes them, read the `directory` of
+  `{config}` behind it, the two change times of `{config}` behind the value, and the same reply again last,
+  behind the read of the document that gives the proof's other parts, and take no earlier reading of the
+  value or of the times: a change of `{config}` between a reading of the times and the read of the value
+  passes the comparison, and so does a change with a restart between the read of the value and the first
+  reading of the start. Where `{config}` changed since
+  the start, or the change or the resolution of its path cannot be shown as that step asks, stop.
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
   the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
+  The restart starts the file that the unit's `ExecStart=` names as it stands on disk and waits for no reader
+  check: the status reader entry of
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+  gates an install and holds no start. The same holds for each further start that this step issues, the start
+  behind an exit 2 with the previous file restored and the restart that returns the previous value among them.
+  Read the evidence of [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1
+  immediately ahead of the restart and of each of those starts, as
+  [RB-control-plane](RB-control-plane.md) step 3 reads it ahead of its own. Where a record of step R1 holds the
+  unit, or the read does not show the unit free of such a hold, restore the previous file where one is owed,
+  restart nothing and start nothing, and escalate a unit whose disposition is unknown to `{escalation_owner}`.
+  Behind each start, read the run's `status_schema=` line and take the entry's running-file record where no
+  record covers the file.
   Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
   directory does not list that the census keeps. The cap counts every entry, those among them (What the code
   does). On a document with no `Unobserved` row, `census` less the shard rows that print a `target` is the number
@@ -384,15 +403,20 @@
   of its read of the file. Where such a document reads `directory_version` null, or a shard
   `Unobserved` with source `Succession` or `Directory`, read the journal's line for that tick, which names
   the cause, since the document reads the same for a file that the loop could not read: where the line names
-  a failed read, or cannot be read, keep the file as it is and escalate to `{escalation_owner}`, and follow
-  the rule of
-  [editing the directory file](README.md#editing-the-directory-file) for a refused file only where it names a
-  check that this file failed. The wait for a later document ends behind two ticks: then release
+  a failed read, or cannot be read, keep the file as it is and escalate to `{escalation_owner}`. The line
+  counts for that document only where the four things that
+  [editing the directory file](README.md#editing-the-directory-file) asks are shown: the unit reads `active`
+  under one `InvocationID` ahead of the journal's read and ahead of the restore, the line's path is
+  `{directory_file}`, the line stands at the place of the document's tick in the journal read by that ID,
+  and a step of the wall clock between the counts is ruled out. Where one of them is not shown, change
+  nothing and escalate to `{escalation_owner}`, with the line where one was read. Follow that rule for a
+  refused file only where a line that meets the four names a check that this file failed. The wait for a later document ends behind two ticks: then release
   `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the counts and the last
   document. Where a document
   later than the reading and both counts reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
-  value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
+  value failed a check; restore the previous file, and start it behind the Action's read
+  of step R1's evidence alone. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and
   opens no procedure: a shard with no held restart, no hold on its owner's entry and no standby that suspects
   itself has none (`Zone::host_side`). A row that carries one of the blockers below shows that blocker's reading,
@@ -410,7 +434,9 @@
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the census: from the first entry the raised cap admits, the step cannot
   be returned. The previous file and a restart return the configured value alone; each entry the raised cap
-  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. A restart resets
+  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. While a record of
+  [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1 holds the
+  unit, read as that step's Rollback reads it, this undo restores the file and starts nothing. A restart resets
   the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
 - **Evidence:** both configuration values.
 

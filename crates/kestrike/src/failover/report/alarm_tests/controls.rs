@@ -15,8 +15,8 @@ use crate::failover::report::status::{
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    Captures, Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge,
-    HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery,
+    Captures, ClockClass, Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus,
+    Gauge, HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery,
     RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey, Restart,
     Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
 };
@@ -197,12 +197,19 @@ pub(crate) fn load_refused() -> Twin<Option<LoadRefusal>> {
     }
 }
 
-/// The `load-refused-clock` alarm matches `LoadCause::Clock`; the clean case exercises a refusal with
-/// `LoadCause::Saved`.
-pub(crate) fn load_refused_clock() -> Twin<(Option<LoadRefusal>, Option<LoadCause>)> {
+/// A warm load's refusal, its cause and the clock's class, as an entry reads them.
+pub(crate) type LoadLabels = (Option<LoadRefusal>, Option<LoadCause>, Option<ClockClass>);
+
+/// The `load-refused-clock` alarm matches `LoadCause::Clock`, here with the class `missing-input`; the clean case
+/// exercises a refusal with `LoadCause::Saved`, which names no class.
+pub(crate) fn load_refused_clock() -> Twin<LoadLabels> {
     Twin {
-        fault: (Some(LoadRefusal::Unrestorable), Some(LoadCause::Clock)),
-        clean: (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved)),
+        fault: (
+            Some(LoadRefusal::Unrestorable),
+            Some(LoadCause::Clock),
+            Some(ClockClass::MissingInput),
+        ),
+        clean: (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved), None),
     }
 }
 
@@ -797,7 +804,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 77] = [
+    let rows: [(&'static str, Build); 78] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -842,7 +849,7 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         }),
         ("load_refused_clock", |row, f| {
             entries(span(row), |_, e| {
-                (e.load_refusal, e.load_cause) = load_refused_clock().pick(f)
+                (e.load_refusal, e.load_cause, e.clock_class) = load_refused_clock().pick(f)
             })
         }),
         ("enumeration_foreign", |row, f| {
@@ -1118,6 +1125,14 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                     false => zones(1, |_, z| z.tick = at + 3).remove(0),
                 });
             }
+            steps
+        }),
+        ("status_late", |row, f| {
+            let window = row["window"]["us"].as_u64().unwrap();
+            let mut steps = zones(2, |_, _| {});
+            let silent = window / STEP - 1 + u64::from(f);
+            steps.extend((0..silent).map(|_| Step::Tick));
+            steps.extend(zones(1, |_, z| z.tick = 3));
             steps
         }),
         ("budget_attempts", |row, f| {

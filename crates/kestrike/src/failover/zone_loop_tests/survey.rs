@@ -315,6 +315,7 @@ fn plan_holding(
         stuck: &BTreeSet::new(),
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
+        silenced: &BTreeSet::new(),
         units,
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
@@ -357,6 +358,7 @@ fn plan_at(
         stuck: &BTreeSet::new(),
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
+        silenced: &BTreeSet::new(),
         units: &counted(observation),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
@@ -391,6 +393,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[u32]) -> Plan {
         stuck: &BTreeSet::new(),
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
+        silenced: &BTreeSet::new(),
         units: &counted(&scene.observation()),
         withheld: &withheld,
         unissued: &BTreeMap::new(),
@@ -419,6 +422,7 @@ fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan 
         stuck: &BTreeSet::new(),
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
+        silenced: &BTreeSet::new(),
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
@@ -705,6 +709,7 @@ fn plan_owing(scene: &Scene, bounds: &ZoneBounds, debts: &Debts) -> Plan {
         stuck: &BTreeSet::new(),
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
+        silenced: &BTreeSet::new(),
         units: &counted(&observation),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
@@ -1296,6 +1301,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             stuck: &BTreeSet::new(),
             overdue: &BTreeSet::new(),
             silent: &BTreeSet::new(),
+            silenced: &BTreeSet::new(),
             units: &counted(&observation),
             withheld: &BTreeSet::new(),
             unissued: &BTreeMap::new(),
@@ -2215,6 +2221,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         stuck: &BTreeSet::new(),
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
+        silenced: &BTreeSet::new(),
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
@@ -2901,6 +2908,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             stuck,
             overdue,
             silent: &BTreeSet::new(),
+            silenced: &BTreeSet::new(),
             units: &counted(&scene.observation()),
             withheld: &BTreeSet::new(),
             unissued: &BTreeMap::new(),
@@ -4357,7 +4365,7 @@ fn a_full_volume_ends_a_third_attach_for_the_slot_host_that_displaces_a_silent_s
     scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
     let live = scene.shards[0].active.live_hosts().count();
     assert_eq!(live, crate::failover::records::MAX_ATTACHED);
-    let plan_of = |silent: &BTreeSet<Shard>| {
+    let plan_of = |scene: &Scene, silent: &BTreeSet<Shard>| {
         let (bounds, exposure) = (bounds_with(|_| {}), Exposure::default());
         let context = Context {
             bounds: &bounds,
@@ -4369,6 +4377,7 @@ fn a_full_volume_ends_a_third_attach_for_the_slot_host_that_displaces_a_silent_s
             stuck: &BTreeSet::new(),
             overdue: &BTreeSet::new(),
             silent,
+            silenced: silent,
             units: &counted(&scene.observation()),
             withheld: &BTreeSet::new(),
             unissued: &BTreeMap::new(),
@@ -4381,14 +4390,18 @@ fn a_full_volume_ends_a_third_attach_for_the_slot_host_that_displaces_a_silent_s
         shard: shard(1),
         host: c_host(),
     };
-    let waiting = plan_of(&BTreeSet::new());
+    let waiting = plan_of(&scene, &BTreeSet::new());
     let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
     assert_eq!(state_of(&waiting, 1), shut, "control");
     assert_eq!(waiting.steps, [end], "control");
-    let silent = plan_of(&BTreeSet::from([shard(1)]));
+    let silent = plan_of(&scene, &BTreeSet::from([shard(1)]));
     let named = (ShardState::StandbySilent, Some(Blocker::StandbySilent));
     assert_eq!(state_of(&silent, 1), named);
     assert_eq!(silent.steps, [end]);
+    scene.verdicts.insert(12, HostEvidence::Lost);
+    let lost = plan_of(&scene, &BTreeSet::from([shard(1)]));
+    assert_eq!(state_of(&lost, 1), named, "a lost slot host");
+    assert!(!lost.steps.contains(&end), "{:?}", lost.steps);
 }
 
 /// MOVE-EXCLUDED, for the capacity end. Shard 1's volume is full and its current census entry names host 12, which
@@ -4632,6 +4645,7 @@ fn a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_ope
             stuck: &BTreeSet::new(),
             overdue: &BTreeSet::new(),
             silent: &BTreeSet::new(),
+            silenced: &BTreeSet::new(),
             units: &counted(&scene.observation()),
             withheld: &BTreeSet::new(),
             unissued: &BTreeMap::new(),
@@ -6477,7 +6491,7 @@ fn a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan
 
 #[test]
 fn a_slot_host_that_displaces_a_draining_named_standby_is_designated_once_its_wait_entry_stands() {
-    let displaced = |waits: bool, named_waits: bool| {
+    let displaced = |waits: bool, named: Option<bool>| {
         let mut scene = Scene::new(vec![records(
             1,
             OWNER,
@@ -6491,9 +6505,9 @@ fn a_slot_host_that_displaces_a_draining_named_standby_is_designated_once_its_wa
             let waiting = wait_entry(1, volume(1));
             scene.reports.get_mut(&12).unwrap().entries.push(waiting);
         }
-        if named_waits {
+        if named.is_some() {
             let waiting = VolumeEntry {
-                named: Some(true),
+                named,
                 ..wait_entry(1, volume(1))
             };
             scene.reports.get_mut(&13).unwrap().entries.push(waiting);
@@ -6505,13 +6519,55 @@ fn a_slot_host_that_displaces_a_draining_named_standby_is_designated_once_its_wa
         host: host(12),
         target: Target::of(&shard_record(1, OWNER, Some(13))),
     };
-    assert_eq!(displaced(true, false).steps, [designate]);
+    assert_eq!(displaced(true, None).steps, [designate]);
     assert_eq!(
-        displaced(false, true).steps,
+        displaced(false, Some(true)).steps,
         [designate],
         "beside a named standby that waits, the census entry selects the slot host"
     );
-    let held = displaced(false, false);
+    let enrolled = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Enrolled,
+        host: host(12),
+    };
+    for named in [None, Some(false)] {
+        let held = displaced(false, named);
+        let row = (enrolled, Some(Blocker::NoEligibleHost));
+        assert_eq!(state_of(&held, 1), row, "{named:?}");
+        assert!(held.steps.is_empty(), "{named:?}: {:?}", held.steps);
+    }
+}
+
+#[test]
+fn an_enrolled_slot_host_beside_a_named_standby_whose_attach_ended_is_designated_once_its_wait_entry_stands()
+ {
+    let ended = |waits: bool| {
+        let mut scene = Scene::new(vec![records(
+            1,
+            OWNER,
+            Some(13),
+            lineage(&[(host(12), c_pair())]),
+        )]);
+        let active = &mut scene.shards[0].active;
+        active.volume = volume(1);
+        let seq = active.live(host(13)).unwrap();
+        let entry = active.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().kind = EventKind::Ended;
+        assert!(active.live(host(13)).is_none() && active.enrolled(host(12)).is_some());
+        scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+        if waits {
+            let waiting = wait_entry(1, volume(1));
+            scene.reports.get_mut(&12).unwrap().entries.push(waiting);
+        }
+        scene.plan()
+    };
+    let designate = Step::Designate {
+        shard: shard(1),
+        host: host(12),
+        target: Target::of(&shard_record(1, OWNER, Some(13))),
+    };
+    assert_eq!(ended(true).steps, [designate]);
+    let held = ended(false);
     let enrolled = ShardState::Enrolling {
         need: Need::Standby,
         phase: EnrollPhase::Enrolled,
@@ -6901,6 +6957,7 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         stuck: &BTreeSet::new(),
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
+        silenced: &BTreeSet::new(),
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
@@ -7123,6 +7180,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             stuck: &stuck,
             overdue: &BTreeSet::new(),
             silent: &BTreeSet::new(),
+            silenced: &BTreeSet::new(),
             units: &counted(&scene.observation()),
             withheld: &BTreeSet::new(),
             unissued: &BTreeMap::new(),
@@ -9044,7 +9102,7 @@ fn a_bare_slot_whose_host_cannot_take_a_new_attach_plans_no_attach_record() {
         scene.reports.get_mut(&16).unwrap().host.build.era = crate::failover::records::MIN_ERA - 1;
     };
     let shown = |scene: &mut Scene| {
-        scene.volumes = vec![listed(volume(1), &[16])];
+        scene.volumes = vec![listed(volume(1), &[OWNER, 16])];
     };
     let records_attach = |plan: &Plan, at: u64| {
         (plan.steps.iter())
@@ -9053,6 +9111,10 @@ fn a_bare_slot_whose_host_cannot_take_a_new_attach_plans_no_attach_record() {
     let open = scene(12, &|scene| {
         below(scene);
         shown(scene);
+        let active = &mut scene.shards[0].active;
+        let seq = active.live(host(OWNER)).unwrap();
+        let entry = active.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = Some(instance(OWNER));
     })
     .plan();
     assert!(records_attach(&open, 12), "{:?}", open.steps);
@@ -9217,6 +9279,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         stuck: &stuck,
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
+        silenced: &BTreeSet::new(),
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
@@ -9674,6 +9737,7 @@ fn plan_stuck_of(
         stuck,
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
+        silenced: &BTreeSet::new(),
         units: &counted(observation),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
