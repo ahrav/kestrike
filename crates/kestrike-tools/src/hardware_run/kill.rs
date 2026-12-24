@@ -184,8 +184,9 @@ impl<C: Clocks> Lane<'_, C> {
     }
 
     /// `leave_killed` records custody of a group that took SIGKILL and still stands: the entry's
-    /// `custody` starts with `unknown: ` followed by `left`, the lane rewrites the group's custody
-    /// marker, and the group joins the lane's held groups for an operator.
+    /// `custody` starts with `unknown: ` followed by `left` and ends as
+    /// [`with_device_stop`](crate::hardware_host::with_device_stop) ends it, the lane rewrites the
+    /// group's custody marker, and the group joins the lane's held groups for an operator.
     pub(super) fn leave_killed(
         &mut self,
         entry: &mut Object,
@@ -193,6 +194,7 @@ impl<C: Clocks> Lane<'_, C> {
         left: &Text,
     ) -> Result<(), Error> {
         let custody = text!("unknown: ", left, "; the group is left for an operator");
+        let custody = crate::hardware_host::with_device_stop(custody, entry);
         entry.insert("custody", Value::String(custody));
         let _ = self
             .custody
