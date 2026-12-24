@@ -30,29 +30,54 @@ fn hashed(path: &std::path::Path) -> String {
     line.split(' ').next().unwrap().to_owned()
 }
 
+/// A new, empty directory of the helper's own, closed to other users, under the directory for temporary files:
+/// its name holds this process's ID and the clock's reading, and the creation fails where the name stands.
+fn working_directory() -> std::path::PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let name = format!("build-word-{}-{}", std::process::id(), since.as_nanos());
+    let dir = std::env::temp_dir().join(name);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    dir
+}
+
 /// Starts `program` with the one word `build`, an empty environment and no standard input, and holds the run
 /// to the word's contract: exit status 0, nothing on standard error, and on standard output a build line with
 /// the SHA-256 of `program`'s own file, as [`hashed`] gives it, ahead of the rows of the set this build
 /// declares, with nothing behind them. A program that printed another file's digest, in the same 64 digits,
 /// fails the comparison. A second run, on a standard output opened for reading alone, is held to exit status
 /// 1: a program that printed through the process's own handle, which reports such a write as done, would end
-/// 0 there. Returns the digest's text.
+/// 0 there. Both runs start in [`working_directory`], which holds no entry behind them: a word that made a
+/// file beside its print fails there. Returns the digest's text.
 pub fn printed_digest(program: &std::path::Path) -> String {
+    let dir = working_directory();
     let unwritable = std::fs::File::open(program).unwrap();
     let unwritten = std::process::Command::new(program)
         .env_clear()
+        .current_dir(&dir)
         .arg("build")
         .stdin(std::process::Stdio::null())
         .stdout(unwritable)
         .output()
         .unwrap();
-    assert_eq!(unwritten.status.code(), Some(1), "{program:?}");
     let output = std::process::Command::new(program)
         .env_clear()
+        .current_dir(&dir)
         .arg("build")
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
+    let left: Vec<_> = (std::fs::read_dir(&dir).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(
+        left.is_empty(),
+        "{program:?} left {left:?} in its working directory {dir:?}"
+    );
+    std::fs::remove_dir(&dir).unwrap();
+    assert_eq!(unwritten.status.code(), Some(1), "{program:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{program:?}: {stderr}");
     assert_eq!(stderr, "", "{program:?}");
