@@ -477,47 +477,58 @@ fn status_fields_and_fixtures() {
     );
 }
 
-/// `StatusReader::accept` returns `Schema { found: 4 }` for the contract's sealed schema-4 status before key lookup.
-/// A schema-4 copy carrying the boot's next sequence and seal time yields the same error. The reader preserves the
-/// boot's high-water marks and accepts a status with a supported schema at that sequence.
+/// `StatusReader::accept` returns `Schema { found }` before key lookup for sealed fixtures from schemas 3 to 5 and
+/// for each one's copy at the boot's next sequence and seal time. The reader keeps the boot's high-water marks and
+/// accepts the schema-6 status at that sequence.
 #[test]
-fn a_sealed_schema_4_status_refuses_by_schema() {
+fn a_sealed_status_of_each_earlier_schema_refuses_by_schema() {
     let contract: Value = serde_json::from_str(CONTRACT).unwrap();
-    let bytes = unhex(contract["refusals"]["schema-4"]["bytes"].as_str().unwrap());
-    // The two zones contain 35 rows in total.
-    assert_eq!(
-        (&bytes[..6], bytes.len()),
-        (&b"RSTS\0\x04"[..], 48 + 2 * 595 + 35 * ROW_LEN + 32)
-    );
-    assert_eq!(retagged(bytes.clone()), bytes, "the fixture's tag");
     let mut writer = writer();
     let first = writer.seal(&[sample(1, 3)], SEALED, 0).unwrap();
     let next = (writer.seal(&[sample(1, 3)], SEALED + 1, PERIOD.get())).unwrap();
-    let mut later = bytes.clone();
-    later[30..46].copy_from_slice(&next[30..46]);
-    let later = retagged(later);
     let mut reader = StatusReader::default();
     reader.accept(&first, key_of).unwrap();
     let kept = format!("{reader:?}");
-    for (refusal, why) in [(&bytes, "the sealed status"), (&later, "the next sequence")] {
-        let calls = std::cell::Cell::new(0);
-        let refused = reader.accept(refusal, |host| {
-            calls.set(calls.get() + 1);
-            key_of(host)
-        });
+    // Each fixture has two zone parts and 35 rows total. `part` gives the fixed byte count per zone for that schema.
+    for (found, part) in [(3u8, 587), (4, 595), (5, 599)] {
+        let fixture = &contract["refusals"][format!("schema-{found}")];
+        let bytes = unhex(fixture["bytes"].as_str().unwrap());
         assert_eq!(
-            (refused, calls.get()),
-            (Err(ReportError::Schema { found: 4 }), 0),
-            "{why}"
+            (&bytes[..6], bytes.len()),
+            (
+                &[b'R', b'S', b'T', b'S', 0, found][..],
+                48 + 2 * part + 35 * ROW_LEN + 32
+            )
         );
-        assert_eq!(format!("{reader:?}"), kept, "{why}");
+        assert_eq!(retagged(bytes.clone()), bytes, "the fixture's tag");
+        let mut later = bytes.clone();
+        later[30..46].copy_from_slice(&next[30..46]);
+        let later = retagged(later);
+        for (refusal, why) in [(&bytes, "the sealed status"), (&later, "the next sequence")] {
+            let calls = std::cell::Cell::new(0);
+            let refused = reader.accept(refusal, |host| {
+                calls.set(calls.get() + 1);
+                key_of(host)
+            });
+            assert_eq!(
+                (refused, calls.get()),
+                (
+                    Err(ReportError::Schema {
+                        found: found.into()
+                    }),
+                    0
+                ),
+                "schema {found}: {why}"
+            );
+            assert_eq!(format!("{reader:?}"), kept, "schema {found}: {why}");
+        }
     }
     let accepted = reader.accept(&next, key_of).unwrap();
     assert_eq!((accepted.sequence, accepted.sealed_at_us), (2, SEALED + 1));
 }
 
 #[test]
-fn a_schema_4_reader_refuses_the_hold_alarm_by_schema_and_a_schema_5_reader_reads_it() {
+fn a_schema_5_reader_refuses_the_hold_alarm_by_schema_and_a_schema_6_reader_reads_it() {
     use crate::failover::rollout::{Reason, State};
     let mut part = sample(1, 3);
     part.events.alarms = [7, 9];
@@ -525,9 +536,9 @@ fn a_schema_4_reader_refuses_the_hold_alarm_by_schema_and_a_schema_5_reader_read
     part.gate_hold_alarm = HoldAlarm::Raised;
     let bytes = sealed(core::slice::from_ref(&part));
     let calls = std::cell::Cell::new(0);
-    let three = crate::failover::report::authenticated(
+    let five = crate::failover::report::authenticated(
         &bytes,
-        (b"RSTS", 4, b"ebs-recon-status"),
+        (b"RSTS", 5, b"ebs-recon-status"),
         |_| Ok(()),
         |host| {
             calls.set(calls.get() + 1);
@@ -535,8 +546,8 @@ fn a_schema_4_reader_refuses_the_hold_alarm_by_schema_and_a_schema_5_reader_read
         },
     );
     assert_eq!(
-        (three.err(), calls.get()),
-        (Some(ReportError::Schema { found: 5 }), 0)
+        (five.err(), calls.get()),
+        (Some(ReportError::Schema { found: 6 }), 0)
     );
     let read = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(read.zones, [part]);
@@ -794,7 +805,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
         .seal(&zones, SEALED, 0)
         .expect("each budget member seals known or unavailable beside either state of the others");
     assert_eq!(bytes.len(), MAX_LEN);
-    assert_eq!(bytes.len(), 16_784);
+    assert_eq!(bytes.len(), 16_848);
     assert!(bytes.len() <= 17 * 1024, "STATUS-BOUNDED");
     let accepted = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(accepted.zones, zones);
@@ -874,7 +885,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    for found in [1, 2, 3, 4, 6] {
+    for found in [1, 2, 3, 4, 5, 7] {
         let mut schema = bytes.clone();
         schema[5] = found;
         let mut oversized = schema.clone();

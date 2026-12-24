@@ -129,18 +129,21 @@ production build makes a `StandbyGate` on this tree (`StandbyGate::qualified` is
 `StandbyGate::lab` under the lab cfg `kestrike_lab` alone, which no shipped binary is built with), so no
 production caller reaches the create yet.
 
-A build of this revision seals the reconciler status in schema 5 (`report::status::SCHEMA`). The status is no
+A build of this revision seals the reconciler status in schema 6 (`report::status::SCHEMA`). The status is no
 family of the gate's comparison and no row of a build's format set: the reconciler seals each status whole at its
 tick, no build of the fleet reads one, and its reader is the operators' evaluator, built from the status contract
 of the build that seals it. That reader accepts its own schema alone and refuses a status of another by name. So
 a step of the status schema stops no rollback and no wave: the gate admits one, in either direction, between this
-build and a build that seals status schema 4 wherever it admits the format sets of the two, and step 1 compares
+build and a build that seals status schema 5 wherever it admits the format sets of the two, and step 1 compares
 no status. It refuses a build that declares another link version or another report schema than this build,
-whatever status the build seals. The status schema's steps from 1 to 2, from 2 to 3, from 3 to 4 and from 4 to 5 are
+whatever status the build seals. The status schema's steps from 1 to 2, from 2 to 3, from 3 to 4, from 4 to 5 and from 5 to 6 are
 recorded breaks, each with no reader of both sides, and their migration is the evaluator's: before the first
 start of a reconciler executable in a zone, the evaluator holds a reader for the schema that executable seals, built from
-the status contract of its build, beside its reader for the schema the running service seals, and it keeps the
-earlier reader until no reconciler executable that a zone's deployment can start seals its schema, the installed
+the status contract of its build, with the alarm catalog of that build, which pins that contract, beside its
+reader for the schema the running service seals, and it keeps the
+earlier reader until no reconciler process that runs seals its schema, a process started from a file that was
+since replaced or removed among them, no reconciler executable that a zone's deployment can start seals it, the
+installed
 executable of a unit that is stopped, held after an exit or between two restarts and a retained rollback
 executable among them, and the evaluator has read each status sealed in it or that status is discarded on
 record, the `status.sealed` that an ended or failed run left in its state directory and a copy the collector
@@ -149,7 +152,11 @@ holds among them, on a step up of the schema and on a return to the earlier one 
 collector's queue and of the evaluator's acceptance: `TBD - BLOCKS EXECUTION`. The check ahead of a
 first start is the default of every such start, a zone whose running schema is unread, a zone with no running
 service and a zone's first reconciler start among them, and it is waived only where both schemas are read and
-equal, the executable's read from that executable.
+equal, the executable's read from that executable. A waived check covers the reader alone: it reads no alarm
+catalog at an equal schema. The check gates the install of an executable and holds no start: a start behind a
+stop, a failure or a boot is no first start unless the same change placed another file at the unit's path, and
+where the evaluator holds no reader of the schema a run seals, `status-absent` fires and the service keeps
+running.
 [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
 makes that check its own and leaves the status row of an artifact built while the status was a family out of
 its comparison of a listed set with that artifact, so the format comparison record holds that row as left out
