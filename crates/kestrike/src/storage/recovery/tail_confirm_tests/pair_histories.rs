@@ -404,16 +404,17 @@ fn installs_the_first_reads_records_or_holds(reads: &[(u64, u64)]) {
             journal.load_images(journal.decode(1), reads, image),
         );
         let what = format!("{chosen:?} in {reads:?}: {seen:?}");
-        assert!(seen.issues.iter().all(|issues| *issues <= 2), "{what}");
-        let differs =
-            (0..3).any(|lsn| seen.issues[read_of(lsn)] >= 2 && chosen[lsn].0 != second(lsn));
-        if differs {
-            assert!(!seen.installs, "{what}");
-        }
+        let opens = |lsn: usize| [Right, Fitting].contains(&chosen[lsn].0);
+        let twice = super::reissued(reads, &[opens(0), opens(1), opens(2)], 1);
+        let expected: Vec<usize> = twice.iter().map(|&again| 1 + usize::from(again)).collect();
+        assert_eq!(seen.issues, expected, "{what}");
+        let differs = (0..3).any(|lsn| twice[read_of(lsn)] && chosen[lsn].0 != second(lsn));
+        let hole = (0..3).find(|&lsn| !opens(lsn));
+        let damaged = hole.is_some_and(|at| at < 1 || (at..3).any(opens));
+        assert_eq!(seen.installs, !differs && !damaged, "{what}");
         if seen.installs {
-            let opens = |lsn: &usize| [Right, Fitting].contains(&chosen[*lsn].0);
             let mut records: Vec<usize> = (0..3)
-                .take_while(opens)
+                .take_while(|&lsn| opens(lsn))
                 .map(|lsn| {
                     if chosen[lsn].0 == Right {
                         lsn
