@@ -368,8 +368,33 @@ pub(crate) fn llq(log: &str) -> Option<Llq> {
 }
 
 /// Whether a port's driver and MAC are the ENA driver's name and the MAC `expected`: the port's identity, which stands ahead of every capability.
-fn identified(driver: &CStr, mac: [u8; 6], expected: [u8; 6]) -> bool {
+pub(crate) fn identified(driver: &CStr, mac: [u8; 6], expected: [u8; 6]) -> bool {
     driver == DRIVER && mac == expected
+}
+
+/// What one reading of the port at an address shows of the environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortReading {
+    /// A port stands there: its driver's name and its MAC, as the driver reports them.
+    Port(CString, [u8; 6]),
+    /// The environment names no port there: none was probed, or the port has left the environment.
+    Absent,
+    /// The reading failed, or none was made: it shows nothing either way.
+    Failed,
+}
+
+impl PortReading {
+    /// What `read`, the answer of [`port_at`], shows.
+    ///
+    /// LEFT OR UNREAD: the lookup by name refuses exactly where no port of the environment bears the name, and the info's and the MAC's reads answer `ENODEV` exactly where the id the lookup gave names no port any more. Behind an earlier reading of a port, each is the port having left the environment, so each reads [`Absent`](Self::Absent). An address that is no C string reads [`Absent`](Self::Absent) as well, since no port can bear it. Every other error of the info's or the MAC's read leaves a port standing there whose driver or MAC was not read, and reads [`Failed`](Self::Failed).
+    fn of(read: &Result<(u16, sys::rte_eth_dev_info, [u8; 6]), PortError>) -> Self {
+        match read {
+            Ok((_, info, mac)) => Self::Port(driver(info).to_owned(), *mac),
+            Err(PortError::Identity) => Self::Absent,
+            Err(PortError::Native(_, code)) if *code == -libc::ENODEV => Self::Absent,
+            Err(_) => Self::Failed,
+        }
+    }
 }
 
 /// Checks a port's identity and capabilities, in this order: the driver and
@@ -558,9 +583,9 @@ pub(crate) unsafe extern "C" fn on_reset(
 }
 
 impl<'e> EnaPort<'e> {
-    /// Whether `env` holds a port at `bdf` that reports the ENA driver's name and the MAC `mac`: the identity [`attach`](Self::attach) checks ahead of every capability and of its open of the function. Such a port is the environment's own hold of the function at that address, which it keeps until the port is closed or the process ends, so a caller that owes that function a clear of its bus mastering is shown to control it while this answers `true`. A caller that holds no port asks this where the environment stands and before any stage that can refuse.
-    pub(crate) fn held(_env: &'e Environment, bdf: &str, mac: [u8; 6]) -> bool {
-        port_at(bdf).is_ok_and(|(_, info, found)| identified(driver(&info), found, mac))
+    /// What the environment `env` shows of the port at `bdf`, by the reading [`attach`](Self::attach) makes first, ahead of every capability and of its open of the function: the port's driver's name and its MAC, that the environment names no port there, or that the reading failed. A port there that [`identified`] takes for the recorded one is the environment's own hold of the function at that address, which it keeps until the port is closed or the process ends, so a caller that owes that function a clear of its bus mastering is shown to control it while such a port stands.
+    pub(crate) fn read(_env: &'e Environment, bdf: &str) -> PortReading {
+        PortReading::of(&port_at(bdf))
     }
 
     /// Qualifies and configures the ENA port at `bdf`, opening its PCI
@@ -589,6 +614,11 @@ impl<'e> EnaPort<'e> {
     ///
     /// If a live port holds the claim for `bdf`, `attach` returns
     /// [`PortError::State`] before any native call.
+    ///
+    /// `read` takes what the attach's own reading of the port at `bdf`
+    /// shows, where the attach made it, whatever the attach then answers;
+    /// an attach that refused ahead of its reading leaves `read` as it
+    /// stood.
     pub fn attach(
         env: &'e Environment,
         registration: &mut ArenaRegistration<'_>,
@@ -596,9 +626,12 @@ impl<'e> EnaPort<'e> {
         bdf: &str,
         config: EnaConfig,
         supervisor: Arc<dyn Supervisor>,
+        read: &mut PortReading,
     ) -> Result<Self, PortError> {
         let address = PortClaim::take(bdf).ok_or(PortError::State)?;
-        let (id, info, mac) = port_at(bdf)?;
+        let at = port_at(bdf);
+        *read = PortReading::of(&at);
+        let (id, info, mac) = at?;
         qualify(&info, driver(&info), mac, config.mac)?;
         let llq = llq(env.probe_log()).ok_or(PortError::Llq)?;
         let pci = Function::open(host, bdf).map_err(|e| PortError::Pci(e.kind()))?;
@@ -869,7 +902,7 @@ impl<'e> EnaPort<'e> {
     }
 }
 
-/// The port of this process's environment at `bdf`: its id, its info and its MAC, as the driver reports them. The attach reads its port so, and so does [`EnaPort::held`].
+/// The port of this process's environment at `bdf`: its id, its info and its MAC, as the driver reports them. The attach reads its port so, and so does [`EnaPort::read`].
 ///
 /// # Errors
 ///

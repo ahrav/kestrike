@@ -61,7 +61,7 @@ pub fn version() -> u32 {
 
 /// Starts the process's hosted client from the record at `config` and writes its runtime's token through `result`.
 ///
-/// The process that calls this owns the runtime, as the hosted client's own start states it: every other process the service needs is created before this call, and from it until the process exits the process is not to be forked. A refusal ahead of any native step begins no such rule: each [`REFUSED`], [`START_CONFIG_RECORD`] and a configuration the handle refuses. A start that failed behind a native step, a stop that returned and a containment each leave the rule standing. Where the port's stop stays unproven behind a refused stage, the hosted start holds the polling thread and this call does not return. A start whose recorded network interface does not stand on `vfio-pci`, or whose function's `config` refuses its open, is refused under the mappings' number ahead of any native step. Nor does this call return where the hosted start ends at or behind its environment's native initialization with no stop of a port proven and its network function's bus mastering is not shown off, by a clear that read back or by a read where the start wrote nothing: that start's polling thread parks for good, behind at most one attempt at a notice on the error stream, and this call waits on it and writes nothing. That decision is the hosted start's alone, made where its bring-up's call returned: the boundary holds no thread of its own and reads no release for it. The device may still reach memory the process hands back at its exit, so the process is to stay alive until the host or the device is confirmed contained from outside.
+/// The process that calls this owns the runtime, as the hosted client's own start states it: every other process the service needs is created before this call, and from it until the process exits the process is not to be forked. A refusal ahead of any native step begins no such rule: each [`REFUSED`], [`START_CONFIG_RECORD`] and a configuration the handle refuses. A start that failed behind a native step, a stop that returned and a containment each leave the rule standing. Where the port's stop stays unproven behind a refused stage, or a step of the start's release passed the teardown watchdog's deadline, the hosted client's supervisor contains the release and this call does not return. A start whose recorded network interface does not stand on `vfio-pci` or shows another device than an ENA by its PCI id, or whose function's `config` refuses its open, is refused under the mappings' number ahead of any native step. Nor does this call return where the hosted start ends at or behind its environment's native initialization with no stop of a port proven and its network function's bus mastering is not shown off, by a clear that read back or by a read where the start wrote nothing: that start's polling thread parks for good, behind at most one attempt at a notice on the error stream, and this call waits on it and writes nothing. That decision is the hosted start's alone, made where its bring-up's call returned: the boundary holds no thread of its own and reads no release for it. The device may still reach memory the process hands back at its exit, so the process is to stay alive until the host or the device is confirmed contained from outside.
 ///
 /// The places of the runtime's loans and kept completions, one for each entry, and the room of its slot are prepared ahead of the native bring-up, under the start's reservation: behind the hosted start's checks and its one reservation, by the call that won it, and ahead of the completion table, the polling thread and every stage. A preparation the allocator refuses keeps nothing and gives the reservation back, so the start is refused with no port started and the process's start unspent, under the number of `entries`. A start that finds the process's start taken returns ahead of the preparation.
 ///
@@ -128,7 +128,7 @@ pub(super) unsafe fn start_over<H>(
     unsafe { answer(result, started) }
 }
 
-/// Stops the runtime `runtime` names, which spends the token, and writes what the stop left through `report`. The stop runs with the tables' lock released, and returns as [`Runtime::stop`] does: behind the release, and not at all where the supervisor holds the polling thread behind an unproven stop of the port, or where that thread parks for a network function in reach. A stop that returned says what it left in its report alone: admission is closed; the requests that had no terminal were given the stop's outcome only where the report holds that outcome; and what the process still holds follows the held stage, whether or not a handle was asked.
+/// Stops the runtime `runtime` names, which spends the token, and writes what the stop left through `report`. The stop runs with the tables' lock released, and returns as [`Runtime::stop`] does: behind the release, and not at all where the supervisor contains, holding the polling thread behind an unproven stop of the port, the teardown watchdog's thread where a step of the release passed its deadline, or the recovery watchdog's thread where a recovery of the port in place passed its own; nor where the polling thread parks for a network function in reach. A stop that returned says what it left in its report alone: admission is closed; the requests that had no terminal were given the stop's outcome only where the report holds that outcome; and what the process still holds follows the held stage, whether or not a handle was asked.
 ///
 /// The token is spent ahead of the hosted stop, which is what closes admission, so a second stop is refused without a wait. A refused stop therefore does not show that admission has closed: only the stop that returned its report shows it, and a request admitted between the two reaches its one terminal by that stop.
 ///
@@ -205,7 +205,7 @@ pub unsafe fn counters(
     unsafe { answer(record, read) }
 }
 
-/// The record of `counters`. Every field of the handle's counters and of the engine's two reports is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map.
+/// The record of `counters`. Every field of the handle's counters and of the engine's two reports is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map. Rulings on the contract's row of the counters keep out of the record the members that the pattern names and does not map: the client port's seven and the four behind them.
 pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
     let Counters {
         fetch,
@@ -221,6 +221,11 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         linklocal_allowance_exceeded: _,
         rx_missed: _,
         port_read_us: _,
+        // The request driver's failed polls with its last failure, and the client port's recoveries begun and those that left the link up: the record maps none of the four and has no member for them, and a C mapping of them is a change of its own, as for the seven.
+        failed_polls: _,
+        last_failure: _,
+        port_resets: _,
+        port_recoveries: _,
     } = *counters;
     let FetchReport {
         get_retries,

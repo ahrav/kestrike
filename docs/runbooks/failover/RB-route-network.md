@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | The operator knows which hosts suspect themselves and has opened the procedure its row names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `network`. |
@@ -25,14 +25,14 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 | Alarm | Severity | Means | Read first | Procedure |
 | --- | --- | --- | --- | --- |
 | `self-suspect-host` | page | The host's detector holds self-suspicion: at least `self_suspect` peers held a suspicion at one tick with no veto and no fresh declared reading, so the host nominates no takeover, refuses revalidation and reports its repair demand for the arbiter's dwell (SELF-SUSPICION in `failover/detect/host.rs`). | `detector.self_suspect_us`, `detector.peers` | [RB-blocker](RB-blocker.md#a-host-that-suspects-itself) |
-| `self-suspect-zone` | ticket | The reconciler counts hosts with a fresh report whose detector holds self-suspicion. | `zones.hosts.self_suspect`, a count that names no host and that only `status.sealed` holds; the read of the sealed status is `TBD - BLOCKS EXECUTION` ([reading the reconciler status](README.md#reading-the-reconciler-status)), and the count is read nowhere else: the alarm record names the row, the series, the time and the severity and carries no count (`Fired` of the reference evaluator in `failover/report/alarm_tests/mod.rs`), so record the alarm record and that the gauge was not read. Then the fresh host reports' `detector.self_suspect_us` (step G1) | Observation; read each host's `self-suspect-host`. |
+| `self-suspect-zone` | ticket | The reconciler counts hosts with a fresh report whose detector holds self-suspicion. | `zones.hosts.self_suspect`, a count that names no host and that `status.json` prints as `part.hosts.self_suspect` ([reading the reconciler status](README.md#reading-the-reconciler-status)): record the count with the document's `tick`. The alarm record names the row, the series, the time and the severity and carries no count (`Fired` of the reference evaluator in `failover/report/alarm_tests/mod.rs`). Then the fresh host reports' `detector.self_suspect_us` (step G1) | Observation; read each host's `self-suspect-host`. |
 
 ### Step G1: Read the detector
 
 - **Effect:** READ-ONLY
 - **Precondition:** an entry point fired.
 - **Target proof:** `self-suspect-host`: the host the alarm names. `self-suspect-zone`: the zone of the alarm's
-  series. The count is the sealed status's and is unread while that read is blocked, and no read names a host;
+  series. The count reads at `part.hosts.self_suspect` of `status.json`, and no read names a host;
   the hosts are those of the zone whose report advanced within the fresh window and
   whose host part reads `detector.self_suspect_us` above 0, each of which also fires `self-suspect-host` on its
   own report.

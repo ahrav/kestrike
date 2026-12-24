@@ -16,7 +16,7 @@ use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{
     self, hosted_public_start, hosted_start, process_latch, run_in_scratch,
 };
-use super::super::dataplane_tests::mappings;
+use super::super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::env::Reservation;
 use super::super::hosted_tests::{LIVE, QUIET, private_scratch};
@@ -42,6 +42,7 @@ use crate::net::{
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
+mod further_counts;
 mod port_counts;
 
 const KEY: [u8; 32] = [9; 32];
@@ -127,6 +128,16 @@ pub(crate) struct Gate {
     returns: AtomicU64,
     /// Whether the driver's transport has one header buffer: a send takes one frame with it, and takes the next only behind a cleanup, where the device returns the buffer.
     one_header: AtomicBool,
+    /// Whether the driver's transport fails each call ahead of the link: a receive with the platform's `EIO`, a send with its `ESTALE`, so a poll's last failure tells which of the two came last. It wins over every other switch of the gate: a send it fails reaches neither the set-aside frame, the one header nor the uncertain post, and leaves an armed uncertain post armed.
+    failing: AtomicBool,
+    /// The receives the driver's transport failed while it was failing.
+    failed_receives: AtomicUsize,
+    /// The sends the driver's transport failed while it was failing.
+    failed_sends: AtomicUsize,
+    /// The sends of which the driver's transport took fewer frames than it was offered and one at least, with no error.
+    short_sends: AtomicUsize,
+    /// The sends of which the driver's transport took none while its one header buffer was out, with no error.
+    empty_sends: AtomicUsize,
 }
 
 /// What an armed turn's reclaim runs on the polling thread, ahead of the link's own reclaim, where the port's burst runs its recovery.
@@ -162,7 +173,7 @@ struct Cut {
     withheld: Replies,
 }
 
-/// A transport on loan from a link's end that drops, behind its receive, the datagrams the gate's armed cut withholds, so the driver never sees them, that answers the INVALIDATE the gate marked with an uncertain post, as the port's burst answers a post its device may have taken, and that runs the act the gate armed in the reclaim of the turn that took the armed frame; with none of the three armed it passes every call through.
+/// A transport on loan from a link's end that drops, behind its receive, the datagrams the gate's armed cut withholds, so the driver never sees them, that answers the INVALIDATE the gate marked with an uncertain post, as the port's burst answers a post its device may have taken, that runs the act the gate armed in the reclaim of the turn that took the armed frame, and that fails each receive and each send while the gate says it is failing; with none of these armed and more than one header buffer it passes every call through.
 struct Cutting<'t, D> {
     end: &'t mut D,
     gate: &'t Gate,
@@ -208,6 +219,11 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         into: &mut [Option<PacketLease<'p>>],
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
+        if self.gate.failing.load(Ordering::SeqCst) {
+            self.gate.failed_receives.fetch_add(1, Ordering::SeqCst);
+            let code = Some(libc::EIO);
+            return Err(DatagramError::Failed { code });
+        }
         let received = self.end.receive(pool, into, meta)?;
         let carries = |lease: &Option<PacketLease<'_>>, kind: Kind| {
             let header =
@@ -256,6 +272,11 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        if self.gate.failing.load(Ordering::SeqCst) {
+            self.gate.failed_sends.fetch_add(1, Ordering::SeqCst);
+            let code = Some(libc::ESTALE);
+            return Err(DatagramError::Failed { code });
+        }
         if self.poisoned {
             self.gate.refused.fetch_add(1, Ordering::SeqCst);
             let code = Some(libc::EIO);
@@ -264,8 +285,11 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         // The one header: a send takes one frame while the buffer stands free, and none while the device holds it.
         let one = self.gate.one_header.load(Ordering::SeqCst);
         if one && (self.spent || batch.is_empty()) {
+            let took_none = usize::from(!batch.is_empty());
+            self.gate.empty_sends.fetch_add(took_none, Ordering::SeqCst);
             return Ok(0);
         }
+        let offered = batch.len();
         let batch = if one { &batch[..1] } else { batch };
         let invalidates = |datagram: &Outgoing<'_, '_>| {
             let header = Message::decode(0, 0, 0, datagram.header).header;
@@ -287,6 +311,8 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         }
         let taken = self.end.send(batch)?;
         self.spent = one && taken > 0;
+        let short = usize::from(0 < taken && taken < offered);
+        self.gate.short_sends.fetch_add(short, Ordering::SeqCst);
         let invalidates = batch[..taken].iter().filter(|frame| invalidates(frame));
         (self.gate.invalidates).fetch_add(invalidates.count(), Ordering::SeqCst);
         // A case's witness of a request offered to the owner: each datagram the link took whose first frame asks for a key.
@@ -3659,20 +3685,8 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
     );
 }
 
-/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, for the send behind a frame set aside: two invalidates of two keys start in one turn, and the transport answers the first INVALIDATE it is offered with an uncertain post and refuses the second while that frame stands set aside. The loan reports the first taken and the second refused: the turn's reclaim settles the frame, a later turn offers the second again, and each ticket reads `Acknowledged` behind one INVALIDATE on the link.
-///
-/// The case rejects a loan that reads a refused send as the one that set its frame aside and reports it taken: the second INVALIDATE then reaches no link, and its ticket ends at its deadline.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_the_owner_once() {
-    let gate: Arc<Gate> = Arc::default();
-    let runtime = link_up(None, &gate, Custody::Lent);
-    let handle = runtime.handle();
-    // A session stands once a get of the link's owner has its answer.
-    assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+/// Two invalidates of two keys that one turn starts, over a link whose session stands: the transport answers the first INVALIDATE it is offered with an uncertain post and fails the second at its offer, with an error, while that frame stands set aside. Returns once both tickets read `Acknowledged`, behind the premise that the transport refused an INVALIDATE.
+fn two_invalidates_meet_a_frame_set_aside(gate: &Gate, handle: &Handle) {
     // Both invalidates wait in their entries while the gate is shut, so one turn starts both.
     let shut = gate.stall();
     gate.uncertain.store(true, Ordering::SeqCst);
@@ -3690,6 +3704,23 @@ fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_t
         0,
         "the premise: an INVALIDATE was refused behind the frame set aside"
     );
+}
+
+/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, for the send behind a frame set aside: two invalidates of two keys start in one turn, and the transport answers the first INVALIDATE it is offered with an uncertain post and refuses the second while that frame stands set aside. The loan reports the first taken and the second refused: the turn's reclaim settles the frame, a later turn offers the second again, and each ticket reads `Acknowledged` behind one INVALIDATE on the link.
+///
+/// The case rejects a loan that reads a refused send as the one that set its frame aside and reports it taken: the second INVALIDATE then reaches no link, and its ticket ends at its deadline.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_the_owner_once() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // A session stands once a get of the link's owner has its answer.
+    assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+    two_invalidates_meet_a_frame_set_aside(&gate, &handle);
     assert_eq!(
         gate.invalidates.load(Ordering::SeqCst),
         2,
@@ -3994,7 +4025,7 @@ fn a_polling_thread_that_unwinds_closes_admission() {
     resumed(runtime);
 }
 
-/// The limits of the one-entry table under the two cases of a start's wait that spawn a polling thread, which submit no request.
+/// The limits of the one-entry table under the cases that spawn a polling thread whose body turns no driver, which submit no request.
 const WORD_ONLY: Limits = Limits {
     metadata_cap: 1,
     body_cap: 0,
@@ -4195,9 +4226,9 @@ fn the_public_start_refuses_an_inventory_another_user_can_write_or_replace() {
     assert_eq!(release.stages, RELEASE);
 }
 
-/// A client's inventory records its network interface and no storage controller, and the public start holds the inventory it decoded to that rule ahead of every stage. An owner's inventory, a controller beside the interface, is refused as `Config` naming `mappings` by the controller's line, and a controller's alone by that line and the interface's. A file that records neither device is no mappings to the reader, whose own line refuses it ahead of the rule; the rule's own answer for such a value is the interface's line alone. No refused start reaches a stage, each gives the directory's lock back and leaves the process's one start unspent, so the client's own inventory, written at the same entry, starts in the same process.
+/// A client's inventory records its network interface and no storage controller, and the public start holds the inventory it decoded to that rule ahead of every stage. An owner's inventory, a controller beside the interface, is refused as `Config` naming `mappings` by the controller's line, and a controller's alone by that line and the interface's. A file that records neither device is no mappings to the reader, whose own line refuses it ahead of the rule; the rule's own answer for such a value is the interface's line alone. So is a client's inventory that is whole but for one well-formed value the mappings read refuses, the ENI's address outside its subnet, the ENI's address that none of the record's saved addresses holds, or a group MAC as the ENI's or as a next hop's: the reader's line names the field. No refused start reaches a stage, each gives the directory's lock back and leaves the process's one start unspent, so the client's own inventory, written at the same entry, starts in the same process.
 ///
-/// The case rejects a rule that stands in the client program alone, one placed behind the bring-up's stages, which the count of the starts that reached them shows, one that reads the controller alone, and one that refuses every inventory.
+/// The case rejects a rule that stands in the client program alone, one placed behind the bring-up's stages, which the count of the starts that reached them shows, one that reads the controller alone, one that refuses every inventory, and a start whose read takes those values by structure alone.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4239,6 +4270,10 @@ fn the_public_start_refuses_an_inventory_that_is_not_a_client_s_ahead_of_every_s
     let bytes: String = kept.map(|line| format!("{line}\n")).collect();
     std::fs::write(&entry, bytes).expect("the case's own entry");
     refused("neither device", "Format(\"device\")");
+    for (from, to, field) in REFUSED_VALUES {
+        written_with(&entry, from, to);
+        refused(field, &format!("Format({field:?})"));
+    }
     assert_eq!(
         scene.reached.load(Ordering::SeqCst),
         0,

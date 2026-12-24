@@ -18,7 +18,14 @@
 //! kestrike-client start-fail --state <dir> --mappings <bind dir>/mappings \
 //!     --peer <IPv4 with no recorded next hop>:<port> --shard <number> <identity words> <size words>
 //! kestrike-client check --state <dir>
+//! kestrike-client --version
 //! ```
+//!
+//! `docs/client-host.md` gives a client host's unit, its size words, its hugepages and its stop timeout.
+//!
+//! `main` answers through `version::answer` and returns its status where `--version` or `-V` stands among
+//! the words ahead of a `--`, or the first word is `version`. The words behind a `--` are the command a
+//! `stop` runs.
 //!
 //! `<dir>`, the state directory, is an existing directory of this client's
 //! own and, like the mappings file, an absolute path: a unit runs in
@@ -56,7 +63,8 @@
 //! storage controller. A start refuses mappings that record a controller,
 //! as the inventory of an owner's bind does, and mappings that record no
 //! ENI, with exit 1 and ahead of its first count. A start whose recorded
-//! interface does not stand on `vfio-pci`, or whose function's `config`
+//! interface does not stand on `vfio-pci` or shows another device than an
+//! ENA by its PCI id, or whose function's `config`
 //! does not open, is refused ahead of its environment, as mappings that
 //! are not this boot's are. Only root and the process's user may own or be able to
 //! write `<dir>`, `<bind dir>` and every directory above them: each step
@@ -491,10 +499,11 @@
 //! written, where it is not. Where that shows bus mastering off, nothing
 //! of the record changes: `failed` names the stage that refused, or
 //! `none`, and `held` the stage where the release held, or `none`. Where
-//! it does not, the start makes its attempt at the same `end` record
-//! first and then parks the
-//! same way in place of exiting, whether or not that record's
-//! publication succeeded: the device may still reach memory the process
+//! it does not, the start parks the same way in place of exiting: behind
+//! its attempt at the same `end` record where its starter did not
+//! unwind, whether or not that record's publication succeeded, and with
+//! no attempt at the record where the starter unwinds. The device may
+//! still reach memory the process
 //! hands back at its exit. That holds for a `serve`'s stop and for a
 //! refused start, a `start-fail` among them, which parks until it is
 //! killed. The start
@@ -579,12 +588,26 @@
 //! `--page` size across its arena's stage ends at 1, by the equality on the
 //! arena's backing pages.
 
+use std::ffi::OsString;
 use std::process::ExitCode;
 
+use kestrike::failover::rollout::Family;
+use kestrike::version::{self, Access, Format};
+
+const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
+
+const FORMATS: [Format; 2] = [
+    Format::Family(Family::Mappings, Access::Reads),
+    Format::Family(Family::Frame, Access::Both),
+];
+
 fn main() -> ExitCode {
+    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let own = words.iter().position(|word| word == "--");
+    let own = &words[..own.unwrap_or(words.len())];
+    if version::asked(own) || own.first().is_some_and(|word| word == "version") {
+        return ExitCode::from(version::answer("kestrike-client", REVISION, &FORMATS));
+    }
     let notify = std::env::var_os("NOTIFY_SOCKET");
-    ExitCode::from(kestrike::native::run_client(
-        std::env::args_os().skip(1),
-        notify,
-    ))
+    ExitCode::from(kestrike::native::run_client(words, notify))
 }

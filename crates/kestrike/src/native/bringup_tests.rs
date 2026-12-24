@@ -18,17 +18,17 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::bringup::{
-    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, ReleaseStage, Returned, Stage,
-    Stages, StartError, run,
+    CallerStage, Cause, Custody, Dataplane, DataplaneConfig, Ended, Held, ReleaseStage, Returned,
+    Stage, Stages, StartError, run,
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
-    Claimed, DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, current,
-    stations, stop_port,
+    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, current, stations,
+    stop_port,
 };
 use super::dataplane_tests::{bound, host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
-use super::ena::{EnaPort, PortError};
+use super::ena::{EnaPort, PortError, PortReading};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::hosted::{self, Counts, Given, Locked, Ran, Record, Streams};
 use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
@@ -137,6 +137,8 @@ pub(super) enum Plant {
     LatePayload,
     /// The arena stage fails with a rollback whose unmap the kernel refused.
     KeptMapping,
+    /// The arena stage's hugepage map fails with `ENOMEM`.
+    ShortMap,
     /// The kernel refuses the unmap of the arena's release.
     Unmappable,
     /// The registration stage fails with a cleanup that failed too, so its
@@ -177,6 +179,23 @@ pub(super) enum Plant {
 
 /// The calling thread's core under the script.
 const CORE: u32 = 5;
+
+/// The MAC the scripted port at the recorded address reports: the one the cases' inventory records for its interface.
+const PORT_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
+
+/// Another MAC than the cases' inventory records, for a port that is not the recorded one.
+const OTHER_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x56];
+
+/// What one reading of the port at the recorded address gives, where a case scripts the readings one by one.
+#[derive(Clone, Copy)]
+pub(super) enum Seen {
+    /// The recorded port: the ENA driver's name and the recorded MAC.
+    Own,
+    /// No port at the address.
+    Gone,
+    /// A reading that failed: it shows nothing either way.
+    Failed,
+}
 
 /// The code the planted unmap refusals return.
 const KEPT: OsCode = OsCode(libc::EBUSY);
@@ -234,6 +253,12 @@ pub(super) struct Script {
     pub(super) driver: Cell<Option<&'static str>>,
     /// Whether the scripted environment holds no port at the recorded address, where a case sets it: the start is then shown to control no function.
     pub(super) unheld: Cell<bool>,
+    /// Whether the port at the recorded address stands only from the bring-up's reading ahead of the attach on, where a case sets it: the reading at the environment's stage finds none, and that later reading and the attach's own find the port with its driver's name and the recorded MAC, ahead of the step that refuses the attach.
+    pub(super) late: Cell<bool>,
+    /// Whether the port at the recorded address reports another MAC than the inventory records, where a case sets it: the driver's name is the ENA's, so only the MAC tells the port from the recorded one.
+    pub(super) foreign: Cell<bool>,
+    /// What the readings of the port at the recorded address give, where a case sets them: the bring-up's reading at the environment's stage, its reading ahead of the attach, and the attach's own, in that order. Set, they stand in place of what `unheld`, `late` and `foreign` give.
+    pub(super) seen: Cell<Option<[Seen; 3]>>,
     /// Whether the access a hosted start claims to the scripted function's command register takes no write, where a case sets it: the register reads, and a clear through that access fails at its write. The scripted port's own access is another one, and writes.
     pub(super) unwritable: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
@@ -315,13 +340,34 @@ struct Scripted {
     late: Option<&'static OpsState>,
     /// How often the start in hand asked for a teardown watchdog.
     armed: u32,
-    /// The network function a hosted start claimed ahead of its bring-up, over the scripted host and the scripted function's file-backed register.
-    claimed: Option<Claimed>,
-    /// Whether the scripted environment holds a port at the claimed address: set where the environment's stage completes, unless the script says it holds none, and where the port's attach completes.
-    held: bool,
+    /// What a hosted start claimed ahead of its bring-up, over the scripted host and the scripted function's file-backed register, and what shows it to control that function: the bring-up's own custody, which the script gives its port's reading alone.
+    custody: Custody,
+    /// How often the start in hand read the port at the claimed address: the reading at the environment's stage is the first, the bring-up's reading ahead of the attach the second, and the attach's own the third.
+    readings: u32,
 }
 
 impl Scripted {
+    /// The script's port at the recorded address as the next reading gives it: what the case set for that reading, where it set the readings one by one; else the ENA driver's name with the recorded MAC, or with another where the script says so; none where the script holds none; and none at the first reading, the environment's, where the port stands only from the later readings on. What a reading shows of the start's control is the custody's own judgment.
+    fn reading(&mut self) -> PortReading {
+        let at = self.readings as usize;
+        self.readings += 1;
+        let own = || PortReading::Port(c"net_ena".to_owned(), PORT_MAC);
+        if let Some(seen) = self.script.seen.get() {
+            return match seen[at.min(seen.len() - 1)] {
+                Seen::Own => own(),
+                Seen::Gone => PortReading::Absent,
+                Seen::Failed => PortReading::Failed,
+            };
+        }
+        if self.script.unheld.get() || (at == 0 && self.script.late.get()) {
+            PortReading::Absent
+        } else if self.script.foreign.get() {
+            PortReading::Port(c"net_ena".to_owned(), OTHER_MAC)
+        } else {
+            own()
+        }
+    }
+
     /// Passes the teardown watchdog's deadline where the script plants `expiry`.
     fn expire(&self, expiry: Plant) {
         if self.script.plants(expiry) {
@@ -445,6 +491,15 @@ impl Stages<TestPlatform> for Scripted {
             overlap();
         }
         if self.script.up(Stage::Arena) {
+            if self.script.plants(Plant::ShortMap) {
+                platform.fail_at(Fail {
+                    op: Op::MapHuge(config.hugepage()),
+                    ordinal: 1,
+                    code: OsCode(libc::ENOMEM),
+                    region: None,
+                });
+                return BufferArena::initialize(config, platform, budget);
+            }
             if !self.script.plants(Plant::KeptMapping) {
                 return Err(ArenaFailure {
                     error: InitError::PageSizeUnavailable(OsCode(libc::ENOMEM)),
@@ -509,7 +564,6 @@ impl Stages<TestPlatform> for Scripted {
         if refused {
             return Err(EnvError::Init(-libc::ENOMEM));
         }
-        self.held = self.claimed.is_some() && !self.script.unheld.get();
         Ok(Environment::detached())
     }
 
@@ -548,7 +602,10 @@ impl Stages<TestPlatform> for Scripted {
         _: &Mappings,
         receive: u32,
         supervisor: Arc<dyn Supervisor>,
+        read: &mut PortReading,
     ) -> Result<EnaPort<'e>, DataplaneError> {
+        // The attach's own reading of its port, which the port's attach makes first and hands out whatever it then answers.
+        *read = self.reading();
         if self.script.up(Stage::PortAttach) {
             let Some(Plant::Attach(refusal)) = self.script.plant.get() else {
                 return Err(DataplaneError::NoEni);
@@ -576,8 +633,6 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.plants(Plant::Unleased) {
             return Ok(port);
         }
-        // An attached port made the check of its driver and its MAC itself.
-        self.held = true;
         Ok(port
             .leased(registration.device_attached())
             .driver_stop(move |_| if unproven { -libc::EIO } else { 0 }))
@@ -935,14 +990,22 @@ impl Stages<TestPlatform> for Scripted {
                 Command::file_backed(&function)
             }
         };
-        self.claimed = Some(claim(&self.host.0, mappings, open)?);
+        self.custody.claim(claim(&self.host.0, mappings, open)?);
         Ok(())
+    }
+
+    fn shown(&mut self, _: &Environment) {
+        let reading = self.reading();
+        self.custody.shown(|_| reading);
+    }
+
+    fn attached(&mut self, reading: PortReading) {
+        self.custody.record(reading);
     }
 
     fn stop_function(&mut self) -> std::io::Result<()> {
         self.script.counted.clears.fetch_add(1, Ordering::SeqCst);
-        let claimed = self.claimed.as_ref();
-        claimed.ok_or(std::io::ErrorKind::NotFound)?.stop(self.held)
+        self.custody.stop()
     }
 }
 
@@ -1128,8 +1191,8 @@ impl Process {
                 receive: None,
                 late: None,
                 armed: 0,
-                claimed: None,
-                held: false,
+                custody: Custody::default(),
+                readings: 0,
             },
             caller: Caller {
                 script: Rc::clone(&script),
@@ -1318,11 +1381,13 @@ pub(super) fn hosted_guarded(
 
 /// Runs `body` as test `id` in a fresh child, as [`crate::exact_child::run`] does, with the child's scratch base a directory of its own. The parent makes that directory under its own checked scratch base, gives it to the child as its `TMPDIR`, and removes it with everything under it once the child is reaped, whatever the child's outcome. It is for a case whose child ends with a thread parked for good: what that thread holds never drops, so the child removes none of those fixtures' directories itself.
 ///
+/// The directory is removed only behind an outcome that shows the child reaped. Where no wait reaped the child, and where the spawn failed, which can leave a live child to the deferred reaper, a process may still use what stands there: the directory is kept. The panic names its path where the child's end came back unreaped and where the spawn failed; where polling the child's status failed, the panic is the child's own and names no path.
+///
 /// # Panics
 ///
-/// As [`crate::exact_child::run`], and where the scratch directory cannot be removed.
+/// As [`crate::exact_child::run`], naming the kept directory where the child's end came back unreaped or its spawn failed, and where the scratch directory cannot be removed. Where polling the child's status failed, the child's own panic stands, which names no directory.
 pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) {
-    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
+    use crate::exact_child::{ExactChild, Outcome, credited, entered, is_child, report};
     let caller = std::thread::current();
     let declared = "the test on this thread declares another ID";
     assert_eq!(caller.name(), Some(id), "{declared}");
@@ -1332,11 +1397,14 @@ pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) 
     }
     let base = crate::bind::fixture::temp_base();
     let root = crate::scratch::own_dir(&base, "child-scratch", 0o700);
-    let scratch = root.to_str().expect("the scratch base is UTF-8");
-    let started = ExactChild::spawn(id, &[("TMPDIR", scratch)]);
-    let outcome = started.map(|child| child.finish(std::time::Instant::now() + deadline));
+    let kept = || format!("its scratch directory is kept at {}", root.display());
+    let started = ExactChild::spawn(id, &[("TMPDIR", root.as_os_str())]);
+    let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}; {}", kept()));
+    let outcome = child.finish(std::time::Instant::now() + deadline);
+    if let Outcome::Unreaped { .. } = outcome {
+        panic!("{id} in a fresh child: {outcome:?}; {}", kept());
+    }
     let removed = std::fs::remove_dir_all(&root);
-    let outcome = outcome.unwrap_or_else(|error| panic!("spawn {id}: {error}"));
     assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
     removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
 }
@@ -2790,8 +2858,9 @@ fn the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base(
 /// latch back. Once an environment's attempt spent the latch, a start over
 /// this host's own inventory is refused as a second start. No start here
 /// calls the platform, charges the budget or runs its body. Where the
-/// host's identity is unreadable, the inventory's check refuses every start,
-/// and the case ends behind its first part.
+/// host's instance or boot ID cannot be read or stands under a mount, the
+/// inventory's check refuses every start, and the case ends behind its
+/// first part.
 #[test]
 fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_acquired() {
     let id = concat!(
@@ -2842,7 +2911,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
             !Environment::latched(),
             "a stale inventory reserves nothing"
         );
-        if let Some((instance, boot)) = Host::system().instance_and_boot() {
+        if let Some((instance, boot)) = Host::system().shown_instance_and_boot() {
             let current = Mappings {
                 instance,
                 boot,
