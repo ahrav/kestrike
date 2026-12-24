@@ -1,7 +1,3 @@
-//! The `campaign` binary. Every command lives in the library; an
-//! invocation that names no command the library provides exits with the
-//! supervisor's rejected code before it reads or writes any state.
-//!
 //! `campaign sim archive --output DIR [--cargo PATH]` builds the
 //! simulation worker and publishes it as the new archive DIR, then prints
 //! one JSON line naming the archive's canonical path and the `build`, `executable`,
@@ -28,8 +24,7 @@
 //! Output defaults to the command-named directory under its artifact directory.
 //! Other entries inside that artifact directory are refused before workers run.
 //! Reduce requires an external output directory.
-//! Malformed `sim` arguments exit 2. A failed write to standard output or
-//! error leaves the exit code unchanged.
+//! Malformed `sim` arguments exit 2.
 
 #![deny(unsafe_code)]
 
@@ -40,6 +35,7 @@ use campaign_supervisor::exit::{Exit, Sim, Supervisor};
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut recorded = false;
     let exit = match args.first().and_then(|command| command.to_str()) {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         Some(
@@ -53,16 +49,39 @@ fn main() -> ExitCode {
         Some("hardware") => Exit::Supervisor(campaign_supervisor::hardware::run(&args[1..])),
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         Some("hardware-gate") => campaign_supervisor::exit::Gate::hardware(&args[1..]),
-        Some("sim") => Exit::Sim(sim(&args[1..])),
+        Some("sim") => {
+            let (class, stored) = sim(&args[1..]);
+            recorded = stored;
+            Exit::Sim(class)
+        }
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         Some("gate") => campaign_supervisor::exit::Gate::run(&args[1..]),
+        Some("--help") if args.len() == 1 => {
+            campaign_supervisor::output::line(COMMANDS);
+            Exit::Supervisor(Supervisor::Success)
+        }
         _ => {
-            warn("campaign: no such command");
+            if !args.is_empty() {
+                warn("campaign: no such command");
+            }
+            warn(COMMANDS);
             Exit::Supervisor(Supervisor::Rejected)
         }
     };
+    let exit = match campaign_supervisor::output::failure() {
+        Some(line) => {
+            warn(line);
+            if recorded { exit } else { exit.unwritten() }
+        }
+        None => exit,
+    };
     ExitCode::from(exit.code())
 }
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+use campaign_supervisor::campaign::COMMANDS;
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+const COMMANDS: &str = "usage: campaign sim <arguments>, on 64-bit Linux only";
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn admission_probe(args: &[OsString]) -> Sim {
@@ -77,10 +96,10 @@ fn admission_probe(args: &[OsString]) -> Sim {
 }
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-fn sim(args: &[OsString]) -> Sim {
+fn sim(args: &[OsString]) -> (Sim, bool) {
     use launcher::{Command, launcher_args, say};
     match launcher_args(args) {
-        Some(Command::Archive { output, cargo }) => launcher::archive(&output, &cargo),
+        Some(Command::Archive { output, cargo }) => (launcher::archive(&output, &cargo), false),
         Some(Command::Launch(input, options)) => {
             let ended = campaign_supervisor::sim::sim(&input, &options);
             match &ended.artifact {
@@ -92,19 +111,19 @@ fn sim(args: &[OsString]) -> Sim {
                 })),
                 None => warn(&format!("campaign sim: {}", ended.reason)),
             }
-            ended.class
+            (ended.class, ended.artifact.is_some())
         }
         None => {
             warn(launcher::USAGE);
-            Sim::Rejected
+            (Sim::Rejected, false)
         }
     }
 }
 
 #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-fn sim(_: &[OsString]) -> Sim {
+fn sim(_: &[OsString]) -> (Sim, bool) {
     warn("campaign sim: the launcher runs on 64-bit Linux only");
-    Sim::Rejected
+    (Sim::Rejected, false)
 }
 
 /// Prints `line` to standard error; a failed write is ignored.
@@ -118,7 +137,6 @@ fn warn(line: &str) {
 mod launcher {
     use std::collections::BTreeMap;
     use std::ffi::OsString;
-    use std::io::Write;
     use std::path::{Path, PathBuf};
 
     use campaign_supervisor::exit::Sim;
@@ -146,9 +164,8 @@ mod launcher {
         Launch(Input, Options),
     }
 
-    /// Prints `line` to standard output; a failed write is ignored.
     pub(super) fn say(line: &impl std::fmt::Display) {
-        let _ = writeln!(std::io::stdout(), "{line}");
+        campaign_supervisor::output::line(line);
     }
 
     pub(super) fn archive(output: &Path, cargo: &Path) -> Sim {
