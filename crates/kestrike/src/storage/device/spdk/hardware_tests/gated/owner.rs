@@ -261,11 +261,9 @@ pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair,
     }
 }
 
-/// A `Publisher` writes a named record in the supplied directory, as `state::publish` does. The gated tenure
-/// supplies the `/proc/thread-self/fd/<fd>` path of the directory its owner lock holds and calls the publisher on
-/// its own thread or its scoped writer thread. The path names the held directory for the length of the call when
-/// the calling thread can follow the link under `/proc/thread-self/fd` and holds the descriptor at that number;
-/// both threads hold it through their shared descriptor table.
+/// A `Publisher` writes a named record in the supplied directory using the given `Put` form. The gated tenure
+/// calls `Publisher` on its own thread or its scoped writer thread, passing `/proc/thread-self/fd/<fd>` for the
+/// directory its owner lock holds.
 pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8], Put) -> io::Result<()> + Sync + 'p;
 
 /// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
