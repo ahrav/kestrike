@@ -992,9 +992,12 @@ static int failed(const char *what, const char *reason)
  */
 static int locked(int state, int how)
 {
-	int lock = openat(state, "c_client.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+	static int lock = -1;
 	struct stat entry;
 
+	errno = 0;
+	if (lock < 0)
+		lock = openat(state, "c_client.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
 	return lock >= 0 && fstat(lock, &entry) == 0 && S_ISREG(entry.st_mode) &&
 	       entry.st_nlink == 1 && entry.st_uid == geteuid() && (entry.st_mode & 077) == 0 &&
 	       fchmod(lock, 0600) == 0 && flock(lock, how) == 0;
@@ -1256,9 +1259,19 @@ static int stop(const char *path, char **words)
 	if (!whole)
 		return failed("no whole ready record stood ahead of the stop's words: ",
 			      "the end record behind them is bound to no start");
-	/* A start holds this lock to its exit: in hand, the start has ended. */
-	if (!locked(state, LOCK_EX))
-		return failed("the state directory's lock was not taken", "");
+	/*
+	 * A start holds this lock to its exit: in hand, the start has ended.
+	 * The lock is tried every turn, and a `ready` record that is no longer
+	 * the one noted ahead of the words is another start's, whose life this
+	 * stop does not wait for.
+	 */
+	while (!locked(state, LOCK_EX | LOCK_NB)) {
+		if (errno != EWOULDBLOCK)
+			return failed("the state directory's lock was not taken", "");
+		if (record_read(state, "ready", again) < 0 || strcmp(again, ready) != 0)
+			return failed("another start than the noted one holds the state directory", "");
+		(void)poll(NULL, 0, TURN_MS);
+	}
 	whole = record_read(state, "end", end) > 0 &&
 		sscanf(end, " format=1 word=serve run=%[^\n] ready=%47[^\n] failed=%47[^\n]"
 			    " held=%47[^\n] first=%47[^\n] second=%47[^\n] third=%47[^\n] ok=%47[^\n]",

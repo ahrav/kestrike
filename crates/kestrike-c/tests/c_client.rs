@@ -489,7 +489,9 @@ mod program {
     /// passing states read the host's count as their reason. It reads the
     /// record behind the exit of the lock's holder: words that leave a
     /// holder of the entry the first `stop` made, which writes the record a
-    /// second later, pass as well. Each other state ends at 1 with its
+    /// second later, pass as well, and words that leave a holder beside a
+    /// `ready` record of another run end at 1 at once. Each other state ends
+    /// at 1 with its
     /// reason: words that end at 3, with and without a record standing, a
     /// record that stood ahead of the words, a record of another run, a
     /// stage held, a first count of one page more than the host's, a
@@ -545,6 +547,14 @@ mod program {
         let leaving = leaves(&whole);
         let held = format!("exec 9<'{state}/c_client.lock'; flock 9; (sleep 1; {leaving}) &");
         let mut runs = vec![(stop(&leaving), passed.clone()), (stop(&held), passed)];
+        let replaced = ready.replace("run=a", "run=b");
+        let taken = "exec 9<'{state}/c_client.lock'; flock 9; (sleep 1) & printf '%s' '{replaced}'";
+        let taken = taken
+            .replace("{state}", state)
+            .replace("{replaced}", &replaced);
+        let theirs = failed("another start than the noted one holds the state directory");
+        runs.push((stop(&format!("{taken} > '{state}/ready'")), theirs));
+        fs::write(scene.state.join("ready"), &ready).expect("the ready record stands");
         let unrun = failed("the stop's words did not run to an exit at 0");
         runs.push((stop("exit 3"), unrun.clone()));
         fs::write(&end, &whole).expect("a record stands");
