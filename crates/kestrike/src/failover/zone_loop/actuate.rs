@@ -360,7 +360,8 @@ pub enum Reason {
 }
 
 /// A step's verdict. `Wait(Unknown)`, `Wait(Moved)` and every `Alarm` of a step other than a `Replace` stop the
-/// steps of the shard that follow it in plan order and run later in this tick. The verdict of a line the plan
+/// steps of the shard that follow it in plan order and run later in this tick. An `Alarm(Fence)` of an `End`, a
+/// `Detach` or a `ReleaseAttach` stops the later such steps of its own host alone. The verdict of a line the plan
 /// refused (`Plan::refused`) is no step's and stops none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -484,6 +485,20 @@ pub(super) fn retiring(view: &ZoneView, held: &ShardRecords) -> Option<(VolumeId
 }
 
 /// Write-yield tracking uses the key to match a planned step to a charged attempt from an earlier tick.
+fn lane(step: &Step) -> Option<(Shard, Host)> {
+    match *step {
+        Step::End { shard, host, .. }
+        | Step::Detach { shard, host }
+        | Step::ReleaseAttach { shard, host } => Some((shard, host)),
+        _ => None,
+    }
+}
+
+fn ends(ran: &Step, awaited: &Step) -> bool {
+    let end = |step: &Step| matches!(step, Step::End { .. });
+    end(ran) && end(awaited) && lane(ran) == lane(awaited)
+}
+
 fn tried_key(step: Step) -> Step {
     match step {
         Step::Replace { shard, target, .. } => Step::Replace {
@@ -898,10 +913,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
     /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, the verdict of a
     /// [`ReconcileError::Conflict`] for each enrollment step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
-    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, an `Alarm(Fence)` for each
-    /// `ReleaseAttach` in `Plan::unlisted` whose fence stands at or past its deadline (`ZoneLoop::unlisted`), and an
-    /// `Alarm(Fence)` for each owner in `Plan::nominated` whose held `End` reaches or exceeds its fence deadline
-    /// (`ZoneLoop::held_ends`).
+    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, and an `Alarm(Fence)` for each host
+    /// of `Plan::awaited` whose wait reaches the fence's bound (`ZoneLoop::overdue_steps`). An earlier `Alarm(Fence)`
+    /// of the call counts as that host's outcome.
     ///
     /// # Errors
     ///
@@ -945,6 +959,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // `stopped` holds each shard's lowest plan index among executed steps that returned a stopping verdict,
         // excluding `Step::Replace`.
         let mut stopped: BTreeMap<Shard, usize> = BTreeMap::new();
+        let mut overdue: BTreeMap<(Shard, Host), usize> = BTreeMap::new();
         let steps = &survey.plan().steps;
         let admitted = self.keep_refusals(view, &*effects);
         self.keep_rejections(view);
@@ -1004,7 +1019,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 _ => budget.calls == 0,
             };
             let (left, calls) = (budget.writes, budget.calls);
-            let held = stopped.get(&shard).is_some_and(|&first| first < at);
+            let behind = |(&(of, host), &first): (&(Shard, Host), &usize)| {
+                let own = lane(&step).is_none_or(|(_, own)| own == host);
+                of == shard && own && first < at
+            };
+            let held =
+                stopped.get(&shard).is_some_and(|&first| first < at) || overdue.iter().any(behind);
             let ran = !held && !spent;
             let (verdict, reply, reclaim, replaced) = if held {
                 (Verdict::Wait(Reason::Moved), None, None, None)
@@ -1061,9 +1081,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             );
             // A shard's yielding steps can run after its `Replace` step. Each makes its own reads of the records
             // it writes, so the `Replace` step's verdict stops none of them.
-            if stops && !matches!(step, Step::Replace { .. }) {
-                let first = stopped.entry(shard).or_insert(at);
-                *first = at.min(*first);
+            match lane(&step) {
+                Some(lane) if verdict == Verdict::Alarm(Reason::Fence) => {
+                    let first = overdue.entry(lane).or_insert(at);
+                    *first = at.min(*first);
+                }
+                _ if stops && ran && !matches!(step, Step::Replace { .. }) => {
+                    let first = stopped.entry(shard).or_insert(at);
+                    *first = at.min(*first);
+                }
+                _ => {}
             }
             outcomes[at] = Some(Outcome {
                 step,
@@ -1091,31 +1118,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Some(reason) => Verdict::Alarm(reason),
                 None => self.failed(ReconcileError::Conflict),
             };
-            let overdue = reason == Some(Reason::Binding) && self.unfenced(&tick, step);
-            let overdue = overdue.then_some(Verdict::Alarm(Reason::Fence));
-            for verdict in core::iter::once(verdict).chain(overdue) {
-                self.count(step, verdict, None, None);
-                lines.push(Outcome {
-                    step,
-                    verdict,
-                    reply: None,
-                    reclaim: None,
-                    replaced: None,
-                });
-            }
+            self.count(step, verdict, None, None);
+            lines.push(Outcome {
+                step,
+                verdict,
+                reply: None,
+                reclaim: None,
+                replaced: None,
+            });
         }
-        let unlisted = survey.plan().unlisted.iter().copied();
-        let mut overdue: Vec<Step> = unlisted
-            .filter(|&step| self.unlisted(&tick, step))
-            .collect();
-        let ended = |step| {
-            let mut done = outcomes.iter().flatten();
-            done.any(|outcome| outcome.step == step && outcome.verdict == Verdict::Advance)
-        };
-        let held = self.held_ends(&tick, &survey.plan().nominated);
-        overdue.extend(held.into_iter().filter(|&step| !ended(step)));
-        for step in overdue {
-            let verdict = Verdict::Alarm(Reason::Fence);
+        let verdict = Verdict::Alarm(Reason::Fence);
+        for step in self.overdue_steps(&tick, &survey.plan().awaited) {
+            let alarmed = |of: &Outcome| of.verdict == verdict && lane(&of.step) == lane(&step);
+            let ended = |of: &Outcome| of.verdict == Verdict::Advance && ends(&of.step, &step);
+            let mut rows = outcomes.iter().flatten().chain(&lines);
+            if rows.any(|of| alarmed(of) || ended(of)) {
+                continue;
+            }
             self.count(step, verdict, None, None);
             lines.push(Outcome {
                 step,

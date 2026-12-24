@@ -1968,7 +1968,8 @@ fn the_room_holds_exactly_where_each_owed_mark_lands_behind_the_ones_ahead_of_it
         numbers: Some(numbers),
         ..set(&[b], 6)
     };
-    let rows: Vec<(&str, Set, Vec<(Host, bool)>)> = vec![
+    type Row = (&'static str, Set, Vec<(Host, bool)>);
+    let rows: Vec<Row> = vec![
         ("one mark at 15", set(&[], 15), vec![(owner, true)]),
         ("one mark at 16", set(&[], 16), vec![(owner, false)]),
         (

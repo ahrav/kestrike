@@ -4,12 +4,7 @@
 //!
 //! - END-NAMED: when `Reconciler::end_attach_bound` returns a witness that is `named`, `end` returns
 //!   `Wait(Moved)` with `EndedNamed`. The tick's loss evidence takes only the ends that advance, and the shard's later
-//!   steps wait for the next survey. The end of the record's owner under the takeover fence is its one exception:
-//!   `end` takes `Reconciler::end_deposed`, whose shard record must name the witness's `(g, owner, E)` and standby. The
-//!   owner's `Detach` and `ReleaseAttach` steps then send its detach and write the mark (`ZoneLoop::mark`), and
-//!   alarm `Fence` from `FENCE_PERIODS` settle times past the fence's first detach request, or past the first survey
-//!   that shows the ended entry before a request. `ZoneLoop::unlisted` applies the same bound while the survey's
-//!   listing of the volume is unread.
+//!   steps wait for the next survey.
 //! - DETACH-LISTED: `detach` requests a detach only with a fresh witness for the surveyed entry, a `Detachable` from
 //!   `Reconciler::detachable` for an ended entry or a `Relisted` from `Reconciler::relisted` for a gone one
 //!   (DETACH-RELISTED), and a listing, read in the same step, that shows the witness's instance. The witness is
@@ -91,7 +86,7 @@ pub(crate) type Confirmed = BTreeMap<(VolumeId, u32), Shard>;
 /// Each `(volume, seq)` entry pairs the owner-fence shard with the `Sent` value that `fence_due` consults.
 pub(crate) type Deposing = BTreeMap<(VolumeId, u32), (Shard, Sent)>;
 
-pub(crate) type Nominated = BTreeMap<(VolumeId, u32), (Shard, u64)>;
+pub(crate) type Nominated = BTreeMap<(VolumeId, u32), (Target, Shard, u64)>;
 
 fn unread(view: &ZoneView, shard: Shard) -> bool {
     let mut listed = view.shards.iter().filter(|held| held.shard == shard);
@@ -398,20 +393,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         views.find(|view| Some(view.entry.host) == record.standby)
     }
 
-    pub(super) fn unfenced(&mut self, tick: &Tick<'_>, step: Step) -> bool {
-        let Step::Detach { shard, host } = step else {
-            return false;
-        };
-        let Some(records) = records(tick.view, shard) else {
-            return false;
-        };
-        let Some((seq, _)) = records.active.latest_entry(host) else {
-            return false;
-        };
-        let entry = (records.record.active, seq, shard);
-        self.fencing(tick, true, entry, Reason::Moved) == Verdict::Alarm(Reason::Fence)
-    }
-
     /// When `Self::binding` returns `Ok(Some(_))` and the volume listing is missing, `end` returns `Wait(Unlisted)`.
     /// For `Ok(Some(_))` with a volume listing, `end` passes `Reconciler::end_attach_bound` the survey data that
     /// `Zone::end_unlisted` passes to `end_refused`.
@@ -693,6 +674,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.saw(&mut tick.fresh, volume, ids);
         }
         let entry = (volume, seq, shard);
+        let unreadable = |ids: &[String]| ids.iter().any(|id| InstanceId::new(id).is_none());
         match listed {
             Err(Unlisted) => {
                 self.unread(volume);
@@ -701,8 +683,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     None,
                 );
             }
+            Ok(ids) if fenced && !marked && unreadable(&ids) => {
+                return (self.fencing(tick, fenced, entry, Reason::Unlisted), None);
+            }
             Ok(ids) if ids.iter().any(|id| id == instance.as_str()) => {}
-            Ok(ids) if ids.iter().any(|id| InstanceId::new(id).is_none()) => {
+            Ok(ids) if unreadable(&ids) => {
                 return (
                     contradicted(self.fencing(tick, fenced, entry, Reason::Unlisted)),
                     None,
@@ -966,46 +951,55 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// `unlisted` checks the fence deadline for `host`'s ended entry while the listing of the shard's active volume is
-    /// unread. It uses the clock of the fence's steps ([`Self::fencing`]) and returns `Alarm(Fence)` from the deadline
-    /// on.
-    pub(super) fn unlisted(&mut self, tick: &Tick<'_>, step: Step) -> bool {
-        let Step::ReleaseAttach { shard, host } = step else {
-            return false;
-        };
-        let Some(records) = records(tick.view, shard) else {
-            return false;
-        };
-        let Some((seq, _)) = records.active.latest_entry(host) else {
-            return false;
-        };
-        let entry = (records.record.active, seq, shard);
-        self.fencing(tick, true, entry, Reason::Unlisted) == Verdict::Alarm(Reason::Fence)
-    }
-
-    pub(super) fn held_ends(&mut self, tick: &Tick<'_>, nominated: &[(Shard, Host)]) -> Vec<Step> {
+    /// `overdue_steps` returns each step of `awaited` whose host has waited `ZoneBounds::fence_us`. A live entry's wait
+    /// starts at the first survey that awaits its end under the shard record's current target. An ended entry's wait
+    /// starts at the return of its first detach request, or at the first survey that awaits it before a request.
+    pub(super) fn overdue_steps(&mut self, tick: &Tick<'_>, awaited: &[Step]) -> Vec<Step> {
         let floor = tick.started_us.saturating_add(self.bounds.config().tick_us);
-        let bound = self.bounds.fence_us();
-        let entry = |(shard, host): (Shard, Host)| {
+        let entry = |step: &Step| {
+            let (Step::End { shard, host, .. }
+            | Step::Detach { shard, host }
+            | Step::ReleaseAttach { shard, host }) = *step
+            else {
+                return None;
+            };
             let records = records(tick.view, shard)?;
-            let at = (records.record.active, records.active.live(host)?);
-            Some((at, shard, host))
+            let (seq, held) = records.active.latest_entry(host)?;
+            let live = held.kind == EventKind::Attach;
+            let at = (records.record.active, seq);
+            Some((*step, (shard, Target::of(&records.record)), at, live))
         };
-        let held: Vec<_> = nominated.iter().filter_map(|&owner| entry(owner)).collect();
-        self.nominated.retain(|at, (shard, _)| {
-            held.iter().any(|(of, ..)| of == at) || unread(tick.view, *shard)
+        let awaited: Vec<_> = awaited.iter().filter_map(entry).collect();
+        self.nominated.retain(|at, (_, shard, _)| {
+            awaited.iter().any(|(.., of, live)| of == at && *live) || unread(tick.view, *shard)
         });
+        self.deposing.retain(|(_, seq), (shard, _)| {
+            let owned = |held: &ShardRecords| {
+                let owner = held.record.owner;
+                let own = held.active.event(*seq).map(|event| event.host) == Some(owner);
+                own || held.active.live(owner).is_none()
+            };
+            records(tick.view, *shard).is_none_or(owned)
+                || awaited.iter().any(|(_, (of, _), ..)| of == shard)
+        });
+        let first = tick.surveyed_us.max(floor);
         let mut overdue = Vec::new();
-        for (at, shard, host) in held {
-            let first = (shard, tick.surveyed_us.max(floor));
-            let (_, from) = *self.nominated.entry(at).or_insert(first);
-            if tick.surveyed_us.saturating_sub(from) >= bound {
-                overdue.push(Step::End {
-                    shard,
-                    host,
-                    fenced: true,
-                });
-            }
+        for (step, (shard, target), at, live) in awaited {
+            let due = match live {
+                true => {
+                    let held = self.nominated.entry(at).or_insert((target, shard, first));
+                    if held.0 != target {
+                        *held = (target, shard, first);
+                    }
+                    tick.surveyed_us.saturating_sub(held.2) >= self.bounds.fence_us()
+                }
+                false => {
+                    let entry = (at.0, at.1, shard);
+                    let verdict = self.fencing(tick, true, entry, Reason::Moved);
+                    verdict == Verdict::Alarm(Reason::Fence)
+                }
+            };
+            overdue.extend(due.then_some(step));
         }
         overdue
     }

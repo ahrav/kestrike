@@ -31,7 +31,7 @@ fn registrant(pair: Pair, cntlid: u16, holder: bool) -> crate::failover::evidenc
     crate::failover::fresh::tests::registrant(pair, cntlid, holder)
 }
 
-fn attach(cell: &mut Cell, host: Host) -> Pair {
+pub(super) fn attach(cell: &mut Cell, host: Host) -> Pair {
     let bound = instance(host.get());
     plant_volume(cell, 1, |held| {
         let seq = held.push(EventKind::Attach, host, ERA);
@@ -420,7 +420,7 @@ fn stepped(host: Host) -> impl Fn(&Outcome) -> bool {
     }
 }
 
-fn marked_owner() -> (Cell, Host, Host) {
+pub(super) fn marked_owner() -> (Cell, Host, Host) {
     let (mut cell, owner) = fenced_cell();
     let standby = cell.shard(1).standby.unwrap();
     cell.drops = false;

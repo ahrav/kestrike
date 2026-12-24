@@ -212,16 +212,11 @@ impl Logged {
             }
             _ => false,
         };
-        let ends = (plan.nominated.iter()).map(|&(shard, host)| Step::End {
-            shard,
-            host,
-            fenced: true,
-        });
         Self {
             steps: plan.steps.iter().map(logged).collect(),
             refused: (plan.unrun()).map(|(step, _)| logged(&step)).collect(),
             fenced: plan.steps.iter().filter(fenced).map(logged).collect(),
-            waits: (plan.unlisted.iter().copied()).chain(ends).collect(),
+            waits: plan.awaited.clone(),
         }
     }
 

@@ -3083,13 +3083,15 @@ fn plant_shard(cell: &Cell, change: impl FnOnce(&mut ShardRecord)) {
 fn a_landed_flip_gives_the_owner_s_end_back_to_the_takeover_fence() {
     use super::actuate::plant_record;
     use super::replace::{flipped, lost_zone, named};
-    use crate::failover::records::RecordedPair;
+    use crate::failover::evidence::Pair;
+    use crate::failover::records::{RecordedPair, attachment_key};
     let (mut cell, lost) = lost_zone();
     let (owner, standby) = (lost.owner, lost.standby.unwrap());
     let displaced = cell.volume(1);
     let seq = displaced.live(standby).unwrap();
     let era = displaced.event(seq).unwrap().era;
     let pair = displaced.enrolled(standby).unwrap();
+    let displaced_pair = displaced.enrolled(owner).unwrap();
     named(&mut cell);
     let mut rows = Vec::new();
     while !flipped(&cell, &lost) && rows.len() < TICKS {
@@ -3112,7 +3114,17 @@ fn a_landed_flip_gives_the_owner_s_end_back_to_the_takeover_fence() {
             .unwrap();
         entry.instance = Some(instance(standby.get()));
         let host = standby;
-        held.pairs.push(RecordedPair { host, pair, attach });
+        let own = held.live(flipped.owner).unwrap();
+        let own = RecordedPair {
+            host: flipped.owner,
+            pair: Pair {
+                key: attachment_key(own).unwrap(),
+                ..displaced_pair
+            },
+            attach: own,
+        };
+        held.pairs
+            .extend([own, RecordedPair { host, pair, attach }]);
     });
     plant_shard(&cell, |record| {
         record.attempts = 1;
@@ -3543,7 +3555,7 @@ impl Held {
         }
         let (at, directory) = (cell.now_us, Ok(cell.fixture.directory()));
         let tick = (cell.zone).tick(directory, &mut cell.fixture.world, at);
-        let nominated = !tick.survey.plan().nominated.is_empty();
+        let nominated = !tick.survey.plan().awaited.is_empty();
         let outcomes = cell.actuate(&tick.survey);
         cell.after_actuate();
         self.parts.push(tick.part);

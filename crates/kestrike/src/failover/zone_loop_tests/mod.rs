@@ -8,6 +8,7 @@ mod detach_guard;
 pub(crate) mod directory;
 mod evidence;
 mod fence_steps;
+mod fence_waits;
 mod first_binding;
 mod fresh_first;
 mod held;
