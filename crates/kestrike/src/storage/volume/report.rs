@@ -288,7 +288,7 @@ impl Recorder {
 
     pub(super) fn warm_droppable(&self) -> bool {
         let report = &self.report;
-        let caused = matches!(report.cause, Some(LoadCause::Saved | LoadCause::Limit));
+        let caused = report.cause.is_some_and(LoadCause::droppable);
         caused && report.warm.unread_units == 0 && report.suffix_missed == 0
     }
 
