@@ -1731,7 +1731,7 @@ impl<'a> Zone<'a> {
             return done(state, Some(blocker));
         }
         let (state, blocker, work, closed) = match self.enroll(records, need, ends) {
-            (state, blocker, Work::InFlight(..) | Work::Start(_) | Work::Parked(..), closed)
+            (state, blocker, Work::InFlight(..) | Work::Start(_), closed)
                 if judged.health.is_none() =>
             {
                 let blocker = blocker.or(Some(Blocker::ControlPlaneUnavailable));
