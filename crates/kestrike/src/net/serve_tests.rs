@@ -4750,3 +4750,126 @@ fn only_a_sent_terminal_replay_frees_a_silently_cancelled_binding() {
     assert_eq!(core.release_drained(|id| id == old), 1);
     assert_eq!(core.requests.slot(PeerId(0), 0).unwrap().active, Some(next));
 }
+
+/// An ACK of the asking session under the key of a request the owner ended with an ERROR replays that ERROR once the request's own ERROR left, one reply for one ACK: the reader of a lost ERROR holds the manifest and resends ACKs alone. While the request's own ERROR is still due it answers the ACK, which queues no second one. An ACK of another session, under another key or at the cached terminal's expiry stays stale and draws nothing, and of a completed request the final ACK alone replays the COMPLETE.
+#[test]
+fn an_ack_of_a_request_ended_with_an_error_replays_the_error_once_it_left() {
+    let mut core = core();
+    // A completed request: its final ACK replays the COMPLETE, and an ACK below its count draws nothing.
+    let completed = get(2, 0, 2);
+    let done = started(&mut core, &completed, 2);
+    let small = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 100,
+    };
+    core.chunk(done, small, 0..100, payload(100).into(), &[], 0);
+    core.read_done(done, ReadEnd::Complete(small), 0);
+    poll(&mut core, 0);
+    let last = ack(&completed, &small, 1, 3);
+    core.ack(session(2), &last, 0);
+    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Complete, 1)]);
+    let before = core.report();
+    core.ack(session(2), &last, 0);
+    assert_eq!(
+        kinds(&poll(&mut core, 0)),
+        [(Kind::Complete, 1)],
+        "the final ACK of a completed request replays its COMPLETE"
+    );
+    core.ack(session(2), &ack(&completed, &small, 0, 2), 0);
+    assert!(
+        poll(&mut core, 0).is_empty(),
+        "an ACK below the count of a completed request draws nothing"
+    );
+    assert_eq!(
+        (core.report().replays, core.report().stale_acks),
+        (before.replays + 1, before.stale_acks + 1)
+    );
+
+    let request = get(1, 0, 2);
+    let id = started(&mut core, &request, 2);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 2 * 8192,
+    };
+    core.chunk(id, manifest, 0..8192, payload(8192).into(), &[], 0);
+    assert_eq!(
+        kinds(&poll(&mut core, 0)),
+        [(Kind::Start, 0), (Kind::Data, 0)]
+    );
+    let retried = ack(&request, &manifest, 1, 3);
+    core.ack(session(2), &retried, 0);
+    // The read fails behind the START, so the request ends with one ERROR due.
+    core.read_done(id, ReadEnd::Failed(Status::DeviceError), 100);
+    let before = core.report();
+    let counted = |core: &Core<Chunk>| {
+        let report = core.report();
+        (
+            report.replays - before.replays,
+            report.stale_acks - before.stale_acks,
+        )
+    };
+    core.ack(session(2), &retried, 100);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 100)),
+        [(Kind::Error, Status::DeviceError as u16)],
+        "the ERROR still due answers the ACK, which queues no second one"
+    );
+    assert_eq!(counted(&core), (0, 1));
+    // That ERROR is lost. An ACK of another session and one under another key stay stale.
+    let other_session = Admitted {
+        epoch: 5,
+        ..session(2)
+    };
+    core.ack(other_session, &retried, 200);
+    let other_key = Header {
+        key: [8; 32],
+        ..retried
+    };
+    core.ack(session(2), &other_key, 200);
+    assert!(
+        poll(&mut core, 200).is_empty(),
+        "neither another session's ACK nor one under another key draws the ERROR"
+    );
+    assert_eq!(counted(&core), (0, 3));
+    core.ack(session(2), &retried, 200);
+    let replayed = poll(&mut core, 200);
+    assert_eq!(replayed.len(), 1, "one ACK draws one reply");
+    let header = replayed[0].header;
+    assert_eq!(
+        (
+            replayed[0].peer,
+            header.kind,
+            header.status,
+            header.request,
+            header.key
+        ),
+        (
+            PeerId(0),
+            Kind::Error,
+            Status::DeviceError as u16,
+            request.request,
+            request.key
+        ),
+        "the owner's status, to the asking peer, under the ACK's request and key"
+    );
+    assert_eq!(counted(&core), (1, 3));
+    assert_eq!(
+        core.report().errors_of(Status::DeviceError),
+        2,
+        "the request's own ERROR and its one replay"
+    );
+    // The cached terminal lives through the GET's wait of 100 ms and the linger of 5 ms behind it.
+    core.ack(session(2), &retried, 104_999);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 104_999)),
+        [(Kind::Error, Status::DeviceError as u16)]
+    );
+    core.ack(session(2), &retried, 105_000);
+    assert!(
+        poll(&mut core, 105_000).is_empty(),
+        "an expired terminal answers no ACK"
+    );
+    assert_eq!(counted(&core), (2, 4));
+}

@@ -5141,3 +5141,111 @@ fn releases_inside_send_keep_the_waiting_slots_within_their_capacity() {
     );
     client.check_timers();
 }
+
+/// The headers of the frames `owner` sends when polled at `now_us`, each taken by the send.
+fn sent_by(owner: &mut Core<Chunk>, now_us: u64) -> Vec<Header> {
+    let mut sent = Vec::new();
+    owner.poll(now_us, 16, |frames| {
+        frames.map(|frame| sent.push(frame.header)).count()
+    });
+    sent
+}
+
+/// An owner ends a live GET behind its START with one ERROR, and the network loses that datagram. The reader holds the manifest, so every retry it sends is an ACK, and the owner answers the first with the status it decided: the get ends `DeviceError`, decided by the owner, one retry interval of 3 ms behind the START, where a silent owner would end it `OwnerUnavailable` behind the whole ladder.
+#[test]
+fn a_lost_error_behind_a_start_ends_the_get_with_the_owner_s_status_at_the_first_retried_ack() {
+    let mut owner = owner_of(8);
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut reader = Fetcher::new(
+        FetchConfig {
+            attempts: 3,
+            ..FETCH
+        },
+        RequestTable::new(4, 1, 4),
+        &releases,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .unwrap();
+    let id = reader
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut reader, 0);
+    let GetOutcome::Read { id: read, .. } = owner.get(SESSION, &get, 0) else {
+        panic!("a new request");
+    };
+    owner.read_started(read);
+    let manifest = Manifest {
+        allocation: 9,
+        metadata_len: 0,
+        body_len: 3 * 8192,
+    };
+    assert!(owner.chunk(read, manifest, 0..16_384, vec![1; 16_384].into(), &[], 0));
+    let sent = sent_by(&mut owner, 0);
+    assert_eq!(sent[0].kind, Kind::Start, "premise: the owner sent START");
+    reader.start(SESSION, &sent[0], 0);
+    let ack = last_sent(&mut reader, 0);
+    assert_eq!(
+        ack.kind,
+        Kind::Ack,
+        "premise: the reader holds the manifest"
+    );
+    owner.ack(SESSION, &ack, 0);
+    // The read fails behind the START. The owner sends its one ERROR, and the network loses it.
+    owner.read_done(read, ReadEnd::Failed(Status::DeviceError), 100);
+    let lost: Vec<_> = sent_by(&mut owner, 100)
+        .iter()
+        .map(|header| (header.kind, header.status))
+        .collect();
+    assert_eq!(
+        lost,
+        [(Kind::Error, Status::DeviceError as u16)],
+        "premise: the owner sent one ERROR"
+    );
+    let stale = owner.report().stale_acks;
+    let (mut now, mut acks) = (0, 0);
+    while reader.outcome(id).is_none() {
+        now = reader.deadline().expect("an undecided request has a timer");
+        reader.tick(now);
+        let mut asked = Vec::new();
+        reader.poll(now, 4, |ask| {
+            asked.push(ask.header);
+            true
+        });
+        for ask in &asked {
+            match ask.kind {
+                Kind::Ack => {
+                    acks += 1;
+                    owner.ack(SESSION, ask, now);
+                }
+                Kind::Cancel => owner.cancel(SESSION, ask, now),
+                kind => panic!("the reader sent {kind:?}"),
+            }
+        }
+        for reply in sent_by(&mut owner, now) {
+            assert_eq!(
+                reply.kind,
+                Kind::Error,
+                "the owner answers with its terminal alone"
+            );
+            reader.error(SESSION, &reply);
+        }
+    }
+    let terminal = reader.core.terminal(&reader.requests, id).unwrap();
+    assert_eq!(
+        (
+            terminal.outcome,
+            terminal.decided_by,
+            now,
+            acks,
+            owner.report().stale_acks - stale
+        ),
+        (
+            Outcome::Failed(Status::DeviceError),
+            Decider::Owner,
+            3_000,
+            1,
+            0
+        ),
+        "the owner's status ends the get at the reader's first retried ACK"
+    );
+}
