@@ -458,21 +458,12 @@ pub fn check_env_init_log(archive: &Path, symbols: &str) -> Result<(), String> {
 pub const SIGBUS_CHAIN_PATCH: &str = "0005-env-dpdk-chain-sigbus-outside-mapped-bars.patch";
 
 pub fn check_sigbus_chain(archive: &Path, prefix: &[u8], symbols: &str) -> Result<(), String> {
-    let defined = symbols.lines().any(|record| {
-        let mut fields = record.split_whitespace();
-        (fields.next(), fields.next()) == (Some("sigbus_range_add"), Some("T"))
-    });
-    if defined {
-        return Ok(());
-    }
-    let prefix = shown(prefix);
-    Err(std::format!(
-        "{} defines no sigbus_range_add, so the install under {prefix} lacks \
-         crates/spdk-sys/native/patches/{SIGBUS_CHAIN_PATCH} and its SIGBUS handler returns to a \
-         fault outside every mapped BAR; rebuild it with crates/spdk-sys/native/install.sh build \
-         {prefix}, which takes an absent or empty prefix",
-        archive.display()
-    ))
+    let lacking = (
+        "sigbus_range_add",
+        SIGBUS_CHAIN_PATCH,
+        "its SIGBUS handler returns to a fault outside every mapped BAR",
+    );
+    defined(archive, prefix, symbols, lacking)
 }
 
 /// The patch file that defines `spdk_nvme_kept_ctrlr_count` in SPDK's NVMe library.
@@ -480,18 +471,31 @@ pub const KEPT_CONTROLLER_PATCH: &str = "0007-nvme-keep-what-a-controller-holds.
 
 /// `symbols` is the `nm --format=posix` listing for `libspdk_nvme.a` at `archive`.
 pub fn check_kept_controllers(archive: &Path, prefix: &[u8], symbols: &str) -> Result<(), String> {
+    let lacking = (
+        "spdk_nvme_kept_ctrlr_count",
+        KEPT_CONTROLLER_PATCH,
+        "a connect that fails frees its admin queue rings while the controller is enabled",
+    );
+    defined(archive, prefix, symbols, lacking)
+}
+
+fn defined(
+    archive: &Path,
+    prefix: &[u8],
+    symbols: &str,
+    (symbol, patch, consequence): (&str, &str, &str),
+) -> Result<(), String> {
     let defined = symbols.lines().any(|record| {
         let mut fields = record.split_whitespace();
-        (fields.next(), fields.next()) == (Some("spdk_nvme_kept_ctrlr_count"), Some("T"))
+        (fields.next(), fields.next()) == (Some(symbol), Some("T"))
     });
     if defined {
         return Ok(());
     }
     let prefix = shown(prefix);
     Err(std::format!(
-        "{} defines no spdk_nvme_kept_ctrlr_count, so the install under {prefix} lacks \
-         crates/spdk-sys/native/patches/{KEPT_CONTROLLER_PATCH} and a connect that fails frees \
-         its admin queue rings while the controller is enabled; rebuild it with \
+        "{} defines no {symbol}, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/{patch} and {consequence}; rebuild it with \
          crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty prefix",
         archive.display()
     ))
