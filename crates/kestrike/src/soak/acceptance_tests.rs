@@ -2886,7 +2886,7 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                 let (began, out) = (began(&deadlines), String::from_utf8(out));
                 if phase == "attach" {
                     assert_eq!((began, out.as_deref()), (vec![Deadline::Attach], Ok("")));
-                    assert!(!calls().contains(&Call::Disconnect), "{:?}", calls());
+                    assert!(!calls().contains(&Call::Free), "{:?}", calls());
                 } else {
                     let all = vec![Deadline::Attach, Deadline::Stop, Deadline::Teardown];
                     assert_eq!((began, out), (all, Ok(accepted_ebs(bdf))));
@@ -3279,7 +3279,7 @@ fn a_refused_unregistration_at_the_teardown_s_deadline_is_contained_and_one_insi
                     usize::from(late),
                     "{bdf}: the containment requests"
                 );
-                let stopped = calls().contains(&Call::Disconnect);
+                let stopped = calls().contains(&Call::Free);
                 assert_eq!(stopped, function >= 2, "{bdf}: {:?}", calls());
             }
         },
