@@ -805,7 +805,9 @@ fn ran_across(bdf: &str, seconds: u64, (from, lost): (u32, Duration)) -> (Vec<St
         say: &mut say,
     };
     let bound = Duration::from_secs(seconds);
+    let unparked = super::station::Unparked::new();
     let summary = hold::<Scripted>(station, &Placement, bound, PATIENCE, &mut console);
+    drop(unparked);
     assert!(!attached().contains(bdf), "the run ends detached");
     (lines, summary)
 }

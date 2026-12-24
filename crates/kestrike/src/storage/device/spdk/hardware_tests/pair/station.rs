@@ -148,12 +148,38 @@ pub(super) fn scripted<T>(
         eprintln!("{line}");
         lines.push(line);
     };
+    let unparked = Unparked::new();
     let ran = run(&mut Console {
         unix_ms: UNIX_MS,
         clock: &mut clock,
         say: &mut say,
     });
+    drop(unparked);
     (lines, ran)
+}
+
+/// While an `Unparked` lives, a park of its thread in the connect module's hold unwinds with the park's notice,
+/// unless the thread had set a hold hook of its own.
+pub(super) struct Unparked(bool);
+
+impl Unparked {
+    pub(super) fn new() -> Self {
+        Self(super::super::super::connect::HELD.with_borrow_mut(|held| {
+            let unset = held.is_none();
+            if unset {
+                *held = Some(Box::new(|why: &str| panic!("a scripted run parked: {why}")));
+            }
+            unset
+        }))
+    }
+}
+
+impl Drop for Unparked {
+    fn drop(&mut self) {
+        if self.0 {
+            super::super::super::connect::HELD.take();
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -294,5 +320,25 @@ fn a_line_that_descriptor_2_does_not_take_is_counted_over_standard_error() {
             let ((), dropped) = ran.expect("the console's run returns");
             assert_eq!(dropped, 2, "neither line reached the descriptor");
         },
+    );
+}
+
+#[test]
+fn a_scripted_run_that_parks_with_no_hook_of_its_own_unwinds_with_the_park_s_notice() {
+    let parked = std::thread::spawn(|| {
+        scripted::<()>(
+            |_| {},
+            |_| super::super::super::connect::hold("a planted park"),
+        );
+    })
+    .join();
+    let unwound = parked.expect_err("a park of a scripted run unwinds");
+    assert_eq!(
+        unwound.downcast_ref::<String>().map(String::as_str),
+        Some("a scripted run parked: a planted park")
+    );
+    assert!(
+        super::super::super::connect::HELD.take().is_none(),
+        "the run's own thread keeps no hook of the case's"
     );
 }
