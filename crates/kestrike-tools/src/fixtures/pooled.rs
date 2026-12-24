@@ -400,7 +400,7 @@ impl Job<'_> {
         let argv = write::arguments_with_frame(model, trace, raw, main, init);
         unsignalled()?;
         started(self.quint, &argv, &directory, Stdio::null, self.limit)
-            .map_err(|error| format!("{}: {error}", trace.name()))?;
+            .map_err(|error| format!("{}: {}", trace.name(), told(&error)))?;
         let (mut data, format, mode) = read_trace(&directory.join(raw))
             .map_err(|error| format!("{}: Quint wrote no readable trace: {error}", trace.name()))?;
         let Some(Value::Array(states)) = data.get("states") else {
@@ -435,6 +435,43 @@ impl Job<'_> {
         })
     }
 }
+
+/// `told` formats `failure` for the job report.
+fn told(failure: &Failure) -> String {
+    #[cfg(target_os = "linux")]
+    if let Failure::Group {
+        cause,
+        end: Err(error),
+    } = failure
+        && error.get_ref().is_some_and(|inner| inner.is::<StayedOut>())
+    {
+        use super::quint::Cause;
+        return match cause {
+            Cause::Signal(signal) => format!("the writer took signal {signal}; {error}"),
+            Cause::Start(limit) | Cause::Limit(limit) => format!(
+                "Quint did not start within {} seconds; {error}",
+                limit.as_secs_f64()
+            ),
+        };
+    }
+    failure.to_string()
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct StayedOut;
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for StayedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the start stayed out behind its cut; its permit is taken, so it starts no Quint",
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl std::error::Error for StayedOut {}
 
 #[cfg(target_os = "linux")]
 fn permit() -> io::Result<std::os::fd::OwnedFd> {
@@ -540,11 +577,7 @@ impl<'a> Cut<'a> {
             return failure;
         };
         let refused = self.refused.get();
-        let refusal = || {
-            let text =
-                "the start stayed out behind its cut; its permit is taken, so it starts no Quint";
-            Err(io::Error::new(io::ErrorKind::TimedOut, text))
-        };
+        let refusal = || Err(io::Error::new(io::ErrorKind::TimedOut, StayedOut));
         let end = match failure {
             Failure::Start(error) if refused && error.raw_os_error() == Some(libc::ECANCELED) => {
                 refusal()

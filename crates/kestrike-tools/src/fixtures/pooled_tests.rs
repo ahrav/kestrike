@@ -2228,6 +2228,7 @@ fn the_pool_takes_a_starts_permit_at_a_read_behind_a_signal_or_the_limit_alone()
         failure => panic!("{failure:?}"),
     };
     let passed = |cut: &Cut<'_>, cause: Cause, row: &str| {
+        assert_eq!(told(&stayed()), stayed().to_string(), "{row}");
         let code = |code: i32| format!("{:?}", Some(code));
         let stood = (Some(cause), io::ErrorKind::TimedOut, HELD.to_owned());
         assert_eq!(shown(cut.reported(stayed())), stood, "{row}");
@@ -2266,6 +2267,14 @@ fn the_pool_takes_a_starts_permit_at_a_read_behind_a_signal_or_the_limit_alone()
         let refusal = |cause| (Some(cause), io::ErrorKind::TimedOut, REFUSED.to_owned());
         assert_eq!(shown(cut.reported(cancelled())), refusal(cause), "{row}");
         assert_eq!(shown(cut.reported(stayed())), refusal(cause), "{row}");
+        let words = match cause {
+            Cause::Signal(signal) => format!("the writer took signal {signal}; {REFUSED}"),
+            Cause::Start(limit) | Cause::Limit(limit) => format!(
+                "Quint did not start within {} seconds; {REFUSED}",
+                limit.as_secs_f64()
+            ),
+        };
+        assert_eq!(told(&cut.reported(cancelled())), words, "{row}");
         let (found, _, raw) = shown(cut.reported(absent()));
         assert_eq!(
             (found, raw),
