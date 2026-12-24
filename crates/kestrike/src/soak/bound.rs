@@ -401,10 +401,9 @@ pub(super) fn cpu_in(stat: impl std::io::Read) -> Option<u32> {
 
 pub(super) fn inspection_arena<P: Platform>(
     platform: P,
-    budget: &mut EngineBudget,
     reservations: ReservationLimits,
 ) -> Result<BufferArena<P>, String> {
-    pooled(platform, budget, &[reservation_pool(reservations)])
+    pooled(platform, &[reservation_pool(reservations)])
 }
 
 const READ_RESPONSES: u32 = 16;
@@ -415,7 +414,6 @@ const _: () = assert!(
 
 pub(super) fn arena_with<P: Platform>(
     platform: P,
-    budget: &mut EngineBudget,
     reservations: Option<ReservationLimits>,
     shape: &AttachShape,
 ) -> Result<BufferArena<P>, String> {
@@ -437,7 +435,7 @@ pub(super) fn arena_with<P: Platform>(
         },
     ];
     pools.extend(reservations.map(reservation_pool));
-    pooled(platform, budget, &pools)
+    pooled(platform, &pools)
 }
 
 fn reservation_pool(reservations: ReservationLimits) -> PoolSpec {
@@ -448,11 +446,7 @@ fn reservation_pool(reservations: ReservationLimits) -> PoolSpec {
     }
 }
 
-fn pooled<P: Platform>(
-    platform: P,
-    budget: &mut EngineBudget,
-    pools: &[PoolSpec],
-) -> Result<BufferArena<P>, String> {
+fn pooled<P: Platform>(platform: P, pools: &[PoolSpec]) -> Result<BufferArena<P>, String> {
     let nodes = NodeMask::from_nodes(&[0]).ok_or("node 0")?;
     let validated = BufferConfig {
         hugepage: HUGEPAGE,
@@ -461,7 +455,7 @@ fn pooled<P: Platform>(
     }
     .validate()
     .map_err(|error| format!("arena config: {error:?}"))?;
-    BufferArena::initialize(&validated, platform, budget)
+    BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
         .map_err(|failure| format!("arena: {}", failure.refusal(&validated)))
 }
 
@@ -658,12 +652,7 @@ pub fn soak_bound<W: Write>(
     // The storage and the arena come before the native environment, so a
     // configuration they refuse leaves the environment uninitialized.
     let mut storage = storage(&config, &bound, recovery, &SHAPE)?;
-    let arena = match arena_with(
-        LinuxPlatform,
-        &mut EngineBudget::new(usize::MAX),
-        limits,
-        &SHAPE,
-    ) {
+    let arena = match arena_with(LinuxPlatform, limits, &SHAPE) {
         Ok(arena) => arena,
         Err(error) => return Err(early_exit(error, &mut storage, None)),
     };
@@ -795,12 +784,7 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
     ) -> Result<(Storage<LinuxPlatform>, BufferArena<LinuxPlatform>), String> {
         let (config, bound, recovery) = self.built;
         let mut storage = storage(config, bound, recovery, shape)?;
-        match arena_with(
-            LinuxPlatform,
-            &mut EngineBudget::new(usize::MAX),
-            self.limits,
-            shape,
-        ) {
+        match arena_with(LinuxPlatform, self.limits, shape) {
             Ok(arena) => Ok((storage, arena)),
             Err(error) => Err(early_exit(error, &mut storage, None)),
         }

@@ -39,7 +39,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::{Fail, Log, Op};
 use crate::storage::volume_fixture::{attached, config_for, facts_for};
 use crate::storage::{
-    AttachShape, BufferArena, CommandToken, CpuSet, EngineBudget, Native, OsCode, PoolKind, Region,
+    AttachShape, BufferArena, CommandToken, CpuSet, Native, OsCode, PoolKind, Region,
     RegisterError, RetainedMapping, ServingAuthority, SpdkDisk, Storage,
 };
 
@@ -480,13 +480,8 @@ fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_th
         code: OsCode(libc::ENOMEM),
         region: None,
     }));
-    let error = arena_with(
-        platform,
-        &mut EngineBudget::new(usize::MAX),
-        Some(reservation_limits()),
-        &EBS,
-    )
-    .expect_err("the platform refuses the arena's map");
+    let error = arena_with(platform, Some(reservation_limits()), &EBS)
+        .expect_err("the platform refuses the arena's map");
     assert_eq!(
         arena_log
             .calls(Op::MapHuge(crate::storage::HugepageSize::TwoMiB))
@@ -516,13 +511,8 @@ fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_rep
         region: None,
     }));
     platform.fail_at(REFUSED_UNMAP);
-    let error = arena_with(
-        platform,
-        &mut EngineBudget::new(usize::MAX),
-        Some(reservation_limits()),
-        &EBS,
-    )
-    .expect_err("the platform refuses the arena's populate");
+    let error = arena_with(platform, Some(reservation_limits()), &EBS)
+        .expect_err("the platform refuses the arena's populate");
     let [(base, len)] = arena_log.mapped()[..] else {
         panic!("premise: the arena made one mapping: {:?}", arena_log.all());
     };
@@ -756,14 +746,8 @@ fn sim_device() -> (SimDisk, SimControl) {
 }
 
 fn sim_arena() -> BufferArena<TestPlatform> {
-    let mut budget = EngineBudget::new(usize::MAX);
-    arena_with(
-        TestPlatform::heap(4096),
-        &mut budget,
-        Some(gate_fixture::limits()),
-        &EBS,
-    )
-    .expect("the soak's arena")
+    arena_with(TestPlatform::heap(4096), Some(gate_fixture::limits()), &EBS)
+        .expect("the soak's arena")
 }
 
 fn reserved_soak<'s, 'a>(
@@ -1221,9 +1205,8 @@ fn the_soak_s_arena_maps_four_hugepages_at_every_registrant_count_the_input_chec
             report,
             "{registrants}: premise: the Report's bytes"
         );
-        let mut budget = EngineBudget::new(usize::MAX);
-        let arena = arena_with(TestPlatform::heap(4096), &mut budget, Some(limits), &EBS)
-            .expect("the soak's arena");
+        let arena =
+            arena_with(TestPlatform::heap(4096), Some(limits), &EBS).expect("the soak's arena");
         let pools = arena.config();
         assert_eq!(
             (
@@ -1244,9 +1227,7 @@ fn the_soak_s_arena_maps_four_hugepages_at_every_registrant_count_the_input_chec
 fn the_device_acceptance_mode_s_arena_maps_one_hugepage_and_registers_under_a_memlock_limit_the_soak_run_s_arena_is_refused_at()
  {
     let limits = super::acceptance::limits().expect("the mode's reservation limits");
-    let mut budget = EngineBudget::new(usize::MAX);
-    let arena = inspection_arena(TestPlatform::heap(4096), &mut budget, limits)
-        .expect("the inspection arena");
+    let arena = inspection_arena(TestPlatform::heap(4096), limits).expect("the inspection arena");
     let pools = arena.config();
     assert_eq!(pools.backing_len(), 2_097_152);
     let counts = PoolKind::ALL.map(|kind| (kind, pools.pool(kind).count));
@@ -1761,13 +1742,8 @@ fn a_verify_failure_unmaps_the_storage_only_after_the_controller_proved_its_stop
 }
 
 fn serving_arena() -> BufferArena<TestPlatform> {
-    arena_with(
-        TestPlatform::heap(4096),
-        &mut EngineBudget::new(usize::MAX),
-        Some(reservation_limits()),
-        &EBS,
-    )
-    .expect("the soak's arena")
+    arena_with(TestPlatform::heap(4096), Some(reservation_limits()), &EBS)
+        .expect("the soak's arena")
 }
 
 fn smoke_storage() -> Storage<TestPlatform> {
@@ -3303,12 +3279,7 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         )?;
         let storage = storage_indexed(&validated, &SMOKE_BOUND, platform)?;
         set_clock(&storage, &[Some(1)]);
-        let arena = arena_with(
-            TestPlatform::heap(4096),
-            &mut EngineBudget::new(usize::MAX),
-            Some(reservation_limits()),
-            shape,
-        )?;
+        let arena = arena_with(TestPlatform::heap(4096), Some(reservation_limits()), shape)?;
         self.builds.push((*shape, log));
         Ok((storage, arena))
     }
@@ -3576,13 +3547,7 @@ fn cleanup_refused_between_the_attaches(
     let (platform, log) = logged_platform(storage);
     let storage = soak_storage(&SMALL_BODIES, platform);
     let (platform, _) = logged_platform(arena);
-    let arena = arena_with(
-        platform,
-        &mut EngineBudget::new(usize::MAX),
-        Some(reservation_limits()),
-        &EBS,
-    )
-    .expect("the soak's arena");
+    let arena = arena_with(platform, Some(reservation_limits()), &EBS).expect("the soak's arena");
     let grant = (QUEUE_ENTRIES, 131_072);
     let mut steps = Steps::new(address, &[grant, grant], &log);
     let error = attached_from(&mut steps, (storage, arena))
