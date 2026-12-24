@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 41 |
+| Revision | 42 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -209,14 +209,18 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 8 MiB, with room beside
   it for the memory DPDK itself locks for the device. DPDK's own allocations draw from the same hugepage pool;
   no run on a device has measured either. An `arena:` line whose `Map` failed for lack of memory, or whose
-  `Populate` failed with a bad address, names the pages asked for, their size, the nodes and the error, with
-  the act: reserve that many free pages of that size on those nodes beyond the environment's draw (behind the
-  second, or raise the hugetlb limit of the process's control group), and run again. Every other `arena:` line
-  states its failure with no act: escalate with it. A `registration:` line with `Capacity` names each cause
-  that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below the extent
-  (raise it to the extent and run again); where both held, run again only once a list is free as well.
-- An `attach shape:` line words an effective queue of the driver's that takes fewer than the shape's 16 commands, and a largest transfer
-  below the shape's 262,144-byte buffer; where both hold, the queue's line stands. No input changes the
+  `Populate` failed with a bad address, names the pages asked for, their size, the nodes and the error, and,
+  unless it ends with `arena rollback retained` and a mapping, the act: reserve that many free pages of that
+  size on those nodes beyond the environment's draw (behind the second, or raise the hugetlb limit of the
+  process's control group), and run again. Every other `arena:` line states its failure with no act: escalate
+  with it, and with a line that ends with a retained mapping as well. A `registration:` line with `Capacity`
+  names each cause that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below
+  the extent (raise it to the extent and run again); where both held, run again only once a list is free as
+  well.
+- An `attach shape:` line words a largest transfer of the driver's whose buffer is below the record chunk, and an
+  effective queue that takes fewer commands than the selected shape's table, which holds 16 at a largest
+  transfer of 262,144 bytes or more and 24 at a smaller one whose buffer holds the record chunk; where both hold, the
+  transfer's line stands. No input changes the
   shape, and each run spends a soak store attempt: stop soaking this volume, keep the line and escalate to
   `{escalation_owner}`.
 - The `attach:` line keeps its code, and a second line names the state file at fault: `host.key` (the key
@@ -240,7 +244,12 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   the last copy. Make and restore a copy with no run, bind or owner at work on the state directory, whole,
   into an absent `soak-store`. A run refused behind its store's open has spent an attempt, so its copy is the
   last one too. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
-  bind a replacement volume into a new state directory, or escalate.
+  bind a replacement volume into a new state directory, or escalate. A line
+  `kestrike-soak: soak watermark <path>: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the log stands as it was written`
+  names a watermark log whose header another build wrote. The line rests on the file's first 64 bytes
+  alone, so it shows no damage in the rest of the file and rules none out. Restore
+  nothing over the log and bind no replacement volume for it: run the binary that wrote the log, which reads
+  it or names its damage.
 - One host and one state directory serve a volume, as the crate's registrant table models it; no run on a
   controller has shown it. A second start's Register can end the first soak. A run that passed its gate
   leaves its registration holding a type-2 reservation, at exit 0 as at exit 1, and a run whose Acquire the
@@ -1927,7 +1936,14 @@ What the read does not see:
     `{evidence_store}`; the entry's bytes stay in the directory. Where the cause reads
     `bytes its record's proof refuses` or `<n> bytes, past its record's bound` and the first read's line starts
     with `regular file`, the number of the user the binary runs as (`0` for `kestrike-bind`) and `1`, the entry
-    is a file of that user with one name, which a write cut by a power loss under an earlier build leaves. Every
+    is a file of that user with one name, which a write cut by a power loss under an earlier build leaves. A
+    `watermark.tmp` of `soak-store` with the first cause is such a cut file, a file of a watermark format that
+    the binary does not read, or a whole watermark whose layout or whose `watermark` beside it the sweep's proof
+    refuses. A whole `watermark.tmp` that a build of either watermark format the binary reads left between its
+    link and its rename prints no kept line where the sweep removes it: a table with no mark, whatever stands
+    beside it and with nothing written back; a record's table beside a `watermark`
+    that loads, and a conversion's table beside a `watermark` that holds its marks in its slot count, each once
+    the `watermark` is written back and synced. Every
     other cause or read (a file of another user or of two names, a symbolic link, a directory, a FIFO, a socket,
     a special file, another spelling of a staging name) is an entry that no write of the tool leaves: send the
     evidence to `{escalation_owner}` as well, and go on. `kestrike-soak` prints the same line behind

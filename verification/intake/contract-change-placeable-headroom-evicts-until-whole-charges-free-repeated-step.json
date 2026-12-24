@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-placeable-headroom-evicts-until-whole-charges-free-repeated-step",
+  "kind": "contract-change",
+  "changed": "The invariant of the record placeable-headroom-evicts-until-whole-charges-free in two clauses. On the fragmented volume with no waiter, and with a waiting builder retrying, a maintenance call took at most one victim; the Headroom stage of a call now repeats its eviction step after a victim whose retirement the pool gate recorded, while the budget holds the stage's minimum. The two clauses state the bound that replaces the count: as the stage's last selection hold read the domain, the placeable units less the escrow, plus the in-flight units, stay below low_units plus one 16-unit victim in every call that evicts. The cases a_fragmented_watermark_evicts_with_no_waiter_until_placeable_units_reach_it and a_waiting_builder_completes_through_placeable_headroom of storage::maintain_tests assert that bound in place of the count. The record's other clauses stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "placeable-headroom-evicts-until-whole-charges-free",
+    "reason": "The count of one victim a call was the contract a full volume of small objects broke for large fills: a fill larger than a victim waited one call for each victim it needed. The bound that takes its place is the one the read-then-evict order gives: each step reads the domain under its own selection hold before it takes a victim, so the step that reads the volume at its watermarks takes none and at most one victim passes them. The bound holds for the reported read of these fixtures, with unexpired 16-unit residents and a slot watermark that does not bind; it states nothing on the free space that settles after returns join free runs."
+  }
+}
