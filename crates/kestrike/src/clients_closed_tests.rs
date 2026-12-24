@@ -159,7 +159,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use crate::oracle::guard_tests::{
-    UNTERMINATED, attribute_names_path, manifest_dependencies, sources, tokens,
+    UNTERMINATED, attribute_names_path, is_identifier, manifest_dependencies, sources, tokens,
 };
 
 /// The keys of the normal and build dependencies that Kestrike and
@@ -617,6 +617,8 @@ pub(crate) fn follows(source: &str, name: &str, file: &str) -> bool {
 /// Each `mod NAME;` that `source` declares, as the names of the inline
 /// modules enclosing the declaration, NAME and the FILE of its `path`
 /// attribute where it has one in the form the walk follows, in file order.
+/// The source is read without a leading byte order mark, as the compiler
+/// and [`dropped_line`] read it.
 /// `outside` says that `source` is read by the rule for a source under no
 /// `src` tree: it stands under none, a followed attribute names it, or the
 /// declarations of a source read so reach it.
@@ -634,6 +636,10 @@ pub(crate) fn follows(source: &str, name: &str, file: &str) -> bool {
 /// `as` wherever it stands, so a value of that name cast with `as` fails
 /// the walk as the rename does.
 fn declared_modules(source: &str, outside: bool) -> Result<Vec<Declared<'_>>, String> {
+    // The compiler strips a leading byte order mark; kept, it would stand as
+    // a token ahead of the file's first item. `followed` takes its offsets
+    // against the same text.
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let tokens = tokens(source);
     let mut found = Vec::new();
     let mut inline: Vec<(&str, usize)> = Vec::new();
@@ -666,8 +672,7 @@ fn declared_modules(source: &str, outside: bool) -> Result<Vec<Declared<'_>>, St
             }
             "!" if outside => {
                 let name = i.checked_sub(1).map_or("", |at| tokens[at]);
-                let word =
-                    |token: &str| token.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+                let word = is_identifier;
                 // The token ahead of the macro's path. A call in the place of an
                 // item follows the close of the item or attribute before it, or
                 // opens its module.
@@ -1488,7 +1493,11 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
     // call with a bracket at the file's start, one with a brace behind an
     // attribute or one behind an inline module's closing brace; one that
     // kept a closed inline module as the scope of what stands behind it
-    // passes that last call too; and one that refused
+    // passes that last call too; one that took a byte order mark, which the
+    // compiler strips, for a token ahead of a call at the file's start
+    // passes that call; one that told a name by a letter, a digit or an
+    // underscore passes a call of a macro whose name opens with a character
+    // that can start a name and is none of them; and one that refused
     // each `!` refuses the last file, whose calls stand in an initializer
     // and in a function's body.
     let enters = "#[path = \"../benches/tool/entry.rs\"]\nmod entry;\nfn main() {}";
@@ -1503,6 +1512,8 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
         (format!("{defined}\nfn f() {{ m!(hidden); }}"), true),
         ("mod inner {\n    kestrike_aws::declare!(hidden);\n}".to_owned(), true),
         ("kestrike_aws::declare![hidden];".to_owned(), true),
+        ("\u{feff}kestrike_aws::declare!(hidden);".to_owned(), true),
+        ("kestrike_aws::\u{2118}!(hidden);".to_owned(), true),
         ("#[cfg(unix)]\nkestrike_aws::declare! { hidden }".to_owned(), true),
         ("mod inner {}\nkestrike_aws::declare!(hidden);".to_owned(), true),
         (
