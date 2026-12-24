@@ -434,7 +434,9 @@ pub use kind::{DeviceKind, DeviceRequest, is_serial};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use lock::LOCK_NAME;
 pub(crate) use lock::{DEVICE_LOCKS, OwnerLockShare, open_directory, overflow_uid};
-pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock, path_still_names};
+pub use lock::{
+    DeviceLock, LockNameRefusal, LockOwnerRefusal, OverflowUserRefusal, OwnerLock, path_still_names,
+};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
 pub(crate) use mappings::{
