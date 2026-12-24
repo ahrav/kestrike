@@ -90,9 +90,6 @@ struct ReadFault {
 struct Defect {
     unit: u64,
     span: u64,
-    reads: bool,
-    writes: bool,
-    times: u64,
 }
 
 #[derive(Default)]
@@ -105,7 +102,7 @@ struct Tap {
     covered: u64,
     overflow: bool,
     defect: Option<Defect>,
-    failed: [u64; 2],
+    failed: u64,
     hit: Option<(u64, u64)>,
 }
 
@@ -126,15 +123,14 @@ impl Tap {
             let unit = device.start() / UNIT;
             let units = (device.end() - device.start()).div_ceil(UNIT);
             let write = operation == Operation::Write;
-            let hit = (self.defect)
-                .filter(|defect| {
-                    unit < defect.unit.saturating_add(defect.span) && defect.unit < unit + units
-                })
-                .filter(|defect| if write { defect.writes } else { defect.reads })
-                .filter(|defect| self.failed[0] + self.failed[1] < defect.times);
+            let hit = (self.defect).filter(|defect| {
+                !write
+                    && unit < defect.unit.saturating_add(defect.span)
+                    && defect.unit < unit + units
+            });
             let failed = Fault::Status(DeviceStatus::Kernel(-5));
             if hit.is_some() && control.try_fault(token, failed).is_ok() {
-                self.failed[usize::from(write)] += 1;
+                self.failed += 1;
             }
             if write {
                 self.wrote.push((unit, units));
@@ -246,6 +242,7 @@ struct Ran {
     warm: Option<RecoveryReport>,
     log: Option<(u64, u64)>,
     last: Option<u8>,
+    placed: Vec<(u8, u64)>,
 }
 
 struct ShortEnd {
@@ -271,7 +268,7 @@ struct Inc {
     spans: Vec<(u64, u64)>,
     wrote: Vec<(u64, u64)>,
     applied: u64,
-    failed: [u64; 2],
+    failed: u64,
     hit: Option<(u64, u64)>,
 }
 
@@ -333,6 +330,7 @@ struct Mutations<'w> {
     refusals: BTreeMap<String, u64>,
     ever: BTreeSet<(u8, Vec<u8>)>,
     last: Option<u8>,
+    placed: Vec<(u8, u64)>,
 }
 
 impl<'w> Mutations<'w> {
@@ -345,6 +343,7 @@ impl<'w> Mutations<'w> {
             refusals: BTreeMap::new(),
             ever: held.iter().map(|(n, bytes)| (*n, bytes.clone())).collect(),
             last: None,
+            placed: Vec::new(),
         }
     }
 
@@ -436,6 +435,8 @@ impl<'w> Mutations<'w> {
         }
         if self.fills + self.removals > before {
             self.last = Some(n);
+            let block = storage.with_suffix(|log| log.last_block());
+            self.placed.push((n, block.unwrap_or(u64::MAX)));
         }
     }
 }
@@ -545,6 +546,7 @@ fn live<'w>(
         warm,
         log: log_end,
         last: mutations.last,
+        placed: mutations.placed,
     }
 }
 
@@ -803,6 +805,7 @@ struct Base {
     unwritten: u64,
     slot: Vec<u64>,
     closed: Option<u8>,
+    tail_keys: BTreeSet<u8>,
     slot_first: u64,
     log_first: u64,
 }
@@ -887,6 +890,10 @@ fn built(seed: u64, plan: Plan) -> Base {
     );
     let ever = ran.ever.clone();
     let closed = ran.last;
+    let tail_keys: BTreeSet<u8> = (ran.placed.iter())
+        .filter(|(_, block)| *block + 1 == head)
+        .map(|(n, _)| *n)
+        .collect();
     let mut control = world.fork();
     let again = control.incarnate(Identity::owner(), VERIFY, None);
     let whole = Tally {
@@ -913,6 +920,7 @@ fn built(seed: u64, plan: Plan) -> Base {
         unwritten: journal_unit(head),
         slot,
         closed,
+        tail_keys,
         slot_first: FIRST_SLOT_UNIT
             + u64::from(built.after.checkpoint.expect("a checkpoint").slot)
                 * u64::from(layout().slot_units),
@@ -1384,9 +1392,11 @@ fn a_last_block_that_two_reads_fail_alike_is_the_tail_and_its_records_leave_no_b
             served.wrong.is_empty() && served.stale.is_empty() && served.odd == 0,
             "{bad:?}: {served:?}"
         );
+        let off: BTreeSet<u8> = (served.lost.iter().chain(&served.back).copied()).collect();
         assert!(
-            served.lost.len() + served.back.len() >= 1,
-            "{bad:?}: the block's records are behind the tail: {served:?}"
+            !off.is_empty() && off.is_subset(&base.tail_keys),
+            "{bad:?}: the tail costs records of the last written block alone, those of {:?}: {served:?}",
+            base.tail_keys
         );
         let warm = ran.warm.as_ref().expect("the tenure's report").warm;
         assert_eq!((warm.suffix_tails, warm.suffix_damage), (1, 0), "{bad:?}");
@@ -1399,9 +1409,6 @@ fn a_unit_two_reads_fail_alike_beside_a_block_that_stays_unread_holds_with_the_c
     let unread = Defect {
         unit: base.certified[0],
         span: 1,
-        reads: true,
-        writes: false,
-        times: u64::MAX,
     };
     let mut control = base.world.fork();
     let twice = (base.slot[1], Form::Twice(Bad::Lying));
@@ -1414,7 +1421,7 @@ fn a_unit_two_reads_fail_alike_beside_a_block_that_stays_unread_holds_with_the_c
     let incs = recover_beside(&mut world, twice, Some(unread), [1, 0]);
     let inc = &incs[0];
     assert_eq!((inc.applied, issues(inc, base.slot[1])), (2, 2));
-    assert_eq!(inc.failed[0], 1, "the block's read fails");
+    assert_eq!(inc.failed, 1, "the block's read fails");
     assert!(
         inc.held_on("Unloadable(Unreadable)", ("Hold(Cause)", "Held(Cause)")),
         "{:?} {}",

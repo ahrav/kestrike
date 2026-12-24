@@ -3,13 +3,7 @@ use super::*;
 const TENURE: Plan = Plan::of(3_000, 20);
 
 fn unreadable(unit: u64) -> Option<Defect> {
-    Some(Defect {
-        unit,
-        span: 1,
-        reads: true,
-        writes: false,
-        times: u64::MAX,
-    })
+    Some(Defect { unit, span: 1 })
 }
 
 fn left(seed: u64) -> (Held, u64) {
@@ -89,11 +83,7 @@ fn holds_unreadable(inc: &Inc, what: &str) {
 
 fn holds_on_one_failed_read(inc: &Inc, what: &str) {
     held_and_nothing_written(inc, what);
-    assert_eq!(
-        inc.failed,
-        [1, 0],
-        "{what}: the failed read is not issued again"
-    );
+    assert_eq!(inc.failed, 1, "{what}: the failed read is not issued again");
     let warm = &inc
         .end()
         .warm
@@ -127,9 +117,8 @@ fn an_unreadable_block_behind_the_first_unwritten_block_of_a_tenure_s_range_hold
         let defect = unreadable(ahead);
         let tenure = world.incarnate_over(Identity::owner(), TENURE, (None, defect));
         assert_eq!(
-            tenure.failed,
-            [0, 0],
-            "seed {seed}: the tenure neither reads nor writes the unit of its range"
+            tenure.failed, 0,
+            "seed {seed}: no read of the tenure meets the unit of its range"
         );
         let covers = |&(start, units): &(u64, u64)| (start..start + units).contains(&ahead);
         assert!(
@@ -153,7 +142,7 @@ fn an_unreadable_block_behind_the_first_unwritten_block_of_a_tenure_s_range_hold
                 (left, left),
                 "{what}: the tenure's suffix stays the record's last"
             );
-            assert_eq!(inc.failed, [1, 0], "{what}");
+            assert_eq!(inc.failed, 1, "{what}");
             assert_eq!(issues(inc, ahead), 1, "{what}");
             assert_eq!(unread_blocks(inc), 1, "{what}");
         }
@@ -176,7 +165,7 @@ fn an_unreadable_written_block_behind_a_first_hole_that_landed_and_was_damaged_h
             for (start, inc) in incs.iter().enumerate() {
                 let what = format!("seed {seed} {rest:?} start {start}");
                 holds_unreadable(inc, &what);
-                assert_eq!(inc.failed, [1, 0], "{what}");
+                assert_eq!(inc.failed, 1, "{what}");
                 assert_eq!(issues(inc, base.last), 1, "{what}");
                 assert_eq!(unread_blocks(inc), 1, "{what}");
                 let warm = inc.end().warm.as_ref().expect("the held owner's report");
@@ -207,7 +196,7 @@ fn the_block_behind_the_last_verified_one_holds_in_the_last_suffix_and_behind_a_
             for (start, inc) in incs.iter().enumerate() {
                 let what = format!("seed {seed} unit {unit} start {start}, the last suffix");
                 holds_unreadable(inc, &what);
-                assert_eq!(inc.failed, [1, 0], "{what}");
+                assert_eq!(inc.failed, 1, "{what}");
             }
 
             let mut world = followed(&base, &format!("seed {seed}"));
@@ -215,7 +204,7 @@ fn the_block_behind_the_last_verified_one_holds_in_the_last_suffix_and_behind_a_
             for (start, inc) in incs.iter().enumerate() {
                 let what = format!("seed {seed} unit {unit} start {start}, behind a later tenure");
                 holds_unreadable(inc, &what);
-                assert_eq!(inc.failed, [1, 0], "{what}");
+                assert_eq!(inc.failed, 1, "{what}");
             }
             let next = world.incarnate(Identity::standby(), VERIFY, None);
             assert_eq!(
@@ -242,7 +231,7 @@ fn a_unit_that_held_saved_state_keeps_the_hold_beside_an_unreadable_block_and_no
         for (start, inc) in incs.iter().enumerate() {
             let what = format!("unit {unit} start {start}");
             holds_unreadable(inc, &what);
-            assert_eq!(inc.failed, [1, 0], "{what}");
+            assert_eq!(inc.failed, 1, "{what}");
             assert_eq!(issues(inc, unit), 1, "{what}");
         }
     }
@@ -269,9 +258,6 @@ fn a_unit_that_held_saved_state_keeps_the_hold_beside_an_unreadable_block_and_no
     let every = Some(Defect {
         unit: 0,
         span: u64::MAX,
-        reads: true,
-        writes: false,
-        times: u64::MAX,
     });
     let mut world = base.world.fork();
     let incs = started(&mut world, every, (2, 1));
