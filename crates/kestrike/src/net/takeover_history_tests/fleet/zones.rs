@@ -50,13 +50,14 @@ pub(crate) fn deposed(check: &str) -> bool {
 /// The entry a deposed host's incarnation leaves in [`ZoneLog::deposed`] when it acquired a tenure.
 pub(crate) const RESTARTED: &str = "Restarted";
 
+pub(crate) const STANDBY_LOST: usize = 5;
+
 /// The rounds a lost zone stays down.
 pub(crate) const ZONE_DOWN_ROUNDS: u64 = 60;
 
 /// The rounds H3 stays down in [`Scenario::ZoneDeposed`](super::hosts::Scenario::ZoneDeposed) before its own crash
-/// heals. H3 crashes at round 19 and its zone stops at round 72 and returns at round 132, so the crash heals at
-/// round 109, inside the outage, and H3 returns with its zone, when the last crash holding it heals.
-pub(crate) const DEPOSED_DOWN_ROUNDS: u64 = 90;
+/// heals.
+pub(crate) const DEPOSED_DOWN_ROUNDS: u64 = 156;
 
 /// The counts the fleet holds from the round a zone's last host stopped until its hosts return.
 pub(super) struct Outage {
@@ -83,8 +84,8 @@ struct DownVolume {
     shard: u32,
     key: Key,
     commits: usize,
-    /// The commits of the cell's shard record and replacement receipt.
-    records: usize,
+    tenure_commits: usize,
+    receipt_commits: usize,
     roles: [Option<Host>; 2],
     leftover: Vec<u64>,
 }
@@ -299,12 +300,12 @@ impl Fleet<'_> {
                         .filter(|host| !roles.contains(&Some(*host)))
                         .map(|host| host.get())
                         .collect();
-                    let records = [Key::Shard(record.shard), Key::Replacement(record.shard)];
                     DownVolume {
                         shard: record.shard.get(),
                         key,
                         commits: store.commit_count(&key),
-                        records: records.iter().map(|key| store.commit_count(key)).sum(),
+                        tenure_commits: store.commit_count(&Key::Shard(record.shard)),
+                        receipt_commits: store.commit_count(&Key::Replacement(record.shard)),
                         roles,
                         leftover,
                     }
@@ -344,8 +345,8 @@ impl Fleet<'_> {
         let releases = self.zone_releases(outage.zone) - outage.releases;
         self.zone_log.down_releases = releases;
         self.zone_log.down_calls = self.zone_provider_calls(outage.zone) - outage.calls;
-        // Shard records and receipts take no commit; a volume record takes only the end of a leftover entry and the
-        // loop's release of an entry it detached before the outage.
+        // During the outage, only two events can commit a volume record: a leftover entry ends, or the loop releases an
+        // entry it detached before the outage. Only an end's write-back can commit a shard record.
         let (mut violations, mut released) = (0usize, 0usize);
         for of in &outage.volumes {
             self.zone_log
@@ -356,13 +357,12 @@ impl Fleet<'_> {
                 .map(|item| VolumeRecord::decode(&item.value).expect("a stored volume record"))
                 .collect();
             let shard = crate::net::ownership::Shard::new(of.shard).expect("a shard");
-            let records = [Key::Shard(shard), Key::Replacement(shard)];
-            violations += records
-                .iter()
-                .map(|key| store.commit_count(key))
-                .sum::<usize>()
-                - of.records;
+            let tenures = &store.versions(&Key::Shard(shard))[of.tenure_commits - 1..];
+            let unchanged = |pair: &&[crate::storage::store::Item]| pair[0].value == pair[1].value;
+            let write_backs = tenures.windows(2).filter(unchanged).count();
             let (refused, ends, gone) = outage_commits(of.commits, &versions, &of.roles);
+            violations += tenures.len() - 1 - write_backs.min(ends.len());
+            violations += store.commit_count(&Key::Replacement(shard)) - of.receipt_commits;
             violations += refused;
             released += gone;
             let ends = ends.into_iter().map(|host| (of.shard, host.get()));
@@ -661,9 +661,10 @@ impl Fleet<'_> {
         Some(witness)
     }
 
-    /// At the outage's opening, [`Plant::RoleEnd`] ends the owner's live entry of the first down cell's volume record,
-    /// [`Plant::DownPairDrop`] drops its first recorded pair, and [`Plant::LeftoverEnd`] ends the first leftover live
-    /// entry of the first down cell that holds one, each one exact-version write of the history the outage judges.
+    /// At the outage's opening, [`Plant::RoleEnd`] ends the owner's live entry of the first down cell's volume record.
+    /// [`Plant::DownPairDrop`] and [`Plant::LeftoverEnd`] take the first down cell with a leftover live entry:
+    /// [`Plant::DownPairDrop`] drops the first pair recorded for that entry's host, and [`Plant::LeftoverEnd`] ends
+    /// the entry.
     pub(super) fn plant_down_volume(&mut self, zone: Zone) {
         let plant = match self.config.profile {
             Profile::Hostile(
@@ -688,7 +689,7 @@ impl Fleet<'_> {
         };
         let cells = self.zone_cells(zone);
         let at = match plant {
-            Plant::LeftoverEnd => cells.iter().copied().find(|&at| {
+            Plant::LeftoverEnd | Plant::DownPairDrop => cells.iter().copied().find(|&at| {
                 let (record, _, _, volume) = read(self, at);
                 leftover(&record, &volume).is_some()
             }),
@@ -712,10 +713,13 @@ impl Fleet<'_> {
                 entry.expect("the host's live entry").kind = EventKind::Ended;
             }
             None => {
-                if volume.pairs.is_empty() {
+                let held = leftover(&record, &volume);
+                let first =
+                    held.and_then(|host| volume.pairs.iter().position(|pair| pair.host == host));
+                let Some(first) = first else {
                     return;
-                }
-                volume.pairs.remove(0);
+                };
+                volume.pairs.remove(first);
             }
         }
         let write = crate::storage::store::Write::Exact {
@@ -823,7 +827,7 @@ impl Fleet<'_> {
             };
             let host = Host::new(host).expect("a host");
             let gone = volume
-                .latest(host)
+                .latest_entry(host)
                 .is_some_and(|(_, event)| event.kind == EventKind::Gone);
             let key = Key::Volume(record.active);
             let at_return = self.zone_log.drops_at_return.get(nth).cloned().flatten();

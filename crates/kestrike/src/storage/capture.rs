@@ -19,7 +19,7 @@ use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::recovery::delta::{Cause, Change, Frame, Identity};
 use super::recovery::suffix::SuffixRefusal;
-use super::recovery::{Attachment, Capture, CaptureEntry, CaptureError};
+use super::recovery::{Attachment, Capture, CaptureEntry, CaptureError, SideMark, Unvisited};
 use super::tables::{SlotIndex, Tables};
 use super::word;
 use std::sync::atomic::Ordering;
@@ -58,6 +58,34 @@ impl Drop for PoisonOnUnwind<'_, '_> {
     }
 }
 
+pub(super) struct Unsettled<'a> {
+    capture: MutexGuard<'a, Capture>,
+    poisoned: bool,
+}
+
+impl<'a> Unsettled<'a> {
+    pub(super) fn poisoned(&self) -> bool {
+        self.poisoned
+    }
+
+    /// Runs `Capture::settle_poisoned` if the try observed poison, then yields the mutable guard.
+    /// The mutex's poison flag stays set if a holder panicked.
+    pub(super) fn settle(mut self) -> MutexGuard<'a, Capture> {
+        if Self::poisoned(&self) {
+            self.capture.settle_poisoned();
+        }
+        self.capture
+    }
+}
+
+impl std::ops::Deref for Unsettled<'_> {
+    type Target = Capture;
+
+    fn deref(&self) -> &Capture {
+        &self.capture
+    }
+}
+
 impl Pool {
     /// Advances the capture epoch: the caller replaced the membership wholesale, by an attach, an install of restored
     /// slots or a load commit, so no pass started under an earlier epoch describes it. An attach advances it after
@@ -84,24 +112,33 @@ impl Pool {
         }
         Ok(capture)
     }
-    /// One nonblocking try at the `capture` mutex for a membership change and for the delta writer's drain. It takes the guard of a poisoned mutex too and returns with it whether the mutex is poisoned: its holder panicked, or a holder called `Capture::poison`. A poisoned mutex stays poisoned, and its guard is returned as it stands; the caller settles it through [`Capture::settle_poisoned`]. [`capture_membership_guard`](Self::capture_membership_guard) settles it at once for a membership change, and the delta writer settles it behind its test of the log's pair, so a log of another pair is left as the writer found it.
+    /// One nonblocking try at the `capture` mutex for a membership change and for the delta writer's drain. It takes the guard of a poisoned mutex too and returns with it whether the mutex is poisoned: its holder panicked, or a holder called `Capture::poison`. A poisoned mutex stays poisoned, and its guard is returned as it stands inside an [`Unsettled`], which reads the capture and yields the mutable guard through [`Unsettled::settle`] alone; `settle` runs [`Capture::settle_poisoned`] on a poisoned mutex first. [`capture_membership_guard`](Self::capture_membership_guard) settles it at once for a membership change, and the delta writer settles it behind its test of the log's pair, so a log of another pair is left as the writer found it.
     ///
     /// # Errors
     ///
     /// `GateError::Contended` if another holder has the mutex.
-    pub(super) fn capture_membership_lock(
-        &self,
-    ) -> Result<(MutexGuard<'_, Capture>, bool), GateError> {
+    pub(super) fn capture_membership_lock(&self) -> Result<Unsettled<'_>, GateError> {
         if crate::sim::chaos::chaos!(CaptureBusy) {
             return Err(GateError::Contended);
         }
+        self.capture_any_lock()
+    }
+    /// `capture_any_lock` tries `capture` once without blocking. On acquisition it returns the guard inside an [`Unsettled`] whose `poisoned` is `true` exactly when the mutex is poisoned.
+    ///
+    /// # Errors
+    ///
+    /// `GateError::Contended` if another holder has the mutex.
+    fn capture_any_lock(&self) -> Result<Unsettled<'_>, GateError> {
         match self.capture.try_lock() {
             Ok(capture) => {
                 let poisoned = capture.poisoned();
-                Ok((capture, poisoned))
+                Ok(Unsettled { capture, poisoned })
             }
             Err(TryLockError::WouldBlock) => Err(GateError::Contended),
-            Err(TryLockError::Poisoned(poisoned)) => Ok((poisoned.into_inner(), true)),
+            Err(TryLockError::Poisoned(poisoned)) => Ok(Unsettled {
+                capture: poisoned.into_inner(),
+                poisoned: true,
+            }),
         }
     }
     /// [`capture_membership_lock`](Self::capture_membership_lock) for a membership change, with a poisoned mutex settled. A poisoned mutex yields its guard with the in-flight pass abandoned, that pass's [hold](super::recovery::suffix::SuffixLog::hold) of the suffix log ended and the log closed, its open block dropped and its sealed blocks still draining, and stays poisoned, so captures remain terminal while publication, removal and retirement continue; a log that a warm install, a proof or an open required stays required, so its FILLs and logical removals refuse `History` while an unrequired log's FILLs and removals proceed unrecorded, as they do with no suffix.
@@ -110,11 +147,7 @@ impl Pool {
     ///
     /// `GateError::Contended` if another holder has the mutex.
     pub(super) fn capture_membership_guard(&self) -> Result<MutexGuard<'_, Capture>, GateError> {
-        let (mut capture, poisoned) = self.capture_membership_lock()?;
-        if poisoned {
-            capture.settle_poisoned();
-        }
-        Ok(capture)
+        Ok(self.capture_membership_lock()?.settle())
     }
     /// Whether an attach published this pool's words and bound no layout over the pool's metadata units
     /// ([`JournalWords::admits_none`](super::recovery::JournalWords::admits_none)): the attached volume then stages no
@@ -437,7 +470,16 @@ impl<P: Platform> Storage<P> {
         self.capture_visit(counter, 1, |entry| found = Some(entry.clone()))?;
         Ok(found)
     }
-    /// `capture_visit` holds the `capture` mutex and pool gate so entry copying and cursor advancement share one membership state.
+    pub fn capture_visit(
+        &self,
+        counter: u32,
+        max: usize,
+        sink: impl FnMut(&CaptureEntry),
+    ) -> Result<usize, CaptureError> {
+        self.capture_visit_marked(counter, max, sink)
+            .map_err(|unvisited| unvisited.error)
+    }
+    /// `capture_visit_marked` holds the `capture` mutex and pool gate so entry copying and cursor advancement share one membership state.
     ///
     /// `sink` runs under the `capture` mutex and pool gate, so membership changes it attempts fail their nonblocking lock acquisition.
     ///
@@ -445,18 +487,32 @@ impl<P: Platform> Storage<P> {
     ///
     /// # Errors
     ///
-    /// A zero `max` reports `InvalidConfig`. Access reports `Unavailable`, `Poisoned` or `Closed`; pass checks report `Superseded`, `Idle` or `Abandoned`; an entry copy whose extent vector cannot be reserved reports `Allocation` and abandons the pass.
-    pub fn capture_visit(
+    /// `Closed` and `Unavailable` from `capture` contention carry [`SideMark::Unread`]. After acquiring `capture`, `capture_visit_marked` reads `side_mark(counter)` under the guard and includes it in subsequent refusals, even when the mutex is poisoned.
+    ///
+    /// `capture_visit_marked` returns `Closed` when `live_pool()` yields `None`. A poisoned `capture` mutex takes precedence over errors from `check_counter(counter)` and `batch(max)`; both checks precede pool gate acquisition. An entry-copy error abandons the pass.
+    pub fn capture_visit_marked(
         &self,
         counter: u32,
         max: usize,
         mut sink: impl FnMut(&CaptureEntry),
-    ) -> Result<usize, CaptureError> {
-        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
-        let mut capture = pool.capture_lock()?;
-        let mut access = pool.try_lock_quiet()?;
-        capture.check_counter(counter)?;
-        let (t0, slots) = capture.batch(max)?;
+    ) -> Result<usize, Unvisited> {
+        let unread = |error| Unvisited {
+            error,
+            side_list: SideMark::Unread,
+        };
+        let pool = self.live_pool().ok_or(unread(CaptureError::Closed))?;
+        let unsettled = pool
+            .capture_any_lock()
+            .map_err(|held| unread(held.into()))?;
+        let side_list = unsettled.side_mark(counter);
+        let refused = |error| Unvisited { error, side_list };
+        if unsettled.poisoned() {
+            return Err(refused(CaptureError::Poisoned));
+        }
+        let mut capture = unsettled.settle();
+        capture.check_counter(counter).map_err(refused)?;
+        let (t0, slots) = capture.batch(max).map_err(refused)?;
+        let mut access = pool.try_lock_quiet().map_err(|gate| refused(gate.into()))?;
         let (end, visited) = (slots.end, slots.len());
         let mut tables = access.tables();
         let mut entry = std::mem::take(&mut capture.scratch);
@@ -476,12 +532,12 @@ impl<P: Platform> Storage<P> {
         match walked {
             Ok(Ok(())) => {
                 capture.scratch = entry;
-                capture.advance(end)?;
+                capture.advance(end).map_err(refused)?;
                 Ok(visited)
             }
             Ok(Err(error)) => {
                 capture.abandon();
-                Err(error)
+                Err(refused(error))
             }
             // A table-walk panic poisons both locks here before it resumes, because a guard taken by a thread that was already unwinding releases unpoisoned on drop.
             Err(payload) if !in_sink.get() => {
@@ -508,7 +564,8 @@ impl<P: Platform> Storage<P> {
         capture.check_counter(counter)?;
         capture.side_len()
     }
-    pub fn capture_side_overflowed(&self, counter: u32) -> Result<bool, CaptureError> {
+    #[cfg(test)]
+    pub(crate) fn capture_side_overflowed(&self, counter: u32) -> Result<bool, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let capture = pool.capture_lock()?;
         capture.check_counter(counter)?;

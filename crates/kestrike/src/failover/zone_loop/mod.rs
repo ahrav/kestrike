@@ -2,7 +2,8 @@
 //! zone's fleet directory ([`directory`]), reads evidence from its sources ([`sources`]) to form host and volume
 //! verdicts ([`evidence`]), reads the zone's store records each tick ([`observe`]), plans the tick's steps
 //! ([`plan`]), and carries them out through gated `Reconciler` steps ([`actuate`]), the replacement of a lost active
-//! volume among them ([`replace`]). The actuation feeds each step's reservation, attach, reclamation, decision and
+//! volume among them ([`replace`]). It reads a named standby whose host's reports show no waiting process as silent
+//! (`silent`). The actuation feeds each step's reservation, attach, reclamation, decision and
 //! create results and each `Reconciler` step error to the status's events. Each [`ZoneLoop::tick`] surveys
 //! the zone ([`plan`]) and builds the tick's part of the reconciler status from the survey's rows and the records and
 //! reports it read (`failover::report::status`). The caller's `now_us` supplies all loop times.
@@ -13,8 +14,9 @@
 //! `silence.silent_us <= rule.fresh_us`; a host's first report sets the baseline and leaves `advanced` false.
 //! `DirectoryState::Retired` takes precedence over both `silence` and `instance`: `host_evidence` returns `Lost`.
 //!
-//! In `actuate`, `Lost` verdicts feed the census reservation and release, and an accepted report supplies a
-//! candidate's headroom and the era of its attach entry. Store records authorize every write that changes a shard's
+//! In `actuate`, `Lost` verdicts feed the census reservation and release, the survey's silent reading feeds the
+//! reservation of a silent standby's successor (SILENT-STANDBY), and an accepted report supplies a candidate's
+//! headroom and the era of its attach entry. Store records authorize every write that changes a shard's
 //! owner, generation or attempt. In `replace`, the survey's volume judgement starts a replacement receipt, and the
 //! flip names the host of the replacement's recorded attach event the shard's owner.
 //!
@@ -47,6 +49,7 @@ pub mod observe;
 pub mod plan;
 mod reclaim;
 pub mod replace;
+mod silent;
 pub mod sources;
 pub mod status;
 
@@ -89,17 +92,22 @@ pub struct ZoneLoop<S, L> {
     actuated: u64,
     requests: actuate::Requests,
     clean: reclaim::Clean,
+    confirmed: reclaim::Confirmed,
     /// The loop's last create of each shard's replacement, which spaces its creates.
     creates: replace::Creates,
     called: replace::Called,
     unissued: replace::Unissued,
+    hold_barred: replace::HoldBarred,
     /// The volumes each shard's flips displaced, until their retirements settle.
     displaced: replace::Displaced,
+    barriers: std::collections::BTreeMap<Shard, usize>,
+    unread_now: std::collections::BTreeSet<crate::failover::records::VolumeId>,
     /// The replacement volumes a listing mismatch rejected, until their retirements settle.
     rejected: replace::Rejected,
     /// The abandons this loop decided, from their write spend until their receipt writes land (ABANDON-OWED in
     /// [`replace`]).
     owed: replace::Owed,
+    stages: replace::Stages,
     /// `sighted` records when a survey of the current run first found each live, unenrolled entry in a state that
     /// starts its stuck clock in `ZoneLoop::stuck`. A survey that reads the shard and finds the entry waiting for
     /// its first attach request under a listing that omits its instance ends the run, and one that finds it so
@@ -116,7 +124,10 @@ pub struct ZoneLoop<S, L> {
     detached: reclaim::Detached,
     detach_turns: reclaim::DetachTurns,
     fences: reclaim::Fences,
+    unfenced: reclaim::Unfenced,
+    abandoned: reclaim::Abandoned,
     deposing: reclaim::Deposing,
+    nominated: reclaim::Nominated,
     tried: actuate::Tried,
     /// What the status builder keeps across ticks.
     telemetry: StatusMemory,
@@ -166,19 +177,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             actuated: 0,
             requests: actuate::Requests::new(),
             clean: reclaim::Clean::new(),
+            confirmed: reclaim::Confirmed::new(),
             creates: replace::Creates::new(),
             called: replace::Called::new(),
             unissued: replace::Unissued::new(),
+            hold_barred: replace::HoldBarred::new(),
             displaced: replace::Displaced::new(),
+            barriers: std::collections::BTreeMap::new(),
+            unread_now: std::collections::BTreeSet::new(),
             rejected: replace::Rejected::new(),
             owed: replace::Owed::new(),
+            stages: replace::Stages::new(),
             sighted: actuate::Sighted::new(),
             displacing: actuate::Sightings::new(),
             attached: actuate::Sightings::new(),
             detached: reclaim::Detached::new(),
             detach_turns: reclaim::DetachTurns::new(),
             fences: reclaim::Fences::new(),
+            unfenced: reclaim::Unfenced::new(),
+            abandoned: reclaim::Abandoned::new(),
             deposing: reclaim::Deposing::new(),
+            nominated: reclaim::Nominated::new(),
             tried: actuate::Tried::new(),
             telemetry: StatusMemory::default(),
             opened,

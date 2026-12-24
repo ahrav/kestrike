@@ -120,6 +120,7 @@ impl<'v> Composed<'v> {
             receive_buffer: pooled.pool(PoolKind::ReceiveWrite).buffer_len,
             metadata_commands: self.metadata_commands,
             write_join: self.write_join,
+            chunk: self.record.chunk_len(),
         }
     }
 }

@@ -47,7 +47,9 @@ plan prints the measuring driver's plan of a workload file: seven lines, each a 
 its values, run, object_bytes and metadata_bytes (one number a class), concurrency, steady_s,
 saturation_s and workload_sha256, the SHA-256 of the workload file's bytes in 64 lowercase
 hexadecimal digits. RUN is the run's id, 1 to 64 bytes of lower-case letters, digits and hyphens;
-the tool takes no value that begins with two hyphens, so a RUN it takes begins otherwise.
+the tool takes no value that begins with two hyphens, so a RUN it takes begins otherwise. plan
+refuses a workload file that holds the member composition, also where its two shares are 0, with
+exit 2; dry reads no workload file.
 dry runs the driver on a stand-in client and creates the samples file of form 2 at the path of
 --samples, which must name no entry. The tape is the output of measure-tape tape for the plan's
 workload: dry refuses a tape whose header names another workload digest than the plan's last
@@ -157,6 +159,12 @@ pub(super) fn plan(workload: &Path, run: &OsStr) -> Result<Plan, String> {
     let named = |reason: String| format!("{workload:?}: {reason}");
     let bytes = input::file(workload, FILE_MAX_BYTES).map_err(named)?;
     let read = Workload::read(&bytes).map_err(|refusal| named(refusal.to_string()))?;
+    if read.composition().is_some() {
+        return Err(named(
+            "the workload holds a composition, and the tool plans the run of a workload with none"
+                .to_owned(),
+        ));
+    }
     Plan::new(
         run.to_str().ok_or("the run is not UTF-8")?,
         read.object_bytes(),

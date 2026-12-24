@@ -200,6 +200,7 @@ mod pen;
 #[cfg(test)]
 mod pen_tests;
 mod required;
+mod summary;
 
 use pen::{Limits, Pen};
 
@@ -249,6 +250,8 @@ pub(super) const CHECKPOINT_BOUND: u64 = 16 << 20;
 /// The supervisor measures `KEY_BOUND` in bytes of escaped JSON string contents
 /// for window names, uncredited-rule keys, and suspect class-and-identity keys.
 const KEY_BOUND: usize = 256;
+
+const NAME_BOUND: usize = 242;
 
 /// The bytes `character` takes in escaped JSON string contents: a
 /// control character takes six, a quote or backslash two.
@@ -558,6 +561,11 @@ impl Totals {
                     && event.runs <= event.total
                     && event.total <= event.runs.saturating_mul(u64::from(u32::MAX))
             })
+    }
+
+    fn outcomes_fit(&self) -> bool {
+        let credited = self.pass.checked_add(self.caught);
+        credited.is_some_and(|credited| credited <= self.runs)
     }
 
     fn never_reached(&self, name: &str) -> bool {
@@ -2289,7 +2297,8 @@ fn outside_archive(root: &Path, archive: &Path) -> Result<(), Error> {
 ///
 /// [`Error::Rejected`] for a root marked with a failed closing
 /// verification; [`Error::Unreadable`] for a `sweep.json` that cannot be
-/// read and [`Error::Held`] for a parse error or inconsistent reach counts.
+/// read and [`Error::Held`] for a parse error, a profile name longer than
+/// [`NAME_BOUND`] bytes or a profile's inconsistent outcome or reach counts.
 /// A healthy profile marked as a control also holds the root.
 fn read(root: &Path) -> Result<Option<Progress>, Error> {
     let Some(bytes) = crate::store::read_host(&root.join("sweep.json"), CHECKPOINT_BOUND)? else {
@@ -2304,14 +2313,15 @@ fn read(root: &Path) -> Result<Option<Progress>, Error> {
         )));
     }
     for (profile, totals) in &mut progress.profiles {
-        if !totals.counts_agree() {
-            let name = if profile.len() > 242 {
-                format!("a profile name of {} bytes", profile.len())
-            } else {
-                format!("{profile:?}")
-            };
+        if profile.len() > NAME_BOUND {
             return Err(Error::Held(format!(
-                "sweep.json: inconsistent reach counts for {name}"
+                "sweep.json: a profile name of {} bytes exceeds the {NAME_BOUND} a sweep writes",
+                profile.len()
+            )));
+        }
+        if !totals.counts_agree() || !totals.outcomes_fit() {
+            return Err(Error::Held(format!(
+                "sweep.json: inconsistent counts for {profile:?}"
             )));
         }
         if totals.control && controls::HEALTHY.contains(&profile.as_str()) {
@@ -2607,9 +2617,9 @@ pub(super) fn accepted(
 /// [`Error::Rejected`] for a name longer than 242 bytes or one that is no
 /// single path component.
 fn component(profile: &Text) -> Result<(), Error> {
-    if profile.as_str().len() > 242 {
+    if profile.as_str().len() > NAME_BOUND {
         return Err(Error::Rejected(format!(
-            "the swept profile {:?} exceeds 242 bytes for its staged manifest name",
+            "the swept profile {:?} exceeds {NAME_BOUND} bytes for its staged manifest name",
             profile.as_str()
         )));
     }
@@ -2819,6 +2829,10 @@ pub(super) fn build(root: &Path) -> Result<Option<Text>, Error> {
 /// for inconsistent reach counts.
 pub(super) fn status(root: &Path) -> Result<Option<Value>, Error> {
     status_with(root, known::KNOWN)
+}
+
+pub(super) fn summarized(status: &Value) -> Result<String, Error> {
+    summary::lines(status)
 }
 
 fn status_with(root: &Path, table: &[known::Row]) -> Result<Option<Value>, Error> {
@@ -3091,10 +3105,21 @@ const LINE_BOUND: u64 = 16 * BLOCK_BOUND;
 /// [`crate::store::LIST_WAIT`].
 /// `suspects` returns an error if `suspects.jsonl` resolves to a file
 /// other than the one the reader locked.
+/// `suspects` returns [`Error::Held`] if the list holds fewer than `from`
+/// lines.
 pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize), Error> {
     let path = root.join("suspects.jsonl");
-    let Some(file) = crate::store::opened_host(&path)? else {
-        return Ok((Vec::new(), 0));
+    let fewer = |lines: usize| {
+        Error::Held(format!(
+            "suspects.jsonl holds {lines} lines, fewer than the {from} a confirmation counted"
+        ))
+    };
+    let held_root = crate::store::HeldDir::open(root).map_err(held)?;
+    let Some(file) = held_root.opened(std::ffi::OsStr::new("suspects.jsonl"))? else {
+        return match from {
+            0 => Ok((Vec::new(), 0)),
+            _ => Err(fewer(0)),
+        };
     };
     let end = file
         .settled(crate::store::LIST_WAIT, &path, LINE_BOUND)
@@ -3158,6 +3183,9 @@ pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize)
             "suspects.jsonl lost bytes below the end its read measured: {scanned} of {end} \
              bytes are whole lines"
         )));
+    }
+    if lines < from {
+        return Err(fewer(lines));
     }
     Ok((suspects, lines))
 }

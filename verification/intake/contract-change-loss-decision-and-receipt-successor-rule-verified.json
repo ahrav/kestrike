@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-decision-and-receipt-successor-rule-verified",
+  "kind": "contract-change",
+  "changed": "The transition and invariant of loss-decision-and-receipt-successor-rule-verified take the receipt's fence mark into the proof of Receipt::succeeds: the harness's receipts carry no mark or a mark of any volume, run and origin, and the reference rule restated in failover/loss_kani.rs refuses a mark outside the created phase or over the created volume and a changed or dropped mark within its attempt, beside its earlier rules. The proof had covered receipts with no mark.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-decision-and-receipt-successor-rule-verified",
+    "reason": "The invariant states the change in the clause \"and keeps a recorded volume and a written fence mark, a receipt carrying a mark only in the created phase over a volume other than the created one\", and the transition in \"with or without a fence mark of any volume, run and origin\". failover::loss_kani::verification::a_receipt_moves_forward_and_drops_its_hold_only_in_its_release compares succeeds with the reference rule over two such receipts and asserts that an admitted successor of the same attempt keeps a prior mark."
+  }
+}

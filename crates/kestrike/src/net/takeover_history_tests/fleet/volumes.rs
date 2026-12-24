@@ -334,7 +334,7 @@ pub(crate) struct VolumeLog {
 
 /// The local-record effects of one fresh activation: the record the host bound to the replacement volume, and
 /// whether a refusal is retained.
-struct FreshLocal(LocalRecord, bool);
+struct FreshLocal(LocalRecord);
 
 impl crate::failover::restart::LocalSource for FreshLocal {
     fn local(&self) -> Result<LocalRecord, crate::failover::restart::Local> {
@@ -350,11 +350,10 @@ impl LocalRecords for FreshLocal {
         key: crate::failover::identity::Key,
     ) -> Result<LocalRecord, crate::failover::admission::AdmissionError> {
         use crate::failover::admission::AdmissionError;
-        match (self.1, attempt) {
-            (true, _) => Err(AdmissionError::Retained),
-            (false, 0) if self.0.pair().key != key => Err(AdmissionError::Key),
-            (false, 0) => Ok(self.0.clone()),
-            (false, _) => Err(AdmissionError::AttemptConsumed),
+        match attempt {
+            0 if self.0.pair().key != key => Err(AdmissionError::Key),
+            0 => Ok(self.0.clone()),
+            _ => Err(AdmissionError::AttemptConsumed),
         }
     }
 
@@ -362,15 +361,6 @@ impl LocalRecords for FreshLocal {
         &mut self,
         _: &LocalRecord,
     ) -> Result<(), crate::failover::admission::AdmissionError> {
-        self.1 = true;
-        Ok(())
-    }
-
-    fn release_refusal(
-        &mut self,
-        _: &LocalRecord,
-    ) -> Result<(), crate::failover::admission::AdmissionError> {
-        self.1 = false;
         Ok(())
     }
 }
@@ -944,6 +934,7 @@ impl Fleet<'_> {
             return Ok(());
         }
         self.log.refused_reruns += 1;
+        (self.log.rerun_shards).push(self.cells[at].placement.shard.get());
         self.cells[at].rerun_from = ended;
         let restarted = if returning {
             self.restarting_return = true;
@@ -1489,7 +1480,7 @@ impl Fleet<'_> {
                 local
             }
         };
-        let mut records = FreshLocal(local.clone(), false);
+        let mut records = FreshLocal(local.clone());
         let mut refusals = Refusals::default();
         let mut client = self.client(member);
         let zone = self.cells[at].placement.zone;
@@ -1567,7 +1558,7 @@ impl Fleet<'_> {
             Boundary::CreateCreated => Aim::Write(receipt, 2),
             Boundary::RecordAttach => Aim::Spare(1),
             Boundary::AddSpare => Aim::Write(record, 0),
-            Boundary::Flip => Aim::Write(record, 1),
+            Boundary::Flip => Aim::Flip(shard),
         })
     }
 

@@ -61,8 +61,9 @@ pub struct NextStart<'c> {
     pub serving_clock: &'c dyn ServingClock,
     pub arena_budget: EngineBudget,
     pub budget: EngineBudget,
-    /// When `shape` is `Some`, a failed shape check returns `StartRefusal::Shape` before `Volume::plan` runs.
-    pub shape: Option<AttachShape>,
+    /// When `shaped` is true, restart admission returns `StartRefusal::Shape` if
+    /// [`AttachShape::admit_granted_held`] fails.
+    pub shaped: bool,
     /// [`Disk::reservation_limits`] reports `reservation`.
     pub reservation: Option<ReservationLimits>,
     /// [`Disk::geometry`] reports `queue_depth`.
@@ -343,9 +344,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let pooled = Pooled::planned(&buffers);
         let driven = contain(|| Driven::planned(disk, next.queue_depth, next.reservation))
             .map_err(|_| StartRefusal::Unwound)?;
-        if let Some(shape) = next.shape {
+        if next.shaped {
             let held = composed.shape_held(&pooled);
-            (shape.admit_held(&held, driven.geometry, next.depth)).map_err(StartRefusal::Shape)?;
+            AttachShape::admit_granted_held(&held, driven.geometry, next.depth)
+                .map_err(StartRefusal::Shape)?;
         }
         let planned = contain(|| {
             Self::plan(

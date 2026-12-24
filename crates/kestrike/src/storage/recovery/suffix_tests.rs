@@ -86,7 +86,7 @@ fn insert(slot: usize, start: u64) -> Record {
 }
 
 /// A REPLACE whose new entry names 2115 extents: a record that spans five blocks from an empty block.
-pub(super) fn widest() -> Record {
+pub(crate) fn widest() -> Record {
     Record::Replace {
         old: identity_of(&wide(0, 0, 1)),
         cause: Cause::Evict,
@@ -108,6 +108,79 @@ fn a_closed_log_refuses_every_append_and_seals_a_zero_cut() {
     assert_eq!(log.seal_cut(), 0);
     assert_eq!(take(&mut log), None);
     assert!(!log.needs_extension(1));
+}
+
+#[test]
+fn a_log_takes_a_record_only_under_its_pair_and_one_with_a_record_and_no_pair_reads_as_another_tenures()
+ {
+    let own = (shard(), SESSION);
+    let other = (shard(), SESSION + 2);
+    // A log that never opened holds no pair, refuses every append and stays idle.
+    let mut unopened = SuffixLog::default();
+    assert_eq!(
+        unopened.append(0, &insert(0, 0)),
+        Err(SuffixRefusal::Closed)
+    );
+    assert_eq!((unopened.tenure(), unopened.idle()), (None, true));
+    assert!(
+        !unopened.of_another(own) && !unopened.of_another(other),
+        "a log that never opened is no other tenure's"
+    );
+    // An opened log holds its pair before its first record, with a record and behind a close.
+    let mut log = open(0, 8, 8);
+    assert_eq!((log.tenure(), log.idle()), (Some(own), true));
+    assert!(!log.of_another(own) && log.of_another(other));
+    log.append(0, &insert(0, 0)).unwrap();
+    assert_eq!((log.tenure(), log.idle()), (Some(own), false));
+    assert!(!log.of_another(own) && log.of_another(other));
+    log.close();
+    assert_eq!(log.tenure(), Some(own), "a close keeps the pair");
+    assert!(!log.of_another(own) && log.of_another(other));
+    // The planted state: the hook takes the pair of a log that holds a record.
+    let mut planted = open(0, 8, 8);
+    planted.append(0, &insert(0, 0)).unwrap();
+    planted.drop_pair();
+    assert_eq!((planted.tenure(), planted.idle()), (None, false));
+    assert!(
+        planted.of_another(own) && planted.of_another(other),
+        "a log with a record and no pair is another tenure's for every pair"
+    );
+}
+
+#[test]
+fn a_log_that_opened_and_lost_its_pair_is_foreign_even_when_idle() {
+    let pairs = [
+        (shard(), SESSION),
+        (shard(), SESSION + 2),
+        (
+            crate::net::ownership::Shard::new(shard().get() + 1).unwrap(),
+            SESSION,
+        ),
+    ];
+    let mut placed = SuffixLog::default();
+    assert!(placed.place(7));
+    assert!(pairs.into_iter().all(|pair| !placed.of_another(pair)));
+
+    for (append, close) in [(false, false), (true, false), (true, true)] {
+        let mut log = open(0, 8, 8);
+        assert!(log.of_another(pairs[2]));
+        if append {
+            log.append(0, &insert(0, 0)).unwrap();
+            log.seal_cut();
+            let (lsn, _) = take(&mut log).unwrap();
+            log.written(lsn);
+            assert_eq!(log.durable(), 1);
+        }
+        if close {
+            log.close();
+        }
+        log.drop_pair();
+        assert_eq!((log.tenure(), log.idle()), (None, true));
+        assert!(
+            pairs.into_iter().all(|pair| log.of_another(pair)),
+            "append {append}, close {close}"
+        );
+    }
 }
 
 #[test]
@@ -1835,6 +1908,12 @@ fn a_log_whose_suffix_starts_below_its_floor_is_placed_with_admission_closed() {
                 "{case}: retry"
             );
             assert!(log.is_open(), "{case}: retry");
+            assert_eq!(log.recorded(), at_floor, "{case}: retry");
+            assert_eq!(
+                (log.head(), log.durable(), log.append(0, &insert(0, 0))),
+                (floor, floor, Ok(position(floor, 0))),
+                "{case}: retry"
+            );
         }
     }
 }

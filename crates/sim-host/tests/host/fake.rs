@@ -147,6 +147,7 @@ fn campaign(case: &Path, args: &[String]) -> u64 {
     log(
         case,
         &json!({"event": "start", "command": command, "index": index, "t": now_ms(),
+                "boot_ms": sim_host::host::boot_ms(),
                 "args": args, "program": std::env::args().next(),
                 "pid": std::process::id(), "parent": std::os::unix::process::parent_id()}),
     );
@@ -154,6 +155,7 @@ fn campaign(case: &Path, args: &[String]) -> u64 {
     let code = match (command.as_str(), root) {
         ("sweep", Some(root)) => sweep(case, args, &root, index, code),
         ("confirm", Some(root)) => confirm(case, &root, index, code),
+        ("dispose", None) => dispose(args, code),
         _ => 2,
     };
     let terminated = TERMINATED.load(Ordering::SeqCst);
@@ -168,6 +170,7 @@ fn campaign(case: &Path, args: &[String]) -> u64 {
     log(
         case,
         &json!({"event": "exit", "command": command, "index": index, "t": now_ms(),
+                "boot_ms": sim_host::host::boot_ms(),
                 "code": code, "terminated": terminated}),
     );
     code
@@ -200,9 +203,50 @@ fn report(case: &Path, command: &str, args: &[String]) -> u64 {
         return 2;
     }
     match fs::read_to_string(case.join("findings.json")) {
-        Ok(text) => print!("{text}"),
+        Ok(text) => print!("{}", disposed(&state, text)),
         Err(_) => print!(r#"{{"findings":[],"release_blockers":[]}}"#),
     }
+    0
+}
+
+fn disposition(state: &Path, finding: &str) -> PathBuf {
+    state.join(format!("{finding}.disposition"))
+}
+
+/// `disposed` sets `"resolved": true` on each finding whose
+/// `<id>.disposition` file exists under `state`. When zero findings match,
+/// `disposed` returns `text` unchanged.
+fn disposed(state: &Path, text: String) -> String {
+    let Ok(mut listing) = serde_json::from_str::<Value>(&text) else {
+        return text;
+    };
+    let mut changed = false;
+    for row in listing["findings"].as_array_mut().into_iter().flatten() {
+        let held = row["id"]
+            .as_str()
+            .is_some_and(|id| disposition(state, id).exists());
+        if held {
+            row["resolved"] = json!(true);
+            changed = true;
+        }
+    }
+    if changed { listing.to_string() } else { text }
+}
+
+fn dispose(args: &[String], code: u64) -> u64 {
+    if code != 0 {
+        eprintln!("campaign dispose: a scripted failure with code {code}");
+        return code;
+    }
+    let finding = flag(args, "--finding").unwrap_or_default();
+    let state = PathBuf::from(flag(args, "--state").unwrap_or_default());
+    let evidence = flag(args, "--evidence").unwrap_or_default();
+    fs::write(disposition(&state, &finding), &evidence).expect("the disposition is written");
+    println!(
+        "{}",
+        json!({"disposition": {"finding": finding, "evidence": evidence,
+                               "decision": flag(args, "--disposition")}})
+    );
     0
 }
 
@@ -234,14 +278,44 @@ fn archive(case: &Path, args: &[String]) -> u64 {
 
 fn capabilities(case: &Path, args: &[String]) -> u64 {
     let archive = PathBuf::from(flag(args, "--archive").unwrap_or_default());
+    let profile = flag(args, "--profile");
     log(
         case,
         &json!({"event": "capabilities", "command": "campaign", "t": now_ms(),
-                "archive": archive}),
+                "archive": archive, "profile": profile}),
     );
     if fs::read(archive.join("worker")).ok().as_deref() != Some(b"worker".as_slice()) {
         eprintln!("campaign sim capabilities: the archive's worker differs from its record");
         return 2;
+    }
+    if let Some(names) = &profile {
+        if case.join("capabilities.usage").exists() {
+            eprintln!("usage: campaign sim archive --output DIR [--cargo PATH]");
+            return 2;
+        }
+        let ended = |class: &str, reason: String| {
+            println!(
+                "{}",
+                json!({"artifact": flag(args, "--artifacts"), "capabilities": null,
+                       "class": class, "reason": reason})
+            );
+        };
+        let code = scripted(case, "capabilities.codes", ordinal(case, "capabilities"), 0);
+        if code != 0 {
+            ended("incomplete", format!("a scripted failure with code {code}"));
+            return code;
+        }
+        let refused = fs::read_to_string(case.join("capabilities.refused")).unwrap_or_default();
+        let refused = names
+            .split(',')
+            .find(|name| refused.split_whitespace().any(|listed| listed == *name));
+        if let Some(name) = refused {
+            ended(
+                "rejected",
+                format!("profile {name} has no listed held bounds"),
+            );
+            return 2;
+        }
     }
     println!("{{\"capabilities\":\"profile: a\"}}");
     0
@@ -503,6 +577,14 @@ fn aws(case: &Path, args: &[String]) -> u64 {
         format!("aws.fail.{op}.{}", key.replace('/', "_")),
     ];
     if failed.iter().any(|name| case.join(name).exists()) || under("aws.fail.prefix") {
+        if op == "put-object" && key == sim_host::publish::RECORD {
+            let body = flag(args, "--body").and_then(|path| fs::read(path).ok());
+            log(
+                case,
+                &json!({"event": "failed", "command": "aws", "key": key, "t": now_ms(),
+                        "body": body.and_then(|body| serde_json::from_slice::<Value>(&body).ok())}),
+            );
+        }
         eprintln!(
             "\nCould not connect to the endpoint URL: \"https://sims.s3.amazonaws.com/{key}\""
         );
@@ -578,6 +660,21 @@ fn aws(case: &Path, args: &[String]) -> u64 {
             0
         }
         "get-object" => {
+            // `aws.stamp.<key>` gives the object's age in seconds at the
+            // start of each `get-object`, whenever the case began.
+            let stamp = case.join(format!("aws.stamp.{}", key.replace('/', "_")));
+            if let Some(age) = fs::read_to_string(stamp)
+                .ok()
+                .and_then(|age| age.trim().parse::<u64>().ok())
+            {
+                let stored = fs::read(&object).expect("the stamped object reads");
+                let mut stored: Value =
+                    serde_json::from_slice(&stored).expect("the stamped object parses");
+                stored["written"] = json!(unix_ms() / 1_000 - age);
+                let stored = stored.to_string();
+                fs::write(&object, &stored).expect("the stamped object is written");
+                fs::write(&checksum, digest64(stored.as_bytes())).expect("its checksum");
+            }
             let delays = [
                 "aws.delay".to_owned(),
                 format!("aws.delay.{}", key.replace('/', "_")),
@@ -804,7 +901,12 @@ fn cargo(case: &Path, args: &[String]) -> u64 {
                 "head": checked_out(case)}),
     );
     let code = scripted(case, "cargo.codes", index, 0);
-    std::thread::sleep(Duration::from_millis(scripted(case, "cargo.ms", index, 0)));
+    let hold = case.join("cargo.hold");
+    wait_until(
+        Instant::now() + Duration::from_secs(120),
+        Duration::from_millis(10),
+        || !hold.exists(),
+    );
     if code != 0 {
         eprintln!("error: could not compile `campaign-supervisor`");
         return code;

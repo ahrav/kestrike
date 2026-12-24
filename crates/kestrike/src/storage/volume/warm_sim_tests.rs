@@ -50,8 +50,8 @@ use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, designate, stored_b, stored_c,
-    takeover_of, with_c, with_c_and_b,
+    Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, designate, fence_owner, stored_b,
+    stored_c, takeover_of, with_c, with_c_and_b,
 };
 use crate::storage::budget::WorkBudget;
 use crate::storage::store::sim::Shared;
@@ -116,11 +116,39 @@ pub(in crate::storage::volume) fn tenure<'s, 'a>(
 /// The metadata prefix of [`storage`]'s volume, in units.
 pub(crate) const PREFIX: u64 = 40;
 
+/// The prefix units below the delta region of [`layout`]: `FIRST_SLOT_UNIT` and three slots of three units.
+const SLOTTED: u64 = crate::failover::records::FIRST_SLOT_UNIT + 9;
+
+thread_local! {
+    /// `Some(blocks)` specifies this thread's delta-region size in blocks; `None` selects [`PREFIX`].
+    static REGION: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn prefix() -> u64 {
+    REGION
+        .get()
+        .map_or(PREFIX, |blocks| SLOTTED.saturating_add(blocks))
+}
+
+/// `Regioned` holds the `REGION` value that [`regioned`] replaced, and its drop restores that value.
+#[must_use]
+pub(crate) struct Regioned(Option<u64>, std::marker::PhantomData<*const ()>);
+
+pub(crate) fn regioned(blocks: u64) -> Regioned {
+    Regioned(REGION.replace(Some(blocks)), std::marker::PhantomData)
+}
+
+impl Drop for Regioned {
+    fn drop(&mut self) {
+        REGION.set(self.0);
+    }
+}
+
 /// The records layout over the prefix: three slots of three units, so a slot's entries span two data units, and the
 /// rest the delta region.
 pub(crate) fn layout() -> Layout {
     Layout {
-        units: PREFIX,
+        units: prefix(),
         slots: 3,
         slot_units: 3,
         entries: 2 * crate::failover::records::UNIT_ENTRIES as u32,
@@ -151,6 +179,12 @@ pub(super) fn storage_with(
     maintenance: Option<super::super::config::VolumeWatermarks>,
 ) -> Storage<TestPlatform> {
     storage_shaped(commands, maintenance, None, (65, [32, 32]), |_| {})
+}
+
+pub(crate) fn storage_bodied(payload_units: usize, body_cap: usize) -> Storage<TestPlatform> {
+    storage_shaped(1, None, None, (payload_units, [32, 32]), |config| {
+        config.body_cap = body_cap;
+    })
 }
 
 /// [`storage`] whose owner's recovery runs under the host's recovery I/O share `io`.
@@ -310,7 +344,7 @@ fn config_built(
     shape: impl FnOnce(&mut super::super::super::config::StorageConfig),
 ) -> super::super::super::config::StorageConfig {
     use super::super::super::config::StorageConfig;
-    let mut volume = super::super::test_volume_with(payload_units * IO_UNIT, PREFIX, 64);
+    let mut volume = super::super::test_volume_with(payload_units * IO_UNIT, prefix(), 64);
     volume.metadata_commands = commands;
     (volume.read_ops, volume.read_commands) = (4, 4);
     volume.maintenance = maintenance;
@@ -1172,7 +1206,7 @@ pub(crate) fn checkpoint_entries(
 pub(crate) fn payload_unit(entry: &CaptureEntry) -> u32 {
     let locator = super::ExtentLocator::from_bits(entry.extents[0]);
     assert_eq!((entry.extents.len(), locator.len_units()), (1, 1));
-    let address = PREFIX + locator.start_unit();
+    let address = prefix() + locator.start_unit();
     u32::try_from(address)
         .unwrap_or_else(|_| panic!("the payload unit's address {address} does not fit 32 bits"))
 }
@@ -1237,7 +1271,8 @@ pub(crate) fn manifest(store: &Shared) -> Manifest {
 pub(crate) type Successor<'s, 'a> = Volume<'s, 'a, TestPlatform, Reserving>;
 
 /// The successor `host` takes the volume over through the store and `card`, and attaches a fresh storage over
-/// `store`'s media with the capability, running `body` under parked helpers.
+/// `store`'s media with the capability, running `body` under parked helpers. `takeover` fences the record's owner
+/// before `host` takes over.
 pub(super) fn takeover<R>(
     records: &Shared,
     store: &Media,
@@ -1262,6 +1297,7 @@ pub(crate) fn takeover_with<R>(
     ),
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> R {
+    fence_owner(records);
     let path = takeover_of(records, host);
     let taken = path
         .run(&mut client(records), local, card)
@@ -1849,6 +1885,7 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         ));
     let mut card_c = Card::new(c_pair(), &reservation);
     card_c.stop_at = Some(3);
+    fence_owner(&records);
     let refused = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card_c)
         .unwrap_err();
@@ -2604,6 +2641,7 @@ fn a_warm_bootstrap_behind_a_reserving_driver_issues_one_reservation_report_and_
     let (store, _, named, _) = tenure_a(50);
     let records = shard_store(named, false);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the takeover");

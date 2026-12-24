@@ -406,7 +406,7 @@ fn a_heartbeat_carries_one_entry_per_tenure_with_summed_counters_to_each_tracked
 
 #[test]
 fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
-    let records = [record(1, OWN, Some(11))];
+    let records = [record(1, OWN, Some(11)), record(2, 11, None)];
     let serving = status(1, Phase::Serving);
     let reported = |state| Status {
         entry: Some(VolumeEntry {
@@ -418,6 +418,14 @@ fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
         }),
         ..serving
     };
+    let elsewhere = |state| Status {
+        entry: reported(state).entry.map(|entry| VolumeEntry {
+            volume: records[1].active,
+            shard: records[1].shard,
+            ..entry
+        }),
+        ..serving
+    };
     for (sent, wire) in [
         (serving, VolumeState::Active),
         (reported(None), VolumeState::Active),
@@ -426,12 +434,16 @@ fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
         (reported(Some(Recorded::Active)), VolumeState::Active),
         (reported(Some(Recorded::Retired)), VolumeState::Retired),
         (reported(Some(Recorded::Deleted)), VolumeState::Retired),
+        (elsewhere(Some(Recorded::Retired)), VolumeState::Active),
+        (elsewhere(Some(Recorded::Deleted)), VolumeState::Active),
     ] {
         let mut agent = synced(&records, &[sent]);
         let (_, entries) = beat_to(&at(&mut agent, H, &[]), 11);
         let volumes: Vec<_> = entries.iter().map(|e| e.volume).collect();
-        let state = sent.entry.map(|entry| entry.volume_state);
-        assert_eq!(volumes, [wire], "volume record state {state:?}");
+        let state = sent
+            .entry
+            .map(|entry| (entry.shard.get(), entry.volume_state));
+        assert_eq!(volumes, [wire], "shard and volume record state {state:?}");
     }
 }
 
@@ -5243,6 +5255,7 @@ pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
     let load = RefusedLoad {
         refusal: crate::storage::LoadRefusal::Unreadable,
         cause: None,
+        class: None,
         retention: None,
         served: 0,
     };
@@ -5309,11 +5322,11 @@ fn a_held_load_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_h
     assert_eq!(taken, [], "a sync that names another owner one attempt on");
 }
 
-/// A held load's final entry that carries the load's cause encodes and decodes to itself, and the agent seals it in
-/// a report with the refusal and the cause it was handed.
+/// A held load's final entry that carries the load's cause and the clock's class encodes and decodes to itself, and
+/// the agent seals it in a report with the refusal, the cause and the class it was handed.
 #[test]
 fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
-    use crate::failover::report::{RecoveryKind, RecoveryStatus, RefusedLoad};
+    use crate::failover::report::{ClockClass, RecoveryKind, RecoveryStatus, RefusedLoad};
     use crate::storage::{LoadCause, LoadRefusal};
     let records = [record(1, OWN, None)];
     let holder = crate::failover::poll::Holder {
@@ -5329,6 +5342,7 @@ fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
     let load = RefusedLoad {
         refusal: LoadRefusal::Unrestorable,
         cause: Some(LoadCause::Clock),
+        class: Some(ClockClass::WriterOrder),
         retention: None,
         served: 0,
     };
@@ -5336,9 +5350,14 @@ fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
     let held = super::super::recover::held_load_status(place, (&exit, Some(load)), recovery, 5)
         .expect("a held load's final status");
     let entry = held.entry.expect("the final status's entry");
-    let carried = (Some(LoadRefusal::Unrestorable), Some(LoadCause::Clock));
+    let carried = (
+        Some(LoadRefusal::Unrestorable),
+        Some(LoadCause::Clock),
+        Some(ClockClass::WriterOrder),
+    );
+    let read = |entry: &VolumeEntry| (entry.load_refusal, entry.load_cause, entry.clock_class);
     assert!(entry.held_load());
-    assert_eq!((entry.load_refusal, entry.load_cause), carried);
+    assert_eq!(read(&entry), carried);
     let encoded = entry.encode().expect("the entry encodes");
     assert_eq!(VolumeEntry::decode(&encoded), Ok(entry));
     let mut agent = synced(&records, &[held]);
@@ -5348,7 +5367,193 @@ fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
         .collect();
     assert_eq!(own.len(), 1, "{own:?}");
     assert!(own[0].held_load(), "{:?}", own[0]);
-    assert_eq!((own[0].load_refusal, own[0].load_cause), carried);
+    assert_eq!(read(&own[0]), carried);
+}
+
+/// A status whose entry names the cause `clock` with no class, or a class beside another cause or none, gives the
+/// report no entry, and the report seals with the entry of the host's other volume: the agent's seal is not refused,
+/// at the first turn behind the status and again one report past the freshness bound with the other volume alone
+/// refreshed. The status is the final one of a held load and, in a second pass, a serving one with its tenure. An
+/// agent that hands such an entry to its writer has the whole report refused for it.
+#[test]
+fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s_entry_seals() {
+    use crate::failover::report::ClockClass;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let records = [record(1, OWN, None), record(2, OWN, None)];
+    let other = reporting_status(2);
+    let held = held_load_final(&records[0], run(7));
+    let serving = reporting_status(1);
+    let unpaired = |status: Status, cause, class| Status {
+        entry: status.entry.map(|entry| VolumeEntry {
+            load_refusal: Some(LoadRefusal::Unrestorable),
+            load_cause: cause,
+            clock_class: class,
+            ..entry
+        }),
+        ..status
+    };
+    let clocked = Some(LoadCause::Clock);
+    let cases = [
+        (
+            "a held load, clock with no class",
+            unpaired(held, clocked, None),
+        ),
+        (
+            "a held load, a class beside saved",
+            unpaired(held, Some(LoadCause::Saved), Some(ClockClass::Contract)),
+        ),
+        (
+            "a tenure, clock with no class",
+            unpaired(serving, clocked, None),
+        ),
+        (
+            "a tenure, a class beside no cause",
+            unpaired(serving, None, Some(ClockClass::Other)),
+        ),
+    ];
+    let placement = placement();
+    let missing = Members::Known { used: 1, limit: 2 };
+    for (name, status) in cases {
+        let mut agent = agent();
+        let turns = [
+            (0, &[status, other][..], true),
+            (REPORT_US, &[][..], false),
+            (STALE_US + 2 * REPORT_US, &[other][..], false),
+        ];
+        for (sequence, (now, statuses, first)) in (1..).zip(turns) {
+            let inputs = Inputs {
+                statuses,
+                sync: first.then_some(Synced {
+                    records: &records,
+                    placement: &placement,
+                }),
+                clock: clock(now),
+                ..Inputs::NONE
+            };
+            let out = agent.turn(now, inputs);
+            assert_eq!(out.seal_refused, None, "{name} at {now}");
+            let report = out.report.expect("a report is due");
+            let sealed = Reader::default().accept(&report, reader_key).unwrap();
+            assert_eq!(sealed.sequence, sequence, "{name} at {now}");
+            let shards: Vec<u32> = (sealed.entries.iter())
+                .map(|entry| entry.shard.get())
+                .collect();
+            assert_eq!(shards, [2], "{name} at {now}");
+            assert_eq!(sealed.host.producer_missing, missing, "{name} at {now}");
+        }
+    }
+}
+
+fn beside_a_sound_volume(status: Status) -> Outputs {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let placement = placement();
+    let inputs = Inputs {
+        statuses: &[status, reporting_status(2)],
+        sync: Some(Synced {
+            records: &records,
+            placement: &placement,
+        }),
+        clock: clock(0),
+        ..Inputs::NONE
+    };
+    agent().turn(0, inputs)
+}
+
+fn sealed_shards(out: &Outputs) -> (Vec<u32>, Members) {
+    assert_eq!(out.seal_refused, None);
+    let report = out.report.as_ref().expect("a report is due");
+    let report = Reader::default().accept(report, reader_key).unwrap();
+    assert_eq!(report.sequence, 1, "the writer's first report");
+    let shards = (report.entries.iter())
+        .map(|entry| entry.shard.get())
+        .collect();
+    (shards, report.host.producer_missing)
+}
+
+/// The heartbeat takes a tenure's volume state from `Status::entry` even when the report's encoding check leaves
+/// that entry out.
+#[test]
+fn an_entry_left_out_of_the_report_still_gives_its_volume_state_to_the_heartbeat() {
+    use crate::failover::report::ReportError;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let serving = reporting_status(1);
+    let retired = Status {
+        entry: serving.entry.map(|entry| VolumeEntry {
+            volume_state: Some(Recorded::Retired),
+            load_refusal: Some(LoadRefusal::Unrestorable),
+            load_cause: Some(LoadCause::Clock),
+            ..entry
+        }),
+        ..serving
+    };
+    let stamped = VolumeEntry {
+        phase: Some(retired.phase),
+        ..retired.entry.unwrap()
+    };
+    assert_eq!(stamped.encode(), Err(ReportError::Flag));
+    let out = beside_a_sound_volume(retired);
+    let missing = Members::Known { used: 1, limit: 2 };
+    assert_eq!(sealed_shards(&out), (vec![2], missing));
+    let (_, entries) = beat_to(&out, 11);
+    let mut states: Vec<(u32, VolumeState)> = (entries.iter())
+        .map(|entry| (entry.shard.get(), entry.volume))
+        .collect();
+    states.sort_unstable_by_key(|&(shard, _)| shard);
+    assert_eq!(
+        states,
+        [(1, VolumeState::Retired), (2, VolumeState::Active)],
+        "the heartbeat reads the volume state of the entry the report leaves out"
+    );
+}
+
+#[test]
+fn an_entry_with_a_load_cause_and_no_refusal_is_left_out_and_the_other_volume_s_entry_seals() {
+    use crate::failover::report::{ClockClass, ReportError};
+    use crate::storage::LoadCause;
+    let serving = reporting_status(1);
+    let caused = Status {
+        entry: serving.entry.map(|entry| VolumeEntry {
+            load_cause: Some(LoadCause::Clock),
+            clock_class: Some(ClockClass::Contract),
+            ..entry
+        }),
+        ..serving
+    };
+    let stamped = VolumeEntry {
+        phase: Some(caused.phase),
+        ..caused.entry.unwrap()
+    };
+    assert_eq!(stamped.encode(), Err(ReportError::Field));
+    let missing = Members::Known { used: 1, limit: 2 };
+    assert_eq!(
+        sealed_shards(&beside_a_sound_volume(caused)),
+        (vec![2], missing)
+    );
+}
+
+#[test]
+fn an_entry_that_encodes_only_without_its_status_s_exit_label_is_left_out_and_the_other_volume_s_entry_seals()
+ {
+    use crate::failover::report::ReportError;
+    let held = held_final(&record(1, OWN, Some(11)), run(7));
+    let entry = held.entry.expect("the diagnostic entry");
+    assert_eq!(entry.encode().map(drop), Ok(()));
+    let stopped = Status {
+        tenure: entry.tenure,
+        ended: Some(Ended::Stopped),
+        ..held
+    };
+    let stamped = VolumeEntry {
+        phase: Some(stopped.phase),
+        ended: stopped.ended,
+        ..entry
+    };
+    assert_eq!(stamped.encode(), Err(ReportError::Field));
+    let missing = Members::Known { used: 1, limit: 2 };
+    assert_eq!(
+        sealed_shards(&beside_a_sound_volume(stopped)),
+        (vec![2], missing)
+    );
 }
 
 /// A `Held` status with no tenure seals an entry that carries one only in a closed shape. The held load's final
@@ -5446,6 +5651,7 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
     let load = RefusedLoad {
         refusal: LoadRefusal::StaleWrite,
         cause: None,
+        class: None,
         retention: None,
         served: 0,
     };
@@ -5482,6 +5688,7 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
     let clocked = RefusedLoad {
         refusal: LoadRefusal::Unrestorable,
         cause: Some(crate::storage::LoadCause::Clock),
+        class: Some(crate::failover::report::ClockClass::Contract),
         ..load
     };
     let clocked = built(&held, Some(clocked), completed)
@@ -5490,13 +5697,43 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
         .unwrap();
     assert!(clocked.held_load());
     assert_eq!(
-        (clocked.load_refusal, clocked.load_cause),
+        (
+            clocked.load_refusal,
+            clocked.load_cause,
+            clocked.clock_class
+        ),
         (
             Some(LoadRefusal::Unrestorable),
-            Some(crate::storage::LoadCause::Clock)
+            Some(crate::storage::LoadCause::Clock),
+            Some(crate::failover::report::ClockClass::Contract)
         ),
-        "the held entry carries the load's cause"
+        "the held entry carries the load's cause and the clock's class"
     );
+    let unpaired = [
+        RefusedLoad {
+            refusal: LoadRefusal::Unrestorable,
+            cause: Some(crate::storage::LoadCause::Clock),
+            class: None,
+            ..load
+        },
+        RefusedLoad {
+            cause: Some(crate::storage::LoadCause::Saved),
+            class: Some(crate::failover::report::ClockClass::Contract),
+            ..load
+        },
+        RefusedLoad {
+            cause: None,
+            class: Some(crate::failover::report::ClockClass::MissingInput),
+            ..load
+        },
+    ];
+    for load in unpaired {
+        assert_eq!(
+            built(&held, Some(load), completed),
+            None,
+            "{load:?}: a cause and a class the entry's code cannot hold"
+        );
+    }
     assert_eq!(built(&Exit::Stopped, Some(load), completed), None);
     assert_eq!(built(&Exit::Retire(target), Some(load), completed), None);
     assert_eq!(built(&held, None, completed), None);
@@ -5514,4 +5751,248 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
         },
     };
     assert_eq!(built(&unread, Some(load), completed), None);
+}
+
+#[test]
+fn a_waiting_standby_s_takeover_age_grows_by_the_time_since_its_status_was_published() {
+    use crate::failover::report::{
+        RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, held_tenure,
+    };
+    let records = [record(1, 11, Some(OWN))];
+    let target = Target::of(&records[0]);
+    let waiting = Status {
+        target: Some(target),
+        entry: Some(VolumeEntry {
+            shard: Shard::new(1).unwrap(),
+            tenure: held_tenure(target),
+            recovery: Recovery {
+                kind: Some(RecoveryKind::Takeover),
+                outcome: Some(RecoveryOutcome::Refused),
+                attempts: Some(1),
+                age_us: Some(1_000),
+                ..Recovery::UNAVAILABLE
+            },
+            ..bare(volume(1).as_str(), RecordedRole::Standby)
+        }),
+        ..status(1, Phase::Standby)
+    };
+    assert!(waiting.entry.unwrap().waiting_takeover());
+    let mut agent = synced(&records, &[waiting]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    let report = Reader::default()
+        .accept(out.report.as_ref().unwrap(), reader_key)
+        .unwrap();
+    let ages: Vec<_> = (report.entries.iter())
+        .map(|entry| entry.recovery.age_us)
+        .collect();
+    assert_eq!(ages, [Some(1_000 + REPORT_US)]);
+}
+
+pub(crate) fn unheld_parked(shard: u32) -> Status {
+    use crate::failover::report::{
+        Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome,
+    };
+    let (at, on) = (Shard::new(shard).unwrap(), volume(shard));
+    let recovery = Recovery {
+        kind: Some(RecoveryKind::Restart),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::Unheld),
+        next: Some(RecoveryNext::Hold),
+        attempts: Some(1),
+        age_us: None,
+        ..Recovery::UNAVAILABLE
+    };
+    let entry = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        recovery,
+        ..VolumeEntry::unobserved(on, at)
+    };
+    Status {
+        entry: Some(entry),
+        ended: Some(Ended::Refused),
+        ..Status::idle(at, on, run(shard), Phase::Parked)
+    }
+}
+
+#[test]
+fn an_unheld_parked_status_reads_silent_once_its_receipt_is_older_than_the_restart_grace() {
+    let grace = RESTART_GRACE_US;
+    let named = [record(1, OWN, Some(11))];
+    let unheld = unheld_parked(1);
+    assert!(health(&named, &[unheld], grace), "at the grace");
+    assert!(!health(&named, &[unheld], grace + 1), "past the grace");
+    let unnamed = [record(1, OWN, None), record(2, 12, Some(11))];
+    assert!(health(&unnamed, &[unheld], grace + 1), "no standby");
+    let entryless = Status {
+        entry: None,
+        ..unheld
+    };
+    let mut suffix_only = unheld;
+    let part = &mut suffix_only.entry.as_mut().unwrap().recovery;
+    part.check = Some(crate::failover::report::RecoveryCheck::SuffixOnly);
+    let tenured = Status {
+        tenure: Some((
+            ShardGeneration::new(3).unwrap(),
+            ActivatedEpoch::new(4).unwrap(),
+        )),
+        ..unheld
+    };
+    let of = |entry: VolumeEntry| Status {
+        entry: Some(entry),
+        ..unheld
+    };
+    let own = unheld.entry.unwrap();
+    let another_volume = of(VolumeEntry {
+        volume: volume(2),
+        ..own
+    });
+    let another_shard = of(VolumeEntry {
+        shard: Shard::new(2).unwrap(),
+        ..own
+    });
+    let entry_tenured = of(VolumeEntry {
+        tenure: tenured.tenure,
+        ..own
+    });
+    let retire = Status {
+        ended: Some(Ended::Retire),
+        ..unheld
+    };
+    let replacement = of(VolumeEntry {
+        role: Some(RecordedRole::Replacement),
+        ..own
+    });
+    let shape = crate::failover::report::tests::replacement_restarting().1[0];
+    assert_eq!(
+        (shape.role, shape.phase, shape.ended, shape.tenure),
+        (
+            Some(RecordedRole::Replacement),
+            Some(Phase::Parked),
+            Some(Ended::Retire),
+            None
+        )
+    );
+    assert_eq!(shape.recovery.outcome, own.recovery.outcome);
+    assert_eq!(shape.recovery.check, own.recovery.check);
+    let restarting = Status {
+        ended: shape.ended,
+        entry: Some(VolumeEntry {
+            volume: own.volume,
+            shard: own.shard,
+            ..shape
+        }),
+        ..unheld
+    };
+    let closing = Status {
+        phase: Phase::Closing,
+        ..unheld
+    };
+    let rows = [
+        ("entryless", entryless),
+        ("suffix-only", suffix_only),
+        ("tenured", tenured),
+        ("another volume's entry", another_volume),
+        ("another shard's entry", another_shard),
+        ("an entry that keeps a tenure", entry_tenured),
+        ("the label retire", retire),
+        ("a replacement's entry", replacement),
+        ("the report's replacement-restarting shape", restarting),
+        ("a closing status with the no-holder entry", closing),
+    ];
+    let silent: Vec<&str> = (rows.iter())
+        .filter(|(_, parked)| !health(&named, &[*parked], 10 * grace))
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(silent, [""; 0], "each row is exempt at ten graces");
+    let mut agent = synced(&named, &[unheld]);
+    let mut now = 0;
+    while now <= 2 * grace {
+        now += super::STATUS_US;
+        let inputs = Inputs {
+            statuses: &[unheld],
+            clock: clock(now),
+            ..Inputs::NONE
+        };
+        drop(agent.turn(now, inputs));
+        assert!(agent.healthy(now), "a standing park at {now}");
+    }
+    assert!(agent.healthy(now + grace), "stopped, at the grace");
+    assert!(!agent.healthy(now + grace + 1), "stopped, past the grace");
+}
+
+#[test]
+fn the_agent_tells_an_unheld_park_s_entry_from_an_early_end_s_and_a_waiting_standby_s() {
+    use crate::failover::report::{Recovery, RecoveryKind, RecoveryOutcome, held_tenure};
+    let records = [
+        record(1, OWN, Some(11)),
+        record(2, OWN, Some(11)),
+        record(3, 11, Some(OWN)),
+    ];
+    let parked = Status {
+        io: 7,
+        completions: 5,
+        ..unheld_parked(1)
+    };
+    let (second, third) = (Shard::new(2).unwrap(), Shard::new(3).unwrap());
+    let early = Status {
+        io: 3,
+        completions: 2,
+        ended: Some(Ended::Rerun),
+        entry: Some(VolumeEntry {
+            role: Some(RecordedRole::Owner),
+            ..VolumeEntry::unobserved(volume(2), second)
+        }),
+        ..Status::idle(second, volume(2), run(2), Phase::Starting)
+    };
+    let target = Target::of(&records[2]);
+    let waiting = Status {
+        target: Some(target),
+        entry: Some(VolumeEntry {
+            shard: third,
+            tenure: held_tenure(target),
+            recovery: Recovery {
+                kind: Some(RecoveryKind::Takeover),
+                outcome: Some(RecoveryOutcome::Refused),
+                attempts: Some(1),
+                age_us: Some(1_000),
+                ..Recovery::UNAVAILABLE
+            },
+            ..bare(volume(3).as_str(), RecordedRole::Standby)
+        }),
+        ..Status::idle(third, volume(3), run(3), Phase::Standby)
+    };
+    assert!(waiting.entry.unwrap().waiting_takeover());
+    let mut agent = synced(&records, &[parked, early, waiting]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    let report = Reader::default()
+        .accept(out.report.as_ref().unwrap(), reader_key)
+        .unwrap();
+    let sealed: Vec<_> = (report.entries.iter())
+        .map(|entry| {
+            let tenured = entry.tenure.is_some();
+            (entry.shard.get(), entry.phase, entry.role, tenured)
+        })
+        .collect();
+    let owner = Some(RecordedRole::Owner);
+    assert_eq!(
+        sealed,
+        [
+            (1, Some(Phase::Parked), owner, false),
+            (2, Some(Phase::Starting), owner, false),
+            (3, Some(Phase::Standby), Some(RecordedRole::Standby), true),
+        ]
+    );
+    assert_eq!(
+        report.host.producer_missing,
+        Members::Known { used: 1, limit: 2 },
+        "the park's entry credits its owned role and the early end's leaves its role missing"
+    );
+    let (header, entries) = beat_to(&out, 11);
+    assert!(entries.is_empty(), "{entries:?}");
+    assert_eq!(
+        (header.io, header.completions),
+        (0, 0),
+        "a status with no tenure adds no progress"
+    );
+    assert!(header.healthy);
 }

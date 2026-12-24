@@ -57,7 +57,7 @@ pub(crate) struct Composition {
     /// `serving` holds the factory of the start's serving clock and one clock it made.
     pub(crate) serving: (Serving, Box<dyn ServingClock>),
     pub(crate) arena_budget: EngineBudget,
-    pub(crate) shape: Option<AttachShape>,
+    pub(crate) shaped: bool,
     pub(crate) budget: EngineBudget,
     /// With `Some(limits)`, the driver reports `limits` and the gate fixture derives the authority's bounds from
     /// the same value. With `None`, the gate fixture derives the bounds from its own limits.
@@ -104,7 +104,7 @@ impl Composition {
             tick: TICK,
             clock: ScriptedClock::trusted(),
             serving: (zero_clock, zero_clock()),
-            shape: None,
+            shaped: false,
             arena_budget: EngineBudget::new(usize::MAX),
             budget: EngineBudget::new(budget),
             limits: None,
@@ -127,7 +127,7 @@ impl Composition {
             tick: self.tick,
             clock: &*self.clock,
             serving_clock: &*self.serving.1,
-            shape: self.shape,
+            shaped: self.shaped,
             arena_budget: self.arena_budget,
             budget: self.budget,
             reservation: self.limits,
@@ -289,8 +289,9 @@ fn attached_over<D: Disk>(
     authority: ServingAuthority,
     next: &NextStart<'_>,
 ) -> Result<(), StartRefusal> {
-    if let Some(shape) = next.shape {
-        (shape.admit(storage, arena, &disk, next.depth)).map_err(StartRefusal::Shape)?;
+    if next.shaped {
+        (AttachShape::admit_granted(storage, arena, &disk, next.depth))
+            .map_err(StartRefusal::Shape)?;
     }
     let mut budget = next.budget;
     let attached = Volume::attach(
@@ -958,33 +959,57 @@ fn a_serving_clock_wider_than_the_serving_authority_s_is_charged_at_its_own_size
 }
 
 #[test]
-fn a_composition_that_departs_from_the_gate_s_shape_is_refused_by_the_shape_s_own_check() {
+fn a_composition_that_departs_from_the_granted_shape_is_refused_by_the_shape_s_own_check() {
     let written = written();
-    let volume = config_changed(|_| {}).volume;
-    let shape = AttachShape {
-        read_ops: volume.read_ops,
-        read_commands: volume.read_commands,
-        read_ahead: volume.read_ahead,
-        buffer_bytes: BUFFER,
-        table_depth: DEPTH,
-        metadata_commands: volume.metadata_commands,
-        write_join: volume.write_join,
+    let chunk = config_changed(|_| {}).volume.record.chunk_len;
+    let shape = AttachShape::select(BUFFER, chunk).expect("a grant whose buffer holds the chunk");
+    assert_ne!(
+        shape,
+        AttachShape::EBS,
+        "the fixture device grants one buffer"
+    );
+    let shaped = || {
+        Composition::fixture(POOLS, BUDGET).changed(|c| {
+            let volume = &mut c.storage.volume;
+            (volume.read_ops, volume.read_commands) = (shape.read_ops, shape.read_commands);
+            volume.read_ahead = shape.read_ahead;
+            (c.depth, c.queue_depth) = (shape.table_depth, u32::from(shape.table_depth));
+            c.shaped = true;
+        })
     };
-    let shaped = Composition::fixture(POOLS, BUDGET).changed(|c| c.shape = Some(shape));
-    assert_eq!(started(&shaped, &written), Ok(()));
-    assert_eq!(admitted(&shaped, &written), Ok(()));
+    assert_eq!(started(&shaped(), &written), Ok(()));
+    assert_eq!(admitted(&shaped(), &written), Ok(()));
 
-    let wider = Composition::fixture(POOLS, BUDGET).changed(|c| c.storage.volume.read_ops += 1);
-    assert_eq!(started(&wider, &written), Ok(()), "the attach admits it");
-    let departs = wider.changed(|c| c.shape = Some(shape));
+    let unshaped = shaped().changed(|c| {
+        c.storage.volume.read_ops += 1;
+        c.shaped = false;
+    });
+    assert_eq!(started(&unshaped, &written), Ok(()), "the attach admits it");
+    let departs = shaped().changed(|c| c.storage.volume.read_ops += 1);
     let refused = StartRefusal::Shape(ShapeRefusal::Departs {
         member: ShapeMember::ReadOps,
-        held: volume.read_ops + 1,
-        shape: volume.read_ops,
+        held: shape.read_ops + 1,
+        shape: shape.read_ops,
     });
     assert_eq!(started(&departs, &written), Err(refused));
     assert_eq!(admitted(&departs, &written), Err(refused));
     assert_eq!(refused.stage(), "attach");
+
+    let shallow = shaped().changed(|c| c.queue_depth -= 1);
+    let refused = StartRefusal::Shape(ShapeRefusal::Table(TableError::DepthExceedsDevice {
+        depth: shape.table_depth,
+        queue_depth: u32::from(shape.table_depth) - 1,
+    }));
+    assert_eq!(started(&shallow, &written), Err(refused));
+    assert_eq!(admitted(&shallow, &written), Err(refused));
+
+    let tall = shaped().changed(|c| c.storage.volume.record.chunk_len = 2 * BUFFER);
+    let refused = StartRefusal::Shape(ShapeRefusal::HeaderFit {
+        granted: BUFFER,
+        chunk: 2 * BUFFER,
+    });
+    assert_eq!(started(&tall, &written), Err(refused));
+    assert_eq!(admitted(&tall, &written), Err(refused));
 }
 
 pub(crate) fn capped(config: &mut StorageConfig, metadata: usize, body: usize) {

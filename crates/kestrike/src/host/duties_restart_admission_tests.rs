@@ -407,7 +407,7 @@ fn a_next_composition_with_no_reader_record_for_the_owner_is_refused_before_any_
 #[test]
 fn a_next_composition_that_departs_from_the_host_gate_s_shape_is_refused_before_any_drain() {
     let shaped = |duties: &mut TestDuties<'_>| {
-        duties.shape = crate::host::HostGate::serving().shape();
+        duties.shaped = crate::host::HostGate::serving().shaped();
     };
     let (left, kept) = with_cell(&FILL_AFTER_RESUME, true, || {
         composed_with(
@@ -418,11 +418,13 @@ fn a_next_composition_that_departs_from_the_host_gate_s_shape_is_refused_before_
             |_| {},
         )
     });
-    let ebs = crate::storage::AttachShape::EBS;
+    let chunk = hosted().storage.volume.record.chunk_len;
+    let granted = crate::storage::AttachShape::select(BUFFER, chunk)
+        .expect("a grant whose buffer holds the chunk");
     let refused = StartRefusal::Shape(ShapeRefusal::Departs {
         member: ShapeMember::ReadOps,
         held: hosted().storage.volume.read_ops,
-        shape: ebs.read_ops,
+        shape: granted.read_ops,
     });
     assert_eq!(kept.refused.get(), Some(refused));
     assert_eq!(refused.stage(), "attach");

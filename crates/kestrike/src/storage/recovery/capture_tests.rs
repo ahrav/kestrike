@@ -77,6 +77,88 @@ pub(crate) fn drain(s: &Storage<TestPlatform>) -> Vec<CaptureEntry> {
     entries.extend(s.capture_saved(counter).unwrap());
     entries
 }
+/// [`pass_standing`] establishes this capture pass state before calling `during`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stood {
+    Active,
+    /// A removal that finds the one-entry side list full abandons the pass and sets its side-overflow mark.
+    Overflowed,
+    Unwound,
+}
+/// [`pass_standing`] establishes this storage state before calling `during`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    Free,
+    CaptureHeld,
+    CapturePoisoned,
+    GateHeld,
+    GatePoisoned,
+    /// Finalization ended the `Live` phase.
+    Closed,
+}
+/// The fixture starts a capture pass over three members in four slots with a one-entry side list, then calls `during` with the storage and pass counter in the requested pass and storage states.
+pub(crate) fn pass_standing<R>(
+    stood: Stood,
+    standing: Standing,
+    during: impl FnOnce(&Storage<TestPlatform>, u32) -> R,
+) -> R {
+    let mut s = storage(4, &index_config(&[4], (1, 1), 2));
+    let ids: Vec<_> = (0..3)
+        .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+        .collect();
+    let counter = s.start_capture(4, true, 1).unwrap();
+    match stood {
+        Stood::Active => {}
+        Stood::Overflowed => {
+            s.remove(&key(1), ids[1], TRIES, &mut budget()).unwrap();
+            s.remove(&key(2), ids[2], TRIES, &mut budget()).unwrap();
+        }
+        Stood::Unwound => {
+            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = s.submit_capture_unit(counter, || panic!("submission cut"));
+            }));
+            assert!(unwound.is_err(), "the submit unwinds");
+        }
+    }
+    let mark = s.capture_side_overflowed(counter);
+    assert_eq!(mark, Ok(stood == Stood::Overflowed), "{stood:?}");
+    match standing {
+        Standing::Free => during(&s, counter),
+        Standing::CaptureHeld => {
+            let _held = s.pool().capture_lock().unwrap();
+            during(&s, counter)
+        }
+        Standing::CapturePoisoned => {
+            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _held = s.pool().capture_lock().unwrap();
+                panic!("capture lock cut");
+            }));
+            assert!(unwound.is_err(), "the holder unwinds");
+            during(&s, counter)
+        }
+        Standing::GateHeld => {
+            let held = s.pool().try_lock_quiet().unwrap();
+            let out = during(&s, counter);
+            held.release();
+            out
+        }
+        Standing::GatePoisoned => {
+            super::super::owner_fixture::poison_pool(&s);
+            during(&s, counter)
+        }
+        Standing::Closed => {
+            s.close();
+            let _ = s.close_service(&mut super::super::WorkBudget::new(4096));
+            let _ = s.certify(&mut budget());
+            for _ in 0..8 {
+                let _ = s.service(&mut budget());
+            }
+            let finalized = super::super::test_platform::finalize(&mut s);
+            assert_ne!(s.phase(), super::super::Phase::Live, "{finalized:?}");
+            during(&s, counter)
+        }
+    }
+}
 /// When a snapshot member is removed before the cursor reaches it, the checkpoint preserves its pre-removal ownership and disjoint member extents across unit reuse and reload.
 #[test]
 fn removed_entry_unit_reuse_crash() {
@@ -512,28 +594,122 @@ fn the_storage_reads_the_side_list_mark_of_the_pass_its_caller_names() {
     super::super::test_platform::finalize(&mut s).unwrap();
 }
 #[test]
-fn the_side_list_mark_reads_unavailable_under_a_held_mutex_and_poisoned_behind_a_panicking_holder()
-{
-    let s = storage(4, &index_config(&[4], (1, 1), 2));
-    completed(&s, key(1)).publish(TRIES, &mut budget()).unwrap();
-    let counter = s.start_capture(4, true, 4).unwrap();
-    {
-        let _held = s.pool().capture_lock().unwrap();
-        assert_eq!(
-            s.capture_side_overflowed(counter),
-            Err(CaptureError::Unavailable)
-        );
+fn a_refused_visit_carries_the_side_list_mark_its_guard_read() {
+    use CaptureError::{Abandoned, Closed, Idle, Poisoned, Superseded, Unavailable};
+    use SideMark::{Clear, Overflowed, Unread};
+    let refused = |error, side_list| Err(Unvisited { error, side_list });
+    let cases = [
+        (Stood::Active, Standing::Free, Ok(4)),
+        (
+            Stood::Active,
+            Standing::CaptureHeld,
+            refused(Unavailable, Unread),
+        ),
+        (
+            Stood::Active,
+            Standing::CapturePoisoned,
+            refused(Poisoned, Clear),
+        ),
+        (
+            Stood::Active,
+            Standing::GateHeld,
+            refused(Unavailable, Clear),
+        ),
+        (
+            Stood::Active,
+            Standing::GatePoisoned,
+            refused(Poisoned, Clear),
+        ),
+        (Stood::Active, Standing::Closed, refused(Closed, Unread)),
+        (
+            Stood::Overflowed,
+            Standing::Free,
+            refused(Abandoned, Overflowed),
+        ),
+        (
+            Stood::Overflowed,
+            Standing::CaptureHeld,
+            refused(Unavailable, Unread),
+        ),
+        (
+            Stood::Overflowed,
+            Standing::CapturePoisoned,
+            refused(Poisoned, Overflowed),
+        ),
+        (
+            Stood::Overflowed,
+            Standing::GateHeld,
+            refused(Abandoned, Overflowed),
+        ),
+        (
+            Stood::Overflowed,
+            Standing::GatePoisoned,
+            refused(Abandoned, Overflowed),
+        ),
+        (Stood::Overflowed, Standing::Closed, refused(Closed, Unread)),
+        (Stood::Unwound, Standing::Free, refused(Abandoned, Clear)),
+        (
+            Stood::Unwound,
+            Standing::CaptureHeld,
+            refused(Unavailable, Unread),
+        ),
+        (
+            Stood::Unwound,
+            Standing::CapturePoisoned,
+            refused(Poisoned, Clear),
+        ),
+        (
+            Stood::Unwound,
+            Standing::GateHeld,
+            refused(Abandoned, Clear),
+        ),
+        (
+            Stood::Unwound,
+            Standing::GatePoisoned,
+            refused(Abandoned, Clear),
+        ),
+        (Stood::Unwound, Standing::Closed, refused(Closed, Unread)),
+    ];
+    let visit = |s: &Storage<TestPlatform>, counter| s.capture_visit_marked(counter, 4, |_| {});
+    let got =
+        cases.map(|(stood, standing, _)| (stood, standing, pass_standing(stood, standing, visit)));
+    assert_eq!(got, cases);
+    let later = pass_standing(Stood::Overflowed, Standing::Free, |s, counter| {
+        visit(s, counter + 1)
+    });
+    assert_eq!(later, refused(Superseded, Unread));
+    let ended = pass_standing(Stood::Overflowed, Standing::Free, |s, counter| {
+        finish(s, counter).unwrap();
+        visit(s, counter)
+    });
+    assert_eq!(ended, refused(Idle, Unread));
+    for standing in [Standing::GateHeld, Standing::GatePoisoned] {
+        let later = pass_standing(Stood::Active, standing, |s, counter| {
+            s.capture_visit_marked(counter + 1, 4, |_| panic!("the sink runs"))
+        });
+        assert_eq!(later, refused(Superseded, Unread), "{standing:?}");
+        let none = pass_standing(Stood::Active, standing, |s, counter| {
+            s.capture_visit_marked(counter, 0, |_| panic!("the sink runs"))
+        });
+        let unsized_batch = refused(CaptureError::InvalidConfig, Clear);
+        assert_eq!(none, unsized_batch, "{standing:?}");
     }
+}
+
+#[test]
+fn a_removal_behind_a_finished_walk_leaves_the_mark_of_a_full_side_list_clear() {
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let ids: Vec<_> = (0..3)
+        .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+        .collect();
+    let counter = s.start_capture(4, true, 1).unwrap();
+    s.remove(&key(1), ids[1], TRIES, &mut budget()).unwrap();
+    assert_eq!(s.capture_side_len(counter), Ok(1), "the side list is full");
+    assert_eq!(s.capture_visit(counter, 4, |_| {}), Ok(4));
+    assert_eq!(s.capture_visit(counter, 4, |_| {}), Ok(0));
+    s.remove(&key(2), ids[2], TRIES, &mut budget()).unwrap();
     assert_eq!(s.capture_side_overflowed(counter), Ok(false));
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _guard = s.pool().capture_lock().unwrap();
-        panic!("capture lock cut");
-    }));
-    assert!(result.is_err());
-    assert_eq!(
-        s.capture_side_overflowed(counter),
-        Err(CaptureError::Poisoned)
-    );
+    assert_eq!(s.capture_saved(counter).map(|saved| saved.len()), Ok(1));
 }
 /// A saved removal whose extent words would exceed `extent_words` abandons the pass while the entry count is still under `q_cap`.
 #[test]
@@ -563,8 +739,11 @@ fn a_removal_past_the_side_list_word_capacity_abandons_the_pass() {
         .unwrap();
     s.remove(&key(1), long, TRIES, &mut budget()).unwrap();
     assert_eq!(
-        s.capture_visit(started.counter, 4, |_| {}),
-        Err(CaptureError::Abandoned)
+        s.capture_visit_marked(started.counter, 4, |_| {}),
+        Err(Unvisited {
+            error: CaptureError::Abandoned,
+            side_list: SideMark::Overflowed,
+        })
     );
     assert_eq!(
         s.capture_saved(started.counter),
@@ -2454,6 +2633,57 @@ fn a_poisoned_capture_closes_the_suffix_and_keeps_its_sealed_blocks_draining() {
     assert_eq!(capture.suffix.seal_cut(), 7);
 }
 
+#[test]
+fn the_membership_try_reads_a_poisoned_capture_as_it_stands_and_settles_it_for_the_mutable_guard() {
+    let explicit = storage(4, &index_config(&[4], (1, 1), 2));
+    explicit.pool().capture_lock().unwrap().poison();
+    assert!(!explicit.pool().capture.is_poisoned());
+    assert!(
+        explicit
+            .pool()
+            .capture_membership_lock()
+            .unwrap()
+            .poisoned()
+    );
+
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    {
+        let mut capture = s.pool().capture_lock().unwrap();
+        open_suffix(&mut capture.suffix);
+        capture.suffix.append(0, &insert(0)).unwrap();
+    }
+    let pool = s.pool();
+    let sound = pool.capture_membership_lock().unwrap();
+    assert!(!sound.poisoned(), "premise: a sound mutex");
+    let capture = sound.settle();
+    assert!(
+        capture.suffix.is_open() && !capture.suffix.idle(),
+        "a sound mutex settles to its guard as it stood"
+    );
+    drop(capture);
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _held = pool.capture_lock().unwrap();
+        panic!("poison the capture mutex");
+    }));
+    assert!(poisoned.is_err());
+    for read in 0..2 {
+        let found = pool.capture_membership_lock().unwrap();
+        assert!(
+            found.poisoned() && !Capture::poisoned(&found),
+            "read {read}: only the mutex is poisoned"
+        );
+        assert!(
+            found.suffix.is_open() && !found.suffix.idle(),
+            "read {read}: the try leaves the log open with its record"
+        );
+    }
+    let capture = pool.capture_membership_lock().unwrap().settle();
+    assert!(
+        !capture.suffix.is_open() && capture.suffix.idle(),
+        "the settle closes the log and drops its open block"
+    );
+}
+
 /// A capture with a pass in flight whose suffix holds block 5, sealed by the pass's start, block 6, sealed after it,
 /// and a record in the open block 7. Returns it with the bytes block 5 hands its writer, taken once and given back
 /// as a failed write.
@@ -2604,7 +2834,13 @@ fn a_returned_member_copy_panic_poisons_the_gate_and_capture_serialization() {
     assert!(caught.is_err());
     assert_eq!(s.pool().try_lock_quiet().err(), Some(GateError::Poisoned));
     assert_eq!(s.pool().capture_lock().err(), Some(GateError::Poisoned));
-    assert_eq!(s.capture_visit(1, 4, |_| {}), Err(CaptureError::Poisoned));
+    assert_eq!(
+        s.capture_visit_marked(1, 4, |_| {}),
+        Err(Unvisited {
+            error: CaptureError::Poisoned,
+            side_list: SideMark::Clear,
+        })
+    );
 }
 
 /// The same return made by a destructor of a thread that is already unwinding, its panic caught there. Guards taken there release unpoisoned on drop, so the copy's panic must poison both locks some other way, as `Pool::capture_entry_into`'s panic doc promises of the pool gate: afterwards `try_lock_quiet` and `capture_lock` report `Poisoned`, and a capture visit reports `Poisoned` instead of walking the corrupt member.
@@ -2638,7 +2874,13 @@ fn a_returned_member_copy_panic_during_unwinding_poisons_the_gate_and_capture_se
         (gate, serialization),
         (Some(GateError::Poisoned), Some(GateError::Poisoned))
     );
-    assert_eq!(s.capture_visit(1, 4, |_| {}), Err(CaptureError::Poisoned));
+    assert_eq!(
+        s.capture_visit_marked(1, 4, |_| {}),
+        Err(Unvisited {
+            error: CaptureError::Poisoned,
+            side_list: SideMark::Clear,
+        })
+    );
 }
 
 /// Runs `call`, which must panic, and returns the states of the pool gate and the capture mutex afterwards. With `unwinding`, a destructor of a thread that is already unwinding from an unrelated panic makes the call and catches its panic there.

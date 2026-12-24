@@ -532,10 +532,8 @@ pub enum Closed {
     /// reclamation marks the entry gone. A latest format-2 detach or force-detach blocks it while that event stays the
     /// host's latest, since only an `Ended` entry turns gone. A takeover fence's mark is read as the entry behind it
     /// (`VolumeRecord::latest_entry`): it blocks while that entry is ended and admits the attach once it is gone.
-    /// A shed at the event cap removes that gone entry only when every candidate's shed closes a host
-    /// (`VolumeRecord::preferred_shed`).
-    /// The bare mark then stays the host's latest event, reads as a detach and blocks every later attach of the host on
-    /// this volume, because the record's writers remove only `Gone` entries.
+    /// The bare mark then reads as a detach and blocks the host's attaches on this volume while it remains the host's
+    /// latest event.
     OwnEntry,
     /// A recorded pair holds the key of the entry number the attach takes: the next entry's for a new attach, or the
     /// host's live unenrolled entry's own.
@@ -679,7 +677,8 @@ impl Population {
     /// `census` already lists that slot for that host. A shard the census lists keeps its place and takes the
     /// record's target and the candidate (HEADROOM, FEASIBLE-SLOT). `known` gives the generation and active volume
     /// of each other shard's record the caller read. `lost` is the caller's evidence that a host can
-    /// no longer serve as the shard's standby: a host that is gone, and a reserved host whose attach failed for good.
+    /// no longer serve as the shard's standby: a host that is gone, a reserved host whose attach failed for good,
+    /// and a named standby whose host's reports show no waiting process (SILENT-STANDBY in `zone_loop::silent`).
     /// The caller reads `record` after the census it writes over (CENSUS-COVERS).
     ///
     /// # Errors
