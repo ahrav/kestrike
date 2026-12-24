@@ -317,6 +317,15 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
         let planted = planted(&fs::read(&watermark).unwrap());
         fs::write(&watermark, &planted).unwrap();
         let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+        let class = {
+            let (dir, owner) = store_dir(&lock).unwrap();
+            let volume = VolumeId::new("vol-0a").unwrap();
+            match open_typed(dir, owner, &volume, Reach::Shared) {
+                Err(Unopened::Records(_)) => "records",
+                Err(Unopened::Other(_)) => "other",
+                Ok(_) => "opened",
+            }
+        };
         let stands = fs::read(&watermark).unwrap() == planted;
         drop(lock);
         remove(&state);
@@ -330,10 +339,11 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
                 shown.display()
             ),
         };
+        let removal_answers = if found.is_some() { "other" } else { "records" };
         assert_eq!(
-            (refused, stands),
-            (expected, true),
-            "{case}: (the refusal, the log holds its bytes)"
+            (refused, class, stands),
+            (expected, removal_answers, true),
+            "{case}: (the refusal, the class a draw's reset reads, the log holds its bytes)"
         );
     }
 }

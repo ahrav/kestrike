@@ -1260,7 +1260,8 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
 fn unopened(error: io::Error) -> Unopened {
     let unread = |cause: &(dyn std::error::Error + Send + Sync + 'static)| cause.is::<UnreadLog>();
     if error.get_ref().is_some_and(unread) {
-        return Unopened::Records(format!("{error}; {WRITER}"));
+        // A whole watermark with an unread format version requires the binary that wrote it; the log stays intact.
+        return Unopened::other(format!("{error}; {WRITER}"));
     }
     if Misplaced::of(&error).is_some() {
         return Unopened::other(format!("soak watermark: {}", worded(&error)));
