@@ -3,9 +3,10 @@
 //! so one process at a time uses a state directory (ONE-WRITER, which `FileLog` requires of its log).
 //!
 //! LOCKED-DIRECTORY: every file operation in the directory names it through the descriptor `State` holds, the path
-//! `/proc/thread-self/fd/<descriptor>` of the calling thread's descriptor table, so it reaches the directory
-//! `State::open` checked and locked even after the
-//! configured path is renamed or rebound. `State` keeps the configured path for messages. [`State::log`] consumes
+//! `/proc/thread-self/fd/<descriptor>` of the calling thread's descriptor table. While the handle lives and the
+//! calling thread shares the descriptor table the handle was opened in, that path reaches the directory
+//! `State::open` checked and locked, even after the configured path is renamed or rebound. `State` keeps the
+//! configured path for messages. [`State::log`] consumes
 //! the `State` into the [`Watermarks`] that hold the log, so the lock and the descriptor last as long as the log.
 //!
 //! WATERMARK: [`State::open`] answers [`StateError::Staging`] where [`FileLog::swept`] keeps an entry at
@@ -191,6 +192,32 @@ impl LockedState {
 
     pub fn holds(&self, directory: (u64, u64)) -> bool {
         self.identity == directory
+    }
+
+    /// Whether `file`, a device and an inode number, is the entry at a name the service writes in the directory:
+    /// the watermark and its staging name, and the two status files with their staged names. Each name is looked
+    /// up through the held descriptor with no link followed, so a link there is an entry of its own.
+    ///
+    /// # Errors
+    ///
+    /// The error of a lookup that fails for another reason than a missing entry.
+    pub(crate) fn writes(&self, file: (u64, u64)) -> io::Result<bool> {
+        let names = [WATERMARK, crate::status::JSON, crate::status::SEALED];
+        let staged = [crate::status::JSON, crate::status::SEALED].map(crate::status::staged);
+        let staging = format!("{WATERMARK}.tmp");
+        let written = names
+            .into_iter()
+            .chain([staging.as_str()])
+            .chain(staged.iter().map(String::as_str));
+        for name in written {
+            match within(&self.state.handle, name).symlink_metadata() {
+                Ok(entry) if (entry.dev(), entry.ino()) == file => return Ok(true),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(false)
     }
 
     pub fn swept(self) -> Result<State, StateError> {
