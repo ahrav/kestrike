@@ -34,9 +34,13 @@ fn round<T>(
     let started_us = cell.now_us;
     let seen = run(cell);
     let ended_us = started_us + length_us;
-    cell.zone.ended(cell.zone.ticks, ended_us);
+    cell.zone.ended(surveyed(cell), ended_us);
     cell.now_us = ended_us + rest_us;
     seen
+}
+
+fn surveyed(cell: &Cell) -> u64 {
+    cell.zone.survey.times().map_or(0, |(tick, ..)| tick)
 }
 
 fn spaced<T>(cell: &mut Cell, spacing_us: u64, run: impl FnOnce(&mut Cell) -> T) -> T {
@@ -352,7 +356,7 @@ fn only_the_first_end_reported_for_the_tick_of_the_last_call_widens_the_bound_on
         let started_us = cell.now_us;
         nominated_tick(&mut cell, standby, FRESH_US);
         for &(back, ended_us) in ends {
-            let tick = cell.zone.ticks - back;
+            let tick = surveyed(&cell) - back;
             cell.zone.ended(tick, started_us + ended_us);
         }
         cell.now_us = started_us + FAR;
@@ -369,7 +373,7 @@ fn an_end_reported_behind_the_next_call_widens_nothing() {
     let nominate = |cell: &mut Cell| nominated_tick(cell, standby, FRESH_US).0;
     let started_us = cell.now_us;
     nominate(&mut cell);
-    let tick = cell.zone.ticks;
+    let tick = surveyed(&cell);
     cell.now_us = started_us + 65 * S;
     let behind = nominate(&mut cell);
     let unmeasured = (None, false);
@@ -378,6 +382,53 @@ fn an_end_reported_behind_the_next_call_widens_nothing() {
     cell.now_us = started_us + 90 * S;
     let next = nominate(&mut cell);
     assert_eq!(reading(&next, owner, standby), unmeasured, "a late end");
+    cell.clean();
+}
+
+#[test]
+fn an_end_under_its_survey_s_number_counts_behind_a_survey_repeated_inside_half_a_tick() {
+    let (mut cell, owner, standby) = planning(LONG);
+    let nominate = |cell: &mut Cell| nominated_tick(cell, standby, FRESH_US).0;
+    let started_us = cell.now_us;
+    nominate(&mut cell);
+    let counted = cell.zone.ticks;
+    cell.now_us = started_us + S;
+    nominate(&mut cell);
+    assert_eq!(cell.zone.ticks, counted, "one numbered tick");
+    assert_eq!(surveyed(&cell), counted + 1, "two surveys");
+    cell.zone.ended(surveyed(&cell), started_us + LONG);
+    cell.now_us = started_us + LONG;
+    let behind = spaced(&mut cell, LONG, nominate);
+    let measured = (Some(LONG - S), true);
+    assert_eq!(
+        reading(&behind, owner, standby),
+        measured,
+        "the repeat's end"
+    );
+    let next = spaced(&mut cell, LONG, nominate);
+    assert_eq!(
+        reading(&next, owner, standby),
+        (Some(LONG), true),
+        "its next"
+    );
+    cell.clean();
+}
+
+#[test]
+fn an_end_under_the_number_of_a_survey_that_a_repeat_followed_widens_nothing() {
+    let (mut cell, owner, standby) = planning(TICK);
+    let nominate = |cell: &mut Cell| nominated_tick(cell, standby, FRESH_US).0;
+    let started_us = cell.now_us;
+    nominate(&mut cell);
+    let (first, counted) = (surveyed(&cell), cell.zone.ticks);
+    cell.zone.ended(first, started_us + S);
+    cell.now_us = started_us + 2 * S;
+    nominate(&mut cell);
+    assert_eq!(cell.zone.ticks, counted, "one numbered tick");
+    cell.zone.ended(first, started_us + 25 * S);
+    cell.now_us = started_us + 25 * S;
+    let behind = nominate(&mut cell);
+    assert_eq!(reading(&behind, owner, standby), (None, false));
     cell.clean();
 }
 

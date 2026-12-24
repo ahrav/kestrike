@@ -231,7 +231,7 @@ impl Service {
         let survey = (fixture.zone).survey(Ok(directory), &mut fixture.world, self.now_us);
         let count = reads(&fixture.world).len();
         let ended_us = self.now_us + count as u64 * self.read_us;
-        fixture.zone.ended(fixture.zone.ticks, ended_us);
+        fixture.zone.ended(survey.status().tick, ended_us);
         let tick_us = fixture.zone.bounds.config().tick_us;
         self.now_us = ended_us.max(self.now_us + tick_us) + rest_us;
         (survey, count)

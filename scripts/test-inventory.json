@@ -2639,6 +2639,8 @@
             "failover::zone_loop::tests::over_ticks::a_pause_behind_a_reported_overrun_reads_as_a_loop_that_stood_still",
             "failover::zone_loop::tests::over_ticks::only_the_first_end_reported_for_the_tick_of_the_last_call_widens_the_bound_on_the_gap",
             "failover::zone_loop::tests::over_ticks::an_end_reported_behind_the_next_call_widens_nothing",
+            "failover::zone_loop::tests::over_ticks::an_end_under_its_survey_s_number_counts_behind_a_survey_repeated_inside_half_a_tick",
+            "failover::zone_loop::tests::over_ticks::an_end_under_the_number_of_a_survey_that_a_repeat_followed_widens_nothing",
             "failover::zone_loop::tests::over_ticks::a_new_loop_behind_one_that_stopped_inside_its_tick_takes_its_first_report_as_a_baseline",
             "failover::zone_loop::tests::over_ticks::the_bound_follows_the_configured_tick_and_report_period",
             "failover::zone_loop::tests::takeover_fence::a_nomination_whose_takeover_fails_leaves_the_shard_at_a_named_blocker_then_a_new_standby",

@@ -476,6 +476,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Observation {
         self.survey.revoke();
+        self.surveyed = None;
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
             .is_none_or(|counted_us| now_us.saturating_sub(counted_us) >= floor_us);
@@ -627,11 +628,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     pub fn ended(&mut self, tick: u64, ended_us: u64) {
-        self.instances.ended(tick, ended_us);
-        self.volumes.ended(tick, ended_us);
-        if tick == self.ticks && self.ended_us.is_none() {
-            self.ended_us = Some(ended_us);
+        if self.surveyed != Some(tick) || self.ended_us.is_some() {
+            return;
         }
+        self.ended_us = Some(ended_us);
+        self.instances.ended(self.ticks, ended_us);
+        self.volumes.ended(self.ticks, ended_us);
     }
 
     fn admit(

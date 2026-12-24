@@ -16,9 +16,9 @@
 //!   postpones a loss by up to one silent window. The loop stamps each advance with its own time at intake.
 //! - REPORT-GAP: [`ReportMemory::gap_us`] measures elapsed loop time between a host's two most recent advances
 //!   when the host's report source answered every intervening read. [`ReportMemory::over_us`] measures how far
-//!   the loop tick ahead of the later advance ran past one tick period. A host seals the later report after the
-//!   read that last showed the earlier one, so the gap bounds the seal's age at intake. `zone_loop::plan` dates
-//!   a nomination by both values.
+//!   the loop tick ahead of the later advance ran past one tick period. Where the report source serves each
+//!   sealed report on the first read after sealing, the gap bounds the seal's age at intake.
+//!   `zone_loop::plan` dates a nomination by both values.
 //! - The memory keeps each host's boots in the slots the `report::Reader` keeps them in, each with the highest
 //!   sequence the memory recorded from it, and takes each report with the [`BootAdmission`] that
 //!   `Reader::accept_boot` returned for it. After the host's first accepted report, an advance is a higher sequence

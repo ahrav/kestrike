@@ -91,6 +91,7 @@ pub struct ZoneLoop<S, L> {
     /// `ended_us` holds the first end timestamp that `ZoneLoop::ended` accepts for the tick of the last `observe`
     /// call. The next `observe` call consumes the timestamp.
     ended_us: Option<u64>,
+    surveyed: Option<u64>,
     /// The tick number of the last survey `actuate` admitted.
     actuated: u64,
     requests: actuate::Requests,
@@ -167,6 +168,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             counted_us: None,
             observed_us: None,
             ended_us: None,
+            surveyed: None,
             volumes,
             runs: BTreeMap::new(),
             issuers: std::collections::BTreeSet::new(),
