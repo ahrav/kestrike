@@ -101,6 +101,13 @@ thread_local! {
     pub(crate) static REFUSED: RefCell<Option<RefusedObserver>> = const { RefCell::new(None) };
 }
 
+pub(crate) type StageMake = Rc<dyn Fn() -> Storage<TestPlatform>>;
+
+thread_local! {
+    pub(crate) static STAGE_MAKE: RefCell<Option<StageMake>> = const { RefCell::new(None) };
+    pub(crate) static STAGE_BUDGET: Cell<usize> = const { Cell::new(1 << 26) };
+}
+
 /// How the record sink answers a write.
 #[derive(Clone, Copy)]
 enum Answer {
@@ -595,7 +602,7 @@ fn staged_unsettled_by<R>(
         skip: Cell::new(0),
     };
     let endpoint = endpoint_on(&wire, &receive, owner_end);
-    let mut budget = EngineBudget::new(1 << 26);
+    let mut budget = EngineBudget::new(STAGE_BUDGET.with(Cell::get));
     let owner = inline(|| {
         bring_up(
             &HostGate::qualified(),
@@ -2016,6 +2023,9 @@ fn the_exit_reading_of_a_withdrawn_tenure_takes_no_clock_reading() {
 }
 
 fn stage_storage() -> Storage<TestPlatform> {
+    if let Some(make) = STAGE_MAKE.with(|make| make.borrow().clone()) {
+        return make();
+    }
     let room = crate::storage::volume_fixture::RECOVERY_ROOM.with(Cell::get);
     crate::storage::warm_sim::storage_changed(move |config| {
         config.volume.recovery.input_bytes *= room;

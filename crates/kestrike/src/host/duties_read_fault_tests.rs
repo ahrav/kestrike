@@ -281,8 +281,12 @@ struct Inc {
     hit: Option<(u64, u64)>,
 }
 
+thread_local! {
+    static BODY_LEN: Cell<usize> = const { Cell::new(40) };
+}
+
 fn body(n: u8, fill: u64) -> Vec<u8> {
-    let mut body = [0xa5; 40];
+    let mut body = vec![0xa5; BODY_LEN.with(Cell::get)];
     body[1..9].copy_from_slice(&fill.to_le_bytes());
     [&object_key(n)[..4], &body[..]].concat()
 }
@@ -1408,3 +1412,6 @@ mod unreadable_tail;
 
 #[path = "duties_storm_tests.rs"]
 mod storm;
+
+#[path = "duties_read_time_tests.rs"]
+mod read_time;

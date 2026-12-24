@@ -1370,3 +1370,6 @@ fn on_a_sealed_area_coverage_withdrawn_across_the_confirming_reads_completion_ke
         drop(release(Custody::Owner(Box::new(owner)), &control));
     }
 }
+
+#[path = "serve_reach_plan_tests.rs"]
+mod plan_edge;

@@ -60,7 +60,7 @@ pub(super) fn fill<'w>(
     (n, payload): (u8, &[u8]),
 ) -> Option<Result<(), FillPublishError>> {
     if filling.is_none() {
-        let fill = try_reserve_at(storage, &object_key(n), 4, 40)?;
+        let fill = try_reserve_at(storage, &object_key(n), 4, payload.len() - 4)?;
         *filling = Some((fill, 0));
     }
     let (fill, taken) = filling.as_mut()?;
