@@ -28,7 +28,8 @@
 //! The constants are this module's: the configuration names the volume's bytes, its keys and its largest
 //! object, and every other value of the sizing stands here; the members a host gate compares are the attach
 //! shape's own ([`AttachShape::EBS`]). No run on a device has shown that an attach admits them; the storage's
-//! own constructors, its engine budget and the gate's comparison of the shape are what a build checks.
+//! own constructors, its engine budget and the gate's comparison of the shape are what a build checks. The
+//! recovery's I/O share is the whole host's, for a host of one owner.
 //! [`Plan::of`] judges the storage's initialization charge against the engine budget and not the warm attach's
 //! charge. The terms of that charge that follow from the plan's sizing, its entry cap and its payload units,
 //! are bounded with them by the engine budget and the guard's limit, below the start's budget by arithmetic
