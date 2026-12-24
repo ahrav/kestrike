@@ -6,7 +6,9 @@
 //!
 //! - BUILT-BEFORE-ACCESS: [`Plan::of`] takes a configuration and a CPU set and holds no disk, store or port, so
 //!   each of its refusals returns before any device, store or port access. [`recovery_cpus`] reads the calling
-//!   thread's affinity and its current CPU, and nothing else of the host.
+//!   thread's affinity and its current CPU, and nothing else of the host. The plan keeps the port, the clients'
+//!   addresses and the hugepage directory it was built from, and [`Plan::dataplane`] reads those and takes no
+//!   configuration again, so the bring-up starts on no port the plan did not judge.
 //! - KEYS-NAMED: a refusal carries what the refusing constructor returned, in that constructor's own words,
 //!   beside the configuration keys whose values the plan handed it ([`Refused`]).
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
@@ -22,6 +24,7 @@
 
 use std::fmt;
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use super::config::Config;
@@ -250,7 +253,10 @@ pub struct Plan {
     /// The storage's object slots, one for each key and one more.
     slots: usize,
     pools: Vec<PoolSpec>,
+    /// The owner's base port, which the wire's constructor judged with the clients' addresses.
+    port: u16,
     peers: Vec<(Ipv4Addr, u16)>,
+    hugepages: PathBuf,
     owner: OwnerConfig,
 }
 
@@ -329,9 +335,11 @@ impl Plan {
             storage,
             slots,
             pools: pools(config),
+            port: config.port,
             peers: (config.clients.iter())
                 .map(|client| (*client.address.ip(), client.address.port()))
                 .collect(),
+            hugepages: config.hugepages.clone(),
             owner: owner(config.endpoint),
         };
         planned
@@ -349,7 +357,7 @@ impl Plan {
             .arena(node_zero().map_err(&reservations)?)
             .validate())
         .map_err(|error| reservations(format!("arena config: {error:?}")))?;
-        planned.wired(config.port).map_err(refused(&WIRE))?;
+        planned.wired().map_err(refused(&WIRE))?;
         Ok(planned)
     }
 
@@ -385,10 +393,10 @@ impl Plan {
         }
     }
 
-    /// Builds the wire's addressing for `port` and the clients' addresses, as the bring-up's wire stage
+    /// Builds the wire's addressing for the plan's port and its clients' addresses, as the bring-up's wire stage
     /// builds it behind the port's start. The link addresses come from the bound interface and are no part
     /// of what [`Wire::new`] judges, so they stand as zeros here, and the wire built is dropped.
-    fn wired(&self, port: u16) -> Result<(), String> {
+    fn wired(&self) -> Result<(), String> {
         let station = |ip: [u8; 4], port| Station {
             mac: [0; 6],
             ip,
@@ -398,7 +406,7 @@ impl Plan {
         let peers = (self.peers.iter()).map(|(ip, port)| station(ip.octets(), *port));
         let peers: Vec<Station> = peers.collect();
         let mut unbounded = EngineBudget::new(usize::MAX);
-        let wire = Wire::new(station([0; 4], port), &peers, &mut unbounded);
+        let wire = Wire::new(station([0; 4], self.port), &peers, &mut unbounded);
         wire.map(drop).map_err(|error| format!("wire: {error:?}"))
     }
 
@@ -433,21 +441,22 @@ impl Plan {
         })?
     }
 
-    /// The dataplane's configuration: the plan's pools on 2 MiB pages of node 0, `config`'s port, hugepage
-    /// directory and clients, and a DMA policy that admits no host without an IOMMU.
+    /// The dataplane's configuration: the plan's pools on 2 MiB pages of node 0, the port and the clients'
+    /// addresses the wire's constructor judged, the hugepage directory of the plan's configuration, and a DMA
+    /// policy that admits no host without an IOMMU.
     ///
     /// # Errors
     ///
     /// The words of a node mask that does not hold node 0.
-    pub fn dataplane<'a>(&'a self, config: &'a Config) -> Result<DataplaneConfig<'a>, String> {
+    pub fn dataplane(&self) -> Result<DataplaneConfig<'_>, String> {
         Ok(DataplaneConfig {
             arena: self.arena(node_zero()?),
             receive: RECEIVE.0,
             reserve: RECEIVE.1,
             descriptors: 256,
             batch: self.owner.batch as usize,
-            port: config.port,
-            hugepage_dir: &config.hugepages,
+            port: self.port,
+            hugepage_dir: &self.hugepages,
             dma: DmaPolicy {
                 allow_no_iommu: false,
             },

@@ -70,7 +70,7 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert!(layout.units * (IO_UNIT as u64) < config.volume_bytes);
     let storage = plan.storage(TestPlatform::heap(4096));
     drop(storage.expect("the storage initializes"));
-    let dataplane = plan.dataplane(&config).expect("node 0");
+    let dataplane = plan.dataplane().expect("node 0");
     let arena = dataplane.arena.validate().expect("the arena validates");
     assert_eq!(
         arena.pool(PoolKind::Reservation).count,
