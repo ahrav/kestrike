@@ -475,6 +475,7 @@ fn read_defects_count_each_header_and_chunk_mismatch_a_first_extent_key_mismatch
         timed_out: 2,
         reads_failed: 11,
         complete: 4,
+        complete_earlier: 1,
         reads_submitted: 40,
         reads_refused: 1,
         reads_done: 30,

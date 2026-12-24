@@ -969,6 +969,25 @@ fn omitted_at_a(stage: &Stage<'_>, (slot, run, pair): (usize, (u64, u32), (u64, 
     assert_eq!(load_counts(stage), (4, 0, 1, 0));
 }
 
+#[test]
+fn the_recovery_line_prints_one_expired_entry_apart_from_no_omitted_one() {
+    let (w, _, _) = expiring_nine();
+    let (nine, run, pair) = (w.slot.unwrap(), w.units.unwrap(), w.pair.unwrap());
+    let lines = staged_reading_on(w.volume, w.registry, LATER, |staged| {
+        let mut stage = staged.unwrap_or_else(|short| panic!("A ended short of Live: {short:?}"));
+        omitted_at_a(&stage, (nine, run, pair));
+        let (served, ()) = gets_over(&mut stage, &[1, 2], || ());
+        let complete = |(_, fetched, _): &(u8, Fetched, Vec<u8>)| *fetched == Fetched::Complete;
+        assert!(served.iter().all(complete), "{served:?}");
+        stage.rounds.lines()
+    });
+    let [line] = &lines[..] else {
+        panic!("one line a tenure: {lines:?}");
+    };
+    let counts = " installed 4 omitted 0 expired 1 failed-units 0 ";
+    assert!(line.contains(counts), "{line}");
+}
+
 /// `Recovery::retained` treats the pair's expiration deadline as inclusive.
 fn retained_withholds_from_the_deadline(storage: &Storage<TestPlatform>, pair: (u64, u32)) {
     let expired = Err(Withheld::Expired);
