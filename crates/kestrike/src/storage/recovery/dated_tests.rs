@@ -10,7 +10,7 @@ use super::compact_unit_tests::{
     BOTH, CAPTURE, READER, Units, cold, every, logical, one_tenure, read, sealed_under, sized,
     units_of_rows,
 };
-use super::delta::{Block, Packer, Record, seal_under};
+use super::delta::{Block, BlockHole, Packer, Record, seal_under};
 use super::delta_tests::{push, shard};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
 use crate::storage::device::BlockWrite;
@@ -836,6 +836,72 @@ fn a_suffix_of_the_checkpoint_s_session_with_no_block_written_leaves_the_checkpo
             !rule.restores(SESSION),
             "{write:?}: an unwritten direct predecessor"
         );
+    }
+}
+
+#[test]
+fn a_closed_suffix_gives_its_session_a_stamp_only_where_the_replay_reads_its_first_block() {
+    let write = BlockWrite::Atomic;
+    let rows = mixed(41);
+    let stamp = stamped(SESSION);
+    let units = dated_slot(write, checkpoint(CAPTURE), &rows, Some(&stamp));
+    let (closed, last, own) = (READER, READER + 2, READER + 4);
+    let insert = |slot: usize, session: u64| live_entry(slot, session, LIVE);
+    let written = |session: u64, lsn: u64, slot: usize| {
+        let bodies = [stamp_record(&stamp), dated_insert(&insert(slot, session))];
+        let first = Block {
+            shard: shard(),
+            session,
+            lsn,
+        };
+        packed_bodies(write, first, &bodies)
+    };
+    let mut blocks = written(closed, 0, 700);
+    let end = blocks.len() as u64;
+    let followed = written(last, end, 701);
+    blocks.extend(followed.iter().cloned());
+    let total = blocks.len() as u64;
+    for (what, certified) in [("closed at its start", 0), ("closed above its blocks", end)] {
+        let ancestry = [
+            Suffix {
+                session: closed,
+                start: 0,
+                certified,
+                end,
+            },
+            Suffix {
+                session: last,
+                start: end,
+                certified: total,
+                end: total,
+            },
+        ];
+        let mut decode = decoding(write, (checkpoint(CAPTURE), units.len()), own, &ancestry);
+        let read = certified == end;
+        if read {
+            let below: Blocks = blocks[..end as usize].to_vec();
+            feed(&mut decode, 0, &below);
+        }
+        feed(&mut decode, end, &followed);
+        let slot = finished(decode, &units, 0, Some(&blocks));
+        assert!(slot.suffix.installable(), "{what}: {:?}", slot.suffix);
+        let stops: Vec<u64> = (slot.suffix.tails.iter())
+            .filter(|hole| hole.cause == BlockHole::Closed)
+            .map(|hole| hole.lsn)
+            .collect();
+        let expected: &[u64] = if read { &[] } else { &[0] };
+        assert_eq!(stops, expected, "{what}");
+        let rule = BootRule::of(own, Some(&here()), &slot.writers);
+        assert!(rule.covers(&slot.writers), "{what}");
+        assert_eq!(
+            [SESSION, closed, last].map(|session| rule.restores(session)),
+            [true, read, true],
+            "{what}"
+        );
+        let mut all = rows.clone();
+        all.extend(read.then(|| insert(700, closed)));
+        all.push(insert(701, last));
+        assert_eq!(whole(slot), GuardedLoad::Warm(canonical(all)), "{what}");
     }
 }
 

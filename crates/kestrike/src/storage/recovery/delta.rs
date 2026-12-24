@@ -560,7 +560,6 @@ pub fn seal(crc: Crc32c, block: Block, payload: &[u8]) -> Box<[u8; UNIT_LEN]> {
     unit
 }
 
-/// Why a unit holds no valid block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockHole {
     /// The record header failed: magic, crc, or an identity of another LSN, session or shard.
@@ -572,6 +571,7 @@ pub enum BlockHole {
     Content,
     /// The device could not read the unit, or the bytes are not a whole unit.
     Unread,
+    Closed,
 }
 
 /// A part's header: its record's kind byte and sequence, and the part's index among the record's `count` parts.

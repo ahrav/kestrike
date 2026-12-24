@@ -82,7 +82,7 @@ use super::super::record::{
 };
 use super::capture::CaptureEntry;
 use super::delta::{Block, BlockHole, Identity, identity_of, stamp as suffix_stamp};
-use super::delta_replay::{Checked, Fate, Hole, Patch, Seek, SuffixReport, lsns, patch};
+use super::delta_replay::{Checked, Fate, Hole, Patch, Seek, SuffixReport, patch, replayed};
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
     fingerprint, key_high, last_fits, shared_key,
@@ -2239,8 +2239,7 @@ impl ReplayJob {
         };
         let mut judged: BTreeSet<u64> = rested.filter_map(holding).collect();
         for tail in report.tails.iter().filter(|_| report.unread.is_empty()) {
-            let suffixes = self.ancestry.iter();
-            let mut suffixes = suffixes.map(|suffix| lsns(suffix, self.cut, &self.prefix));
+            let mut suffixes = replayed(&self.ancestry, self.cut, &self.prefix);
             let Some(suffix) = suffixes.find(|lsns| lsns.contains(&tail.lsn)) else {
                 continue;
             };
@@ -2562,8 +2561,7 @@ impl Stamps {
             len: 0,
             past: false,
         };
-        for suffix in ancestry {
-            let range = lsns(suffix, cut, prefix);
+        for (suffix, range) in ancestry.iter().zip(replayed(ancestry, cut, prefix)) {
             if range.is_empty() {
                 continue;
             }
@@ -2663,7 +2661,7 @@ impl SlotDecode {
             counts: Counts::of(write),
             ..Regroup::default()
         };
-        let mut lsns = ancestry.iter().map(|suffix| lsns(suffix, cut, &prefix));
+        let mut lsns = replayed(ancestry, cut, &prefix);
         let (mut homes, mut queues) = (Vec::new(), Vec::new());
         homes.try_reserve_exact(destinations).ok()?;
         queues.try_reserve_exact(destinations).ok()?;
