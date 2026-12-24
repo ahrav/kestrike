@@ -3815,9 +3815,6 @@ fn owner_recorded(held: &VolumeRecord, tenure: &ShardRecord) -> bool {
         && held.records_pair_of(tenure.owner)
 }
 
-/// Whether `held` passes [`owner_recorded`] and page 0's fence supplies activation evidence: its high word matches
-/// the tenure's generation and the fence is a session [`Session::activate`] returns ([`Session::is_activated`]),
-/// so a generation of `2^32 - 1` or a low word that is no activated epoch shows no serving owner.
 fn serving<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     held: &VolumeRecord,
