@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use super::watchdog::{
@@ -18,9 +18,7 @@ const DEADLINE: Duration = Duration::from_secs(10);
 const SETTLE: Duration = Duration::from_millis(300);
 const BOUND: Duration = Duration::from_secs(20);
 
-/// The crate's scripted test clocks share `Hold` for worker waits. Every wait records the timeout the
-/// worker asked for. While the hold is set, the wait returns only once an expiry is latched or the
-/// watchdog dropped.
+/// `Script` and `StallClock` share `Hold` for worker waits.
 #[derive(Default)]
 pub(crate) struct Hold {
     pub(crate) waits: Mutex<Vec<Duration>>,
@@ -81,10 +79,17 @@ impl Hold {
 struct Script {
     now: Mutex<Duration>,
     hold: Hold,
+    releasing: Mutex<Option<ThreadId>>,
 }
 
 impl Timer for Arc<Script> {
     fn now(&self) -> Duration {
+        let mut releasing = self.releasing.lock().unwrap();
+        if releasing.is_some_and(|owner| owner == thread::current().id()) {
+            *releasing = None;
+            self.hold.set(false);
+        }
+        drop(releasing);
         *self.now.lock().unwrap()
     }
 
@@ -143,10 +148,10 @@ impl Script {
         self.hold.wake(shared, || {});
     }
 
-    fn release(&self, shared: &Shared) {
-        let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        self.hold.set(false);
-        drop(guard);
+    /// When `release` is `true`, the calling thread's next clock reading clears the hold. When it is
+    /// `false`, `release_at_reading` cancels any pending release.
+    fn release_at_reading(&self, release: bool) {
+        *self.releasing.lock().unwrap() = release.then(|| thread::current().id());
     }
 
     /// Sets the clock without waking the worker.
@@ -728,9 +733,11 @@ fn a_disarm_that_latches_the_expiry_returns_behind_the_containment_s_return() {
     assert_eq!(script.until_waiting(2)[1], DEADLINE);
     script.cross(&watchdog.shared(), DEADLINE);
     let (done, returned) = mpsc::channel();
+    let contained = observer.clone();
     let owner = thread::spawn(move || {
         let expired = watchdog.disarm();
-        done.send(()).unwrap();
+        done.send(contained.returned.load(Ordering::Acquire))
+            .unwrap();
         (expired, watchdog)
     });
     observer.until_entered();
@@ -741,10 +748,13 @@ fn a_disarm_that_latches_the_expiry_returns_behind_the_containment_s_return() {
     );
     assert!(!observer.returned.load(Ordering::Acquire));
     open.send(()).unwrap();
+    assert_eq!(
+        returned.recv_timeout(BOUND),
+        Ok(true),
+        "the containment had returned when the disarm returned"
+    );
     let (expired, watchdog) = owner.join().unwrap();
     assert!(expired, "the disarm reports the expiry it latched");
-    assert!(observer.returned.load(Ordering::Acquire));
-    returned.recv_timeout(BOUND).unwrap();
     drop(watchdog);
     assert_eq!(observer.entries(), 1);
 }

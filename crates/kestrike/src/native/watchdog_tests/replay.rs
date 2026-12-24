@@ -220,10 +220,10 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 ""
             }
             "rearm" => {
-                if std::mem::take(&mut held) {
-                    script.release(&watchdog.shared());
-                }
-                if watchdog.rearm() {
+                script.release_at_reading(std::mem::take(&mut held));
+                let armed = watchdog.rearm();
+                script.release_at_reading(false);
+                if armed {
                     react()?;
                     "Armed"
                 } else {
@@ -281,6 +281,10 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
         }
         if clock != n(model, "now") {
             return Err(format!("clock at {i}: {clock}"));
+        }
+        let reading = *script.now.lock().unwrap();
+        if reading != now {
+            return Err(format!("timer at {i}: {reading:?}"));
         }
         if watchdog.expired() != model["expired"].as_bool().ok_or("expiry flag")? {
             return Err(format!("expired at {i}: {}", watchdog.expired()));
@@ -351,8 +355,9 @@ fn fixture(name: &str) -> &'static str {
         .1
 }
 
-/// When an arm first reaches its deadline with `expired == false`, `Rearmable::disarm` returns `Expired`
-/// and latches the expiry. The next disarm returns `Expired` and clears the latch; `contained` stays at 1.
+/// The trace's first disarm finds the clock at the deadline with the arm unexpired: the model records
+/// `Expired` and sets `latched`. The model's second disarm records `Expired` and clears `latched`;
+/// `contained` stays at 1.
 #[test]
 fn the_trace_of_a_disarm_at_the_deadline_expires_by_the_disarm_s_own_reading() {
     let json = fixture("disarm_at_deadline");
@@ -387,23 +392,21 @@ fn the_trace_of_a_disarm_at_the_deadline_expires_by_the_disarm_s_own_reading() {
     }
 }
 
-/// Each wrong driver drops one production call a model step stands for, and
-/// the replay refuses it at the first wake the missing effect shows in: a
-/// dropped disarm leaves the deadline running, so the worker contains where
-/// the model idles, and a dropped silent advance makes the next arm stamp an
-/// old reading, so the worker contains a tick into a deadline the model has
-/// just started.
+/// Each wrong driver drops one production call a model step stands for. A
+/// dropped disarm leaves the deadline running, so the worker contains at the
+/// next wake, where the model idles. A dropped silent advance leaves the
+/// scripted timer behind the model's clock at that step.
 #[test]
-fn negative_control_a_driver_that_drops_a_call_fails_the_replay_at_the_next_wake() {
+fn negative_control_a_driver_that_drops_a_call_fails_the_replay() {
     // disarm_then_rearm: rearm, disarm, wake(3), ...
     assert_eq!(
         replay(fixture("disarm_then_rearm"), Driver::DisarmDropped).unwrap_err(),
         "wake at 3: Contained, recorded Idle"
     );
-    // three_episodes: rearm, wake(1), disarm, pass(3), rearm, wake(1), ...
+    // three_episodes: rearm, wake(1), disarm, pass(3), ...
     assert_eq!(
         replay(fixture("three_episodes"), Driver::PassDropped).unwrap_err(),
-        "wake at 6: Contained, recorded Waiting"
+        "timer at 4: 1s"
     );
 }
 

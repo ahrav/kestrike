@@ -989,18 +989,23 @@ fn an_altered_expectation_fails_the_replay() {
         panic!("the row records the text of results.json");
     };
     *results = results.replace("\"complete\": false", "\"complete\": true");
-    let mut digest = named(&rows, "the-watchdog-family-runs-a-case");
+    let mut length = named(&rows, "the-watchdog-family-runs-a-case");
+    let mut digest = length.clone();
     let copy = "out/watchdog-typecheck/watchdog.qnt";
-    let Some(Entry::Digest { bytes, .. }) = digest.written.get_mut(copy) else {
+    let Some(Entry::Digest { bytes, .. }) = length.written.get_mut(copy) else {
         panic!("the row records its model's copy by digest and length");
     };
     *bytes += 1;
-    let altered = [exit, stdout, written, digest];
+    let Some(Entry::Digest { sha256, .. }) = digest.written.get_mut(copy) else {
+        panic!("the row records its model's copy by digest and length");
+    };
+    *sha256 = "0".repeat(sha256.len());
+    let altered = [exit, stdout, written, length, digest];
     let unaltered = altered.each_ref().map(|row| named(&rows, &row.name));
     held(&models, &unaltered, &blob_of).expect("the unaltered rows replay");
     let found = held(&models, &altered, &blob_of).unwrap_err();
     let lines: Vec<&str> = found.lines().collect();
-    assert_eq!(lines.len(), 4, "{found}");
+    assert_eq!(lines.len(), 5, "{found}");
     assert_eq!(lines[0], "no-argument: the exit status is 2, recorded 0");
     assert!(
         lines[1].starts_with("the-workers-option: standard output is "),
@@ -1010,8 +1015,10 @@ fn an_altered_expectation_fails_the_replay() {
         lines[2].starts_with("a-case-that-ends-incomplete: out/results.json is "),
         "{found}"
     );
-    assert!(
-        lines[3].starts_with(&format!("the-watchdog-family-runs-a-case: {copy} is ")),
-        "{found}"
-    );
+    for line in &lines[3..] {
+        assert!(
+            line.starts_with(&format!("the-watchdog-family-runs-a-case: {copy} is ")),
+            "{found}"
+        );
+    }
 }

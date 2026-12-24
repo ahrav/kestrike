@@ -5360,7 +5360,7 @@ Abstractions:
 | `IdleNeverContains` | No containment request leaves a worker with no running deadline. |
 | `DeadlineFromOwnArm` | A containment request comes at least a deadline after the clock reading of the arm it ends. |
 | `ExpiredRefusesRearm` | No arm is honored after the expiry. |
-| `WorkerOutlivesDisarm` | The worker ends only by expiring: a disarm that latches no expiry leaves the worker to serve the next arm. |
+| `WorkerOutlivesDisarm` | The worker ends only by expiring: a disarm that reports the worker running leaves it to serve the next arm. |
 
 The watchdog cases, which [the watchdog family](../crates/kestrike-tools/src/quint_check/watchdog.rs) declares and the tool
 `quint-check` runs from `crates/kestrike-tools/src/quint_check/watchdog.rs`, check
@@ -5413,9 +5413,12 @@ them against the production `Rearmable` and its worker thread over the
 tests' scripted timer, one tick a second on that clock. The replay refuses a
 directed trace whose state records another action or `dt` than its recipe
 entry. A `pass` or `wake`
-advances that clock by the step's recorded `dt`. A `pass` also sets the
+advances that clock by the step's recorded `dt`. A `pass` of a worker that has not ended also sets the
 fixture's hold and notifies the worker once: the held worker stays in its
 wait and reads no clock, as the model's worker does at a silent advance.
+A `rearm` behind a `pass` clears the hold inside its own reading of the
+clock, under the watchdog's lock, so the worker finds the new stamp and the
+cleared hold together.
 After a step that wakes the
 worker the replay waits until the worker entered its next wait or its
 containment. After every step it compares the call's outcome, the clock, the
@@ -5435,9 +5438,11 @@ ends it.
 
 The replay reads no production stamp: it checks `armed` through the
 timeouts and the expiry the stamp leads to. A wake of an ended worker is
-checked by the wait count staying the model's. Two controls fail in that
-comparison: a driver that drops the disarm or the silent advance fails at
-the next wake, and a trace with a changed outcome or wait fails at the
+checked by the wait count staying the model's. After every step the replay
+also compares the scripted timer's reading with the model's clock. Two
+controls fail in those comparisons: a driver that drops the disarm fails at
+the next wake, a driver that drops the silent advance fails at that step,
+and a trace with a changed outcome or wait fails at the
 changed state. The replay covers these traces over a scripted clock; it is
 evidence for them and for no other schedule, and it runs no real-time wait.
 

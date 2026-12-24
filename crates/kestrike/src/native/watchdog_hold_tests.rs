@@ -3,13 +3,14 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, ThreadId};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{Rearmable, Shared, State, Supervisor, Timer};
 
 const ROUNDS: usize = 16;
 /// `QUEUE` gives the notified worker time to contend for the watchdog's lock during the clock read.
 const QUEUE: Duration = Duration::from_millis(2);
+const BOUND: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 struct Counting(AtomicUsize);
@@ -25,6 +26,7 @@ struct Probe {
     shared: OnceLock<Shared>,
     owner: Mutex<Option<ThreadId>>,
     read: AtomicBool,
+    timing: AtomicBool,
 }
 
 impl Timer for Arc<Probe> {
@@ -47,16 +49,33 @@ impl Timer for Arc<Probe> {
         &self,
         state: MutexGuard<'a, State>,
         wake: &Condvar,
-        _timeout: Duration,
+        timeout: Duration,
     ) -> MutexGuard<'a, State> {
+        if timeout != Duration::MAX {
+            self.timing.store(true, Ordering::SeqCst);
+        }
         wake.wait(state).unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 
 fn probe(shared: &Shared, clock: &Probe, started: &AtomicBool, stop: &AtomicBool) -> bool {
     let mut stamped = false;
+    let mut spins = 0_u32;
+    let begun = Instant::now();
     started.store(true, Ordering::SeqCst);
     while !stop.load(Ordering::SeqCst) {
+        spins = spins.wrapping_add(1);
+        if spins.is_multiple_of(4096) && begun.elapsed() >= BOUND {
+            break;
+        }
         if let Ok(state) = shared.0.try_lock() {
             stamped |= clock.read.load(Ordering::SeqCst) && state.armed.is_some();
         }
@@ -77,15 +96,24 @@ fn a_disarm_holds_the_lock_from_its_reading_of_the_clock_to_its_clear_of_the_sta
         let shared = watchdog.shared();
         assert!(clock.shared.set(shared.clone()).is_ok());
         assert!(watchdog.rearm(), "round {round}");
+        let armed = Instant::now();
+        while !clock.timing.load(Ordering::SeqCst) {
+            assert!(
+                armed.elapsed() < BOUND,
+                "round {round}: the worker timed the deadline"
+            );
+            thread::yield_now();
+        }
         let (started, stop) = (AtomicBool::new(false), AtomicBool::new(false));
         let stamped = thread::scope(|scope| {
             let prober = scope.spawn(|| probe(&shared, &clock, &started, &stop));
+            let stopping = Stop(&stop);
             while !started.load(Ordering::SeqCst) {
                 thread::yield_now();
             }
             *clock.owner.lock().unwrap() = Some(thread::current().id());
             let expired = watchdog.disarm();
-            stop.store(true, Ordering::SeqCst);
+            drop(stopping);
             assert!(!expired, "round {round}: the reading finds time left");
             prober.join().unwrap()
         });

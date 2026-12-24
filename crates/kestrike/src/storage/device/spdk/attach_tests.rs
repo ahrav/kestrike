@@ -2925,19 +2925,8 @@ fn a_test_s_write_of_its_identify_fixtures_during_a_paused_call_leaves_the_attac
             );
             let log = calls();
             let refusal = match attached {
-                Ok(mut disk) => {
-                    assert!(
-                        (0..4).any(|_| disk.quiesce() == QuiesceStatus::Stopped),
-                        "{bdf}: the attached driver stops"
-                    );
-                    registration
-                        .device_stopped(disk.stop_proof().unwrap())
-                        .unwrap();
-                    assert!(
-                        disk.detach(&registration_tests::undone(registration))
-                            .is_ok(),
-                        "{bdf}: the stopped driver detaches"
-                    );
+                Ok(disk) => {
+                    stop(disk, registration);
                     None
                 }
                 Err(refusal) => Some(refusal),
