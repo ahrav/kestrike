@@ -1660,3 +1660,68 @@ fn a_lock_built_over_a_closed_table_answers_closed_at_its_first_turn() {
     );
     assert!(work.is_empty(), "a closed table hands out no work");
 }
+
+/// AN EMPTY TURN TAKES NO LOCK behind a section that took the table's last work away: the section writes the word false, so the turn behind it reads its time with no lock. Three such sections stand here, each over a table whose one piece of work it removes: a take and a wait that end a queued request at its deadline, the clock held at that deadline, and a publication that retires a request whose cancel no turn took. A section that left the word as it stood sends the next turn into its own section, where the probe finds the lock held.
+#[test]
+fn a_turn_behind_a_section_that_took_the_last_work_away_takes_no_lock() {
+    let probe = Arc::new(Probe::default());
+    let clock = Probing(Monotonic::start(), Arc::clone(&probe));
+    let lock = Arc::new(Shared::new(Table::new(1, LIMITS), clock));
+    assert!(probe.lock.set(Arc::downgrade(&lock)).is_ok());
+    let bound_us = u64::try_from(PROMPT.as_micros()).expect("a bound of microseconds");
+    let turn_behind = |removal: &str| {
+        probe.armed_us.store(bound_us, Ordering::SeqCst);
+        let mut none = Vec::new();
+        let turned = lock.drain(&mut none);
+        let free = probe.free.lock().unwrap().pop();
+        assert_eq!(
+            free,
+            Some(true),
+            "a turn behind {removal} reads its time with no lock"
+        );
+        assert!(matches!(turned, (_, false)) && none.is_empty());
+    };
+    let queued = || {
+        let deadline_us = lock.now_us() + FAR_US;
+        let get = lock.submit(KEY, Request::Get, 1, deadline_us);
+        (
+            get.expect("the free entry takes the get").ticket,
+            deadline_us,
+        )
+    };
+    // The call's one clock read stands at `deadline_us`, so it ends the queued request there.
+    let at = |deadline_us: u64, call: &dyn Fn() -> Taken| {
+        probe.fixed_us.store(deadline_us, Ordering::SeqCst);
+        let expired = done(call());
+        probe.fixed_us.store(0, Ordering::SeqCst);
+        assert_eq!(expired.terminal().outcome, Outcome::Expired);
+        lock.release(expired);
+    };
+
+    let (ticket, deadline_us) = queued();
+    at(deadline_us, &|| lock.take(ticket));
+    turn_behind("a take that ended the one queued request");
+    let (ticket, deadline_us) = queued();
+    at(deadline_us, &|| lock.wait(ticket));
+    turn_behind("a wait that ended the one queued request");
+    let (ticket, _) = queued();
+    let mut work = Vec::with_capacity(2);
+    let (now_us, _) = lock.drain(&mut work);
+    let Some(Work::Start { started, submit }) = work.pop() else {
+        panic!("the request starts");
+    };
+    assert!(lock.cancel(ticket), "the driven request is cancelled");
+    let terminal = Terminal::of(submit, Outcome::Cancelled, now_us);
+    let mut reports = vec![
+        Report::Ended { started, terminal },
+        Report::Retired { started },
+    ];
+    assert_eq!(lock.publish(&mut reports), 0, "the table took both reports");
+    turn_behind("a publication that retired a request whose cancel no turn took");
+
+    let probers: Vec<_> = probe.probers.lock().unwrap().drain(..).collect();
+    assert_eq!(probers.len(), 3, "each of the three turns was probed once");
+    for prober in probers {
+        prober.join().unwrap();
+    }
+}
