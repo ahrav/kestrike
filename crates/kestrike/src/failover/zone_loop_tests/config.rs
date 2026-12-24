@@ -875,3 +875,23 @@ fn the_settle_floor_seam_refuses_a_settle_time_at_or_under_its_floor() {
     assert_eq!(judged(FLOOR_US - 1), Err(ConfigRefusal::DetachSettle));
     assert_eq!(judged(FLOOR_US + 1), Ok(FLOOR_US + 1));
 }
+
+#[test]
+fn a_tick_under_one_millisecond_is_refused_and_the_test_seam_admits_it() {
+    let judged = |tick_us: u64, seam: bool| {
+        let mut config = config_of(8);
+        config.tick_us = tick_us;
+        let bounds = match seam {
+            true => config.validate_under_settle_floor(DETACH_SETTLE_FLOOR_US),
+            false => config.validate(),
+        };
+        bounds.map(|bounds| bounds.config().tick_us)
+    };
+    assert_eq!(TICK_FLOOR_US, 1_000);
+    for tick_us in [1, 10, 999] {
+        assert_eq!(judged(tick_us, false), Err(ConfigRefusal::TickFloor));
+        assert_eq!(judged(tick_us, true), Ok(tick_us));
+    }
+    assert_eq!(judged(1_000, false), Ok(1_000));
+    assert_eq!(judged(0, true), Err(ConfigRefusal::Zero(Field::TickUs)));
+}
