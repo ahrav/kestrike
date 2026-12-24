@@ -18,7 +18,7 @@ use std::time::Duration;
 use ureq::Timeout;
 use ureq::unversioned::transport::{Buffers, LazyBuffers, NextTimeout, Transport, time};
 
-use super::{Drained, KEPT, LOOKUPS, Lookup, RENEW, Whole, lock};
+use super::{Drained, KEPT, LOOKUPS, Lookup, RENEW, Whole, keep, lock};
 use crate::loopback::Hand;
 use kept_threads::Workers;
 use kept_threads::child;
@@ -500,6 +500,71 @@ fn a_failed_renewal_starts_again_no_sooner_than_5_s_after_its_start() {
     assert_eq!(RAN.load(Ordering::SeqCst), 2);
     assert_eq!(send(started + RENEW), Ok(vec![local()]));
     assert_eq!(RAN.load(Ordering::SeqCst), 3);
+}
+
+fn refusing(ran: &AtomicUsize) -> io::Result<Vec<SocketAddr>> {
+    ran.fetch_add(1, Ordering::SeqCst);
+    Err(io::ErrorKind::ConnectionRefused.into())
+}
+
+/// The start of the renewing helper's thread moves the clock from 5 s to
+/// 9 s, so the lookup reserved at 5 s starts at 9 s, and the next renewal
+/// starts `RENEW` after 9 s.
+#[test]
+fn a_renewal_whose_helper_starts_late_spaces_the_next_from_its_lookups_start() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    const LATE: Duration = Duration::from_secs(9);
+    let lookup = Lookup::timed(|_| refusing(&RAN), || CLOCK.now());
+    let kept_at = CLOCK.now();
+    keep(&lookup.kept, "late.invalid:80", &[local()], kept_at);
+    let send = |age: Duration| {
+        CLOCK.set(age);
+        let timeout = within(Duration::from_secs(1));
+        let found = outcome(lookup.found("late.invalid:80".to_owned(), timeout));
+        assert!(eventually(|| !lock(&lookup.kept).renewing));
+        found
+    };
+    before_next_start(|| CLOCK.set(LATE));
+    assert_eq!(send(RENEW), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 1);
+    assert_eq!(lock(&lookup.kept).started, Some(kept_at + LATE));
+    assert_eq!(send(LATE + RENEW - MS), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 1);
+    assert_eq!(send(LATE + RENEW), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_renewal_that_no_helper_takes_records_no_start() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    const S: Duration = Duration::from_secs(1);
+    let lookup = Lookup::timed(|_| refusing(&RAN), || CLOCK.now());
+    keep(&lookup.kept, "busy.invalid:80", &[local()], CLOCK.now());
+    let send = |age: Duration| {
+        CLOCK.set(age);
+        let timeout = within(Duration::from_secs(1));
+        let found = outcome(lookup.found("busy.invalid:80".to_owned(), timeout));
+        assert!(eventually(|| !lock(&lookup.kept).renewing));
+        found
+    };
+    for _ in 0..LOOKUPS {
+        let held = || assert!(eventually(|| RELEASED.load(Ordering::SeqCst)));
+        lookup.helpers.run(held).unwrap();
+    }
+    assert_eq!(send(6 * S), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 0);
+    assert_eq!(lock(&lookup.kept).started, None);
+    RELEASED.store(true, Ordering::SeqCst);
+    assert!(eventually(|| lookup.helpers.busy() == 0));
+    assert_eq!(send(7 * S), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 1);
+    assert_eq!(send(7 * S + RENEW - MS), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 1);
+    assert_eq!(send(7 * S + RENEW), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
 }
 
 #[derive(Debug)]

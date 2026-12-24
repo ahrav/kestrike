@@ -325,7 +325,6 @@ impl Lookup {
             let renews = matches!(fresh, Some((true, _))) && !kept.renewing && spaced;
             if renews {
                 kept.renewing = true;
-                kept.started = Some(now);
             }
             fresh.map(|(_, found)| (renews, found))
         };
@@ -348,6 +347,7 @@ impl Lookup {
         let (resolve, now) = (self.resolve, self.now);
         let _ = self.helpers.run(move || {
             let renewing = renewing;
+            lock(&renewing.0).started = Some(now());
             if let Ok(found) = resolve(&target) {
                 keep(&renewing.0, &target, &found, now());
             }
