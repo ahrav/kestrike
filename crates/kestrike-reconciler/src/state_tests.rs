@@ -218,7 +218,7 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
 }
 
 #[test]
-fn unshared_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_name() {
+fn the_start_s_look_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_name() {
     let scratch = Counted::new("linked-log");
     let path = scratch.path().join("state");
     State::create(&path).unwrap().init().unwrap();
@@ -226,12 +226,12 @@ fn unshared_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_
     fs::hard_link(path.join(WATERMARK), &second).unwrap();
     let log = State::open(&path).unwrap().log().unwrap();
     assert_eq!(
-        (log.unshared().err()).map(|error| crate::run::Exit::State(error).to_string()),
+        (log.looked().err()).map(|error| crate::run::Exit::State(error).to_string()),
         Some("state directory: the watermark file has more than one hard link".to_owned())
     );
     fs::remove_file(&second).unwrap();
     assert!(
-        log.unshared().is_ok(),
+        log.looked().is_ok(),
         "control: the watermark under one name"
     );
 }
@@ -499,11 +499,11 @@ fn the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement()
     let source = other.join(WATERMARK);
     fs::hard_link(&source, other.join("second")).unwrap();
     let log = State::open(&state).unwrap().log().unwrap();
-    let plain = log.unshared().map_err(|error| error.to_string());
+    let plain = log.looked().map(drop).map_err(|error| error.to_string());
     let Some(_bound) = bound(&source, &state.join(WATERMARK)) else {
         return;
     };
-    let covered = log.unshared().map_err(|error| error.to_string());
+    let covered = log.looked().map(drop).map_err(|error| error.to_string());
     let refusal = "the file watermark stands on another mount than its directory";
     assert_eq!(
         (plain, covered),

@@ -1037,18 +1037,27 @@ impl FileLog {
         self.dir.placed(&self.name)
     }
 
-    #[cfg(any(test, kestrike_lab))]
-    pub(crate) fn loaded(&self, pinned: &File) -> io::Result<Watermark> {
-        let owner = owner()?;
-        decoded(
-            &crate::bind::reopened_regular(&self.name, pinned, false)?,
-            owner,
-        )
+    pub(crate) fn user() -> io::Result<u32> {
+        owner()
     }
 
-    pub fn entry(&self) -> io::Result<std::fs::Metadata> {
-        let read = crate::bind::past_pin("metadata read of the pinned log");
-        self.pinned()?.metadata().map_err(read)
+    pub(crate) fn loaded(&self, pinned: &File, owner: u32) -> io::Result<Watermark> {
+        self.seen(pinned, owner).map(|(mark, _)| mark)
+    }
+
+    fn seen(&self, pinned: &File, owner: u32) -> io::Result<(Watermark, u64)> {
+        let file = crate::bind::reopened_regular(&self.name, pinned, false)?;
+        let mark = decoded(&file, owner)?;
+        let read = crate::bind::past_pin("metadata read of the opened log");
+        let links = file.metadata().map_err(read)?.nlink();
+        Ok((mark, links))
+    }
+
+    /// `looked` returns the watermark of the log file and that file's hard-link count, both read through one
+    /// open of one pinned entry, so the count belongs to the file that was decoded.
+    pub fn looked(&self) -> io::Result<(Watermark, u64)> {
+        let owner = Self::user()?;
+        self.seen(&self.pinned()?, owner)
     }
 
     /// Writes `mark`'s mark of each of `entries` into the entry's slot, and a new entry's mark into the next free
@@ -1110,8 +1119,8 @@ impl WatermarkLog for FileLog {
     /// LOG-MOUNT: `load` returns `InvalidData` carrying `Misplaced` when the file's mount ID differs from its
     /// parent directory's.
     fn load(&self) -> io::Result<Watermark> {
-        let owner = owner()?;
-        decoded(&self.dir.regular_placed(&self.name, false)?, owner)
+        let owner = Self::user()?;
+        self.loaded(&self.pinned()?, owner)
     }
 
     /// Refuses with `InvalidInput` an encoding of more than `MAX_SLOTS` slots, which [`load`](Self::load) would

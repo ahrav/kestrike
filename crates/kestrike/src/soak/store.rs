@@ -2018,7 +2018,8 @@ fn unguarded(
     // whether the watermark it returns holds the absent shard's mark, or the load's error. The decoded marks
     // end with this statement, so they do not stand beside a staged file's bytes and decode below.
     let loaded = entry.as_ref().map(|(pinned, _, log)| {
-        log.loaded(pinned)
+        FileLog::user()
+            .and_then(|owner| log.loaded(pinned, owner))
             .map(|mark| mark.shard_mark(shard).is_some())
     });
     if let Some(Err(error)) = &loaded

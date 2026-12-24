@@ -17,7 +17,7 @@ use std::fmt;
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use kestrike::storage::store::{FileLog, Key, Watermark, WatermarkLog};
@@ -245,13 +245,11 @@ pub struct Watermarks {
 }
 
 impl Watermarks {
-    /// `unshared` returns [`StateError::Linked`] when the watermark entry is a regular file with more than one hard
-    /// link.
-    pub fn unshared(&self) -> Result<(), StateError> {
-        let entry = self.log.entry().map_err(StateError::Io)?;
-        match entry.is_file() && entry.nlink() > 1 {
+    pub fn looked(&self) -> Result<Watermark, StateError> {
+        let (mark, links) = self.log.looked().map_err(StateError::Io)?;
+        match links > 1 {
             true => Err(StateError::Linked),
-            false => Ok(()),
+            false => Ok(mark),
         }
     }
 }

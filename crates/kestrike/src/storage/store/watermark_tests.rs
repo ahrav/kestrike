@@ -265,6 +265,33 @@ fn marked(key: Key, version: u64) -> Watermark {
     mark
 }
 
+/// The replacement differs in both watermark and hard-link count, so the case distinguishes the source of each
+/// field of the `looked()` result.
+#[test]
+fn the_log_s_one_look_decodes_and_counts_the_links_of_the_file_it_pinned() {
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-one-look", 0o700);
+    let [path, other, second] = ["mark", "other", "second"].map(|name| directory.join(name));
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    let (held, replacing) = (marked(key, 1), marked(key, 2));
+    let mut log = FileLog::new(path.clone()).unwrap();
+    log.record(&held).unwrap();
+    (FileLog::new(other.clone()).unwrap())
+        .record(&replacing)
+        .unwrap();
+    std::fs::hard_link(&other, &second).unwrap();
+    let (from, to) = (other.clone(), path.clone());
+    crate::bind::PINNED.set(Some(Box::new(move || std::fs::rename(&from, &to).unwrap())));
+    let looked = log.looked().map_err(|error| error.kind());
+    let ran = crate::bind::PINNED.take().is_none();
+    let later = log.looked().map_err(|error| error.kind());
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        (ran, looked, later),
+        (true, Ok((held, 0)), Ok((replacing, 2))),
+        "(the replacement ran behind the look's pin; the look across it; a look behind it)"
+    );
+}
+
 #[test]
 fn a_replaced_log_file_under_two_other_names_refuses_an_in_place_raise_as_replaced() {
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-aliases", 0o700);
