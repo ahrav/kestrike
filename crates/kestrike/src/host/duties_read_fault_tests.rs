@@ -252,6 +252,7 @@ struct ShortEnd {
     exit: Exit,
     outcome: Option<MetadataOutcome>,
     warm: Option<RecoveryReport>,
+    reason: Option<String>,
     verdict: String,
     fell: String,
     entries: Vec<VolumeEntry>,
@@ -556,12 +557,13 @@ fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
         given,
         arena,
     } = shorted;
-    let (outcome, warm) = match &unbrought.custody {
-        Custody::Driver { .. } => (None, None),
-        Custody::Volume { volume, .. } => (Some(volume.metadata_outcome()), None),
+    let (outcome, warm, reason) = match &unbrought.custody {
+        Custody::Driver { .. } => (None, None, None),
+        Custody::Volume { volume, .. } => (Some(volume.metadata_outcome()), None, None),
         Custody::Owner(owner) => (
             Some(owner.volume_metadata_outcome()),
             Some(owner.recovery_report()),
+            Some(owner.open_reason().to_string()),
         ),
     };
     let verdict = format!("{:?}", unbrought.verdict());
@@ -599,6 +601,7 @@ fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
         exit: settled.exit.clone(),
         outcome,
         warm,
+        reason,
         verdict,
         fell,
         entries,
@@ -800,6 +803,52 @@ struct Base {
     unwritten: u64,
     slot: Vec<u64>,
     closed: Option<u8>,
+    slot_first: u64,
+    log_first: u64,
+}
+
+impl Base {
+    fn place(&self, unit: u64) -> (Option<u32>, Option<u64>) {
+        let mut lsns = self.log_first..self.log_first + region();
+        match class_of(unit) {
+            Class::Unit => (u32::try_from(unit - self.slot_first).ok(), None),
+            _ => (None, lsns.find(|lsn| journal_unit(*lsn) == unit)),
+        }
+    }
+
+    fn located(&self, inc: &Inc, unit: u64, disputed: bool, what: &str) {
+        let warm = refusal_of(inc).warm;
+        let place = self.place(unit);
+        assert_eq!(
+            (warm.first_unread_unit, warm.first_unread_lsn),
+            place,
+            "{what}"
+        );
+        let again = reissued(inc);
+        assert_eq!(warm.second_reads as usize, again, "{what}");
+        let count = |at: Option<u64>| match at {
+            Some(at) => (1, at.to_string()),
+            None => (0, "-".to_owned()),
+        };
+        let ((units, unit), (blocks, lsn)) = (count(place.0.map(u64::from)), count(place.1));
+        let (disputed_units, disputed_blocks) = match disputed {
+            true => (units, blocks),
+            false => (0, 0),
+        };
+        let line = format!(
+            "LoadRefusal::Unreadable unread_units={units} first_unread_unit={unit} unread_blocks={blocks} \
+             first_unread_lsn={lsn} disputed_units={disputed_units} disputed_blocks={disputed_blocks} \
+             second_reads={again}"
+        );
+        assert_eq!(inc.end().reason.as_deref(), Some(&line[..]), "{what}");
+    }
+}
+
+fn reissued(inc: &Inc) -> usize {
+    let loaded = |span: &&(u64, u64)| matches!(class_of(span.0), Class::Unit | Class::Journal);
+    let spans: Vec<&(u64, u64)> = inc.spans.iter().filter(loaded).collect();
+    let distinct: BTreeSet<&(u64, u64)> = spans.iter().copied().collect();
+    spans.len() - distinct.len()
 }
 
 fn journal_unit(lsn: u64) -> u64 {
@@ -864,6 +913,10 @@ fn built(seed: u64, plan: Plan) -> Base {
         unwritten: journal_unit(head),
         slot,
         closed,
+        slot_first: FIRST_SLOT_UNIT
+            + u64::from(built.after.checkpoint.expect("a checkpoint").slot)
+                * u64::from(layout().slot_units),
+        log_first: suffix.start,
     }
 }
 
@@ -1000,6 +1053,12 @@ fn serves_warm(inc: &Inc, base: &Base, what: &str) {
     assert_eq!(firing(&ran.entries), NONE, "{what}");
     let warm = ran.warm.as_ref().expect("the tenure's report").warm;
     assert_eq!((warm.unread_units, warm.suffix_unread), (0, 0), "{what}");
+    assert_eq!(
+        (warm.first_unread_unit, warm.first_unread_lsn),
+        (None, None),
+        "{what}"
+    );
+    assert_eq!(warm.second_reads as usize, reissued(inc), "{what}");
     assert_eq!(warm.installed as usize, base.world.held.len(), "{what}");
 }
 
@@ -1045,6 +1104,7 @@ fn a_read_that_fails_once_in_a_warm_load_holds_the_start_and_the_next_start_open
                 (0, 0),
                 "{what}"
             );
+            base.located(&incs[0], unit, false, &what);
             serves_warm(&incs[1], &base, &what);
         }
         for (unit, what) in [
@@ -1226,6 +1286,7 @@ fn one_lying_read_of_a_block_or_of_a_unit_holds_the_start_and_the_next_start_ope
                 "{what}"
             );
             assert_eq!((warm.unread_units, warm.suffix_missed), disputed, "{what}");
+            base.located(&incs[0], unit, true, &what);
             assert!(
                 saved_state(&base.world.volume.1) == saved_state(&world.volume.1),
                 "{what}: the saved state stands"

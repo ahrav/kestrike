@@ -321,6 +321,20 @@ pub(super) fn certified(
         .collect()
 }
 
+pub(super) fn lowest_missed(
+    ancestry: &Ancestry,
+    cut: u64,
+    layout: &Layout,
+    report: &SuffixReport,
+) -> Option<u64> {
+    let read = |lsn: &u64| {
+        let mut suffixes = ancestry.as_slice().iter();
+        suffixes.any(|suffix| lsns(suffix, cut, layout).contains(lsn))
+    };
+    let missed = report.unread.iter().copied().filter(read).min();
+    missed.filter(|_| report.missed > 0)
+}
+
 /// The entries a lane installs, and the pairs a destination publishes, in one tick at most.
 #[cfg(not(test))]
 pub(super) const INSTALL_RUN: usize = 1 << 20;
@@ -1483,6 +1497,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.end(MetadataOutcome::MetadataFailed);
         };
         let certified = certified(&source.ancestry, source.cut, &source.layout, &load.suffix);
+        let missed = lowest_missed(&source.ancestry, source.cut, &source.layout, &load.suffix);
+        self.recovery.warm_missed(missed);
         self.stage_warm(load, source.coverage, certified);
     }
 

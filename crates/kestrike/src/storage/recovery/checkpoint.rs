@@ -1278,6 +1278,8 @@ pub struct SlotLoad {
     /// The slot's whole entries the decode found on its intact units, before the suffix.
     pub slot_found: u64,
     pub disputed_units: u32,
+    /// `second_reads` counts rereads when the decoder returns them for issuance, saturating at `u32::MAX`.
+    pub second_reads: u32,
     /// The replay's patch, which the load holds until it is dropped: finishing a load then releases no large
     /// allocation while the helpers release the seals' buffers.
     patch: Arc<Patch>,
@@ -1298,6 +1300,7 @@ impl SlotLoad {
             slot_withheld: 0,
             slot_found: 0,
             disputed_units: 0,
+            second_reads: 0,
             patch: Arc::new(Patch::new(&SuffixReport::default(), std::iter::empty())),
         }
     }
@@ -2407,6 +2410,7 @@ pub struct SlotDecode {
     unread: Vec<u32>,
     confirming: BTreeMap<u32, Arc<[(u32, Seen)]>>,
     rereads: VecDeque<Reread>,
+    reissued: u32,
     firsts: Reads,
     disputed: u32,
     /// The whole entries the stitched windows routed.
@@ -2523,6 +2527,7 @@ impl SlotDecode {
             unread: Vec::new(),
             confirming: BTreeMap::new(),
             rereads: VecDeque::new(),
+            reissued: 0,
             firsts: BTreeMap::new(),
             disputed: 0,
             found: 0,
@@ -2888,6 +2893,7 @@ impl SlotDecode {
             Reread::Blocks { lsn, count } => suffix(lsn, count),
         };
         let at = self.rereads.iter().position(issuable)?;
+        self.reissued = self.reissued.saturating_add(1);
         self.rereads.remove(at)
     }
 
@@ -3271,6 +3277,7 @@ impl SlotDecode {
             slot_withheld,
             slot_found: found,
             disputed_units: self.disputed,
+            second_reads: self.reissued,
             patch,
         })
     }
