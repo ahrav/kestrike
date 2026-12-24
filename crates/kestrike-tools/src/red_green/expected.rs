@@ -162,7 +162,7 @@ const TIMED: &str = r"( <(0|[1-9][0-9]*)\.[0-9]{3}s>)?";
 /// nonzero parameter as that selection.
 const COLOR: &str = concat!(
     r"(?:\x1b\[|\xed\xb2\x9b)(?:[0-9]*;)*",
-    r"0*(?:[1-9]|[12][0-9]|3[0-8]|4[0-8]|[5-9][0-9]|[1-9][0-9]{2,})(?:;[0-9]*)*m",
+    r"0*(?:[1-9]|1[1-9]|2[0-9]|3[0-8]|4[0-8]|[5-9][0-9]|[1-9][0-9]{2,})(?:;[0-9]*)*m",
 );
 
 /// `SEQUENCE` matches one terminal sequence after an outcome or around its reported time,

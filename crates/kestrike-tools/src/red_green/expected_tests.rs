@@ -1544,6 +1544,15 @@ fn an_outcome_reads_the_same_under_a_padded_reset_and_under_the_8_bit_csi() {
         unframed(&selected, &test, STREAMS[0]),
         text(b"\0trace\x9b39m\0")
     );
+    for reset in [&b"\x1b[0;10m"[..], b"\x1b[10m", b"\x9b0;10m"] {
+        let printed = [opening.as_bytes(), b"trace", reset, b"FAILED\x1b[0;10m"].concat();
+        let kept = [b"\0trace", reset, b"\0"].concat();
+        assert_eq!(
+            unframed(&printed, &test, STREAMS[0]),
+            text(&kept),
+            "{printed:?}"
+        );
+    }
 }
 
 #[test]
