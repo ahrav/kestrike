@@ -8,7 +8,6 @@ use super::{Duties, LISTING_US, Open, PeriodRefusal, Periods, VIEW_US as VIEW_MA
 use crate::failover::attachments::InstanceId;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::bounds::Bounds;
-use crate::failover::evidence::NotSole;
 use crate::failover::fresh::tests::{holder, registrant};
 use crate::failover::reconcile::LISTING_HOLD_US;
 use crate::failover::records::{ERA, EventKind, Host, Record, ShardRecord, VolumeId, VolumeRecord};
@@ -1672,7 +1671,11 @@ fn a_recorded_holder_reruns_on_a_naming_view_whose_snapshot_holds_no_report() {
                         phase = 2;
                     }
                     2 if duties.viewing.is_some() => {
-                        duties.viewing = Some((Err(NotSole::Unreadable), None, duties.stamp));
+                        duties.viewing = Some((
+                            Err(crate::storage::PolledRefusal::UNREADABLE),
+                            None,
+                            duties.stamp,
+                        ));
                         replaced_at = reads.borrow().len();
                         phase = 3;
                     }
