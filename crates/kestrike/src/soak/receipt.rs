@@ -56,6 +56,7 @@ impl Locked<'_> {
     ///   `PATH_MAX` bytes long; `<limit>` is `PATH_MAX - 1`.
     /// - `<path> cannot be created: <cause>` when [`Entry::of`] fails, when creating the unnamed file fails with
     ///   an error other than `EOPNOTSUPP` or `EISDIR`, or when the link at the receipt name fails with `EEXIST`.
+    /// - `<path> cannot be created: <cause>` with `EEXIST` when the receipt path names a dangling symbolic link.
     /// - `KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: <path> is <kind>` when the first open of an
     ///   existing entry fails with `ENXIO` at a FIFO or a socket; `<kind>` is `a FIFO with no reader` or `a socket`.
     /// - `receipt: <path>: <error>` when the first open of an existing entry fails with any other error, as with
@@ -221,6 +222,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             }
             still_named(state)?;
             entry.still_parent()?;
+            entry.vacant().map_err(|held| cannot(&held))?;
             let mask = umask().map_err(|error| format!("receipt: {UMASK_SOURCE}: {error}"))?;
             #[cfg(test)]
             if let Some(change) = BEHIND_UMASK.take() {
@@ -351,6 +353,15 @@ impl<'p> Entry<'p> {
 
     fn open(&self, flags: libc::c_int) -> io::Result<File> {
         self.directory.entry(self.name, flags, 0o666)
+    }
+
+    /// `vacant` returns `EEXIST` even when a dangling symbolic link occupies the receipt name.
+    fn vacant(&self) -> io::Result<()> {
+        match self.directory.link_metadata(self.name) {
+            Ok(_) => Err(io::Error::from_raw_os_error(libc::EEXIST)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     /// `stream` follows a final symbolic link and names the kind of stream there, [`FIFO`] or [`SOCKET`], and

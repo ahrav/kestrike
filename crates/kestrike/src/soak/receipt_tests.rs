@@ -2522,6 +2522,34 @@ fn a_receipt_at_a_dangling_link_to_an_absent_reserved_name_is_refused_and_create
     }
 }
 
+#[test]
+fn a_receipt_at_a_link_whose_target_is_absent_is_refused_at_its_name_and_stages_no_file() {
+    let state = state("receipt-dangling-link");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let (link, target) = (outside.join("receipt"), outside.join("absent"));
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let (refusal, stages) = staging(|| open(&link, &state).err());
+    let still_link = fs::symlink_metadata(&link).map(|entry| entry.file_type().is_symlink());
+    let left = (
+        still_link.ok(),
+        lookup(&target),
+        fs::read_dir(&outside).unwrap().count(),
+    );
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert_eq!(
+        (refusal, stages),
+        (Some(cannot(&link, libc::EEXIST)), 0),
+        "(the refusal, the files the open staged)"
+    );
+    assert_eq!(
+        left,
+        (Some(true), Some(std::io::ErrorKind::NotFound), 1),
+        "(the link is still a link, the lookup of its target, the entries of the receipt's directory)"
+    );
+}
+
 /// The state directory's path is re-pointed behind the owner lock: the locked directory moves aside and an empty
 /// directory takes its path. A receipt that names a record of the locked directory is still refused: an existing
 /// record keeps its bytes, and an absent reserved name gets no file.
