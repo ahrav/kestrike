@@ -917,17 +917,17 @@ static int recorded(int state, const char *name, const char *pairs)
 /*
  * Tells the service manager that the unit is ready, where NOTIFY_SOCKET names
  * its socket: an absolute path, or `@` and a name of the abstract namespace.
- * A send waits at most TOLD_MS on a socket whose queue is full, and one that a
- * signal interrupted goes again with that wait anew, so a stop that lands
- * inside it leaves ready reported. Returns whether ready is reported, which it
- * is where the variable is unset.
+ * The datagram has TOLD_MS to leave, one deadline across every send: one that
+ * a full queue or a signal turned back goes again a turn later, so a stop
+ * that lands inside it leaves ready reported. Returns whether ready is
+ * reported, which it is where the variable is unset.
  */
 static int notified(void)
 {
-	const struct timeval told = { TOLD_MS / 1000, 0 };
 	struct sockaddr_un address = { AF_UNIX, { 0 } };
 	const char *name = getenv("NOTIFY_SOCKET");
 	size_t length = name == NULL ? 0 : strlen(name);
+	struct timespec began;
 	ssize_t sent = -1;
 	int datagram;
 
@@ -940,14 +940,30 @@ static int notified(void)
 		address.sun_path[0] = '\0';
 	length += offsetof(struct sockaddr_un, sun_path);
 	datagram = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	if (datagram < 0 || setsockopt(datagram, SOL_SOCKET, SO_SNDTIMEO, &told, sizeof told) != 0)
+	if (datagram < 0)
 		return 0;
+	clock_gettime(CLOCK_MONOTONIC, &began);
 	do
-		sent = sendto(datagram, "READY=1", 7, MSG_NOSIGNAL,
+		sent = sendto(datagram, "READY=1", 7, MSG_DONTWAIT | MSG_NOSIGNAL,
 			      (const struct sockaddr *)&address, (socklen_t)length);
-	while (sent < 0 && errno == EINTR);
+	while (sent < 0 && (errno == EINTR || errno == EAGAIN) &&
+	       since(&began) < TOLD_MS * 1000 && poll(NULL, 0, TURN_MS) <= 0);
 	close(datagram);
 	return sent == 7;
+}
+
+/*
+ * Writes the line `name` with `pairs` to standard output where the stream
+ * takes it inside TOLD_MS: one wait for room ahead of the write, with the
+ * stream's flags as they stand, so a reader that takes nothing holds no start
+ * and no stop back. Returns whether the line went out.
+ */
+static int printed(const char *name, const char *pairs)
+{
+	struct pollfd room = { STDOUT_FILENO, POLLOUT, 0 };
+
+	return poll(&room, 1, TOLD_MS) > 0 && (room.revents & POLLOUT) != 0 &&
+	       printf("%s %s\n", name, pairs) > 0 && fflush(stdout) == 0;
 }
 
 /* A step that could not run or ended otherwise than at 0: its reason. */
@@ -1063,7 +1079,7 @@ static int serve(struct start *start)
 	 */
 	ready = kestrike_handle(result.runtime, &handle) == KESTRIKE_OK &&
 		recorded(state, "ready", pairs) && listen(listener, SOMAXCONN) == 0 &&
-		printf("READY %s\n", pairs) > 0 && fflush(stdout) == 0 && notified();
+		printed("READY", pairs) && notified();
 	if (ready)
 		served = service(listener, handle) == 0;
 	/* The socket takes no line from here on: an asker is refused at once. */
@@ -1094,8 +1110,7 @@ static int serve(struct start *start)
 		failed("the stop left a stage held with no outcome, so the process stays alive", "");
 		stay_alive();
 	}
-	printf("END %s\n", pairs);
-	fflush(stdout);
+	(void)printed("END", pairs);
 	return ok ? 0 : 1;
 }
 
