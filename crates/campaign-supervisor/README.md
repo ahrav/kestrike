@@ -340,14 +340,17 @@ no newline: `confirm` does not read it, and the next sweep of the root
 removes it before it lists anything. A sweep appends a line under the
 list's exclusive lock, which it holds until the line is synced or cut
 away again. Where the cut fails as well, the sweep ends held and its
-error says that the partial line may stay. `confirm` takes the list's shared lock, syncs the list and
-the directory that holds it and
-measures its whole lines, then releases the lock and reads those lines,
+error says that the partial line may stay. `confirm` takes the list's shared lock, measures
+its whole lines, syncs the list and
+the directory that holds it,
+then releases the lock and reads those lines,
 so `confirm` counts only lines that outlasted their append and are
 synced, and its read of a long list keeps no sweep's append waiting. Each waits up
 to five seconds for the other's lock and then ends held. Once it holds
 the lock, each requires `suspects.jsonl` to give the file it opened and
-ends held where the name gives another file. A run in progress at the kill whose
+ends held where the name gives another file. `confirm` opens the list
+with no symlink followed, and ends held where the list holds fewer lines
+than the count its last run stored. A run in progress at the kill whose
 number the last write holds is not run again and is counted nowhere.
 
 `confirm` admits each listed suspect it has not read yet as a supervised
@@ -1383,8 +1386,10 @@ the staged directory, so once it has ended intake reads the staged
 input, bundle and claim again: a file whose bytes differ from the ones
 intake staged, and a file at a name intake left vacant, end the run with
 exit 4 with no verdict stored and nothing published. A failure is
-counted as a repeat only where, at its admission, each earlier read
-still stands and its artifact directory still stands at its name. The cleanup of a filed failure removes a second hard link
+filed, as a first failure or as a repeat, only where each earlier read
+still stands at its admission, the worker files that matched the input
+among them, and its artifact directory and the directory that holds it
+still stand at their names beneath the root. The cleanup of a filed failure removes a second hard link
 of a file it removes from the artifact directory, where that link gives
 the status the first removal left and the size and modification time
 that intake read for it.
@@ -1398,7 +1403,10 @@ behind its append. Ahead of the append it compares `failures/ID` beneath
 the base with the staged directory once more, so a `failures/` that left
 its name during the rename gets no line. A start's repair trims, reads and appends through one
 such open, or, where it finds no list, through the open that creates the
-list for its first line, and the control's judgment reads through one. A publication
+list for its first line, and the control's judgment reads through one. Ahead
+of each directory's line and count the repair opens `failures/ID` again:
+another directory at the name, none, or another `record.json` than the one
+it read ends the start with exit 4. A publication
 renames `failures/ID.tmp` only while that name gives the directory intake
 staged. Where a
 publication ends unsynced and `failures/ID` gives another entry than the
@@ -1411,7 +1419,25 @@ its key the same way while a directory stands at `failures/ID`. A
 directory at `failures/ID` is the key's stored failure only where its
 `record.json` is a whole record of that key: on any other directory at
 that name a failure of the key ends its intake with exit 4, with its
-files kept and no repeat counted, as a start's repair ends on it.
+files kept and no repeat counted, as a start's repair ends on it. A
+repeat of a key whose record's rerun reads `reproduced`, `unreproduced`
+or `diverged` also needs a regular `input` in that directory, the file
+that rerun ran on: without one its intake ends with exit 4 ahead of the
+count, with its files kept. A line of `findings.jsonl` stands for a
+stored failure only where the whole line equals the one its record
+gives, and the repair appends the record's line where none does. A key
+that `fuzz.json` counts and whose directory was moved out of `failures/`
+is stored again at its next failure, under its own key also where the
+key table is full: its count rises by one and the list keeps its one
+line. A start ends with exit 4, ahead of the repair's first line, where
+`fuzz.json` and `failures/` together hold more than 256 keys beside the
+overflow key. The repair and a publication append to the list only while
+it stays within 16 MiB. Where an append would pass that, the run or the
+start ends with exit 4 with the directory published and no line. To go
+on, keep the list as the record, move it out of the root, and start
+again: the repair writes a new list with one line for each directory
+that stands in `failures/` with a whole record. Lines of findings that
+were moved out of `failures/` stay in the list that was moved.
 
 A run goes through these steps:
 
@@ -1616,7 +1642,10 @@ A run goes through these steps:
    failure directories. A root whose `alarm` is set or whose key table is
    full ends here with exit 4.
 2. It files the failure files that the last run started left, as a run
-   killed between a worker's failure and its intake leaves them, then
+   killed between a worker's failure and its intake leaves them, and
+   passes over each directory that `last.refused` of `fuzz.json` names: a
+   `wK` or `merge` whose handoff that run refused, or the whole run where
+   the list holds its number. It then
    takes run number `N`, writes the worker's seeds into `runs/N/seeds/`
    and keeps the last 16 run directories.
 3. It runs the planted control: the `planted` target on the `upload` seed,
@@ -1747,13 +1776,21 @@ where a newer file holds its name. A run holds at most 256 such copies
 at once: an intake that meets a further file with the input's bytes,
 read where it stands in the corpus, ends
 the run with exit 4 with that file in the corpus and the worker's files
-kept, and the next start files them as a repeat. A further file of the
+kept. The next start files them as a repeat, unless this filing stored the
+first failure past the key table, which holds every later start. A further file of the
 input's length with other bytes stays in the corpus and ends nothing. The intake of a merge's
 directory and of a killed run's directories runs with no worker, so it
-settles its copies behind each filing. A file that a killed run left in
-`corpus.intake/` goes back into the corpus under its own name at the
+settles its copies behind each filing. The directory of a file taken
+from `corpus.new/` is named `intake-RUN-N.new`, and the directory of a
+file of `corpus/` that matched the failing input is renamed to
+`intake-RUN-N.filed-DIGEST`, the SHA-256 of that input. What a killed run
+left in `corpus.intake/` is settled by those names at the
 next start, ahead of the corpus count, and at the next intake that
-removes a failing input. Where the corpus holds a file
+removes a failing input: a file of a `.new` directory is removed, as the
+start removes the unadopted merge's directory; a file of a
+`.filed-DIGEST` directory is removed where its bytes still have that
+digest; and every other file goes back into the corpus under its own
+name. Where the corpus holds a file
 of that name, the start or that intake ends the run with exit 4 and both files stay.
 Triage a finding as
 [the simulation guide](../../docs/agents/simulation.md#triage-a-fuzz-finding)
@@ -1772,9 +1809,9 @@ it holds every finding and the missed control's `control/`.
 | --- | --- |
 | 0 | the run ended: at its deadline, by SIGINT or SIGTERM, after 16 failed workers, or at a full key table. `run.json` holds the ending |
 | 1 | the planted control was missed: its worker passed, failed another way, was killed at its 600-second or 64 MiB bound, or its rerun did not reproduce it. `alarm` is set in `fuzz.json` and stays set, and no fuzz worker started. The checks let a known failure through, so a run that found nothing proves nothing until this is explained. Every later run of the root exits 4 before it takes a run number, so `control/` keeps what the missed control left |
-| 2 | refused arguments, a root or archive path with a byte outside `A-Za-z0-9/._=,-`, a root inside the archive, a root that [the host requirements](#host-requirements) refuse, a cgroup root path that is relative, holds a `..` component or holds a non-printable byte, an archive inside the root, an archive that verification rejects, an archived worker that refuses the merge probe, workers whose summed limits reach a limit of the cgroup root or of an ancestor, or a control worker that printed no `inline 8-bit counters` line: the archive's worker has no coverage counters |
+| 2 | refused arguments, a root or archive path with a byte outside `A-Za-z0-9/._=,-`, a root inside the archive, a root that [the host requirements](#host-requirements) refuse, a cgroup root path that is relative, holds a `..` component or holds a non-printable byte, an archive inside the root, an archive that verification rejects, an archive whose revision holds more than 64 bytes, an archived worker that refuses the merge probe, workers whose summed limits reach a limit of the cgroup root or of an ancestor, or a control worker that printed no `inline 8-bit counters` line: the archive's worker has no coverage counters |
 | 3 | another command holds the root or the cgroup root |
-| 4 | a held record: a swap record or corpus directories that step 1 refuses, a corpus past 65,536 files or with an entry that is no regular file, a root whose key table is full, a root whose `alarm` is set, a cgroup root without the cpu, memory and pids controllers, a worker or a worker cgroup that cannot start, a merge probe that cannot run or passes 60 seconds, a failure file of a worker that is no regular file or passes 64 MiB, an artifact directory that is no directory or that left its name during its intake, a symlink at `failures/`, `corpus/`, `corpus.new/`, `corpus.intake/` or a run's directory where intake opens it, a `findings.jsonl` that is no regular file of one link, a `control/` that another entry replaced during the control, a `runs/N` that another entry replaced while a worker or the merge ran, a `failures/ID.tmp` that another entry replaced while its rerun ran, a failure's claim, input or bundle that changed between two of intake's reads, a key whose publication was refused earlier in the run, a file an earlier run left in `corpus.intake/` whose name the corpus holds, a corpus that intake cannot list or read, a merge output that cannot be listed, an archive whose verification fails for another cause or that changed during the run, or a failed write. Inspect before retrying |
+| 4 | a held record: a swap record or corpus directories that step 1 refuses, a corpus past 65,536 files or with an entry that is no regular file, a root whose key table is full, a root whose `alarm` is set, a cgroup root without the cpu, memory and pids controllers, a worker or a worker cgroup that cannot start, a merge probe that cannot run or passes 60 seconds, a failure file of a worker that is no regular file or passes 64 MiB, an artifact directory that is no directory or that left its name during its intake, an artifact directory (`wK`, `merge`, `w` or `rerun`) that is another directory than the one the run created, also where its process exited 0 or a stop ended it, a symlink at `failures/`, `corpus/`, `corpus.new/`, `corpus.intake/` or a run's directory where intake opens it, a `findings.jsonl` that is no regular file of one link, a `control/` that another entry replaced during the control, a `runs/N` that another entry replaced while a worker or the merge ran, a `failures/ID.tmp` that another entry replaced while its rerun ran, a staged input, bundle or claim that changed during its rerun, a failure's claim, input or bundle that changed between two of intake's reads, a directory at `failures/ID` whose `record.json` is no whole record of its key, a directory at `failures/ID` that changed during a start's repair, a repeat or a reproduced control whose stored `input` is gone where its record's rerun ran on it, `fuzz.json` and `failures/` that together hold more than 256 keys beside the overflow key, a `findings.jsonl` that an append would take past 16 MiB, an artifact directory or a `corpus.intake/` with more entries than the scan bound of 65,536, a key whose staging ended with an error or whose publication was refused earlier in the run, while a directory stands at `failures/ID`, a further corpus file with the failing input's bytes while the run holds 256 copies in `corpus.intake/`, a file an earlier run left in `corpus.intake/` whose name the corpus holds, a corpus that intake cannot list or read, a merge output that cannot be listed, an archive whose verification fails for another cause or that changed during the run, or a failed write. Inspect before retrying |
 | 4 | the run would have exited 0 and its standard output could not be written. Standard error holds `campaign: standard output:` and the system's error. A run that ends with another code keeps it and prints that line too. The unit's `Restart=on-success` starts no next run behind it |
 
 ## Run a supervised campaign

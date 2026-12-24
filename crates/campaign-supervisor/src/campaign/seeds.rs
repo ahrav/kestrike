@@ -3105,10 +3105,21 @@ const LINE_BOUND: u64 = 16 * BLOCK_BOUND;
 /// [`crate::store::LIST_WAIT`].
 /// `suspects` returns an error if `suspects.jsonl` resolves to a file
 /// other than the one the reader locked.
+/// `suspects` returns [`Error::Held`] if the list holds fewer than `from`
+/// lines.
 pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize), Error> {
     let path = root.join("suspects.jsonl");
-    let Some(file) = crate::store::opened_host(&path)? else {
-        return Ok((Vec::new(), 0));
+    let fewer = |lines: usize| {
+        Error::Held(format!(
+            "suspects.jsonl holds {lines} lines, fewer than the {from} a confirmation counted"
+        ))
+    };
+    let held_root = crate::store::HeldDir::open(root).map_err(held)?;
+    let Some(file) = held_root.opened(std::ffi::OsStr::new("suspects.jsonl"))? else {
+        return match from {
+            0 => Ok((Vec::new(), 0)),
+            _ => Err(fewer(0)),
+        };
     };
     let end = file
         .settled(crate::store::LIST_WAIT, &path, LINE_BOUND)
@@ -3172,6 +3183,9 @@ pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize)
             "suspects.jsonl lost bytes below the end its read measured: {scanned} of {end} \
              bytes are whole lines"
         )));
+    }
+    if lines < from {
+        return Err(fewer(lines));
     }
     Ok((suspects, lines))
 }

@@ -150,6 +150,23 @@ pub(super) fn awaited(paths: &[PathBuf], stop: &OnceLock<&'static str>) {
 }
 
 #[test]
+fn a_start_refuses_an_archive_whose_revision_passes_the_bound_of_a_finding_s_record() {
+    let _processes = processes();
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let mut worker = worker(&case, "worker.sh", PASSING, COPYING);
+    let locked = claim(&plan.root).unwrap();
+    for (length, admitted) in [(64, true), (65, false)] {
+        worker.provenance.revision = Text::new(&"a".repeat(length)).unwrap();
+        let number = opened(&plan, &worker, PEN, &locked).map(|session| session.number);
+        match admitted {
+            true => assert_eq!(number.unwrap(), 0),
+            false => assert!(matches!(number, Err(Error::Rejected(_))), "{number:?}"),
+        }
+    }
+}
+
+#[test]
 fn a_start_reads_the_record_of_the_directory_its_claim_holds() {
     let _processes = processes();
     let case = Case::new();
@@ -1058,6 +1075,7 @@ fn a_killed_runs_number_is_not_taken_again() {
     let last = Last {
         run: 1,
         build: build(),
+        refused: Vec::new(),
     };
     assert_eq!((stored.next, stored.last), (2, Some(last)));
 }
@@ -1104,12 +1122,28 @@ fn an_unreadable_record_holds_the_start_and_stays() {
     std::fs::write(&path, &padded).unwrap();
     assert!(status(&plan.root).unwrap().is_some());
     padded.push(b' ');
+    let refusing = |build: String, refused: &str| {
+        let last = format!(r#"{{"run": 0, "build": "{build}", "refused": [{refused}]}}"#);
+        format!(r#"{{"next": 1, "failed_merges": 0, "last": {last}}}"#).into_bytes()
+    };
+    let last = |build: String| refusing(build, "");
+    for refused in ["", r#""w0", "merge", "0""#] {
+        std::fs::write(&path, refusing("b".repeat(64), refused)).unwrap();
+        assert!(status(&plan.root).unwrap().is_some(), "{refused}");
+    }
     let expected = |found: &Result<u64, Error>, oversized: bool| match found {
         Err(Error::Unreadable(crate::store::Unreadable::Oversize)) => oversized,
         Err(Error::Held(_)) => !oversized,
         _ => false,
     };
-    for (bytes, oversized) in [(b"{\"next\": -1}".to_vec(), false), (padded, true)] {
+    for (bytes, oversized) in [
+        (b"{\"next\": -1}".to_vec(), false),
+        (last("b".repeat(63)), false),
+        (refusing("b".repeat(64), r#""w00""#), false),
+        (refusing("b".repeat(64), r#""1""#), false),
+        (refusing("b".repeat(64), r#""merge", "merge""#), false),
+        (padded, true),
+    ] {
         std::fs::write(&path, &bytes).unwrap();
         let refused = started(&plan, &worker, PEN, &locked).map(|session| session.number);
         assert!(expected(&refused, oversized), "{refused:?}");
