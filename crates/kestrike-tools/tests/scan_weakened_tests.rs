@@ -3821,3 +3821,35 @@ fn a_path_listed_twice_with_two_modes_exits_two_where_a_listing_names_it() {
     assert_eq!(run.outcome(), (Some(0), ""), "{}", run.stderr);
     assert_eq!(run.stderr, "");
 }
+
+const LANDED_SOURCE: &str = "crates/kestrike/src/failover/rollout_tests/landed.rs";
+
+fn tables(table: u32, landed: u32) -> String {
+    format!(
+        "const LANDED: &[Row] = &[\n    (\"Link\", ({landed}, {landed}), ({landed}, {landed})),\n];\n\n\
+         const TABLE: &[Row] = &[\n    (\"Link\", ({table}, {table}), ({table}, {table})),\n];\n"
+    )
+}
+
+#[test]
+fn a_landed_table_other_than_the_table_ahead_of_the_last_change_exits_two_from_every_base() {
+    let repo = Repo::new("landed-table");
+    let first = repo.change(&[(LANDED_SOURCE, &tables(3, 2))]);
+    let second = repo.change(&[(LANDED_SOURCE, &tables(4, 3))]);
+    let third = repo.change(&[(LANDED_SOURCE, &tables(5, 4))]);
+    for base in [&repo.base, &first, &second] {
+        let run = repo.scan(&["--base", base, "--head", &third]);
+        assert_eq!(run.outcome(), (Some(0), ""), "{base}: {}", run.stderr);
+    }
+    let stale = repo.change(&[(LANDED_SOURCE, &tables(6, 4))]);
+    let line = format!(
+        "{LANDED_SOURCE} at {}: LANDED differs from each TABLE ahead of {}, the last change of TABLE; the \
+         TABLE of {}: LANDED lacks (\"Link\", (5, 5), (5, 5)), LANDED holds (\"Link\", (4, 4), (4, 4))",
+        &stale[..12],
+        &stale[..12],
+        &third[..12]
+    );
+    for base in [&repo.base, &first, &third] {
+        repo.refused(base, &stale, &line);
+    }
+}

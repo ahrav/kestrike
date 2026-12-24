@@ -6110,6 +6110,58 @@ One line clears every finding of that class in that file. The scanner's other
 findings print and never block. A pushed ref with no comparison base prints
 that its scan was skipped; CI still scans the pull request.
 
+### The landed format table
+
+`crates/kestrike/src/failover/rollout_tests/landed.rs` declares two tables of
+rows. `TABLE` is the build's format table: a case of that file compares it
+with `FormatSet::current()`, so a change of a format version changes `TABLE`
+in the same commit. `LANDED` is the table that the rollout cases judge beside
+this build. A commit that changes `TABLE` writes into `LANDED` the rows that
+`TABLE` held in the commit's parent.
+
+The weakened-test scan holds the head of each range it scans to that rule: in
+the hook, in the `Weakened-test scan` step and in a run by hand,
+`bash scripts/tool.sh scan-weakened-tests --base origin/main`. The rule reads
+the head's own history and names no base, so one head gets one verdict from
+every base. The scan walks back from the head. From a commit it steps to the
+commit's first parent whose `TABLE` equals the commit's own, so it passes over
+a merge that carries one parent's table forward and over a commit that changes
+other text of the file. The walk ends at the last change, the first commit
+whose `TABLE` differs from the `TABLE` of each parent, and `LANDED` at the head
+equals the `TABLE` of a parent of that commit. A branch that moves the table in
+two commits therefore holds, at its second move, the table of its first move.
+Where the last change is a merge whose `TABLE` differs from each parent's, as
+the merge of two branches that each moved another family is, `LANDED` equals
+the `TABLE` of either parent: the history does not say which parent landed, so
+the writer takes the table of the branch the change lands on and the reviewer
+reads that choice.
+
+Two tables are equal when they name the same families and give each family the
+same four bounds as numbers, whatever the order of their rows: `u32::MAX`
+equals `4294967295`.
+
+The scan compares nothing and passes where the head holds no file at that
+path, where the file declares no `TABLE`, as at a tip older than the table,
+and where no parent of the last change declares one, as at the commit that
+first wrote it. It refuses, exit 2, with a line that names the file and the
+head:
+
+- a `LANDED` that equals the `TABLE` of no parent of the last change, with the
+  rows `LANDED` lacks and the rows it holds beside them, parent by parent;
+- a file that declares `TABLE` and no `LANDED`;
+- a table, at the head or at a commit of the walk, declared in another form
+  than `const NAME: &[Row] = &[("Family", (a, b), (c, d)), ..];` with each
+  bound a decimal `u32` or `u32::MAX`, a name declared twice, and a family
+  named twice. The scan reads a declaration in code alone, so the text of a
+  comment or of a literal declares no table;
+- an entry at the path that is no regular file, at the head or at a commit of
+  the walk, by the rule the scan holds each path it reads to;
+- a walk that a shallow clone ends ahead of the last change, which the whole
+  history cures.
+
+Each of these exits before the acknowledgements are read, so no `Weakens-Test`
+line clears it. A range whose head holds no commit of its own judges no table.
+
 ## Lane evidence and flaky tests
 
 Reviewers and authors apply these rules to CI results;

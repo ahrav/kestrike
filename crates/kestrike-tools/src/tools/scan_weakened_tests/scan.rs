@@ -353,6 +353,7 @@ fn scan(environ: &Environ, base: &OsStr, head: &OsStr) -> Result<Option<Scan>, F
         )));
     };
     let found = findings(environ, &fork, &head)?;
+    super::landed::held(environ, &head)?;
     let mut keys: Vec<String> = Vec::new();
     for key in found
         .iter()
