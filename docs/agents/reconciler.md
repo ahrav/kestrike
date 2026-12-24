@@ -1872,7 +1872,9 @@ What a failure of the name service or of the path reads as:
   - `lookup`: the lookup of the name. `TimedOut`: it had no answer
     inside the call's second. `Uncategorized`: the name did not resolve,
     by a missing resolver file, an unreachable name server or a negative
-    answer.
+    answer. `WouldBlock`: the lookup did not start, since the unit's task
+    limit let no lookup thread start or lookups that had not returned
+    held the client's four lookup threads.
   - `connect`: the TCP connect to a resolved address. `TimedOut`,
     `ConnectionRefused` and `NetworkUnreachable` name the connect's own
     end.
@@ -1889,7 +1891,8 @@ What a failure of the name service or of the path reads as:
     endpoint. `bad-certificate`: it fails another check.
   - `alert-<code>`: the peer ended the handshake with the fatal alert of
     that code in the TLS alert registry. 40, `handshake_failure`, is a
-    peer that shares no cipher suite with the run.
+    peer that accepted no set of the parameters the run offered, as one
+    that shares no cipher suite with it.
 
   A line with `stage: Connect` and no `step` names no part of the setup:
   the call ended before its lookup, or at a setup error that carries no
