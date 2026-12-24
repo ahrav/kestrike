@@ -344,7 +344,10 @@ For the shard of each role, the named host:
    Behind a takeover, read the named standby's last accepted report for the entry its waiting process
    seals: an entry for the shard and its active volume whose `entries.phase` reads `standby`, with no
    `entries.serving`, in a report sealed since the takeover. Its `entries.tenure` reads null, or, where
-   `entries.recovery.kind` reads `takeover`, the tenure which that takeover aimed at. The role alone does not
+   `entries.recovery.kind` reads `takeover`, the tenure which that takeover aimed at. An entry that reads
+   `entries.role` `unrecorded` beside `entries.recovery.check` `local` is no such entry: its process waits, and its
+   takeover would refuse the host-local record
+   ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)). The role alone does not
    tell a waiting process from a deposed owner's last entry, which can carry the role `standby` too;
    a host whose last three accepted reports of one boot each read `health` `unhealthy` is counted for no shard,
    and takes no step of an enrollment it holds, until a report of it reads `healthy`, holds no `health` or comes
