@@ -129,14 +129,10 @@ SUMMARY_RECORD=(
   tlc:report.json
   quint:report.json
 )
-summary_record() {
-  local row
-  RECORD=
-  for row in "${SUMMARY_RECORD[@]}"; do
-    [ "${row%%:*}" != "$1" ] || RECORD=${row#*:}
-  done
-}
-summary_record "${1:-}"
+for RECORD in "${SUMMARY_RECORD[@]}" ''; do
+  [ "${RECORD%%:*}" != "${1:-}" ] || break
+done
+RECORD=${RECORD#*:}
 # The summary and toolchain steps of a lane's job share the lane's EVIDENCE and its guard against a linked or `..`
 # path. The guard runs before the default summary path and `mkdir -p`. `%q` keeps the refusal on one line.
 guarded=
@@ -3424,7 +3420,10 @@ case "${1:-}" in
   plants-due) plants_due "${2:-}" ;;
   tag-compare-x86-64 | tag-compare-aarch64) tag_compare "$1" ;;
   summary)
-    summary_record "${2:-}"
+    for RECORD in "${SUMMARY_RECORD[@]}" ''; do
+      [ "${RECORD%%:*}" != "${2:-}" ] || break
+    done
+    RECORD=${RECORD#*:}
     case "${RECORD:+$2}" in
       genmc | kani | tlc) report "$2" "${3:?usage: rust-lane.sh summary $2 PROFILE}" ;;
       loom) report loom "${3:?usage: rust-lane.sh summary loom MODULE}" ;;
