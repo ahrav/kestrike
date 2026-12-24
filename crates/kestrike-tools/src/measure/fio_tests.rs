@@ -2059,8 +2059,10 @@ fn a_write_rate_job_in_its_first_pass_holds_its_syncs_to_its_writes_or_one_fewer
 fn a_job_that_holds_a_rate_option_of_fio_takes_sync_dsync_and_one_with_none_takes_fsync() {
     let dsync = vec![("sync", "dsync".to_owned())];
     for key in ["rate", "rate_iops", "rate_min", "ratemin", "rate_iops_min"] {
-        let options = [("rw", "write".to_owned()), (key, "1".to_owned())];
-        assert_eq!(flushed(&options), dsync, "{key}");
+        for value in ["0", "1", "529502208"] {
+            let options = [("rw", "write".to_owned()), (key, value.to_owned())];
+            assert_eq!(flushed(&options), dsync, "{key}={value}");
+        }
     }
     let unrated = [("rw", "write".to_owned()), ("iodepth", "1".to_owned())];
     let fsync = vec![("fsync", "1".to_owned()), ("end_fsync", "1".to_owned())];
