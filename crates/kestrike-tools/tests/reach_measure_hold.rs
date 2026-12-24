@@ -39,6 +39,10 @@ const _: () = assert!(PROMPT.as_nanos() < REAP.as_nanos());
 
 const WALK: Duration = Duration::from_secs(10);
 
+const STEP: Duration = Duration::from_millis(10);
+
+const STOPS: u32 = 100_000;
+
 const LOOK: Duration = Duration::from_millis(10);
 
 const HELD: Duration = Duration::from_millis(300);
@@ -1929,7 +1933,9 @@ impl Traced {
         }
         let began = Instant::now();
         let mut signal = 0;
-        while began.elapsed() < bound {
+        let mut stops = 0;
+        while stops < STOPS && began.elapsed() < bound + STEP * stops {
+            stops += 1;
             let passed = usize::try_from(signal).unwrap_or_default() as *mut libc::c_void;
             // SAFETY: `PTRACE_SYSCALL` ignores `addr` and reads `data` as a signal number.
             if unsafe { libc::ptrace(libc::PTRACE_SYSCALL, self.0, none, passed) } != 0 {
@@ -1937,7 +1943,7 @@ impl Traced {
             }
             let mut status = 0;
             let mut read = 0;
-            while read == 0 && began.elapsed() < bound {
+            while read == 0 && began.elapsed() < bound + STEP * stops {
                 // SAFETY: `waitpid` writes one `c_int` into `status`, which outlives the call.
                 read =
                     unsafe { libc::waitpid(self.0, &raw mut status, libc::__WALL | libc::WNOHANG) };
