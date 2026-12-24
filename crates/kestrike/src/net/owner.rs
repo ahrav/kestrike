@@ -2117,7 +2117,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         );
         // Runs opened during PUT progress can submit in the same turn while payload allowance remains.
         self.volume.flush_writes();
-        if self.volume.take_write_refused() {
+        // The refusal mark accumulates across flushes. `fail_refused` handles marked refusals after the turn's final flush and before its send round.
+        if self.volume.take_refusal_saved() {
             self.put
                 .fail_refused(&mut self.requests, &mut self.serve, &self.volume, now_us);
         }

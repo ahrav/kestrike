@@ -1266,7 +1266,7 @@ fn a_flush_marks_the_volume_once_for_a_saved_refusal_and_not_for_a_run_a_full_qu
     let (_, set) = &sets[0];
     assert_eq!(last_unit(&mut volume, &arena, *set, 0, 4), Ok(()));
     assert_eq!(volume.open_runs.len(), 1, "premise: the tail joins a run");
-    assert!(!volume.take_write_refused(), "a join saves no refusal");
+    assert!(!volume.take_refusal_saved(), "a join saves no refusal");
     control.refuse_next(SubmitRefusal {
         reason: RefusalReason::QueueFull,
         code: None,
@@ -1280,7 +1280,7 @@ fn a_flush_marks_the_volume_once_for_a_saved_refusal_and_not_for_a_run_a_full_qu
     );
     assert_eq!(volume.open_runs.len(), 1, "premise: the run stays");
     assert!(
-        !volume.take_write_refused(),
+        !volume.take_refusal_saved(),
         "a run a full queue sends back saves no refusal"
     );
     let refusal = SubmitRefusal {
@@ -1295,17 +1295,17 @@ fn a_flush_marks_the_volume_once_for_a_saved_refusal_and_not_for_a_run_a_full_qu
     );
     volume.begin_write_turn(1);
     assert!(
-        volume.take_write_refused(),
+        volume.take_refusal_saved(),
         "the flush that write_at runs marks the refusal it saved, and an owner turn that starts ahead of the take leaves the mark"
     );
-    assert!(!volume.take_write_refused(), "the take clears the mark");
+    assert!(!volume.take_refusal_saved(), "the take clears the mark");
     assert_eq!(
         segment(&mut volume, &arena, *set, 0, 4),
         Err(Refusal::Device(refusal)),
         "premise: a retried header takes the saved refusal"
     );
     assert!(
-        !volume.take_write_refused(),
+        !volume.take_refusal_saved(),
         "a segment that takes a saved refusal saves none"
     );
 }
@@ -2784,7 +2784,7 @@ fn a_serving_clock_that_unwinds_in_the_flush_behind_put_progress_leaves_the_volu
             "unwinds {unwinds}: the flush that returns submits the run"
         );
         assert!(
-            !volume.take_write_refused(),
+            !volume.take_refusal_saved(),
             "unwinds {unwinds}: the first flush saved no refusal, whether it unwound or submitted the run"
         );
         let mut out = Vec::with_capacity(8);
@@ -2818,7 +2818,7 @@ fn a_serving_clock_that_unwinds_in_the_flush_behind_put_progress_leaves_the_volu
             }
         }
         assert_eq!(
-            volume.take_write_refused(),
+            volume.take_refusal_saved(),
             unwinds,
             "unwinds {unwinds}, flush first {flush_first}: the call behind an unwound flush marks the refusal it saved, and the call behind a flush that submitted its run saves none"
         );
@@ -2830,7 +2830,7 @@ fn a_serving_clock_that_unwinds_in_the_flush_behind_put_progress_leaves_the_volu
             "unwinds {unwinds}, flush first {flush_first}: no later call submits the run"
         );
         assert!(
-            !volume.take_write_refused(),
+            !volume.take_refusal_saved(),
             "unwinds {unwinds}, flush first {flush_first}: no later call saves a second refusal"
         );
         close_to_the_proven_stop(
