@@ -554,6 +554,30 @@ mod init {
         }
     }
 
+    /// `/proc/self/root` names the process's root, so the path reaches the configuration file through links of
+    /// procfs. `init` and `run` load by the walk, which refuses such a link by name, ahead of the state
+    /// directory's creation.
+    #[test]
+    fn init_and_run_refuse_a_configuration_path_through_a_link_of_procfs_with_exit_2() {
+        let scratch = Scratch::new("procfs");
+        let config = scratch.config(|_| {});
+        let through = Path::new("/proc/self/root").join(config.strip_prefix("/").unwrap());
+        assert_eq!(fs::read(&through).unwrap(), fs::read(&config).unwrap());
+        let line = format!(
+            "kestrike-reconciler: {}: configuration file: the path passes a symbolic link of procfs, which can \
+             name an object and no path\n",
+            through.display()
+        );
+        for name in ["init", "run"] {
+            let output = command(name, &through);
+            assert_eq!(output.status.code(), Some(2), "{name}");
+            assert!(output.stdout.is_empty(), "{name}: {output:?}");
+            assert_eq!(stderr(&output), line, "{name}");
+            let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
+            assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{name}");
+        }
+    }
+
     #[test]
     fn init_and_run_refuse_an_input_file_inside_the_state_directory_with_exit_2() {
         let scratch = Scratch::new("aliased");

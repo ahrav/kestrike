@@ -138,25 +138,41 @@ fn steps(path: &[u8]) -> io::Result<Vec<Step>> {
     Ok(steps)
 }
 
-/// An `O_PATH` descriptor of the entry `name` in the directory `at` holds, opened with `flags` beside.
-fn opened(at: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+/// [`opened`] repeats an open that a signal interrupts this many times and answers `Interrupted` at the next.
+const OPEN_RETRIES: u32 = 8;
+
+/// An `O_PATH` descriptor of `path`, opened with `flags` beside: the entry of that name in the directory `at`
+/// holds, or with no directory the file an absolute `path` resolves to. The open is a direct `openat`, so
+/// `O_PATH` reaches the kernel under every C library. The standard library's open clears the bits of `O_ACCMODE`
+/// from its custom flags, and the `O_ACCMODE` of musl holds the bit of `O_PATH`: its open would there be one
+/// for reading, which waits at a FIFO with no writer ahead of the check of the file's type.
+fn opened(at: Option<&File>, path: &CStr, flags: libc::c_int) -> io::Result<File> {
+    let at = at.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
     let flags = libc::O_PATH | libc::O_CLOEXEC | flags;
-    // SAFETY: `at` is an open descriptor for the call, and `name` is NUL-terminated and outlives it.
-    let descriptor = unsafe { libc::openat(at.as_raw_fd(), name.as_ptr(), flags) };
-    if descriptor < 0 {
-        return Err(io::Error::last_os_error());
+    let mut interrupted = 0;
+    loop {
+        // SAFETY: `at` is `AT_FDCWD` or a descriptor that its borrow keeps open for the call, and `path` is
+        // NUL-terminated and outlives it. The flags create no entry, so `openat` reads no mode.
+        let descriptor = unsafe { libc::openat(at, path.as_ptr(), flags) };
+        if descriptor >= 0 {
+            // SAFETY: `openat` returned `descriptor` as a new descriptor that no other value owns.
+            return Ok(unsafe { File::from_raw_fd(descriptor) });
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted || interrupted == OPEN_RETRIES {
+            return Err(error);
+        }
+        interrupted += 1;
     }
-    // SAFETY: `openat` returned `descriptor` as a new descriptor that no other value owns.
-    Ok(unsafe { File::from_raw_fd(descriptor) })
 }
 
 /// The entry `name` of the directory `at` holds, a symbolic link as the link itself. The first open asks for a
 /// directory, so the kernel mounts an automount point that stands at the name, as it does at each name but the
 /// last of a longer path; an entry that is no directory answers `ENOTDIR` there and is opened as it stands.
 fn entry(at: &File, name: &CStr) -> io::Result<File> {
-    match opened(at, name, libc::O_NOFOLLOW | libc::O_DIRECTORY) {
+    match opened(Some(at), name, libc::O_NOFOLLOW | libc::O_DIRECTORY) {
         Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
-            opened(at, name, libc::O_NOFOLLOW)
+            opened(Some(at), name, libc::O_NOFOLLOW)
         }
         entry => entry,
     }
@@ -192,10 +208,7 @@ fn target(link: &File) -> io::Result<Vec<u8>> {
 }
 
 fn root() -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-        .open("/")
+    opened(None, c"/", libc::O_DIRECTORY)
 }
 
 /// `passed` returns each directory in which the resolution of the absolute `path` looks a name up, the
@@ -229,7 +242,7 @@ fn walked(path: &Path) -> Result<(Vec<Passed>, File), FileError> {
     while let Some(step) = rest.pop() {
         let name = match step {
             Step::Dots(dots) => {
-                at = opened(&at, dots, libc::O_DIRECTORY).map_err(failed)?;
+                at = opened(Some(&at), dots, libc::O_DIRECTORY).map_err(failed)?;
                 continue;
             }
             Step::Name(name) => name,
@@ -295,11 +308,9 @@ pub fn read(path: &Path, limit: u64, access: Access) -> Result<Vec<u8>, FileErro
     if !path.is_absolute() {
         return Err(FileError::Relative);
     }
-    let pin = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH)
-        .open(path)
-        .map_err(FileError::Io)?;
+    let named = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| FileError::Io(io::ErrorKind::InvalidInput.into()))?;
+    let pin = opened(None, &named, 0).map_err(FileError::Io)?;
     checked(&pin, access)?;
     bytes(&pin, limit)
 }
