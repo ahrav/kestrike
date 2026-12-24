@@ -13636,18 +13636,19 @@ fn fill_and_check_as_the_successor_of_a_former_peer_write_and_read_above_its_ver
 
 const MATRIX_PARENT_STEP: &str = "state/../state";
 
-fn matrix_socket_room(root: &Path) -> Result<(), String> {
-    let socket = root.join(MATRIX_PARENT_STEP).join(SOCKET);
+fn socket_room(root: &Path, step: &str) -> Result<(), String> {
+    let socket = root.join(step).join(SOCKET);
     std::os::unix::net::SocketAddr::from_pathname(&socket)
         .map(drop)
         .map_err(|why| format!("owner socket {}: {why}", socket.display()))
 }
 
+fn matrix_socket_room(root: &Path) -> Result<(), String> {
+    socket_room(root, MATRIX_PARENT_STEP)
+}
+
 fn state_socket_room(root: &Path) -> Result<(), String> {
-    let socket = root.join("state").join(SOCKET);
-    std::os::unix::net::SocketAddr::from_pathname(&socket)
-        .map(drop)
-        .map_err(|why| format!("state socket {}: {why}", socket.display()))
+    socket_room(root, "state")
 }
 
 fn scratch_admitted(root: &Path) -> Result<(), String> {
@@ -13663,7 +13664,11 @@ fn chained(root: &Path) -> Result<(), String> {
 }
 
 pub(super) fn private_scratch() -> Scratch {
-    let temporary = match admitted(Scratch::new()) {
+    private_scratch_from(Scratch::new())
+}
+
+fn private_scratch_from(candidate: Scratch) -> Scratch {
+    let temporary = match admitted(candidate) {
         Ok(scratch) => return scratch,
         Err(why) => why,
     };
@@ -13750,12 +13755,14 @@ fn home_base_by(
 
 pub(super) fn state_scratch() -> Scratch {
     let scratch = Scratch::new();
-    let text = scratch.path().to_str().is_some();
-    let room = text && state_socket_room(scratch.path()).is_ok();
-    match room && chained(scratch.path()).is_ok() {
+    match plain_root_kept(scratch.path()) {
         true => scratch,
-        false => private_scratch(),
+        false => private_scratch_from(scratch),
     }
+}
+
+fn plain_root_kept(root: &Path) -> bool {
+    state_socket_room(root).is_ok() && chained(root).is_ok()
 }
 
 fn admitted(candidate: Scratch) -> Result<Scratch, String> {
@@ -13791,28 +13798,76 @@ fn deep(base: &Path) -> std::path::PathBuf {
     padded(base, DEEP)
 }
 
-/// `padded` appends a nonempty name. The result is the longer of `length` bytes and the byte length of
-/// `base.join("t")`.
+/// Each name that `padded` appends has at most `PADDED_NAME` bytes.
+const PADDED_NAME: usize = 16;
+
+/// `padded` appends at least one nonempty name. The result has `length` bytes, or the byte length of
+/// `base.join("t")` when that is longer.
 fn padded(base: &Path, length: usize) -> std::path::PathBuf {
-    let joined = base.join("t").as_os_str().len();
-    base.join("t".repeat(1 + length.saturating_sub(joined)))
+    let mut path = base.join("t");
+    while path.as_os_str().len() < length {
+        let short = length - path.as_os_str().len();
+        let name = path.file_name().map_or(0, |name| name.len());
+        match name < PADDED_NAME - 1 || short == 1 {
+            true => path.as_mut_os_string().push("t"),
+            false => path.push("t"),
+        }
+    }
+    path
+}
+
+fn made_private(base: &Path, below: &Path) {
+    let mut level = base.to_owned();
+    for name in below.strip_prefix(base).unwrap() {
+        level.push(name);
+        super::owner_tests::private(&level);
+    }
 }
 
 #[test]
-fn deep_adds_the_bytes_the_state_socket_s_limit_needs_and_one_at_least() {
+fn deep_adds_the_bytes_the_state_socket_s_limit_needs_in_short_names_and_one_name_at_least() {
     let long = Path::new("/").join("b".repeat(4000));
     for (base, added) in [
         (Path::new("/"), DEEP - 1),
-        (Path::new("/a"), DEEP - 3),
-        (long.as_path(), 1),
+        (Path::new("/a"), DEEP - 2),
+        (long.as_path(), 2),
     ] {
         let deep = deep(base);
-        assert_eq!(deep.parent(), Some(base), "{}", base.display());
-        let name = deep.file_name().unwrap().len();
-        assert_eq!(name, added, "{}", base.display());
+        let names: Vec<usize> = (deep.strip_prefix(base).unwrap().iter())
+            .map(|name| name.len())
+            .collect();
+        let bytes = deep.as_os_str().len() - base.as_os_str().len();
+        assert_eq!(bytes, added, "{}", base.display());
+        let short = names.iter().all(|name| (1..=PADDED_NAME).contains(name));
+        assert!(short, "{}: {names:?}", base.display());
         let roomless = state_socket_room(&rooted(&deep, NARROWEST)).is_err();
         assert!(roomless, "{}", base.display());
     }
+}
+
+#[test]
+fn a_plain_root_is_kept_only_where_its_path_is_text_and_its_state_socket_fits() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = private_scratch();
+    let text = scratch.path().join("text");
+    super::owner_tests::private(&text);
+    assert!(plain_root_kept(&text), "premise: a text root is kept");
+    let long = deep(&text);
+    assert!(chained(&text).is_ok() && !plain_root_kept(&rooted(&long, NARROWEST)));
+    let bytes = scratch
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"byte\xff"));
+    if let Err(error) = std::fs::create_dir(&bytes) {
+        eprintln!("skipped: a root outside UTF-8: its directory: {error}");
+        return;
+    }
+    std::fs::set_permissions(&bytes, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(state_socket_room(&bytes), Ok(()), "premise");
+    assert!(!plain_root_kept(&bytes), "a root outside UTF-8 goes on");
+    let other = private_scratch_from(Scratch::under(&bytes));
+    assert_ne!(other.path().parent(), Some(bytes.as_path()));
+    let none = Vec::<std::ffi::OsString>::new();
+    assert_eq!(listed(&bytes), none, "the refused candidate is gone");
 }
 
 /// `root_widths` returns the shortest and the longest root name length that `Scratch::under` makes in this build.
@@ -14019,7 +14074,7 @@ fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_dire
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let long = padded(scratch.path(), ROOMLESS);
-    super::owner_tests::private(&long);
+    made_private(scratch.path(), &long);
     let entry = rooted(&long, NARROWEST).join("x");
     let premise = std::os::unix::net::SocketAddr::from_pathname(&entry).is_err();
     assert!(premise, "premise: {} leaves room", long.display());
@@ -16475,7 +16530,7 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
     );
     let scratch = Scratch::new();
     let long = deep(scratch.path());
-    super::owner_tests::private(&long);
+    made_private(scratch.path(), &long);
     let premise = "premise: no root under the long TMPDIR has room";
     assert!(
         roomless(&long) && stateless(&long),
@@ -16510,7 +16565,7 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
     }
     let staged = Scratch::under(beside);
     let staging = deep(staged.path());
-    super::owner_tests::private(&staging);
+    made_private(staged.path(), &staging);
     assert!(roomless(&staging), "premise: {}", staging.display());
     let linked = staging.join("kestrike");
     let linked = std::fs::hard_link(&executable, &linked).map(|()| linked);
