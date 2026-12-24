@@ -280,6 +280,11 @@ pub fn is_child(id: &str) -> bool {
     std::env::var_os(MARKER).is_some_and(|marker| marker == id)
 }
 
+/// Descendants that inherit `MARKER` observe `marked() == true` for any inherited value.
+pub fn marked() -> bool {
+    std::env::var_os(MARKER).is_some()
+}
+
 /// Writes one report line for the supervising parent and flushes it, so the
 /// parent sees it before the child stalls or dies.
 pub fn report(line: &str) {

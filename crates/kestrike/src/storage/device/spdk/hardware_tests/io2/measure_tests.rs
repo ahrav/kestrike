@@ -2380,8 +2380,7 @@ fn the_targets_file_is_read_bounded_and_as_a_regular_file() {
         refused
     );
     let pipe = dir.path().join("pipe");
-    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
-    assert!(made.is_ok_and(|status| status.success()), "premise: a pipe");
+    crate::bind::fixture::make_fifo(&pipe);
     assert_eq!(targets_read(&pipe).err().map(|error| error.kind()), refused);
     let unread = Inputs {
         targets: Some(pipe),

@@ -75,9 +75,9 @@ fn the_tool_envelope_is_one_mib_streams_thirty_seconds_and_a_five_second_reap() 
 /// until it executes and a lock another test holds would stay locked by it.
 fn spawn_sh_quiet(script: &str) -> Child {
     let quiet = super::fixture::spawn_quiet();
-    let child = spawn_sh(script);
+    let child = sh(script).spawn();
     drop(quiet);
-    child
+    child.expect("spawn sh")
 }
 
 /// A read of the tool's standard output that fails with an error no retry
@@ -282,13 +282,18 @@ pub(crate) fn spawn_released_at_exit(script: &str) -> Child {
 }
 
 pub(crate) fn spawn_sh(script: &str) -> Child {
-    Command::new("sh")
+    crate::exact_child::child_only();
+    sh(script).spawn().expect("spawn sh")
+}
+
+fn sh(script: &str) -> Command {
+    let mut command = Command::new("sh");
+    command
         .args(["-c", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn sh")
+        .stderr(Stdio::piped());
+    command
 }
 
 /// A missing `/proc/{pid}` entry shows the kernel released the process.
@@ -1761,6 +1766,7 @@ fn await_state(pid: u32, name: Option<&str>, state: char) {
 
 fn spawn_traced(script: &str) -> Child {
     use std::os::unix::process::CommandExt;
+    crate::exact_child::child_only();
     let mut command = Command::new("sh");
     command
         .args(["-c", script])

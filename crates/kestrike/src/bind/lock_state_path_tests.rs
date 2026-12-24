@@ -255,6 +255,7 @@ impl Sleeper {
     /// `forked` returns `None` if PID conversion, pipe creation, `sigchld`, `fork`, or the readiness read
     /// fails.
     fn forked() -> Option<Self> {
+        crate::exact_child::child_only();
         let parent = libc::pid_t::try_from(std::process::id()).ok()?;
         let (mut ready, set) = io::pipe().ok()?;
         let earlier = sigchld(Some(&disposition(libc::SIG_DFL))).ok()?;

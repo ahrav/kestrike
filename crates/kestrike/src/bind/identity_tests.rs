@@ -1207,6 +1207,7 @@ fn threads_that_share_one_table_report_each_device_once() {
 /// descriptors, so no lock file of a concurrent test stays locked through
 /// it.
 fn unshare_files() -> bool {
+    crate::exact_child::child_only();
     // SAFETY: `unshare` takes no memory arguments.
     unsafe { libc::unshare(libc::CLONE_FILES) == 0 }
 }

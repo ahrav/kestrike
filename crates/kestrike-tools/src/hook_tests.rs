@@ -919,25 +919,27 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
         "crates/kestrike/src/restart/own.rs",
         "crates/kestrike/src/restart/token.rs",
     ] {
-        assert_eq!(
-            selected(&[path], Some(&none), Some(&none)),
-            [
-                Check::LinksSelfTest,
-                Check::Judges,
-                Check::Gameday,
-                Check::HostStop,
-                Check::TlaCheck
-            ],
-            "{path}"
-        );
+        let scanned = path.starts_with("crates/kestrike/src/");
+        let scan = scanned.then_some(Check::CellStarts);
+        let mut held = vec![
+            Check::LinksSelfTest,
+            Check::Judges,
+            Check::Gameday,
+            Check::HostStop,
+            Check::TlaCheck,
+        ];
+        held.extend(scan);
+        assert_eq!(selected(&[path], Some(&none), Some(&none)), held, "{path}");
+        let mut lacking = vec![
+            Check::LinksSelfTest,
+            Check::Judges,
+            Check::HostStop,
+            Check::TlaCheck,
+        ];
+        lacking.extend(scan);
         assert_eq!(
             checks_for(&[path], Some(&none), Some(&none), false, false, unheld),
-            [
-                Check::LinksSelfTest,
-                Check::Judges,
-                Check::HostStop,
-                Check::TlaCheck
-            ],
+            lacking,
             "{path}"
         );
     }

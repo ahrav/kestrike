@@ -571,17 +571,14 @@ pub(super) fn suite_input(path: &str) -> bool {
 
 const CELL_STARTS_OWN: [&str; 1] = ["crates/kestrike-tools/tests/cell_start_scan/"];
 
-const CELL_STARTS_SOURCES: [&str; 1] =
-    ["crates/kestrike/src/storage/device/spdk/hardware_tests/cell/"];
-
-const CELL_STARTS_SPAWNER: &str = "crates/kestrike/src/exact_child.rs";
+const CELL_STARTS_SOURCES: [&str; 1] = ["crates/kestrike/src/"];
 
 pub(super) fn cell_starts_own(path: &str) -> bool {
     at_or_under(&CELL_STARTS_OWN, path)
 }
 
 pub(super) fn cell_starts_input(path: &str) -> bool {
-    at_or_under(&CELL_STARTS_SOURCES, path) || path == CELL_STARTS_SPAWNER
+    at_or_under(&CELL_STARTS_SOURCES, path)
 }
 
 pub(super) fn gameday_input(path: &str) -> bool {
