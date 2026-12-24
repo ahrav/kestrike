@@ -1739,13 +1739,17 @@ impl<K: Kernel> Binder<K> {
     /// check of the other owners' records returns it for a record of
     /// `others`. Release then writes no driver file and keeps its record.
     /// The field names the test that failed and not the line at fault: a
-    /// wrong `eni.cidr` is refused as `eni.ipv4` or as `eni.next_hops`.
+    /// wrong `eni.cidr` is refused as `eni.ipv4` or as `eni.next_hops`,
+    /// and an `eni.addresses` that lacks the address as `eni.ipv4`.
     /// The refusal does not say whether the release's own record or a
-    /// record of `others` was refused. The recovery is to find the refused
-    /// record and restore its values from the binding as it was made, not
-    /// to change a value until it reads; or, for the release's own record,
-    /// the restore of its devices by hand and then the record's removal,
-    /// as for any record that does not read.
+    /// record of `others` was refused. The refusal changes nothing, and
+    /// the record stays as it is. A record that an older build wrote is
+    /// released by that build's own checked release, with the full list
+    /// of the other owners. Every other case goes by the escalation of
+    /// the bind runbook (`docs/runbooks/failover/RB-bind-volume.md`), and
+    /// nothing is restored by hand on the record's word: a record that
+    /// does not read can name a PCI address that another device holds
+    /// now.
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
         self.release_kept(others).0
     }

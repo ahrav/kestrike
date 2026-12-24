@@ -491,9 +491,10 @@ pub struct NvmeBinding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EniBinding {
     /// The ENI as its resolution found it. A read that feeds a start, a bind, a release or a write holds its
-    /// address to one the ENI can hold in the recorded subnet, inside it and neither unspecified nor multicast,
-    /// and its MAC to one that names one station, neither all zeros nor a group address. It refuses any other
-    /// as `Format("eni.ipv4")` and as `Format("eni.mac")`.
+    /// address to one the ENI can hold in the recorded subnet, inside it and neither the unspecified address, a
+    /// loopback or a multicast address nor the limited broadcast address, and to one of the addresses `net`
+    /// saves; and its MAC to one that names one station, neither all zeros nor a group address. It refuses any
+    /// other as `Format("eni.ipv4")` and as `Format("eni.mac")`.
     pub eni: Eni,
     pub original_driver: String,
     pub original_override: Option<String>,
@@ -528,8 +529,8 @@ pub enum MappingsError {
     Io(io::Error),
     /// A field is missing, repeated, unknown or malformed, or no device is recorded. A read that feeds a start,
     /// a bind, a release or a write also returns it for a well-formed `eni.next_hops`, `eni.ipv4` or `eni.mac`
-    /// that it refuses, as the fields of [`EniBinding`] state; the measurement cell's stop takes those three by
-    /// structure alone.
+    /// that it refuses, as the fields of [`EniBinding`] state; the measurement cell's stop of kind `ebs` takes
+    /// those three by structure alone.
     Format(&'static str),
     /// The file's format version is not this reader's.
     Version,

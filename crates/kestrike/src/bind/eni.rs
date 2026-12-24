@@ -368,7 +368,8 @@ pub enum EniError {
     /// The ENI is the instance's primary interface.
     Primary,
     /// A metadata or device attribute is missing or malformed, the MAC is not permanent, or the listed
-    /// address is unspecified, multicast or outside the listed subnet.
+    /// address lies outside the listed subnet or names no one station: the unspecified address, a loopback
+    /// or a multicast address, or the limited broadcast address.
     Attribute(&'static str),
     /// The device is not on `ena`, or its PCI ID is not one the pinned driver supports.
     NotEna,
