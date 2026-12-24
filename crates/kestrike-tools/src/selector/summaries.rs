@@ -282,7 +282,7 @@ pub fn parse_summaries(run: &Text) -> Result<Vec<(String, Summary)>, Error> {
         verdict: None,
         overflow: None,
     };
-    for line in run.splitlines() {
+    for line in run.lines() {
         parser.read(&line.strip())?;
     }
     parser.commit();

@@ -22,6 +22,16 @@ pub const READ_LIMIT: u64 = 1 << 30;
 /// text, a value that a repeated name replaces included.
 pub const READ_DEPTH: usize = 256;
 
+/// [`pin_lines`] accepts inputs of at most `PINS_LINES` lines.
+pub const PINS_LINES: usize = 4096;
+
+/// `pin_lines` returns the lines of `pins` as JSON strings, or `None` for a text of more than
+/// [`PINS_LINES`] lines.
+pub(super) fn pin_lines(pins: &Text) -> Option<Vec<Value>> {
+    let lines = pins.lines_within(PINS_LINES)?;
+    Some(lines.into_iter().map(Value::String).collect())
+}
+
 /// `Crash` holds the sentence the verifier reports for a failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Crash(Text);

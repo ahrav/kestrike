@@ -21,7 +21,7 @@ use super::envelope::{
 use super::evidence::{opened, read_once};
 use super::fault::Fault;
 use super::peak::peak_gap;
-use super::shared::READ_LIMIT;
+use super::shared::{PINS_LINES, READ_LIMIT, pin_lines};
 use super::values::{items, key, member, members, said};
 use super::workspace::{contract_passed, raw_gaps};
 use crate::json::{Integer, Object, Text, Value};
@@ -423,11 +423,7 @@ fn selection_refusals(
 }
 
 /// `provenance_gap` uses the same `pins.txt` bytes that [`input_refusals`] verified.
-fn provenance_gap(
-    receipt: &Object,
-    evidence: &Path,
-    pins: Read,
-) -> Result<Option<&'static str>, Fault> {
+fn provenance_gap(receipt: &Object, evidence: &Path, pins: Read) -> Result<Option<Text>, Fault> {
     let tool = match receipt.get("tool") {
         Some(tool) if python::truthy(tool) => Some(members(tool)?),
         _ => None,
@@ -436,22 +432,29 @@ fn provenance_gap(
         .and_then(|tool| tool.get("provenance"))
         .filter(|provenance| python::truthy(provenance));
     let Some(provenance) = provenance else {
-        return Ok(Some(
+        return Ok(Some(Text::from(
             "the receipt names no tool provenance; the lane wrote no pins",
-        ));
+        )));
     };
     let pins = match pins {
         Read::Bound(bytes) => evidence_text(evidence, "pins.txt", bytes)?,
         Read::Refused => return Ok(None),
         Read::Unnamed => {
             let stands = opened(evidence, "pins.txt")?.is_some();
-            return Ok(stands.then_some("the receipt binds no digest of the lane's pins.txt"));
+            let unbound = || Text::from("the receipt binds no digest of the lane's pins.txt");
+            return Ok(stands.then(unbound));
         }
     };
-    let lines = Text::from(pins).strip().splitlines();
-    let lines = Value::Array(lines.into_iter().map(Value::String).collect());
-    Ok((!python::equal(provenance, &lines))
-        .then_some("the receipt's tool provenance differs from the lane's pins.txt"))
+    let Some(lines) = pin_lines(&Text::from(pins).strip()) else {
+        return Ok(Some(text!(
+            "the lane's pins.txt holds more than ",
+            PINS_LINES,
+            " lines"
+        )));
+    };
+    let differs = !python::equal(provenance, &Value::Array(lines));
+    Ok(differs
+        .then(|| Text::from("the receipt's tool provenance differs from the lane's pins.txt")))
 }
 
 /// `record_refusals` records, under the record's id, `missing-result` for each test of

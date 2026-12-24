@@ -601,3 +601,21 @@ fn a_reservation_makes_room_for_the_bytes_or_leaves_the_text() {
     );
     assert_eq!(text, Text::from(format!("ab{run}")));
 }
+
+/// `lines_within` gives the lines of `splitlines` up to its bound and nothing past it, and a text
+/// past the bound asks the allocator for no byte. `lines` yields the lines of `splitlines`.
+#[test]
+fn lines_within_splits_a_text_at_its_bound_and_none_past_it() {
+    let three = Text::from("a\r\nb\n\nc");
+    let lines = three.splitlines();
+    assert_eq!(lines, ["a", "b", "", "c"].map(Text::from));
+    assert_eq!(three.lines().collect::<Vec<_>>(), lines);
+    assert_eq!(three.lines_within(4), Some(lines.clone()));
+    assert_eq!(three.lines_within(5), Some(lines));
+    assert_eq!(three.lines_within(3), None);
+    assert_eq!(Text::new().lines_within(0), Some(Vec::new()));
+    assert_eq!(Text::from("a").lines_within(0), None);
+    let flooded = Text::from("\n".repeat(1_000_000));
+    let (lines, asked) = crate::heap::asked(|| flooded.lines_within(1024));
+    assert_eq!((lines, asked), (None, 0));
+}
