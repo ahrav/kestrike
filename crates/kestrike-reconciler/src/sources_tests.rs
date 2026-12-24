@@ -70,7 +70,7 @@ fn tick(
         late_us: LATE_US,
     };
     sources.marks.mark().unwrap();
-    sources.marks.take();
+    let _ = sources.marks.take();
     now.set(now.get() + ahead_us);
     sources
 }
@@ -103,7 +103,7 @@ fn the_next_tick_s_listings_read_on_time_behind_a_late_one() {
     sources.instances(ZONE).unwrap();
     assert!(InstanceSource::late(&mut sources));
     sources.marks.mark().unwrap();
-    assert_eq!(sources.marks.take(), LATE_US + 1);
+    assert_eq!(sources.marks.take(), Ok(LATE_US + 1));
     sources.instances.us = 0;
     assert_eq!(late(sources), (false, false));
 }

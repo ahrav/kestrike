@@ -286,7 +286,7 @@ where
             Ok(now_us) => now_us,
             Err(exit) => return exit,
         };
-        marks.take();
+        let _ = marks.take();
         if let Some(previous) = previous
             && now_us.saturating_sub(previous) > gap_us
         {
@@ -383,16 +383,21 @@ where
             Ok(done_us) => done_us,
             Err(exit) => return exit,
         };
-        let (still_us, bound_us) = (marks.take(), sources.late_us);
+        let bound_us = sources.late_us;
         previous = Some(now_us);
-        if still_us > bound_us {
-            cli::report(format_args!(
+        match marks.take() {
+            Err(error) => cli::report(format_args!(
+                "tick {number}: a reading of the boot clock failed at a mark of the tick's progress ({error}), so \
+                 its listings count from its start"
+            )),
+            Ok(still_us) if still_us > bound_us => cli::report(format_args!(
                 "tick {number} made no progress for {still_us} us, longer than two reads' deadlines and one tick \
                  period ({bound_us} us), so its listings count from its start"
-            ));
-        } else {
-            zone_loop.ended(done_us);
-            previous = Some(gap_origin(now_us, done_us, tick_us));
+            )),
+            Ok(_) => {
+                zone_loop.ended(done_us);
+                previous = Some(gap_origin(now_us, done_us, tick_us));
+            }
         }
         let deadline = zone_loop
             .deadline()

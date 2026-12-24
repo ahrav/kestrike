@@ -2203,6 +2203,7 @@ mod long_ticks {
         listing_us: u64,
         wait_us: u64,
         fail: bool,
+        unread: bool,
     }
 
     fn volume_record(volume: &str, shard: u32) -> VolumeRecord {
@@ -2390,7 +2391,11 @@ mod long_ticks {
             let log = fs::read_to_string(scratch.join("stdout")).unwrap();
             log.lines().filter(|line| line.starts_with("tick=")).count() as u64
         };
+        let tripped = Cell::new(false);
         let clock = || {
+            if shape.unread && reads.get() == 3 && !tripped.replace(true) {
+                return Err(std::io::Error::other("no reading"));
+            }
             let mut now = reads.get() * shape.read_us + extra.get();
             if shape.publish_us > 0 {
                 now += published().unwrap_or(0) * shape.publish_us + lines() * shape.line_us;
@@ -2641,6 +2646,26 @@ mod long_ticks {
             7 * READ_US + print_us
         );
         assert_eq!(log.matches(&gap).count(), LAST_TICK - 1, "{log}");
+    }
+
+    #[test]
+    fn a_clock_reading_that_fails_at_a_mark_is_named_and_restarts_the_error_run() {
+        let shape = Shape {
+            read_us: READ_US,
+            unread: true,
+            ..Shape::default()
+        };
+        let (code, log, states) = run("mark-unread", 2, TICK_US, shape);
+        assert_eq!(code, Some(0), "{log}");
+        assert_eq!(states, RESTARTED, "{log}");
+        let line = "tick 1: a reading of the boot clock failed at a mark of the tick's progress (no reading), \
+                    so its listings count from its start";
+        assert_eq!(log.matches(line).count(), 1, "{log}");
+        assert!(!log.contains("made no progress"), "{log}");
+        assert!(!log.contains(&u64::MAX.to_string()), "{log}");
+        let gap = format!("tick started {} us after the previous one", 7 * READ_US);
+        assert_eq!(log.matches("tick started").count(), 1, "{log}");
+        assert!(log.contains(&gap), "{log}");
     }
 
     #[test]

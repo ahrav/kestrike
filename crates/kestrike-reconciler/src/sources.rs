@@ -109,17 +109,20 @@ impl Failures {
 
 /// The run's clock with the longest time between two of its readings since the last [`Marks::take`]. The run
 /// and the sources it reads through share one, so they mark one tick's progress.
-pub struct Marks<C>(RefCell<(C, Option<u64>, u64)>);
+pub struct Marks<C>(RefCell<(C, Option<u64>, u64, Option<String>)>);
 
 impl<C: FnMut() -> io::Result<u64>> Marks<C> {
     pub fn new(clock: C) -> Rc<Self> {
-        Rc::new(Self(RefCell::new((clock, None, 0))))
+        Rc::new(Self(RefCell::new((clock, None, 0, None))))
     }
 
     /// Reads the clock. A failed reading counts as the longest time.
     pub fn mark(&self) -> io::Result<u64> {
-        let (clock, last, longest) = &mut *self.0.borrow_mut();
-        let now = clock().inspect_err(|_| *longest = u64::MAX)?;
+        let (clock, last, longest, failed) = &mut *self.0.borrow_mut();
+        let now = clock().inspect_err(|error| {
+            *longest = u64::MAX;
+            failed.get_or_insert_with(|| error.to_string());
+        })?;
         if let Some(last) = last.replace(now) {
             *longest = (*longest).max(now.saturating_sub(last));
         }
@@ -127,8 +130,14 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
     }
 
     /// The longest time between two readings since the last call.
-    pub fn take(&self) -> u64 {
-        std::mem::take(&mut self.0.borrow_mut().2)
+    ///
+    /// # Errors
+    ///
+    /// `take` returns the error text from the first failed clock reading since the previous `take`.
+    pub fn take(&self) -> Result<u64, String> {
+        let (_, _, longest, failed) = &mut *self.0.borrow_mut();
+        let still_us = std::mem::take(longest);
+        failed.take().map_or(Ok(still_us), Err)
     }
 
     /// The longest time between two readings since the last [`Marks::take`].
