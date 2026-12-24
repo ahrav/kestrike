@@ -35,7 +35,7 @@ pub use rule::{
     ENDINGS, Finding, Spent, bounded, faults, faults_within, findings, launches, listed, matched,
     scanned, source, spread, starts,
 };
-use rule::{LISTED, taken};
+use rule::{LISTED, SCRATCH, taken};
 pub use tree::{
     Entry, FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, entered, is_object_id, judged,
     output, output_of, output_within, read, read_within, rows, verdict,
@@ -113,17 +113,25 @@ fn help() -> String {
          where that parent holds a list, and for each shell file it adds against its first\n\
          parent: a path that ends in .sh, or a file whose first line opens with #! and a word\n\
          and holds a piece that ends in sh, cut at white space, /, = and quote marks. A\n\
-         commit with no parent is read by its tree alone.\n\n\
+         commit whose stored header names no parent is read by its tree alone. A range that\n\
+         a shallow history cuts has no verdict: where the repository leaves out a parent of\n\
+         a commit of the range, and where it cuts BASE's history at a commit from which the\n\
+         range's oldest commit does not descend. Fetch the history below the commit or\n\
+         below BASE and run again.\n\n\
          Exit 0 with one line on standard output for each tree read. Exit 1 with one line on\n\
          standard error for each fault. Exit 2 with one line on standard error where Git fails\n\
          or gives no sign for {} seconds, where a reply of Git has another form than the tool\n\
-         reads, where the rule would hold more than {WHOLE} bytes of one file, where the rows\n\
+         reads, where the rule would hold more than {WHOLE} bytes of one file, where the\n\
+         pieces of one Rust source and the lists read from them take more than {SCRATCH}\n\
+         bytes, where the findings of one tree take more than {FOUND} bytes, where the rows\n\
          read from port lists for one tree and the lists made of them take more than\n\
          {LISTED} bytes, where the fault lines of every tree the run reads take more than\n\
          {FOUND} bytes together, which can end a range whose files, sources and trees each\n\
-         fit their own bound, where COMMIT or BASE names no single commit, where a ref line\n\
-         has another form than Git writes and where the listing of a pushed id holds ids of\n\
-         another length.\n\n\
+         fit their own bound, where the repository's history is cut at a commit of the\n\
+         range, or on BASE's side where a commit of the range may stand below the cut,\n\
+         where a commit of the range is stored with no whole header, where COMMIT or BASE\n\
+         names no single commit, where a ref line has another form than Git writes and\n\
+         where the listing of a pushed id holds ids of another length.\n\n\
          optional arguments:\n  \
          -h, --help       show this help message and exit\n  \
          --staged         read the index\n  \

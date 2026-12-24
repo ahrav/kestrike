@@ -7,7 +7,9 @@
 //! file. The port list is read from the tree being judged, the file at [`LEFT_PATH`], so a
 //! tree is held to its own list whatever checkout built the caller. Every record of a listing
 //! and every reply of the batch has the one form Git writes, and a child that fails, a record
-//! of another form or a reply for another object is an error with no verdict. The module names
+//! of another form or a reply that does not open with the id asked for, its type and a size,
+//! or does not hold that many bytes and a line feed, is an error with no verdict. The reader
+//! holds no byte of a reply to its id: the bytes are taken as Git gives them. The module names
 //! only the standard library, so the build script of the package `no-python` compiles this
 //! file as the tool does.
 
@@ -895,7 +897,9 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
 /// - The entry at [`LEFT_PATH`] is a link or a submodule.
 /// - A file read whole, or a first line, exceeds [`WHOLE`] bytes, or its allocation fails.
 /// - The charges for the findings exceed [`FOUND`] bytes.
-/// - The batch's reply for an id departs from that blob's header and bytes.
+/// - The batch's reply for an id is not the line of that id, the type `blob` and a decimal
+///   size, that many bytes and a line feed. The bytes are taken as Git gives them: no byte
+///   of a blob is held to its id.
 /// - The batch writes a byte after its last reply.
 pub fn read_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Held, String> {
     let listed = entered_within(start, tree, limit)?;
@@ -985,6 +989,8 @@ pub fn headers(start: Start<'_>, ids: &[&str]) -> Result<Vec<Vec<u8>>, String> {
 }
 
 /// `rows` returns the port-list rows from `held`'s tree, or `Ok(None)` if [`LEFT_PATH`] is absent.
+/// A directory at [`LEFT_PATH`] is no entry of a listing, so a tree that holds one there
+/// counts as a tree with no port list.
 /// It charges the rows to `spare`, the room of the lists read from port lists, [`LISTED`] for
 /// a tree.
 ///

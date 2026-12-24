@@ -1257,7 +1257,9 @@ pub fn spared<K: Ord>(counts: &mut [(K, usize)], key: &K) -> bool {
 /// charged to `room` as it is written, its bytes and [`LINE`], and [`Spent::Room`] stands for the
 /// lines of a tree that the room does not hold. The count of the rows of `left` is a list of
 /// [`counted`], charged to `spare`, and [`Spent::Listed`] stands for a count that it does not
-/// hold.
+/// hold. The text of one fault, with its line cut at `most`, and then its path, cut at `most`
+/// as well, are built ahead of their charge, so `most` bounds what stands uncharged at one
+/// time: the function takes it as its caller gives it, with no ceiling of its own.
 pub fn faults_within(
     found: &[Finding],
     left: &[(&str, &str)],
