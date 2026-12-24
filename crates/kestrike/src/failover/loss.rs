@@ -51,6 +51,7 @@
 //!   generation's receipt only over a receipt that is not issued, so the receipt keeps the token until the volume it
 //!   made is recorded.
 //!   A create over a receipt that records its volume returns `Stale` once the shard record holds its generation.
+//!   When the receipt records the volume, `Reconciler::create_replacement` returns `ReconcileError::Unlisted` if `Provider::read_volume` fails or `ReconcileError::Layout` if `Layout::check_listed` rejects the record's layout.
 //! - SETTLE-AFTER-REFUSAL: a receipt records a token's volume at most once, and every create the provider
 //!   receives carries a layout [`Provider::admits`] admits. An open receipt of a refused layout stays open
 //!   at its issue. For an issued receipt of a refused layout the create step calls

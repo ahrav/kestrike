@@ -831,9 +831,9 @@ fn a_provision_that_exits_behind_a_staging_link_under_a_mask_that_clears_the_own
         let (provision, _) = rig.provision();
         let (conf, state) = (rig.files.path("owner.conf"), rig.state.path(""));
         let env = [
-            (CUT_CONF, conf.to_str().unwrap()),
-            (CUT_STATE, state.to_str().unwrap()),
-            (CUT_AT, at),
+            (CUT_CONF, conf.as_os_str()),
+            (CUT_STATE, state.as_os_str()),
+            (CUT_AT, std::ffi::OsStr::new(at)),
         ];
         let child = ExactChild::spawn(CUT_CASE, &env).expect("the child starts");
         let outcome = child.finish(Instant::now() + Duration::from_secs(60));

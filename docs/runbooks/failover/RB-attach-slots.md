@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` for the read-only steps; `{oncall}` and `{approver}` for the stop of step K2. The recovery acts of step P1 are steps of the owner's runbook ([RB-blocker](RB-blocker.md), [RB-hold-device](RB-hold-device.md)) and are decided as that runbook states. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step K2, the stop of a registering process: it can turn the host-wide health bit false, which can move every shard the host owns that names a standby on another host, and no step returns a committed takeover). [RB-blocker](RB-blocker.md) gives the stop of a host's owner process this class in its steps T2 and V2. The recovery acts of step P1 run as steps of the owner's runbook, under the effect classes and approvals of that runbook. |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step K2. |
-| Verification | By the entry point and the stall, on the named volume's record first ([reading a store record](README.md#reading-a-store-record)). `attach-closed`: the shard row leaves `Closed`. Stall 1 and stall 3: the volume record no longer holds the ended pair, and the pair's entry still reads `Ended` until the loop marks it gone; for stall 3 the owner's `entries.registrants` also stops reading `ended-registrant` once no such registrant is left. Stall 2: the record's entry reads `Gone`, or the record no longer holds it and holds a later attach entry: at a full record the write that records the next standby attach sheds the gone entry in the same write (`standby_successor` in `failover/reconcile.rs`). `attach-failed`: no completed check until a read binds the refused request's target (`TBD - BLOCKS EXECUTION`, step 1); until then the recovery of the refused request stays unverified. A candidate row of step 1 that leaves its phase, `Recorded` for an `Enrolling` row and `Created` for a `Replacing` one, supports the recovery, and a row that stays in it is no deviation: the rows are unbound candidates, and an unrelated shard keeps the phase while its listing is unavailable. The zone counts are supporting evidence only. They sum over every active volume of the zone (`Builder::attaches` in `failover/report/status/build.rs` adds each active volume's record to the zone's one part), and `zones.events.attaches.failed` counts every refusal of the loop since it started, so another volume's enrollment, end or refusal can hide the target's change or keep a count moving after the target recovered: read no deviation from a count alone. In support, the owner's drop of an ended pair lowers `zones.attaches.ended_paired` and `zones.attaches.pairs.used`, and it raises `zones.attaches.ended_unpaired` by one for each host whose latest entry the drop leaves ended with no pair, until the loop marks that entry gone; at the end of stall 2 `zones.attaches.ended_unpaired` falls and `zones.attaches.gone` rises; after `attach-failed`, `zones.events.attaches.failed` stops rising. The `zones.` counts are fields of the sealed status, whose read is `TBD - BLOCKS EXECUTION`. After step K2, the host part's `health` reads `healthy` on a report issued after `RESTART_GRACE_US` has passed since the stop, a second scan of every shard record, issued after `RESTART_GRACE_US` plus `{takeover_wait}`, names for each shard the owner and the `(g, E)` the scan before the stop named and returns no other shard record, and the volume's shard record read after the stop names the host neither owner nor standby, as step K2's target proof read it; for a shard record read after the stop that names the host owner, where the host holds a live attach again under a new entry, a host report issued after step K2's roll-forward reads the volume's entry `entries.phase` `serving`, and where the host's latest entry reads `Ended`, no report reads the entry `serving` and the escalation of the roll-forward is acknowledged; for one that names the host standby, a host report issued after the roll-forward reads the volume's entry `entries.role` `standby` where the host holds a live attach again under a new entry, and `unrecorded` where its latest entry reads `Ended`, with the escalation of the roll-forward acknowledged. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the volume record reads as before and the escalation is acknowledged. |
+| Verification | By the entry point and the stall, on the named volume's record first ([reading a store record](README.md#reading-a-store-record)). `attach-closed`: the shard row leaves `Closed`. Stall 1 and stall 3: the volume record no longer holds the ended pair, and the pair's entry still reads `Ended` until the loop marks it gone; for stall 3 the owner's `entries.registrants` also stops reading `ended-registrant` once no such registrant is left. Stall 2: the record's entry reads `Gone`, or the record no longer holds it and holds a later attach entry: at a full record the write that records the next standby attach sheds the gone entry in the same write (`standby_successor` in `failover/reconcile.rs`). `attach-failed`: no completed check until a read binds the refused request's target (`TBD - BLOCKS EXECUTION`, step 1); until then the recovery of the refused request stays unverified. A candidate row of step 1 that leaves its phase, `Recorded` for an `Enrolling` row and `Created` for a `Replacing` one, supports the recovery, and a row that stays in it is no deviation: the rows are unbound candidates, and an unrelated shard keeps the phase while its listing is unavailable. The zone counts are supporting evidence only. They sum over every active volume of the zone (`Builder::attaches` in `failover/report/status/build.rs` adds each active volume's record to the zone's one part), and `zones.events.attaches.failed` counts every refusal of the loop since it started, so another volume's enrollment, end or refusal can hide the target's change or keep a count moving after the target recovered: read no deviation from a count alone. In support, the owner's drop of an ended pair lowers `zones.attaches.ended_paired` and `zones.attaches.pairs.used`, and it raises `zones.attaches.ended_unpaired` by one for each host whose latest entry the drop leaves ended with no pair, until the loop marks that entry gone; at the end of stall 2 `zones.attaches.ended_unpaired` falls and `zones.attaches.gone` rises; after `attach-failed`, `zones.events.attaches.failed` stops rising. `status.json` prints the `zones.` counts under `part` ([reading the reconciler status](README.md#reading-the-reconciler-status)). After step K2, the host part's `health` reads `healthy` on a report issued after `RESTART_GRACE_US` has passed since the stop, a second scan of every shard record, issued after `RESTART_GRACE_US` plus `{takeover_wait}`, names for each shard the owner and the `(g, E)` the scan before the stop named and returns no other shard record, and the volume's shard record read after the stop names the host neither owner nor standby, as step K2's target proof read it; for a shard record read after the stop that names the host owner, where the host holds a live attach again under a new entry, a host report issued after step K2's roll-forward reads the volume's entry `entries.phase` `serving`, and where the host's latest entry reads `Ended`, no report reads the entry `serving` and the escalation of the roll-forward is acknowledged; for one that names the host standby, a host report issued after the roll-forward reads the volume's entry `entries.role` `standby` where the host holds a live attach again under a new entry, and `unrecorded` where its latest entry reads `Ended`, with the escalation of the roll-forward acknowledged. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the volume record reads as before and the escalation is acknowledged. |
 | Escalation | `{escalation_provider}` for a detach EC2 does not confirm; `{escalation_owner}` otherwise. |
 | Entry points | `attach-closed` (ticket, standby-capacity route), `attach-failed` (ticket, control-plane route), `registrant-ended` (ticket, ownership route; stall 3). |
 | Evidence | The shard rows, the volume record and the EC2 attachment listing, and for step K2 both persons, the shard records of the scans before and after the stop, the records read again right before the stop, and the shard record read after the stop, in `{evidence_store}`. |
@@ -52,11 +52,28 @@ its own entry's key or a spent key. The end of a stuck entry also takes an attac
 the directory lists an instance for its host that no attach or ended entry of the record binds (`end_binds`):
 the write that ends the entry binds that instance to it (`Reconciler::end_attach_bound`), so the detach and
 the gone mark that follow have the instance they are judged against. Where the directory lists no entry for
-the host, or the instance is bound, the plan holds no end for the entry and names its host instead
+the host, the instance is bound, or the volume's listing refuses the directory's rows, the plan holds no end
+for the entry and names its host instead
 (`Zone::ends` and `Plan::refused` in `failover/zone_loop/plan.rs`): on every tick outside warm-up the
 outcomes read `Alarm(Binding)` on an `End` of that host (`ZoneLoop::actuate` in
 `failover/zone_loop/actuate.rs`). No step runs for that line, so it takes no store write, and the shard's
-other steps run as they do without it. Under warm-up the plan withholds every line, this one included, and
+other steps run as they do without it. While the plan refuses the end of the host that holds the shard's
+census slot, that slot holds no in-flight unit and takes no attach step. The listing refuses the rows in
+two cases (BIND-LISTED, `end_refused` in `failover/reconcile.rs`): it shows an instance that no attach or
+ended entry binds and that no row gives a host whose newest entry is an attach or ended entry that binds
+none; or the rows give the instance of the entry that ends to another such host, or a gone entry of
+another host binds that instance and the listing shows it. A host whose newest entry is gone is no such
+host. In the first case the listed
+instance may be the host's own attachment under a wrong row, or another host's. An instance that the
+listing omits refuses nothing, whichever entry binds it. The listing shows
+a contradiction with the rows and does not prove which host an instance belongs to: rows that exchange the
+instances of two hosts pass while the listing shows both, and so do two wrong rows that name only listed
+or unattached instances. The end's write asks the same function of the
+record it reads (`Reconciler::end_attach_bound`), so an end step that meets that state over a record that
+moved behind its survey alarms `Binding` as well and writes nothing. On a tick with no listing of the
+volume the end step of an entry that binds no instance waits `Unlisted` and writes nothing. That wait
+follows the volume's own row of the listing: `complete.volumes` reads false in `status.json` where the
+zone's listing failed, and true where that one row is absent or holds an unreadable attachment. Under warm-up the plan withholds every line, this one included, and
 `status.json` shows `holds.warm_up`. A spent key is the key of an entry number below the record's next number
 that no live attach holds and no retained detach or force-detach event carries (`VolumeRecord::spent_key`). A
 shard whose candidates all read closed reads `Closed` with the blocker `AttachClosed` and the bound in `closed`:
@@ -91,8 +108,9 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
 - **Timeout:** none.
 - **Deviation:** `attach-failed` fired instead: a rise in `zones.events.attaches.failed`, an attach request EC2
   refused (`AttachRefusal` `State`, `Limit` or `Other` in `failover/zone_loop/sources.rs`), not a `Closed` shard.
-  The loop retries by itself; do not retry the attach by hand. The sealed status holds one zone-wide count of
-  refusals, `zones.events.attaches.failed` (reading it: `TBD - BLOCKS EXECUTION`), and no class, volume or
+  The loop retries by itself; do not retry the attach by hand. The status holds one zone-wide count of
+  refusals, `zones.events.attaches.failed`, which `status.json` prints as `part.events.attaches.failed`
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)), and no class, volume or
   instance: `ZoneLoop::count` counts a refusal and drops its `AttachRefusal` (`failover/zone_loop/actuate.rs`),
   and the class stays in the step's verdict, which no status field holds. A read of a refused request's class
   and target: `TBD - BLOCKS EXECUTION`. A shard row of `status.json` that reads `Enrolling` in phase `Recorded`
@@ -226,15 +244,29 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       directory lists for its host bound to it. Until then no step of the shard is planned for that attach,
       and the shard shows its `LiveCap` row alone. Only where that host holds the shard's census slot, which
       is no shard that reads `LiveCap`, its attach step alarms `Binding` on every tick outside warm-up.
-      Where the directory lists no entry for that host, or another attach or ended entry of the record binds
-      the instance it lists, the end is refused: the plan holds no step for it (`Zone::ends`), on every tick
+      Where the directory lists no entry for that host, another attach or ended entry of the record binds
+      the instance it lists, or the volume's listing refuses the directory's rows (BIND-LISTED, the two
+      cases above), the end is refused: the plan holds no step for it
+      (`Zone::ends`), on every tick
       outside warm-up the outcomes read `Alarm(Binding)` on an `End` of the host (`Plan::refused`), and the
       attach stays live. Under warm-up the plan withholds every line, this one included, and `status.json`
       shows `holds.warm_up`. The refusal holds back no other step of the shard: the detach and the release of
       another host's ended entry, the shard's reservation and the capacity end run as they do without it. No
-      loop step ends an attach whose end is refused so, or an attach whose pair carries another key that is
-      not spent, while the record stands so, and no operator act frees it on this tree; escalate to
-      `{escalation_owner}` with the record. This build writes neither form: `record_standby` binds an instance
+      field of `status.json` names a refused end or its cause. Tell the three causes apart in this order,
+      from the volume record, `{directory_file}` and the volume's attachment listing under
+      `{ec2_read_role}`: the directory lists no entry for the host; else an attach or ended entry of the
+      record binds the instance the directory lists for it; else the listing refuses the rows. No loop step
+      ends an attach whose end is refused for the first or the second cause, or an attach whose pair
+      carries another key that is not spent, while the record stands so, and no operator act frees it on
+      this tree; escalate to `{escalation_owner}` with the record, the directory rows of the record's
+      hosts and the listing. An end that the listing refuses is planned again once the listing admits the
+      rows: the listed instance that no entry binds detaches, or a restarted process that runs the gated
+      actuation admits a directory whose row names the attached instance
+      ([the reconciler guide](../../agents/reconciler.md) states which instance a row names and how a
+      corrected row is admitted). No process on this tree runs that end. The read that shows whose
+      attachment a listed instance is, from a source other than the directory and that listing, and the
+      row correction with its restart: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with
+      the same three reads. This build writes neither form: `record_standby` binds an instance
       to every live entry in the write that records a standby attach, and `VolumeRecord::enroll` admits a pair
       only under its entry's key. A record retained from format 2 can hold an attach with no instance
       (`failover/records.rs`).
@@ -298,10 +330,12 @@ the ended entries count toward `MAX_EVENTS` (16).
 - **Precondition:** stall 2.
 - **Target proof:** the volume id and the ended entry's instance.
 - **Action:** read the attachment state of the instance in `describe-volumes`; read `zones.attaches.ended_unpaired`
-  and the reclaim events (`zones.events.reclaims.detach-requested`, `detach-unknown`) in the sealed status:
-  `TBD - BLOCKS EXECUTION` (no command shows an operator a field of the sealed status;
-  [reading the reconciler status](README.md#reading-the-reconciler-status)). Until it exists, the detach cadence
-  is unverified and the EC2 listing is the step's one observation.
+  and the reclaim events (`zones.events.reclaims.detach-requested`, `detach-unknown`) in `status.json`, at
+  `part.attaches.ended_unpaired` and under `part.events.reclaims`
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)). The counts are the zone's: a rise
+  shows that a detach outcome was counted somewhere in the zone, and neither that this volume and instance
+  received a request nor when. This attachment's cadence stays unverified, and the EC2 listing is the step's
+  deciding read.
 - **Expected invariant:** the loop requests the detach at most once per `detach_settle_us`. On this tree:
   `TBD - BLOCKS EXECUTION`. The loop's detach and gone mark run from its actuation, which takes `StandbyGate`
   (`ZoneLoop::actuate` in `failover/zone_loop/actuate.rs`), so no process requests the detach and EC2 keeps
@@ -569,13 +603,19 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
 
 When the shard record names a live, attached standby and the census entry names another host, the shard is
 displaced (SLOT-HOST in `failover/zone_loop/plan.rs`). Its exposure clock stays closed while the standby is live and
-attached with its pair enrolled, so its status reads `named` or `enrolling`, never `past`, and no row of its own
-fires. While the standby's live attach holds no enrolled pair the clock runs. The shard then reads `enrolling`
+attached with its pair enrolled and the loop does not read it silent, so its status reads `named` or `enrolling`,
+never `past`, and no row of its own fires. While the standby's live attach holds no enrolled pair, or the loop reads
+the standby silent (SILENT-STANDBY in `failover/zone_loop/plan.rs`), the clock runs. The shard then reads `enrolling`
 while the plan reads it `Enrolling` in phase `Reserved` or later, which the entry host's enrollment gives it, or in
 phase `Unreserved` with the reservation the tick's plan admitted, and `within`, then `past`, only otherwise, where
 `no-standby-past-target` counts it. A shard that reads `enrolling` this way for longer than `attach_stuck_us`
 counts in `enrolling-past-stuck-bound`, a row of the standby-capacity guide
 ([RB-route-standby-capacity](RB-route-standby-capacity.md)). A slot host whose
 live, unenrolled entry the loop never requested is stuck after `attach_stuck_us` (900 s) of surveys that read the
-shard displaced; the plan ends that entry and the named standby takes the census entry back. A displaced shard
-whose named standby's pair is enrolled and that stays displaced shows only as its blocker.
+shard displaced; the plan ends that entry, and the named standby takes the census entry back where the loop does
+not read it silent. A silent named standby is no incumbent and no candidate of the shard's start
+(`Zone::incumbent`), so behind that end the entry goes to another host the plan accepts, and the shard reads
+`StandbySilent` where it accepts none. A displaced shard
+whose named standby's pair is enrolled and does not read silent, and that stays displaced, shows only as its
+blocker. Behind a silent standby the entry host is the standby's successor: the row carries the blocker
+`StandbySilent`, and the row `standby-silent` of the standby-capacity guide reads it.
