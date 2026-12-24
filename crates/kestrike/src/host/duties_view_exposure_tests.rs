@@ -26,6 +26,7 @@ use crate::host::recover::{Role, Sources, recover};
 use crate::host::recover_tests::{own_holds, reached_over, tenure};
 use crate::host::serve::loop_tests::{ROUND_US, Rounds, Stage, staged, staged_by};
 use crate::host::serve::tests::{host_over, warm_volume};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Inputs};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::device::sim::{Fault, Media};
@@ -265,7 +266,7 @@ fn slow_reports<R>(period: u64, body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R 
             let fencer = fencer_of(disk, own(), arena, fencing_clock);
             let mut attempts = RecoveryStatus::NO_ATTEMPT;
             tenure(recover(
-                &HostGate::qualified(),
+                (&HostGate::qualified(), &Source::INITIAL),
                 (Role::Restart, reached_over(&recovered)),
                 (&inputs.unwrap(), &[]),
                 Sources {
