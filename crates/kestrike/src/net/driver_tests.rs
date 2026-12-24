@@ -3822,13 +3822,7 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
 /// A put admitted while the owner's log stands required and closed is taken whole and refused at its publication. The owner reserves its storage (PUT READY), takes and acknowledges its fragments (PUT ACK) and answers PUT ERROR under `ObjectPressure`, the status of a full index; no frame ahead of that one carries a status, so none tells the client of the log. The refusal publishes nothing: behind the lift a get of the refused key is a miss. The control: with the log free, a put of the same bytes publishes.
 #[test]
 fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_as_a_full_index() {
-    let sent = payload(20_000, 4);
-    let put = Request::Put {
-        version: CacheVersion(1),
-        metadata_len: 0,
-        body_len: sent.len() as u32,
-        ttl_ms: 60_000,
-    };
+    let (put, sent) = sessions::put_of(20_000, 4);
     scene(0x34B, |mut scene| {
         scene.open(1);
         hold_log(&scene, true);
