@@ -1314,8 +1314,10 @@ the staged directory, so once it has ended intake reads the staged
 input, bundle and claim again: a file whose bytes differ from the ones
 intake staged, and a file at a name intake left vacant, end the run with
 exit 4 with no verdict stored and nothing published. A failure is
-counted as a repeat only where, at its admission, each earlier read
-still stands and its artifact directory still stands at its name. The cleanup of a filed failure removes a second hard link
+filed, as a first failure or as a repeat, only where each earlier read
+still stands at its admission, the worker files that matched the input
+among them, and its artifact directory and the directory that holds it
+still stand at their names beneath the root. The cleanup of a filed failure removes a second hard link
 of a file it removes from the artifact directory, where that link gives
 the status the first removal left and the size and modification time
 that intake read for it.
