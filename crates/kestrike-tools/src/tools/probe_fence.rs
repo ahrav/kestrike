@@ -75,16 +75,19 @@
 //! `replace_file`, which puts the receipt in place, takes one caller at a time for a path.
 //!
 //! The tool exits 0 behind a written receipt, with one line on standard output. It exits 1 for a
-//! probe that was not refused, and 2 for words it cannot read, an id of another form than the
-//! ledger's ids, a ledger that is not the checkout's own, a ledger or a row it cannot read, a
-//! fence the ledger holds more than once, a receipts' directory out of its place, a
-//! receipt it cannot remove or write, a removal it cannot sync, a command that does not start or
-//! that it does not see end within 120 seconds, and an identity command that fails or prints
-//! nothing, which ends the tool ahead of the probe. Each of those exits writes one line on
-//! standard error. The line of exit 1 holds the probe's output, and the line of an identity
-//! command that fails or prints nothing the identity's, each cut as a receipt keeps it and
-//! written as `Text::repr` of the crate's module `text` writes a text, with each line end as
-//! its escape, so that the line stays one line. A write that fails can leave its new file,
+//! probe that was not refused, and 2 for a run on another system than Linux, a start where
+//! SIGXFSZ cannot be caught, words it cannot read, an id of another form than the ledger's ids,
+//! a ledger that is not the checkout's own, a ledger or a row it cannot read, a fence the ledger
+//! does not hold or holds more than once, signal handlers it cannot install, a start with
+//! SIGCHLD ignored, a receipts' directory out of its place, a receipt it cannot remove or write,
+//! a removal it cannot sync, a command that does not start, that it does not see end within 120
+//! seconds or whose end gives no exit status, and an identity command that fails or prints
+//! nothing, which ends the tool ahead of the probe. It exits 128 plus the signal's number for a
+//! SIGINT, SIGTERM or SIGHUP it recorded. Each of those exits writes one line on standard
+//! error. The line of exit 1 holds the probe's output, and the line of an identity command that
+//! fails or prints nothing the identity's, each cut as a receipt keeps it and written as
+//! `Text::repr` of the crate's module `text` writes a text, with each line end as its escape,
+//! so that the line stays one line. A write that fails can leave its new file,
 //! `.<fence-id>.json.new`, in the receipts' directory; where it fails behind the rename, at the
 //! directory's sync, the receipt stands whole behind exit 2. An ending whose own line cannot be
 //! written exits 120, behind a receipt where the tool wrote one.

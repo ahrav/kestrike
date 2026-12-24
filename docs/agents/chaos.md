@@ -138,14 +138,20 @@ bash scripts/tool.sh probe-fence chaos/ledger.json <fence-id>
 
 Exit 0 means refused with the expected text, and only then does the fence stand.
 On any other exit, stop that step and ask the workstream's lead: exit 1 means the
-probe was not refused, and exit 2 that the tool could not read the row or write the
-receipt, that a command did not start or ran past 120 seconds, or that the identity
-command failed. Either writes one line of cause on standard error. Exit 1 leaves the
-fence with no receipt, and so does an exit 2 behind the tool's removal of the earlier
-receipt. An exit 2 ahead of the removal starts no command and leaves an earlier receipt
-as it stands: the tool could not read its words, the ledger or the row, the ledger is
+probe was not refused, exit 2 that the tool could not read the row or write the
+receipt, that a command did not start, ran past 120 seconds or was ended or stopped by
+a signal, or that the identity command failed, and exit 128 plus a signal's number that
+the tool itself took SIGINT, SIGTERM or SIGHUP and ended the command it had started,
+where one ran. Each writes one line of cause on standard error; the line of exit 1
+holds what the probe printed, and the line of a failed identity what the identity
+printed. Exit 1 leaves the fence with no receipt, and so does an exit 2, or an exit at
+a signal, behind the tool's removal of the earlier receipt. An exit at a signal whose
+line reads `ahead of its removal` leaves an earlier receipt as it stands, and so does
+an exit 2 ahead of the removal, which starts no command: the tool could not read its
+words, the ledger or the row, the ledger is
 not that checkout's own `chaos/ledger.json` or its place cannot be resolved, the ledger
-holds no such fence or holds its id more than once, the tool was started with SIGCHLD
+holds no such fence or holds its id more than once, the tool could not install its
+signal handlers or was started with SIGCHLD
 ignored, the directory
 `chaos/receipts/fences/` is absent or is reached through a link, or the receipt could
 not be removed. The tool judges that directory a second time ahead of its write: where
