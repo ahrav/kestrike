@@ -99,6 +99,7 @@ impl fmt::Display for Failure {
                          seconds",
                         REAP_LIMIT.as_secs()
                     ),
+                    Err(error) if error.kind() == io::ErrorKind::TimedOut => write!(f, "; {error}"),
                     Err(error) => write!(f, "; stopping its process group failed: {error}"),
                 }
             }
@@ -717,6 +718,11 @@ mod tests {
                 Err(io::Error::other("refused"))
             ),
             "the writer took signal 1 while Quint ran; stopping its process group failed: refused"
+        );
+        let out = io::Error::new(io::ErrorKind::TimedOut, "the start stayed out");
+        assert_eq!(
+            shown(Cause::Start(Duration::from_secs(2)), Err(out)),
+            "Quint did not start within 2 seconds; the start stayed out"
         );
     }
 

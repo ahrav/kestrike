@@ -5194,6 +5194,15 @@ fn a_forked_child_sends_its_own_process_descriptor_to_its_parent() {
             panic!("a child started behind a report to a closed peer");
         }
     }
+    let (report, reported) = pair();
+    let byte = [0_u8];
+    // SAFETY: `send` reads one byte of `byte`, which outlives the call.
+    let sent = unsafe { libc::send(reported.as_raw_fd(), byte.as_ptr().cast(), 1, 0) };
+    assert_eq!(sent, 1, "the byte is sent");
+    assert!(
+        super::received(&report).is_none(),
+        "a message of one byte holds no descriptor"
+    );
 }
 
 /// When leader identification fails, the stop error preserves the cause's kind and names the
