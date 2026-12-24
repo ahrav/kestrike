@@ -4727,6 +4727,28 @@ impl<'c> Fleet<'c> {
             };
             statuses.push(status);
         }
+        for at in 0..cells {
+            let host = self.topology.members[member].host;
+            let displaced = self.displaced_host(at) == Some(host);
+            let enrolled = || self.volume_read(at).1.enrolled(host).is_some();
+            if !displaced || self.cells[at].holder == member || !enrolled() {
+                continue;
+            }
+            let waited = (self.cells[at].published.borrow().iter())
+                .find_map(|&(of, status)| (of == host).then_some(status));
+            let Some(status) = waited else {
+                continue;
+            };
+            if statuses.iter().any(|built| built.volume == status.volume) {
+                continue;
+            }
+            let (pid, incarnation) = self.run_or_start(member, at);
+            statuses.push(LinkStatus {
+                pid,
+                incarnation,
+                ..status
+            });
+        }
         for status in hidden {
             if !statuses
                 .iter()

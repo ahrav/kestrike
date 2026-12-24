@@ -399,22 +399,32 @@ fn an_entry_that_returns_behind_the_reservation_leaves_the_successor_s_enrollmen
 
 #[test]
 fn an_entry_that_returns_beside_a_successor_whose_process_is_stopped_keeps_the_standby_named() {
-    let (mut cell, silent, successor) = succeeding(6);
-    cell.fixture.stopped.clear();
-    cell.fixture.stopped.insert((successor.get(), 1));
-    for at in 0..20 {
-        let (survey, named, slot) = tick(&mut cell);
-        let steps = kinds(&survey);
-        assert!(steps.iter().all(|step| step.0 != "designate"), "{steps:?}");
-        assert_eq!((named, slot), (Some(silent), Some(successor)), "tick {at}");
-        let (_, blocker) = state_of(survey.plan(), 1);
-        assert_ne!(blocker, NAMES_SILENT, "tick {at}: the standby waits");
+    for sequence in ["plain", "a new loop", "an unhealthy owner", "a survey gap"] {
+        let (mut cell, silent, successor) = succeeding(6);
+        let owner = cell.shard(1).owner;
+        cell.fixture.stopped.clear();
+        cell.fixture.stopped.insert((successor.get(), 1));
+        for at in 0..24 {
+            match (sequence, at) {
+                ("a new loop", 4) => cell.restart(),
+                ("an unhealthy owner", 0) => assert!(cell.fixture.unhealthy.insert(owner.get())),
+                ("an unhealthy owner", 1) => assert!(cell.fixture.unhealthy.remove(&owner.get())),
+                ("a survey gap", 4) => cell.now_us += 50 * super::observe::S,
+                _ => {}
+            }
+            let (survey, named, slot) = tick(&mut cell);
+            let steps = kinds(&survey);
+            let told = format!("{sequence}: tick {at}");
+            assert!(steps.iter().all(|step| step.0 != "designate"), "{told}");
+            assert_eq!((named, slot), (Some(silent), Some(successor)), "{told}");
+            let (_, blocker) = state_of(survey.plan(), 1);
+            assert_ne!(blocker, NAMES_SILENT, "{told}: the standby waits");
+        }
+        assert!(cell.volume(1).enrolled(successor).is_some(), "{sequence}");
+        cell.fixture.stopped.clear();
+        cell.run_until(4, |cell| cell.shard(1).standby == Some(successor));
+        assert_eq!(cell.shard(1).standby, Some(successor), "{sequence}");
     }
-    assert!(cell.volume(1).enrolled(successor).is_some());
-    cell.fixture.stopped.clear();
-    let (survey, named, _) = tick(&mut cell);
-    assert_eq!(kinds(&survey), [("designate", successor)]);
-    assert_eq!(named, Some(successor));
 }
 
 /// The successor's host is lost behind its reservation, in a zone with no other host. A plan that reads the
