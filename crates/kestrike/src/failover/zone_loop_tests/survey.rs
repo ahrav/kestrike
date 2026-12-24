@@ -4294,6 +4294,48 @@ fn a_full_volume_ends_a_third_attach_only_when_its_end_admits_the_candidate() {
     assert!(slotted.plan().steps.is_empty());
 }
 
+#[test]
+fn a_full_volume_ends_a_third_attach_for_the_slot_host_that_displaces_a_silent_standby() {
+    let mut active = lineage(&[(c_host(), c_pair())]);
+    bind(&mut active, c_host().get());
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(13), active)]);
+    scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+    let live = scene.shards[0].active.live_hosts().count();
+    assert_eq!(live, crate::failover::records::MAX_ATTACHED);
+    let plan_of = |silent: &BTreeSet<Shard>| {
+        let (bounds, exposure) = (bounds_with(|_| {}), Exposure::default());
+        let context = Context {
+            bounds: &bounds,
+            now_us: START,
+            tick: 1,
+            warming: false,
+            starts: &BTreeMap::new(),
+            exposure: &exposure,
+            stuck: &BTreeSet::new(),
+            overdue: &BTreeSet::new(),
+            silent,
+            units: &counted(&scene.observation()),
+            withheld: &BTreeSet::new(),
+            unissued: &BTreeMap::new(),
+            debts: &Debts::default(),
+            moving: &Moves::NONE,
+        };
+        plan(&scene.observation(), &context)
+    };
+    let end = Step::End {
+        shard: shard(1),
+        host: c_host(),
+    };
+    let waiting = plan_of(&BTreeSet::new());
+    let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
+    assert_eq!(state_of(&waiting, 1), shut, "control");
+    assert_eq!(waiting.steps, [end], "control");
+    let silent = plan_of(&BTreeSet::from([shard(1)]));
+    let named = (ShardState::StandbySilent, Some(Blocker::StandbySilent));
+    assert_eq!(state_of(&silent, 1), named);
+    assert_eq!(silent.steps, [end]);
+}
+
 /// MOVE-EXCLUDED, for the capacity end. Shard 1's volume is full and its current census entry names host 12, which
 /// holds no attach of it. With host 12 outside a move the plan ends the third host's attach for host 12's new
 /// attach, also while another host stands under a move. With host 12 under a known move, and with the moves

@@ -1330,7 +1330,7 @@ impl<'a> Zone<'a> {
         })
     }
 
-    fn assess(&self, records: &'a ShardRecords, ends: &[Host]) -> (ShardPlan, Work<'a>) {
+    fn assess(&self, records: &'a ShardRecords, ends: &[Host]) -> (ShardPlan, Work<'a>, bool) {
         let record = &records.record;
         let shard = record.shard;
         let target = self.census.slot(shard).map(|slot| slot.target);
@@ -1345,7 +1345,7 @@ impl<'a> Zone<'a> {
                 closed: None,
                 unit: Unit::Absent,
             };
-            (plan, Work::Idle)
+            (plan, Work::Idle, false)
         };
         let owner = Self::owner_entry(records);
         if owner.is_some_and(|entry| requests_retirement(entry, record.reach)) {
@@ -1435,7 +1435,7 @@ impl<'a> Zone<'a> {
             }
             enrolled => enrolled,
         };
-        let mut plan = ShardPlan {
+        let plan = ShardPlan {
             shard,
             state,
             blocker: blocker.or(host_side),
@@ -1444,10 +1444,7 @@ impl<'a> Zone<'a> {
             closed,
             unit: Unit::Absent,
         };
-        if silent {
-            plan.name_silent();
-        }
-        (plan, work)
+        (plan, work, silent)
     }
 
     /// SLOT-HOST: the one host the shard's start may reserve, `None` when any candidate may take it. The census
@@ -2822,7 +2819,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             Ok(Some(records)) => {
                 let ends = zone.ends(records);
                 let claim = zone.holds_slot(records);
-                let (mut plan, work) = zone.assess(records, &ends);
+                let (mut plan, work, silent) = zone.assess(records, &ends);
                 // HOLD-UNDER-NAMED-SHARD: `reserve`, the attach step and `designate` refuse a volume whose record
                 // names another shard. The shard keeps the state `assess` reads and takes no work, so `admit`
                 // gives it no census place, unit, headroom or write, and its step joins the refused lines.
@@ -2864,6 +2861,9 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 }
                 let withheld = holds.operator || holds.zone_host;
                 let crowded = zone.crowded(records, &plan, &ends, withheld);
+                if silent {
+                    plan.name_silent();
+                }
                 let shard = records.record.shard;
                 reclaims.extend(ends.iter().map(|&host| Step::End { shard, host }));
                 if let Some(host) = crowded {
