@@ -256,7 +256,8 @@ fn nine_small_fills_to_one_large_over_a_volume_of_small_and_large_objects_all_pu
 }
 
 #[test]
-fn largest_objects_meet_retired_pressure_under_one_charge_and_none_under_two() {
+fn largest_objects_meet_retired_pressure_under_one_charge_and_none_under_two_charges_and_one_unit()
+{
     let one = Sizes {
         retired: (1, 0),
         ..FULL
