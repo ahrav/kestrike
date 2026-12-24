@@ -3205,7 +3205,6 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         stuck: &stuck,
         overdue: &none,
         silent: &BTreeSet::new(),
-        silenced: &BTreeSet::new(),
         units: &[],
         withheld: &withheld,
         unissued: &BTreeMap::new(),
@@ -3436,6 +3435,7 @@ fn a_survey_with_no_zone_view_keeps_every_clock() {
     config.attach_stuck_us = 120 * S;
     let stuck_us = config.attach_stuck_us;
     let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
     cell.run_until(40, |cell| cell.shard(1).standby.is_some());
     let third = record_third(&cell);
     let sighted = cell.now_us;
@@ -4668,6 +4668,7 @@ fn an_unlisted_entry_of_a_host_without_the_slot_ends_at_the_stuck_bound_after_it
     config.attach_stuck_us = 120 * S;
     let stuck_us = config.attach_stuck_us;
     let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
     cell.run_until(40, |cell| cell.shard(1).standby.is_some());
     let standby = cell.shard(1).standby.unwrap();
     let third = record_third(&cell);

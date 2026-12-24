@@ -288,15 +288,19 @@ fn a_successor_whose_report_reads_unhealthy_takes_no_designation_until_a_report_
         let held = (cell.shard(1).standby, slot(&cell));
         assert_eq!(held, (Some(named), Some(successor)), "report {at}");
     }
-    for at in 0..8 {
-        let (survey, _) = cell.tick();
-        assert_eq!(state_of(survey.plan(), 1), UNHEALTHY, "tick {at}");
-        assert_eq!(steps(&survey), [0u32; 0], "tick {at}");
-        let held = (cell.shard(1).standby, slot(&cell));
-        assert_eq!(held, (Some(named), Some(successor)), "tick {at}");
-    }
-    declare(&mut cell, &[successor.get()], Health::Healthy);
-    cell.run_until(4, |cell| cell.shard(1).standby == Some(successor));
+    let (survey, _) = cell.tick();
+    assert_eq!(state_of(survey.plan(), 1), UNHEALTHY);
+    let shard = crate::failover::zone_loop::tests::actuate::shard(1);
+    let end = Step::End {
+        shard,
+        host: successor,
+    };
+    assert_eq!(survey.plan().steps, [end]);
+    let second = |cell: &Cell| {
+        let standby = cell.shard(1).standby;
+        standby.is_some_and(|host| host != named && host != successor)
+    };
+    cell.run_until(20, second);
 }
 
 #[test]
@@ -310,7 +314,11 @@ fn a_standby_at_the_count_whose_host_stops_reporting_reads_unknown_and_yields_no
     let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
     for at in 0..12 {
         let (survey, _) = cell.tick();
-        let silent: Vec<u32> = survey.silent().iter().map(|shard| shard.get()).collect();
+        let silent: Vec<u32> = survey
+            .silent()
+            .iter()
+            .map(|(shard, _)| shard.get())
+            .collect();
         let expected = match at < 3 {
             true => ([UNHEALTHY; 2], vec![1, 2]),
             false => ([unknown, PROTECTED], vec![]),

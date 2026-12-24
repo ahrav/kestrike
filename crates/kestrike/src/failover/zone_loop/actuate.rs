@@ -853,7 +853,7 @@ pub(super) struct Tick<'a> {
     pub(super) fresh: BTreeMap<VolumeId, Vec<String>>,
     pub(super) named: BTreeSet<Shard>,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
-    pub(super) silent: &'a BTreeSet<Shard>,
+    pub(super) silent: &'a BTreeSet<(Shard, Host)>,
 }
 
 impl Tick<'_> {
@@ -866,7 +866,7 @@ impl Tick<'_> {
         let held = records(self.view, shard);
         let yields = held.is_some_and(|held| drained(self.view, held, host));
         let named = held.is_some_and(|held| held.record.standby == Some(host));
-        let silent = named && self.silent.contains(&shard);
+        let silent = self.silent.contains(&(shard, host));
         let unhealthy = !named && unhealthy(self.view, host);
         let refuses = held.is_some_and(|held| refuses(report(self.view, host), &held.record));
         let failed = yields || silent || unhealthy || refuses;

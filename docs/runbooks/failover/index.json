@@ -3714,6 +3714,11 @@
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "pub fn healthy",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/status/build.rs",
+     "symbol": "fn carried",
+     "sha256": null
     }
    ],
    "alarms": [],

@@ -30,7 +30,7 @@ use crate::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, RequestSink, Witness,
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState};
-use crate::net::ownership::Shard;
+use crate::net::ownership::{Shard, session_of};
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
 use crate::storage::store::{
     Client, Item, Key, Outcome as Written, Store, Tracked, Unavailable, Write,
@@ -590,18 +590,20 @@ impl Cell {
         let mut client = owner(self.store());
         for number in 1..=self.fixture.shards {
             let record = self.shard(number);
+            let owner = instance(record.owner.get());
+            let listed = self.fixture.world.instances.iter();
+            let mut serving = listed.filter(|listed| listed.state == InstanceState::Running);
+            if !serving.any(|listed| listed.instance == owner) {
+                continue;
+            }
             let read = client
                 .read::<VolumeRecord>(Key::Volume(record.active))
                 .unwrap();
             let held = read.value();
-            let ended = |pair: &RecordedPair| {
-                let ended = held.event(pair.attach);
-                pair.host != record.owner
-                    && ended.is_some_and(|event| event.kind == EventKind::Ended)
-            };
-            if held.pairs.iter().any(ended) {
-                let mut next = held.clone();
-                next.pairs.retain(|pair| !ended(pair));
+            let ended = held.ended_pairs().filter(|pair| pair.host != record.owner);
+            let pairs: Vec<Pair> = ended.map(|recorded| recorded.pair).collect();
+            let session = session_of(record.generation.get() as u32, 2 * record.attempts);
+            if let Some(next) = held.dropped(&pairs, session) {
                 client.replace(&read, next).unwrap();
             }
         }
