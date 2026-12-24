@@ -2247,10 +2247,28 @@ fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
     }
 }
 
+/// Gives the calling thread a descriptor table of its own, a copy of the test process's, which
+/// ends with the thread.
+fn own_descriptors() {
+    // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a copy
+    // of the descriptor table, which ends with the thread.
+    let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
+    assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+}
+
+/// Closes standard output in the calling thread's own descriptor table.
+fn close_output() {
+    // SAFETY: `close` takes a descriptor's number. The calling thread's own table holds at 1 a
+    // descriptor that no value of the thread owns, and the close leaves the test process's
+    // shared table as it is.
+    let closed = unsafe { libc::close(libc::STDOUT_FILENO) };
+    assert_eq!(closed, 0, "{}", io::Error::last_os_error());
+}
+
 /// A standard output that is closed is an error of the streams' comparison: the two streams
 /// read as not compared, the state in which the command writes its notes and no
 /// observation, and a text for standard output behind that comparison is refused with that
-/// error, the system's text for a descriptor that is not open. The case's thread holds a
+/// error, the system's error for a descriptor that is not open. The case's thread holds a
 /// descriptor table of its own, a copy of the test process's, and closes its copy of
 /// descriptor 1 there, so the test process's standard output stays open.
 ///
@@ -2259,24 +2277,61 @@ fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
 #[test]
 fn a_closed_standard_output_is_an_error_of_the_streams_comparison() {
     let apart = std::thread::spawn(|| {
-        // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a
-        // copy of the descriptor table, which ends with the thread.
-        let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
-        assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
-        // SAFETY: `close` takes a descriptor's number. This thread's table holds at 1 its
-        // copy of the process's standard output, which no value of this thread owns, and the
-        // close leaves the shared table's descriptor open.
-        let closed = unsafe { libc::close(libc::STDOUT_FILENO) };
-        assert_eq!(closed, 0, "{}", io::Error::last_os_error());
+        own_descriptors();
+        close_output();
         let err = Behind::new(io::stderr());
         let written = err.output()("a line\n");
         (err.compared(), written.map_err(|error| error.to_string()))
     });
     let (compared, written) = apart.join().expect("the thread ends");
     assert!(!compared, "a closed stream is not compared");
-    let unread = "standard output is not compared with standard error: Bad file descriptor (os \
-                  error 9)";
-    assert_eq!(written, Err(unread.to_owned()));
+    let closed = io::Error::from_raw_os_error(libc::EBADF);
+    let unread = format!("standard output is not compared with standard error: {closed}");
+    assert_eq!(written, Err(unread));
+}
+
+/// A standard output that is closed behind the streams' comparison refuses the text for it:
+/// the text's write returns the system's error for a descriptor that is not open, and no
+/// byte counts as written. The case's thread holds a descriptor table of its own and sets
+/// one file there under both streams, each by an open of its own. Ahead of the close a note
+/// on standard error and a text for standard output stand in the file in turn, the text
+/// behind the note, which shows that the two streams were compared as one file; behind the
+/// close a second text is refused, and the file holds what it held.
+///
+/// The case rejects a write that passes over an offset that is not read and counts a text
+/// as written on a stream that is closed.
+#[test]
+fn a_standard_output_closed_behind_the_comparison_refuses_the_text() {
+    let desk = Desk::new();
+    let log = desk.put("log", "");
+    let both = log.clone();
+    let apart = std::thread::spawn(move || {
+        own_descriptors();
+        for stream in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+            let opened = File::options().write(true).open(&both);
+            let opened = opened.expect("the file opens");
+            // SAFETY: `dup2` takes two descriptors' numbers and touches no memory of the
+            // caller; it sets the file at `stream` in the calling thread's own table.
+            let set = unsafe { libc::dup2(opened.as_raw_fd(), stream) };
+            assert_eq!(set, stream, "{}", io::Error::last_os_error());
+        }
+        let mut err = Behind::new(io::stderr());
+        let noted = err
+            .write_all(b"a note\n")
+            .map_err(|error| error.to_string());
+        let first = err.output()("a line\n").map_err(|error| error.to_string());
+        let held = fs::read_to_string(&both).ok();
+        close_output();
+        let second = err.output()("a second line\n").map_err(|error| error.to_string());
+        (err.compared(), noted, first, held, second)
+    });
+    let (compared, noted, first, held, second) = apart.join().expect("the thread ends");
+    assert_eq!((compared, noted, first), (true, Ok(()), Ok(())));
+    assert_eq!(held.as_deref(), Some("a note\na line\n"));
+    let closed = io::Error::from_raw_os_error(libc::EBADF);
+    assert_eq!(second, Err(closed.to_string()));
+    let kept = fs::read_to_string(&log).expect("the file reads");
+    assert_eq!(kept, "a note\na line\n", "no byte of the refused text");
 }
 
 /// A record's path whose directory does not exist is refused with the system's text of the

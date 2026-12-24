@@ -21,8 +21,6 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::rc::Rc;
 
-use crate::stream::emit;
-
 /// What comparing the two streams gave: whether standard error and standard output are one regular file,
 /// and the error where a stream was not read for what it is.
 type Compared = io::Result<bool>;
@@ -63,7 +61,7 @@ impl Behind {
             Ok(true) => {
                 let (out, err) = (io::stdout(), io::stderr());
                 raised(out.as_fd(), err.as_fd())?;
-                emit(out.as_fd(), text)
+                Unowned(out.as_fd()).write_all(text.as_bytes())
             }
             Ok(false) => {
                 let mut out = File::from(io::stdout().as_fd().try_clone_to_owned()?);
@@ -79,23 +77,44 @@ impl Behind {
 }
 
 /// Compares what standard error and standard output are, each by the status of its own descriptor, so the
-/// comparison takes no descriptor.
+/// comparison takes no descriptor. Each stream is named by its number, and no borrow of it is taken
+/// ahead of the look: a stream that is closed is refused by the look itself. The offsets' reads and the
+/// writes borrow the streams' descriptors behind a comparison that found both open.
 fn one() -> Compared {
-    let (on, of) = (status(io::stderr().as_fd())?, status(io::stdout().as_fd())?);
+    let (on, of) = (status(libc::STDERR_FILENO)?, status(libc::STDOUT_FILENO)?);
     let regular = on.st_mode & libc::S_IFMT == libc::S_IFREG;
     Ok(regular && (on.st_dev, on.st_ino) == (of.st_dev, of.st_ino))
 }
 
-/// The status of the file under `stream`, read through the borrowed descriptor.
-fn status(stream: BorrowedFd<'_>) -> io::Result<libc::stat> {
+/// The status of the file at the descriptor number `stream`, which need not be open.
+fn status(stream: libc::c_int) -> io::Result<libc::stat> {
     let mut found = MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: `fstat` writes one `stat` at the pointer, which `found` has room for, and keeps
-    // neither the pointer nor the descriptor.
-    if unsafe { libc::fstat(stream.as_raw_fd(), found.as_mut_ptr()) } != 0 {
+    // SAFETY: `fstat` takes a descriptor's number and asks nothing of it: a number that holds no
+    // open file is refused with an error. It writes one `stat` at the pointer, which `found` has
+    // room for, and keeps neither the pointer nor the number.
+    if unsafe { libc::fstat(stream, found.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `fstat` returned 0, so it wrote the whole `stat`.
     Ok(unsafe { found.assume_init() })
+}
+
+/// A stream's borrowed descriptor as a writer: each write is one `write(2)`, and its error is the
+/// call's own, that of a stream closed since the comparison among them, so no byte counts as
+/// written that the call did not write.
+struct Unowned<'fd>(BorrowedFd<'fd>);
+
+impl Write for Unowned<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // SAFETY: `bytes` is an initialized slice that outlives the call, and the count is its
+        // length; the descriptor is borrowed behind a comparison that found the stream open.
+        let wrote = unsafe { libc::write(self.0.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) };
+        usize::try_from(wrote).map_err(|_| io::Error::last_os_error())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Moves the offset of `short` up to the offset of `held` where it stands below it.
@@ -116,7 +135,8 @@ fn sought(
     offset: libc::off_t,
     whence: libc::c_int,
 ) -> io::Result<libc::off_t> {
-    // SAFETY: `lseek` takes a descriptor and two integers and touches no memory of the caller.
+    // SAFETY: `lseek` takes a descriptor and two integers and touches no memory of the caller; the
+    // descriptor is borrowed behind a comparison that found the stream open.
     let at = unsafe { libc::lseek(stream.as_raw_fd(), offset, whence) };
     if at < 0 {
         return Err(io::Error::last_os_error());
