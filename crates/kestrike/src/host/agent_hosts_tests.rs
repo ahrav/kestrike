@@ -598,9 +598,10 @@ fn minted_once_the_standby_took_a_heartbeat_sent_from(
 ) -> Vec<u64> {
     let heard = (hosts.first_deliveries.iter())
         .find(|taken| (taken.to, taken.from) == (standby, owner) && taken.sent >= from)
-        .map(|taken| taken.turn);
+        .map(|taken| taken.turn)
+        .expect("the standby takes a heartbeat the owner sent behind its return");
     witnesses_of(hosts, owner)
-        .filter(|at| heard.is_some_and(|heard| *at >= heard))
+        .filter(|at| *at >= heard)
         .collect()
 }
 
