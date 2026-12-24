@@ -23,8 +23,8 @@ use kestrike::bind::{
     BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EniError, EniRequest, Host,
     IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, ManifestStep, MappingsError,
     ModuleLine, PathFault, StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture,
-    WcError, WcManifest, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id,
-    mappings_path, prepare_state_dir, serial_of,
+    WcError, WcManifest, admit_state_dir, identities, is_cache_volume, is_eni_id, is_serial,
+    is_volume_id, make_state_dir, mappings_path, serial_of,
 };
 use kestrike::net::MAX_PEERS;
 
@@ -337,6 +337,69 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
         }
         StateDirFault::Untrusted(PathFault::Proc) | StateDirFault::Create(_) => None,
     }
+}
+
+fn escaped(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt as _;
+    let bytes = path.as_os_str().as_bytes().iter();
+    let shown: String = bytes
+        .flat_map(|byte| std::ascii::escape_default(*byte))
+        .map(char::from)
+        .collect();
+    format!("\"{shown}\"")
+}
+
+fn state_dir_ready(
+    state_dir: &Path,
+    release: bool,
+    owner: u32,
+) -> Result<(), (String, Option<Slip>)> {
+    let absent = |path: &Path| matches!(std::fs::metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound);
+    let above = match state_dir.parent() {
+        Some(above) if above.as_os_str().is_empty() => Path::new("."),
+        Some(above) => above,
+        None => state_dir,
+    };
+    let named = escaped(state_dir);
+    if release && absent(state_dir) {
+        return Err((
+            format!("the state directory {named} does not stand, and a release makes none"),
+            Slip::of(
+                format!(
+                    "no entry stands at {named}, or the entry there is a link that leads to none"
+                ),
+                HELD,
+            ),
+        ));
+    }
+    if !release && absent(above) {
+        let parent = escaped(above);
+        return Err((
+            format!(
+                "the directory {parent} above the state directory {named} does not stand, and a bind \
+                 makes the state directory alone"
+            ),
+            Slip::of(
+                format!(
+                    "no entry stands at {parent}, or the entry there is a link that leads to none"
+                ),
+                format!(
+                    "make {parent} first, as a directory that root alone owns and can write, or name a \
+                     --state-dir under a directory that stands"
+                ),
+            ),
+        ));
+    }
+    let ready = match release {
+        true => admit_state_dir(state_dir, owner),
+        false => make_state_dir(state_dir, owner),
+    };
+    ready.map_err(|error| {
+        (
+            error.to_string(),
+            state_dir_slip(state_dir, release, &error),
+        )
+    })
 }
 
 fn lines_of(file: impl std::fmt::Display) -> String {
@@ -1339,10 +1402,10 @@ fn main() -> ExitCode {
     }
     // A directory another user can write, at or above the state directory,
     // could swap in a planted lock or mappings file, or redirect its creation.
-    if let Err(error) = prepare_state_dir(&arguments.state_dir, 0) {
-        eprintln!("kestrike-bind: {error}");
-        let release = matches!(arguments.action, Action::Release);
-        explain(state_dir_slip(&arguments.state_dir, release, &error));
+    let release = matches!(arguments.action, Action::Release);
+    if let Err((line, slip)) = state_dir_ready(&arguments.state_dir, release, 0) {
+        eprintln!("kestrike-bind: {line}");
+        explain(slip);
         return ExitCode::FAILURE;
     }
     let binder = Binder {
@@ -3235,7 +3298,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 23] = [
+    const OWN: [(&str, &str); 25] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -3288,7 +3351,15 @@ mod tests {
         ),
         (
             "`<path> must be root's or the owner's, writable by them alone, on a local file system type`",
-            "eprintln!(\"kestrike-bind: {error}\");",
+            "eprintln!(\"kestrike-bind: {line}\");",
+        ),
+        (
+            "`the state directory \"<directory>\" does not stand, and a release makes none`",
+            "\"the state directory {named} does not stand, and a release makes none\"",
+        ),
+        (
+            "`the directory \"<parent>\" above the state directory \"<directory>\" does not stand, and a bind makes the state directory alone`",
+            "\"the directory {parent} above the state directory {named} does not stand, and a bind",
         ),
         (
             "`write-combining manifest <file>: Manifest(\"<what>\")`",
@@ -4254,5 +4325,98 @@ mod tests {
              {OBSERVED}: {status}: {stdout}"
         );
         assert!(stdout.contains("released\n"), "{stdout}");
+    }
+
+    fn state_scratch(name: &str) -> PathBuf {
+        let home = std::env::var_os("HOME")
+            .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from);
+        let base = home.join(".tmp/kestrike-bind-tests");
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let owner = unsafe { libc::geteuid() };
+        kestrike::bind::prepare_state_dir(&base, owner)
+            .expect("premise: a private base of this user");
+        let dir = base.join(format!("state-{}-{name}", std::process::id()));
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&dir)
+            .expect("premise: a fresh directory of this case");
+        dir
+    }
+
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_release_of_a_state_directory_that_does_not_stand_is_refused_by_name_and_makes_nothing() {
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let owner = unsafe { libc::geteuid() };
+        let dir = state_scratch("release");
+        let mistyped = dir.join("above").join("kb \u{a0}");
+        let refused = state_dir_ready(&mistyped, true, owner);
+        let made = entries(&dir);
+        let stands = dir.join("stands");
+        std::fs::create_dir(&stands).unwrap();
+        let admitted = state_dir_ready(&stands, true, owner).map_err(|(line, _)| line);
+        let within = entries(&stands);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (line, slip) = refused.expect_err("a release of an absent directory");
+        assert_eq!(
+            line,
+            format!(
+                "the state directory \"{}/above/kb \\xc2\\xa0\" does not stand, and a release makes none",
+                dir.display()
+            )
+        );
+        assert!(slip.is_some_and(|slip| slip.remedy == HELD));
+        assert_eq!(
+            (made, admitted, within),
+            (Vec::<String>::new(), Ok(()), Vec::<String>::new()),
+            "(the entries the refused release left, a release of a directory that stands, its entries)"
+        );
+    }
+
+    #[test]
+    fn a_bind_makes_the_last_component_of_its_state_directory_and_refuses_a_missing_parent_by_name()
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let owner = unsafe { libc::geteuid() };
+        let dir = state_scratch("bind");
+        let below = dir.join("above").join("kb\r");
+        let refused = state_dir_ready(&below, false, owner);
+        let made = entries(&dir);
+        let last = dir.join("kb");
+        let ready = state_dir_ready(&last, false, owner).map_err(|(line, _)| line);
+        let mode = std::fs::metadata(&last)
+            .map(|meta| meta.permissions().mode() & 0o7777)
+            .ok();
+        let after = entries(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (line, slip) = refused.expect_err("a bind under a missing parent");
+        assert_eq!(
+            line,
+            format!(
+                "the directory \"{0}/above\" above the state directory \"{0}/above/kb\\r\" does not stand, \
+                 and a bind makes the state directory alone",
+                dir.display()
+            )
+        );
+        assert!(slip.is_some());
+        assert_eq!(
+            (made, ready, mode, after),
+            (
+                Vec::<String>::new(),
+                Ok(()),
+                Some(0o700),
+                vec!["kb".to_owned()]
+            ),
+            "(the entries the refused bind left, a bind under a parent that stands, the mode of the directory \
+             it made, the entries afterwards)"
+        );
     }
 }

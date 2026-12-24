@@ -667,6 +667,37 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     private(state_dir)
 }
 
+pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
+    private_to(Trusted::read(owner)?, state_dir)
+}
+
+pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let trusted = Trusted::read(owner)?;
+    let above = match state_dir.parent() {
+        Some(above) if above.as_os_str().is_empty() => Path::new("."),
+        Some(above) => above,
+        None => state_dir,
+    };
+    private_to(trusted, above)?;
+    match fs::DirBuilder::new().mode(0o700).create(state_dir) {
+        Ok(()) => {}
+        Err(_) if state_dir.is_dir() => {}
+        Err(error) => {
+            let fault = StateDirFault::Create(error);
+            return Err(StateDirRefusal::new(state_dir.to_owned(), fault).into());
+        }
+    }
+    private_to(trusted, state_dir)
+}
+
+fn private_to(trusted: Trusted, path: &Path) -> io::Result<()> {
+    trusted.canonical(path).map(drop).map_err(|refused| {
+        let fault = StateDirFault::Untrusted(refused.fault);
+        io::Error::from(StateDirRefusal::new(refused.path, fault))
+    })
+}
+
 impl<K: Kernel> Binder<K> {
     fn state(&self, bdf: &str) -> DeviceState {
         DeviceState {

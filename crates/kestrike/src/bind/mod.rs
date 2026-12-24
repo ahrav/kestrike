@@ -406,8 +406,8 @@ pub(crate) use authority::{
 };
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, PathFault, RELEASE_SCOPE,
-    StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
-    private_state_dir,
+    StateDirFault, StateDirRefusal, VfioPosture, admit_state_dir, make_state_dir, mappings_path,
+    prepare_state_dir, private_state_dir,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};

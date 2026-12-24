@@ -641,6 +641,14 @@ lines:
   the state directory, or an entry on the way to it, failed its check. A
   state directory the tool could not create prints the error of its
   creation.
+- `the state directory "<directory>" does not stand, and a release makes none`:
+  a release reads the state directory it is given and creates neither it
+  nor a directory above it. The line prints the directory's bytes with
+  each byte outside printable ASCII escaped, as `\xc2\xa0` for a
+  non-breaking space, between quotes that show a blank at its end.
+- `the directory "<parent>" above the state directory "<directory>" does not stand, and a bind makes the state directory alone`:
+  a bind makes the state directory with mode 0700 where it is absent and
+  the directory above it stands, and makes no directory above it.
 - `write-combining manifest <file>: Manifest("<what>")`: the manifest
   could not be opened or read (`file`), grants its group or other users
   write permission (`mode`), has another owner than root (`owner`), holds
