@@ -152,7 +152,7 @@ use super::allocation::{AllocationId, RetireOutcome};
 use super::attempt::{FILL_SERVICE_PER_RECORD, FillServiceError};
 use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::closing::{CloseError, ClosingReport};
-use super::evict::{Commit, EvictError, SELECT_MIN};
+use super::evict::{AllowanceRound, Commit, EvictError, SELECT_MIN};
 use super::fill;
 use super::finalize::Phase;
 use super::gate::{GateError, RootGate};
@@ -228,6 +228,7 @@ pub(super) struct MaintainCursor {
     /// short resets it. Headroom keeps `more_work` set while the run is
     /// shorter than two passes over the domain's members.
     refused_commits: AtomicUsize,
+    pub(super) allowance: AllowanceRound,
     /// Saturating totals over every call; they decide nothing.
     pub(super) evicted: AtomicU64,
     pub(super) expired: AtomicU64,
@@ -244,6 +245,7 @@ impl MaintainCursor {
             clean_cover: AtomicUsize::new(0),
             certify_stalled: std::sync::atomic::AtomicBool::new(false),
             refused_commits: AtomicUsize::new(0),
+            allowance: AllowanceRound::none(),
             evicted: AtomicU64::new(0),
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
@@ -1105,6 +1107,7 @@ impl<P: Platform> Storage<P> {
                 refused.store(0, Ordering::Relaxed);
                 report.headroom.done = true;
                 report.beyond_allowance = true;
+                report.blocked_by_readers_or_io |= evicted.blocked_by_readers_or_io;
                 return;
             }
             if evicted.commit == Some(Commit::History) {

@@ -181,7 +181,6 @@ fn only_eviction_and_the_return_name_the_visited_bit() {
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
-            "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
             "evict.rs: use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED, WRITE_FAILED};",
             "reserve.rs: !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_FAILED),",
             "reserve.rs: use super::word::{self, FLAGS, INCARNATION, MARKER, POLICY, STATE, VISITED, WRITE_FAILED};",
