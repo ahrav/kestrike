@@ -1351,10 +1351,19 @@ fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
     let shard = Shard::new(SHARD).expect("nonzero shard");
     // A first run seeds the watermark before the client opens over it, so a shard record with no watermark
     // always means a lost log, which the client refuses.
-    let first = store
-        .load(&store.path(&Key::Shard(shard)))
-        .map_err(|error| Unopened::unread(&error))?
-        .is_none();
+    let first = match store.load(&store.path(&Key::Shard(shard))) {
+        Ok(item) => item.is_none(),
+        Err(error) => {
+            // `UnreadLog` takes precedence over the shard error so the diagnostic directs the operator to run the
+            // binary that wrote the log.
+            let unread =
+                |cause: &(dyn std::error::Error + Send + Sync + 'static)| cause.is::<UnreadLog>();
+            return Err(match log.load() {
+                Err(logged) if logged.get_ref().is_some_and(unread) => unopened(logged),
+                _ => Unopened::unread(&error),
+            });
+        }
+    };
     if first {
         match log.load() {
             Err(error) if error.kind() == io::ErrorKind::NotFound => log
@@ -2043,21 +2052,27 @@ fn unguarded(
         return Ok(());
     }
     let loads = matches!(loaded, Some(Ok(_)));
-    let unread = matches!(&loaded, Some(Err(error)) if UnreadFormat::of(error).is_some());
+    let unread = match &loaded {
+        Some(Err(error)) => UnreadFormat::of(error),
+        _ => None,
+    };
     for name in stored.0 {
-        match staging_kept(store, name, loads) {
+        let kept = match staging_kept(store, name, loads) {
             Err(error) => return Err(unplaced(&error)),
-            Ok(false) if unread && staging_holds(store, name) => {
+            Ok(kept) => kept,
+        };
+        match unread {
+            Some(cause) if kept || staging_holds(store, name) => {
                 return Err(format!(
-                    "soak store: with no shard record the watermark states a format version that this build does not read, and the staging entry {name:?} of the watermark holds bytes that the build that wrote the watermark judges; {stopped}: run the binary that wrote the watermark, and run the reset again"
+                    "soak store: watermark: {cause}; with no shard record the staging entry {name:?} of the watermark is the writing build's to judge; {stopped}: keep both files in place, run the binary that wrote the watermark, and run the reset again"
                 ));
             }
-            Ok(false) => {}
-            Ok(true) => {
+            _ if kept => {
                 return Err(format!(
                     "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of its watermark, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
                 ));
             }
+            _ => {}
         }
     }
     // The watermark's exact staging name, looked up through the held directory as the reset looks up the two

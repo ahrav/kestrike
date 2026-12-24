@@ -329,6 +329,10 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
         let class = class_of(&lock);
         let stands = fs::read(&watermark).unwrap() == planted;
         let shard = state.join("soak-store/shard-1");
+        let flipped: Vec<u8> = fs::read(&shard).unwrap().iter().map(|byte| !byte).collect();
+        fs::write(&shard, flipped).unwrap();
+        let unread_record = volume_session(&mut lock, "vol-0a").unwrap_err();
+        let unread_class = class_of(&lock);
         fs::remove_file(&shard).unwrap();
         let first_run = volume_session(&mut lock, "vol-0a").unwrap_err();
         let first_class = class_of(&lock);
@@ -346,6 +350,15 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
             ),
         };
         let removal_answers = if found.is_some() { "other" } else { "records" };
+        let record_refusal = match found {
+            None => format!("soak store: invalid data; {UNREAD_RECORD}"),
+            Some(_) => expected.clone(),
+        };
+        assert_eq!(
+            (unread_record, unread_class),
+            (record_refusal, removal_answers),
+            "{case}: beside a shard record that does not load (the refusal, its class)"
+        );
         assert_eq!(
             (refused, class, stands),
             (expected.clone(), removal_answers, true),
@@ -5238,8 +5251,16 @@ fn a_watermark_of_an_unread_version_is_no_guard_of_a_reset_s_plan() {
 fn a_reset_s_look_behind_a_watermark_of_an_unread_version_refuses_a_plan_over_a_stage_that_holds_bytes()
  {
     let unmarked = Watermark::default().encode().unwrap();
+    let first = state("reset-unread-marked");
+    let mut session = lock(&first);
+    volume_session(&mut session, "vol-0a").unwrap();
+    let marked = fs::read(first.join("soak-store/watermark")).unwrap();
+    drop(session);
+    remove(&first);
+    assert_ne!(marked, unmarked, "the session's watermark holds a mark");
     for (case, version, stage, refuses) in [
         ("reset-unread-stage", 4, &unmarked[..], true),
+        ("reset-unread-marked-stage", 4, &marked[..], true),
         ("reset-unread-empty-stage", 4, &b""[..], false),
         ("reset-read-stage", 2, &unmarked[..], false),
     ] {
@@ -5255,7 +5276,9 @@ fn a_reset_s_look_behind_a_watermark_of_an_unread_version_refuses_a_plan_over_a_
         let told = ended.is_err_and(|line| {
             line.contains("the staging entry \"watermark.tmp\"")
                 && line.contains("so nothing is removed")
+                && line.contains("format version 4, this build reads versions 2 and 3")
                 && line.contains("run the binary that wrote the watermark")
+                && !line.contains("remove that entry")
         });
         let stands = [contents(&store), contents(&state)] == stood;
         drop(lock);
