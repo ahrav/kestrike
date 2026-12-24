@@ -102,6 +102,7 @@ pub struct Run<'a> {
     package_id: Option<Text>,
     locked: bool,
     workspace: bool,
+    binary: bool,
 }
 
 impl<'a> Run<'a> {
@@ -171,6 +172,7 @@ impl<'a> Run<'a> {
             package_id: None,
             locked: false,
             workspace: false,
+            binary: false,
         }
     }
 
@@ -200,6 +202,16 @@ impl<'a> Run<'a> {
 
     pub(super) fn is_workspace(&self) -> bool {
         self.workspace
+    }
+
+    #[must_use]
+    pub fn binary(mut self) -> Self {
+        self.binary = true;
+        self
+    }
+
+    pub(super) fn is_binary(&self) -> bool {
+        self.binary
     }
 
     /// `package_id` is Cargo's identifier of the run's package as [`Run::resolve`] read it from

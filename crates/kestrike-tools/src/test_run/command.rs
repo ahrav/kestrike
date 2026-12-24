@@ -33,15 +33,17 @@ use crate::text::{Text, text};
 pub const TOOL: &str = "reproduce-test";
 
 const USAGE: &str =
-    "usage: reproduce-test [-h] --package PACKAGE --target TARGET --test TEST --attempts ATTEMPTS
-                      [--watchdog WATCHDOG] [--artifacts ARTIFACTS]
-                      [--run-id RUN_ID] [--lane LANE] [--cargo CARGO]
-                      [--workspace] [--release] [--registry-key]";
+    "usage: reproduce-test [-h] --package PACKAGE (--target TARGET | --bin BIN) --test TEST
+                      --attempts ATTEMPTS [--watchdog WATCHDOG]
+                      [--artifacts ARTIFACTS] [--run-id RUN_ID] [--lane LANE]
+                      [--cargo CARGO] [--workspace] [--release] [--registry-key]";
 
 const OPTIONS: &str = "options:
   -h, --help            show this help message and exit
   --package PACKAGE
   --target TARGET       lib or an integration test target name
+  --bin BIN             a binary of PACKAGE, by Cargo's name of it, whose own
+                        unit tests hold TEST; in the place of --target
   --test TEST           the full test ID as the harness lists it
   --attempts ATTEMPTS
   --watchdog WATCHDOG   seconds per attempt (default 1500)
@@ -70,13 +72,14 @@ const fn value(names: &'static [&'static str], required: bool, check: args::Chec
     }
 }
 
-const TABLE: [Opt; 13] = [
+const TABLE: [Opt; 14] = [
     Opt {
         names: &["-h", "--help"],
         kind: Kind::Help,
     },
     value(&["--package"], true, any),
-    value(&["--target"], true, any),
+    value(&["--target"], false, any),
+    value(&["--bin"], false, any),
     value(&["--test"], true, any),
     value(&["--attempts"], true, args::integer_check),
     value(&["--watchdog"], false, float_check),
@@ -108,6 +111,9 @@ fn unstopped(stopped: &Result<(), Stop>) -> bool {
 
 const BOUNDS: &str =
     "--attempts must be positive and --watchdog a positive finite number of seconds";
+
+const BOTH: &str = "argument --bin: not allowed with argument --target";
+const NEITHER: &str = "one of the arguments --target --bin is required";
 
 static DOC_TEST: LazyLock<Regex> =
     LazyLock::new(|| crate::classes::compiled(&format!(r" - .*\(line {}+\)", *python::DIGIT)));
@@ -216,7 +222,16 @@ pub fn reproduce(
     err: &mut dyn Write,
 ) -> u8 {
     let help = format!("{USAGE}\n\n{}\n{OPTIONS}", include_str!("help.md"));
-    let values = match Reader::new(TOOL, USAGE, &help, Prefixes::Select, &TABLE).parse(args) {
+    let reader = Reader::new(TOOL, USAGE, &help, Prefixes::Select, &TABLE);
+    let parsed = match reader.parse(args) {
+        Parsed::Run(values) => match (values.get("--target"), values.get("--bin")) {
+            (Some(_), Some(_)) => reader.refuse(BOTH.to_owned()),
+            (None, None) => reader.refuse(NEITHER.to_owned()),
+            _ => Parsed::Run(values),
+        },
+        other => other,
+    };
+    let values = match parsed {
         Parsed::Run(values) => values,
         Parsed::Help(help) => return written(out, &help).map_or(STREAM_FAILED as u8, |()| 0),
         Parsed::Refused { code, text } => {
@@ -226,13 +241,16 @@ pub fn reproduce(
     };
     let given = |name| values.get(name).map(Text::from_os);
     let required = |name| given(name).expect("the reader holds each required option");
+    let binary = given("--bin");
+    let target = binary.clone().unwrap_or_else(|| required("--target"));
     if values.flag("--registry-key") {
-        return registry_key(
-            &required("--package"),
-            required("--target"),
-            required("--test"),
-            out,
-        );
+        let dashed = |name: &Text| name.replace(&Text::from("-"), &Text::from("_"));
+        let named = match &binary {
+            Some(binary) => dashed(binary),
+            None if target == "lib" => dashed(&required("--package")),
+            None => target,
+        };
+        return registry_key(named, required("--test"), out);
     }
     let attempts = args::integer(&required("--attempts")).expect("the reader checked --attempts");
     let watchdog = given("--watchdog").map_or(WATCHDOG, |value| {
@@ -252,7 +270,7 @@ pub fn reproduce(
     };
     let test = request.test.clone();
     let reproduction = Reproduction {
-        target: required("--target"),
+        target,
         attempts: attempts.clone(),
         watchdog,
         release,
@@ -267,6 +285,9 @@ pub fn reproduce(
     let mut run = Run::reproducing(request, reproduction, process.interrupt, environ).locked();
     if values.flag("--workspace") {
         run = run.workspace();
+    }
+    if binary.is_some() {
+        run = run.binary();
     }
     let stopped = if attempts < Integer::from(1u64) || !(watchdog.is_finite() && watchdog > 0.0) {
         Err(Stop::Refused {
@@ -387,16 +408,11 @@ fn result(code: i32) -> &'static str {
         .expect("a step refuses with a code of the results")
 }
 
-/// `registry_key` writes one JSON object and a line feed to `out`: `target`, the package with each
-/// `-` as `_` where `target` is `lib`, else `target`; `id`, the test; and `reported`, each exit of
+/// `registry_key` writes one JSON object and a line feed to `out`: `target`, the registry's name of
+/// the run's target; `id`, the test; and `reported`, each exit of
 /// a reported result as a decimal text beside that result's opening words. It returns 0, or
 /// [`STREAM_FAILED`] where the write or the flush fails.
-fn registry_key(package: &Text, target: Text, test: Text, out: &mut dyn Write) -> u8 {
-    let target = if target == "lib" {
-        package.replace(&Text::from("-"), &Text::from("_"))
-    } else {
-        target
-    };
+fn registry_key(target: Text, test: Text, out: &mut dyn Write) -> u8 {
     let mut reported = Object::new();
     for (code, words) in (0..).zip(RESULTS) {
         if runner::reported(code, &Text::from(words)) {

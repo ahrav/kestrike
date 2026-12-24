@@ -224,6 +224,22 @@ fn the_registry_key_query_prints_the_key_and_the_reported_exits_and_makes_no_dir
             ]),
             format!(r#"{{"target":"store_history","id":"a::b",{reported}}}"#),
         ),
+        (
+            words(&[
+                "--registry-key",
+                "--package",
+                "kestrike",
+                "--bin",
+                "kestrike-bind",
+                "--test",
+                "a::b",
+                "--attempts",
+                "1",
+                "--artifacts",
+                artifacts,
+            ]),
+            format!(r#"{{"target":"kestrike_bind","id":"a::b",{reported}}}"#),
+        ),
     ];
     for (args, wanted) in &rows {
         let mut out = Vec::new();
@@ -260,8 +276,12 @@ fn the_registry_key_query_refuses_what_the_run_s_reader_refuses() {
         "--test",
         "t",
     ];
-    let rows: [(&[&str], &str); 6] = [
+    let rows: [(&[&str], &str); 7] = [
         (&[], "the following arguments are required: --attempts"),
+        (
+            &["--attempts", "1", "--bin", "b"],
+            "argument --bin: not allowed with argument --target",
+        ),
         (&["--attempts", "1", "x"], "unrecognized arguments: x"),
         (
             &["--attempts", "x"],
@@ -293,6 +313,16 @@ fn the_registry_key_query_refuses_what_the_run_s_reader_refuses() {
             "{err}"
         );
     }
+    let neither = [base[0], "--package", "p", "--test", "t", "--attempts", "1"];
+    let mut out = Vec::new();
+    let (code, err) = queried(&words(&neither), &mut out);
+    let err = String::from_utf8_lossy(&err).into_owned();
+    assert_eq!((code, out), (2, Vec::new()), "{err}");
+    let message = "one of the arguments --target --bin is required";
+    assert!(
+        err.ends_with(&format!("\nreproduce-test: error: {message}\n")),
+        "{err}"
+    );
 }
 
 #[test]

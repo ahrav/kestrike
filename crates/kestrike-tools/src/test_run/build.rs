@@ -74,7 +74,7 @@ pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
     if !workspace {
         shown[3] = run.request().package.clone();
     }
-    if *run.target() != "lib" {
+    if run.is_binary() || *run.target() != "lib" {
         shown[selects + 1] = run.target().clone();
     }
     let mut entry = Object::new();
@@ -91,7 +91,8 @@ pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
         ));
     }
     let target = run.target().clone();
-    let executables = named(&decoded(&read("build", &out)?), &target, package.as_ref())?;
+    let listed = decoded(&read("build", &out)?);
+    let executables = named(&listed, &target, run.is_binary(), package.as_ref())?;
     let listed = Value::Array(executables.clone());
     let refused = || {
         Stop::refused(
@@ -182,10 +183,11 @@ fn command(run: &Run<'_>) -> Result<Vec<OsString>, Stop> {
         argv.push(OsString::from("-p"));
         argv.push(encoded(&request.package, "package name")?);
     }
-    if *run.target() == "lib" {
+    if !run.is_binary() && *run.target() == "lib" {
         argv.push(OsString::from("--lib"));
     } else {
-        argv.push(OsString::from("--test"));
+        let selector = if run.is_binary() { "--bin" } else { "--test" };
+        argv.push(OsString::from(selector));
         argv.push(encoded(run.target(), "target name")?);
     }
     if run.release() {
@@ -209,8 +211,14 @@ pub(super) fn integer(value: i32) -> Integer {
 /// same kind or name, and a line that states no `package_id` as a text, name no executable of
 /// the run. When [`json::try_parse`] cannot reserve memory for a line,
 /// `named` returns the fault `build: line <n> of build.stdout does not fit in memory`.
-fn named(output: &Text, target: &Text, package: Option<&Text>) -> Result<Vec<Value>, Stop> {
-    let library = *target == "lib";
+fn named(
+    output: &Text,
+    target: &Text,
+    binary: bool,
+    package: Option<&Text>,
+) -> Result<Vec<Value>, Stop> {
+    let library = !binary && *target == "lib";
+    let kind = if binary { "bin" } else { "test" };
     let mut executables = Vec::new();
     let whole = output
         .to_str()
@@ -274,7 +282,7 @@ fn named(output: &Text, target: &Text, package: Option<&Text>) -> Result<Vec<Val
             Some(Value::Object(found)) if library => holds(found, "lib")?,
             Some(Value::Object(found)) => {
                 matches!(found.get("name"), Some(Value::String(name)) if name == target)
-                    && holds(found, "test")?
+                    && holds(found, kind)?
             }
             Some(_) => return Err(fault("target")),
         };

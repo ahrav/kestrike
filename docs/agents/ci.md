@@ -5991,21 +5991,12 @@ pull request that cites a mutation report, follow
   of that one package. `--target` takes `lib` or an
   integration test. A case of a binary's own unit tests, which the inventory
   lists under a target such as `campaign`, `source_anchors` or
-  `kestrike_bind`, reads `build failure: the build exited 101` there; run it
-  by `cargo test -p NAME --bin BIN -- --exact CASE`, with BIN Cargo's name of
-  the binary, as `source-anchors` or `kestrike-bind`, and with
-  `--include-ignored` behind the case for an ignored one. Such a run is an
-  attempt only where its summary counts one case passed or failed, since a
-  filter that selects no case exits 0 too; cite its command, the count of
-  runs and each run's summary line, with the revision, whether the tree was
-  clean, the `release:` line of `rustc -vV` under the run's toolchain and the
-  lane's variables that were set, under the same bar on a host's values. The
-  command is a reproduction by hand and no recipe of a quarantine row: the
-  quarantine lane runs a `reproduce-test` recipe alone, and one that names a
-  binary's target ends in that build failure, so either turns the lane red,
-  and such a case takes no `flaky-quarantine` row until the tool builds a
-  binary's target. Set the failing lane's compiler and environment ahead of
-  either command:
+  `kestrike_bind`, is run with `--bin BIN` in the place of `--target`, with
+  BIN Cargo's name of the binary, as `source-anchors` or `kestrike-bind`;
+  `--target` with such a name reads `build failure: the build exited 101`.
+  The tool's `--registry-key` names the target of a `--bin` run as the
+  registry does, BIN with each `-` as `_`. Set the failing lane's compiler
+  and environment ahead of the command:
   `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
   `.github/workflows/agent-checks.yml`; on x86-64, `SPDK_PKG_CONFIG_PATH` set
   to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, since `build.rs` defaults

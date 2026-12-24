@@ -1,10 +1,17 @@
 Run one Rust test by exact ID, serially, until it fails or N attempts pass.
 
 Usage:
-  bash scripts/tool.sh reproduce-test --package NAME --target lib|INTEGRATION
+  bash scripts/tool.sh reproduce-test --package NAME
+      (--target lib|INTEGRATION | --bin BIN)
       --test ID --attempts N [--watchdog SECONDS] [--artifacts DIR]
       [--run-id ID] [--lane NAME] [--cargo PATH] [--workspace] [--release]
       [--registry-key]
+
+A run names its test target once: `--target lib` for the package's library,
+`--target INTEGRATION` for an integration test, or `--bin BIN` for the unit
+tests of a binary of the package, BIN being Cargo's name of the binary, as
+`kestrike-bind`. A command line with both options, or with neither, is an
+argument error.
 
 The tree is the working directory, and a run starts at the top level of its
 repository: where `git rev-parse --show-toplevel`, asked in the working
@@ -30,12 +37,13 @@ that holds `/` or `..` places the directory elsewhere; the command trusts
 them as it trusts `--artifacts`. The directory holds `artifact.json` and the
 output of every child the run starts: the tree's Git probes, `cargo metadata
 --format-version 1 --locked`, `rustc -vV` (`RUSTC` where it is set),
-`CARGO -V`, the build `cargo test -p NAME --lib|--test INTEGRATION
+`CARGO -V`, the build `cargo test -p NAME --lib|--test INTEGRATION|--bin BIN
 [--release] --locked --no-run --message-format=json`, the two listings of the
 test executable and each attempt. A `--release` run sets
 `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` for every child, the loom lane's
 count. The run resolves the package root from `cargo metadata`, the test
-executable from the build's one compiler artifact of the target, and the ID
+executable from the build's one compiler artifact of the target (for `--bin`,
+the test artifact named BIN whose kind is `bin`), and the ID
 from exactly one `--list --exact` line, a matching `--list --ignored --exact`
 line marking it ignored. Each listing and attempt runs the executable from
 the package root in its own session, an attempt with `--exact ID
@@ -46,7 +54,7 @@ attempt passes only on exit 0 with exactly one summary
 The build is of the one package: Cargo gives NAME and its dependencies the
 features that NAME asks of them, and none that another package of the
 workspace asks. With `--workspace` the build is
-`cargo test --workspace --lib|--test INTEGRATION [--release] --locked
+`cargo test --workspace --lib|--test INTEGRATION|--bin BIN [--release] --locked
 --no-run --message-format=json`, over every package of the workspace that
 holds such a target, so each package is built with the features that the
 workspace's members ask of it, as `cargo test --locked --workspace` of the
@@ -101,7 +109,8 @@ there with the invoking user's authority.
 With `--registry-key` the command reads the other options as a run does and
 refuses what a run's reader refuses, with the same usage and exit 2, then
 prints one JSON object and a line feed on standard output and starts nothing:
-`target`, the package with each `-` as `_` for the target `lib` and else the
+`target`, the package with each `-` as `_` for the target `lib`, BIN with
+each `-` as `_` for `--bin BIN`, and else the
 target, as the test registry names a row; `id`, the test; and `reported`, the
 exits `"0"`, `"1"` and `"6"` beside the words a verdict of each opens with.
 It checks no bound of `--attempts` or `--watchdog` and no doc-test ID, which

@@ -33,9 +33,9 @@ fn a_build_line_that_finds_no_room_is_a_fault_and_a_line_that_is_no_json_is_skip
     assert!(long.len() < limit, "the line itself fits");
     let small = Text::from(format!("no JSON\n{artifact}\n"));
     let padded = Text::from(format!("no JSON\n{artifact}\n{long}\n"));
-    let fitting = limited(limit, || named(&small, &lib(), None));
-    let refused = limited(limit, || named(&padded, &lib(), None));
-    let whole = named(&padded, &lib(), None);
+    let fitting = limited(limit, || named(&small, &lib(), false, None));
+    let refused = limited(limit, || named(&padded, &lib(), false, None));
+    let whole = named(&padded, &lib(), false, None);
     let executables = Ok(vec![Value::String(Text::from("/t/lib"))]);
     assert_eq!(fitting, executables);
     assert_eq!(refused, Err(Stop::Fault(Text::from(UNFIT))));
@@ -235,7 +235,14 @@ fn line(name: &str, kind: &str) -> String {
 #[test]
 fn an_integration_target_counts_by_its_name_and_the_kind_test() {
     let target = Text::from("store_history");
-    let counted = |kind: &str| named(&Text::from(line("store_history", kind)), &target, None);
+    let counted = |kind: &str| {
+        named(
+            &Text::from(line("store_history", kind)),
+            &target,
+            false,
+            None,
+        )
+    };
     let one = Ok(vec![Value::String(Text::from("/t/store_history"))]);
     assert_eq!(counted(r#"["test"]"#), one);
     assert_eq!(counted(r#""integration-test""#), one);
@@ -256,21 +263,22 @@ fn an_integration_target_counts_by_its_name_and_the_kind_test() {
         "store-history",
         "Store_History",
     ] {
-        let missed = named(&Text::from(line(near, r#"["test"]"#)), &target, None);
+        let missed = named(&Text::from(line(near, r#"["test"]"#)), &target, false, None);
         assert_eq!(missed, Ok(vec![]), "{near}");
     }
-    let other = |kind: &str| named(&Text::from(line("other_suite", kind)), &target, None);
+    let other = |kind: &str| named(&Text::from(line("other_suite", kind)), &target, false, None);
     assert_eq!(other(r#"["test"]"#), Ok(vec![]));
     assert_eq!(other("5"), Ok(vec![]));
     let numbered = Text::from(
         line("store_history", r#"["test"]"#).replace(r#""name": "store_history""#, r#""name": 1"#),
     );
-    assert_eq!(named(&numbered, &target, None), Ok(vec![]));
+    assert_eq!(named(&numbered, &target, false, None), Ok(vec![]));
 }
 
 #[test]
 fn the_library_target_counts_by_the_kind_alone() {
-    let counted = |name: &str, kind: &str| named(&Text::from(line(name, kind)), &lib(), None);
+    let counted =
+        |name: &str, kind: &str| named(&Text::from(line(name, kind)), &lib(), false, None);
     assert_eq!(
         counted("kestrike", r#"["lib"]"#),
         Ok(vec![Value::String(Text::from("/t/kestrike"))])
@@ -283,7 +291,12 @@ fn the_library_target_counts_by_the_kind_alone() {
 fn an_integration_target_line_with_no_kind_does_not_count() {
     let unkinded = r#"{"reason": "compiler-artifact", "executable": "/t/store_history", "profile": {"test": true}, "target": {"name": "store_history"}}"#;
     assert_eq!(
-        named(&Text::from(unkinded), &Text::from("store_history"), None),
+        named(
+            &Text::from(unkinded),
+            &Text::from("store_history"),
+            false,
+            None
+        ),
         Ok(vec![])
     );
 }
@@ -396,12 +409,12 @@ fn a_workspace_build_names_the_executable_of_the_run_s_package_alone() {
         let lines = members.iter().map(|package| member(*package, name, kind));
         Text::from(lines.collect::<Vec<_>>().join("\n"))
     };
-    let taken = |output: &Text, target: &str| named(output, &Text::from(target), Some(&id));
+    let taken = |output: &Text, target: &str| named(output, &Text::from(target), false, Some(&id));
     let both = lines(&[Some(sibling), None, Some(own)], "p", library);
     let executable = |name: &str| Value::String(Text::from(name));
     assert_eq!(taken(&both, "lib"), Ok(vec![executable("/t/p-p")]));
     assert_eq!(
-        named(&both, &lib(), None).map(|executables| executables.len()),
+        named(&both, &lib(), false, None).map(|executables| executables.len()),
         Ok(3),
         "a build of the one package counts each line of the kind"
     );

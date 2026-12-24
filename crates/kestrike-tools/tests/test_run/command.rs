@@ -703,6 +703,74 @@ fn a_start_below_the_top_of_its_repository_is_refused_by_the_top_s_name_with_no_
     assert_eq!(started(&top), taken, "a start at the top runs the row");
 }
 
+#[test]
+fn a_binary_s_unit_test_is_built_by_bin_and_run_from_the_test_artifact_of_the_kind_bin() {
+    let row = row_named(CLEAN[0]);
+    let run = object(array(row.get("runs")).first());
+    let (state, digest) = state_of(row);
+    Expected::of(&state, run, &digest).answers();
+    let place = state.path.to_str().expect("the scratch path is UTF-8");
+    let line = |kind: &str, test: bool, executable: &str| {
+        format!(
+            "{{\"reason\": \"compiler-artifact\", \"target\": {{\"name\": \"kestrike-bind\", \
+             \"kind\": [\"{kind}\"]}}, \"profile\": {{\"test\": {test}}}, \"executable\": \
+             \"{place}/{executable}\"}}\n"
+        )
+    };
+    let built = [
+        line("test", true, "store_history"),
+        line("bin", false, "other_suite"),
+        line("bin", true, "kestrike"),
+    ]
+    .concat();
+    let asked = [
+        "test",
+        "-p",
+        "kestrike",
+        "--bin",
+        "kestrike-bind",
+        "--locked",
+        "--no-run",
+        "--message-format=json",
+    ];
+    let answers = state.path.join("replay.json");
+    let text = fs::read_to_string(&answers).expect("the replay is read");
+    let Ok(Value::Object(mut replay)) = json::parse(&text) else {
+        panic!("the replay is an object");
+    };
+    let Some(Value::Object(build)) = replay.get_mut("build") else {
+        panic!("the replay answers the build");
+    };
+    let mut stdout = Object::new();
+    stdout.insert("text", Value::String(Text::from(built)));
+    build.insert("stdout", Value::Object(stdout));
+    build.insert("argv", strings(&asked));
+    fs::write(&answers, json::text(&Value::Object(replay))).expect("the replay is written");
+    let mut args = argv(&state, run);
+    let target = args
+        .iter()
+        .position(|word| word == "--target")
+        .expect("the row names its target");
+    args[target] = OsString::from("--bin");
+    args[target + 1] = OsString::from("kestrike-bind");
+    let ended = started(&state, run, &args, &Interrupt::new());
+    let failed = fs::read_to_string(state.path.join("standin.failed")).unwrap_or_default();
+    assert_eq!(
+        (ended.exit, ended.stdout.as_str()),
+        (0, "not reproduced in 3 attempts\n"),
+        "{}{failed}",
+        ended.stderr
+    );
+    let record = state.path.join("artifacts/ci-7-1-nightly/artifact.json");
+    let record = fs::read_to_string(record).expect("the record is read");
+    let Ok(Value::Object(record)) = json::parse(&record) else {
+        panic!("the record is an object");
+    };
+    assert_eq!(string(record.get("target")), "kestrike-bind");
+    let command = words(object(record.get("build")).get("command"));
+    assert_eq!(command[1..], asked, "the recorded build");
+}
+
 fn lock_rows() -> impl Iterator<Item = &'static Object> {
     array(DOCUMENT.get("locks"))
         .iter()
