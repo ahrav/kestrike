@@ -53,6 +53,23 @@ given to it with its task, and no record of the vote.
 9. **The leave ends with the digest's inputs.** A change to an input of the build digest
    between the runs and the landing spends this leave, so the runs come last.
 
+## What a second ruling of the same day changed
+
+The present command of the workflow fence can be refused under no token of a GitHub App
+installation: such a token reports no OAuth scopes, so the command ends with exit 2. And the
+harness writes paths of the worker and its user's number into `run.json`. The three judges
+sat again on both findings on 24 December 2026, and two of three ruled:
+
+- **Point 5:** no run starts while the workflow fence's receipt is stale, so its probe is
+  repaired first.
+- **Point 6:** the form of the records changes in the same diff as the probe, so that a new
+  record holds no value of the worker.
+
+That diff is a change of its own, with its own approval and its own stop note,
+`chaos/loop/stops/workflow-probe-and-record-form.md`. It lands together with the hook's table,
+the loss fence model and the fifteen new runs. It changes the build digest as well, so the
+digest that the first stop note gives for the table alone is not the one the new receipts name.
+
 ## Read against the tree
 
 The tip that holds the stop note prints one line of the contract check, the `stale-probe`
