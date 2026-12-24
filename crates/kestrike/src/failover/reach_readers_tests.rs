@@ -204,3 +204,22 @@ fn the_workspace_scan_ends_at_a_linked_crate_or_a_linked_src() {
     std::fs::remove_dir_all(&root).unwrap();
     std::fs::remove_dir_all(&aside).unwrap();
 }
+
+#[test]
+fn the_workspace_scan_ends_at_a_package_with_a_manifest_until_it_holds_a_src_directory() {
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "workspace-manifest", 0o700);
+    std::fs::create_dir_all(root.join("crates/kept/src")).unwrap();
+    std::fs::write(root.join("crates/kept/src/lib.rs"), "fn a(){}").unwrap();
+    std::fs::create_dir(root.join("crates/pack")).unwrap();
+    std::fs::write(root.join("crates/pack/Cargo.toml"), "[package]").unwrap();
+    let scanned = std::panic::catch_unwind(|| workspace_within(&root));
+    let message = scanned.expect_err("a package with a manifest alone");
+    let message = message.downcast_ref::<String>().unwrap();
+    assert_eq!(message, "crates/pack: a manifest and no src directory");
+    std::fs::create_dir(root.join("crates/pack/src")).unwrap();
+    std::fs::write(root.join("crates/pack/src/lib.rs"), "fn b(){}").unwrap();
+    let kept = ("crates/kept/src/lib.rs".to_owned(), "fn a(){}".to_owned());
+    let pack = ("crates/pack/src/lib.rs".to_owned(), "fn b(){}".to_owned());
+    assert_eq!(workspace_within(&root), [kept, pack]);
+    std::fs::remove_dir_all(&root).unwrap();
+}

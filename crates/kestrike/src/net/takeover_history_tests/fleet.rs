@@ -943,24 +943,22 @@ impl Config {
         Self::az(root, Scenario::ZoneDeposed)
     }
 
-    /// The tenure slots the run allocates: [`cycles::SLOTS_PER_HOST`] per member under `Scenario::Cycles`, four per
-    /// shard and two per member under `Scenario::ZonePaused`, and otherwise one per owner and standby role, and in a
-    /// host scenario two more per owned shard on a two-zone layout or [`REPAIR_SLOTS`] per host when reconcilers run.
+    /// The run allocates this many tenure slots.
     pub(crate) fn slots(&self) -> u32 {
         if self.scenario == Scenario::Cycles {
             let members = self.shape.members() as usize;
             return (members * cycles::SLOTS_PER_HOST) as u32;
         }
+        let members = self.shape.members();
         if self.scenario == Scenario::ZonePaused {
-            let members = self.shape.members();
             return self
                 .shape
                 .shards
                 .saturating_mul(4)
-                .saturating_add(members * 2);
+                .saturating_add(members * 3);
         }
         match self.scenario.hosted() && self.zoned() {
-            true => self.shape.shards.saturating_mul(4),
+            true => self.shape.shards.saturating_mul(4).saturating_add(members),
             false => self.scenario.tenures(&self.shape),
         }
     }
@@ -1530,7 +1528,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v110-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail";
+    b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1585,6 +1583,9 @@ pub(crate) struct ShardReport {
     pub(crate) unserved: Vec<(Tenure, u8)>,
     /// Each tenure of the shard that activated, with the host that restarted it, in activation order.
     pub(crate) activated: Vec<(Tenure, Host)>,
+    /// The takeover fence ended bring-up before recovery: the shard record named the tenure and the volume record
+    /// held its owner's latest entry `Ended` (`Cell::fenced_rising`). The retained-set check exempts each such
+    /// tenure from the sweep.
     pub(crate) fenced_rising: Vec<Tenure>,
     /// The Reservation Reports logged on the shard's reservation table while each of its tenures served, counted once
     /// per tenure from its start: a fencer's or an overlapping tenure's Report on the same table in that interval
@@ -2917,6 +2918,9 @@ struct Cell {
     /// nothing and reaches no sweep: the retained-set check counts no activation of it (`Retention::activations`),
     /// so it asks no sweep of it.
     dropped_rising: Vec<Tenure>,
+    /// The fleet stopped bring-up when the shard record named the tenure and the volume record held its owner's
+    /// latest entry `Ended` (`Fleet::step_rises`). The retained-set check exempts each such tenure from the sweep
+    /// (`Retention::activations`).
     fenced_rising: Vec<Tenure>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
@@ -3964,6 +3968,8 @@ struct Fleet<'c> {
     uncommitted: std::cell::Cell<bool>,
     /// The volume-record commits in the store once every cell is seeded.
     seeded_volumes: usize,
+    /// The volume-record commits of the owner fences `Fleet::take_over` runs for a zone with no zone double.
+    fence_commits: usize,
     hosts: Vec<HostActor>,
     faults: Faults,
     log: HostLog,
@@ -3973,6 +3979,7 @@ struct Fleet<'c> {
         crate::failover::detect::host::Revalidated,
         u64,
     )>,
+    retries: std::collections::BTreeSet<(usize, usize)>,
     /// Per probe request, by requester, suspect and issue time, whether a reply read ALIVE and whether one read DEAD.
     readings: std::collections::BTreeMap<(u64, u64, u64), (bool, bool)>,
     /// Each host's prepared probe key, by host, which the fleet opens probe replies under.
@@ -4340,10 +4347,12 @@ impl<'c> Fleet<'c> {
             volume_reads: std::cell::RefCell::new(Vec::new()),
             uncommitted: std::cell::Cell::new(false),
             seeded_volumes: 0,
+            fence_commits: 0,
             hosts: Vec::new(),
             faults,
             log: HostLog::default(),
             nominated: VecDeque::new(),
+            retries: std::collections::BTreeSet::new(),
             readings: std::collections::BTreeMap::new(),
             probe_keys: std::collections::BTreeMap::new(),
             beat_keys: std::collections::BTreeMap::new(),
@@ -4529,6 +4538,8 @@ impl<'c> Fleet<'c> {
             // Two more slots per owned shard bring `az` to 32 tenure slots.
             let owners = fleet.cells.iter().map(|cell| cell.placement.owner);
             members.extend(owners.flat_map(|owner| [owner; 2]));
+            let hosts = fleet.topology.members.len();
+            members.extend(0..hosts);
             if fleet.config.scenario == Scenario::ZonePaused {
                 // The paused host's standbys take its shards over, and every host restarts the shards it holds on its
                 // zone's return: two more slots per host.
@@ -4551,7 +4562,7 @@ impl<'c> Fleet<'c> {
         assert_eq!(
             members.len(),
             fleet.config.slots() as usize,
-            "the checked slots"
+            "the checked slots: on a two-zone layout each member holds one slot past its seeded roles and owned shards, for a takeover of a shard whose standby its zone's reconciler enrolled it as, beside the takeover of the shard its seeded standby role names"
         );
         let returns = fleet.return_slots();
         let planned = u32::try_from(members.len() + returns.len()).unwrap_or(u32::MAX);
@@ -4758,6 +4769,20 @@ impl<'c> Fleet<'c> {
         keys.map(|key| store.commit_count(key)).sum()
     }
 
+    /// A volume-record commit counts when both versions decode and its only change is to remove one or more ended
+    /// pairs.
+    fn drop_commits(&self) -> usize {
+        let store = self.store.0.borrow();
+        let keys = store.keys().filter(|key| matches!(key, Key::Volume(_)));
+        let dropped = |key: &Key| {
+            let versions = store.versions(key).windows(2);
+            versions
+                .filter(|pair| drops_ended_pairs(&pair[0].value, &pair[1].value))
+                .count()
+        };
+        keys.map(dropped).sum()
+    }
+
     /// When reconcilers run, their attach records and the hosts' enrollments rewrite volume records, so only the
     /// volume records created after seeding count as volume writes. The counts leave out each shard whose volume the
     /// injector marked lost: its generation-changing commits, the volume records its create steps returned, its
@@ -4783,7 +4808,8 @@ impl<'c> Fleet<'c> {
             .sum();
         let volume_writes = match self.repairs() {
             true => (self.keys(|key| matches!(key, Key::Volume(_))) - seeded).saturating_sub(made),
-            false => self.commits(|key| matches!(key, Key::Volume(_))) - self.seeded_volumes,
+            false => (self.commits(|key| matches!(key, Key::Volume(_))) - self.seeded_volumes)
+                .saturating_sub(self.fence_commits + self.drop_commits()),
         };
         Volumes {
             flips: (self.store.0.borrow().flips.len()).saturating_sub(flipped),

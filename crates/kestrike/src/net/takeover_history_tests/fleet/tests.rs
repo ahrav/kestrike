@@ -310,6 +310,23 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
     assert_ne!(scripted.identity, outage.identity());
     let stopped = replay(&outage, &scripted).unwrap_err();
     assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
+    // `replay` returns `Stopped::Identity` on an identity mismatch before reading the tape.
+    for tag in [
+        b"fleet-v108-a-supervisor-core-numbers-each-run-and-a-host-s-agent-receives-the-statuses-its-incarnations-publish"
+            .as_slice(),
+        b"fleet-v109-a-takeover-waits-for-the-fence-mark-and-retries-at-it",
+        b"fleet-v109-a-successor-of-a-hold-carries-the-held-label-and-a-drawn-stall-charges-a-takeover-of-each-shard-its-host-holds",
+        b"fleet-v110-a-takeover-waits-for-the-fence-mark-and-a-successor-of-a-hold-carries-the-held-label",
+        b"fleet-v110-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
+    ] {
+        let fenceless = Recording {
+            identity: config.identity_tagged(tag),
+            tape: vec![0xff; 3],
+        };
+        assert_ne!(fenceless.identity, config.identity());
+        let stopped = replay(&config, &fenceless).unwrap_err();
+        assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
+    }
 
     let mut wider = config;
     wider.shape.hosts = 7;
@@ -373,7 +390,7 @@ fn a_topology_past_a_limit_is_refused_before_any_draw_or_allocation() {
         partitions: 7,
         hosts: 16,
         shards: 32,
-        tenures: 128,
+        tenures: 144,
         objects: 50,
         reconcilers: 2,
         requests: 2,
@@ -1561,6 +1578,30 @@ fn misread_of_a_drop_behind_a_warm_boot() -> Vec<(String, Judgment)> {
                 failed.clone(),
             ),
             (
+                "the one history row of a shard that holds a recovery above a recorded drop taken out of the report",
+                &|report| {
+                    report.evidence.histories.remove(at);
+                },
+                failed.clone(),
+            ),
+            (
+                "the one history row of a shard with no recorded drop taken out of the report",
+                &|report| {
+                    report.evidence.histories.remove(0);
+                },
+                passed.clone(),
+            ),
+            (
+                "the one history row of a shard whose recovery above its recorded drop is left out, with its sweep, of a row that counts one activation fewer",
+                &|report| {
+                    report.shards[at].recoveries.remove(1);
+                    report.evidence.retention[at].sweeps.remove(1);
+                    report.evidence.retention[at].activations -= 1;
+                    report.evidence.histories.remove(at);
+                },
+                passed.clone(),
+            ),
+            (
                 "a second history row of a shard with no recorded drop",
                 &|report| {
                     let again = report.evidence.histories[0].clone();
@@ -1719,10 +1760,9 @@ fn misread_of_a_deposed_bring_up() -> Vec<(String, Judgment)> {
     let reread = passing(&Config::impaired_reread(1));
     let at = hosts::FAULTED;
     let shard = reread.shards[at].placement.shard;
-    let [(of, deposed)] = reread.hosts.deposed_unopened[..] else {
-        panic!("one deposed tenure: {:?}", reread.hosts.deposed_unopened);
+    let [deposed] = reread.shards[at].fenced_rising[..] else {
+        panic!("one deposed tenure: {:?}", reread.shards[at].fenced_rising);
     };
-    assert_eq!(of, shard.get());
     let raised = (reread.shards[at].activated.iter()).find(|(tenure, _)| *tenure == deposed);
     let &(_, host) = raised.expect("the deposed tenure's activation");
     assert!(
@@ -1740,20 +1780,32 @@ fn misread_of_a_deposed_bring_up() -> Vec<(String, Judgment)> {
     assert_eq!(reread.shards[at].recoveries.len(), 2);
     let own = reread.shards[at].recoveries[1].tenure;
     assert!(reread.duties.lines.contains(&(shard.get(), own)));
+    let refiled: Edit<'_> = &|report| {
+        report
+            .duties
+            .lines
+            .retain(|line| *line != (shard.get(), own));
+        let served = &mut report.shards[at].recoveries[1];
+        (served.tenure, served.host) = (deposed, host);
+    };
     misread(
         &reread,
-        &[(
-            "a recovery refiled under a tenure that a takeover deposed before its session opened, with its own tenure's recovery line taken out",
-            &|report| {
-                report
-                    .duties
-                    .lines
-                    .retain(|line| *line != (shard.get(), own));
-                let served = &mut report.shards[at].recoveries[1];
-                (served.tenure, served.host) = (deposed, host);
-            },
-            unbacked(shard.get()),
-        )],
+        &[
+            (
+                "a recovery refiled under a tenure whose bring-up the takeover fence ended, with its own tenure's recovery line taken out",
+                refiled,
+                unbacked(shard.get()),
+            ),
+            (
+                "a recovery refiled under a tenure that a takeover deposed before its session opened, with its own tenure's recovery line taken out",
+                &|report| {
+                    refiled(report);
+                    report.shards[at].fenced_rising.clear();
+                    report.hosts.deposed_unopened.push((shard.get(), deposed));
+                },
+                unbacked(shard.get()),
+            ),
+        ],
     )
 }
 
@@ -4888,7 +4940,7 @@ fn a_first_fresh_activation_ends_each_recovery_status_of_the_displaced_volume() 
     let at = hosts::FAULTED;
     let ran = at_the_due_fresh_activation(&config, |fleet, live, slots| {
         let owner = fleet.record_now(at).owner;
-        let waiter = fleet.topology.members[1].host;
+        let waiter = fleet.topology.members[2].host;
         assert_ne!(owner, waiter);
         let mut aged = RecoveryStatus::NO_ATTEMPT;
         for _ in 0..3 {
@@ -4955,7 +5007,11 @@ fn a_reclaim_is_due_by_the_ended_entries_of_the_volume_the_shard_record_names_ac
         let (_, attach) = old
             .latest(other)
             .expect("H3's attach of the displaced volume");
-        assert_eq!(attach.kind, EventKind::Attach);
+        assert_eq!(
+            attach.kind,
+            EventKind::Detach,
+            "the fence's End and Detach of H3, the holding owner, at H0's nomination"
+        );
         assert_eq!(
             new.latest(other),
             None,
@@ -5017,7 +5073,11 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         let (_, attach) = old
             .latest(other)
             .expect("H3's attach of the displaced volume");
-        assert_eq!(attach.kind, EventKind::Attach);
+        assert_eq!(
+            attach.kind,
+            EventKind::Detach,
+            "the fence's End and Detach of H3, the holding owner, at H0's nomination"
+        );
         assert_eq!(fleet.hosts[member].up, hosts::Up::Running);
         let holding = |kind| {
             let mut held = new.clone();
