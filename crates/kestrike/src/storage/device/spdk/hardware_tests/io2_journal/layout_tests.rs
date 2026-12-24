@@ -494,6 +494,7 @@ fn the_workloads_population_and_both_spans_fit_one_journal() {
         concurrency: 8,
         record: None,
         cpus: None,
+        composition: None,
     };
     let records = POPULATION + 2 * MISSES;
     let blocks = blocks(&shape, records).unwrap();
