@@ -1,10 +1,11 @@
 //! The plan over a configuration built in place: its storage initializes on a heap platform, each refusal
 //! names the keys its constructor was handed, and the vetting step judges the records of a simulated store.
 
+use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
-use super::{DEPTH, Plan, Refused, SUFFIX};
+use super::{DEPTH, Plan, Refused, SUFFIX, recovery_cpus};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::fresh::tests::volume_record;
@@ -89,9 +90,10 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!(dataplane.port, config.port);
     assert_eq!(dataplane.hugepage_dir, config.hugepages);
     assert!(!dataplane.dma.allow_no_iommu);
-    let peers: Vec<_> = (config.clients.iter())
-        .map(|client| (*client.address.ip(), client.address.port()))
-        .collect();
+    let peers = [
+        (Ipv4Addr::new(10, 0, 0, 11), 4100),
+        (Ipv4Addr::new(10, 0, 0, 12), 4101),
+    ];
     assert_eq!(dataplane.peers, peers);
     let owner = plan.owner();
     assert_eq!(owner.endpoint, config.endpoint);
@@ -103,6 +105,9 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!((layout.slot_units, layout.units), (151, 720));
     assert_eq!(delta_blocks(&layout), 258);
     assert!(SUFFIX.limits.bounded() && (1..=258).contains(&SUFFIX.step));
+    // The records' own rule for a volume the control plane creates admits the layout on the configuration's
+    // volume of 2^18 units.
+    assert_eq!(layout.check_created_on(1 << 18), Ok(()));
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
@@ -131,6 +136,23 @@ fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
     });
     let admitted = HostGate::serving().admit(&storage, &arena, &disk, DEPTH);
     assert_eq!(admitted, Ok(()));
+}
+
+/// The recovery CPUs are the thread's permitted CPUs less one, the CPU it ran on at the read: a set of one CPU
+/// fewer and inside the permitted ones. A thread that is permitted one CPU has none apart from its own.
+#[test]
+fn the_recovery_cpus_are_the_permitted_cpus_less_the_threads_own() {
+    let permitted = cpus();
+    match recovery_cpus() {
+        Ok(recovery) => {
+            assert_eq!(recovery.len() + 1, permitted.len());
+            assert!(recovery.cpus().all(|cpu| permitted.contains(cpu)));
+        }
+        Err(words) => {
+            assert_eq!(permitted.len(), 1, "{words}");
+            assert!(words.starts_with("recovery CPUs: none apart from"), "{words}");
+        }
+    }
 }
 
 /// The refusal of `config`'s plan: its keys and its words.
@@ -220,9 +242,9 @@ fn a_report_the_arena_refuses_is_refused_with_the_registrant_key() {
 #[test]
 fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
-    let prefix = planned(&configured()).unwrap().layout().units * IO_UNIT as u64;
+    // The lab configuration's prefix spans 720 units, so a volume of that many units holds no payload.
     let filled = Config {
-        volume_bytes: prefix,
+        volume_bytes: 720 * IO_UNIT as u64,
         ..configured()
     };
     let words = "the metadata prefix fills the volume".to_owned();
@@ -231,9 +253,8 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         volume_bytes: (1 << 30) + 1,
         ..configured()
     };
-    let (keys, words) = refusal(&off_unit);
-    assert_eq!(keys, sizing);
-    assert!(words.starts_with("storage config: "), "{words}");
+    let words = "storage config: RawBytesNotUnitMultiple { raw_bytes: 1073741825 }".to_owned();
+    assert_eq!(refusal(&off_unit), (sizing.clone(), words));
     let countless = Config {
         keys_max: u64::MAX,
         ..configured()
