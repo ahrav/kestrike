@@ -416,10 +416,13 @@ fn judged_from_documents(artifacts: &[(&'static str, &str)], refusals: &str) -> 
 /// code of a judgment that returned no list, and no second judgment starts. A crashed second
 /// judgment gives the same reason, so the case also holds that the aggregate asked for none.
 /// The rule turns on the lane and not on what the event selects: with the barrier lane
-/// selected beside the Quint lane, the barrier lane's empty list stands and the Quint lane's
-/// is refused. It turns on the receipt's lane and not on the artifact's name: the barrier
-/// lane's receipt in an artifact named for the Quint lane is complete, and the Quint lane's
-/// receipt in an artifact named for the barrier lane is refused.
+/// selected beside the Quint lane, the barrier lane's empty list stands, since the helper's
+/// `scan` file makes it the list of the read with `judge` set, and the Quint lane's is
+/// refused. It turns on the receipt's lane and not on the artifact's name: with each artifact
+/// named for the other lane, both hold a `scan` file and both lists come from a read with
+/// `judge` set; the barrier lane's receipt in the artifact named for the Quint lane is
+/// complete, and the Quint lane's receipt in the artifact named for the barrier lane is
+/// refused.
 #[test]
 fn an_empty_list_of_the_read_child_leaves_a_lane_other_than_the_barrier_lane_incomplete() {
     for (job, artifact) in [
@@ -474,8 +477,10 @@ fn a_null_list_of_the_read_child_starts_the_lanes_second_judgment() {
     assert_eq!(children.judged, [("evidence-quint-77-2".to_owned(), 300)]);
 }
 
-/// The read child judges a selected barrier lane's scan while it reads the artifact, so its
-/// empty list is that lane's finished judgment: the lane is complete with no second judgment.
+/// The helper plants a `scan` file in the barrier artifact, so its first read answers a scan
+/// and the test children return its document to the read with `judge` set, the mark of the
+/// read that judges a selected barrier lane's scan. An empty list of that read is the lane's
+/// finished judgment: the lane is complete with no second judgment.
 #[test]
 fn an_empty_list_of_the_read_child_is_the_barrier_lanes_finished_judgment() {
     let (verdict, children) =
