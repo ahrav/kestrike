@@ -419,7 +419,10 @@ fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<libc::c_int> {
     Ok(state.si_signo)
 }
 
-pub(crate) const UNWRITTEN: libc::c_int = -1;
+/// A caller stores `UNWRITTEN` in `si_signo` before a `waitid`. If
+/// `waitid` returns 0 and `si_signo` still equals `UNWRITTEN`, the caller
+/// can distinguish an unwritten record from a record containing zero.
+pub const UNWRITTEN: libc::c_int = -1;
 
 /// `names_process` checks that `fd` in the calling thread's descriptor
 /// table is a process descriptor for `pid`: in

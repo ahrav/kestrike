@@ -1257,8 +1257,11 @@ fn exited(
         None => (libc::P_PID, child.id()),
     };
     loop {
-        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-        // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call, and
+        // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
+        // bytes are a value of it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        info.si_signo = kept_threads::descriptor::UNWRITTEN;
+        // SAFETY: `info` is a `siginfo_t` that outlives the call, and
         // `waitid` writes only to it. A descriptor in `id` is one the caller
         // owns across the call. The fifth word is a null usage record, which
         // `waitid` reads as absent.
@@ -1268,7 +1271,7 @@ fn exited(
                 [
                     Word::from(kind),
                     Word::from(id),
-                    info.as_mut_ptr().expose_provenance() as Word,
+                    (&raw mut info).expose_provenance() as Word,
                     Word::from(options),
                     0,
                     0,
@@ -1281,15 +1284,19 @@ fn exited(
             }
             return Err(error);
         }
-        // SAFETY: `info` was zeroed, and `waitid` filled it or left it so.
-        let info = unsafe { info.assume_init() };
+        if info.si_signo != 0 && info.si_signo != libc::SIGCHLD {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "`waitid` returned 0 and wrote no record",
+            ));
+        }
         // SAFETY: a `waitid` for `WEXITED` writes the child fields of the
         // record, and a zero `si_pid` shows that no child had a report.
         let (pid, status) = unsafe { (info.si_pid(), info.si_status()) };
         if pid == 0 && block {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "a blocking `waitid` returned 0 and wrote no record",
+                "a blocking `waitid` returned 0 and reported no child",
             ));
         }
         if pid == 0 {

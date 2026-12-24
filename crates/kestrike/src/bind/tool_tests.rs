@@ -2734,28 +2734,68 @@ fn a_blocking_wait_repeats_only_behind_an_eintr_of_its_own() {
 }
 
 #[test]
-fn a_wait_answered_zero_beside_an_unwritten_record_fails_where_it_blocked() {
+fn a_wait_answered_zero_beside_an_unwritten_record_fails() {
     exact_child::run(
-        "bind::tool_tests::a_wait_answered_zero_beside_an_unwritten_record_fails_where_it_blocked",
+        "bind::tool_tests::a_wait_answered_zero_beside_an_unwritten_record_fails",
         CHILD_DEADLINE,
         || {
-            let tool = spawn_sh("exec sleep 20");
-            let pid = tool.id();
+            let unconfirmed = spawn_sh("read line");
+            let [unsignalled, unreaped] = [(); 2].map(|()| spawn_sh("exec sleep 20"));
             let replies = Mutex::new(Replies::default());
-            scripted(&replies, &[libc::SYS_waitid], || {
-                Replies::set(&replies, &[(libc::SYS_waitid, Ok(0))]);
-                let running = Running::new(tool);
-                assert_eq!(
-                    (tool::acts(), Replies::seen(&replies, libc::SYS_waitid)),
-                    (vec![OPENED, RUNNING], 1),
-                    "new, whose wait that does not block was answered 0 with no record written"
-                );
-                Replies::set(&replies, &[(libc::SYS_waitid, Ok(0))]);
+            let reported = [libc::SYS_waitid, libc::SYS_pidfd_send_signal];
+            scripted(&replies, &reported, || {
+                let silent: (libc::c_long, Reply) = (libc::SYS_waitid, Ok(0));
+                let unsettled = Found::Failed(None);
+                Replies::set(&replies, &[silent]);
+                let mut running = Running::new(unconfirmed);
+                let confirmed = tool::acts();
+                running.feed("go\n");
+                let ran = running
+                    .run()
+                    .map_err(|error| (error.kind(), error.to_string()));
                 drop(running);
-                let unsettled = blocked(By::Descriptor, Found::Failed(None));
+                assert_eq!(
+                    (
+                        confirmed,
+                        ran,
+                        tool::acts(),
+                        Replies::seen(&replies, libc::SYS_waitid)
+                    ),
+                    (
+                        vec![OPENED, polled(By::Pid, unsettled)],
+                        Err((
+                            ErrorKind::InvalidData,
+                            "`waitid` returned 0 and wrote no record".to_owned()
+                        )),
+                        vec![],
+                        1
+                    ),
+                    "new, the run and the drop of a tool whose confirming wait was answered 0 \
+                     with no record written, and the count of `waitid` calls"
+                );
+
+                let pid = unsignalled.id();
+                let running = Running::new(unsignalled);
+                assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+                let refused = (libc::SYS_pidfd_send_signal, Err(libc::EPERM));
+                Replies::set(&replies, &[refused, silent]);
+                drop(running);
                 assert_eq!(
                     (tool::acts(), Replies::seen(&replies, libc::SYS_waitid)),
-                    (vec![BY_DESCRIPTOR, unsettled], 1),
+                    (vec![BY_DESCRIPTOR, polled(By::Descriptor, unsettled)], 1),
+                    "the drop of a live tool whose descriptor signal was answered `EPERM` and \
+                     whose wait behind it 0 with no record written"
+                );
+                await_state(pid, Some("sleep"), 'S');
+
+                let pid = unreaped.id();
+                let running = Running::new(unreaped);
+                assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+                Replies::set(&replies, &[silent]);
+                drop(running);
+                assert_eq!(
+                    (tool::acts(), Replies::seen(&replies, libc::SYS_waitid)),
+                    (vec![BY_DESCRIPTOR, blocked(By::Descriptor, unsettled)], 1),
                     "the drop, whose blocking wait was answered 0 with no record written"
                 );
                 assert!(is_child(pid), "a wait the listener answered reaped {pid}");
