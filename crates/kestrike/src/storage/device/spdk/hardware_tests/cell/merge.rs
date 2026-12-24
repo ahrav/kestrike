@@ -404,6 +404,7 @@ impl<'t> Lines<'t> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
     parts_of(text, header, false)
 }

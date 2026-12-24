@@ -6832,7 +6832,7 @@ fn a_composed_unit_whose_load_started_a_refused_fill_again_merges_by_its_acknowl
         set(&mut pair, unit, "composition", composition());
     }
     let (dir, record) = pair.unit(1);
-    resampled(&dir.to_owned(), record, &again);
+    resampled(dir, record, &again);
     let (exit, record) = pair.merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
     let load = &record["phases"][0]["units"];
@@ -6851,13 +6851,13 @@ fn a_composed_unit_whose_load_started_a_refused_fill_again_merges_by_its_acknowl
     let unacknowledged = "the samples file holds a fill under load that is not acknowledged";
     let erred = SAMPLES.replacen(acked, &acked.replacen("\"acked\"]", "\"error\"]", 1), 1);
     let (dir, record) = pair.unit(1);
-    resampled(&dir.to_owned(), record, &erred);
+    resampled(dir, record, &erred);
     assert!(refused_of(&pair).ends_with(unacknowledged));
 
     drop(pair);
     let mut plain = Pair::golden();
     let (dir, record) = plain.unit(1);
-    resampled(&dir.to_owned(), record, &again);
+    resampled(dir, record, &again);
     assert!(refused_of(&plain).ends_with(unacknowledged));
 }
 
