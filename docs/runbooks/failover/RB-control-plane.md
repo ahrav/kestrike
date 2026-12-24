@@ -746,11 +746,12 @@
         of a host in `hosts`, a shard, or a `refused: ...` that carries a host or a shard, or `RolesMax` (the
         field `host_roles_max`), and is none of the five of the key case below. Repair it under
         [the directory-file edit rules](README.md#editing-the-directory-file): hold `{directory_lock}`, change
-        only what the error names, raise `version` by one, write and compare the new file, and rename it over the
-        old one; the previous content at a higher version undoes it. The rules' status proof needs a running
+        only what the error names, raise `version` by one, write the new file, and check and install it as
+        those rules state; the previous content at a higher version undoes it. The rules' status proof needs a running
         tick, which a unit stopped on exit 2 does not give, so the approver's check stands in its place. The
         rules' `check` exits 2 there with `uncompared`, since the configured file fails its check: that line,
-        naming `{directory_file}` and the journal's error, stands in place of its exit 0, as the rules state. Then
+        naming `{directory_file}` and the journal's error, opens the repair, and `check` and `install` then run
+        with `--uncompared`, as [the rules state](README.md#repairing-a-refused-directory-file). Then
         start.
       - A key error has no repair in this step. It is every error of `report_keys`, of `request_keys` or of
         one of their entries: `the report key of host N` or `the request key of host N` (a key that is not 64
