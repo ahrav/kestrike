@@ -494,13 +494,20 @@ fn six_keys() -> Config {
     }
 }
 
-/// The outcomes of `count` PUTs of one fragment each, of distinct keys, one behind another, from one client of
-/// an owner that `plan`'s values start: the plan's storage on a heap platform, its arena, its command table's
-/// depth and its caps over that storage, brought up under the serving gate over a simulated device of the
-/// plan's volume and a store whose volume record holds the plan's layout. The client's key and the wire are
-/// the fixture's. The owner runs in the serve loop from its bring-up to its stop, so every poll is the loop's
-/// own, and the case calls no maintenance, services no fill record and neither closes nor reopens the storage.
-fn uploads(plan: &Plan, bytes: u64, count: usize) -> Vec<UploadOutcome> {
+/// The outcomes of `count` PUTs of `body` bytes each, one fragment or less, of distinct keys, one behind
+/// another, from one client of an owner that `plan`'s values start: the plan's storage on a heap platform, its
+/// arena, its command table's depth and its caps over that storage, brought up under the serving gate over a
+/// simulated device of the plan's volume and a store whose volume record holds the plan's layout. The client's
+/// key and the wire are the fixture's. The owner runs in the serve loop from its bring-up to its stop, so every
+/// poll is the loop's own, and the case calls no maintenance, services no fill record and neither closes nor
+/// reopens the storage. When `retiring`, each PUT behind the first sends an INVALIDATE of the key before its
+/// own in the turn of its PREPARE, so that object's units stand retired at the PUT's claim.
+fn uploads(
+    plan: &Plan,
+    bytes: u64,
+    (count, body): (usize, usize),
+    retiring: bool,
+) -> Vec<UploadOutcome> {
     let platform = TestPlatform::heap(4096);
     // The publication clock's one sample, which every later read repeats.
     platform.ticks(&[Some(1)]);
@@ -633,7 +640,7 @@ fn uploads(plan: &Plan, bytes: u64, count: usize) -> Vec<UploadOutcome> {
     let outcomes = RefCell::new(Vec::new());
     // The upload in hand and whether its PREPARE and its one fragment went out.
     let upload = Cell::new(None);
-    let object = [0x5A_u8; 8192];
+    let object = vec![0x5A_u8; body];
     let served = serve(
         &gate,
         owner,
@@ -659,6 +666,12 @@ fn uploads(plan: &Plan, bytes: u64, count: usize) -> Vec<UploadOutcome> {
                     } else if !prepared {
                         let prepared = client.prepare(id, 0, object.len() as u32, 60_000);
                         assert!(matches!(prepared, Ok(()) | Err(PrepareRefused::Phase)));
+                        // The INVALIDATE leaves at its call and the PREPARE at the poll below, so the owner
+                        // retires the object ahead of this PUT's claim, in one turn.
+                        if retiring && prepared.is_ok() && done > 0 {
+                            let sent = client.invalidate(object_key(done as u8), 0, 0);
+                            assert!(sent.is_ok(), "the INVALIDATE leaves");
+                        }
                         upload.set(Some((id, prepared.is_ok(), false)));
                     } else if !supplied {
                         let supplied = client.supply(id, 0, &object).is_ok();
@@ -691,11 +704,27 @@ fn uploads(plan: &Plan, bytes: u64, count: usize) -> Vec<UploadOutcome> {
 fn an_owner_from_the_plan_publishes_past_its_fill_records_and_its_key_count_in_one_tenure() {
     let config = six_keys();
     let plan = planned(&config).expect("the configuration plans");
-    let outcomes = uploads(&plan, config.volume_bytes, 7);
+    let outcomes = uploads(&plan, config.volume_bytes, (7, 8192), false);
     // Four fill records: the fifth BEGIN is granted only behind a record that maintenance serviced.
     assert_eq!(outcomes[..5], [UploadOutcome::Published; 5]);
     // Six keys: the seventh is published only behind an eviction that the free-slot floor drives.
     assert_eq!(outcomes[5..], [UploadOutcome::Published; 2]);
+}
+
+/// A PUT is admitted beside one retired object of the largest charge. The second of two PUTs of the largest
+/// body sends an INVALIDATE of the first's key in the turn of its PREPARE, so the first object's units stand
+/// retired and not yet returned at the second's claim. The plan's allowance of two largest charges, one for
+/// each PUT of the cap, holds that one victim below it, and both PUTs are published. An allowance of one
+/// charge stands at its limit beside that victim and refuses the claim.
+#[test]
+fn a_put_is_admitted_beside_one_retired_object_of_the_largest_charge() {
+    let config = Config {
+        object_bytes: 8_128,
+        ..six_keys()
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let outcomes = uploads(&plan, config.volume_bytes, (2, 8_128), true);
+    assert_eq!(outcomes, [UploadOutcome::Published; 2]);
 }
 
 /// The plan's caps are refused over a storage that answers no maintenance watermarks, and over one whose

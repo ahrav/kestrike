@@ -80,9 +80,11 @@
 //!   cap is refused by the storage's own validation of that floor.
 //! - The retired allowance stands at the cap's count of largest charges for the window between a victim's
 //!   retirement and the return of its units: at one charge, one retired victim of the largest size stops every
-//!   claim until its units return. No run shows that window. Closed loops of PUT fills on full simulated
-//!   volumes published every fill at one charge as at two; the change that set the terms records their counts,
-//!   and no case holds them.
+//!   claim until its units return. A case holds that window: a PUT whose claim arrives beside one retired
+//!   object of the largest charge is published under the cap's count and refused under one charge. Outside
+//!   that window no run shows what the count buys: closed loops of PUT fills on full simulated volumes
+//!   published every fill at one charge as at two. The change that set the terms records their counts, and no
+//!   case holds them.
 //! - The low-unit mark is the structural floor itself, with no margin above it for the two raw terms of the
 //!   headroom's read that the watermark's own text names.
 //! - [`Plan::owner`] holds the plan's own starts alone. The endpoint's start admits PUT slots over a storage
