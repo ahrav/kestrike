@@ -477,6 +477,8 @@ fn service_values_outside_their_types_are_refused_by_field() {
         ("region", json!("US_EAST_1")),
         ("table", json!("t")),
         ("state", json!("relative/state")),
+        ("state", json!("/var/lib/kestrike\nreconciler")),
+        ("state", json!("/var/lib/kestrike\u{1b}[2K")),
         ("writer", json!(0)),
     ] {
         let error = refusal(&scratch, |config| config[field] = value);

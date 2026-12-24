@@ -394,7 +394,8 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
     if !table_name(&parsed.table) {
         return Err(ConfigError::Value("table"));
     }
-    if !parsed.state.is_absolute() {
+    let state = parsed.state.to_string_lossy();
+    if !parsed.state.is_absolute() || state.chars().any(char::is_control) {
         return Err(ConfigError::Value("state"));
     }
     let writer = Host::new(parsed.writer).ok_or(ConfigError::Value("writer"))?;
