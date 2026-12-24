@@ -185,6 +185,8 @@ fn standing(name: &OsStr, pinned: &File) -> io::Result<File> {
     if !kind.is_file() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    #[cfg(test)]
+    super::replay_control::act_ahead_of("lockEntryOpened");
     reopened_write_only(name, pinned)
 }
 

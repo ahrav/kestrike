@@ -526,8 +526,8 @@ fn a_fifo_that_takes_a_lock_name_behind_the_type_s_read_is_not_opened() {
     assert_eq!(
         observed,
         [expected(Ok(true)), expected(Err(io::ErrorKind::Other))],
-        "for the device lock and for the owner lock: an acquisition opened the FIFO that took the lock's \
-         name behind the type's read"
+        "for the device lock and for the owner lock: \
+         an acquisition opened the FIFO that took the lock's name behind the type's read"
     );
 }
 
