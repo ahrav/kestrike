@@ -37,7 +37,7 @@ static QUOTED: LazyLock<Regex> =
 const PRUNABLE: [&str; 4] = ["action", "def", "val", "pure def"];
 
 /// [`items`] splits a model of at most `LINES` lines, so its line table holds at most `LINES` slices.
-pub(in crate::quint_check) const LINES: usize = 1 << 18;
+const LINES: usize = 1 << 18;
 
 #[derive(Debug)]
 pub(in crate::quint_check) struct Item<'t> {
@@ -87,7 +87,13 @@ pub(in crate::quint_check) fn entries(case: &Case, own_init: Option<&str>) -> BT
 /// `bare` blanks strings and comments while preserving byte offsets and line breaks. It refuses an
 /// unterminated span or a nonblank continuation line that starts with fewer than three spaces.
 fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
-    let mut out = String::with_capacity(text.len());
+    let mut out = String::new();
+    if out.try_reserve_exact(text.len()).is_err() {
+        no_room();
+        return Err(Refusal(format!(
+            "{case}: out of memory for the model's text"
+        )));
+    }
     let (mut end, mut counted, mut at) = (0, 0, 0);
     for m in QUOTED.find_iter(text) {
         let span = m.as_str();
