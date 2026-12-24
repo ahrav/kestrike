@@ -788,9 +788,9 @@ exits 1 by its own error. A start whose child the kernel holds past the SIGKILL 
 later as a start that stayed out. Each start carries a permit that one read takes. The writer reads it
 as it cuts the start: where that read takes the permit, a child that the start forks later starts no
 Quint. Such a child ends at its permit or at its id report, ahead of its search, or the cut's SIGKILL
-ends it first. The writer reports `the start stayed out behind its cut; its permit is taken, so it starts
-no Quint` for a start that stayed out and for a child that ended at its permit, behind the signal it
-took or the limit, and a stopped group for a child that the cut ended.
+ends it first. Where its read took the permit, the writer reports `the start stayed out behind its cut;
+its permit is taken, so it starts no Quint` for a start that stayed out and for a child that ended at its
+permit, behind the signal it took or the limit, and a stopped group for a child that the cut ended.
 With `--timeout 0` each job stays in
 the writer's process group and the writer keeps the signals' dispositions, so the caller that owns the
 deadline stops the jobs with a signal to the writer's group.
