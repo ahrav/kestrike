@@ -765,3 +765,27 @@ fn assert_reads_alone(binder: &super::binder::Binder<FakeKernel>) {
         "a command other than a listing ran: {runs:?}"
     );
 }
+
+#[test]
+fn management_over_a_route_to_0_0_0_0_that_is_no_default_route_lists_no_default() {
+    let fixture = Fixture::new(4096);
+    let half = "ens6\t00000000\t0101000A\t0003\t0\t0\t5\t00000080\t0\t0\t0\n";
+    fixture.file(
+        "proc/thread-self/net/route",
+        &format!("{ROUTE_TABLE}{half}"),
+    );
+    let binder = new_binder(&fixture);
+    let own = format!("{OWN}0.0.0.0/1 via 10.0.1.1 metric 5\n{LOCAL}");
+    set(&binder.kernel, ROUTES, Some(own));
+    let metadata = FakeMetadata::new();
+    let manifest = Fixture::manifest_of(&binder.host);
+    let (bound, _, classes) = binder.bind_listed(&eni_bind(&metadata, &manifest));
+    assert!(
+        matches!(bound, Err(BindError::Eni(EniError::Management))),
+        "{bound:?}"
+    );
+    assert_eq!(
+        (&classes.defaults, &classes.tables, &classes.rules),
+        (&whole(&[]), &whole(&[]), &whole(&[]))
+    );
+}
