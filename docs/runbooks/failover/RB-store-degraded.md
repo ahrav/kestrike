@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -303,7 +303,14 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`.
 - **Action:** on each of them, first record the unit's state, `systemctl is-active kestrike-reconciler`, with
-  its read time; then `sudo systemctl stop kestrike-reconciler`. Keep `{state_dir}/watermark` as it
+  its read time, and whether a boot starts it, `systemctl is-enabled kestrike-reconciler`. A unit that reads
+  `disabled` while step R1's evidence, read as the Rollback reads it, shows a record of another run that still
+  holds the unit was disabled by that run: record that run's reading as this run's own. Then, for a unit that read
+  `enabled`, `sudo systemctl disable kestrike-reconciler`, and behind it
+  `sudo systemctl stop kestrike-reconciler`. The stop alone holds a unit until the next boot of its host,
+  which starts an enabled unit (`WantedBy=multi-user.target` in the unit file); the disable takes the unit out
+  of the boot ahead of the stop, and a unit that this step leaves enabled, or whose `is-enabled` cannot be read,
+  is not shown held across a boot (the Deviation). Keep `{state_dir}/watermark` as it
   is; do not run `init` on the directory. Read `Table.TableId`, `Table.CreationDateTime` and, where present,
   `Table.RestoreSummary` from the provider's reply:
   `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table} --output json`.
@@ -324,11 +331,14 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   leaves the unit in none of those states at the read, and a start that lands behind this read, also while this
   run still reads other units, are caught by no read of that Action and by no read of RB-control-plane step 3
   ahead of that start.
-- **Expected invariant:** each unit reads inactive, and stays stopped until the reopen step; each watermark file
+- **Expected invariant:** each unit reads inactive, and stays stopped until the reopen step, across a boot of
+  its host where this step disabled it; each watermark file
   keeps every mark its service raised.
 - **Timeout:** `TimeoutStopSec` of the unit (300 s).
 - **Deviation:** a unit already exited 3: leave it stopped. A reconciler whose configuration names the table
-  cannot be shown stopped: the fleet is not shown closed (step R3).
+  cannot be shown stopped: the fleet is not shown closed (step R3). A unit that stays enabled behind this
+  step's stop, or whose `is-enabled` reading failed, starts at a boot of its host: where a boot of that host
+  ahead of the reopen step cannot be ruled out, the fleet is not shown closed (step R3).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** before a planned restore, while `describe-table` still shows the `TableId` this
   step recorded, `sudo systemctl start kestrike-reconciler` returns it, on each unit whose recorded state read
@@ -348,11 +358,22 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   ahead of this step's first stop shows no run for the rollback to return, and the rollback does not start the
   unit even where a stop of this step ended a run that started behind the record. On a detected entry there is
   none: the name points at the table after the event, and the unit stays stopped.
+  Ahead of its starts the rollback enables again each unit whose record read `enabled`,
+  `sudo systemctl enable kestrike-reconciler`, under the same read of step R1's evidence as a start: a unit
+  that the read shows still held by another run, or does not show free of such a hold, stays disabled, and the
+  rollback's record names it. A run carries a reading it took from another run as its own, so the last hold to
+  clear enables a unit that the first run read `enabled`.
+  The rollback's start runs the file that the unit's `ExecStart=` names as it stands on disk and waits for no
+  reader check: the status reader entry of
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+  gates an install and holds no start. Behind the start, take the entry's running-file record where no record
+  covers the file.
   A run that this rollback starts prints `status_schema=<n>` ahead of the status line of the first tick whose
   sealed status it published, so the journal shows at that line that the run opened the table and published a
   sealed status.
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
-  run the journal shows admitted on `{store_table}`, and the three fields with their read time. Each unit's
+  run the journal shows admitted on `{store_table}`, and the three fields with their read time. Whether each
+  unit read `enabled`, with the record of another run where this run took that run's reading, its running-file record where one was taken, and each disable. Each unit's
   state at the Action's later read with its read time and, for each unit found started at that read, the time
   of its second stop. Where this
   step's rollback ran: its time, and each unit it started or left as it was, with the time of the rollback's
