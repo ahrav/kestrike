@@ -277,7 +277,7 @@ fn copied_across_a_fault(planted: bool) {
         &holder,
         Target::of(&shard),
         own(),
-        Err(crate::failover::evidence::NotSole::Unreadable),
+        Err(crate::storage::PolledRefusal::UNREADABLE),
         &reads,
         dev.serving_sample(),
     );
@@ -332,7 +332,7 @@ fn copied_across_a_fault(planted: bool) {
     );
     assert_eq!(
         dev.polled_since_fault(Ok(copied.clone())),
-        Err(crate::failover::evidence::NotSole::Unreadable),
+        Err(crate::storage::PolledRefusal::UNREADABLE),
         "the view's copy is filtered before the poll, the reclaim step and the withdrawal cause read it"
     );
     assert_eq!(
