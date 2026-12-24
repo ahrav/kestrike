@@ -679,10 +679,15 @@ fn mount_at(at: &Path, id: Option<u64>) -> impl Fn(BorrowedFd<'_>) -> std::io::R
     }
 }
 
+/// The mount ID the kernel reads for `dir`.
+fn kernel_mount(dir: &Path) -> u64 {
+    let held = fs::File::open(dir).unwrap();
+    mount_of(held.as_fd()).unwrap()
+}
+
 /// A mount ID other than the one the kernel reads for `dir`.
 fn another_mount(dir: &Path) -> u64 {
-    let held = fs::File::open(dir).unwrap();
-    mount_of(held.as_fd()).unwrap().wrapping_add(1)
+    kernel_mount(dir).wrapping_add(1)
 }
 
 /// The mount reader on a kernel whose `statx` reports no mount ID: it fails for every descriptor.
@@ -731,8 +736,8 @@ fn a_sticky_directory_on_a_mount_of_its_own_and_a_level_on_that_mount_are_admitt
 
 /// Where a mount covers an entry directly below a sticky directory that others can write, the walk's
 /// descriptor names the mount's root, and nothing reads the covered entry, which another account can own.
-/// The walk refuses a level whose mount ID differs from that sticky directory's, where the level is the
-/// base and where the base stands below it.
+/// The walk refuses a level whose mount ID differs from that sticky directory's, in its low bits or in its
+/// top bit alone, where the level is the base and where the base stands below it.
 #[test]
 fn a_level_on_another_mount_than_the_sticky_directory_directly_above_it_is_refused() {
     let Some(sticky) = shared_sticky() else {
@@ -754,6 +759,16 @@ fn a_level_on_another_mount_than_the_sticky_directory_directly_above_it_is_refus
             at.display()
         );
     }
+    assert_eq!(
+        checked_on(
+            level,
+            euid(),
+            &type_of,
+            &mount_at(level, Some(kernel_mount(sticky) ^ (1 << 63)))
+        ),
+        Err(level.clone()),
+        "an ID that differs from the sticky directory's in its top bit alone refuses the level"
+    );
     let below = dir_at(level, "below", 0o700);
     assert_eq!(
         checked_on(&below, euid(), &type_of, &mount_of),
