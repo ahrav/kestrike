@@ -273,14 +273,16 @@ pub(in crate::tla_check) enum Reader {
 
 impl HeldClock {
     fn read(&self, reader: Reader) -> Instant {
-        let real = Instant::now();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut real = Instant::now();
         let origin = *state.origin.get_or_insert(real);
         if state.seen.is_none() && state.expired.is_none() {
-            if (self.gate)() {
-                state.seen = Some(real);
-            } else if real >= self.budget {
+            let open = real < self.budget && (self.gate)();
+            real = Instant::now();
+            if real >= self.budget {
                 state.expired = Some(real);
+            } else if open {
+                state.seen = Some(real);
             }
         }
         let reading = match (state.seen, state.expired) {
@@ -291,6 +293,35 @@ impl HeldClock {
         state.readings.push((reader, reading));
         reading
     }
+}
+
+#[test]
+fn the_held_clock_takes_no_gate_behind_its_budget() {
+    let clock = HeldClock {
+        gate: Box::new(|| true),
+        shifts: [Duration::ZERO; 2],
+        budget: Instant::now(),
+        state: Mutex::default(),
+    };
+    clock.read(Reader::Supervisor);
+    let state = clock.state.lock().unwrap();
+    assert!(state.seen.is_none(), "the gate opened behind the budget");
+    assert!(state.expired.is_some());
+    let budget = Instant::now() + Duration::from_millis(50);
+    let late = HeldClock {
+        gate: Box::new(move || {
+            let left = budget.saturating_duration_since(Instant::now());
+            thread::sleep(left + Duration::from_millis(1));
+            true
+        }),
+        shifts: [Duration::ZERO; 2],
+        budget,
+        state: Mutex::default(),
+    };
+    late.read(Reader::Supervisor);
+    let state = late.state.lock().unwrap();
+    assert!(state.seen.is_none(), "a gate that answers past the budget");
+    assert!(state.expired.is_some_and(|expired| expired >= budget));
 }
 
 thread_local! {
@@ -412,26 +443,39 @@ fn the_holder_fixture_ends_only_a_process_that_carries_the_case_token() {
         ("foreign", scratch.0.join("other")),
         ("owned", token.clone()),
     ] {
-        let mut holder = Command::new("/usr/bin/sleep")
-            .arg("30")
+        sole_waiter();
+        let holder = Command::new("/usr/bin/env")
+            .args(["--default-signal=TERM", "--", "/usr/bin/sleep", "30"])
             .env_clear()
             .env("PATH", &carried)
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
+        let mut holder = Started::of(holder);
+        let id = holder.held().id();
         let stamp = scratch.0.join(format!("{arm}.pid"));
-        new_file(&stamp, format!("{}\n", holder.id()).as_bytes()).unwrap();
+        new_file(&stamp, format!("{id}\n").as_bytes()).unwrap();
         let began = Instant::now();
         let ended = std::panic::catch_unwind(|| end_holder(&stamp, &token));
         assert!(began.elapsed() < Duration::from_secs(4), "{arm}");
         assert_eq!(ended.is_ok(), arm == "owned", "{arm}");
-        let running = holder.try_wait().unwrap().is_none();
-        if arm == "foreign" {
-            assert!(running, "the foreign holder takes no signal");
-            holder.kill().unwrap();
-        }
-        let status = holder.wait().unwrap();
-        assert_eq!(status.signal(), Some(libc::SIGKILL), "{arm}");
+        let taken = if arm == "foreign" {
+            let pin = Pinned::unreaped(id);
+            let sent = pin.signal(libc::SIGTERM);
+            pin.released();
+            assert!(
+                matches!(sent, Ok(true)),
+                "the foreign holder stands: {sent:?}"
+            );
+            libc::SIGTERM
+        } else {
+            libc::SIGKILL
+        };
+        let child = holder.child.as_mut().expect("the fixture holds its child");
+        let status = process::exited_within(child, REAP, None).unwrap();
+        let status = status.unwrap_or_else(|| panic!("{arm}: the holder outlives its signal"));
+        drop(holder.kept());
+        assert_eq!(status.signal(), Some(taken), "{arm}");
     }
 }
 
@@ -3381,43 +3425,80 @@ fn undecodable_sany_output_and_a_mutated_model_name_their_source() {
     assert!(!output.join("bounded/model.cfg").exists());
 }
 
+struct Served {
+    served: u64,
+    fails: Option<u64>,
+}
+
+impl Read for Served {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.fails == Some(self.served) {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        buffer[0] = b'x';
+        self.served += 1;
+        Ok(1)
+    }
+}
+
 #[test]
 fn a_failed_bounded_read_names_what_it_read() {
-    struct Failing;
-    impl Read for Failing {
-        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            Err(io::Error::from_raw_os_error(libc::EIO))
-        }
-    }
     let jar = Path::new("/made/tlc.jar");
-    let error = read_limited(Failing, 8, "the jar", at(jar)).unwrap_err();
-    assert!(
-        matches!(error, RunFailure::IoAt { ref path, ref error } if path == jar && error.raw_os_error() == Some(libc::EIO)),
-        "{error:?}"
-    );
-    assert_eq!(
-        (error.class(), error.to_string()),
-        (
-            "OSError",
-            "/made/tlc.jar: Input/output error (os error 5)".to_owned()
-        )
-    );
-    let over = read_limited(&b"012345678"[..], 8, "the jar", at(jar)).unwrap_err();
+    for fails in [0, 3] {
+        let mut source = Served {
+            served: 0,
+            fails: Some(fails),
+        };
+        let error = read_limited(&mut source, 8, &"the jar", jar).unwrap_err();
+        assert!(
+            matches!(error, RunFailure::IoAt { ref path, ref error } if path == jar && error.raw_os_error() == Some(libc::EIO)),
+            "{error:?}"
+        );
+        assert_eq!(
+            (error.class(), error.to_string()),
+            (
+                "OSError",
+                "/made/tlc.jar: Input/output error (os error 5)".to_owned()
+            )
+        );
+        assert_eq!(source.served, fails);
+    }
+    let mut tenth = Served {
+        served: 0,
+        fails: Some(9),
+    };
+    let over = read_limited(&mut tenth, 8, &"the jar", jar).unwrap_err();
     assert_eq!(over.to_string(), "the jar is larger than 8 bytes");
+    assert_eq!(tenth.served, 9);
 }
 
 #[test]
 fn a_bounded_read_takes_a_reader_of_exactly_the_limit() {
     let jar = Path::new("/made/tlc.jar");
-    let whole = read_limited(&b"01234567"[..], 8, "the jar", at(jar)).unwrap();
+    let whole = read_limited(&b"01234567"[..], 8, &"the jar", jar).unwrap();
     assert_eq!(whole, b"01234567");
-    let empty = read_limited(&b""[..], 0, "the jar", at(jar)).unwrap();
+    let empty = read_limited(&b""[..], 0, &"the jar", jar).unwrap();
     assert_eq!(empty, b"");
-    let over = read_limited(&b"0"[..], 0, "the jar", at(jar)).unwrap_err();
+    let over = read_limited(&b"0"[..], 0, &"the jar", jar).unwrap_err();
     assert_eq!(
         (over.class(), over.to_string().as_str()),
         ("Limit", "the jar is larger than 0 bytes")
     );
+}
+
+#[derive(Debug)]
+struct Outer(io::Error);
+
+impl fmt::Display for Outer {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("outer")
+    }
+}
+
+impl std::error::Error for Outer {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
 }
 
 #[test]
@@ -3431,19 +3512,31 @@ fn each_wrapped_error_is_written_once_in_its_report() {
         }
         text
     };
+    let caused = || io::Error::other(Outer(io::Error::from_raw_os_error(libc::EIO)));
+    let made = Path::new("/made");
     let step = RunFailure::Step {
         step: "the wait for java".to_owned(),
-        error: io::Error::from_raw_os_error(libc::EIO),
+        error: caused(),
     };
+    let case = RunFailure::Case(Error::Os {
+        path: made.to_owned(),
+        error: caused(),
+    });
+    for (error, shown) in [
+        (RunFailure::Io(caused()), "outer"),
+        (at(made)(caused()), "/made: outer"),
+        (step, "the wait for java: outer"),
+        (RunFailure::Stream(caused()), "outer"),
+        (case, "/made: outer"),
+    ] {
+        let chained = format!("{shown}\nInput/output error (os error 5)");
+        assert_eq!(report(&error), chained, "{error:?}");
+    }
     let decode = RunFailure::Decode {
         name: "SANY output".to_owned(),
         error: String::from_utf8(vec![0xff]).unwrap_err().utf8_error(),
     };
-    let at = at(Path::new("/made"))(io::Error::from_raw_os_error(libc::EIO));
-    for error in [step, decode, at] {
-        let report = report(&error);
-        assert_eq!(report, error.to_string(), "{error:?}");
-    }
+    assert_eq!(report(&decode), decode.to_string());
 }
 
 #[test]

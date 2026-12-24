@@ -110,7 +110,6 @@ impl std::error::Error for RunFailure {
             | Self::Step { error, .. }
             | Self::Stream(error) => error.source(),
             Self::Case(error) => error.source(),
-            Self::Decode { error, .. } => error.source(),
             _ => None,
         }
     }
@@ -119,6 +118,15 @@ impl std::error::Error for RunFailure {
 impl From<Error> for RunFailure {
     fn from(error: Error) -> Self {
         Self::Case(error)
+    }
+}
+
+impl From<crate::ownership::PathError> for RunFailure {
+    fn from(error: crate::ownership::PathError) -> Self {
+        Self::IoAt {
+            path: error.path().to_owned(),
+            error: error.into_error(),
+        }
     }
 }
 
@@ -168,24 +176,28 @@ pub(super) fn sole_entry(jar: &Path) -> Result<(), RunFailure> {
     Ok(())
 }
 
+/// # Errors
+///
+/// `read_limited` returns [`RunFailure::IoAt`] with `path` if the read fails and
+/// [`RunFailure::Limit`] with `name` if the read yields more than `limit` bytes.
 pub(super) fn read_limited(
     reader: impl Read,
     limit: u64,
-    name: &str,
-    failed: impl FnOnce(io::Error) -> RunFailure,
+    name: &dyn fmt::Display,
+    path: &Path,
 ) -> Result<Vec<u8>, RunFailure> {
     let mut bytes = Vec::new();
     reader
         .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(failed)?;
+        .map_err(at(path))?;
     if bytes.len() as u64 > limit {
         return Err(over_limit(name, limit));
     }
     Ok(bytes)
 }
 
-fn over_limit(name: &str, limit: u64) -> RunFailure {
+fn over_limit(name: &dyn fmt::Display, limit: u64) -> RunFailure {
     RunFailure::Limit(format!("{name} is larger than {limit} bytes"))
 }
 
@@ -209,7 +221,7 @@ fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Ob
         if !meta.is_file() {
             return Err(RunFailure::Invalid(format!("{key} is no regular file")));
         }
-        let bytes = read_limited(input, limit, &key.to_string(), at(&path))?;
+        let bytes = read_limited(input, limit, &key, &path)?;
         let output = directory.join(&name);
         let copy = OpenOptions::new()
             .create_new(true)
@@ -432,7 +444,7 @@ fn drain(
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(count) if (bytes.len() as u64).saturating_add(count as u64) > limit => {
-                return Err(over_limit(name, limit));
+                return Err(over_limit(&name, limit));
             }
             Ok(count) => bytes.extend_from_slice(&buf[..count]),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -1079,7 +1091,7 @@ pub(super) fn run_with(
         )));
     }
     log.seek(SeekFrom::Start(0)).map_err(at(&path))?;
-    let bytes = read_limited(&log, limits.log, "tlc.log", at(&path));
+    let bytes = read_limited(&log, limits.log, &"tlc.log", &path);
     let closed = close(log).map_err(at(&path));
     let bytes = bytes.and_then(|bytes| closed.map(|()| bytes))?;
     let code = process::exit_code(status);

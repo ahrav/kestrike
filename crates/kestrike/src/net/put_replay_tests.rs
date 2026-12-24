@@ -856,6 +856,22 @@ fn negative_control_a_range_state_other_than_its_write_commands_fails_at_its_sta
             "failed",
             "range 0 at 2: none, recorded failed",
         ),
+        (
+            "revoked_at_completion",
+            6,
+            1,
+            "written",
+            "failed",
+            "range 1 at 6: written, recorded failed",
+        ),
+        (
+            "revoked_at_completion",
+            7,
+            1,
+            "written",
+            "none",
+            "range 1 at 7: written, recorded none",
+        ),
     ];
     let replayed = rows.map(|(name, at, range, recorded, altered, _)| {
         let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();

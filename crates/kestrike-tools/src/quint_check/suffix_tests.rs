@@ -125,7 +125,7 @@ fn paired() -> Vec<(Case, &'static Object)> {
 }
 
 #[test]
-fn the_cases_are_the_recorded_cases_in_order() {
+fn the_cases_follow_the_recorded_cases_in_order_and_each_run_s_twin_departs_by_its_trace() {
     assert_eq!(
         CASES.len(),
         120,

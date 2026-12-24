@@ -163,9 +163,6 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             other => other,
         };
         let taken = state["mbt::actionTaken"].as_str().ok_or("action taken")?;
-        if taken != act && taken != wrapper {
-            return Err(format!("action {i}: the event names another action"));
-        }
         let (run, label) = if seeded {
             ("the model's step", wrapper)
         } else {
@@ -365,7 +362,7 @@ fn negative_control_an_altered_extent_trace_fails_at_the_altered_state() {
     );
     assert_eq!(
         altered(3, &|state| state["mbt::actionTaken"] = "release".into()),
-        "action 3: the event names another action"
+        "action 3: a trace of a recipe labels this action reserve, not release"
     );
     let stale = json.replacen(r#""model_sha256":""#, r#""model_sha256":"0"#, 1);
     assert_eq!(
@@ -565,7 +562,10 @@ fn negative_control_a_seeded_reservation_under_another_spelling_of_its_label_fai
     });
     assert_eq!(
         relabelled,
-        Err("action 6: the event names another action".into())
+        Err(
+            "action 6: a trace of the model's step labels this action someReserve, not someRESERVE"
+                .into()
+        )
     );
 }
 
