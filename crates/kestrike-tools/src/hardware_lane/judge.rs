@@ -1,7 +1,9 @@
 //! [`judge_launch`] judges one launched role's receipt against the identity its caller supplies, and
 //! [`judge`] judges a profile's receipts from the arguments of the lane's command `judge`. Each reads
 //! the manifest once and runs the caller's registry check over that manifest's `profiles` on every
-//! call, ahead of any reason, so a manifest the check refuses earns no judgment.
+//! call, ahead of any reason, so a manifest the check refuses earns no judgment. [`judge`] reads each
+//! receipt by its path and credits it only beside the files of the same run, which `run_files`
+//! reads from that path; [`judge_launch`] takes a decoded receipt and reads no file of a run.
 
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -21,6 +23,8 @@ use crate::fixtures::close;
 use crate::json::{self, Object, Value};
 use crate::python::{equal, iterated, repr, truthy};
 use crate::text::{Text, text};
+
+mod run_files;
 
 /// The members of a launch's identity that [`judge_launch`] compares with the receipt's section, in
 /// the order of its reasons.
@@ -240,7 +244,13 @@ const OPTIONS: [Opt; 5] = [
 /// `<top>/scripts/hardware-profiles.json`), `--revision` and one or more receipt paths. `judge` reads
 /// the manifest once, calls `registry` once with its `profiles`, reads and decodes each receipt whole
 /// as UTF-8 JSON in order, looks the profile up, and calls `revision` where `--revision` is absent or
-/// empty. It then judges the receipts with [`judge_profile`] under that revision.
+/// empty. It then judges the receipts with [`judge_profile`] under that revision. Where that judgment
+/// leaves no reason, `judge` reads the files of each role's run beside its receipt, in the order of
+/// the receipt paths, and the first defect of each receipt is a reason: a case's standard output or
+/// standard error transcript that does not open as a regular file in the receipt's own directory, and
+/// an observer's log `../observer/<episode>.jsonl` from that directory that cannot be read, holds no
+/// exit event of the case, or holds one whose `status` is not the receipt's `exit`. A profile that the
+/// receipts' own values leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
 /// `<profile>: credited on platform row <row>` and 0, with the platform row the first receipt's
@@ -252,7 +262,9 @@ const OPTIONS: [Opt; 5] = [
 /// and returns 2; `-h` writes the help to `out` and returns 0. The caller gives `registry` and
 /// `revision` for the checkout at `top`. `judge` opens each receipt path of `args`, and the
 /// `--manifest` path or `manifest_path(top)`, through any links, and reads each file whole, so the
-/// caller passes paths whose files it trusts.
+/// caller passes paths whose files it trusts. It opens each transcript and reads each observer's log
+/// whole at the places the receipt's path, its `episode` and the `id`s of its cases name, so the
+/// caller trusts the receipt's directory and the directory `observer` beside it as well.
 ///
 /// # Errors
 ///
@@ -384,7 +396,7 @@ fn judged<E: fmt::Display, R: fmt::Display>(
         Some(given) => given,
         None => Text::from(read_revision().map_err(|error| Text::from(error.to_string()))?),
     };
-    let reasons = judge_profile(
+    let mut reasons = judge_profile(
         checked(&document, "platforms"),
         profile,
         declared,
@@ -392,6 +404,14 @@ fn judged<E: fmt::Display, R: fmt::Display>(
         &digest,
         Some(&revision),
     )?;
+    if reasons.is_empty() {
+        let read = paths.iter().zip(&receipts);
+        reasons.extend(
+            read.filter_map(|(path, receipt)| {
+                run_files::defect(Path::new(path), section(receipt)?)
+            }),
+        );
+    }
     if !reasons.is_empty() {
         let reasons = Text::join("; ", &reasons);
         return Ok((1, text!(profile, ": not credited: ", reasons)));
