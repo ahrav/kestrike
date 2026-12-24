@@ -1461,6 +1461,50 @@ impl<'a> Zone<'a> {
         })
     }
 
+    fn unwritten(&self, records: &'a ShardRecords) -> ShardPlan {
+        let record = &records.record;
+        let shard = record.shard;
+        let listed = |standby: Host| {
+            let report = (self.hosts.get(&standby)).and_then(|view| view.report.as_ref());
+            report.is_some_and(|report| lists_standby(report, shard.get(), record.active))
+        };
+        let protected = self.protected(records)
+            && (record.reach != Reach::Shared || record.standby.is_some_and(listed));
+        let (assessed, _, _) = self.assess(records, &[]);
+        let read = matches!(
+            assessed.state,
+            ShardState::RetirementRequested
+                | ShardState::ReplacementHeld
+                | ShardState::Replacing { .. }
+                | ShardState::ReplacementExhausted
+                | ShardState::LossUnconfirmed
+                | ShardState::VolumeImpaired
+        );
+        let (state, blocker) = match (read, record.attempts) {
+            (true, _) => (assessed.state, assessed.blocker),
+            (false, 0) => (ShardState::Initial, None),
+            (false, _) => {
+                let host_side = self.host_side(records, Self::owner_entry(records));
+                match protected {
+                    true => (
+                        ShardState::Protected,
+                        self.protected_blocker(records, host_side),
+                    ),
+                    false => (ShardState::NoCandidate, host_side),
+                }
+            }
+        };
+        ShardPlan {
+            shard,
+            state,
+            blocker,
+            target: self.census.slot(shard).map(|slot| slot.target),
+            protected,
+            closed: None,
+            unit: Unit::Absent,
+        }
+    }
+
     fn assess(&self, records: &'a ShardRecords, ends: &[Host]) -> (ShardPlan, Work<'a>, bool) {
         let record = &records.record;
         let shard = record.shard;
@@ -2192,6 +2236,9 @@ impl<'a> Zone<'a> {
             let Ok(Some(records)) = &shard.records else {
                 continue;
             };
+            if !records.record.storable() {
+                continue;
+            }
             let judged = &records.judgement;
             let receipt = pending(records);
             let advances = match (plan.state, receipt) {
@@ -2506,7 +2553,9 @@ impl<'a> Zone<'a> {
     fn releasing(&self, records: &ShardRecords) -> bool {
         let active = &records.active;
         let stays = |host| !self.lost(host) && !standbys::own_entry_closed(active, host);
-        records.record.reach == Reach::Shared && self.census.releases(&records.record, stays)
+        records.record.reach == Reach::Shared
+            && records.record.storable()
+            && self.census.releases(&records.record, stays)
     }
 
     /// The releases of the shards outside `reserving` and outside the withheld shards whose entry
@@ -3069,6 +3118,10 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 closed: None,
                 unit: Unit::Absent,
             }),
+            Ok(Some(records)) if !records.record.storable() => {
+                shards.push(zone.unwritten(records));
+                zone.sightings(records, None);
+            }
             Ok(Some(records)) => {
                 let ends = zone.ends(records);
                 let waits = |host: Host| zone.end_waits(&records.active, host);
