@@ -31,6 +31,10 @@ use kestrike_reconciler::signal;
 use kestrike_reconciler::state::State;
 
 fn main() -> ExitCode {
+    if let Err(error) = kestrike::soak::limits_as_errors() {
+        cli::report(format_args!("signal handlers: {error}"));
+        return ExitCode::from(cli::EXIT_OPEN);
+    }
     let args: Result<Vec<String>, _> = std::env::args_os()
         .skip(1)
         .map(std::ffi::OsString::into_string)
@@ -61,13 +65,8 @@ fn main() -> ExitCode {
 }
 
 /// Writes the schema line to standard output. A refused write is named on standard error and exits
-/// [`cli::EXIT_OPEN`], since the line is the command's whole result. `schema` ignores `SIGXFSZ` so a write that
-/// must extend a file past the size limit returns `EFBIG`.
+/// [`cli::EXIT_OPEN`], since the line is the command's whole result.
 fn schema() -> u8 {
-    if let Err(error) = kestrike::soak::limits_as_errors() {
-        cli::report(format_args!("signal handlers: {error}"));
-        return cli::EXIT_OPEN;
-    }
     let line = format!("{}\n", kestrike_reconciler::status::schema_line());
     let wrote = std::io::stdout()
         .as_fd()
@@ -83,10 +82,6 @@ fn schema() -> u8 {
 }
 
 fn init(service: &Service) -> u8 {
-    if let Err(error) = kestrike::soak::limits_as_errors() {
-        cli::report(format_args!("signal handlers: {error}"));
-        return cli::EXIT_OPEN;
-    }
     match State::create(service.state()).and_then(|state| state.init()) {
         Ok(()) => {
             let _ = writeln!(

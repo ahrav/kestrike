@@ -585,24 +585,26 @@ mod init {
         );
     }
 
-    #[test]
-    fn schema_exits_1_when_the_file_size_limit_refuses_its_line() {
+    /// Starts `command` with a soft file size limit of 0 and `SIGXFSZ` at its default disposition and unblocked,
+    /// so a write that extends a regular file ends a child that keeps that disposition.
+    fn at_limit_zero(command: &mut Command) -> Output {
         use std::os::unix::process::CommandExt;
 
-        let scratch = Scratch::new("schema-limited");
-        let path = scratch.path().join("out");
-        let out = fs::File::create(&path).unwrap();
-        let mut limited = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
-        limited.arg("schema").stdout(out);
-        // SAFETY: between `fork` and `exec` the closure calls `signal`, `getrlimit` and `setrlimit`, which change
-        // the child's SIGXFSZ disposition and soft file size limit.
+        // SAFETY: between `fork` and `exec` the closure calls `signal`, `sigprocmask`, `getrlimit` and
+        // `setrlimit`, which change the child's SIGXFSZ disposition and mask and its soft file size limit. The
+        // signal set is zeroed storage that `sigemptyset` and `sigaddset` fill before `sigprocmask` reads it.
         unsafe {
-            limited.pre_exec(|| {
+            command.pre_exec(|| {
                 let mut limit = libc::rlimit {
                     rlim_cur: 0,
                     rlim_max: 0,
                 };
-                if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
+                let mut signal: libc::sigset_t = std::mem::zeroed();
+                if libc::sigemptyset(&raw mut signal) != 0
+                    || libc::sigaddset(&raw mut signal, libc::SIGXFSZ) != 0
+                    || libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
+                    || libc::sigprocmask(libc::SIG_UNBLOCK, &raw const signal, std::ptr::null_mut())
+                        != 0
                     || libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) != 0
                 {
                     return Err(std::io::Error::last_os_error());
@@ -614,12 +616,35 @@ mod init {
                 }
             })
         };
-        let output = limited.output().unwrap();
+        command.output().unwrap()
+    }
+
+    #[test]
+    fn schema_exits_1_when_the_file_size_limit_refuses_its_line() {
+        let scratch = Scratch::new("schema-limited");
+        let path = scratch.path().join("out");
+        let out = fs::File::create(&path).unwrap();
+        let mut limited = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+        limited.arg("schema").stdout(out);
+        let output = at_limit_zero(&mut limited);
         assert_eq!(output.status.code(), Some(1), "{:?}", output.status);
         assert_eq!(
             stderr(&output),
             "kestrike-reconciler: standard output: File too large (os error 27)\n"
         );
+        assert_eq!(fs::read(&path).unwrap(), b"");
+    }
+
+    #[test]
+    fn a_refused_command_line_exits_2_where_the_file_size_limit_refuses_its_text() {
+        let scratch = Scratch::new("usage-limited");
+        let path = scratch.path().join("err");
+        let err = fs::File::create(&path).unwrap();
+        let mut limited = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+        limited.arg("absent-command").stderr(err);
+        let output = at_limit_zero(&mut limited);
+        assert_eq!(output.status.code(), Some(2), "{:?}", output.status);
+        assert!(output.stdout.is_empty(), "{output:?}");
         assert_eq!(fs::read(&path).unwrap(), b"");
     }
 
