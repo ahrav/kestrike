@@ -935,7 +935,10 @@ fn the_lock_directory_s_descriptor_is_closed_when_an_acquisition_returns() {
             (Err(io::ErrorKind::WouldBlock), Ok(0)),
             (Err(io::ErrorKind::PermissionDenied), Ok(0)),
             (Err(io::ErrorKind::PermissionDenied), Ok(0))
-        )
+        ),
+        "(the count with a descriptor of the directory held, the count behind its close; then four pairs of an \
+         acquisition's answer and the count behind it: the first acquisition, a second while the first holds \
+         the lock, one that expects another user as the owner, one of the directory at mode 710)"
     );
 }
 
