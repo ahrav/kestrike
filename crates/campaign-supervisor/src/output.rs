@@ -43,12 +43,12 @@ pub fn failure() -> Option<&'static str> {
 }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod tests {
+pub(crate) mod tests {
     use std::io::{self, Write};
 
     use super::Told;
 
-    struct Full;
+    pub(crate) struct Full;
 
     impl Write for Full {
         fn write(&mut self, _: &[u8]) -> io::Result<usize> {

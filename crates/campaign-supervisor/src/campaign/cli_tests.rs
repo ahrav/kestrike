@@ -759,17 +759,6 @@ fn a_root_setting_is_refused_in_the_same_words_by_each_command_that_takes_settin
     }
 }
 
-struct Full;
-
-impl Write for Full {
-    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-        Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// A sweep whose totals carry a verdict exits 1 where its standard output
 /// takes no bytes, and the stream is still named; totals with no verdict
 /// exit 4 there. The line holds none of the words the simulation host's
@@ -777,6 +766,7 @@ impl Write for Full {
 #[test]
 fn a_sweep_with_a_verdict_keeps_exit_1_where_its_output_cannot_be_written() {
     use crate::exit::Exit;
+    use crate::output::tests::Full;
     let line = "campaign: standard output: No space left on device (os error 28)";
     for (totals, whole, unwritten) in [
         (

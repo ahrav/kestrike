@@ -65,6 +65,16 @@ fn campaign(args: &[&str]) -> Output {
         .expect("the binary starts")
 }
 
+fn printing_to(args: &[&str], stdout: impl Into<Stdio>) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_campaign"))
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("the binary starts")
+}
+
 fn text(bytes: &[u8]) -> &str {
     std::str::from_utf8(bytes).expect("the binary prints UTF-8")
 }
@@ -287,13 +297,7 @@ fn a_full_device_at_standard_output_is_told_and_exits_4() {
             .write(true)
             .open("/dev/full")
             .expect("the full device opens");
-        let ended = Command::new(env!("CARGO_BIN_EXE_campaign"))
-            .args(&line)
-            .stdin(Stdio::null())
-            .stdout(full)
-            .stderr(Stdio::piped())
-            .output()
-            .expect("the binary starts");
+        let ended = printing_to(&line, full);
         assert_eq!(
             text(&ended.stderr),
             "campaign: standard output: No space left on device (os error 28)\n",
@@ -310,13 +314,7 @@ fn a_pipe_with_no_reader_at_standard_output_is_told_and_exits_4() {
     for line in lines(&root) {
         let (reader, writer) = std::io::pipe().expect("a pipe opens");
         drop(reader);
-        let ended = Command::new(env!("CARGO_BIN_EXE_campaign"))
-            .args(&line)
-            .stdin(Stdio::null())
-            .stdout(writer)
-            .stderr(Stdio::piped())
-            .output()
-            .expect("the binary starts");
+        let ended = printing_to(&line, writer);
         assert_eq!(
             text(&ended.stderr),
             "campaign: standard output: Broken pipe (os error 32)\n",
@@ -334,13 +332,7 @@ fn a_refusal_with_nothing_to_print_keeps_its_status_and_names_no_stream() {
         .write(true)
         .open("/dev/full")
         .expect("the full device opens");
-    let ended = Command::new(env!("CARGO_BIN_EXE_campaign"))
-        .args(["sweep-status", "--root", root])
-        .stdin(Stdio::null())
-        .stdout(full)
-        .stderr(Stdio::piped())
-        .output()
-        .expect("the binary starts");
+    let ended = printing_to(&["sweep-status", "--root", root], full);
     assert_eq!(
         text(&ended.stderr),
         "campaign sweep-status: the root holds no sweep\n"
@@ -368,13 +360,7 @@ fn a_command_that_ends_nonzero_keeps_its_status_and_still_names_the_stream() {
         .write(true)
         .open("/dev/full")
         .expect("the full device opens");
-    let ended = Command::new(env!("CARGO_BIN_EXE_campaign"))
-        .args(line)
-        .stdin(Stdio::null())
-        .stdout(full)
-        .stderr(Stdio::piped())
-        .output()
-        .expect("the binary starts");
+    let ended = printing_to(&line, full);
     assert_eq!(
         text(&ended.stderr),
         "campaign: standard output: No space left on device (os error 28)\n"
@@ -436,6 +422,70 @@ fn each_command_prints_its_usage_for_help_alone_at_exit_0() {
             campaign(&["corpus", "--help"]).stdout
         );
     }
+    let named = |usage: &str| -> std::collections::BTreeSet<String> {
+        usage
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .filter(|word| word.starts_with("--"))
+            .map(str::to_owned)
+            .collect()
+    };
+    for (command, keys) in [
+        (
+            "corpus",
+            &[
+                "--state",
+                "--archive",
+                "--bundle",
+                "--milestone",
+                "--cgroup-root",
+                "--asset",
+            ][..],
+        ),
+        (
+            "admit",
+            &[
+                "--state",
+                "--archive",
+                "--campaign",
+                "--profile",
+                "--run",
+                "--attempts",
+                "--set",
+                "--watchdog",
+                "--cgroup-root",
+                "--target",
+                "--suffixes",
+                "--siblings",
+                "--explore",
+            ],
+        ),
+        (
+            "triage",
+            &[
+                "--state",
+                "--from-run",
+                "--step",
+                "--archive",
+                "--cgroup-root",
+            ],
+        ),
+    ] {
+        let help = campaign(&[command, "--help"]);
+        assert_eq!(
+            named(text(&help.stdout)),
+            keys.iter().map(|key| (*key).to_owned()).collect(),
+            "{command}"
+        );
+    }
+    assert_eq!(
+        text(&campaign(&["dispatch", "--help"]).stdout),
+        "usage: campaign dispatch --state VALUE --archive VALUE --cgroup-root VALUE --for VALUE \
+         --max-attempts VALUE --poll VALUE --kill-wait VALUE\n"
+    );
+    assert_eq!(
+        text(&campaign(&["sweep-status", "--help"]).stdout),
+        "usage: campaign sweep-status --root VALUE --summary\n"
+    );
 }
 
 #[test]
@@ -446,13 +496,7 @@ fn a_standard_output_opened_for_reading_alone_is_told_and_exits_4() {
     fs::write(&held, "kept").expect("the file is written");
     for line in lines(&root) {
         let reading = fs::File::open(&held).expect("the file opens for reading");
-        let ended = Command::new(env!("CARGO_BIN_EXE_campaign"))
-            .args(&line)
-            .stdin(Stdio::null())
-            .stdout(reading)
-            .stderr(Stdio::piped())
-            .output()
-            .expect("the binary starts");
+        let ended = printing_to(&line, reading);
         assert_eq!(
             text(&ended.stderr),
             "campaign: standard output: Bad file descriptor (os error 9)\n",
@@ -461,13 +505,10 @@ fn a_standard_output_opened_for_reading_alone_is_told_and_exits_4() {
         assert_eq!(ended.status.code(), Some(4), "{line:?}");
     }
     assert_eq!(fs::read(&held).expect("the file reads"), b"kept");
-    let refused = Command::new(env!("CARGO_BIN_EXE_campaign"))
-        .args(["sweep-status", "--root", scratch.0.to_str().expect("UTF-8")])
-        .stdin(Stdio::null())
-        .stdout(fs::File::open(&held).expect("the file opens for reading"))
-        .stderr(Stdio::piped())
-        .output()
-        .expect("the binary starts");
+    let refused = printing_to(
+        &["sweep-status", "--root", scratch.0.to_str().expect("UTF-8")],
+        fs::File::open(&held).expect("the file opens for reading"),
+    );
     assert_eq!(
         text(&refused.stderr),
         "campaign sweep-status: the root holds no sweep\n"
