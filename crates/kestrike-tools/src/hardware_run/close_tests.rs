@@ -35,6 +35,28 @@ const OUTER: &str = "KESTRIKE_CLOSE_ROWS";
 const LIMIT: Duration = Duration::from_secs(15);
 const CLOSE_NS: u64 = 1_570_000_000;
 
+/// The sentence a ready case that outlived its grace behind SIGTERM leaves in its entry as
+/// `device_stop` and behind its custody text, up to what it names of the port.
+const UNPROVEN: &str = "the stop of the case's device functions is unproven: the ready case outlived its grace behind SIGTERM; ";
+
+/// What a row of a case that outlives its grace plants as its entry's `mappings`, where it plants
+/// one, and the end of its sentence: the port by the mappings' `address` and the PCI functions by
+/// their `functions`, `unnamed` for a null address, and no port for an entry with no mappings.
+fn outlives(name: &str) -> (Option<&'static str>, &'static str) {
+    match name {
+        "slow-mapped" => (
+            Some(r#"{"address":"10.0.1.5","functions":["0000:00:06.0","0000:00:1f.0"]}"#),
+            "port 10.0.1.5, PCI functions ['0000:00:06.0', '0000:00:1f.0']",
+        ),
+        "slow-unnamed" => (
+            Some(r#"{"address":null,"functions":["0000:00:1f.0"]}"#),
+            "port unnamed, PCI functions ['0000:00:1f.0']",
+        ),
+        "slow" => (None, "no mappings file names its port"),
+        _ => (None, ""),
+    }
+}
+
 /// The families of the recorded document: a close row is the case's whole entry, and a controller
 /// row is the exit status and the answer.
 const FAMILIES: [Family; 2] = [
@@ -208,7 +230,7 @@ fn child_role() {
     let handler = match name.as_str() {
         "clean" | "survivor" | "withheld" => clean as extern "C" fn(i32) as libc::sighandler_t,
         "failed" => failed as extern "C" fn(i32) as libc::sighandler_t,
-        "slow" | "brief-member" => libc::SIG_IGN,
+        "slow" | "slow-mapped" | "slow-unnamed" | "brief-member" => libc::SIG_IGN,
         _ => libc::SIG_DFL,
     };
     if matches!(name.as_str(), "survivor" | "natural-survivor") {
@@ -762,6 +784,8 @@ fn close_receipts_and_group_disposition() {
         ("survivor", "survivor", true, "none"),
         ("brief-member", "survivor", true, "none"),
         ("slow", "slow", true, "wrong"),
+        ("slow-mapped", "slow", true, "wrong"),
+        ("slow-unnamed", "slow", true, "wrong"),
         ("wrong", "wrong", false, "wrong"),
         ("disabled", "disabled", false, "clear"),
         ("unready", "unready", true, "clear"),
@@ -808,7 +832,7 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     let token = Token::new(KEY);
     mode(&token, name);
     let mut entry = entry();
-    let grace = if name == "slow" { 0.125 } else { 5.0 };
+    let grace = if name.starts_with("slow") { 0.125 } else { 5.0 };
     let mut manifest = entry.clone();
     manifest.insert("deadline", Value::Float(120.0));
     manifest.insert("closes_on_sigterm", Value::Bool(closes));
@@ -816,6 +840,9 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     manifest.insert("restoration", json::parse(r#"["repair",null]"#).unwrap());
     let case = Case::new(&manifest).unwrap();
     assert_eq!(case.grace, grace);
+    if let (Some(mappings), _) = outlives(name) {
+        entry.insert("mappings", json::parse(mappings).unwrap());
+    }
     let synthetic = matches!(
         name,
         "not-stopped" | "late-member" | "short-stat" | "brief-member"
@@ -1049,7 +1076,7 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     if name == "not-stopped" {
         assert_eq!(elapsed, 10_000_000_000);
     }
-    if name == "slow" {
+    if name.starts_with("slow") {
         let grace = [1, 2, 4, 8, 16, 32, 50, 12].map(Duration::from_millis);
         assert!(
             lane.clocks.pauses.starts_with(&grace),
@@ -1091,6 +1118,28 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     }
     if expected.get("close_requested").is_some() {
         expected.insert("close_requested", Value::Float(1.57));
+    }
+    if name.starts_with("slow") {
+        let (mappings, port) = outlives(name);
+        let unproven = format!("{UNPROVEN}{port}");
+        let custody =
+            format!("held: process group {pid} stopped until an operator contains it; {unproven}");
+        let mut stated = Object::new();
+        for (key, value) in expected.iter() {
+            let key = key.to_string();
+            if key == "custody" {
+                stated.insert("custody", Value::String(Text::from(custody.as_str())));
+            } else {
+                stated.insert(key.as_str(), value.clone());
+            }
+            if let (Some(mappings), "id") = (mappings, key.as_str()) {
+                stated.insert("mappings", json::parse(mappings).unwrap());
+            }
+            if key == "grace" {
+                stated.insert("device_stop", Value::String(Text::from(unproven.as_str())));
+            }
+        }
+        expected = stated;
     }
     if name == "late-member" {
         assert!(lane.clocks.pauses.iter().all(|&pause| pause <= POLL));
