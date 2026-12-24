@@ -89,11 +89,13 @@ fn ran(bench: &Path, name: &str) -> bool {
 }
 
 /// The empty `pre_exec` hook forces the standard library to use `fork`, so the child runs the
-/// fork handlers.
+/// fork handlers. The sleeper requests an hour, past [`STARTED`] and every bound that follows a
+/// start, so it cannot sleep its time out while the return of its start is held; a sleeper that
+/// has ended was ended.
 fn sleeper() -> Command {
     let mut sleeper = Command::new("/usr/bin/sleep");
     sleeper
-        .arg("120")
+        .arg("3600")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
