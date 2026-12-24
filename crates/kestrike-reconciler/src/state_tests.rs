@@ -362,9 +362,26 @@ fn in_a_mount_namespace(id: &str) -> bool {
         output.status.success() && stdout.contains("test result: ok. 1 passed;"),
         "{output:?}"
     );
+    let scratch: Vec<&str> = (stdout.lines())
+        .filter_map(|line| line.split_once(SCRATCH).map(|(_, path)| path))
+        .collect();
+    let left: Vec<&&str> = (scratch.iter())
+        .filter(|path| Path::new(path).symlink_metadata().is_ok())
+        .collect();
+    assert!(
+        left.is_empty(),
+        "the case's child left its scratch directory behind its exit: {left:?}"
+    );
     let ran = format!("body ran {id}");
     match stdout.contains(&ran) {
-        true => println!("{ran}"),
+        true => {
+            assert_eq!(
+                scratch.len(),
+                1,
+                "the child names its one scratch directory"
+            );
+            println!("{ran}");
+        }
         false => {
             let at = stdout.find("not run: ").unwrap_or(stdout.len());
             let said = stdout[at..].lines().next().unwrap_or_default();
@@ -374,17 +391,37 @@ fn in_a_mount_namespace(id: &str) -> bool {
     false
 }
 
-fn bound(source: &Path, over: &Path) -> bool {
+struct Bound(std::ffi::CString);
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        // SAFETY: the target path is NUL-terminated and outlives the call.
+        let _ = unsafe { libc::umount2(self.0.as_ptr(), libc::MNT_DETACH) };
+    }
+}
+
+fn bound(source: &Path, over: &Path) -> Option<Bound> {
+    use std::os::unix::ffi::OsStrExt;
     match bind(source, over) {
-        Ok(()) => true,
+        Ok(()) => Some(Bound(
+            std::ffi::CString::new(over.as_os_str().as_bytes()).unwrap(),
+        )),
         Err(refused) if refused.kind() == std::io::ErrorKind::PermissionDenied => {
             not_run(&format!(
                 "this host refuses a mount in a user and mount namespace: {refused}"
             ));
-            false
+            None
         }
         Err(failed) => panic!("premise: the source binds at the name: {failed}"),
     }
+}
+
+const SCRATCH: &str = "scratch directory of the case: ";
+
+fn mounted(name: &str) -> Counted {
+    let scratch = Counted::new(name);
+    println!("{SCRATCH}{}", scratch.path().display());
+    scratch
 }
 
 fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
@@ -415,7 +452,7 @@ fn a_watermark_under_a_mount_is_refused_at_the_load_and_at_the_reload_and_keeps_
     if !in_a_mount_namespace(ID) {
         return;
     }
-    let scratch = Counted::new("mounted");
+    let scratch = mounted("mounted");
     let [state, other] = ["state", "other"].map(|name| scratch.path().join(name));
     for path in [&state, &other] {
         State::create(path).unwrap().init().unwrap();
@@ -425,9 +462,9 @@ fn a_watermark_under_a_mount_is_refused_at_the_load_and_at_the_reload_and_keeps_
     let source = other.join(WATERMARK);
     let before = fs::read(&source).unwrap();
     let plain = opened(&state).reload();
-    if !bound(&source, &state.join(WATERMARK)) {
+    let Some(_bound) = bound(&source, &state.join(WATERMARK)) else {
         return;
-    }
+    };
     let mut log = opened(&state);
     let seen = [log.load().map_err(text), log.reload().map_err(text)];
     drop(log);
@@ -454,7 +491,7 @@ fn the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement()
     if !in_a_mount_namespace(ID) {
         return;
     }
-    let scratch = Counted::new("mounted-linked");
+    let scratch = mounted("mounted-linked");
     let [state, other] = ["state", "other"].map(|name| scratch.path().join(name));
     for path in [&state, &other] {
         State::create(path).unwrap().init().unwrap();
@@ -463,9 +500,9 @@ fn the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement()
     fs::hard_link(&source, other.join("second")).unwrap();
     let log = State::open(&state).unwrap().log().unwrap();
     let plain = log.unshared().map_err(|error| error.to_string());
-    if !bound(&source, &state.join(WATERMARK)) {
+    let Some(_bound) = bound(&source, &state.join(WATERMARK)) else {
         return;
-    }
+    };
     let covered = log.unshared().map_err(|error| error.to_string());
     let refusal = "the file watermark stands on another mount than its directory";
     assert_eq!(
@@ -482,16 +519,16 @@ fn a_marked_stage_beside_a_watermark_under_a_mount_is_kept_for_the_placement_wit
     if !in_a_mount_namespace(ID) {
         return;
     }
-    let scratch = Counted::new("mounted-staged");
+    let scratch = mounted("mounted-staged");
     let [state, other] = ["state", "other"].map(|name| scratch.path().join(name));
     for path in [&state, &other] {
         State::create(path).unwrap().init().unwrap();
     }
     let marked = include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v2.marks");
     fs::write(state.join("watermark.tmp"), marked).unwrap();
-    if !bound(&other.join(WATERMARK), &state.join(WATERMARK)) {
+    let Some(_bound) = bound(&other.join(WATERMARK), &state.join(WATERMARK)) else {
         return;
-    }
+    };
     let refused = State::open(&state)
         .map(drop)
         .map_err(|error| error.to_string());
