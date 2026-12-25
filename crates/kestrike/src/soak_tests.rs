@@ -1373,6 +1373,7 @@ fn content_is_a_function_of_key_generation_and_length() {
 #[test]
 #[ignore = "needs a start that issues the soak's PreBoundary serving authority a token, as a restart's own-holder Report does, so its attach gate runs and crosses the fencing boundary, a disposable EBS volume that scripts/bind-holders.sh showed no process holds, that kestrike-bind then bound and that no qualification profile attaches in the same boot, a process-owned 0700 state directory outside /run containing 0600 host.key, assignment and authority files, IMDSv2, and KESTRIKE_MAPPINGS, KESTRIKE_N_REG, KESTRIKE_N_RESV, KESTRIKE_T_REPORT, KESTRIKE_T_PA, KESTRIKE_N_RETRY, KESTRIKE_SERVING_WINDOW_US, KESTRIKE_REPORT_PERIOD_US and KESTRIKE_CLOCK_ERROR_US"]
 fn the_soak_smoke_drains_on_the_bound_volume() {
+    use std::os::fd::AsFd as _;
     let mappings = std::env::var("KESTRIKE_MAPPINGS").unwrap();
     let seconds: u64 =
         std::env::var("KESTRIKE_SOAK_SECONDS").map_or(120, |text| text.parse().unwrap());
@@ -1388,14 +1389,72 @@ fn the_soak_smoke_drains_on_the_bound_volume() {
         given: true,
     };
     let inputs = crate::soak::InForce::soak(given(seconds), given(1), no_iommu, |_| None);
+    let log = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+    let (receipt, forwarder) = forwarded(std::fs::File::from(log), inputs.receipt_line());
     let failure = crate::soak::soak_bound(
         std::path::Path::new(&mappings),
         crate::soak::SMOKE,
         bound,
-        |state| state.open_receipt(std::path::Path::new("/dev/stderr"), &inputs),
+        |_| Ok(receipt),
+    );
+    forwarder.join().unwrap().unwrap();
+    assert_eq!(failure.unwrap(), None);
+}
+
+fn forwarded(
+    log: std::fs::File,
+    first: String,
+) -> (
+    crate::soak::Receipt,
+    std::thread::JoinHandle<std::io::Result<u64>>,
+) {
+    let (mut lines, receipt) = std::io::pipe().unwrap();
+    let forwarder = std::thread::spawn(move || {
+        let mut log = log;
+        std::io::copy(&mut lines, &mut log)
+    });
+    let receipt = std::fs::File::from(std::os::fd::OwnedFd::from(receipt));
+    let patience = crate::soak::SMOKE.patience;
+    (
+        crate::soak::Receipt::over(receipt, None, first, patience),
+        forwarder,
     )
-    .unwrap();
-    assert_eq!(failure, None);
+}
+
+#[test]
+fn a_receipt_forwarded_to_a_log_adds_its_lines_behind_the_bytes_the_log_holds() {
+    use std::io::Write as _;
+    const HELD: &str = "a line the log held\n";
+    let name = format!("kestrike-soak-forwarded-{}", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, HELD).unwrap();
+    let log = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let (mut receipt, forwarder) = forwarded(log, "the inputs line\n".to_owned());
+    receipt.write_all(b"the run line\n").unwrap();
+    let written = loop {
+        match receipt.flush() {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::yield_now()
+            }
+            flushed => break flushed,
+        }
+    };
+    drop(receipt);
+    let forwarded = forwarder.join().unwrap();
+    let held = std::fs::read_to_string(&path);
+    std::fs::remove_file(&path).unwrap();
+    assert!(
+        written.is_ok() && forwarded.is_ok(),
+        "{written:?} {forwarded:?}"
+    );
+    assert_eq!(
+        held.unwrap(),
+        format!("{HELD}the inputs line\nthe run line\n"),
+        "the log's bytes, then the receipt's lines"
+    );
 }
 
 #[test]
