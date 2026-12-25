@@ -2215,6 +2215,7 @@ fn a_kept_listing_that_shows_the_only_shed_s_instance_is_taken_again_once_a_list
     });
     plant_volume(&cell, 1, |held| {
         plant_gone(held, third, bound);
+        plant_gone(held, third, bound);
         let seq = held.push(EventKind::Attach, third, ERA);
         let entry = held.events.iter_mut().find(|entry| Some(entry.seq) == seq);
         entry.unwrap().instance = Some(bound);
@@ -3394,7 +3395,7 @@ fn a_held_mark_writer_keeps_the_owner_s_end_deferred_past_the_loss_fence_s_bound
     use super::replace::{flipped, lost_zone, named};
     use super::turns::replace_of;
     use crate::failover::zone_loop::actuate::{Reason, Verdict};
-    crate::failover::loss::MARK_WRITER.set(false);
+    let writer_held = crate::failover::loss::WriterHeld::set();
     let (mut cell, lost) = lost_zone();
     let owner = cell.shard(1).owner;
     named(&mut cell);
@@ -3409,7 +3410,7 @@ fn a_held_mark_writer_keeps_the_owner_s_end_deferred_past_the_loss_fence_s_bound
         let fenced = replace_of(&outcomes, 1).map(|step| step.verdict);
         alarms += usize::from(fenced == Some(Verdict::Alarm(Reason::Fence)));
     }
-    crate::failover::loss::MARK_WRITER.set(true);
+    drop(writer_held);
     assert!(
         !ended,
         "the writer-held build plans the owner's End behind the bound"
@@ -3696,9 +3697,6 @@ impl Held {
             let (at, nominated, outcomes) = self.tick(true);
             let pages = usize::from(fence);
             assert_eq!(self.paged(), pages, "{row}: fence-overdue at {at}");
-            if from.is_none() && !nominated {
-                continue;
-            }
             let first = if self.warming { at + tick_us } else { at };
             let from = *from.get_or_insert(first);
             assert!(nominated, "{row}: the nomination stands at {at}");

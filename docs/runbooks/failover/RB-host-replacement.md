@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
 | Entry conditions | The host is reachable and serves. |
 | Global abort | A step would remove a host from the directory, reuse a host number or an instance, or retire the host while a shard record names it owner, or while its owner or standby processes still run. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}`, with the scan of `{store_table}` that steps 1 and 4 run (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, the active volume records of step 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}`, with the scan of `{store_table}` that steps 1 and 4 run (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, the active volume records of step 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. For step 3, the hand-over of the host directory to each host agent of the zone and the reading of the version each agent holds: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}`; `{approver}` approves steps 3 and 4. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3, a host number once listed stays used, and it writes keys; step 4, the host number's retirement); steps 1 and 2 REVERSIBLE |
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 3 and 4. |
@@ -125,23 +125,64 @@
   census entry and no live attach of the old host beside a shard record of single reach: where it found one, the
   procedure stopped ahead of this step, which adds a host number for good. The new machine has its
   instance, and `{key_custodian}` supplied its report and request keys; `{approver}` agrees.
+  The host directory that the agents take lists, for the new host, the heartbeat key and the probe key that the
+  new machine's agent seals under. The proof, by a digest of each key and never the key: `TBD - BLOCKS EXECUTION`
+  (no command prints those digests). An accepted report shows the report key alone. An agent refuses a directory
+  that lists other keys for its own host than the ones it seals under (`WatchRefusal::Miskeyed`, returned in
+  `Outputs::refused` of `host/agent.rs`), so the new host's own agent shows a mismatch once it runs and that output
+  is read, which reads `TBD - BLOCKS EXECUTION` on this tree.
+  The host agents hold the new host's keys before the host can take a role. A running agent takes a host's two
+  keys with the sync that brings the directory version that lists the host, with that version's placement, and at
+  no other time (KEYS-WITH-PLACEMENT in `host/agent.rs`). This step therefore lists the host in two edits: first
+  `draining`, a state in which it is listed and takes no new role, then `active`, once every running agent of the
+  zone holds the first edit's version. An agent on an earlier version does not place the new host: it refuses each
+  heartbeat and each probe message of the new host by its sender, so the new host's probe requests get no answer
+  there, and a sync whose records name the new host is refused there whole (`WatchRefusal::Placement`), which keeps
+  that agent on the records, the placement and the keys of its last accepted sync, for every shard.
+  This step is for a new host number, whose keys are new. A running host keeps its keys: a key change of a host
+  that a version already lists has no overlap, and that host reads silent from the first side's change to the
+  second's.
   Single reach: this replacement host and wait-for-enrollment step is for a shard of shared reach (`Reach::Shared`);
   for a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as
   [RB-blocker's single-reach stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** a host number no directory version has listed, the new instance, and the proof
-  [editing the directory file](README.md#editing-the-directory-file) asks.
-- **Action:** add the host with its `instance`, `zone`, `partition`, `color` and `state` `active`, its report key
-  and its request key, as [editing the directory file](README.md#editing-the-directory-file) states.
-- **Expected invariant:** the next document's `directory_version` reads the new version.
-- **Timeout:** one tick.
-- **Deviation:** a refusal: follow the README's rule.
-- **Retry or reconcile:** none.
+  [editing the directory file](README.md#editing-the-directory-file) asks, for each of the two edits.
+- **Action:** in this order. First, add the host with its `instance`, `zone`, `partition`, `color` and `state`
+  `draining`, its report key
+  and its request key, as [editing the directory file](README.md#editing-the-directory-file) states. Second, hand
+  the host directory of that published version, which lists the new host with its heartbeat key and its probe key,
+  to every running host agent of the zone and to the new host's agent: `TBD - BLOCKS EXECUTION` (the composition
+  that ships a host agent hands the directory in with the records of each sync; an agent fetches none). Third,
+  read, for each of those agents and in its current boot, that it accepted a sync at that version:
+  `TBD - BLOCKS EXECUTION`. No reading exists on this tree: no shipped binary runs a host agent, an agent keeps the
+  version of its last accepted sync in memory alone, and no field of a host report or of `status.json` carries it.
+  Fourth, right behind that read, set the host `active` by a second edit of the directory file.
+- **Expected invariant:** behind each edit, the next document's `directory_version` reads that edit's version.
+  Between the two edits the host reads `draining` and enrollment gives it no role. The agents take published
+  versions alone, so no agent holds a version that the directory file does not.
+- **Timeout:** one tick for each edit. The wait for the agents between the edits: `TBD - BLOCKS EXECUTION`.
+- **Deviation:** a refusal of an edit: follow the README's rule. An agent is not shown to hold the first edit's
+  version, because it lags, started or restarted since the read, or refused the sync: do not make the second
+  edit. An acceptance counts for the boot that made it, and a restarted agent holds no version until its first
+  accepted sync. An agent that refuses a sync keeps the records, the placement, the keys and the version of its
+  last accepted sync, with no limit on their age, and its heartbeats go on to that placement. It refuses a
+  directory of a lower version than the one in force, one that names the version in force with another
+  placement or other keys, and one that lists other keys for its own host than its own, each whole. Under a
+  refused sync and under a store outage at that host the agent takes no new record, so the two read alike in what
+  the host does. The refusal that the agent's turn returns
+  (`Outputs::refused` in `host/agent.rs`) is the one reading that tells a wrong directory at one host from a store
+  outage there, and its reading reads `TBD - BLOCKS EXECUTION`: no shipped binary runs the agent or prints that
+  output. A lagging agent takes the next published version at its next sync: hand it the directory file's current
+  version, never a lower one and never other content under a version it holds.
+- **Retry or reconcile:** the second edit may follow a repeated read of the agents. The first edit does not repeat.
 - **Rollback or roll-forward:** none for the number: it stays used, and retirement does not restore the earlier
   directory. To take the new host out, treat it as the host this procedure retires: set it `draining` (step 1),
   hand off what it owns (step 2) and retire it by step 4, with its stop and its second read. There is no shorter
-  way: the host is `active` from this step, so enrollment can give it a role at any tick, and a read that shows
-  no role now does not hold until the directory edit.
-- **Evidence:** the version and a SHA-256 of each key, never the key.
+  way: the host is `active` from this step's second edit, so enrollment can give it a role at any tick, and a
+  read that shows no role now does not hold until the directory edit. Between the two edits the host is
+  `draining` and holds no role, and step 4 retires it from there.
+- **Evidence:** both versions and a SHA-256 of each key, never the key; the list of the zone's running agents with
+  the reading of each, once one exists.
 
 ### Step 4: Retire the old host
 

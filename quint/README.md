@@ -220,7 +220,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,786 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,796 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -652,6 +652,57 @@ more, up to the onset count, after a window that admitted a heartbeat and no
 healthy one, zero after a healthy heartbeat, the same after a window with
 none. A control breaks it by
 zeroing the count at an observed window with no heartbeat.
+The model opens a newer observation of the sender in two ways, one of them
+once in a trace, at generation 1. `retrack` stands for every change of the sender's
+targets but a rise of an attempt count alone, a new designation, a new
+generation, a changed owner or a move between partitions among them: it
+starts every count, the reading, the votes and the new-peer grace again.
+`reattempt` stands for a rise of the attempt count alone, which a restart of
+the owner's process on the same host causes: it starts the suspicion, the
+empty and stalled counts, the reading and the votes again, keeps the start of
+the new-peer grace, and keeps the declared count unless the open window
+admitted a healthy heartbeat. The scheduler `step` offers the retrack, and
+`restartStep` offers the reattempt beside every choice of `step`:
+`detect-safety` and the searches behind a prefix run `step` with the counts
+the registry pins for them, and `detect-safety-restart` runs `restartStep`
+and holds every invariant of `safety` there. Its seven turns leave no turn
+behind a reattempt that meets a count of three, so
+`detect-safety-restart-after-declared` runs `restartStep` for three turns
+after the declared prefix, and
+`detect-mutant-empty-window-declares-behind-reattempt`, which lets a window
+with no heartbeat read declared, breaks `DeclaredNeedsOnsetCount` in that
+search. `DeclaredCountFollowsWindows` states the count
+at both openings too: zero behind a retrack, and behind a reattempt the count
+as it stood, or zero where the open window admitted a healthy heartbeat.
+Three further controls break it: `detect-mutant-retrack-keeps-declared` keeps
+the count across a retrack, `detect-mutant-reattempt-ends-declared` ends it
+at a reattempt, and `detect-mutant-reattempt-keeps-declared-on-healthy` keeps
+it behind a healthy heartbeat. Three directed recipes take a reattempt.
+`detect-reach-witnessReattempted` takes it behind a healthy heartbeat, which
+ends a count above zero. `detect-reach-witnessDeclaredAfterReattempt` shows
+that one declaring window behind the reattempt reads declared where the
+count stood at three; its predicate asks a count of three ahead of that
+window, so a kept count of two that the window brings to three lies outside
+it. `detect-reach-witnessNominateAfterReattempt` collects both probes behind
+that window and ends in a nomination on declared votes of one class that
+names observation 2. The recipes carry the reattempt: a retrack at time 0
+leaves the state a reattempt of a fresh peer leaves, so no predicate over
+the model's state tells the two openings apart. The free scheduler nominates
+at observation 1, so the searches over `restartStep` accept no nomination
+behind a reattempt, and `GrayNominationHasSecondClass` holds there for want
+of one. The traces of the three recipes stand under
+`crates/kestrike/src/failover/detect_restart_fixtures`, and
+`detect-restart-replay` regenerates them and replays them through
+`Peer::reattempt`, comparing the grace start with the model's after every
+action. The choice between the two openings, which `Watch::sync` makes from
+the changed targets, and the declaration a reattempt carries for
+DECLARED-BRAKE lie outside the model and its replay: the cases of
+`failover::detect::tests::attempt` hold them. The
+verdict takes the holder's age as evidence, so the model does not state from
+where the host detector counts the holder grace: the detector counts it from
+the start that a reattempt keeps, and the cases of
+`failover::detect::tests::attempt` hold that at a holder grace of two
+windows.
 `DeclaredReadingIsFresh` holds: a declared reading comes only from an observed
 close of a window that admitted a heartbeat and no healthy one. A control
 breaks it by reading a held declaration declared at an unobserved close. A
@@ -661,7 +712,13 @@ DECLARED-BRAKE rules, which read declared evidence gray after a healthy
 heartbeat and under correlated declarations, and its SELF-SUSPICION exemption
 of fresh and recovering declarations lie outside the model: after a healthy
 heartbeat the model still nominates on the last close's declared reading,
-where the host detector refuses. The Rust tests and controls of
+where the host detector refuses. Its DECLARED-CONFIRMED rule lies outside the
+model as well: the model nominates on a declared reading at the close that
+read it, where the host detector's revalidation waits for a heartbeat of the
+owner that arrives at or after both the tick that published the nomination
+and the owner's last window close, or for two windows behind the first tick
+at which a nomination of the owner stood published on a declared reading.
+The Rust tests and controls of
 `declared-hold-nominates-on-the-ordinary-quorum` check those rules.
 `detect-safety-after-declared`, `detect-safety-after-gray` and
 `detect-safety-after-gray-declaring` run the free scheduler for three turns
@@ -744,10 +801,11 @@ actions against the Rust route core; `net::client::route::tests` and
 client's session table.
 
 [The detect and route family](../crates/kestrike-tools/src/quint_check/detect_route.rs) declares legal reachability and
-control recipes, and the tool `detect_route_fixtures` writes the four committed
-ITF fixtures. For each family, run
+control recipes, and the tool `detect_route_fixtures` writes the seven committed
+ITF fixtures of its three sets. For each family, run
 `bash scripts/tool.sh detect_route_fixtures --quint /path/to/quint --family detect --output /path/to/new-directory`
-with `detect` or `route`. Rust replay checks the committed model digest, that
+with `detect`, `route` or `restart`; `restart` writes the three traces of
+`crates/kestrike/src/failover/detect_restart_fixtures` from the detect model. Rust replay checks the committed model digest, that
 each recorded action and its arguments are the declared recipe action, and each
 decision's projected state. The lane's replay cases regenerate the traces with
 Quint and require them to equal the committed fixtures before replaying. The
@@ -9680,10 +9738,11 @@ The record is a list of entries, each a host, a kind (`attach`, `detach`,
 is its place. Two processes each run one operation at a time, an end or a
 gone mark, one store request a step. A write commits only at the version its
 operation read; a write's reply may be lost with or without its commit.
-An end reads the shard record, reads and writes the volume record, and
-writes the shard record back at the version of that first read; over an
-entry it finds ended it goes from the volume read to the write-back. It
-returns `ended` or `found` once the write-back commits, and `conflict` where
+An end reads the volume record, reads the shard record, writes the volume
+record at the version of the first read, and writes the shard record back at
+the version of the second; over an entry it finds ended it goes from the
+shard read to the write-back. An end that its volume read refuses returns
+that refusal behind its shard read. It returns `ended` or `found` once the write-back commits, and `conflict` where
 another write moved the shard record. `touch` is any other writer of the
 shard record: it raises the version and changes no field.
 `bind` is any other writer of the volume record: it proposes an instance for
@@ -9716,14 +9775,14 @@ The model leaves out, and so the replay of its traces does not show:
   changes one entry;
 - a root that holds two entries on one instance: none of the four does.
 
-`safety` is the conjunction of thirteen invariants:
+`safety` is the conjunction of fourteen invariants:
 
 | Invariant | Statement |
 |---|---|
 | `EndBinds` | Every ended entry that the root did not hold ended names an instance (END-BINDS). |
 | `BindsInTheEndingWrite` | A write of an end changes an entry's instance only as it moves the entry from attach to ended. |
 | `EndBindsAFreeInstance` | The instance a write of an end gives an entry is bound by no other attach or ended entry of the record it lands on. |
-| `NoRowRefuses` | The volume read of an end of a live attach that binds none, with no row for its host, ends the operation there with the record as it was. |
+| `NoRowRefuses` | The volume read of an end of a live attach that binds none, with no row for its host, leaves the end holding a refusal and the record as it was. |
 | `TakenRefuses` | The same where an attach or ended entry binds the listed instance. |
 | `EndedTakesNone` | An ended or gone entry keeps the instance it holds, none included. |
 | `NoLiveAttachTakesNone` | An attach that is not its host's live attach keeps the instance it holds. |
@@ -9733,6 +9792,7 @@ The model leaves out, and so the replay of its traces does not show:
 | `WitnessHolds` | No gone mark's second read refuses over a moved entry: the entry a detach witness names stays as the witness left it until it is gone. |
 | `KindMovesForward` | An entry's kind stays, or moves from attach to ended or from ended to gone. |
 | `EndReturnsBehindItsWriteBack` | An end returns `ended` or `found` in the step that commits its write of the shard record at the version it read. |
+| `RefusedWritesNothing` | An end that holds a refusal of its volume read stands ahead of its shard read, which ends it, so it reaches no write. |
 
 ## Parked table model
 

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 34 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -85,7 +85,7 @@ so the owner's entry stays live and no detach goes to the listed instance. A fen
 that state over a record that moved behind its survey alarms `Binding` the same way. The fence waits
 behind that alarm, and with it the takeover of the nominated standby, until the listed instance detaches
 or the directory's row for the owner is corrected. On a tick with no listing of the
-volume the end step of an entry that binds no instance waits `Unlisted` and writes nothing. That wait
+volume the end step of an entry that binds no instance, and each fenced end, waits `Unlisted` and writes nothing. That wait
 follows the volume's own row of the listing: `complete.volumes` reads false in `status.json` where the
 zone's listing failed, and true where that one row is absent or holds an unreadable attachment. Under warm-up the plan withholds every line, this one included, and
 `status.json` shows `holds.warm_up`. A spent key is the key of an entry number below the record's next number
@@ -200,9 +200,9 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     these two bounds alone: once it is gone the record can shed it under `EntryCap` (`removable_gone` in
     `failover/records.rs`), and it no longer closes its own host (`own_entry_closed` in
     `failover/standbys.rs`). Under `EntryCap` only an entry the record can shed once it is gone counts: it
-    binds an instance, and it is the judged host's own, or the record holds no older attach or ended entry of
-    its host and it is not that host's last event directly behind a detach or force-detach. Another host's
-    entry behind such an older entry or such an event stays in the record when it is gone, since its removal
+    binds an instance, and it is the judged host's own, or the record holds no older attach, ended entry or
+    force-detach of its host and it is not that host's last event directly behind a detach or force-detach. Another
+    host's entry behind such an older entry or such an event stays in the record when it is gone, since its removal
     would give that host's readings back to the older event. No writer of this tree leaves a gone entry behind
     an older attach or ended entry of its host. That entry, like another host's stale entry under `OwnEntry`
     or any such entry under `LiveCap`, `PairCap` or `KeyTaken`, is not this row's stall: go on to the bullets
@@ -255,13 +255,16 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     the record's first event on, each gone entry that binds the fenced host's instance or an instance that
     both listings of that mark omit, and each detach that binds no instance, up to the first other event. With
     an empty run that write removes one gone entry the record can shed under the same listings, and with no
-    such entry either it refuses and writes nothing. The run ends at the first attach, live or behind its
+    such entry either it refuses and writes nothing. While another mark is owed and the record has fewer free rows than
+    marks owed, a mark first removes, under the same listings, a gone entry of its own host that only that host's
+    write can shed (`removable_alone` in `failover/records.rs`), and it refuses where a mark still owed would find no
+    place behind it (`mark_successor` in `failover/reconcile.rs`). The run ends at the first attach, live or behind its
     host's detach, at a force-detach, at an `Ended` entry, at a gone entry that binds no instance and at a
     gone entry whose instance a listing shows; every mark behind that event stays. The plan judges the room
     for every mark the fence owes ahead of its first End: it writes each of them in turn into a copy of the
     record, by the same removal under the survey's one listing (`mark_room` in `failover/reconcile.rs`): a gone
-    entry on the instance of a host that owes a mark counts, listed or not, and any other gone entry also stays
-    while an attach or ended entry of a host that owes no mark binds its instance. Where one of the marks finds
+    entry on the instance of a host that owes a mark or holds one counts, listed or not, and any other gone entry also
+    stays while an attach or ended entry of a host that owes no mark binds its instance. Where one of the marks finds
     no place, the plan refuses each End of the fence while the standby's nomination stands (`Plan::capped` in
     `failover/zone_loop/plan.rs`): on every tick outside warm-up the outcomes read `Alarm(EntryCap)` on an
     `End` of the owner, the owner's attach stays live, and the named standby's takeover refuses `Unfenced` and
@@ -270,13 +273,15 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     The status counts no `Alarm(EntryCap)` (`ZoneLoop::count` in
     `failover/zone_loop/actuate.rs` counts `Alarm(Foreign)` and `Alarm(Fence)` alone), so for the first
     `FENCE_PERIODS` (3) detach settle times, 900 s at the default, the stop shows in the volume record alone,
-    which holds `MAX_EVENTS` entries while the owner's attach stays live under a named standby. From that bound
+    which holds `MAX_EVENTS` entries, or fewer free rows than hosts that owe a mark, while the owner's attach stays
+    live under a named standby: with two displaced hosts a record of 15 entries can stop the fence. From that bound
     on, counted from the first survey the loop actuated that held the standby's nomination over the owner's live
     entry, the loop also alarms `Fence` for that End on every tick on which the nomination stands
     (`ZoneLoop::overdue_steps` in `failover/zone_loop/reclaim.rs`), and `fence-overdue` pages:
     [RB-retirement step F1](RB-retirement.md#step-f1-find-what-stops-the-fence). While the owner holds no live
     attach the same rule closes a new attach: the row reads `EntryCap` where the record that the attach would
-    leave has no place for each mark still owed (`mark_reserved` in `failover/standbys.rs`).
+    leave has no place for each mark still owed (`mark_reserved` in `failover/standbys.rs`). A gone entry on the
+    attaching host's own instance gives no place there.
   - `LiveCap`: the record holds `MAX_ATTACHED` live attaches, each of another host than the one the row judged.
     A shard record names one owner and at most one standby, so at least one of the three belongs to a host the
     record names in neither role. Read the latest event of each such host and the pair the record pins to it:
@@ -511,8 +516,7 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   the stop does not interrupt once it runs (`stand_by` in `host/recover.rs`), or by the owner's planned transfer while the process is stopped. On
   an abort do not stop; escalate to `{escalation_owner}` with the records. The host agent
   turns the host's health bit false for a process that gives no status for longer than `RESTART_GRACE_US`
-  (60 s) after a status other than parked or closing, or after the parked status of a restart refused for want
-  of a holder, where its last synced record names the host owner of the
+  (60 s) after the last status that renewed its silence clock, a parked or closing one included, where its last synced record names the host owner of the
   process's volume and a standby on another host. The bit is host-wide, so every shard the host owns whose
   record names a standby on another host moves with it (`healthy` in `host/agent.rs`).
   [RB-blocker](RB-blocker.md) carries the stop of an owner process, under its own approvals and under its own
@@ -528,9 +532,8 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   the stop flag and a serving one at the end of its turn (`wait_with` and `serve` in `host/serve.rs`), each
   `Exit::Stopped` with no final status, so the agent keeps the process's last status. While the agent's last
   synced record names the host owner of the volume beside a standby on another host, the health bit reads false
-  once that status, other than a parked or closing one, is older than `RESTART_GRACE_US` (`healthy` in
-  `host/agent.rs`; the parked status of a restart refused for want of a holder ages as an unparked one does)
-  and the agent has received no status of a next incarnation, and the standby of each shard
+  once the last status that renewed the agent's silence clock, a parked or closing one included, is older than `RESTART_GRACE_US` (`healthy` in
+  `host/agent.rs`) and no later status has renewed it, which past the eighth start of the shard since it last served only a `serving` status does, and the standby of each shard
   the host owns by then can take it over as in
   [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host). While the agent's record names the
   host standby or in no role for the volume, the stop leaves the health bit as it is.
@@ -556,16 +559,13 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   stop; it does not after every stop.
   Three conditions give it, each for a shard whose last synced record names the host owner beside a standby on
   another host (HOST-HEALTH in `host/agent.rs`): the process of the record's active volume reports a hold, it
-  is silent past the restart grace after a status other than parked or closing or after the parked status of a
-  restart refused for want of a holder (`unheld_park` in `host/agent.rs`), or the agent holds no status of
+  is silent past the restart grace, a process whose last status was parked or closing included, or the agent holds no status of
   it for longer than the grace. The stop of this step produces the second, and the bit does not say which of
   the three stands. Read it as the case the target proof names, and escalate to `{escalation_owner}` with the
   records and the reports, whose owner entries hold each process's phase and exit label; where no takeover
   follows, follow [RB-blocker](RB-blocker.md#step-h1-read-the-holds-cause-and-the-standbys-readiness) step H1's
   deviation. A report that still reads `healthy` after the grace is the other outcome and no deviation: the
-  agent's last sync names the host in no such role for the stopped process's volume, or the process's last
-  status was closing, or parked and not the parked status of a restart refused for want of a holder, and the
-  silence of such a process does not reach the bit. One report shows the
+  agent's last sync names the host in no such role for the stopped process's volume. One report shows the
   bit at that report alone. The bit can have read false between the stop and the report and read true again once a later sync dropped the role
   from the agent's view, as after a takeover that committed (`Agent::sync` rebuilds the roles it judges at
   each sync, `host/agent.rs`). Before concluding that no takeover committed, read every shard record again as

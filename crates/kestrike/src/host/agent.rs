@@ -14,10 +14,52 @@
 //!   nomination only outside self-suspicion and returns the tick's repair demand during it.
 //! - HOST-HEALTH: the heartbeat's health bit is false only while the last synced record of a shard names this host
 //!   as owner and a standby on another host, and the process for the record's active volume reports a hold, remains
-//!   silent past the restart grace after a status other than parked or closing, or has no status in the agent's
-//!   table for longer than the restart grace since the first sync in the role's current run of consecutive mentions.
+//!   silent past the restart grace, or has no status in the agent's table for longer than the restart grace since
+//!   the first sync in the role's current run of consecutive mentions.
 //!   A status of the role's volume that the table holds from before that run ends the last check, and the hold and
-//!   silence rules judge it by its phase and its receipt time.
+//!   silence rules judge it by its phase and its receipt times. When a status that names another shard replaces a
+//!   role's row, the agent measures that role's wait for its next status from the replaced row's silence anchor.
+//!   A process holds while its status shows the phase `Held`, or carries the exit label `Held` in a phase other
+//!   than `Serving`. For refused-start and rerun exit labels, the `Held` phase determines the hold.
+//!   Silence counts on the agent's clock from the receipt of the role's last status that renewed the silence
+//!   clock. A status of a served tenure ([`Status::served`]: the phase `Serving` with a tenure) renews its row's
+//!   silence clock. The agent resets the shard's start count to zero at such a status when its last sync names
+//!   this host as the shard's owner with the status's volume active. A served status that another status replaces
+//!   in the cell before the agent's take leaves the count unchanged. The agent counts each incarnation of a
+//!   volume once, for the shard its statuses name. It counts the incarnation at a status it accepts while its last
+//!   sync names this host as that shard's owner with that volume active. It also counts the volume's newest
+//!   incarnation at a sync that newly names this host as owner of that shard-volume pair. Each shard has one
+//!   count across its volumes. The agent drops a shard's count when an accepted sync names another owner for the
+//!   shard or lists no record of it. A refused sync, a change of the record's volume or attempt count and a new
+//!   attachment of the volume preserve the count.
+//!   Incarnation numbers order the starts of one volume; agent receipt times
+//!   measure silence. An unserved status renews the clock while the count is at most [`UNSERVED_STARTS`], and a
+//!   `Starting` status renews it only as the first status of its incarnation, whatever exit label it carries.
+//!   Every other status keeps the receipt its role's row already counts from, or else the anchor of its role's
+//!   wait for a status. A replayed status, a row that returns after a sync dropped it and a start on
+//!   another volume of the shard therefore leave a spent count spent. From the ninth start on, the host reads
+//!   unhealthy one restart grace after the last receipt that renewed the clock, until a `Serving` status arrives.
+//!   Under the supervisor's working backoff of 1 s doubling to 8 s ([`supervise`](super::supervise)), the eighth
+//!   start follows the first by 39 s when each start ends at once and by 95 s when each runs for 8 s. If the
+//!   eighth start's first status is the last renewal, the silence deadline falls 99 s or 155 s after the first
+//!   start's status, respectively. If each of eight starts publishes `Starting` alone and follows the previous
+//!   one by one restart grace, the silence deadline falls eight restart graces after the agent receives the first
+//!   start's status. The agent keeps the count in memory, so a restarted agent counts from zero and
+//!   can renew the clock for eight more starts. If the agent keeps sending heartbeats and restarts before each
+//!   restart grace expires, its host's bit stays true.
+//!   A `Parked` or `Closing` row is exempt from silence while its receipt is at most [`STALE_US`] old. A receipt is
+//!   the turn that handed the agent a status its process published since the previous turn. During `Parked` status
+//!   publication and during `Closing`, the process publishes once per status period. At the end of a view period,
+//!   a parked process can take up to about 3.7 s between publications when the role read uses both store requests'
+//!   full deadlines and one publish attempt is refused; the restart grace is 60 s. Past the exemption the row's
+//!   silence counts from the same clock: a final `Parked` or `Closing` row that renewed the clock stays within
+//!   the restart grace through 60 s after its receipt and exceeds it one microsecond later. If `Starting`
+//!   remains the latest published status after a park, the same restart grace applies to the `Starting` row.
+//!   From the ninth start on, a `Parked` or `Closing` receipt keeps the row's silence anchor. Between two such
+//!   receipts more than [`STALE_US`] apart, the row reads silent from the end of its exemption to the next
+//!   receipt. During that stretch, the silent row makes the heartbeat's health bit false if the last sync names
+//!   this host as owner and a standby on another host. A peer declares the host after `D` windows, at least two,
+//!   whose heartbeats all carry a false bit, and one heartbeat with a true bit resets that count.
 //!   The bit is host-wide, so every shard this host owns whose record names a standby on another host moves with it.
 //!   Peers read a false bit in the detector's onset count of windows as a declared failure (DECLARED-FRESH in
 //!   `failover::detect::host`), which the arbiter nominates on the ordinary quorum while every counted vote reads
@@ -57,6 +99,8 @@
 //!   reads any reply. After an accepted sync moves or removes a prober, its bindings pass only an ALIVE reply, so
 //!   a DEAD or UNKNOWN reading counts only in the partition where the probe was requested. [`Watch::probe`] takes
 //!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
+//! - KEYS-WITH-PLACEMENT: an accepted sync sets the records, the placement, the peers' keys and the directory
+//!   version together.
 //! - HELD-RESTART-LATCH: the final status of a restart held after a bump whose reply is unknown
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
@@ -87,6 +131,8 @@
 
 use std::collections::BTreeMap;
 
+use subtle::ConstantTimeEq;
+
 use super::duties::STATUS_US;
 use super::gate::HostGate;
 use super::link::{Inbound, Incarnation, Status};
@@ -101,17 +147,18 @@ use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey}
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HostState, MAX_ENTRIES, Members,
-    Phase, RecordedRole, RecoveryCheck, RecoveryOutcome, SealError, VolumeEntry, Writer,
-    held_tenure, producer_missing,
+    Phase, RecordedRole, SealError, VolumeEntry, Writer, held_tenure, producer_missing,
 };
 use crate::failover::retire::Target;
-use crate::failover::zone_loop::directory::{HostProjection, Projection};
+use crate::failover::zone_loop::directory::{Directory, HostEntry, HostProjection, Projection};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState};
 
 /// The restart grace, 60 s.
 pub const RESTART_GRACE_US: u64 = 60_000_000;
 /// The status staleness bound, three status periods.
 pub const STALE_US: u64 = 3 * STATUS_US;
+/// Statuses from the first `UNSERVED_STARTS` consecutive unserved starts renew the silence clock.
+pub const UNSERVED_STARTS: u32 = 8;
 // The zone loop reads a named standby silent only past the time a restarted wait takes to seal its entry again
 // (SILENT-STANDBY in `failover::zone_loop::silent`), which it holds as one constant beside its own timers.
 const _: () =
@@ -124,29 +171,16 @@ pub const SELF_SUSPECT: usize = 3;
 /// gray suspicion, which the arbiter nominates only on votes of two classes, stays unnominated by host probes alone.
 pub const PROBER_CLASS: ObserverClass = ObserverClass(1);
 
-/// The agent's keys: its own heartbeat and probe keys, which seal what it sends, and each peer's, which verify what
-/// it receives.
 pub struct Keys {
     pub own: BeatKey,
     pub probe: ProbeKey,
-    pub peers: Vec<(Host, BeatKey)>,
-    pub probers: Vec<(Host, ProbeKey)>,
 }
 
 impl Keys {
-    /// The keys of `own`, derived from its `host_key`, with the heartbeat and probe keys of every other host
-    /// `projection` holds.
-    pub fn of(own: Host, host_key: &[u8; 32], projection: &HostProjection) -> Self {
-        let others = || projection.hosts().filter(move |host| *host != own);
+    pub fn of(host_key: &[u8; 32]) -> Self {
         Self {
             own: BeatKey::derive(host_key),
             probe: ProbeKey::derive(host_key),
-            peers: others()
-                .filter_map(|host| Some((host, projection.heartbeat(host)?)))
-                .collect(),
-            probers: others()
-                .filter_map(|host| Some((host, projection.probe(host)?)))
-                .collect(),
         }
     }
 }
@@ -180,11 +214,11 @@ pub trait ReportSink {
     fn deliver(&mut self, report: &[u8]);
 }
 
-/// The records and placement a caller read, for [`Watch::sync`].
+/// `Synced` pairs the records a caller read with the directory's placement and host projection at `version`.
 #[derive(Debug, Clone, Copy)]
 pub struct Synced<'a> {
     pub records: &'a [ShardRecord],
-    pub placement: &'a [(Host, Partition)],
+    pub directory: &'a Directory<HostProjection>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -246,6 +280,10 @@ impl Outputs {
 struct Received {
     status: Status,
     at: u64,
+    /// `since` anchors the volume's silence grace period. A status that renews the clock sets it to its receipt
+    /// time. Any other status keeps the row's value, else the start of its role's wait for a first status, else
+    /// its receipt time.
+    since: u64,
     /// The process published the status after the agent's previous turn. This field records that turn's timestamp,
     /// or zero on the agent's first turn.
     published_after: u64,
@@ -256,6 +294,14 @@ impl Received {
     fn fresh_at(&self, now: u64) -> bool {
         now.saturating_sub(self.at) <= STALE_US
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Newest {
+    volume: VolumeId,
+    incarnation: Incarnation,
+    shard: Shard,
+    accounted: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -289,13 +335,46 @@ struct Acked {
     sequence: u64,
 }
 
-/// The agent's [`Keys`] as its turns use them: the heartbeat keys as given and the probe keys prepared once, each
-/// list in host order.
 struct Prepared {
-    own: BeatKey,
-    probe: Keyed,
-    peers: Vec<(Host, BeatKey)>,
-    probers: Vec<(Host, Keyed)>,
+    own: PeerKeys,
+    peers: Vec<PeerKeys>,
+}
+
+impl Prepared {
+    fn peer(&self, host: Host) -> Option<&PeerKeys> {
+        let at = self.peers.binary_search_by_key(&host, |peer| peer.host);
+        at.ok().map(|at| &self.peers[at])
+    }
+}
+
+struct PeerKeys {
+    host: Host,
+    beat: BeatKey,
+    probe: ProbeKey,
+    keyed: Keyed,
+}
+
+impl PeerKeys {
+    fn beats_under(&self, beat: &BeatKey) -> bool {
+        bool::from(self.beat.0.ct_eq(&beat.0))
+    }
+
+    fn probes_under(&self, probe: &ProbeKey) -> bool {
+        bool::from(self.probe.0.ct_eq(&probe.0))
+    }
+}
+
+enum Judged {
+    Repeats,
+    Takes { beats: Vec<Host>, probes: Vec<Host> },
+}
+
+fn others(
+    keys: &HostProjection,
+    own: Host,
+) -> impl Iterator<Item = (Host, BeatKey, ProbeKey)> + '_ {
+    let others = keys.hosts().filter(move |host| *host != own);
+    others.filter_map(|host| Some((host, keys.heartbeat(host)?, keys.probe(host)?)))
 }
 
 pub struct Agent {
@@ -305,6 +384,7 @@ pub struct Agent {
     h: u64,
     watch: Watch,
     keys: Prepared,
+    version: Option<u64>,
     statuses: Vec<Received>,
     /// The restart grace defaults to [`RESTART_GRACE_US`].
     grace_us: u64,
@@ -328,8 +408,10 @@ pub struct Agent {
     sequence: u64,
     beat_at: u64,
     kept: Vec<Kept>,
-    /// Device commands and answered requests the host's processes completed since this agent started, summed
-    /// from each status's increase over the last one of the same incarnation and tenure.
+    /// The host's progress totals: payload and metadata device commands that ended at its processes, done or
+    /// failed, and requests those processes answered, as their statuses count them. Each total sums each accepted
+    /// status's increase over the last one of the same incarnation and tenure, and the first status of an
+    /// incarnation and tenure adds its whole count, what ended before this agent started among it.
     progress: (u64, u64),
     /// One baseline per volume whose process reported to this agent, replaced by a later incarnation or tenure of
     /// the volume and kept while the agent runs.
@@ -356,7 +438,8 @@ pub struct Agent {
     latched: Vec<Status>,
     /// For each volume, the greatest incarnation of a status the agent took, kept while the agent runs
     /// (INCARNATION-ORDER).
-    newest: Vec<(VolumeId, Incarnation)>,
+    newest: Vec<Newest>,
+    starts: Vec<(Shard, u32)>,
     /// Each record of the last sync as HELD-RESTART-LATCH reads it: the shard, the generation, the attempt count and
     /// the active volume where the record names this host owner. `None` before the first accepted sync.
     synced: Option<Vec<Listed>>,
@@ -370,25 +453,13 @@ impl Agent {
     /// nonce drawn fresh at each agent start, and `booted_at_us` the host's wall clock at that start in microseconds
     /// since the Unix epoch, which peers order this host's boots by. `writer` seals the host's reports at the zone's
     /// report period, and `build` is the build identity every report carries.
-    ///
-    /// # Errors
-    ///
-    /// `new` returns [`WatchRefusal::Duplicate`] for a key list that names a host twice, then the refusal of
-    /// [`Watch::new`].
     pub fn new(
         _gate: &HostGate,
         (own, boot, booted_at_us): (Host, [u8; 16], u64),
         watch: WatchBounds,
-        mut keys: Keys,
+        keys: Keys,
         (writer, build): (Writer, BuildIdentity),
     ) -> Result<Self, WatchRefusal> {
-        keys.peers.sort_unstable_by_key(|(host, _)| *host);
-        keys.probers.sort_unstable_by_key(|(host, _)| *host);
-        let peers_twice = keys.peers.windows(2).any(|pair| pair[0].0 == pair[1].0);
-        let probers_twice = keys.probers.windows(2).any(|pair| pair[0].0 == pair[1].0);
-        if peers_twice || probers_twice {
-            return Err(WatchRefusal::Duplicate);
-        }
         let bounds = WatchBounds {
             self_suspect: SELF_SUSPECT,
             ..watch
@@ -400,13 +471,15 @@ impl Agent {
             h: bounds.detect.h,
             watch: Watch::new(own, boot, bounds)?,
             keys: Prepared {
-                own: keys.own,
-                peers: keys.peers,
-                probe: keys.probe.keyed(),
-                probers: (keys.probers.iter())
-                    .map(|(host, key)| (*host, key.keyed()))
-                    .collect(),
+                own: PeerKeys {
+                    host: own,
+                    beat: keys.own,
+                    probe: keys.probe,
+                    keyed: keys.probe.keyed(),
+                },
+                peers: Vec::new(),
             },
+            version: None,
             statuses: Vec::new(),
             grace_us: RESTART_GRACE_US,
             turned_at: 0,
@@ -431,6 +504,7 @@ impl Agent {
             build,
             latched: Vec::new(),
             newest: Vec::new(),
+            starts: Vec::new(),
             synced: None,
         })
     }
@@ -505,12 +579,6 @@ impl Agent {
         out
     }
 
-    fn probe_key(&self, host: Host) -> Option<Keyed> {
-        let probers = &self.keys.probers;
-        let at = probers.binary_search_by_key(&host, |(prober, _)| *prober);
-        at.ok().map(|at| probers[at].1)
-    }
-
     /// Decodes one received probe message, passes a bound reply to the detector and returns a request to answer.
     fn received_probe(
         &mut self,
@@ -518,7 +586,8 @@ impl Agent {
         now: u64,
         out: &mut Outputs,
     ) -> Option<(Host, [u8; 16], ProbeRequest)> {
-        let decoded = probe::open(bytes, self.own, |host| self.probe_key(host));
+        let keyed = |host: Host| self.keys.peer(host).map(|peer| peer.keyed);
+        let decoded = probe::open(bytes, self.own, keyed);
         let (prober, boot, request, reading) = match decoded {
             Err(refusal) => {
                 out.probes_refused.push(refusal);
@@ -579,7 +648,7 @@ impl Agent {
             reading => reading,
         };
         let reply = Message::Reply { request, reading };
-        let bytes = probe::seal(&reply, boot, self.own, requester, &self.keys.probe);
+        let bytes = probe::seal(&reply, boot, self.own, requester, &self.keys.own.keyed);
         out.probes.push((requester, bytes));
     }
 
@@ -593,10 +662,7 @@ impl Agent {
     fn probers(&self, request: &ProbeRequest, turn: u64) -> Vec<Host> {
         let candidates: Vec<(Host, Partition)> = (self.watch.placement().iter())
             .filter(|&&(host, partition)| {
-                host != self.own
-                    && host != request.suspect
-                    && partition != request.partition
-                    && self.probe_key(host).is_some()
+                host != self.own && host != request.suspect && partition != request.partition
             })
             .copied()
             .collect();
@@ -638,7 +704,7 @@ impl Agent {
                 let message = Message::Request(request);
                 probes.push((
                     prober,
-                    probe::seal(&message, self.boot, self.own, prober, &self.keys.probe),
+                    probe::seal(&message, self.boot, self.own, prober, &self.keys.own.keyed),
                 ));
                 self.outstanding.push((request, prober, false));
             }
@@ -689,6 +755,10 @@ impl Agent {
         let credited = tests::early_credit();
         #[cfg(not(test))]
         let credited = false;
+        #[cfg(test)]
+        let held_credited = tests::held_credit();
+        #[cfg(not(test))]
+        let held_credited = false;
         let ended_early = |entry: &VolumeEntry| {
             let stands = matches!(
                 entry.phase,
@@ -702,8 +772,8 @@ impl Agent {
                     (entry.shard, entry.volume) == (shard, volume)
                         && entry.phase != Some(Phase::Standby)
                         && !entry.held_restart()
-                        && !entry.held_unsent()
-                        && !entry.held_load()
+                        && (held_credited || !entry.held_unsent())
+                        && (held_credited || !entry.held_load())
                         && !ended_early(entry)
                 })
             }))
@@ -807,8 +877,8 @@ impl Agent {
     fn receive(&mut self, statuses: &[Status], now: u64) {
         for status in statuses {
             // INCARNATION-ORDER: a status of an incarnation below the volume's newest is a predecessor's late one.
-            let newest = (self.newest.iter()).position(|&(volume, _)| volume == status.volume);
-            let older = newest.is_some_and(|at| status.incarnation < self.newest[at].1);
+            let newest = (self.newest.iter()).position(|kept| kept.volume == status.volume);
+            let older = newest.is_some_and(|at| status.incarnation < self.newest[at].incarnation);
             #[cfg(test)]
             let older = older && !tests::unordered(older);
             if older {
@@ -832,10 +902,24 @@ impl Agent {
             if earlier || fell {
                 continue;
             }
-            match newest {
-                Some(at) => self.newest[at].1 = status.incarnation,
-                None => self.newest.push((status.volume, status.incarnation)),
-            }
+            let first = newest.is_none_or(|at| status.incarnation > self.newest[at].incarnation);
+            let run = match newest {
+                Some(at) => {
+                    let kept = &mut self.newest[at];
+                    kept.accounted &= !first;
+                    (kept.incarnation, kept.shard) = (status.incarnation, status.shard);
+                    at
+                }
+                None => {
+                    self.newest.push(Newest {
+                        volume: status.volume,
+                        incarnation: status.incarnation,
+                        shard: status.shard,
+                        accounted: false,
+                    });
+                    self.newest.len() - 1
+                }
+            };
             match status.tenure {
                 // A status without a tenure counts no tenure's progress and leaves the baseline and the totals to
                 // the last tenure's status: a replay of that status then reads as the same sample. It alone can
@@ -866,27 +950,155 @@ impl Agent {
                 }
             }
             // The row is built behind the checks, so a status they drop is copied nowhere.
+            let role = (status.shard, status.volume);
+            let renews = self.renews(status, first, run);
+            #[cfg(test)]
+            let renews = renews || tests::unbounded(!renews);
+            let since = match renews {
+                true => now,
+                false => {
+                    let row = (self.statuses.iter())
+                        .find(|kept| (kept.status.shard, kept.status.volume) == role);
+                    let waited = (self.unreported.iter())
+                        .find(|&&(shard, volume, _)| (shard, volume) == role);
+                    row.map(|kept| kept.since)
+                        .or(waited.map(|&(.., since)| since))
+                        .unwrap_or(now)
+                }
+            };
             let received = Received {
                 status: *status,
                 at: now,
+                since,
                 published_after: self.turned_at,
             };
             match (self.statuses.iter_mut()).find(|kept| kept.status.volume == status.volume) {
-                Some(kept) => *kept = received,
+                Some(kept) => {
+                    let left = (kept.status.shard, kept.status.volume);
+                    if left != role && self.standby_named.contains(&left) {
+                        self.unreported.push((left.0, left.1, kept.since));
+                    }
+                    *kept = received;
+                }
                 None => self.statuses.push(received),
             }
-            let role = (status.shard, status.volume);
             (self.unreported).retain(|&(shard, volume, _)| (shard, volume) != role);
         }
     }
 
+    fn renews(&mut self, status: &Status, first: bool, run: usize) -> bool {
+        let role = (status.shard, status.volume);
+        let owner = (self.owned.as_ref()).is_some_and(|owned| owned.contains(&role));
+        if status.served() {
+            if owner {
+                self.newest[run].accounted = true;
+                (self.starts).retain(|&(counted, _)| counted != status.shard);
+            }
+            return true;
+        }
+        let count = match owner {
+            true => self.count(run),
+            false => (self.starts.iter())
+                .find(|&&(counted, _)| counted == status.shard)
+                .map_or(0, |&(_, count)| count),
+        };
+        count <= UNSERVED_STARTS && (first || status.phase != Phase::Starting)
+    }
+
+    fn count(&mut self, run: usize) -> u32 {
+        let Newest {
+            shard, accounted, ..
+        } = &mut self.newest[run];
+        let (shard, start) = (*shard, u32::from(!std::mem::replace(accounted, true)));
+        match (self.starts.iter_mut()).find(|(counted, _)| *counted == shard) {
+            Some((_, count)) => {
+                *count = count.saturating_add(start);
+                *count
+            }
+            None => {
+                self.starts.push((shard, start));
+                start
+            }
+        }
+    }
+
+    fn judge(
+        &self,
+        directory: &Directory<HostProjection>,
+        placement: &[(Host, Partition)],
+    ) -> Result<Judged, WatchRefusal> {
+        let (own, held) = (&self.keys.own, self.version);
+        if held.is_some_and(|held| directory.version() < held) {
+            return Err(WatchRefusal::Version);
+        }
+        let listed = directory.keys();
+        let keys = |host: Host| listed.heartbeat(host).zip(listed.probe(host));
+        let sealed =
+            |(beat, probe): (BeatKey, ProbeKey)| own.beats_under(&beat) && own.probes_under(&probe);
+        if !keys(own.host).is_none_or(sealed) {
+            return Err(WatchRefusal::Miskeyed);
+        }
+        if held == Some(directory.version()) {
+            let mut peers = self.keys.peers.iter();
+            let repeats = others(listed, own.host).all(|(host, beat, probe)| {
+                let peer = peers.next().filter(|peer| peer.host == host);
+                peer.is_some_and(|peer| peer.beats_under(&beat) && peer.probes_under(&probe))
+            });
+            let same = repeats && peers.next().is_none();
+            return match same && placement == self.watch.placement() {
+                true => Ok(Judged::Repeats),
+                false => Err(WatchRefusal::Divergent),
+            };
+        }
+        let (mut beats, mut probes) = (Vec::new(), Vec::new());
+        for peer in &self.keys.peers {
+            let next = keys(peer.host);
+            if next.is_some_and(|(beat, _)| !peer.beats_under(&beat)) {
+                beats.push(peer.host);
+            }
+            if next.is_none_or(|(_, probe)| !peer.probes_under(&probe)) {
+                probes.push(peer.host);
+            }
+        }
+        #[cfg(test)]
+        if tests::first_keys(held.is_some()) {
+            return Ok(Judged::Repeats);
+        }
+        Ok(Judged::Takes { beats, probes })
+    }
+
+    fn take(&mut self, directory: &Directory<HostProjection>, beats: &[Host]) {
+        self.version = Some(directory.version());
+        self.keys.peers.clear();
+        let taken = others(directory.keys(), self.own).map(|(host, beat, probe)| PeerKeys {
+            host,
+            beat,
+            probe,
+            keyed: probe.keyed(),
+        });
+        self.keys.peers.extend(taken);
+        (self.acked).retain(|acked| !beats.contains(&acked.host));
+    }
+
     fn sync(&mut self, sync: Synced<'_>, now: u64) -> Result<(), WatchRefusal> {
+        let placed = |entry: &HostEntry| (entry.host, entry.placement.partition);
+        let placement: Vec<(Host, Partition)> = sync.directory.zone_hosts().map(placed).collect();
+        let judged = self.judge(sync.directory, &placement)?;
+        let (beats, probes): (&[Host], &[Host]) = match &judged {
+            Judged::Repeats => (&[], &[]),
+            Judged::Takes { beats, probes } => (beats, probes),
+        };
         // Only a sent request reads its prober's partition before the sync.
         let before = match self.outstanding.is_empty() {
             true => Vec::new(),
             false => self.watch.placement().to_vec(),
         };
-        self.watch.sync(sync.records, sync.placement, now)?;
+        (self.watch).sync_rekeyed(sync.records, &placement, (beats, probes), now)?;
+        (self.outstanding).retain(|(_, prober, _)| !probes.contains(prober));
+        if matches!(judged, Judged::Takes { .. }) {
+            self.take(sync.directory, beats);
+        }
+        let own = self.own;
         let partition = |placement: &[(Host, Partition)], prober: Host| {
             (placement.iter())
                 .find(|(host, _)| *host == prober)
@@ -898,7 +1110,6 @@ impl Agent {
                 partition(&before, *prober).is_some_and(|p| partition(after, *prober) == Some(p));
             *moved |= !stayed;
         }
-        let own = self.own;
         let role = |r: &ShardRecord| (r.shard, r.active);
         self.standby_named.clear();
         let named = |r: &&ShardRecord| r.owner == own && r.standby.is_some_and(|s| s != own);
@@ -919,9 +1130,25 @@ impl Agent {
         (self.latched).retain(|held| view.iter().any(|listed| Self::stands(held, listed)));
         self.synced = Some(view);
         let mut owned = self.owned.take().unwrap_or_default();
+        let gained: Vec<(Shard, VolumeId)> = (sync.records.iter())
+            .filter(|r| r.owner == own)
+            .map(role)
+            .filter(|role| !owned.contains(role))
+            .collect();
         owned.clear();
         owned.extend(sync.records.iter().filter(|r| r.owner == own).map(role));
+        let owns = |shard| owned.iter().any(|&(named, _)| named == shard);
+        (self.starts).retain(|&(counted, _)| owns(counted));
+        for kept in &mut self.newest {
+            kept.accounted &= owns(kept.shard);
+        }
         self.owned = Some(owned);
+        for role in gained {
+            let standing = (self.newest.iter()).position(|kept| (kept.shard, kept.volume) == role);
+            if let Some(run) = standing {
+                self.count(run);
+            }
+        }
         // A status of a role the records no longer list stays for the restart grace, so the fresh-status readers keep
         // the entry of a process that still runs, and for as long as its volume's latch stands, so HOST-HEALTH reads
         // the held process when a later sync lists the role again.
@@ -982,11 +1209,8 @@ impl Agent {
     /// Admits one heartbeat through [`Watch::admit`], which authenticates it once under the agent's keys, and records
     /// the sender's boot and sequence for the acknowledgment of the next heartbeat to it.
     fn admit(&mut self, bytes: &[u8], now: u64) -> Result<(), WatchRefusal> {
-        let peers = &self.keys.peers;
-        let key = |host: Host| {
-            let at = peers.binary_search_by_key(&host, |(peer, _)| *peer);
-            at.ok().map(|at| peers[at].1)
-        };
+        let keys = &self.keys;
+        let key = |host: Host| keys.peer(host).map(|peer| peer.beat);
         let header = self.watch.admit(bytes, key, now)?;
         let acked = Acked {
             host: header.host,
@@ -1009,10 +1233,11 @@ impl Agent {
             .map(|kept| &kept.status)
     }
 
-    /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows `Held`, or shows the
-    /// `Held` exit of its last incarnation and no serving tenure, and it is silent once its last status, other than
-    /// a parked or closing one, is older than the restart grace the agent holds, [`RESTART_GRACE_US`] unless a test
-    /// set another.
+    /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows the phase `Held`, or
+    /// carries the exit label `Held` in a phase other than `Serving`. A process is silent when its row's silence,
+    /// counted from `Received::since`, exceeds the agent's restart grace, [`RESTART_GRACE_US`] unless a test set
+    /// another. A `Parked` or `Closing` row is exempt from silence while its own receipt is at most [`STALE_US`]
+    /// old.
     pub fn healthy(&self, now: u64) -> bool {
         let grace = self.grace();
         // A process that died before its first status reached the agent leaves its role unreported.
@@ -1022,9 +1247,11 @@ impl Agent {
             let status = &kept.status;
             let held = status.phase == Phase::Held
                 || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
-            let exempt = matches!(status.phase, Phase::Parked | Phase::Closing)
-                && !Self::unheld_park(status);
-            let silent = now.saturating_sub(kept.at) > grace && !exempt;
+            let pauses = matches!(status.phase, Phase::Parked | Phase::Closing);
+            let aside = pauses && kept.fresh_at(now);
+            #[cfg(test)]
+            let aside = aside || tests::unbounded(pauses && !aside);
+            let silent = now.saturating_sub(kept.since) > grace && !aside;
             held || silent
         };
         let named = |kept: &Received| {
@@ -1040,22 +1267,11 @@ impl Agent {
         self.grace_us
     }
 
-    fn unheld_park(status: &Status) -> bool {
-        let unheld = |entry: VolumeEntry| {
-            entry.tenure.is_none()
-                && entry.recovery.outcome == Some(RecoveryOutcome::Refused)
-                && entry.recovery.check == Some(RecoveryCheck::Unheld)
-                && entry.role == Some(RecordedRole::Owner)
-        };
-        status.phase == Phase::Parked
-            && status.ended == Some(Ended::Refused)
-            && Self::own_entry(status).is_some_and(unheld)
-    }
-
     /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
     /// whose role the records no longer list and whose volume holds no latch while its receipt is at most the grace
-    /// old. [`Agent::healthy`] reads a process silent once the receipt of its last status, other than a parked or
-    /// closing one, is older than the grace, and counts a standby-named role with no status once the first sync in the
+    /// old. [`Agent::healthy`] classifies a process as silent when its row's silence, counted from
+    /// [`Received::since`], exceeds the grace, with a `Parked` or `Closing` row exempt while its own receipt is
+    /// fresh, and counts a standby-named role with no status once the first sync in the
     /// role's current run of consecutive mentions is that old. A smaller grace therefore counts a status or a run
     /// already older than it at the next `healthy` call, and the next accepted sync evicts a status already older than
     /// it that only the grace kept. [`STALE_US`] keeps its value, so under a grace below it a sync evicts such a status
@@ -1205,7 +1421,7 @@ impl Agent {
                 ack_boot: acked.map_or([0; 16], |acked| acked.boot),
                 healthy,
             };
-            match beat::encode(&header, &entries, peer, &self.keys.own, &mut bytes) {
+            match beat::encode(&header, &entries, peer, &self.keys.own.beat, &mut bytes) {
                 Ok(len) => out.heartbeats.push((peer, bytes[..len].to_vec())),
                 Err(refusal) => out.refused.push(WatchRefusal::Beat(refusal)),
             }
@@ -1261,6 +1477,12 @@ fn reading(liveness: Liveness) -> Reading {
     }
 }
 
+#[cfg(test)]
+#[path = "agent_health_tests.rs"]
+mod health_tests;
+#[cfg(test)]
+#[path = "agent_keys_tests.rs"]
+mod keys_tests;
 #[cfg(test)]
 #[path = "agent_tests.rs"]
 pub(crate) mod tests;
