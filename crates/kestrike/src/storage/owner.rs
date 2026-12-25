@@ -90,11 +90,11 @@ pub struct PoolReport {
     /// Nonblocking gate attempts that found it busy or poisoned.
     pub failed_tries: usize,
     /// Tries of the capture mutex that takers on the owner thread found held: a fill's publication, a removal, a
-    /// retirement, the delta writer's stage, the capture pass's calls, the owner's read of the suffix backlog, the
-    /// warm install, the Headroom stage's read of the suffix queue and the owner's own calls of the suffix entry; in
-    /// a test build, each fired `capture-busy` point of the simulation and each such try of a hardware case's rig
-    /// at the membership lock as well. The store lane's lost tries stand in its completions and are no part of this
-    /// count.
+    /// retirement, the delta writer's stage, the capture pass's calls, the warm install, the Headroom stage's read of
+    /// the suffix queue and the owner's own calls of the suffix entry; in a test build, each fired `capture-busy`
+    /// point of the simulation and each such try of a hardware case's rig at the membership lock as well. The read
+    /// of the suffix backlog for the host report's entry raises nothing, and the store lane's lost tries stand in
+    /// its completions and are no part of this count.
     pub capture_lost: usize,
     /// Dropped owners whose ledger transition still awaits the gate.
     pub pending_marks: usize,

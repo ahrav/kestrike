@@ -2807,8 +2807,9 @@ fn settle_poisoned(storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>) {
 /// The storage's suffix backlog reads the tenure's log under one try of the capture mutex. A log that never opened
 /// reads none; an open idle log reads its queue bound and an age of 0 with no clock sample; an open block ages from
 /// its first record to a sample taken under the guard, which a try of the mutex inside that sample finds held; a
-/// held mutex reads none with no clock sample and a poisoned one reads none; closing the storage's admission leaves
-/// an open log reporting, and closing the log's own admission reads none.
+/// held mutex reads none with no clock sample and raises nothing of the pool's count of lost tries, and a poisoned
+/// one reads none; closing the storage's admission leaves an open log reporting, and closing the log's own
+/// admission reads none.
 #[test]
 fn the_storage_suffix_backlog_reads_an_open_log_under_one_try_of_the_capture_mutex() {
     use std::cell::Cell;
@@ -2869,6 +2870,11 @@ fn the_storage_suffix_backlog_reads_an_open_log_under_one_try_of_the_capture_mut
     let guard = storage.pool().capture_lock().unwrap();
     assert_eq!(storage.suffix_backlog(), None, "a held mutex");
     drop(guard);
+    assert_eq!(
+        storage.capture_lost(),
+        0,
+        "the read is the host report's own: its lost try raises nothing of the pool's count"
+    );
     assert_eq!(
         storage.platform.samples_taken(),
         taken,

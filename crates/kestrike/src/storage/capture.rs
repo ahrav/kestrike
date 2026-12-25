@@ -6,7 +6,7 @@
 //!
 //! # Locks
 //!
-//! The `capture` mutex serializes every membership change against capture progress and the tenure's suffix: insertion and removal paths hold it while they append the change's record (`capture_record`, while the suffix is open) and call `capture_insert`, `capture_remove` or `capture_unpublish`, and `begin_capture` reads `t0` and `eligible` under it. Every acquisition of the `capture` mutex is a nonblocking try, so the retire path (pool gate held, then the mutex) and `capture_visit` (the mutex, then the pool gate) coexist without deadlock. `capture_lock` returns `GateError::Contended` on a busy mutex; the `Storage` surface returns `CaptureError::Unavailable`. Deferred retirement leaves the object pending when capture serialization is busy. A try that finds the mutex held changes nothing but a count: a taker on the owner thread raises the pool's one count (`PoolReport::capture_lost`) through `capture_any_lock`, which the membership lock and the capture pass's visit take, through `capture_lock_counted`, which the capture pass's other calls, the owner's read of the suffix backlog, the warm install and the Headroom stage's read of the suffix queue take, or through `with_suffix_counted`, and a job of the store lane, which enters through `capture_lock`, carries its counts in its completion. A try that lands raises no count.
+//! The `capture` mutex serializes every membership change against capture progress and the tenure's suffix: insertion and removal paths hold it while they append the change's record (`capture_record`, while the suffix is open) and call `capture_insert`, `capture_remove` or `capture_unpublish`, and `begin_capture` reads `t0` and `eligible` under it. Every acquisition of the `capture` mutex is a nonblocking try, so the retire path (pool gate held, then the mutex) and `capture_visit` (the mutex, then the pool gate) coexist without deadlock. `capture_lock` returns `GateError::Contended` on a busy mutex; the `Storage` surface returns `CaptureError::Unavailable`. Deferred retirement leaves the object pending when capture serialization is busy. A try that finds the mutex held changes nothing but a count: a taker on the owner thread raises the pool's one count (`PoolReport::capture_lost`) through `capture_any_lock`, which the membership lock and the capture pass's visit take, through `capture_lock_counted`, which the capture pass's other calls, the warm install and the Headroom stage's read of the suffix queue take, or through `with_suffix_counted`, and a job of the store lane, which enters through `capture_lock`, carries its counts in its completion. The read of the suffix backlog for the host report's entry enters through `capture_lock` as well and raises nothing, since producing an entry changes no counter of the owner's report. A try that lands raises no count.
 //!
 //! Publication and removal try the pool gate under their shard gate when the in-flight pass needs the departing member's entry, so the entry is copied while the member still owns its units. A required suffix also needs that try for every FILL publication and every recorded removal, to copy the record's entry or identity; a failed try refuses the change.
 //!
@@ -100,11 +100,13 @@ impl Pool {
         super::recovery::CaptureEpoch(self.capture_epoch.load(Ordering::SeqCst))
     }
     /// One nonblocking try at the `capture` mutex, taken by [`with_suffix_attached`](Storage::with_suffix_attached),
-    /// by [`capture_lock_counted`](Self::capture_lock_counted) and, in a test build, by the read of a pass's
-    /// overflow mark. It raises no count. Of the product's takers, a try that finds the mutex held is counted by
-    /// `capture_lock_counted`, by [`with_suffix_counted`](Storage::with_suffix_counted) or by the store lane's job
-    /// in its completion; a read that a case or a hardware case's rig makes through this lock or through
-    /// [`with_suffix`](Storage::with_suffix) stands in neither count.
+    /// by [`capture_lock_counted`](Self::capture_lock_counted), by the read of the suffix backlog and, in a test
+    /// build, by the read of a pass's overflow mark. It raises no count. Of the product's takers, a try that finds
+    /// the mutex held is counted by `capture_lock_counted`, by
+    /// [`with_suffix_counted`](Storage::with_suffix_counted) or by the store lane's job in its completion, and the
+    /// read of the suffix backlog, which is the host report's own, is counted nowhere; a read that a case or a
+    /// hardware case's rig makes through this lock or through [`with_suffix`](Storage::with_suffix) stands in
+    /// neither count.
     ///
     /// # Errors
     ///
@@ -121,9 +123,8 @@ impl Pool {
         Ok(capture)
     }
     /// [`capture_lock`](Self::capture_lock) for a taker on the owner thread: the capture pass's calls other than its
-    /// visit, the owner's read of the suffix backlog, the warm install and the Headroom stage's read of the suffix
-    /// queue. A try that finds the mutex held raises the pool's count of lost tries by one; a try that lands and a
-    /// poisoned mutex raise nothing.
+    /// visit, the warm install and the Headroom stage's read of the suffix queue. A try that finds the mutex held
+    /// raises the pool's count of lost tries by one; a try that lands and a poisoned mutex raise nothing.
     ///
     /// # Errors
     ///
@@ -812,10 +813,12 @@ impl<P: Platform> Storage<P> {
     /// the try finds the mutex held or poisoned, or while the suffix log's own admission is closed, before the log
     /// opens and after it closes. The storage's admission flag, which [`close`](Self::close) sets, is a separate
     /// cutoff: an open log keeps reporting after it. The try holds the mutex for the read, so a concurrent taker's own
-    /// single try can find it held and retry on its next call.
+    /// single try can find it held and retry on its next call. The read is the host report's own and takes the
+    /// uncounted lock: producing a report's entry changes no counter of the owner's report, so a try here that finds
+    /// the mutex held raises nothing of the pool's count of lost tries.
     pub(crate) fn suffix_backlog(&self) -> Option<super::recovery::suffix::SuffixBacklog> {
         let pool = self.live_pool()?;
-        let capture = pool.capture_lock_counted().ok()?;
+        let capture = pool.capture_lock().ok()?;
         capture.suffix.backlog(|| self.platform.now_ticks())
     }
     /// Ends pass `counter`, abandoned or complete, then calls `policy.finished()` so its triggers can start the next pass.

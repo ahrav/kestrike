@@ -465,13 +465,13 @@ fn negative_control_a_lock_that_counts_every_try_fails_the_landed_tries_check() 
     assert_eq!(count, 0, "a landed try raised the count");
 }
 
-/// Each call of the storage that an owner-thread taker makes raises the pool's count by one where it finds the
-/// capture mutex held: the capture pass's visit, which takes the try it shares with the membership lock, and, over
-/// the lock the lane shares, the pass's start, side length, saved list, unit submission, proof and finish, the
-/// owner's read of the suffix backlog and the owner's own call of the suffix entry. The lane's call of the suffix
-/// entry finds the same held mutex and raises nothing.
+/// Each counted call of the storage that an owner-thread taker makes raises the pool's count by one where it finds
+/// the capture mutex held: the capture pass's visit, which takes the try it shares with the membership lock, and,
+/// over the lock the lane shares, the pass's start, side length, saved list, unit submission, proof and finish and
+/// the owner's own call of the suffix entry. The read of the suffix backlog, which is the host report's own, and
+/// the lane's call of the suffix entry find the same held mutex and raise nothing.
 #[test]
-fn each_owner_side_call_on_a_held_capture_mutex_raises_the_count_and_the_lane_s_entry_raises_none()
+fn each_counted_call_on_a_held_capture_mutex_raises_the_count_and_the_uncounted_entries_raise_none()
 {
     let s = storage(4, &index_config(&[4], (1, 1), 2));
     let tenure = (crate::net::ownership::Shard::new(1).unwrap(), 2);
@@ -483,7 +483,7 @@ fn each_owner_side_call_on_a_held_capture_mutex_raises_the_count_and_the_lane_s_
         assert_eq!(refusal, busy, "premise: the call finds the mutex held");
         capture_lost(&s)
     };
-    let owner_side = [
+    let counted = [
         behind(s.start_capture(4, true, 4).err()),
         behind(s.capture_visit(1, 1, |_| ()).err()),
         behind(s.capture_side_len(1).err()),
@@ -491,20 +491,21 @@ fn each_owner_side_call_on_a_held_capture_mutex_raises_the_count_and_the_lane_s_
         behind(s.submit_capture_unit(1, || ()).err()),
         behind(s.cut_intact(tenure, 1).err()),
         behind(s.finish_capture(&mut policy, 1).err()),
-        behind(
-            s.suffix_backlog()
-                .map_or(Some(CaptureError::Unavailable), |_| None),
-        ),
         behind(s.with_suffix_counted(|_| ()).err()),
     ];
-    let lane = behind(s.with_suffix(|_| ()).err());
-    drop(held);
     assert_eq!(
-        owner_side,
-        [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        "one lost try a call"
+        s.suffix_backlog(),
+        None,
+        "the report's read under the held mutex"
     );
-    assert_eq!(lane, 9, "the lane's entry raises nothing");
+    let uncounted = [capture_lost(&s), behind(s.with_suffix(|_| ()).err())];
+    drop(held);
+    assert_eq!(counted, [1, 2, 3, 4, 5, 6, 7, 8], "one lost try a call");
+    assert_eq!(
+        uncounted,
+        [8, 8],
+        "the report's read of the suffix backlog and the lane's entry raise nothing"
+    );
 }
 
 /// Only a held capture mutex is a lost try at the owner thread's entries. Over an active pass, the capture pass's

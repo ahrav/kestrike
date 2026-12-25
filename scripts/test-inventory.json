@@ -6127,7 +6127,7 @@
             "storage::recovery::capture_tests::capture_start_and_publication_refuse_capture_contention_without_mutation",
             "storage::recovery::capture_tests::capture_triggers",
             "storage::recovery::capture_tests::checkpoint_counter_refuses_at_limit",
-            "storage::recovery::capture_tests::each_owner_side_call_on_a_held_capture_mutex_raises_the_count_and_the_lane_s_entry_raises_none",
+            "storage::recovery::capture_tests::each_counted_call_on_a_held_capture_mutex_raises_the_count_and_the_uncounted_entries_raise_none",
             "storage::recovery::capture_tests::eligible_count_survives_replacement_and_refuses_a_small_snapshot_limit",
             "storage::recovery::capture_tests::exhausted_insertion_clock_closes_publication_without_membership_change",
             "storage::recovery::capture_tests::full_membership_capacity_stays_paced_and_stalls_do_not_catch_up",
