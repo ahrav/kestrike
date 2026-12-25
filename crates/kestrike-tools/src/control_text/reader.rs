@@ -25,26 +25,49 @@ use crate::rust_text;
 struct Prepared {
     crate_name: OsString,
     text: String,
+    read: Rc<Read>,
+    opens_file: bool,
+}
+
+/// What a scope's text decides for a walk from one root, or for the walk over the roots: the
+/// scopes of one text in walks of one kind share one read, whatever id, root and build reached
+/// them.
+struct Read {
     code: String,
     modules: Vec<Range<usize>>,
     groups: Option<Vec<Range<usize>>>,
     /// The functions of a placed scope, read once at the scope's first lookup and kept for
     /// each later name: the ids of one module share one read of its functions.
     functions: OnceCell<Functions>,
-    opens_file: bool,
+}
+
+impl Read {
+    /// `text`'s masked code and inline modules, with its delimiter groups for a `placed` scope.
+    fn of(text: &str, placed: bool) -> Self {
+        let code = rust_text::code(text);
+        let modules = inline_spans(&code);
+        let groups = placed.then(|| nested(&code));
+        Self {
+            code,
+            modules,
+            groups,
+            functions: OnceCell::new(),
+        }
+    }
 }
 
 impl Prepared {
     /// The functions of this scope by their listed names, for a scope with `groups`.
     fn placed(&self, groups: &[Range<usize>]) -> &Functions {
-        self.functions
-            .get_or_init(|| placed_functions(&self.text, &self.code, &self.modules, groups))
+        let read = &self.read;
+        read.functions
+            .get_or_init(|| placed_functions(&self.text, &read.code, &read.modules, groups))
     }
 
     /// The span in this scope's text of each item of `name` that the build of `gate` holds.
     fn spans(&self, name: &str, gate: &mut Gate<'_>) -> Vec<Range<usize>> {
-        let (text, code, modules) = (&self.text, &self.code, &self.modules);
-        match &self.groups {
+        let (text, code, modules) = (&self.text, &self.read.code, &self.read.modules);
+        match &self.read.groups {
             Some(groups) => placed_items(text, code, self.placed(groups), name, gate)
                 .unwrap_or_default()
                 .into_iter()
@@ -60,8 +83,8 @@ impl Prepared {
     }
 
     fn declares(&self, name: &str, gate: &mut Gate<'_>) -> bool {
-        let (text, code) = (&self.text, &self.code);
-        match &self.groups {
+        let (text, code) = (&self.text, &self.read.code);
+        match &self.read.groups {
             Some(groups) => placed_items(text, code, self.placed(groups), name, gate)
                 .is_some_and(|items| items.iter().any(|item| item.test)),
             None => self
@@ -200,6 +223,9 @@ pub struct Reader<'a> {
     top: &'a Path,
     declared: Declared,
     scopes: HashMap<Walk, Rc<[Prepared]>>,
+    /// The read kept for each scope text: at 0 of a walk over the roots, at 1 of one from one
+    /// root.
+    reads: [HashMap<String, Rc<Read>>; 2],
     /// The selection kept for an id that is read from each root of its package.
     definitions: HashMap<(String, OsString), Definition>,
     /// The selection kept for an id that is read from one root, for that root and build.
@@ -212,6 +238,7 @@ impl<'a> Reader<'a> {
             top,
             declared: Declared::default(),
             scopes: HashMap::new(),
+            reads: [HashMap::new(), HashMap::new()],
             definitions: HashMap::new(),
             placed: HashMap::new(),
         }
@@ -242,19 +269,23 @@ impl<'a> Reader<'a> {
         }
         let declared = &mut self.declared;
         let found = scopes_from(self.top, test, crate_name, start, declared, gate)?;
+        let placed = start != Start::Roots;
+        let reads = &mut self.reads[usize::from(placed)];
         let found: Rc<[Prepared]> = found
             .into_iter()
             .map(|scope| {
-                let code = rust_text::code(&scope.text);
-                let modules = inline_spans(&code);
-                let groups = (start != Start::Roots).then(|| nested(&code));
+                let read = match reads.get(scope.text.as_str()) {
+                    Some(read) => Rc::clone(read),
+                    None => {
+                        let read = Rc::new(Read::of(&scope.text, placed));
+                        reads.insert(scope.text.clone(), Rc::clone(&read));
+                        read
+                    }
+                };
                 Prepared {
                     crate_name: scope.crate_name,
                     text: scope.text,
-                    code,
-                    modules,
-                    groups,
-                    functions: OnceCell::new(),
+                    read,
                     opens_file: scope.opens_file,
                 }
             })
@@ -451,8 +482,13 @@ impl<'a> Reader<'a> {
         let (scopes, places) = self.definition(test, crate_name, start, build, gate)?;
         let mut said = places.iter().map(|(scope, span)| {
             let scope = &scopes[*scope];
-            let own = span.start + one_line_start(&scope.code[span.clone()]);
-            expected_panic(&scope.text, &scope.code, own..span.end, scope.opens_file)
+            let own = span.start + one_line_start(&scope.read.code[span.clone()]);
+            expected_panic(
+                &scope.text,
+                &scope.read.code,
+                own..span.end,
+                scope.opens_file,
+            )
         });
         let Some(first) = said.next() else {
             return Ok(ExpectedPanic::NoText);

@@ -88,11 +88,16 @@ fn the_skip_of_a_line_start_keeps_every_header_of_a_test_the_committed_catalog_c
     for test in cited {
         let name = test.rsplit("::").next().unwrap();
         for scope in reader.scopes(test, OsStr::new("*")).unwrap().iter() {
-            let expected = at_every_line(&scope.text, &scope.code, name);
-            assert_eq!(headers(&scope.text, &scope.code, name), expected, "{test}");
+            let expected = at_every_line(&scope.text, &scope.read.code, name);
+            assert_eq!(
+                headers(&scope.text, &scope.read.code, name),
+                expected,
+                "{test}"
+            );
             scopes += 1;
             found += expected.len();
             skipped += scope
+                .read
                 .code
                 .split('\n')
                 .filter(|line| {
