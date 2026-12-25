@@ -1,6 +1,11 @@
 //! [`mapped_volume`] reads the target volume from the mappings file `KESTRIKE_MAPPINGS` names, and
 //! returns it only where the same read records exactly one `nvme.kind` and one `nvme.pci` whose values
 //! form a pair of `VOLUME_ID_BINDINGS`.
+//!
+//! The module holds the tools crate's copy of the byte bound of a mappings file,
+//! [`MAPPINGS_BYTES`], and the bounded `fill` that reads at most one byte past it. The hardware
+//! lane's reader of the same file, `hardware_host::mappings_read`, takes both from here, so the
+//! two readers hold one bound.
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata, OpenOptions};
@@ -218,20 +223,23 @@ fn version(metadata: &Metadata) -> (u64, i64, i64, i64, i64) {
     )
 }
 
-/// `fill` accumulates short reads, so that `record` sees every line of a file within [`MAPPINGS_BYTES`].
-/// The extra byte past [`MAPPINGS_BYTES`] tells an oversized file from one of exactly that length.
-fn fill(reader: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut data = vec![0; MAPPINGS_BYTES + 1];
-    let mut length = 0;
-    while length < data.len() {
-        match reader.read(&mut data[length..]) {
-            Ok(0) => break,
-            Ok(read) => length += read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    data.truncate(length);
+/// `fill` reads `reader` from its present position to its end or to one byte past
+/// [`MAPPINGS_BYTES`], whichever comes first, and returns the bytes read. It joins short reads and
+/// retries an interrupted read. A result of `MAPPINGS_BYTES + 1` bytes tells an oversized source
+/// from one of exactly the limit: the bytes past that one stay unread, and each caller makes its
+/// own refusal. The buffer grows with the bytes read, so the limit caps the bytes read and is not
+/// the size of the first allocation. `fill` returns the bytes as the reads gave them and does not
+/// show that they are one version of a file.
+///
+/// # Errors
+///
+/// `fill` returns the first read error other than [`io::ErrorKind::Interrupted`] and drops the
+/// bytes read ahead of it.
+pub(crate) fn fill(reader: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    reader
+        .take(MAPPINGS_BYTES as u64 + 1)
+        .read_to_end(&mut data)?;
     Ok(data)
 }
 
