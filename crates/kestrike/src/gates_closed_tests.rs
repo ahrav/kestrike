@@ -1,7 +1,9 @@
 //! The closed-gates rule over the workspace's sources: no default build compiles a constructor of a gate type,
 //! no file the rule reads sets the lab cfg or the lab guard's marker but the lane script, in its lab step, and the
 //! kernel crate's lab guard stands. The rule is judged over a map of files, as the closed-clients
-//! guard is (`clients_closed_tests`), so a test can plant a constructor or a setter in a copy of the map.
+//! guard is (`clients_closed_tests`), so a test can plant a constructor or a setter in a copy of the map. A case
+//! that plants many times judges one copy behind each edit, and the rule then reads again the edited file
+//! alone ([`Edits`]).
 //!
 //! The gate types are `HostGate`, `StandbyGate` and `OperatorRelease`. Each has one private field, so only its
 //! own module constructs it: the unit, and for `HostGate` in a test build the value that records which of its two
@@ -241,7 +243,9 @@
 //! alone. A `cfg` attribute on an enclosing `impl` or module only narrows the builds that compile a function, so
 //! the rule reads the function's own.
 
-use std::collections::BTreeMap;
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::ops::Range;
@@ -802,7 +806,7 @@ fn beside(root: &Path, files: &mut Files) {
 /// the predicate of each `cfg` attribute on it in source order, a
 /// `cfg_attr` standing as `cfg_attr(...)`, the tokens of its generic parameter list and the tokens of its
 /// parameter list, each joined by single spaces.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Holder {
     name: String,
     cfgs: Vec<String>,
@@ -811,7 +815,7 @@ struct Holder {
 }
 
 /// One construction of `subject`, with the innermost function that holds it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Site {
     subject: &'static str,
     holder: Option<Holder>,
@@ -1521,23 +1525,105 @@ fn clause(subject: &str) -> u8 {
     if GATES.contains(&subject) { 1 } else { 2 }
 }
 
-/// The Rust sources of `files` that hold `name`, in path order.
-fn holding<'f>(files: &'f Files, name: &'f str) -> impl Iterator<Item = (&'f String, &'f String)> {
-    files
-        .iter()
-        .filter(move |(path, text)| path.ends_with(".rs") && text.contains(name))
+/// A question a clause asks of one file and answers from the file's path and text alone.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Question {
+    /// The file's first text outside a source's closed form ([`source_form`]).
+    Form,
+    /// The file's constructions of the subjects ([`constructions`]).
+    Sites,
+    /// The file's declarations of one subject ([`declarations`]).
+    Declarations(&'static str),
+}
+
+/// What the rule has read of one tree's texts: for each name it finds files by, the files whose text holds
+/// the name, and each answer a clause drew from one file's path and text ([`Question`]). A search for one name
+/// reads every text of the tree, and the clauses of the forms, the sites and the declarations read whole each
+/// file that names a subject, so a tree that is judged again behind an edit of one file is read again in that
+/// file alone ([`Readings::reads`]).
+///
+/// The readings stand for the tree that was read first, and for a tree made from it by edits of files' texts
+/// where [`Readings::reads`] was given each edited file's new text. A file added to the tree or taken from it
+/// is no such edit, and a tree judged behind one takes readings of its own.
+#[derive(Default)]
+struct Readings {
+    /// For each name asked for, the paths of the files whose text holds it.
+    asked: RefCell<BTreeMap<&'static str, BTreeSet<String>>>,
+    /// What a clause read of one file by its path and text alone, under the file's path and the clause's
+    /// question ([`Readings::kept`]).
+    kept: RefCell<BTreeMap<(String, Question), Box<dyn Any>>>,
+}
+
+impl Readings {
+    /// The files of `files` whose text holds `name`, in path order. The first question about a name reads
+    /// every text of `files`, and a later one reads none.
+    fn named<'f>(&self, files: &'f Files, name: &'static str) -> Vec<(&'f String, &'f String)> {
+        let mut asked = self.asked.borrow_mut();
+        let paths = asked.entry(name).or_insert_with(|| {
+            let holds = files.iter().filter(|(_, text)| text.contains(name));
+            holds.map(|(path, _)| path.clone()).collect()
+        });
+        let held = paths.iter().filter_map(|path| files.get_key_value(path));
+        held.collect()
+    }
+
+    /// The answer of `read` about the file `path`, kept under `question` from its first asking until
+    /// [`Readings::reads`] takes another text for the file. `read` answers from the file's path and text alone,
+    /// and one question has one type of answer.
+    fn kept<T: Clone + 'static>(
+        &self,
+        question: Question,
+        path: &str,
+        read: impl FnOnce() -> T,
+    ) -> T {
+        let key = (path.to_owned(), question);
+        if let Some(answer) = self.kept.borrow().get(&key) {
+            let answer = answer.downcast_ref::<T>();
+            return answer.expect("one type of answer for a question").clone();
+        }
+        let answer = read();
+        let kept = Box::new(answer.clone());
+        self.kept.borrow_mut().insert(key, kept);
+        answer
+    }
+
+    /// Takes `text` as the text the tree now holds at `path`, for each name asked for so far, and keeps no
+    /// answer about the file's earlier text.
+    fn reads(&mut self, path: &str, text: &str) {
+        for (name, paths) in self.asked.get_mut() {
+            if text.contains(name) {
+                paths.insert(path.to_owned());
+            } else {
+                paths.remove(path);
+            }
+        }
+        self.kept.get_mut().retain(|(kept, _), _| kept != path);
+    }
+}
+
+/// The Rust sources of `files` that hold `name`, in path order, by what is `known` of `files`.
+fn holding<'f>(
+    files: &'f Files,
+    known: &Readings,
+    name: &'static str,
+) -> impl Iterator<Item = (&'f String, &'f String)> {
+    let named = known.named(files, name).into_iter();
+    named.filter(|(path, _)| path.ends_with(".rs"))
 }
 
 /// The findings of clauses 1 and 2 over the constructions in `files`: a site outside the functions [`ADMITTED`]
 /// lists, a listed function under other `cfg` attributes, with a generic parameter list or with other
 /// parameters, and a listed function that holds another count of sites than one.
-fn site_findings(files: &Files) -> Vec<String> {
+fn site_findings(files: &Files, known: &Readings) -> Vec<String> {
     let mut found = Vec::new();
     let mut counts = [0usize; ADMITTED.len()];
-    let sources = SUBJECTS.iter().flat_map(|subject| holding(files, subject));
+    let sources = SUBJECTS
+        .iter()
+        .flat_map(|subject| holding(files, known, subject));
     let sources: BTreeMap<_, _> = sources.collect();
     for (path, source) in sources {
-        for Site { subject, holder } in constructions(path, source) {
+        let sites = known.kept(Question::Sites, path, || constructions(path, source));
+        for Site { subject, holder } in sites {
             let clause = clause(subject);
             let Some(holder) = holder else {
                 found.push(format!(
@@ -1589,6 +1675,65 @@ fn site_findings(files: &Files) -> Vec<String> {
     found
 }
 
+/// The declarations of `subject` in `source`, the text of the file `path`: their count, and the findings of
+/// clauses 1 and 2 over each of them, which [`declaration_findings`] lists.
+fn declarations(subject: &'static str, path: &str, source: &str) -> (usize, Vec<String>) {
+    let clause = clause(subject);
+    let mut found = Vec::new();
+    let mut declared = 0;
+    let tokens = tokens(source);
+    let keyword = |at: &usize| {
+        matches!(tokens[*at], "struct" | "enum" | "union" | "type" | "trait")
+            && tokens.get(at + 1) == Some(&subject)
+    };
+    for at in (0..tokens.len()).filter(keyword) {
+        declared += 1;
+        if path != home(subject) {
+            found.push(format!(
+                "clause {clause}: {path} declares {subject} outside its own file"
+            ));
+            continue;
+        }
+        let attributes = attributes(&tokens, at);
+        if attributes
+            .iter()
+            .any(|attribute| attribute.contains(&"Default"))
+        {
+            found.push(format!(
+                "clause {clause}: {path} derives Default for {subject}"
+            ));
+        }
+        let fields = &tokens[at + 2..closing(&tokens, at + 2).min(tokens.len())];
+        let listed = FIELDS.iter().find(|(gate, _)| *gate == subject);
+        let listed = listed.map(|(_, text)| crate::oracle::guard_tests::tokens(text));
+        let ends = tokens[at + 2..].iter().position(|token| *token == ";");
+        let stands = ends.map(|ends| &tokens[at + 2..=at + 2 + ends]);
+        if clause == 1 && listed.as_deref() != stands {
+            found.push(format!(
+                "clause 1: {path} declares {subject} with another field list than the rule lists"
+            ));
+        }
+        if clause == 2
+            && (tokens[at] != "struct"
+                || !matches!(fields.first(), Some(&"(") | Some(&"{"))
+                || fields.len() < 2
+                || fields.contains(&"pub"))
+        {
+            found.push(format!(
+                "clause 2: {path} declares {subject} with a public field or with no field list"
+            ));
+        }
+        let cfgs = predicates(&attributes);
+        if subject == QUALIFICATION && cfgs != [LAB] {
+            found.push(format!(
+                "clause 2: {path} declares {subject} under {}, where the rule lists cfg({LAB})",
+                stated(&cfgs)
+            ));
+        }
+    }
+    (declared, found)
+}
+
 /// The findings of clauses 1 and 2 over the declarations in `files`: a subject declared elsewhere than in its
 /// file, or more or less than once; a declaration whose attributes name `Default`; a gate type whose field list
 /// is not the one [`FIELDS`] gives it; a qualification or a verified assignment with a public field, with no
@@ -1599,62 +1744,16 @@ fn site_findings(files: &Files) -> Vec<String> {
 /// and a function of an `impl` block of the qualification or of the verified assignment that [`METHODS`] does
 /// not list or whose signature holds `mut`, other than a function that holds a construction, which the sites'
 /// findings name.
-fn declaration_findings(files: &Files) -> Vec<String> {
+fn declaration_findings(files: &Files, known: &Readings) -> Vec<String> {
     let mut found = Vec::new();
     for subject in SUBJECTS {
         let clause = clause(subject);
         let mut declared = 0;
-        for (path, source) in holding(files, subject) {
-            let tokens = tokens(source);
-            let keyword = |at: &usize| {
-                matches!(tokens[*at], "struct" | "enum" | "union" | "type" | "trait")
-                    && tokens.get(at + 1) == Some(&subject)
-            };
-            for at in (0..tokens.len()).filter(keyword) {
-                declared += 1;
-                if path != home(subject) {
-                    found.push(format!(
-                        "clause {clause}: {path} declares {subject} outside its own file"
-                    ));
-                    continue;
-                }
-                let attributes = attributes(&tokens, at);
-                if attributes
-                    .iter()
-                    .any(|attribute| attribute.contains(&"Default"))
-                {
-                    found.push(format!(
-                        "clause {clause}: {path} derives Default for {subject}"
-                    ));
-                }
-                let fields = &tokens[at + 2..closing(&tokens, at + 2).min(tokens.len())];
-                let listed = FIELDS.iter().find(|(gate, _)| *gate == subject);
-                let listed = listed.map(|(_, text)| crate::oracle::guard_tests::tokens(text));
-                let ends = tokens[at + 2..].iter().position(|token| *token == ";");
-                let stands = ends.map(|ends| &tokens[at + 2..=at + 2 + ends]);
-                if clause == 1 && listed.as_deref() != stands {
-                    found.push(format!(
-                        "clause 1: {path} declares {subject} with another field list than the rule lists"
-                    ));
-                }
-                if clause == 2
-                    && (tokens[at] != "struct"
-                        || !matches!(fields.first(), Some(&"(") | Some(&"{"))
-                        || fields.len() < 2
-                        || fields.contains(&"pub"))
-                {
-                    found.push(format!(
-                        "clause 2: {path} declares {subject} with a public field or with no field list"
-                    ));
-                }
-                let cfgs = predicates(&attributes);
-                if subject == QUALIFICATION && cfgs != [LAB] {
-                    found.push(format!(
-                        "clause 2: {path} declares {subject} under {}, where the rule lists cfg({LAB})",
-                        stated(&cfgs)
-                    ));
-                }
-            }
+        for (path, source) in holding(files, known, subject) {
+            let read = || declarations(subject, path, source);
+            let (count, findings) = known.kept(Question::Declarations(subject), path, read);
+            declared += count;
+            found.extend(findings);
         }
         if declared != 1 {
             found.push(format!(
@@ -1680,7 +1779,7 @@ fn declaration_findings(files: &Files) -> Vec<String> {
     for (path, subject, listed) in METHODS {
         let source = files.get(path).map(String::as_str).unwrap_or_default();
         let tokens = tokens(source);
-        let sites = constructions(path, source);
+        let sites = known.kept(Question::Sites, path, || constructions(path, source));
         let constructs = |name: &str| {
             let holds = |site: &Site| site.holder.as_ref().is_some_and(|held| held.name == name);
             sites.iter().any(holds)
@@ -1846,7 +1945,7 @@ fn manifest_form(path: &str, manifest: &str) -> Option<String> {
 /// the owner binary; and a source that a manifest of [`PACKAGES`] gives a target by a `path` key outside the
 /// files the rule reads. A file
 /// [`sets_cfgs`] names is clause 4's.
-fn naming_findings(files: &Files) -> Vec<String> {
+fn naming_findings(files: &Files, known: &Readings) -> Vec<String> {
     let reached = match members(files) {
         Ok(members) => binary_sources(files, &members).0,
         Err(finding) => return vec![format!("clause 3: {finding}")],
@@ -1865,7 +1964,7 @@ fn naming_findings(files: &Files) -> Vec<String> {
             }
         }
     }
-    for (path, _) in holding(files, LAB).filter(|(path, _)| !sets_cfgs(path)) {
+    for (path, _) in holding(files, known, LAB).filter(|(path, _)| !sets_cfgs(path)) {
         if !LAB_SOURCES.contains(&path.as_str()) {
             found.push(format!(
                 "clause 3: {path} names {LAB}, and LAB_SOURCES does not list the file"
@@ -1952,11 +2051,13 @@ fn line_of(text: &str, token: &str) -> usize {
 /// crate's, which the rule and the closed-clients guard's readers read by lines, the build scripts of
 /// [`PACKAGES`], which a manifest inside its form names, and the files of a `.cargo` directory. The walk's
 /// form is held where the files are read ([`texts`], [`directory`], [`entered`]).
-fn form_findings(files: &Files) -> Vec<String> {
-    let sources = SUBJECTS.iter().flat_map(|subject| holding(files, subject));
+fn form_findings(files: &Files, known: &Readings) -> Vec<String> {
+    let sources = SUBJECTS
+        .iter()
+        .flat_map(|subject| holding(files, known, subject));
     let sources: BTreeMap<_, _> = sources.collect();
     let mut found: Vec<String> = (sources.iter())
-        .filter_map(|(path, source)| source_form(path, source))
+        .filter_map(|(path, source)| known.kept(Question::Form, path, || source_form(path, source)))
         .collect();
     let member = |path: &str| {
         let below = path.strip_prefix("crates/");
@@ -2107,9 +2208,9 @@ fn stands_alone(file: &str, item: &str) -> bool {
 /// [`GUARD`] holds; and a guard whose one text does not stand alone in the file ([`stands_alone`]): under a
 /// further attribute, inside another item, or as text of a comment or a string, whatever item of the same tokens
 /// stands beside it.
-fn marker_findings(files: &Files) -> Vec<String> {
+fn marker_findings(files: &Files, known: &Readings) -> Vec<String> {
     let mut found = Vec::new();
-    for (path, _) in files.iter().filter(|(_, text)| text.contains(MARKER)) {
+    for (path, _) in known.named(files, MARKER) {
         if path == LANE || MARKER_SOURCES.contains(&path.as_str()) {
             continue;
         }
@@ -2153,13 +2254,17 @@ fn marker_findings(files: &Files) -> Vec<String> {
 /// whose type its block does not spell, so the clause also finds an `unsafe` keyword in a file that declares a
 /// subject and in a binary source that names one, and elsewhere a function whose signature names a subject and
 /// whose body holds `unsafe`.
-fn unsafe_findings(files: &Files) -> Vec<String> {
+fn unsafe_findings(files: &Files, known: &Readings) -> Vec<String> {
     let mut found = Vec::new();
     let reached = members(files)
         .map(|members| binary_sources(files, &members).0)
         .unwrap_or_default();
-    for (path, source) in holding(files, "unsafe") {
-        if !SUBJECTS.iter().any(|subject| source.contains(subject)) {
+    let subjects = SUBJECTS
+        .iter()
+        .flat_map(|subject| holding(files, known, subject));
+    let subjects: BTreeSet<&String> = subjects.map(|(path, _)| path).collect();
+    for (path, source) in holding(files, known, "unsafe") {
+        if !subjects.contains(&path) {
             continue;
         }
         let inside = unsafe_subjects(source);
@@ -2424,7 +2529,7 @@ fn in_macro(tokens: &[&str], at: usize) -> bool {
 /// calls it does without a function of its own; and the assignment's signer in what a build with neither
 /// `test` nor the lab cfg compiles of its file, or declared otherwise than `pub(crate) fn sign` anywhere in
 /// it.
-fn item_findings(files: &Files) -> Vec<String> {
+fn item_findings(files: &Files, known: &Readings) -> Vec<String> {
     let mut found = Vec::new();
     let mut compiled = Vec::new();
     for (name, declaring) in LAB_ITEMS {
@@ -2435,7 +2540,7 @@ fn item_findings(files: &Files) -> Vec<String> {
             ));
         }
         let admitted = [declaring, DOOR, RULE];
-        for (path, text) in holding(files, name) {
+        for (path, text) in holding(files, known, name) {
             if !admitted.contains(&path.as_str())
                 && !path.starts_with(OWNER)
                 && tokens(text).contains(&name)
@@ -2610,18 +2715,62 @@ fn item_findings(files: &Files) -> Vec<String> {
 /// ([`form_findings`]): the readers behind the forms read no such text as the compiler or Cargo does.
 /// Otherwise they are the readers' findings, each opening with the clause it fails.
 fn findings(files: &Files) -> Vec<String> {
-    let refused = form_findings(files);
+    judged(files, &Readings::default())
+}
+
+/// The rule's findings over `files`, by what is `known` of them: [`findings`], for a tree that the readings
+/// stand for.
+fn judged(files: &Files, known: &Readings) -> Vec<String> {
+    let refused = form_findings(files, known);
     if !refused.is_empty() {
         return refused;
     }
-    let mut found = site_findings(files);
-    found.extend(declaration_findings(files));
-    found.extend(naming_findings(files));
+    let mut found = site_findings(files, known);
+    found.extend(declaration_findings(files, known));
+    found.extend(naming_findings(files, known));
     found.extend(setting_findings(files));
-    found.extend(marker_findings(files));
-    found.extend(unsafe_findings(files));
-    found.extend(item_findings(files));
+    found.extend(marker_findings(files, known));
+    found.extend(unsafe_findings(files, known));
+    found.extend(item_findings(files, known));
     found
+}
+
+/// A tree that a case judges again behind each of a list of edits, one file at a time, with the readings that
+/// follow its edits: every change of a text goes through [`Edits::edit`] or [`Edits::restore`], which give the
+/// readings the file's new text, so the readings stand for the tree at each judgment.
+struct Edits {
+    files: Files,
+    known: Readings,
+}
+
+impl Edits {
+    /// `files`, with nothing read of them yet.
+    fn of(files: Files) -> Self {
+        let known = Readings::default();
+        Self { files, known }
+    }
+
+    /// Replaces the first `from` of the file `path` with `to`, which must change the text, and returns the
+    /// text the file held.
+    fn edit(&mut self, path: &str, from: &str, to: &str) -> String {
+        let text = self.files.get_mut(path).expect("a file of the tree");
+        assert!(text.contains(from), "{path}: {from}");
+        let changed = text.replacen(from, to, 1);
+        assert_ne!(&changed, text, "the plant edits {path}");
+        self.known.reads(path, &changed);
+        std::mem::replace(text, changed)
+    }
+
+    /// Puts `original` back as the text of the file `path`.
+    fn restore(&mut self, path: &str, original: String) {
+        self.known.reads(path, &original);
+        *self.files.get_mut(path).expect("a file of the tree") = original;
+    }
+
+    /// The rule's findings over the tree as its edits left it.
+    fn findings(&self) -> Vec<String> {
+        judged(&self.files, &self.known)
+    }
 }
 
 /// At the head the rule finds nothing, over a tree that holds a test and a fuzz target of the kernel crate
@@ -4168,19 +4317,17 @@ fn each_planted_opening_fails_its_own_clause() {
             r#"clause 3: Cargo.toml: workspace members ["crates/*", "tools/*"], where the guard reads ["crates/*"]"#,
         ),
     ];
-    let mut files = tree().clone();
+    let mut files = Edits::of(tree().clone());
     let mut passed = Vec::new();
     for (path, from, to, finding) in plants.into_iter().chain(marked).chain(outside) {
-        let original = files[path].clone();
-        assert!(original.contains(from), "{path}: {from}");
-        files = edited(files, path, |text| text.replacen(from, to, 1));
-        let drawn = findings(&files);
+        let original = files.edit(path, from, to);
+        let drawn = files.findings();
         if drawn != [finding] {
             passed.push(format!(
                 "{path}: {to}: drew {drawn:?}, where the row lists {finding:?}"
             ));
         }
-        files.insert(path.to_owned(), original);
+        files.restore(path, original);
     }
     assert_eq!(passed, [""; 0]);
 }
@@ -4285,12 +4432,11 @@ fn each_admitted_form_leaves_the_rule_without_a_finding() {
             "fn takes<F: Fn(&HostGate)>(_: F) {}\n\nimpl HostGate {\n",
         ),
     ];
-    let mut files = tree().clone();
+    let mut files = Edits::of(tree().clone());
     for (path, from, to) in forms {
-        let original = files[path].clone();
-        files = edited(files, path, |text| text.replacen(from, to, 1));
-        assert_eq!(findings(&files), [""; 0], "{path}: {to}");
-        files.insert(path.to_owned(), original);
+        let original = files.edit(path, from, to);
+        assert_eq!(files.findings(), [""; 0], "{path}: {to}");
+        files.restore(path, original);
     }
 }
 
