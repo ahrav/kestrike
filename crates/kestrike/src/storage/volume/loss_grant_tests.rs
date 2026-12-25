@@ -147,7 +147,7 @@ fn report_renewal(latch: ReportLatch) -> Renewal {
         "premise: {latch:?}: the first tick after the release delivers the Report"
     );
     assert!(
-        matches!(volume.authority.polled, Ok((at, ..)) if at == REPORTED)
+        matches!(volume.authority.polled, Some((at, Ok(_))) if at == REPORTED)
             && registry.borrow().gone_at_pick.is_none(),
         "premise: {latch:?}: the volume judged the periodic Report the latched tick delivered"
     );
@@ -222,7 +222,7 @@ fn unwound_report(kind: ReportKind, unwinds: bool) -> UnwoundReport {
     assert!(
         volume.authority.report.is_none()
             && (kind == ReportKind::Failed
-                || matches!(volume.authority.polled, Ok((at, ..)) if at == REPORTED))
+                || matches!(volume.authority.polled, Some((at, Ok(_))) if at == REPORTED))
             && !volume.table.recorded_loss(),
         "premise: {kind:?}, unwinds {unwinds}: the tick consumed the Report, and its poll recorded no loss"
     );
@@ -1203,7 +1203,10 @@ fn a_gate_or_a_publication_behind_a_latched_loss_is_refused() {
                 false => Gate {
                     admissions: 1,
                     outcome: MetadataOutcome::Unformatted,
-                    readiness: State::Loading,
+                    readiness: match healthy {
+                        serving::State::Withdrawn => State::Withheld,
+                        _ => State::Loading,
+                    },
                     machine: healthy,
                     basis: Some(Basis::Report),
                     latched: false,

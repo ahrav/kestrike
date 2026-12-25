@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, admitted, counted, driver, driver_for, errored, gate, held, latencies,
-    member, number, recorded, rows, text, with, workload,
+    Desk, SEED, WORKLOAD, admitted, counted, driver, driver_for, earlier, errored, gate, held,
+    latencies, member, noted, number, recorded, rows, stamp, text, with, workload,
 };
 use super::super::run::{Form, Phase, Request, Run, Stage};
 use super::super::{driven, record};
@@ -271,6 +271,7 @@ fn a_rehearsal_past_the_sample_limit_is_refused_and_at_the_limit_gives_its_one_n
             begin_us,
             end_us,
             in_flight: 1,
+            counters: None,
         })
         .to_vec(),
         requests,
@@ -286,13 +287,13 @@ fn a_rehearsal_past_the_sample_limit_is_refused_and_at_the_limit_gives_its_one_n
     };
     let run = driven(true, hits(6));
     assert_eq!(
-        lines_within(&workload(), &run, 5),
+        lines_within(&workload(), &run, None, 5),
         refused("hit-latency-p50", 6)
     );
-    let verdict = lines_within(&workload(), &run, 6).expect("a rehearsal at the limit");
+    let verdict = lines_within(&workload(), &run, None, 6).expect("a rehearsal at the limit");
     assert!(verdict.lines().is_empty(), "{}", verdict.text());
     assert_eq!(verdict.notes(), [REHEARSAL.to_owned()]);
-    let other = lines_within(&workload(), &driven(false, hits(6)), 6).expect("six hits");
+    let other = lines_within(&workload(), &driven(false, hits(6)), None, 6).expect("six hits");
     assert!(other.text().contains("hit-latency-p50"), "{}", other.text());
 
     let mut filled = hits(4);
@@ -302,7 +303,7 @@ fn a_rehearsal_past_the_sample_limit_is_refused_and_at_the_limit_gives_its_one_n
     }
     let run = driven(true, filled);
     assert_eq!(
-        lines_within(&workload(), &run, 4),
+        lines_within(&workload(), &run, None, 4),
         refused("fill-latency-p99", 5)
     );
 }
@@ -343,9 +344,7 @@ fn resaturated(lines: &[String], count: usize, spans: impl Fn(u64) -> (u64, u64)
     let place = rows(lines, "saturation");
     let cycle = workload().population_objects() as usize;
     // The phase's begin, the stamp of its opening line.
-    let opening = lines[place.start - 1].rsplit(':').next();
-    let opening = opening.map(|stamp| stamp.trim_end_matches('}'));
-    let begin: u64 = opening.expect("a stamp").parse().expect("a number");
+    let begin = stamp(&lines[place.start - 1]);
     let compared = |rows: &[String]| rows.iter().map(|line| number(line, 7)).sum::<u64>();
     let made: Vec<String> = (0..count)
         .map(|j| {
@@ -448,7 +447,7 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
 
     let serial = resaturated(&base, 125, |j| (j * 8_000, (j + 1) * 8_000));
     let (ended, record) = recorded(&desk, &serial, "serial.json");
-    assert_eq!(ended.err, [uncounted(&serial), under("1.0")]);
+    assert_eq!(noted(&ended), [uncounted(&serial), under("1.0")]);
     assert!(!ended.out.contains(hits.0), "{}", ended.out);
     assert_eq!(ended.out.lines().count(), ROWS.len() - 1, "{}", ended.out);
     let line = rate_line(&serial, fills.0, fills.1);
@@ -464,7 +463,7 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     let (ended, record) = recorded(&desk, &failed, "failed.json");
     assert_eq!(held(&record, &["in_flight_mean", hits.1]), "1.0");
     let by_size = left_out(&failed, hits.0, hits.1, "\"hit\"");
-    assert_eq!(ended.err, [uncounted(&failed), by_size]);
+    assert_eq!(noted(&ended), [uncounted(&failed), by_size]);
     let read = driven::read(text(&serial).as_bytes()).expect("the serial file reads");
     let mut early = read.run(workload().population_objects());
     let begin = early.phases[2].begin_us;
@@ -472,19 +471,20 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     for get in gets.filter(|get| get.stage == Stage::Saturation) {
         get.latency_us = get.end_us - begin;
     }
-    let verdict = lines_within(&workload(), &early, bounds::COUNT_MAX).expect("the run's lines");
-    let noted = |note: String| note.trim_start_matches("measure-pair: ").to_owned();
-    let notes = [noted(uncounted(&serial)), noted(under("1.0"))];
+    let verdict =
+        lines_within(&workload(), &early, None, bounds::COUNT_MAX).expect("the run's lines");
+    let bare = |note: String| note.trim_start_matches("measure-pair: ").to_owned();
+    let notes = [bare(uncounted(&serial)), bare(under("1.0"))];
     assert_eq!(verdict.notes(), notes);
     assert!(!verdict.text().contains(hits.0), "{}", verdict.text());
-    let record = record::text(&workload(), &early, "", None);
+    let record = record::text(&workload(), &early, "", None, None);
     let record = json::parse(&record).expect("the record is JSON");
     assert_eq!(held(&record, &["in_flight_mean", hits.1]), "1.0");
 
     let bound = resaturated(&base, 380, |j| (j / 4 * 10_000, (j / 4 + 1) * 10_000));
     let ended = desk.lines(&bound, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
-    assert_eq!(ended.err, [uncounted(&bound)]);
+    assert_eq!(noted(&ended), [uncounted(&bound)]);
     let line = rate_line(&bound, hits.0, hits.1);
     assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
     let last = rows(&bound, "saturation").end - 1;
@@ -492,11 +492,11 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     short[last] = with(&bound[last], 2, number(&bound[last], 2) - 1);
     let ended = desk.lines(&short, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
-    assert_eq!(ended.err, [uncounted(&short), under("3.799")]);
+    assert_eq!(noted(&ended), [uncounted(&short), under("3.799")]);
     assert!(!ended.out.contains(hits.0), "{}", ended.out);
     let padded = resaturated(&base, 305, |j| (j / 4 * 10_000, (j / 4 + 1) * 10_000));
     let (ended, record) = recorded(&desk, &padded, "padded.json");
-    assert_eq!(ended.err, [uncounted(&padded), under("3.05")]);
+    assert_eq!(noted(&ended), [uncounted(&padded), under("3.05")]);
     assert_eq!(held(&record, &["in_flight_mean", hits.1]), "3.05");
 
     let closing = rows(&base, "load").end;
@@ -504,7 +504,7 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     idle[closing] = counted(&base[closing], "end_us", |_| 1_000);
     let ended = desk.lines(&idle, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
-    assert_eq!(ended.err, [uncounted(&idle), under_of(fills, "2.68")]);
+    assert_eq!(noted(&ended), [uncounted(&idle), under_of(fills, "2.68")]);
     assert!(!ended.out.contains(fills.0), "{}", ended.out);
     let line = rate_line(&idle, hits.0, hits.1);
     assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
@@ -516,7 +516,7 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     let gapped = resaturated(&base, 64, turn);
     let ended = desk.lines(&gapped, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
-    assert_eq!(ended.err, [uncounted(&gapped)]);
+    assert_eq!(noted(&ended), [uncounted(&gapped)]);
     let line = rate_line(&gapped, hits.0, hits.1);
     assert!(line.contains("\"low\": 0,"), "{line}");
     assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
@@ -529,7 +529,7 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     let closing = rows(&drained, hits.1).end;
     drained[closing] = counted(&drained[closing], "end_us", |end| end + 300_000);
     let (ended, record) = recorded(&desk, &drained, "drained.json");
-    assert_eq!(ended.err, [uncounted(&drained), under("3.307")]);
+    assert_eq!(noted(&ended), [uncounted(&drained), under("3.307")]);
     assert!(!ended.out.contains(hits.0), "{}", ended.out);
     let line = rate_line(&drained, fills.0, fills.1);
     assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
@@ -538,7 +538,7 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     let turn = |j: u64| (100_000 + j / 4 * 10_000, 110_000 + j / 4 * 10_000);
     let late = resaturated(&base, 360, turn);
     let (ended, record) = recorded(&desk, &late, "late.json");
-    assert_eq!(ended.err, [uncounted(&late), under("3.6")]);
+    assert_eq!(noted(&ended), [uncounted(&late), under("3.6")]);
     assert!(!ended.out.contains(hits.0), "{}", ended.out);
     let line = rate_line(&late, fills.0, fills.1);
     assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
@@ -558,7 +558,7 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
         )
     };
     let notes = [uncounted(&five), under(hits, "3.88"), under(fills, "4.0")];
-    assert_eq!(ended.err, notes);
+    assert_eq!(noted(&ended), notes);
 }
 
 /// The line of the throughput row `name` over the rows of `phase` in `lines`: the body bytes
@@ -567,13 +567,7 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
 /// in the part its end falls in.
 fn rate_line(lines: &[String], name: &str, phase: &str) -> String {
     let place = rows(lines, phase);
-    let stamp = |line: &str| {
-        let digits = line
-            .rsplit(':')
-            .next()
-            .map(|stamp| stamp.trim_end_matches('}'));
-        digits.expect("a stamp").parse::<u128>().expect("a number")
-    };
+    let stamp = |line: &str| u128::from(stamp(line));
     let (begin, end) = (stamp(&lines[place.start - 1]), stamp(&lines[place.end]));
     let span = end - begin;
     let mut parts = [0u128; 10];
@@ -649,14 +643,14 @@ fn each_throughput_line_holds_its_phase_s_body_bytes_over_its_span() {
     let mut driver = errored(&driver, failed);
     let load = rows(&driver, "load");
     let closes = number(&driver[load.end - 1], 2);
-    driver[load.end] = format!("{{\"phase\":\"load\",\"end_us\":{closes}}}");
+    driver[load.end] = counted(&driver[load.end], "end_us", |_| closes);
     let last = place.end - 1;
     assert!(driver[last].contains("\"hit\""), "{}", driver[last]);
     let ends = number(&driver[place.start], 1) + workload().saturation_s() * 1_000_000;
     driver[last] = with(&driver[last], 2, ends);
     let ended = Desk::new().lines(&driver, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
-    assert_eq!(ended.err, [uncounted(&driver)]);
+    assert_eq!(noted(&ended), [uncounted(&driver)]);
     for (name, phase) in [
         ("hit-throughput", "saturation"),
         ("fill-throughput", "load"),
@@ -748,7 +742,7 @@ fn a_throughput_row_gives_a_note_past_its_bound_by_record_size() {
         let ended = desk.lines(&lines, &[]);
         assert_eq!(ended.code, 0, "{what}: {:?}", ended.err);
         let note = left_out(&lines, out.0, out.1, expected);
-        assert_eq!(ended.err, [uncounted(&lines), note], "{what}");
+        assert_eq!(noted(&ended), [uncounted(&lines), note], "{what}");
         assert!(!named(&ended.out, out.0), "{what}: {}", ended.out);
         let line = rate_line(&lines, stands.0, stands.1);
         assert!(printed(&ended.out, &line), "{what}: {}", ended.out);
@@ -785,6 +779,8 @@ fn first_form(lines: &[String]) -> String {
         "{{\"form\":1,\"kind\":\"io2-served\",\"seed\":{SEED},\"workload_sha256\":\"{digest}\",\
          \"run\":\"fixture\"}}"
     )];
+    // The first form's phase lines hold a stamp alone, and it holds no line of a read-back.
+    let lines = &earlier(lines);
     let closing = lines.len() - 1;
     for line in &lines[1..closing] {
         if !line.starts_with('[') {
@@ -794,8 +790,7 @@ fn first_form(lines: &[String]) -> String {
         let shared: Vec<&str> = (0..7).map(|at| member(line, at)).collect();
         first.push(format!("[{}]", shared.join(",")));
     }
-    let end = lines[closing - 1].rsplit(':').next().expect("a stamp");
-    let end = end.trim_end_matches('}');
+    let end = stamp(&lines[closing - 1]);
     for name in ["restart", "refill"] {
         first.push(format!(
             "{{\"phase\":\"{name}\",\"begin_us\":{end},\"command_us\":{end}}}"
@@ -839,14 +834,14 @@ fn each_line_is_the_line_the_first_form_s_judge_gives_the_same_rows() {
 }
 
 /// A saturation phase built by hand for the workload's concurrency of 4, from 0 to 1,050,000
-/// microseconds: three lanes of 1,000 hits each, 1,000 microseconds long and back to back,
-/// one lane of the first record size, one of the second and one of the third and the fourth
-/// in turn; and a fourth lane that holds 100 hits of the third size, a GET of the first size
-/// that missed from 100,000 to 210,000, 720 hits of the third size, and a GET of the second
-/// size that failed from 930,000, inside the second of admission, to 1,050,000, in the
-/// drain. `more` stands beside those rows, and `fewer` of the third lane's last hits are left
-/// out.
-fn held_by_two(more: &[Request], fewer: u64) -> Run {
+/// microseconds: three lanes back to back, of requests 1,000 microseconds long, one lane of
+/// 1,000 hits of the first record size, one of 1,000 hits of the second, and one of 890 hits
+/// of the third and the fourth in turn, of which `fewer` of the last are left out, with a GET
+/// of the first size behind them that missed from 890,000 to 1,000,000; and a fourth lane
+/// that holds 930 hits of the third size and a GET of the second size that failed from
+/// 930,000, inside the second of admission, to 1,050,000, in the drain. The missed GET and
+/// the failed one are in flight together from 930,000 to 1,000,000, on two lanes.
+fn held_by_two(fewer: u64) -> Run {
     let sizes = workload().object_bytes().to_vec();
     let row = |start: u64, end: u64, class: usize, outcome: Outcome| Request {
         stage: Stage::Saturation,
@@ -862,11 +857,10 @@ fn held_by_two(more: &[Request], fewer: u64) -> Run {
     };
     let hit = |at: u64, class: usize| row(1_000 * at, 1_000 * (at + 1), class, Outcome::Hit);
     let mut requests: Vec<Request> = (0..1_000).flat_map(|at| [hit(at, 0), hit(at, 1)]).collect();
-    requests.extend((0..1_000 - fewer).map(|at| hit(at, if at % 2 == 0 { 2 } else { 3 })));
-    requests.extend((0..100).chain(210..930).map(|at| hit(at, 2)));
-    requests.push(row(100_000, 210_000, 0, Outcome::Miss));
+    requests.extend((0..890 - fewer).map(|at| hit(at, if at % 2 == 0 { 2 } else { 3 })));
+    requests.extend((0..930).map(|at| hit(at, 2)));
+    requests.push(row(890_000, 1_000_000, 0, Outcome::Miss));
     requests.push(row(930_000, 1_050_000, 1, Outcome::Error));
-    requests.extend(more);
     requests.sort_by_key(|request| request.start_us);
     Run {
         form: Form::Driven {
@@ -888,6 +882,7 @@ fn held_by_two(more: &[Request], fewer: u64) -> Run {
             begin_us,
             end_us,
             in_flight: 1,
+            counters: None,
         })
         .to_vec(),
         requests,
@@ -897,8 +892,10 @@ fn held_by_two(more: &[Request], fewer: u64) -> Run {
 /// The slot time that requests of another outcome held is the sum over every such row, of
 /// each outcome, from its start to its end, the drain among it. In [`held_by_two`] a missed
 /// GET holds 110,000 microseconds and a failed one 120,000, 50,000 of them behind the second
-/// of admission. A twentieth of the phase's slot time, 4 times 1,050,000, is 210,000: each
-/// row stands under it, and so does their sum cut at the second of admission, 180,000; the
+/// of admission, and the two overlap: one or the other is in flight for 160,000. A twentieth
+/// of the phase's slot time, 4 times 1,050,000, is 210,000: each
+/// row stands under it, and so do their sum cut at the second of admission, 180,000, and the
+/// span with one of them in flight; the
 /// sum, 230,000, stands above it. So `hit-throughput` gives the note with 230,000 and no
 /// line, and the record states the share 230,000 over 4,200,000 rounded up, 0.055. One of
 /// 1,001 requests of each of the two record sizes ended otherwise, inside the bound by
@@ -906,30 +903,33 @@ fn held_by_two(more: &[Request], fewer: u64) -> Run {
 ///
 /// A phase that breaks an earlier bound as well gives that bound's note alone. With 300
 /// hits fewer the mean is 3,750,000 over 1,050,000, 3.571, under 3.8, and the note is the
-/// width's. With one more missed GET of the first record size, 2 of its 1,002 requests ended
-/// otherwise, and the note is the one by record size.
+/// width's. With the phase's first hit, one of the first record size, a miss in its place,
+/// 2 of that size's 1,001 requests ended otherwise, and the note is the one by record size;
+/// the phase holds its four requests in flight as before.
 ///
 /// The case rejects a held time that is the greatest such row's, one that counts failed
-/// requests alone, one cut at the phase's second of admission, and a row that gives the held
+/// requests alone, one cut at the phase's second of admission, one that is the span with
+/// such a request in flight, and a row that gives the held
 /// time's note beside the note of an earlier bound.
 #[test]
 fn the_held_slot_time_sums_every_row_of_another_outcome_and_yields_to_an_earlier_bound() {
     let row = ROWS[5];
     let noted = |run: &Run| -> Vec<String> {
-        let verdict = lines_within(&workload(), run, bounds::COUNT_MAX).expect("the run's lines");
+        let verdict =
+            lines_within(&workload(), run, None, bounds::COUNT_MAX).expect("the run's lines");
         assert!(!verdict.text().contains(row), "{}", verdict.text());
         let notes = verdict.notes().iter();
         let notes = notes.filter(|note| note.starts_with(&format!("{row}: ")));
         notes.cloned().collect()
     };
-    let run = held_by_two(&[], 0);
+    let run = held_by_two(0);
     let past = format!(
         "{row}: the requests of phase saturation that ended with another outcome held 230000 \
          microseconds in flight, above the 210000 that a twentieth of the phase's slot time, \
          its span times the workload file's concurrency of 4, allows"
     );
     assert_eq!(noted(&run), [past]);
-    let record = record::text(&workload(), &run, "", None);
+    let record = record::text(&workload(), &run, "", None, None);
     let record = json::parse(&record).expect("the record is JSON");
     assert_eq!(held(&record, &["held_share", "saturation"]), "0.055");
 
@@ -937,15 +937,17 @@ fn the_held_slot_time_sums_every_row_of_another_outcome_and_yields_to_an_earlier
         "{row}: phase saturation held a mean of 3.571 requests in flight, under the 3.8 that \
          the workload file's concurrency of 4 asks"
     );
-    assert_eq!(noted(&held_by_two(&[], 300)), [narrow]);
+    assert_eq!(noted(&held_by_two(300)), [narrow]);
 
-    let mut missed = run.requests[0];
-    missed.outcome = Outcome::Miss;
+    let mut missed = held_by_two(0);
+    let first = &mut missed.requests[0];
+    assert_eq!((first.bytes, first.outcome), (8_192, Outcome::Hit));
+    first.outcome = Outcome::Miss;
     let counted = format!(
-        "{row}: of the requests the phase saturation started, by record size, 8076: 0 of 500, \
-         8192: 2 of 1002, 15743: 1 of 1001, 241011: 0 of 1320 ended with another outcome, \
+        "{row}: of the requests the phase saturation started, by record size, 8076: 0 of 445, \
+         8192: 2 of 1001, 15743: 1 of 1001, 241011: 0 of 1375 ended with another outcome, \
          above one in a thousand of a record size or with none started of a record size of \
          positive weight"
     );
-    assert_eq!(noted(&held_by_two(&[missed], 0)), [counted]);
+    assert_eq!(noted(&missed), [counted]);
 }

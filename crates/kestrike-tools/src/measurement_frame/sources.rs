@@ -1,11 +1,17 @@
-//! The module checks whether a producer or a campaign anchor resolves to a declaration of a Rust or a
-//! Python file inside the checkout, and whether a ticket or a hand-off source matches the format
-//! required for its source kind. Sources that name no Python command, as the built tool makes them,
-//! start no interpreter: an anchor whose path ends in `.py` is refused there with one fixed sentence.
+//! The module checks whether a producer or a campaign anchor resolves to a declaration of a Rust
+//! file inside the checkout, and whether a ticket or a hand-off source matches the format
+//! required for its source kind. [`classed`] judges an anchor in one order and returns at the first
+//! test that fails: the path and the symbol are filled texts, the symbol has a declaration's or a
+//! variant's form, the cited path's text does not end in `.py`, the path resolves inside the
+//! repository where the caller gives no target, the resolved path's last name does not end in `.py`
+//! and is longer than `.rs` and ends in it, the file stands below the root, a producer's path names
+//! no test code, the file reads, the lister lists it, a producer's file is placed and is no test
+//! code by the lines that declare its module, and the file declares the symbol. A path that ends in
+//! `.py`, as cited or as resolved, gets one fixed sentence at its turn: the tree holds no Python
+//! source, and the check starts no interpreter to read one.
 
 use std::path::PathBuf;
 
-use super::declarations::python_declarations;
 use super::gates::{Stopped, stopped_gates};
 use super::lister::rust_declarations;
 use super::patterns::{DECLARATION, OWNER, VARIANT};
@@ -19,11 +25,19 @@ use crate::json::{Object, Value};
 use crate::paths;
 use crate::text::{Text, text};
 
+/// This item names `crate::ownership::execute_access`, so the function counts as used in every
+/// Linux build of the crate, the builds that define it, and the lints pass over the file that
+/// defines it. Nothing calls it through the item, which leaves with the function.
+#[cfg(target_os = "linux")]
+const _: fn(&std::path::Path) -> std::io::Result<()> = crate::ownership::execute_access;
+
 /// The answer [`classed`] gives for an anchor. Each member but `Production` holds the problem
 /// [`resolve`] returns for that anchor.
 ///
-/// The check judges a link by its target: by the target's path and by the target's place in its
-/// own tree. A Rust producer link is `Unplaced` when the walk finds no placement for its target, and
+/// The check judges a link's cited path by its text first: a link whose cited text ends in `.py`
+/// is refused whatever it leads to. Past that test it judges a link by its target: by the
+/// target's last name, by the target's path and by the target's place in its own tree. A Rust
+/// producer link is `Unplaced` when the walk finds no placement for its target, and
 /// `Excluded` when the target's tree places it under a test gate or holds it below a `tests`
 /// directory, though the crate that holds the link compiles each.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,7 +61,7 @@ pub enum Anchor {
     Unplaced(Text),
     /// The check could not judge the anchor: the source's read, its listing or the walk above it
     /// was refused, the anchor names no path and symbol, the path does not resolve below the
-    /// root, or the source is neither Rust nor Python.
+    /// root, or the source is no Rust file, a Python file among them.
     Refused(Text),
 }
 
@@ -61,11 +75,22 @@ impl Anchor {
 }
 
 /// `resolve` checks the `path` and `symbol` strings in `source`. It returns `Ok(Some(problem))` for
-/// an invalid anchor or `Ok(None)` where the path resolves to a Rust or a Python file below the root
-/// of `sources` that declares the symbol. With `producer` set, `resolve` rejects test files and
+/// an invalid anchor or `Ok(None)` where the path resolves to a Rust file below the root of
+/// `sources` that declares the symbol. For every `sources`, an anchor whose symbol is a declaration
+/// or an enum variant and whose cited path's bytes end in `.py`, a path that is `.py` alone among
+/// them, is invalid, with the problem `source <path> is a Python file, and this check reads Rust
+/// sources alone`, whatever the file holds and whether or not it exists: `resolve` judges the cited
+/// path by its text, ahead of a target and of any look at the file system. An anchor of such a
+/// symbol whose resolved path's last name ends in `.py`, a name that is `.py` alone among them, has
+/// the same problem. `resolve` judges a given `target` by that name first, ahead of the check of
+/// its components against the root and of any read of the file. Where the caller gives no target,
+/// `spelled_path` resolves the path first, and its problem stands for a path that does not resolve
+/// or that leads outside the repository, whatever the name it leads to; a path it resolves is
+/// judged by its last name next, ahead of any read of the file. `resolve` starts no interpreter.
+/// With `producer` set, `resolve` rejects test files and
 /// requires the Rust declaration to belong to the production build; a Rust producer is also test code
 /// where `spelled_gates` finds every line that declares its module gated out of a build without
-/// `test`. `resolve` prefixes a refusal of the lister, the Python child or `spelled_gates` with
+/// `test`. `resolve` prefixes a refusal of the lister or `spelled_gates` with
 /// `source <path>`. The root of `sources` is an absolute, resolved path, since `resolve` compares the
 /// target's components with it.
 ///
@@ -78,19 +103,17 @@ impl Anchor {
 /// `target`, `resolve` takes it as that text: the anchor's resolved path as the caller spells it.
 /// Supplied `content` holds the bytes the caller read from that file. With `content` set to `None`,
 /// `resolve` reads the file the text's bytes name and requires a regular file within the blob limit
-/// of `sources`; a text that encodes to no path is a problem of that read.
+/// of `sources`; a text that encodes to no path is a problem of that read. `resolve` judges the
+/// resolved name and then opens the file by that name, with an open that follows links, so its
+/// answer holds for a path that stays stable from the resolution to the read: the caller reads a
+/// tree that no writer changes during the call. A component or a link replaced in between is read
+/// as it then stands, under the verdict of the name judged before.
 ///
-/// Judging an anchor can start the Python command, the build of the lister and the lister through
+/// Judging an anchor can start the build of the lister and the lister through
 /// `output_within`, and Git's listing of the tracked files through `command_within`, each under the
 /// limit of `sources` and under the conditions `output_within` states: the call is each child's only
 /// waiter until the child is reaped, SIGCHLD stays at its default disposition or at a handler without
-/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns. Where `sources` names no Python
-/// command, as the sources of the built tool, `resolve` starts none: an anchor whose symbol is a
-/// declaration and whose cited path
-/// ends in `.py` is invalid there, with the problem
-/// `source <path> is a Python file, and this check reads Rust sources alone`, ahead of a target
-/// and of any look at the file system, and so is one whose resolved path ends so, ahead of the
-/// root check and of any read of the file.
+/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
 ///
 /// # Errors
 ///
@@ -98,7 +121,7 @@ impl Anchor {
 /// the suffix pass, it returns a fault where the text of `target` names the root, lies outside the
 /// root's text or holds a `..` component below it. A given `target` is the text of an absolute,
 /// resolved path, since the root check compares the leading slashes and the components of the two
-/// texts. `resolve` also propagates faults of the read, the lister, the Python child and
+/// texts. `resolve` also propagates faults of the read, the lister and
 /// `spelled_gates`.
 pub fn resolve(
     sources: &mut Sources,
@@ -141,15 +164,18 @@ pub fn classed(
             " is no declaration or enum variant"
         )));
     }
-    // Sources that name no Python command start no interpreter. A cited path that ends in `.py`
-    // is refused by its own text, ahead of a target and of any look at the file system, and a
-    // target that ends so is refused below.
-    let python_file = || {
-        let words = " is a Python file, and this check reads Rust sources alone";
-        Ok(Anchor::Refused(text!("source ", path, words)))
+    let python = || {
+        Anchor::Refused(text!(
+            "source ",
+            path,
+            " is a Python file, and this check reads Rust sources alone"
+        ))
     };
-    if sources.python().is_none() && path.as_bytes().ends_with(b".py") {
-        return python_file();
+    // A cited path whose bytes end in `.py` is refused by its own text, a path that is `.py` alone
+    // among them, ahead of a target and of any look at the file system. The resolved path is
+    // judged below, by the same test of its last name.
+    if path.as_bytes().ends_with(b".py") {
+        return Ok(python());
     }
     let (file, spelled) = match target {
         Some(target) => (target.to_os().map(PathBuf::from), target.clone()),
@@ -159,28 +185,17 @@ pub fn classed(
         },
     };
     let names: Vec<Text> = components(&spelled).collect();
-    let suffixed = |suffix: &str| {
-        names.last().is_some_and(|name| {
-            let name = name.as_bytes();
-            name.len() > suffix.len() && name.ends_with(suffix.as_bytes())
-        })
-    };
-    let python = if suffixed(".rs") {
-        false
-    } else if suffixed(".py") {
-        // The built tool's sources name no Python command, and it starts no interpreter. Only
-        // sources that a case gave a stand-in go on to the walker.
-        if sources.python().is_none() {
-            return python_file();
-        }
-        true
-    } else {
+    let last = names.last().map_or(&[][..], |name| name.as_bytes());
+    if last.ends_with(b".py") {
+        return Ok(python());
+    }
+    if !(last.len() > ".rs".len() && last.ends_with(b".rs")) {
         return Ok(Anchor::Refused(text!(
             "source ",
             path,
-            " is neither Rust nor Python, the sources this check reads"
+            " is no Rust file, and this check reads Rust sources alone"
         )));
-    };
+    }
     let root = Text::from_os(sources.root().as_os_str());
     let above: Vec<Text> = components(&root).collect();
     let rooted = |text: &Text| paths::root(text.as_bytes());
@@ -228,41 +243,32 @@ pub fn classed(
     let content = String::from_utf8_lossy(bytes);
     let named = |joint: &str, refusal: &Refusal| text!("source ", path, joint, refusal.sentence());
     let wrapped = |refusal: Refusal| match refusal.kind() {
-        Kind::Refused if python => Ok(Anchor::Refused(named(" ", &refusal))),
         Kind::Refused => Ok(Anchor::Refused(named(": ", &refusal))),
         _ => Err(refusal),
     };
-    let found = if python {
-        match python_declarations(sources, &content) {
-            Ok(declared) => declared.contains(symbol),
-            Err(refusal) => return wrapped(refusal),
-        }
-    } else {
-        let rows = match rust_declarations(sources, &content) {
-            Ok(rows) => rows,
-            Err(refusal) => return wrapped(refusal),
-        };
-        let declared = scoped(symbol.as_bytes());
-        let found = rows.iter().any(|row| {
-            (*row.kind() == "variant") == variant
-                && match declared {
-                    None => row.text() == symbol,
-                    Some(declared) => unscoped(row.text().as_bytes(), |_| true) == Some(declared),
-                }
-                && (*row.build() == "production" || !producer)
-        });
-        if producer {
-            match stopped_gates(sources, &spelled) {
-                Ok(true) => return Ok(Anchor::Excluded(tested())),
-                Ok(false) => {}
-                Err(Stopped::Absent(end)) => return Ok(Anchor::Unplaced(named(": ", &end))),
-                Err(Stopped::Undecoded(refusal) | Stopped::Other(refusal)) => {
-                    return wrapped(refusal);
-                }
+    let rows = match rust_declarations(sources, &content) {
+        Ok(rows) => rows,
+        Err(refusal) => return wrapped(refusal),
+    };
+    let declared = scoped(symbol.as_bytes());
+    let found = rows.iter().any(|row| {
+        (*row.kind() == "variant") == variant
+            && match declared {
+                None => row.text() == symbol,
+                Some(declared) => unscoped(row.text().as_bytes(), |_| true) == Some(declared),
+            }
+            && (*row.build() == "production" || !producer)
+    });
+    if producer {
+        match stopped_gates(sources, &spelled) {
+            Ok(true) => return Ok(Anchor::Excluded(tested())),
+            Ok(false) => {}
+            Err(Stopped::Absent(end)) => return Ok(Anchor::Unplaced(named(": ", &end))),
+            Err(Stopped::Undecoded(refusal) | Stopped::Other(refusal)) => {
+                return wrapped(refusal);
             }
         }
-        found
-    };
+    }
     if found {
         Ok(Anchor::Production)
     } else {
@@ -270,7 +276,7 @@ pub fn classed(
             path,
             " declares no ",
             symbol.repr(),
-            " outside docstrings and test items"
+            " outside test items"
         )))
     }
 }

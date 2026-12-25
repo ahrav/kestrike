@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use super::chaos_checks::{GAMEDAY_RUN, HOST_STOP_CASES, HOST_STOP_RUN};
 use super::push::{
-    Fixture, LIMIT, ROW_LOCK, Tool, alive, directory, finished, group_ended, process_id, signal,
-    waited,
+    Fixture, LIMIT, ROW_LOCK, Tool, alive, directory, filled, finished, group_ended, masked,
+    process_id, signal, waited,
 };
 use super::row_place::{INPUT, entries, own, real, row};
 use crate::restart::{executable, shell_token, shell_word, started_by_shell};
@@ -65,11 +65,21 @@ fn start(fx: &Fixture, top: &Path, input: &str) -> (Tool, Errors) {
 }
 
 fn start_in(fx: &Fixture, repository: &Path, top: &Path, input: &str) -> (Tool, Errors) {
+    started(fx, repository, top, input, Stdio::null())
+}
+
+fn started(
+    fx: &Fixture,
+    repository: &Path,
+    top: &Path,
+    input: &str,
+    output: impl Into<Stdio>,
+) -> (Tool, Errors) {
     let mut command = fx.tool_at(top);
     command.current_dir(repository);
     let mut child = command
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(output)
         .stderr(Stdio::piped())
         .spawn()
         .expect("the tool starts");
@@ -639,6 +649,121 @@ fn a_signal_while_the_row_s_cargo_runs_ends_its_group_and_unlocks() {
 }
 
 #[test]
+fn a_signal_while_the_row_s_cargo_runs_leaves_the_row_s_output_on_standard_output() {
+    let mut fx = Fixture::new();
+    fx.set("STUB_HOLD", "1");
+    let (held, _) = row(&fx);
+    let printed = "running 1 test\ntest host_stop::held has been running for over 60 seconds\n";
+    let head = fx.commit(&[("row-output", printed)]);
+    let tool = fx.start(&Fixture::input(&[(&head, &held)]));
+    let leader = process_id(&fx.logged(".leader"));
+    signal(tool.id(), libc::SIGTERM);
+    let run = finished(tool);
+    assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
+    assert_eq!(run.stdout, printed, "{}", run.stderr);
+    assert!(!masked(&run.stderr).contains(": N s\n"), "{}", run.stderr);
+    assert!(group_ended(leader), "the row's cargo ends");
+    assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
+    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+    assert_eq!(fx.worktrees(), 1);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+}
+
+#[test]
+fn a_row_s_bytes_outside_utf_8_stand_on_standard_output_while_its_cargo_runs() {
+    let mut fx = Fixture::new();
+    fx.set("STUB_HOLD", "1");
+    fx.set("STUB_CARGO", "101");
+    let (held, _) = row(&fx);
+    let printed = b"running 1 test\ntest host_stop::held\xff ... FAILED\n";
+    fs::write(fx.repo.join("row-output"), printed).expect("the row's output is written");
+    fx.git(&["add", "--", "row-output"]);
+    fx.git(&["commit", "-q", "-m", "change"]);
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    let (mut reader, writer) = std::io::pipe().expect("the pipe is made");
+    let input = Fixture::input(&[(&head, &held)]);
+    let (tool, errors) = started(&fx, &fx.repo, &fx.top, &input, writer);
+    let leader = process_id(&fx.logged(".leader"));
+    let mut shown = vec![0; printed.len()];
+    reader
+        .read_exact(&mut shown)
+        .expect("the row's output reaches standard output");
+    let held_on = running(leader);
+    fs::write(fx.logged(".hold"), "").expect("the stand-in cargo is released");
+    let run = finished(tool);
+    let mut rest = Vec::new();
+    reader.read_to_end(&mut rest).expect("standard output ends");
+    assert_eq!(shown, printed);
+    assert!(held_on, "the row's cargo runs while its output stands");
+    assert_eq!(rest, b"");
+    let printed = errors.whole();
+    assert_eq!(run.code, Some(1), "{printed}");
+    let failed = format!(
+        "pre-push: failed: {HOST_STOP_RUN}: selected by {INPUT}; its output is no libtest report: "
+    );
+    assert!(printed.contains(&failed), "{printed}");
+    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+    assert_eq!(fx.worktrees(), 1);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+}
+
+/// The full pipe blocks the tool from forwarding the row's output, so the tool waits with the row's
+/// `cargo` ended and unreaped while a member of that `cargo`'s group runs on. A SIGTERM in that wait
+/// ends the push with 143, sends the member the group's SIGKILL and frees the lock.
+#[test]
+fn a_signal_while_the_row_s_output_waits_for_standard_output_ends_its_group_and_unlocks() {
+    let mut fx = Fixture::new();
+    fx.set("STUB_LEAVE", "orphan");
+    let (held, _) = row(&fx);
+    let head = fx.commit(&[("row-output", "running 0 tests\n")]);
+    let (reader, writer) = std::io::pipe().expect("the pipe is made");
+    let filler = File::options()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", writer.as_raw_fd()))
+        .expect("the pipe's writing end opens again");
+    let filled = filled(&filler);
+    drop(filler);
+    let input = Fixture::input(&[(&head, &held)]);
+    let (tool, errors) = started(&fx, &fx.repo, &fx.top, &input, writer);
+    let member = process_id(&fx.logged(".left"));
+    let leader = process_id(&fx.logged(".leaders"));
+    let ended = waited(|| alive(leader) && !running(leader));
+    // SAFETY: `getpgid` takes one integer and touches no memory of the caller.
+    let inside = unsafe { libc::getpgid(member) };
+    signal(tool.id(), libc::SIGTERM);
+    let run = finished(tool);
+    let unreaped = alive(member) && !running(member);
+    let probe = opened(&fx);
+    let free = locked(&probe);
+    drop(released(probe));
+    fs::write(fx.logged(".release"), "").expect("a member that still runs is released");
+    let status = reaped(member);
+    drop(reader);
+    assert!(filled > 0, "the case fills the pipe");
+    assert!(ended, "the row's cargo ends while its output waits");
+    assert_eq!(inside, leader, "the member stands in the row's group");
+    assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", errors.text());
+    assert!(
+        status.is_some_and(
+            |status| libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL
+        ),
+        "a member of the row's group is killed with the group behind the cargo's own end: {status:?}"
+    );
+    assert!(
+        unreaped,
+        "the killed member waits for its reap when the tool has exited"
+    );
+    assert!(free, "the lock is free behind the tool's exit");
+    let printed = errors.whole();
+    assert!(!printed.contains("may still run"), "{printed}");
+    assert!(!printed.contains("failed:"), "{printed}");
+    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+    assert_eq!(fx.worktrees(), 1);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+}
+
+#[test]
 fn a_killed_push_leaves_the_lock_held_until_its_cargo_ends_and_a_second_push_waits_for_it() {
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
@@ -970,18 +1095,7 @@ fn the_tool_closes_the_lock_s_descriptor_ahead_of_the_notice() {
     drop(early);
     let id = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
     let held_open = holds(id);
-    let mut filled = 0;
-    for size in [4096, 1] {
-        let chunk = vec![0u8; size];
-        loop {
-            match (&filler).write(&chunk) {
-                Ok(count) => filled += count,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => panic!("the pipe is filled: {error}"),
-            }
-        }
-    }
+    let filled = filled(&filler);
     drop(filler);
     // SAFETY: `getpgid` takes one integer and touches no memory of the caller.
     let group = unsafe { libc::getpgid(ended) };
@@ -1035,7 +1149,14 @@ fn the_tool_closes_the_lock_s_descriptor_ahead_of_the_notice() {
         "the tool still runs while its standard error takes no write"
     );
     assert_eq!(run.code, Some(0), "{printed}");
-    assert_eq!(printed, notice(&fx, &head, group));
+    assert_eq!(
+        masked(&printed),
+        format!(
+            "pre-push: {}: {HOST_STOP_RUN}: N s\n{}",
+            &head[..12],
+            notice(&fx, &head, group)
+        )
+    );
     assert!(reaped(ended).is_some(), "the ended process is reaped");
 }
 
@@ -1110,18 +1231,7 @@ fn cleanup_line_waits(refused: bool) {
     drop(early);
     let id = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
     let held_open = holds(id);
-    let mut filled = 0;
-    for size in [4096, 1] {
-        let chunk = vec![0u8; size];
-        loop {
-            match (&filler).write(&chunk) {
-                Ok(count) => filled += count,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => panic!("the pipe is filled: {error}"),
-            }
-        }
-    }
+    let filled = filled(&filler);
     drop(filler);
     let probe = opened(&fx);
     let held_through_removal = !locked(&probe);
@@ -1378,6 +1488,11 @@ fn a_lock_name_that_holds_a_link_or_a_directory_fails_the_row_before_cargo_start
                 "pre-push: failed: {HOST_STOP_RUN}: the lock {} {state}\n",
                 path.display()
             )),
+            "{state}: {}",
+            run.stderr
+        );
+        assert!(
+            !masked(&run.stderr).contains(": N s\n"),
             "{state}: {}",
             run.stderr
         );

@@ -39,11 +39,13 @@ enum Reach {
 /// A hash pass under which the stranger key takes the resident key's word and every other key a word of its
 /// own SHA-256.
 fn one_word(name: &[u8; 32]) -> u64 {
-    let hashed = if *name == key(STRANGER) {
-        key(RESIDENT)
-    } else {
-        *name
-    };
+    shared_word(name, key(STRANGER), key(RESIDENT))
+}
+
+/// The word of `name` in a hash pass under which `stranger` takes `resident`'s word and every other key a word
+/// of its own SHA-256.
+pub(super) fn shared_word(name: &[u8; 32], stranger: [u8; 32], resident: [u8; 32]) -> u64 {
+    let hashed = if *name == stranger { resident } else { *name };
     let digest = Sha256::digest(hashed);
     u64::from_le_bytes(digest[..8].try_into().expect("eight bytes"))
 }
@@ -161,9 +163,10 @@ fn serve(reach: Reach) -> Seen {
     }
 }
 
-/// With both keys hashing to one word: the stranger key's GET ends `Missing` with no byte, counted once
-/// as a false positive and not as a defect, and the resident key's GET through the same owner then completes
-/// with the published bytes and counts nothing more.
+/// With both keys hashing to one word: the stranger key's GET ends `Missing` with no byte, counted once among
+/// the owner report's `false_positives` and not among its `defects`, and the resident key's GET through the
+/// same owner then completes with the published bytes and counts nothing more. The report entry's
+/// `read_defects` counts the stranger's GET as one failed read.
 #[test]
 fn a_get_of_a_colliding_key_ends_missing_and_the_resident_key_still_reads_its_bytes() {
     let seen = serve(Reach::OneWord);

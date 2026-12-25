@@ -19,19 +19,14 @@ pub(crate) fn environ() -> Environ {
 
 /// `isolated` builds the fixture child environment from `environ`. It drops every variable whose
 /// name starts with `GIT_`, so the starter's repository selection, configuration variables and hooks
-/// path stay out. It also removes `PYTHONEXECUTABLE` and `__PYVENV_LAUNCHER__`, which affect how
-/// Python locates the interpreter. It then bypasses the user's and the system's Git configuration,
+/// path stay out. It then bypasses the user's and the system's Git configuration,
 /// names `/dev/null` as `core.excludesFile` through Git's configuration variables, bounds
 /// repository discovery at the scratch root, gives `git init` an empty template to prevent template
 /// hooks from entering the fixture, and sets the C locale. Git reads the ignore file under
 /// `XDG_CONFIG_HOME` or `HOME` only where no configuration names an excludes file, so a Git child
 /// in this environment ignores a path by the tree's own ignore files alone.
 pub(crate) fn isolated(mut environ: Environ) -> Environ {
-    environ.retain(|(name, _)| {
-        !name.as_encoded_bytes().starts_with(b"GIT_")
-            && name != "PYTHONEXECUTABLE"
-            && name != "__PYVENV_LAUNCHER__"
-    });
+    environ.retain(|(name, _)| !name.as_encoded_bytes().starts_with(b"GIT_"));
     set(&mut environ, "GIT_CONFIG_GLOBAL", "/dev/null".into());
     set(&mut environ, "GIT_CONFIG_NOSYSTEM", "1".into());
     set(&mut environ, "GIT_CONFIG_COUNT", "1".into());
@@ -145,7 +140,10 @@ pub(crate) struct StandIns {
 }
 
 /// On each invocation, `cargo` emits one `compiler-artifact` record for `source-anchors` with `lister` as
-/// the executable, and `lister` prints a production item row for each input line `pub <keyword> <name>`.
+/// the executable, and `lister` prints a production item row for each input line `pub <keyword> <name>`
+/// whose `<name>`, the longest run of ASCII letters, digits and underscores, ends the line or
+/// precedes an ASCII byte. It runs `sed` under the C locale with `POSIXLY_CORRECT` unset, so
+/// `\x80-\xff` is the byte range 0x80 through 0xff.
 /// Both append their own name as one line to `log` as they start.
 pub(crate) fn stand_ins(directory: &Path) -> StandIns {
     let cargo = directory.join("cargo");
@@ -165,7 +163,7 @@ pub(crate) fn stand_ins(directory: &Path) -> StandIns {
     script(
         &lister,
         &format!(
-            "#!/bin/sh\necho lister >> {}\n/usr/bin/pwd -P >> {}\n/usr/bin/cat /proc/$$/environ > {}\n/usr/bin/sed -n 's/^\\(pub [a-z]* [A-Za-z]*\\).*/production\\titem\\t\\1/p'\n",
+            "#!/bin/sh\necho lister >> {}\n/usr/bin/pwd -P >> {}\n/usr/bin/cat /proc/$$/environ > {}\nunset POSIXLY_CORRECT\nLC_ALL=C /usr/bin/sed -n 's/^\\(pub [a-z]* [A-Za-z0-9_]*\\)\\([^A-Za-z0-9_\\x80-\\xff].*\\)\\?$/production\\titem\\t\\1/p'\n",
             shell_word(&log),
             shell_word(&places),
             shell_word(&lister_environ)

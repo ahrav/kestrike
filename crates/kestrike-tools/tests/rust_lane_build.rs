@@ -13,12 +13,13 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::fis_support::absent;
+use crate::locale_support::turkish;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable, shell_word};
 use crate::rust_lane::Lane;
 use crate::rust_lane::suite::{RUSTC, body, first, made};
 use crate::rust_lane::tool;
-use crate::rust_lane_deadline::{await_untracked, cut, lane_script, tracked};
+use crate::rust_lane_deadline::{PAIR, await_untracked, cut, lane_script, tracked};
 use crate::rust_lane_workflows::workflow::workflow_jobs;
 use kestrike_tools::json::{self, Text, Value};
 
@@ -1252,8 +1253,9 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
         &script,
     );
     let bound = body(&script, "peak_bound");
-    let checked = "for process in \"${UNIT_TEST_PROCESSES[@]}\"; do\n    verdict=$(bash scripts/tool.sh peak-rss check \
-                   \"$EVIDENCE/peak-rss.txt\" \"$process\" \"$LIBRARY_PEAK_MIB\")";
+    let checked = "for process in \"${UNIT_TEST_PROCESSES[@]}\"; do\n    verdict=$(bash scripts/tool.sh peak-rss own \
+                   \"$EVIDENCE/peak-rss.txt\" \"$process\" \"$LIBRARY_PEAK_MIB\" \\\n      \
+                   \"$LIBRARY_TREE_PEAK_MIB\")";
     assert!(bound.contains(checked), "{bound}");
     assert!(bound.contains("|| fail \"$verdict\""), "{bound}");
     let program = body(&script, "runner_variable");
@@ -1268,6 +1270,63 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
         "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\ntarget/tools/aarch64-unknown-linux-gnu/debug/kestrike-tools\n",
     );
     assert_eq!((ran.code, ran.stdout.as_str()), expected, "{}", ran.stderr);
+}
+
+/// The `printf` override makes the uppercase host target empty, exercising `runner_variable`'s
+/// error path.
+#[test]
+fn the_runner_variable_holds_ascii_capitals_under_a_turkish_locale_and_an_empty_name_is_refused() {
+    let lane = Lane::new();
+    executable(&lane.bin().join("rustc"), RUSTC);
+    let script = lane_script();
+    let function = format!(
+        "fail() {{ echo \"$1\" >&2; exit 1; }}\nSTABLE=1.99.0\nrunner_variable() {{{}\n}}\n",
+        body(&script, "runner_variable")
+    );
+    let emptied =
+        format!("{function}printf() {{ :; }}\nrunner_variable\necho \"reached $RUNNER\"\n");
+    let ran = lane.run(bash(&lane, &emptied));
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(1),
+            "",
+            "the host target aarch64-unknown-linux-gnu has no upper-case form in the C locale, so \
+             Cargo's runner variable has no name\n"
+        )
+    );
+    let Some(locale) = turkish(lane.dir()) else {
+        return;
+    };
+    let mut named = bash(
+        &lane,
+        &format!("{function}runner_variable\necho \"$RUNNER\"\n"),
+    );
+    named.envs(locale.iter().map(|(name, value)| (name, value)));
+    let ran = lane.run(named);
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(0),
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\n",
+            ""
+        )
+    );
+    let attributed = format!(
+        "declare -l LC_ALL\ndeclare -p LC_ALL\n{function}runner_variable\necho \"$RUNNER\"\n"
+    );
+    let mut attributed = bash(&lane, &attributed);
+    attributed.envs(locale.iter().map(|(name, value)| (name, value)));
+    let ran = lane.run(attributed);
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(0),
+            "declare -xl LC_ALL=\"tr_TR.UTF-8\"\nCARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\n",
+            ""
+        ),
+        "a lowercase attribute on LC_ALL"
+    );
 }
 
 #[test]
@@ -1290,6 +1349,10 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
     let lane = Lane::new();
     made(&lane.path("evidence"));
     let no_host = regex::escape("rustc +1.99.0 -vV names no host target\n");
+    let other = "rustc +1.99.0 -vV names a host target of another form than lowercase letters, \
+                 digits, `_` and `-`: ";
+    let two = regex::escape(&format!("{other}$'a-b\\nc-d'\n"));
+    let slash = regex::escape(&format!("{other}a/b\n"));
     let command = r#"rust-lane\.sh failed at line \d+: host=\$\(rustc "\+\$STABLE" -vV \| sed -n 's/\^host: //p'\)\n"#;
     for (case, stand_in, reason, once) in [
         (
@@ -1299,6 +1362,18 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
             true,
         ),
         ("rustc fails", "exit 1", command, false),
+        (
+            "two host lines",
+            "echo 'host: a-b'; echo 'host: c-d'",
+            two.as_str(),
+            true,
+        ),
+        (
+            "a host with a slash",
+            "echo 'host: a/b'",
+            slash.as_str(),
+            true,
+        ),
     ] {
         let rustc = lane.bin().join("rustc");
         fs::remove_file(&rustc).expect("the lane's rustc is removed");
@@ -1432,8 +1507,8 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
 }
 
 /// `owner_fixture` writes under `root` a package `kestrike-aws` with no dependency, a workspace of its own, and
-/// one binary, `kestrike-owner`, which prints `built by cargo with N variables` on standard error for the N
-/// variables of its environment and exits 2.
+/// one binary, `kestrike-owner`, which prints `built by cargo with N variables patches=` and [`PAIR`] on
+/// standard error for the N variables of its environment and exits 2.
 fn owner_fixture(root: &Path) {
     made(root);
     made(&root.join("src"));
@@ -1449,8 +1524,10 @@ fn owner_fixture(root: &Path) {
     );
     fresh(
         &root.join("src/main.rs"),
-        "fn main() {\n    eprintln!(\"built by cargo with {} variables\", std::env::vars_os().count());\n    \
-         std::process::exit(2);\n}\n",
+        &format!(
+            "fn main() {{\n    eprintln!(\"built by cargo with {{}} variables patches={{}}\", \
+             std::env::vars_os().count(), {PAIR:?});\n    std::process::exit(2);\n}}\n"
+        ),
     );
 }
 
@@ -1460,7 +1537,8 @@ fn owner_fixture(root: &Path) {
 /// stable's Cargo and a fixture package whose binary states the count of its environment's variables; the
 /// launcher is a stand-in that starts the tools' binary Cargo built for this test executable. With the
 /// host triple named as Cargo's build target, and with no target named, the probe passes on the built binary's
-/// line, which counts no variable, while a stand-in that prints another line and exits 2 stands at the host
+/// line, which counts no variable and ends with a pair of digests, while a stand-in that prints another line and
+/// exits 2 stands at the host
 /// path ahead of the start. Under the triple the stand-in keeps its bytes: Cargo wrote the binary elsewhere.
 #[test]
 fn the_lane_starts_the_owner_binary_that_cargo_built_and_no_file_left_at_the_host_path() {
@@ -1473,7 +1551,7 @@ fn the_lane_starts_the_owner_binary_that_cargo_built_and_no_file_left_at_the_hos
     };
     let script = lane_script();
     let start = first(
-        r#"\n  (step lab-line deadline 1m bash scripts/tool\.sh lane-probe 2 '' "\$lab_line" env "\$RUNNER=env -i nice -n 0" "\$\{lab\[@\]\}" run [^\n]+)\n"#,
+        r#"\n  (step lab-line deadline 1m bash scripts/tool\.sh lane-probe pair 2 '' "\$lab_line" env "\$RUNNER=env -i nice -n 0" "\$\{lab\[@\]\}" run [^\n]+)\n"#,
         body(&script, "workspace"),
     )[1]
     .to_owned();
@@ -1481,7 +1559,7 @@ fn the_lane_starts_the_owner_binary_that_cargo_built_and_no_file_left_at_the_hos
     let program = format!(
         "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}deadline() {{ shift; \"$@\"; }}\nrunner_variable\n\
          lab=(env CARGO_TARGET_DIR=\"$LAB\" CARGO_BUILD_BUILD_DIR=\"$LAB\" cargo \"+$STABLE\")\n\
-         lab_line='built by cargo with 0 variables'\nset -o noclobber\n{start}\n"
+         lab_line='built by cargo with 0 variables patches='\nset -o noclobber\n{start}\n"
     );
     let left = "#!/bin/sh\necho 'left at the host path' >&2\nexit 2\n";
     let rows = [
@@ -1536,7 +1614,7 @@ fn the_lane_starts_the_owner_binary_that_cargo_built_and_no_file_left_at_the_hos
         assert_eq!(ran.code, Some(0), "{row}: {shown}");
         assert_eq!(
             lane.read("evidence/lab-line.txt"),
-            "built by cargo with 0 variables\n",
+            format!("built by cargo with 0 variables patches={PAIR}\n"),
             "{row}: {shown}"
         );
         let kept = fs::read_to_string(&standing).unwrap_or_default() == left;

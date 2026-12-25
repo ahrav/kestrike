@@ -7,7 +7,8 @@
 //! the kernel crate's case `gates_closed_tests::the_lab_cases_assignment_is_the_one_the_test_build_signs` holds
 //! the stored bytes to it, so a change of the assignment format fails that case with the bytes to store. The
 //! cases of `init` and `reset` drive the lab module's two subcommands over a temporary host: a directory with a
-//! configuration, and a state directory with mappings.
+//! configuration, and a state directory with mappings. The last two cases hold the pair that ends the lab line
+//! to its form and to the two digests the kernel crate's `native` module states.
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
@@ -41,7 +42,7 @@ use kestrike::host::{HostGate, LabQualification};
 use kestrike::storage::portable::{ClockScale, Trust};
 use kestrike::storage::{OpenReason, ReservationLimits};
 
-use super::lab::{DONE, FAILED, Lab, REFUSED};
+use super::lab::{DONE, FAILED, Lab, REFUSED, pair};
 
 /// The host key the stored assignment's tag verifies under.
 const KEY: [u8; 32] = [0x42; 32];
@@ -556,7 +557,7 @@ fn stored(store: &Path) -> Result<Vec<String>, ErrorKind> {
 }
 
 /// The text the store gives for a watermark whose bytes are [`DAMAGED`].
-const UNREAD: &str = "soak watermark: invalid data";
+const UNREAD: &str = "soak watermark: invalid data; restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
 /// Bytes no watermark log decodes from.
 const DAMAGED: &[u8] = b"damaged";
@@ -749,12 +750,12 @@ const ARMED: &str = "armed";
 static CHILDREN: RwLock<()> = RwLock::new(());
 
 /// Held by a case from ahead of its first owner lock to its end.
-fn locking() -> RwLockReadGuard<'static, ()> {
+pub(crate) fn locking() -> RwLockReadGuard<'static, ()> {
     CHILDREN.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Held across the start of a child process alone.
-fn spawning() -> RwLockWriteGuard<'static, ()> {
+pub(crate) fn spawning() -> RwLockWriteGuard<'static, ()> {
     CHILDREN.write().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -909,7 +910,10 @@ const INSTANCE: &str = "i-0123456789abcdef0";
 /// A lab host's two directories for one case: one that holds the configuration `owner.conf` and, by its
 /// `keys` line, the key file `principals.1`, and a state directory that holds the mappings of an EBS volume
 /// bound on [`INSTANCE`]. `keys` replaces the key file's path where a row names another.
-fn lab_host(row: &str, keys: Option<&dyn Fn(&Path) -> PathBuf>) -> (PathBuf, PathBuf, PathBuf) {
+pub(crate) fn lab_host(
+    row: &str,
+    keys: Option<&dyn Fn(&Path) -> PathBuf>,
+) -> (PathBuf, PathBuf, PathBuf) {
     let (files, state) = (
         state_dir(&format!("{row}-files")),
         state_dir(&format!("{row}-state")),
@@ -957,7 +961,7 @@ fn lab_host(row: &str, keys: Option<&dyn Fn(&Path) -> PathBuf>) -> (PathBuf, Pat
 }
 
 /// Each regular file of `dirs` by path, mode and bytes, in path order, and each other entry by its path.
-fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
+pub(crate) fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
     let mut entries: Vec<_> = dirs
         .iter()
         .flat_map(|dir| std::fs::read_dir(dir).expect("the directory"))
@@ -1073,7 +1077,8 @@ fn invoked_with(
         out: &mut out,
         err: &mut err,
     };
-    let status = lab.invoked(words.iter().map(OsString::from));
+    let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+    let status = lab.invoked(&words);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("text");
     (status, text(out), text(err))
 }
@@ -1258,7 +1263,8 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
-/// word is neither word, `run` among them, is left to the binary's refusal and prints nothing.
+/// word is neither word, `run` among them, prints nothing here and is left to the binary's entry, which
+/// answers `run` through that word's own module and refuses every other.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     let _locks = locking();
@@ -1463,7 +1469,7 @@ fn init_on_a_host_whose_instance_or_boot_a_mount_covers_fails_ahead_of_the_owner
     // The read the process's own invocation gives, by the module's text.
     let module = include_str!("lab.rs");
     let invocation = module
-        .split_once("pub(crate) fn invoked() -> Option<ExitCode> {")
+        .split_once("pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {")
         .and_then(|(_, behind)| behind.split_once("\n}\n"))
         .map(|(body, _)| body)
         .expect("the process's own invocation");
@@ -1662,4 +1668,55 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
     for dir in [files, state, other_files, other_state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
+}
+
+/// Whether `text` is 64 lowercase hexadecimal digits, the form of a patch set's digest.
+fn digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The pair of the item the kernel crate's `native` module holds, the text `main` writes behind the lab
+/// line's words, states in the first place the patch set's digest that the linked install's build record
+/// states, in quotes or as `null` where the build handed none on, and in the second the digest of the patch
+/// set the build read, with no space. Each digest the item holds is 64 lowercase hexadecimal digits: a lab build whose item
+/// held another text in a digest's place fails here, where the kernel crate's own case of the item runs in
+/// the default build and holds it to no form. The expected text is put together here, member by member,
+/// from the item, so a renderer that wrote this build's own two digests otherwise than every other pair,
+/// `null` for an install's digest that equals the commit's among them, fails here on a build whose two
+/// digests are one, where the next case's two digests differ.
+#[test]
+fn the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form() {
+    let (install, commit) = kestrike::native::PATCHES;
+    assert!(digest(commit), "{commit}");
+    let install = match install {
+        Some(install) => {
+            assert!(digest(install), "{install}");
+            format!("\"{install}\"")
+        }
+        None => "null".to_owned(),
+    };
+    assert_eq!(
+        pair(kestrike::native::PATCHES),
+        ["{\"install\":", &install, ",\"commit\":\"", commit, "\"}"].concat()
+    );
+}
+
+/// With no digest of the install handed on, the pair reads `null`, with no quotes, in the install's place
+/// beside the commit's digest. The second pair holds two digests that differ: a renderer that wrote the
+/// commit's digest in both places, or the install's behind the commit's, gives the first case its expected
+/// text on a build whose two digests are one, and fails here.
+#[test]
+fn the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest() {
+    let (install, commit) = ("0f".repeat(32), "a5".repeat(32));
+    assert_eq!(
+        pair((None, &commit)),
+        format!(r#"{{"install":null,"commit":"{commit}"}}"#)
+    );
+    assert_eq!(
+        pair((Some(&install), &commit)),
+        format!(r#"{{"install":"{install}","commit":"{commit}"}}"#)
+    );
 }

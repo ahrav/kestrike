@@ -7,26 +7,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[path = "../../kestrike/src/scratch.rs"]
-#[allow(
-    dead_code,
-    reason = "this target makes its state directories under the system temporary directory with `own_dir` alone"
-)]
 mod scratch;
 
 #[path = "../../kestrike/src/bind/local_fs.rs"]
-#[allow(
-    dead_code,
-    reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
-)]
 mod local_fs;
 
 /// The refusing build's whole standard error.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store\n";
 
-/// An empty directory of this call's own under the system temporary directory, mode 0700. The call creates it
-/// under a name no other entry holds and removes nothing.
 fn state_directory() -> PathBuf {
-    scratch::own_dir(&std::env::temp_dir(), "owner-cli", 0o700)
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    scratch::own_dir(&scratch::temp_base(owner), "owner-cli", 0o700)
 }
 
 fn entries(directory: &Path) -> Vec<PathBuf> {
@@ -51,7 +43,8 @@ mod refusal {
 
     /// A default build asked to serve, to initialize or for nothing exits 2 with the refusal alone on standard
     /// error and nothing on standard output, and the empty state directory it was started in, and named, stays
-    /// empty. The two command lines a lab build answers, `init --config FILE` and `reset --config FILE`, are
+    /// empty. The three command lines a lab build answers, `init --config FILE`, `reset --config FILE` and
+    /// `run --config FILE --incarnation N --ended LABEL`, are
     /// among the invocations. The case observes the process's exit, its two streams and that directory; it
     /// reads no open the process makes. A process still running at [`DEADLINE`] is killed and fails the case.
     #[test]
@@ -59,12 +52,25 @@ mod refusal {
      {
         let state = state_directory();
         let named = state.to_str().unwrap();
-        let invocations: [&[&str]; 6] = [
+        let serving = [
+            "run",
+            "--config",
+            named,
+            "--incarnation",
+            "1",
+            "--ended",
+            "none",
+        ];
+        let invocations: [&[&str]; 10] = [
             &["owner", "run", named],
             &["owner", "init", named],
             &["init", "--config", named],
             &["reset", "--config", named],
+            &serving,
             &["run"],
+            &["--version"],
+            &["-V"],
+            &["run", "--version"],
             &[],
         ];
         for arguments in invocations {

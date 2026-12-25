@@ -1441,25 +1441,29 @@ fn a_row_off_its_intended_send_prints_no_line() {
     off_time_prints_no_line(|workload, bytes| {
         let driven = driven::read(bytes)?;
         held(workload, &driven)?;
-        lines(workload, &driven.run(workload.population_objects())).map(|verdict| verdict.text())
+        lines(workload, &driven.run(workload.population_objects()), None)
+            .map(|verdict| verdict.text())
     });
 }
 
 /// The planted mutation: the check of a steady row's intended send replaced by a constant
-/// false, so the refusal [`OFF_TIME`] never stands. The planted judgment passes over that
-/// refusal as a whole, which is the only one the moved row draws and ends the judgment at its
-/// row; the rows behind it are the fixture's own. It prints the seven lines, and the assertion
-/// of [`off_time_prints_no_line`] fails on them with their count.
+/// false, so the refusal [`OFF_TIME`] never stands. The planted judgment first requires that
+/// refusal of the moved row, by its whole text, and then passes over it; it is the only one
+/// the moved row draws and ends the judgment at its row, and the rows behind it are the
+/// fixture's own. It prints the seven lines, and the assertion of [`off_time_prints_no_line`]
+/// fails on them with their count.
 #[test]
 #[should_panic(expected = "a row off its intended send printed lines: 7 of MEASURE")]
 fn negative_control_an_intended_send_left_unchecked_prints_lines() {
     off_time_prints_no_line(|workload, bytes| {
         let driven = driven::read(bytes)?;
-        match held(workload, &driven) {
-            Err(refusal) if refusal.ends_with(OFF_TIME) => {}
-            held => held?,
-        }
-        lines(workload, &driven.run(workload.population_objects())).map(|verdict| verdict.text())
+        assert_eq!(
+            held(workload, &driven),
+            Err(format!("line {}: {OFF_TIME}", late_hit(&driver()) + 1)),
+            "premise: the judgment refuses the moved row and no other"
+        );
+        lines(workload, &driven.run(workload.population_objects()), None)
+            .map(|verdict| verdict.text())
     });
 }
 

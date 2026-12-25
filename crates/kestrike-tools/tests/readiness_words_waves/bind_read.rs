@@ -1490,3 +1490,115 @@ fn the_bind_read_prints_a_live_process_whose_ring_holds_a_file_registered() {
         .collect();
     assert_eq!(listed.len(), 1, "{listed:?}");
 }
+
+/// In a repository of SHA-1 objects, `git hash-object --stdin` prints [`BLOB_A`], [`BLOB_C`] and
+/// [`BLOB_B`] for `a`, `c` and `b` with a line feed each.
+const BLOB_A: &str = "78981922613b2afb6025042ff6bd878ac1994e85";
+const BLOB_C: &str = "f2ad6c76f0115a6ba5b00456a849810e7ec0af20";
+const BLOB_B: &str = "61780798228d17af2d34fce4cfbdf35556832472";
+
+#[test]
+fn the_bind_runbook_s_blob_read_holds_the_script_to_the_stored_commit_of_the_revision_it_is_given()
+{
+    let runbook = read("docs/runbooks/failover/RB-bind-volume.md");
+    let lookup = "rev-parse --verify <revision>:scripts/bind-holders.sh";
+    assert_eq!(runbook.matches(lookup).count(), 1, "{lookup}");
+    let at = runbook.find(lookup).unwrap();
+    let from = runbook[..at].rfind('`').unwrap() + 1;
+    let to = at + runbook[at..].find('`').unwrap();
+    let action = &runbook[from..to];
+    assert!(
+        !action.contains('\n') && action.ends_with("\\;"),
+        "{action}"
+    );
+
+    let tree = Tree::new();
+    let root = tree.path().to_str().unwrap().to_owned();
+    let variables = [
+        ("HOME", root.as_str()),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ];
+    let git = |words: &str| {
+        let author = "-c user.name=case -c user.email=case@example.invalid";
+        let quiet = crate::git_support::UNMAINTAINED.join(" ");
+        let ran = shell(&format!("git {quiet} {author} {words}"), &[], &variables);
+        assert_eq!(ran.code, Some(0), "git {words}: {}", ran.err);
+        ran.out.trim().to_owned()
+    };
+    let placed = |checkout: &str, script: &str| {
+        fs::create_dir_all(format!("{checkout}/scripts")).unwrap();
+        fs::write(format!("{checkout}/{SCRIPT}"), format!("{script}\n")).unwrap();
+    };
+    let origin = format!("{root}/origin");
+    git(&format!("init -q {origin}"));
+    let commit = |script: &str| {
+        placed(&origin, script);
+        git(&format!("-C {origin} add {SCRIPT}"));
+        git(&format!("-C {origin} commit -q -m {script}"));
+        git(&format!("-C {origin} rev-parse HEAD"))
+    };
+    let (first, second, head) = (commit("a"), commit("c"), commit("b"));
+    git(&format!("-C {origin} replace {first} {second}"));
+    let blob_read = |checkout: &str, revision: &str| {
+        let text = action
+            .replace("{bind_checkout}", checkout)
+            .replace("<revision>", revision);
+        let ran = shell(&text, &[], &variables);
+        (ran.out, ran.err)
+    };
+    for (script, revision, lines) in [
+        ("b", "HEAD", [BLOB_B, BLOB_B]),
+        ("b", head.as_str(), [BLOB_B, BLOB_B]),
+        ("b", first.as_str(), [BLOB_A, BLOB_B]),
+        ("a", first.as_str(), [BLOB_A, BLOB_A]),
+        ("a", "HEAD", [BLOB_B, BLOB_A]),
+        ("c", second.as_str(), [BLOB_C, BLOB_C]),
+        ("c", first.as_str(), [BLOB_A, BLOB_C]),
+    ] {
+        placed(&origin, script);
+        let (out, err) = blob_read(&origin, revision);
+        let expected = format!("{}\n{}\n", lines[0], lines[1]);
+        assert_eq!(
+            (out, err),
+            (expected, String::new()),
+            "script {script}, revision {revision}"
+        );
+    }
+    placed(&origin, "b");
+    let (out, err) = blob_read(&origin, &"1".repeat(40));
+    assert_eq!(
+        out,
+        format!("{BLOB_B}\n"),
+        "a revision the repository lacks"
+    );
+    assert!(!err.is_empty(), "a revision the repository lacks");
+
+    git(&format!("-C {origin} config uploadpack.allowFilter true"));
+    let partial = format!("{root}/partial");
+    git(&format!(
+        "clone -q --no-checkout --filter=tree:0 file://{origin} {partial}"
+    ));
+    let stored = shell(
+        &format!("GIT_NO_LAZY_FETCH=1 git -C {partial} cat-file -e {head}^{{tree}}"),
+        &[],
+        &variables,
+    );
+    assert_ne!(
+        stored.code,
+        Some(0),
+        "premise: the partial clone holds no tree of its head"
+    );
+    placed(&partial, "b");
+    let objects = || {
+        let listing = format!("find {partial}/.git/objects -type f | LC_ALL=C sort");
+        let ran = shell(&listing, &[], &[]);
+        assert_eq!(ran.code, Some(0), "{}", ran.err);
+        ran.out
+    };
+    let before = objects();
+    let (out, err) = blob_read(&partial, &head);
+    assert_eq!(out, format!("{BLOB_B}\n"), "a partial clone: {err}");
+    assert!(!err.is_empty(), "a partial clone");
+    assert_eq!(objects(), before, "the lookup fetched no object");
+}

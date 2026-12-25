@@ -1767,7 +1767,8 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// package with `-p`; the flags deny warnings and carry `lse` on
 /// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
-/// functions of the binary's lab cases in their file's order. The script's text holds the cfg's name once, in
+/// functions of the binary's lab cases and, behind them, of the cases of its word `run`, each file's in its
+/// order: a case of either file that the list lacks fails here. The script's text holds the cfg's name once, in
 /// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
 /// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and
 /// `the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds` holds it.
@@ -1846,12 +1847,20 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
         .as_str()
         .split_whitespace()
         .collect();
-    let cases = read("crates/kestrike-aws/src/bin/kestrike-owner/lab_tests.rs");
-    let declared: Vec<String> = find_all(&format!(r"(?m)^#\[test\]\nfn ({WORD}+)\("), &cases)
-        .into_iter()
-        .map(|case| format!("lab_tests::{case}"))
-        .collect();
-    assert!(!declared.is_empty(), "{cases}");
+    let owner = "crates/kestrike-aws/src/bin/kestrike-owner";
+    let declared: Vec<String> = [
+        ("lab_tests", "lab_tests.rs"),
+        ("run::tests", "run/tests.rs"),
+    ]
+    .into_iter()
+    .flat_map(|(module, file)| {
+        let cases = read(&format!("{owner}/{file}"));
+        let declared = find_all(&format!(r"(?m)^#\[test\]\nfn ({WORD}+)\("), &cases);
+        assert!(!declared.is_empty(), "{cases}");
+        let named = declared.iter().map(|case| format!("{module}::{case}"));
+        named.collect::<Vec<String>>()
+    })
+    .collect();
     assert_eq!(listed, declared);
     // Each entry of LAB_DOC_CASES names a source and the module path of an item of it, and requires as many
     // passing lines as that source holds `compile_fail` blocks.
@@ -1892,21 +1901,27 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// binary under the step's environment, through `step` under `noclobber` behind a removal of the log's name, and
 /// has Cargo start it under that environment through a target runner
 /// that empties the program's environment, with no argument, and requires exit status 2 and the lab line as the
-/// first line of its standard error. It then runs three builds of the owner binary's package: with the marker
+/// first line of its standard error: the line's words, which end with ` patches=`, and behind them a pair of
+/// digests, which the tool holds to its form behind the word `pair`, so the lane's text states no digest.
+/// It then runs three builds of the owner binary's package: with the marker
 /// unset and the step's flags in `RUSTFLAGS`, with the marker unset and those flags in
 /// `CARGO_ENCODED_RUSTFLAGS`, and with the marker empty, and requires of each Cargo's status for a failed build
 /// and its own error line as the first error the build states. The start and the three builds each run as the
 /// command of the tool `lane-probe`, through `step` under a deadline and under `noclobber` behind a removal of
 /// the log's name: the lane gives the tool the status, the prefix a line starts with (none for the start, `error`
 /// for a build) and the line, and the tool's cases hold what it does with them. Every Cargo command names the
-/// one package and the step's directory. The lab line and the
+/// one package and the step's directory. The lab line's words and the
 /// guard's message the lane expects are the ones the sources hold: the lane takes the cfg's name from the
-/// step's flags and the marker's name from the step's marker, and with those names its two texts are the owner
-/// binary's lab line and the message the gate's file holds for `env!` and for the assertion, inside the guard's
-/// item. The owner binary's file holds one `main` and one lab line, and its `main`, the file's last item, is the
-/// write of the lab line under the lab cfg and the default build's two statements behind it, by its text.
-/// Between that write and those two statements `main` holds, under the lab cfg, the call of the lab module's
-/// `invoked`, which answers `init` and `reset`, and the literal below holds those four lines as well.
+/// step's flags and the marker's name from the step's marker, and with those names its two texts are the words
+/// of the owner binary's lab line and the message the gate's file holds for `env!` and for the assertion,
+/// inside the guard's item.
+/// The owner binary's file holds one `main`, its last item, and one lab line. Under the lab cfg `main` calls its
+/// `answered` with the process's words, ahead of the default build's two statements, and the literal below
+/// holds `main` whole. `answered`, which answers the three lab words `init`, `reset` and `run`, opens with the
+/// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
+/// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
+/// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
+/// fails here, and so does one that writes the line ahead of the signals' setting.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -1921,12 +1936,12 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "  set +o noclobber\n",
         "  lab_cfg=${lab_flags#--cfg }\n",
         "  lab_cfg=${lab_cfg%% *}\n",
-        "  lab_line=\"kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact\"\n",
+        "  lab_line=\"kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact patches=\"\n",
         "  lab_guard=\"kestrike lab guard: the cfg $lab_cfg reached this build with no setter named in ${lab_marker%%=*}\"\n",
         "  lab_encoded=${lab_flags// /$'\\037'}\n",
         "  set -o noclobber\n",
         "  rm -f -- \"$EVIDENCE/lab-line.txt\" 2> /dev/null || true\n",
-        "  step lab-line deadline Nm bash scripts/tool.sh lane-probe 2 '' \"$lab_line\" env \"$RUNNER=env -i nice -n 0\" \"${lab[@]}\" run --quiet --locked -p kestrike-aws --bin kestrike-owner\n",
+        "  step lab-line deadline Nm bash scripts/tool.sh lane-probe pair 2 '' \"$lab_line\" env \"$RUNNER=env -i nice -n 0\" \"${lab[@]}\" run --quiet --locked -p kestrike-aws --bin kestrike-owner\n",
         "  rm -f -- \"$EVIDENCE/lab-refused-flags.txt\" 2> /dev/null || true\n",
         "  step lab-refused-flags deadline Nm bash scripts/tool.sh lane-probe 101 error \"error: $lab_guard\" env -u \"${lab_marker%%=*}\" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
         "  rm -f -- \"$EVIDENCE/lab-refused-encoded.txt\" 2> /dev/null || true\n",
@@ -1954,13 +1969,19 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         )),
         "{line}"
     );
+    let first = concat!(
+        "fn answered(words: &[std::ffi::OsString]) -> Option<u8> {\n",
+        "    let signals = kestrike::native::ignore_write_signals();\n",
+        "    let _ = std::io::stderr()\n",
+        "        .lock()\n",
+        "        .write_all(format!(\"{LAB}{}\\n\", lab::pair(kestrike::native::PATCHES)).as_bytes());\n",
+    );
+    assert!(main.contains(first), "{main}");
     let whole = concat!(
         "fn main() -> ExitCode {\n",
         "    #[cfg(kestrike_lab)]\n",
-        "    let _ = writeln!(std::io::stderr().lock(), \"{LAB}\");\n",
-        "    #[cfg(kestrike_lab)]\n",
-        "    if let Some(status) = lab::invoked() {\n",
-        "        return status;\n",
+        "    if let Some(status) = answered(&std::env::args_os().skip(1).collect::<Vec<_>>()) {\n",
+        "        return ExitCode::from(status);\n",
         "    }\n",
         "    let _ = writeln!(std::io::stderr().lock(), \"{REFUSAL}\");\n",
         "    ExitCode::from(2)\n",
@@ -1970,9 +1991,10 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
     assert_eq!(
         (
             main.matches("fn main(").count(),
-            main.matches("const LAB").count()
+            main.matches("const LAB").count(),
+            main.matches("{LAB}").count()
         ),
-        (1, 1),
+        (1, 1, 1),
         "{main}"
     );
     let message = named(&matched(r#"\n  lab_guard="([^"\n]+)"\n"#, case)[1]);

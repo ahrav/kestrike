@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use super::command::{self, dried, dry, plan};
 use super::readers_tests::{PLAN, edited};
 use super::support_tests::{Case, Change, Rig, WORKLOAD, tape_text, written};
-use super::{Admission, Client, Decided, Decision, StandIn};
+use super::{Admission, Client, Decided, Decision, StandIn, TURN_US};
 use crate::measure::sha256;
 use crate::paths::tests::Scratch;
 
@@ -24,7 +24,12 @@ use crate::paths::tests::Scratch;
 /// lowercase hexadecimal digits, and a line feed. A run that the driver stopped gives no line,
 /// at exit 1, with the file left as the driver wrote it: a hit that differs from its key's
 /// content stops the run at its failed line, and a line printed there would name a file that
-/// holds no closing line. A samples path that names an entry gives no line either, at exit 2.
+/// holds no closing line. A header that the driver's writer refuses, one member's name of
+/// 65,536 bytes carrying the line past that many, stops the run the same way ahead of the
+/// file's first byte, with the writer's sentence behind the words of a samples file that is
+/// not written whole: the file stands and holds no byte, so the run does not end at exit 2,
+/// which states that no file was created. A samples path that names an entry gives no line
+/// either, at exit 2.
 #[test]
 fn a_dry_run_gives_the_digest_line_behind_a_closed_file_and_none_behind_a_stopped_run() {
     let scratch = Scratch::new("measure-drive-digest");
@@ -66,6 +71,20 @@ fn a_dry_run_gives_the_digest_line_behind_a_closed_file_and_none_behind_a_stoppe
         reason.starts_with("the client broke its interface"),
         "{reason}"
     );
+    // A header past the writer's bound of a line of the client's names stops the run ahead
+    // of the file's first byte.
+    let mut rig = Rig::default();
+    rig.member = Some("m".repeat(65_536));
+    let refused = scratch.0.join("refused.jsonl");
+    let (status, reason) = dried(&mut rig, &case.tape, &refused).expect_err("the run stops");
+    assert_eq!(status, 1, "{reason}");
+    let unwritten = "the samples file is not written whole: the header holds ";
+    let bound = " bytes, and a line that holds the client's names holds at most 65536";
+    assert!(
+        reason.starts_with(unwritten) && reason.ends_with(bound),
+        "{reason}"
+    );
+    assert_eq!(fs::read(&refused).expect("the file stands"), b"");
 
     let (status, reason) =
         dried(&mut StandIn::default(), &case.tape, &closed).expect_err("the entry stands");
@@ -512,12 +531,42 @@ fn a_dry_run_on_a_plan_and_a_tape_of_kind_io2_closes_and_a_second_run_writes_the
         "load\",\"end_us\"",
         "steady\",\"begin_us\"",
         "steady\",\"end_us\"",
+        "read_back\",\"begin_us\"",
+        "read_back\",\"end_us\"",
         "saturation\",\"begin_us\"",
         "saturation\",\"end_us\"",
     ];
     assert_eq!(phases, expected);
+    // The stand-in reads no port and keeps no counter: each of the eight lines states the six
+    // counts as missing and no counter of the client's own, and never a 0 in a count's place.
+    // The driver's thread turns the stand-in's poll, so each line states the driver's count of
+    // its turns there, which is the line's stamp in turns: the stand-in's clock reads 0 at its
+    // start and steps by one turn's length in each call of its poll and in no other.
+    let none = ",\"counters\":[null,null,null,null,null,null],\"handle_counters\":{},";
+    let bounds: Vec<&&str> = lines
+        .iter()
+        .filter(|line| line.starts_with("{\"phase\":"))
+        .collect();
+    assert_eq!(bounds.len(), 8);
+    for line in bounds {
+        let (stamp, counted) = line.split_once(none).expect("the counters of no client");
+        let (_, stamp) = stamp.rsplit_once(':').expect("a stamp");
+        let stamp: u64 = stamp.parse().expect("a whole number");
+        assert_eq!(stamp % TURN_US, 0, "{line}");
+        let turns = format!("\"poll_turns\":{}}}", stamp / TURN_US);
+        assert_eq!(counted, turns, "{line}");
+    }
+    // The read-back's two lines stand next to each other, with no row between them.
+    let opens = |line: &&str| line.starts_with("{\"phase\":\"read_back\",\"begin_us\":");
+    let opened = lines.iter().position(opens).expect("the pair");
+    let closing = "{\"phase\":\"read_back\",\"end_us\":";
+    assert!(
+        lines[opened + 1].starts_with(closing),
+        "{}",
+        lines[opened + 1]
+    );
     let rows = lines.iter().filter(|line| line.starts_with('[')).count();
-    assert_eq!(rows + 8, lines.len(), "every other line is a row");
+    assert_eq!(rows + 10, lines.len(), "every other line is a row");
     let last = lines.last().expect("a last line");
     assert!(last.starts_with("{\"closed\":{\"hits\":"), "{last}");
     // A samples path that names an entry is refused as an input fault, and the entry stays.

@@ -67,7 +67,7 @@ mod client_tests;
 #[cfg(test)]
 mod data_hash_tests;
 #[cfg(test)]
-mod ena_hardware_tests;
+pub(crate) mod ena_hardware_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
@@ -337,6 +337,8 @@ mod put_at_get_row_tests;
 #[cfg(test)]
 mod put_attempt_serials_tests;
 #[cfg(test)]
+mod put_buffer_wait_tests;
+#[cfg(test)]
 mod put_command_quota_tests;
 #[cfg(test)]
 mod put_conflict_tests;
@@ -538,6 +540,7 @@ pub use memory::{
 pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,
 };
+pub(crate) use owner::INVALIDATIONS;
 pub use owner::{
     Blockers, Bundle, DrainStage, DropReason, Handoff, Keys, Owner, OwnerCharges, OwnerConfig,
     OwnerError, OwnerRekeyError, OwnerReport, POLL_GAP_BUCKETS, Refused, RetainedCensus, Shutdown,

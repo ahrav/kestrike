@@ -143,7 +143,9 @@ fn entries(directory: &Path) -> Vec<OsString> {
 }
 
 fn record_head(machine: &str, digest: &str) -> String {
-    format!("Target: {machine}-unknown-linux-gnu. {FLAGS}\nHeader digest: {digest}\nOutput: o\n")
+    format!(
+        "Target: {machine}-unknown-linux-gnu. {FLAGS}\nHeader digest: {digest}\nOutput: 0123456789abcdef\n"
+    )
 }
 
 fn stub_record(krate: &Path, machine: &str) -> PathBuf {
@@ -343,8 +345,9 @@ const PATCH_SET: [(&str, &str); 2] = [
 /// `bash scripts/rust-lane.sh preflight` there with `STUB_EXIT=0` under [`PREFLIGHT`]. The root
 /// holds a copy of the checkout's lane script, links to the checkout's test inventory,
 /// `scripts/tool.sh` and install
-/// script, the output `o`, `native/patches/`, and one install record `stub`: the target line of
-/// `machine` with [`FLAGS`], the `Header digest:` line, `Output: o`, then `lineage`. Where
+/// script, one output directory, `native/patches/`, and one install record `stub`: the target
+/// line of `machine` with [`FLAGS`], the `Header digest:` line, the `Output:` line of that
+/// directory's name, then `lineage`. Where
 /// `patches` is `Some`, `native/patches/` holds each of its files by name and text, as
 /// `0001-fix.patch` and `0002-fix.patch` of [`PATCH_SET`]; otherwise it is a link to the
 /// checkout's `crates/spdk-sys/native/patches`. The lane's `GITHUB_OUTPUT` names
@@ -389,7 +392,7 @@ fn preflight_under(
         linked(&top().join(PATCHES), &native.join("patches"));
     }
     let generated = root.join("crates/spdk-sys/src/generated");
-    made(&generated.join("outputs/o"));
+    made(&generated.join("outputs/0123456789abcdef"));
     made(&generated.join("installs"));
     let record = generated.join("installs/stub");
     let head = record_head(machine, &"1".repeat(64));
@@ -1119,7 +1122,9 @@ fn patch_set(krate: &Path, patches: &[(&str, String)]) {
 fn host_git(lane: &Lane, git: &Path, tree: &Path, words: &[&OsStr]) -> Run {
     let mut command = lane.command(git);
     let identity = ["user.name=case", "user.email=case@example.invalid"];
-    command.arg("-C").arg(tree);
+    crate::git_support::unmaintained(&mut command)
+        .arg("-C")
+        .arg(tree);
     for setting in identity.into_iter().chain(["advice.addEmbeddedRepo=false"]) {
         command.arg("-c").arg(setting);
     }
@@ -2156,7 +2161,9 @@ impl Recorder {
     }
 
     fn generated(&self) -> Vec<OsString> {
-        entries(&self.krate.join("src/generated"))
+        let mut names = entries(&self.krate.join("src/generated"));
+        names.sort();
+        names
     }
 }
 
@@ -2298,7 +2305,7 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     );
     assert_eq!(
         recorder.generated(),
-        [OsString::from("installs")],
+        [OsString::from("installs"), OsString::from("lock")],
         "record left its temporary file"
     );
     let step = recorder.run(None);
@@ -2355,7 +2362,7 @@ fn record_refuses_a_record_that_holds_a_field_behind_a_carriage_return() {
     for ahead in ["Note: n", "Source: SPDK old DPDK old", "Patches: old"] {
         let kept = format!("{}{ahead}\r{}", recorder.head, Recorder::gone());
         written(&recorder.record, kept);
-        recorder.refused_keeping("field behind a carriage return, where its readers start a line");
+        recorder.refused_keeping("is no install record: a record holds one `Output: ` line");
     }
 }
 
@@ -2402,7 +2409,7 @@ fn record_leaves_the_record_as_it_stood_behind_a_copy_that_fails_midway() {
     );
     assert_eq!(
         recorder.generated(),
-        [OsString::from("installs")],
+        [OsString::from("installs"), OsString::from("lock")],
         "the failed write left a file"
     );
 }
@@ -2878,6 +2885,8 @@ fn measure_lists_every_archive_once_in_byte_order_with_its_digest() {
         .map(|name| format!("{}  {name}\n", digest[name]))
         .collect();
     assert_eq!(lane.read("native-archives.txt"), listing);
+    let rows: String = expected.iter().map(|row| format!("{row}\n")).collect();
+    assert_eq!(lane.read("native-archive-rows.txt"), rows);
     let configured = "#define SPDK_CONFIG_ARCH stub\n#define RTE_MACHINE stub\n";
     assert_eq!(lane.read("native-configure.txt"), configured);
     let configure = hexdigest(configured.as_bytes());
@@ -2887,6 +2896,71 @@ fn measure_lists_every_archive_once_in_byte_order_with_its_digest() {
     let lines = step.stdout.lines();
     let configures = lines.filter(|line| line.starts_with("Configure: ")).count();
     assert_eq!(configures, 1, "{}", step.stdout);
+}
+
+#[test]
+fn measure_replaces_a_link_at_the_rows_name_and_keeps_the_bytes_of_its_target() {
+    use std::os::unix::fs::MetadataExt;
+    let lane = Lane::new();
+    let install = lane.path("install");
+    stand_in_install(&lane, &install, &[ARCHIVES[0], ARCHIVES[1], "libisal.a"]);
+    let script = top().join(INSTALL);
+    let (rows, kept) = (lane.path("native-archive-rows.txt"), lane.path("kept.txt"));
+    for hard in [false, true] {
+        written(&kept, "kept\n");
+        if hard {
+            fs::hard_link(&kept, &rows).unwrap_or_else(|error| panic!("{error}"));
+        } else {
+            linked(&kept, &rows);
+        }
+        let printed = lineage_of(&lane, &install, &script);
+        assert_eq!(read(&kept), "kept\n", "hard link: {hard}");
+        let status = fs::symlink_metadata(&rows).unwrap_or_else(|error| panic!("{error}"));
+        assert!(status.file_type().is_file(), "hard link: {hard}");
+        assert_eq!(status.nlink(), 1, "hard link: {hard}");
+        let recorded = read(&rows);
+        assert!(recorded.starts_with("Archive: "), "{recorded}");
+        assert!(printed.ends_with(&recorded), "{printed}");
+        let mut names: Vec<_> = entries(lane.dir())
+            .into_iter()
+            .filter(|name| name.to_string_lossy().starts_with("native-archive-rows."))
+            .collect();
+        names.sort();
+        assert_eq!(names, [OsString::from("native-archive-rows.txt")]);
+        fs::remove_file(&rows).unwrap_or_else(|error| panic!("{error}"));
+        fs::remove_file(&kept).unwrap_or_else(|error| panic!("{error}"));
+    }
+}
+
+/// `measure` writes each `Archive` row it prints to `native-archive-rows.txt`, in the printed order.
+/// Each row ends with a line feed. A rebuilt `libisal.a` changes the file's SHA-256, and
+/// `native-archives.txt`, which lists the `libspdk_` and `librte_` archives, keeps its bytes.
+#[test]
+fn a_rebuilt_isa_l_archive_changes_the_digest_of_the_archive_rows_measure_records() {
+    let lane = Lane::new();
+    let install = lane.path("install");
+    stand_in_install(&lane, &install, &[ARCHIVES[0], ARCHIVES[1], "libisal.a"]);
+    let script = top().join(INSTALL);
+    let lib = install.join("lib");
+    let recorded = |row: &str| {
+        let printed = lineage_of(&lane, &install, &script);
+        let rows: String = ["libisal.a", ARCHIVES[1], ARCHIVES[0]]
+            .iter()
+            .map(|name| {
+                let sum = hexdigest(&bytes(&lib.join(name)));
+                format!("Archive: {sum}  {name}\n")
+            })
+            .collect();
+        assert_eq!(lane.read("native-archive-rows.txt"), rows, "{row}");
+        assert!(printed.ends_with(&rows), "{row}: {printed}");
+        let listing = hexdigest(&bytes(&lane.path("native-archives.txt")));
+        (hexdigest(rows.as_bytes()), listing)
+    };
+    let (rows, listing) = recorded("as built");
+    rebuilt(&lane, &lib.join("libisal.a"));
+    let (changed, kept) = recorded("a rebuilt libisal.a");
+    assert_ne!(changed, rows, "the rebuilt libisal.a hashes as the first");
+    assert_eq!(kept, listing, "native-archives.txt lists libisal.a");
 }
 
 /// `measure` prints `Build inputs:` with the SHA-256 of the file's bytes where each configure
@@ -3191,7 +3265,7 @@ fn digest(lane: &Lane, krate: &Path, prefixes: Option<[&str; 2]>, install: &Path
 fn relocatable_head(machine: &str, root: &str, digest: &str) -> String {
     format!(
         "Target: {machine}-unknown-linux-gnu. Flags: -I{root} {RELOCATABLE_FLAGS} -Inative\n\
-         Header digest: {digest}\nOutput: o\n"
+         Header digest: {digest}\nOutput: 0123456789abcdef\n"
     )
 }
 
@@ -3872,7 +3946,7 @@ fn a_flag_that_holds_a_no_break_space_stays_one_word_for_record() {
     };
     let against = |flag: &str| {
         let head = format!(
-            "{}\nHeader digest: {}\nOutput: o\n",
+            "{}\nHeader digest: {}\nOutput: 0123456789abcdef\n",
             with(&first, flag),
             pair.digest
         );
@@ -3916,7 +3990,7 @@ fn a_record_line_of_several_include_roots_gives_its_first_to_record() {
         let against = |digest: &str| {
             let head = format!(
                 "Target: {machine}-unknown-linux-gnu. Flags: -I{root} {RELOCATABLE_FLAGS} -I/b/include -Inative\n\
-                 Header digest: {digest}\nOutput: o\n"
+                 Header digest: {digest}\nOutput: 0123456789abcdef\n"
             );
             written(&pair.record, head);
             let mut command = record_command(&lane, &pair.krate, &pair.second);

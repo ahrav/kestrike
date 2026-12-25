@@ -14,7 +14,9 @@
 //!
 //! The namespace cases run each in a fresh child of the test executable
 //! under `unshare --user --map-root-user --net --mount`, with its own
-//! sysfs mounted, over dummy and veth interfaces. A case captures the ENI's
+//! sysfs mounted and a file system of its own at `/run`, where a replay's
+//! route-step lock lies, over dummy and veth interfaces. A case captures
+//! the ENI's
 //! state with [`Host::net_state`] and the system kernel, recreates the
 //! device as a driver rebind does, with the same MAC, default state and
 //! possibly another name, replays the record with
@@ -41,6 +43,7 @@
 //! completed namespace child separately from its own libtest result.
 
 use std::cell::Cell;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -926,7 +929,7 @@ fn the_guest_campaign_requires_each_namespace_tool() {
                 fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
-        let outcome = ExactChild::spawn(id, &[("PATH", &path)])
+        let outcome = ExactChild::spawn(id, &[("PATH", OsStr::new(&path))])
             .unwrap()
             .finish(Instant::now() + SCRIPTED);
         assert!(
@@ -956,9 +959,14 @@ fn passed(id: &str) -> String {
 /// The child mounts its sysfs under `base`, which it reads from [`NAMESPACE_BASE`].
 fn spawn_namespace(id: &str, deadline: Duration, base: &Path) {
     let handed = encode_base(base);
-    let outcome = ExactChild::spawn_under("unshare", &UNSHARE, id, &[(NAMESPACE_BASE, &handed)])
-        .unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"))
-        .finish(Instant::now() + deadline);
+    let outcome = ExactChild::spawn_under(
+        "unshare",
+        &UNSHARE,
+        id,
+        &[(NAMESPACE_BASE, OsStr::new(&handed))],
+    )
+    .unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"))
+    .finish(Instant::now() + deadline);
     assert!(
         exact_child::credited(id, &outcome)
             && matches!(&outcome, exact_child::Outcome::Completed { reports } if reports.contains(&passed(id))),
@@ -1064,6 +1072,17 @@ impl Namespace {
         assert!(
             sys.join("class/net/lo").exists(),
             "the namespace's sysfs lists its own devices"
+        );
+        // A replay takes the host's route-step lock in the device lock directory, under `/run`. The
+        // child's root is a mapped user, to whom the host's `/run` need not belong, so the child mounts
+        // a file system of its own there: its lock directory is its own on every host, and it shares no
+        // lock with the host it runs on.
+        let run =
+            output_quiet(Command::new("mount").args(["-t", "tmpfs", "tmpfs", "/run"])).unwrap();
+        assert!(
+            run.status.success(),
+            "mount tmpfs on /run: {}",
+            String::from_utf8_lossy(&run.stderr)
         );
         let mut host = Host::system();
         host.sys = sys.clone();

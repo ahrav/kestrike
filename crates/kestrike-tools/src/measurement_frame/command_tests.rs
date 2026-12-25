@@ -40,6 +40,7 @@ use crate::measurement_frame::tracked_tree::commit;
 use crate::measurement_frame::{Sources, check, level, load, pin, report, ticket};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
+use crate::sizing_worksheet::check_support::command_support::input as worksheet_input;
 use crate::sizing_worksheet::evaluate_support::self_test_text;
 use crate::text::Text;
 
@@ -354,9 +355,9 @@ fn replay_labeled(row: &Object, sources: &mut Sources, base: &str, label: &str) 
     found
 }
 
-/// `Starts` is the start log of a case's own wrappers: each of the Cargo and Python commands of a
-/// tree's `Sources` and the `git` first on its `PATH` appends its name to `log`, then runs the program
-/// it wraps by its whole path.
+/// `Starts` is the start log of a case's own wrappers: the Cargo command of a tree's `Sources` and
+/// the `git` first on its `PATH` each append their name to `log`, then run the program they wrap by
+/// its whole path.
 struct Starts {
     _scratch: Scratch,
     log: PathBuf,
@@ -401,10 +402,6 @@ fn watched(tree: &Tree) -> (Sources, Starts) {
         at
     };
     let cargo = wrapper("cargo", Path::new(plain.cargo()));
-    let python = wrapper(
-        "python3",
-        Path::new(plain.python().expect("the sources name a stand-in")),
-    );
     wrapper("git", &git);
     let searched =
         std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path)))
@@ -415,8 +412,7 @@ fn watched(tree: &Tree) -> (Sources, Starts) {
         plain.build().to_path_buf(),
         environ,
     )
-    .with_cargo(cargo.into_os_string())
-    .with_python(python.into_os_string());
+    .with_cargo(cargo.into_os_string());
     (
         sources,
         Starts {
@@ -547,6 +543,73 @@ fn check_over_the_recorded_inputs_prints_its_open_items_whole() {
     assert!(!items(members(&open).get("open").expect("an open list")).is_empty());
 }
 
+/// The `statistics.rs` reply witnesses the `request_tail` hardware-source lookup. The
+/// `judgment.rs` reply witnesses the `hit_latency` hardware-source lookup. One decoded `path`
+/// among the sources of the frame's fields, stages and calibration terms names each file, so the
+/// replay of `check` reads both replies through those two lookups.
+///
+/// A check that resolves neither field's source leaves both unread; it passes each case that asks
+/// for no unread reply where a third field anchors the same file.
+///
+/// A second citation of the same path fails the uniqueness check even when the JSON whitespace
+/// differs. The case requires byte-for-byte equality between the frame texts of this command file
+/// and the worksheet's.
+#[test]
+fn check_reads_the_reply_of_each_file_that_request_tail_or_hit_latency_alone_anchors() {
+    let text = input("frame");
+    assert!(
+        worksheet_input("frame") == text,
+        "the worksheet's command file holds this frame's text"
+    );
+    let frame = json::parse_unique(&text).expect("the recorded frame is JSON");
+    let cited: Vec<&Text> = ["fields", "stages", "calibration"]
+        .into_iter()
+        .flat_map(|section| members(at(&frame, section)).iter())
+        .flat_map(|(_, term)| members(at(term, "sources")).iter())
+        .filter_map(|(_, source)| members(source).get("path").map(string))
+        .collect();
+    let tree = tree(&[]);
+    let replies: Vec<String> = [
+        (
+            "request_tail",
+            "crates/kestrike-tools/src/hit_gate/statistics.rs",
+            "pub fn latency_us",
+        ),
+        (
+            "hit_latency",
+            "crates/kestrike-tools/src/hit_gate/judgment.rs",
+            "pub fn judge",
+        ),
+    ]
+    .into_iter()
+    .map(|(field, path, symbol)| {
+        let source = at(at(at(at(&frame, "fields"), field), "sources"), "hardware");
+        assert_eq!(
+            (at(source, "path"), at(source, "symbol")),
+            (&word(path), &word(symbol)),
+            "{field}"
+        );
+        let citing = cited.iter().filter(|cited| ***cited == path).count();
+        assert_eq!(citing, 1, "the sources that cite {path}");
+        hexdigest(&std::fs::read(tree.root().join(path)).expect("the anchor's file reads"))
+    })
+    .collect();
+    let unread = tree.unread();
+    assert!(
+        replies.iter().all(|reply| unread.contains(reply)),
+        "{replies:?}"
+    );
+    replayed("check", &mut tree.sources(), "");
+    let unread = tree.unread();
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|reply| unread.contains(reply))
+            .collect::<Vec<_>>(),
+        Vec::<&String>::new()
+    );
+}
+
 #[test]
 fn a_count_of_zero_and_the_largest_print_their_floors_and_one_above_is_refused_ahead_of_the_check()
 {
@@ -645,6 +708,38 @@ fn a_small_accepted_alpha_keeps_a_finite_z() {
 #[test]
 fn a_negative_request_count_is_refused_as_itself() {
     idle(&["a negative count"], "floors 0");
+}
+
+/// The row `a base with the log` holds in its member `committed` the earlier log that its recorder
+/// gave the script for the base: the recorder made no commit and put a stand-in in the place of
+/// the script's lookup of the base's log, which returned the member. The case commits the member's
+/// text at a base and replays the row over it, so the check reads the member through Git. A member
+/// that kept a digest the inputs' log no longer holds, as one that a change of the frame's bytes
+/// left behind, is an earlier log whose entry the records rewrite: the check refuses it, where the
+/// row records exit 0. The case of the three bases commits the inputs' log for this row and reads
+/// the member of the rewritten row alone, so it passes such a member.
+///
+/// The byte comparison with the inputs' log rejects a member that dropped its last frame entry.
+/// The `a base with a rewritten log` fixture isolates changes to `statistics`.
+#[test]
+fn the_row_of_a_base_with_the_log_checks_over_the_log_its_member_holds() {
+    let name = "a base with the log";
+    let member = |name: &str| match row(name).get("committed") {
+        Some(Value::String(committed)) => committed.to_string(),
+        other => panic!("the row holds its committed log, not {other:?}"),
+    };
+    let committed = member(name);
+    assert_eq!(committed, input("log"));
+    let tree = tree(&[(LOG, committed.as_bytes())]);
+    let base = commit(tree.root(), name);
+    let mut sources = tree.sources();
+    replayed(name, &mut sources, &base);
+    let parsed = |text: &str| json::parse_unique(text).expect("a log is JSON");
+    let rewritten = parsed(&member("a base with a rewritten log"));
+    let log = parsed(&input("log"));
+    let (rewritten, log) = (members(&rewritten), members(&log));
+    assert_eq!(rewritten.without("statistics"), log.without("statistics"));
+    assert_ne!(rewritten.get("statistics"), log.get("statistics"));
 }
 
 #[test]
@@ -1022,7 +1117,6 @@ fn checkout_sources_takes_the_resolved_top_and_the_first_variable_of_each_name()
     assert_eq!(sources.build(), resolved);
     assert_eq!(sources.environ(), &environ[..2]);
     assert_eq!(sources.cargo(), "cargo");
-    assert_eq!(sources.python(), None);
     assert_eq!(sources.limit(), Duration::from_secs(600));
     assert_eq!(sources.blob_limit(), READ_LIMIT);
     std::os::unix::fs::symlink("loop", scratch.0.join("loop")).expect("the loop is made");

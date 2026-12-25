@@ -3,7 +3,6 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
 use super::{
@@ -245,7 +244,6 @@ fn each_recorded_row_gives_the_recorded_result_and_each_pair_differs_in_one_char
         );
     }
     assert_eq!(documents_support::pairs_hold(&rows), 101);
-    assert!(starts(&tools.log).iter().all(|start| start != "python"));
 }
 
 #[test]
@@ -277,27 +275,22 @@ fn each_document_gives_the_recorded_named_lines_and_their_citations() {
     }
 }
 
-/// `cargo` and `python` are the commands a `Sources` names, and `cargo` reports the path of `lister`.
-/// All three append their names to `log` as they start. `lister` prints a `module` row for each input
-/// line that matches `mod [a-z_]*;` exactly, with an optional `#[cfg(test)] ` prefix: the prefix
-/// selects `gated` and a bare declaration selects `production`. `python` exits 1.
+/// `cargo` is the command a `Sources` names, and it reports the path of `lister`. Both append their
+/// names to `log` as they start. `lister` prints a `module` row for each input line that matches
+/// `mod [a-z_]*;` exactly, with an optional `#[cfg(test)] ` prefix: the prefix selects `gated` and a
+/// bare declaration selects `production`.
 struct StandIns {
     cargo: OsString,
-    python: OsString,
     log: std::path::PathBuf,
 }
 
-/// `stand_ins` writes the three scripts into `directory`. Each script holds the log's path as a
+/// `stand_ins` writes the two scripts into `directory`. Each script holds the log's path as a
 /// [`shell_word`], so an apostrophe or a space in `directory` reaches the shell as
 /// written. The Cargo stand-in embeds the lister's path verbatim in JSON, so `stand_ins` panics
 /// with `the stand-ins' paths need no escape` if `directory` contains `"`, `\`, a control
 /// character or a line break.
 fn stand_ins(directory: &Path) -> StandIns {
-    let (cargo, lister, python) = (
-        directory.join("cargo"),
-        directory.join("lister"),
-        directory.join("python"),
-    );
+    let (cargo, lister) = (directory.join("cargo"), directory.join("lister"));
     let log = directory.join("starts.log");
     let (shown, logged) = (
         lister.to_str().expect("a scratch path is UTF-8"),
@@ -323,13 +316,8 @@ fn stand_ins(directory: &Path) -> StandIns {
             "#!/bin/sh\necho lister >> {logged}\n/usr/bin/sed -n -e 's/^#\\[cfg(test)\\] mod \\([a-z_]*\\);$/gated\\tmodule\\tmod \\1/p' -e 's/^mod \\([a-z_]*\\);$/production\\tmodule\\tmod \\1/p'\n"
         ),
     );
-    script(
-        &python,
-        &format!("#!/bin/sh\necho python >> {logged}\nexit 1\n"),
-    );
     StandIns {
         cargo: cargo.into_os_string(),
-        python: python.into_os_string(),
         log,
     }
 }
@@ -339,9 +327,7 @@ fn built(root: &Path, tools: &StandIns) -> Sources {
 }
 
 fn with_stand_ins(sources: Sources, tools: &StandIns) -> Sources {
-    sources
-        .with_cargo(tools.cargo.clone())
-        .with_python(tools.python.clone())
+    sources.with_cargo(tools.cargo.clone())
 }
 
 fn tree(scratch: &Scratch, files: &[(&str, &str)]) -> std::path::PathBuf {
@@ -504,25 +490,6 @@ fn production_reads_the_path_and_then_the_module_tree() {
     );
 }
 
-/// The Python stand-in logs its start when it runs, so the empty logs of the other cases show that
-/// the Python command did not start.
-#[test]
-fn the_python_stand_in_logs_its_start() {
-    let scratch = Scratch::new("citations-python");
-    let root = tree(&scratch, &[]);
-    let tools = stand_ins(&scratch.0);
-    let sources = built(&root, &tools);
-    assert_eq!(sources.python(), Some(tools.python.as_os_str()));
-    let status = Command::new(sources.python().expect("the sources name a stand-in"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("the stand-in starts");
-    assert_eq!(status.code(), Some(1));
-    assert_eq!(starts(&tools.log), ["python"]);
-}
-
 #[test]
 fn stand_ins_under_a_name_with_an_apostrophe_and_a_space_start_and_log() {
     let scratch = Scratch::new("citations-apostrophe");
@@ -536,14 +503,7 @@ fn stand_ins_under_a_name_with_an_apostrophe_and_a_space_start_and_log() {
     let placed = production(&Text::from("crates/x/src/placed.rs"), &mut sources)
         .map_err(|refusal| (refusal.kind(), refusal.sentence().to_string()));
     assert_eq!(placed, Ok(true));
-    let status = Command::new(sources.python().expect("the sources name a stand-in"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("the stand-in starts");
-    assert_eq!(status.code(), Some(1));
-    assert_eq!(starts(&tools.log), ["cargo", "lister", "python"]);
+    assert_eq!(starts(&tools.log), ["cargo", "lister"]);
     let refused = refusing(&directory);
     let placed = Text::from("crates/x/src/placed.rs");
     let refusal = production(&placed, &mut built(&root, &refused)).expect_err("the lister refuses");
@@ -554,7 +514,7 @@ fn stand_ins_under_a_name_with_an_apostrophe_and_a_space_start_and_log() {
             "its parent module crates/x/src/lib.rs: the lister did not run"
         )
     );
-    let twice = ["cargo", "lister", "python", "cargo", "lister"];
+    let twice = ["cargo", "lister", "cargo", "lister"];
     assert_eq!(starts(&refused.log), twice);
     two_fields(&directory, &refused);
     let fault = production(&placed, &mut built(&root, &refused)).expect_err("two fields fault");
@@ -1719,10 +1679,8 @@ fn a_production_source_a_runbook_cites_by_path_is_anchored_by_its_entry() {
             "{content:?} with {anchored:?}"
         );
     }
-    assert!(starts(&tools.log).iter().all(|start| start != "python"));
     let refused_starts = starts(&refused.log);
     assert!(refused_starts.contains(&"lister".to_owned()));
-    assert!(refused_starts.iter().all(|start| start != "python"));
 }
 
 /// Each row uses a separate start log so the case can attribute starts to that row. An anchored path
@@ -1853,7 +1811,6 @@ fn each_fault_and_refusal_reaches_the_caller() {
             .starts_with("the tracked files cannot be listed: git ls-files exited "),
         "{refusal:?}"
     );
-    assert!(starts(&tools.log).iter().all(|start| start != "python"));
 }
 
 /// Each row of the member `tails` holds a name, the listed paths, a citation and the files it names.

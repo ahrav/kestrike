@@ -344,7 +344,26 @@ pub(crate) fn attach_reserving<'s, 'a>(
     super::super::device::sim::SimControl,
     Control,
 ) {
-    use super::super::volume_fixture::{BUFFER, DEPTH, TICK, device_with};
+    attach_reserving_ticked(
+        storage,
+        arena,
+        authority,
+        super::super::volume_fixture::TICK,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn attach_reserving_ticked<'s, 'a>(
+    storage: &'s super::super::Storage<super::super::test_platform::TestPlatform>,
+    arena: &'a super::super::device::BufferArena<super::super::test_platform::TestPlatform>,
+    authority: super::ServingAuthority,
+    tick: super::TickConfig,
+) -> (
+    super::Volume<'s, 'a, super::super::test_platform::TestPlatform, Reserving>,
+    super::super::device::sim::SimControl,
+    Control,
+) {
+    use super::super::volume_fixture::{BUFFER, DEPTH, device_with};
     let (disk, control) = device_with(7, BUFFER);
     let (disk, registry) = reserving(disk);
     let volume = super::Volume::attach(
@@ -354,7 +373,7 @@ pub(crate) fn attach_reserving<'s, 'a>(
         crate::storage::portable::scripted::ScriptedClock::trusted(),
         authority,
         DEPTH,
-        TICK,
+        tick,
         &mut super::super::ledger::EngineBudget::new(1 << 25),
     )
     .map_err(|(error, _)| error)
@@ -424,6 +443,8 @@ pub(crate) struct Registry {
     pub(crate) gone_at_pick: Option<(super::super::device::sim::SimControl, bool)>,
     /// When `gone_at_reach` is set, the first `single_reach()` call that takes the registry's mutable borrow consumes the latch and calls `control.set_gone()` before querying the inner device.
     pub(crate) gone_at_reach: Option<super::super::device::sim::SimControl>,
+    /// When `reach_ends_behind_read` is set, the first `single_reach()` call that takes the registry's mutable borrow consumes the latch and calls `control.end_single_reach()` after querying the inner device.
+    pub(crate) reach_ends_behind_read: Option<super::super::device::sim::SimControl>,
     pub(crate) gone_at_service: Option<super::super::device::sim::SimControl>,
     pub(crate) gone_at_refusal: Option<super::super::device::sim::SimControl>,
     pub(crate) refusals: usize,
@@ -431,6 +452,9 @@ pub(crate) struct Registry {
     pub(crate) lost_queries: usize,
     pub(crate) lost_unwinds_at: Option<usize>,
     pub(crate) held: usize,
+    /// When `unrung` is set, `Reserving` holds each medium command it accepts in the simulated device and releases it
+    /// after its next pick's reap, which models a completion poll that rings the submission doorbell.
+    pub(crate) unrung: Option<(super::super::device::sim::SimControl, Vec<CommandToken>)>,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -523,6 +547,7 @@ impl Default for Registry {
             gone_at_submit: None,
             gone_at_pick: None,
             gone_at_reach: None,
+            reach_ends_behind_read: None,
             gone_at_service: None,
             gone_at_refusal: None,
             refusals: 0,
@@ -531,6 +556,7 @@ impl Default for Registry {
             lost_queries: 0,
             lost_unwinds_at: None,
             held: 0,
+            unrung: None,
         }
     }
 }
@@ -702,6 +728,13 @@ impl Registry {
 
 #[cfg(test)]
 impl Reserving {
+    fn hold_unrung(&mut self, token: CommandToken) {
+        if let Some((control, unrung)) = self.registry.borrow_mut().unrung.as_mut() {
+            control.hold(token);
+            unrung.push(token);
+        }
+    }
+
     fn pick_into(&mut self, sink: &mut CompletionSink<'_>) {
         self.drained = false;
         let spent = SPENT_PICKS.with(|picks| picks.replace(picks.get().saturating_sub(1)));
@@ -765,7 +798,7 @@ impl Reserving {
     }
 }
 
-// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11), and `admit_medium` records the call and forwards none to that device, so medium commands stay refused while a scripted statement stands.
+// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11), and `admit_medium` records the call and forwards none to that device, so medium commands stay refused while a scripted statement stands. I12 a pick runs the simulated device's pick first and then takes each reservation command out of `pending` right before its one push, so a pick of that device that unwinds leaves every pending reservation command for a later pick; with `PICK_CAP` set, no case scripts that device's pick to unwind behind its pushes.
 #[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
@@ -783,7 +816,11 @@ unsafe impl Disk for Reserving {
     ) -> Result<(), SubmitRefusal> {
         self.registry.borrow_mut().medium += 1;
         // SAFETY: the caller's contract passes through.
-        unsafe { self.inner.submit_read(token, device, memory) }
+        let accepted = unsafe { self.inner.submit_read(token, device, memory) };
+        if accepted.is_ok() {
+            self.hold_unrung(token);
+        }
+        accepted
     }
 
     unsafe fn submit_write(
@@ -794,7 +831,11 @@ unsafe impl Disk for Reserving {
     ) -> Result<(), SubmitRefusal> {
         self.registry.borrow_mut().medium += 1;
         // SAFETY: the caller's contract passes through.
-        unsafe { self.inner.submit_write(token, device, memory) }
+        let accepted = unsafe { self.inner.submit_write(token, device, memory) };
+        if accepted.is_ok() {
+            self.hold_unrung(token);
+        }
+        accepted
     }
 
     fn admit_medium(&mut self, _gate: &super::Fenced) {
@@ -823,7 +864,14 @@ unsafe impl Disk for Reserving {
         if let Some(control) = latch {
             control.set_gone();
         }
-        self.inner.single_reach()
+        let stated = self.inner.single_reach();
+        let latch = (self.registry.try_borrow_mut())
+            .ok()
+            .and_then(|mut registry| registry.reach_ends_behind_read.take());
+        if let Some(control) = latch {
+            control.end_single_reach();
+        }
+        stated
     }
 
     fn lost(&self) -> bool {
@@ -911,6 +959,11 @@ unsafe impl Disk for Reserving {
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         let limit = sink.remaining();
         self.pick_into(sink);
+        if let Some((control, unrung)) = self.registry.borrow_mut().unrung.as_mut() {
+            for token in unrung.drain(..) {
+                control.release(token);
+            }
+        }
         let pushed = limit - sink.remaining();
         crate::instrument::unmeasured(|| {
             PICK_EVENTS

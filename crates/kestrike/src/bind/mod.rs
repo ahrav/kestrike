@@ -32,8 +32,8 @@
 //!   shared IOMMU group refuses. A failed step restores the recorded driver
 //!   and override where it can and reports the device's actual state.
 //! - A failed bind restores only the devices it moved. Release runs only
-//!   while no process holds the owner lock, and only on the running kernel
-//!   and VFIO modules the record approves. It opens a guard on the VFIO
+//!   while no process holds the owner lock, and restores only on the running
+//!   kernel and VFIO modules the record approves. It opens a guard on the VFIO
 //!   group file of each recorded device on `vfio-pci`, which the kernel
 //!   grants while no process holds the group or one of its devices, checks
 //!   the opened file against the group device sysfs names and the group's
@@ -41,6 +41,11 @@
 //!   restores. It restores exactly the recorded driver and override,
 //!   verifies them, and reports each device's actual state when a step
 //!   fails.
+//! - For an earlier-boot record from the same instance, release removes the
+//!   record when each recorded device has its kind's kernel driver and a PCI
+//!   pair the record admits at its recorded address. Release keeps the
+//!   record otherwise. Every device keeps its driver, override and network
+//!   state.
 //! - The [`Mappings`] file is written atomically and records the instance,
 //!   the boot, and each bound device's identity, geometry and original
 //!   driver and override, and names its one format; the binder and the
@@ -51,7 +56,10 @@
 //!   stamps them (`Host::shown_instance_and_boot`).
 //! - The dataplane ENI is the one secondary interface the configured ENI ID
 //!   names in the instance metadata, which lists exactly one IPv4 address
-//!   for it, inside its subnet and on its device. Its permanent MAC names
+//!   for it, inside its subnet, the address of one station (not the
+//!   unspecified address, a loopback or a multicast address, or the limited
+//!   broadcast address), and on
+//!   its device. Its permanent MAC names
 //!   one network device on `ena` with a PCI ID the pinned driver supports,
 //!   alone in its IOMMU group, carrying neither the main IPv4 table's
 //!   default route, an IPv6 default route, nor a global IPv6 address. Bind
@@ -140,6 +148,24 @@
 //!   that another owner's directory, when given, records. A release takes
 //!   every recorded device's lock, then refuses when a given other owner's
 //!   directory records one of those devices, before it restores anything.
+//!   Every replay of an ENI's network state, in a release and in a failed
+//!   bind's rollback, also holds the host's one route-step lock, an entry
+//!   of the device lock directory (`RouteStepLock` in `lock.rs`), from
+//!   ahead of its read of the host's routes to behind its last route
+//!   command, so of two owners' releases at once neither's route commands
+//!   write over a route the other's wrote, where the later one's read
+//!   lists the earlier one's routes (`HostRoutes` in `eni.rs` states what
+//!   a read can leave out). Each `ip` that writes a replay's routes holds
+//!   the lock's open file to its exit, so the lock stands until the replay
+//!   has returned and every such `ip` has exited. That lock is taken last,
+//!   behind the owner lock and the device locks, and nothing is acquired
+//!   under it. It waits for its holder, for 180 seconds at the most, where
+//!   every other lock of the module refuses at once, and a holder keeps it
+//!   for one route read and the route commands behind it. A route of the recorded key that
+//!   another program adds behind the release's read can still be written
+//!   over by the `replace`, since the kernel's replace writes over the
+//!   first route of the key whatever device holds it. The host-wide lock
+//!   does not close that case.
 //!   The state directory must reside on a local file system type.
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
@@ -173,7 +199,13 @@
 //!   `/proc/thread-self/fd`, and `Host::netdev_on` reads
 //!   `<attribute>` and `device` through `/proc/thread-self/fd/<n>`, where
 //!   `<n>` is the device directory's file descriptor in the calling thread's
-//!   own descriptor table. [`Host::in_initial_pid_namespace`]
+//!   own descriptor table. [`OwnerLock::acquire`] reads
+//!   `/proc/sys/kernel/overflowuid`, reads the owner of `/proc/thread-self`
+//!   where no lock entry stands and `/proc/thread-self/status` for its
+//!   staging sweep, and opens a lock file that stands, and a staged record
+//!   the sweep reads, through `/proc/thread-self/fd/<n>`, where `<n>` is
+//!   its pin of the entry.
+//!   [`Host::in_initial_pid_namespace`]
 //!   reads the metadata of `self/ns/pid` under the host's `proc` root. A
 //!   mount over `/proc` determines what the fixed-path reads see. It also
 //!   determines what the namespace check sees when the host's `proc` root is
@@ -223,7 +255,12 @@
 
 mod authority;
 #[cfg(test)]
+mod authority_mounts_tests;
+#[cfg(test)]
 pub(crate) mod authority_tests;
+mod behind_open;
+#[cfg(test)]
+mod behind_open_tests;
 mod binder;
 #[cfg(test)]
 mod binder_tests;
@@ -242,7 +279,12 @@ mod count_cut_tests;
 mod cut_tests;
 #[cfg(test)]
 mod derived_flags_tests;
+mod descriptor;
+#[cfg(test)]
+mod descriptor_tests;
 mod eni;
+#[cfg(test)]
+mod eni_classes_tests;
 #[cfg(test)]
 mod eni_preflight_tests;
 #[cfg(test)]
@@ -272,7 +314,7 @@ mod group_hardware_tests;
 mod guest_tests;
 mod held_directory;
 #[cfg(test)]
-mod held_directory_tests;
+pub(crate) mod held_directory_tests;
 #[cfg(test)]
 mod held_sysfs_tests;
 mod host;
@@ -327,8 +369,15 @@ mod reading_order_tests;
 #[cfg(any(test, kestrike_lab))]
 mod record_create;
 #[cfg(test)]
+mod record_exchange_tests;
+mod record_reads;
+#[cfg(test)]
+mod record_reads_tests;
+#[cfg(test)]
 mod record_removal_tests;
 pub(crate) mod record_step;
+#[cfg(test)]
+mod refusal_marker_tests;
 #[cfg(test)]
 mod release_record_states_tests;
 #[cfg(test)]
@@ -337,6 +386,8 @@ mod release_replay_tests;
 mod release_retry_record_tests;
 #[cfg(test)]
 mod release_same_key_tests;
+#[cfg(test)]
+mod release_two_owners_tests;
 #[cfg(test)]
 mod reloaded_module_tests;
 #[cfg(test)]
@@ -357,7 +408,12 @@ mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
 #[cfg(test)]
+mod route_step_lock_tests;
+#[cfg(test)]
 mod staging_sweep_tests;
+mod starts;
+#[cfg(test)]
+mod starts_tests;
 mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
@@ -378,6 +434,8 @@ mod wc_loaded_tests;
 #[cfg(test)]
 mod wc_manifest_link_tests;
 #[cfg(test)]
+mod wc_manifest_scope_tests;
+#[cfg(test)]
 mod wc_module_digest_tests;
 #[cfg(test)]
 mod wc_module_srcversion_tests;
@@ -393,48 +451,58 @@ pub use authority::FreshRecords;
 pub(crate) use authority::private_read;
 pub(crate) use authority::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
-    UNCONFIRMED_PREFIX, authority_directory, named_volatile,
+    STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, authority_directory, named_volatile,
+    state_file_cause,
 };
+#[cfg(test)]
+pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
-    mappings_path, prepare_state_dir, private_state_dir,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
+    Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
+    private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
-pub use eni::{Eni, EniError, NetState, is_eni_id};
-pub(crate) use held_directory::{HeldDirectory, OPEN_RETRIES, Place};
+pub(crate) use eni::ENA_PCI;
+pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
+pub use held_directory::reaches_held;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use held_directory::reopened_regular;
 #[cfg(test)]
-pub(crate) use held_directory::{INTERRUPTED, UNREPORTED};
+pub(crate) use held_directory::{EXCHANGE_ERRNO, INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
+pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
+pub(crate) use host::STATUS_BYTES;
 pub use host::{
-    Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id,
+    Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id, serial_of,
 };
-pub(crate) use host::{STATUS_BYTES, serial_of};
 #[cfg(test)]
 pub(crate) use identity::IDENTITIES;
-pub use identity::{Controller, IdentityError};
+pub use identity::{Controller, IdentityError, identities};
 pub(crate) use identity::{
     ControllerIdentity, SerialRule, format_pci, identity_reach, identity_row,
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-#[cfg(any(test, kestrike_lab))]
-pub(crate) use lock::LOCK_NAME;
-pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
+pub(crate) use lock::{DEVICE_LOCKS, LOCK_NAME, OwnerLockShare, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use mappings::DISPLACED_SUFFIX;
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
 pub(crate) use mappings::{
     CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED, MODE_KEPT, PROCFS_USER,
 };
-pub use mappings::{EniBinding, KeptStaging, Mappings, MappingsError, NvmeBinding};
+pub use mappings::{EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, canonical_number, check_record_name, staged_record,
     sweep, sweep_at,
 };
 pub(crate) use mappings::{Unconfirmed, Unsynced};
-pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
+pub use record_reads::{Asked, Sysfs, bounded, record_reads};
+pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
 pub(crate) use tool::{Word, raw};
-pub use wc::{WcError, WcManifest, WcModule};
+pub use wc::{KernelFault, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest, WcModule};

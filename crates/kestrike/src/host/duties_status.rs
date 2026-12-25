@@ -8,8 +8,8 @@
 //! - FINAL-STATUS-KEPT: a turn that ends the tenure builds a status whatever the period, and a status the held cell
 //!   refuses on that turn stays with the duties for [`Duties::take_unpublished`]. A turn ends the tenure when the
 //!   duties return an exit, or when the owner's state at the publication names one through
-//!   [`serve::ended`](super::super::serve::ended), the reading the serving loop takes after the duties: a lost
-//!   device, a poisoned owner, or an authority that withdrew or closed with an exit. A turn that the caller's
+//!   [`serve::ended`](super::super::serve::ended), the reading the serving loop takes after the duties. A turn
+//!   that the caller's
 //!   work behind the duties ended builds its status through [`Duties::end_turn`], from the owner as that work
 //!   left it; on a turn the duties ended too, that build replaces theirs, and the caller makes it where the
 //!   state its work left names another exit than the one the duties' status was built under, or where its work
@@ -134,6 +134,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             publication_due: self.publication_due(),
             roll_due: (self.sampled || self.roll_due).then_some(self.roll_due),
             roll_active: Some(self.restart_active()),
+            spent: self.open == super::Open::Stopped && self.spent,
         };
         #[cfg(test)]
         let observed = zeroed(observed);
@@ -257,16 +258,24 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let label = linking.linked.ended;
         let observed = self.observed();
         let authority = owner.authority_report();
-        let reads = owner.volume_report();
-        let commands = owner.report().retained.commands;
+        let volume = owner.volume_report();
+        let retained = owner.report().retained;
         let status = Status {
             tenure: Some(authority.tenure),
             target: self.target,
             report_age_us: authority.report_age_us,
             read_age_us: authority.freshness_age_us,
-            io: reads.reads_done + reads.reads_failed + reads.writes_done + reads.writes_failed,
+            io: volume.reads_done
+                + volume.reads_failed
+                + volume.writes_done
+                + volume.writes_failed
+                + volume.metadata_done
+                + volume.metadata_failed,
             completions: owner.answered(),
-            pending: u64::from(commands) + u64::from(owner.census().live()),
+            // `retained.reservations` leaves out each Report the table holds timed out, so the difference keeps
+            // that Report beside the payload and metadata commands.
+            pending: u64::from(retained.commands - retained.reservations)
+                + u64::from(owner.census().live()),
             entry: owner.report_entry_at(authority, now, &observed),
             ended: label,
             ..Status::idle(

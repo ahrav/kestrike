@@ -1,10 +1,12 @@
 //! The bounded tick: apply terminals, verify arrived bytes, deliver outcomes, then submit the next commands of kept grants.
 //!
 //! One call applies at most `terminal_burst` terminals while the output has at least two spare slots and submits at most `submit_burst` commands.
+//! A tick can submit one joined command per open run in addition to the commands covered by `submit_burst`, up to the payload commands left in an owner turn's allowance where `begin_write_turn` set one. `TickReport::submitted` counts both groups.
 //! `serve` folds at most `validate_bytes` bytes of arrived reads per call into their running header and chunk checksums.
 //! The call preserves the output's capacity; the `volume` module's Tick bounds invariant states the stages that allocate and their per-tick work.
 //! The attach bootstrap folds root blocks into checksums outside that budget: the block of a root probe's terminal, the root positions of an atomic area's root area copy (`elsewhere` in `recovery::root`) and the RESET root the metadata step seals.
 //! After the terminals, the metadata step submits the bootstrap's staged command, also on a tick with no read and no terminal; reads take the rest of the submit burst.
+//! A submit that the device queue refuses as full ends the call's submits: behind a run the flush keeps, a Report, a reservation command of the gate or a metadata command refused so, the stages that follow submit nothing in that call.
 //! An unmapped terminal is counted stale and changes nothing.
 //!
 //! A tick at or past an operation's deadline ends it `TimedOut`, also when its command's terminal arrives in that tick, and cancels its current command and every command ahead it has outstanding while the table holds each pending with admission open or lost; an operation with nothing outstanding frees at once.
@@ -35,6 +37,7 @@ use super::read::{
     ChunkTables, Place, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage, VerifiedReadInfo,
     Verifying,
 };
+use super::write::Ending;
 
 const ARRIVAL_HINTS: usize = 2;
 
@@ -62,6 +65,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Advances every operation by one bounded step and pushes its events into `out`.
     ///
     /// The call applies at most `terminal_burst` terminals and submits at most `submit_burst` commands.
+    /// A tick can submit one joined command per open run in addition to the commands covered by `submit_burst`, up to the payload commands left in an owner turn's allowance where `begin_write_turn` set one. `TickReport::submitted` counts both groups.
     /// `validate_bytes` limits the bytes of arrived reads one call folds into their running header and chunk checksums.
     /// Operations share the byte budget in slot order, starting one slot later each call that serves: a call with at least two spare output slots, a live operation and work to do (a taken terminal, a ready read, a waiting read the share has room for, a sweep, the proven stop, or a metadata command the call submits).
     /// A call with fewer than two spare output slots, or with room and nothing to do, leaves the cursor, so every ready operation is visited within `read_ops` calls that have room, however many calls without room fall between them.
@@ -70,6 +74,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// `now` also drains the recovery I/O share's bucket and opens its report windows, both of which `HostShare::interval` counts in its ticks, so every volume on a host polls with one nondecreasing clock of the same unit and rate.
     pub fn poll_storage(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
         self.poll_storage_turn(now, out, true)
+    }
+
+    pub(crate) fn holds_terminals(&self) -> bool {
+        !self.scratch.is_empty()
     }
 
     /// Applies deadlines and certified terminals before network receives while
@@ -87,6 +95,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if self.lost {
             self.halt_metadata();
         }
+        self.flush_runs();
         if spare(out) >= 2 {
             self.mark_waiting_at_full_share();
             let picked = self.table.poll(&mut self.scratch);
@@ -152,24 +161,26 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// A call with no room for a poll asks the driver here (`CommandTable::lost`), so a call of a turn asks an open table's driver whether or not its output has room.
     #[inline]
     fn lost_at_turn(&self, out: &Vec<ReadEvent<'a>>) -> bool {
-        self.table.recorded_loss() || (spare(out) < 2 && self.table.lost())
+        self.table.recorded_loss()
+            || (((spare(out) < 2) | (spare(&self.scratch) == 0)) && self.table.lost())
     }
 
     /// When `observe_recorded_loss` first observes a recorded loss, it sets `self.lost` and calls `halt_metadata`. Later calls return `true` immediately.
     /// `observe_recorded_loss` reads `CommandTable::recorded_loss`, which a poll, an accepted submit, or a quiesce can populate. [`observe_driver_loss`](Self::observe_driver_loss) queries the driver for any loss latched since the last of those operations.
     #[inline]
     pub(crate) fn observe_recorded_loss(&mut self) -> bool {
-        if !self.lost && self.table.recorded_loss() {
-            self.lost = true;
-            self.halt_metadata();
-        }
-        self.lost
+        self.observe_loss(CommandTable::recorded_loss)
     }
 
     /// Like [`observe_recorded_loss`](Self::observe_recorded_loss), `observe_driver_loss` halts metadata on newly observed loss. It queries the driver through `CommandTable::lost` to detect loss latched since the table's last record.
-    /// It follows a step the table's record does not cover: a Report or a preempt the driver may have refused, the driver's housekeeping, and the confirming read's authority sample ahead of a stored answer.
+    /// `observe_driver_loss` checks the driver after a potentially refused Report or preempt, after driver housekeeping, and after the confirming read samples authority before returning a stored answer.
     pub(super) fn observe_driver_loss(&mut self) -> bool {
-        if !self.lost && self.table.lost() {
+        self.observe_loss(CommandTable::lost)
+    }
+
+    #[inline]
+    fn observe_loss(&mut self, probe: impl FnOnce(&CommandTable<'a, D>) -> bool) -> bool {
+        if !self.lost && probe(&self.table) {
             self.lost = true;
             self.halt_metadata();
         }
@@ -183,6 +194,27 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.halt_metadata();
         }
         self.lost
+    }
+
+    /// Between ticks, an unwound tick or `close` counts as a volume loss.
+    pub(super) fn observe_unwound(&mut self) -> bool {
+        let armed = self.armed.get();
+        self.observe_loss(|_| armed)
+    }
+
+    /// If `call` unwinds inside `with_arm`, the volume reads lost from then on.
+    /// When `call` returns normally, `with_arm` disarms the withdrawal and restores the arm's prior value.
+    pub(super) fn with_arm<V, R>(mut volume: V, call: impl FnOnce(&mut V) -> R) -> R
+    where
+        V: std::ops::Deref<Target = Self>,
+    {
+        let storage = volume.storage;
+        let earlier = volume.armed.replace(true);
+        let withdrawal = WithdrawOnUnwind(&storage.readiness);
+        let result = call(&mut volume);
+        withdrawal.returned();
+        volume.armed.set(earlier);
+        result
     }
 
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.
@@ -203,14 +235,21 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
     }
 
+    /// `pick` returns `true` when a poll with a positive limit finds zero completions and the driver reports its queue drained.
+    #[inline(always)]
+    pub(super) fn pick(&mut self) -> bool {
+        let picked = self.table.poll(&mut self.scratch);
+        self.report.stale += picked.stale as u64;
+        picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained
+    }
+
     fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
+        let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
         let mut drained = false;
         if room {
-            let picked = self.table.poll(&mut self.scratch);
-            self.report.stale += picked.stale as u64;
-            drained = picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained;
+            drained = self.pick();
             self.observe_recorded_loss();
         }
         self.pick_drained.set(drained);
@@ -228,9 +267,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             || self.has_step(now)
             || self.authority_report_due()
         {
-            self.work(now, out)
+            let mut report = self.work(now, out, full);
+            report.submitted += flushed;
+            report
         } else {
-            TickReport::default()
+            TickReport {
+                submitted: flushed,
+                ..TickReport::default()
+            }
         }
     }
 
@@ -251,8 +295,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 
     /// Applies the taken terminals, fails the unwound writes once the stop is proven, then, when the call serves, with output room and a live read, advances the cursor and serves the reads from its old value while the output has room.
     /// Out of line so a tick with nothing to do stays a short straight path.
+    /// When `flush_runs` returns `full` as true, Report, metadata, and read submissions share a zero budget for the rest of the tick.
     #[inline(never)]
-    fn work(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
+    fn work(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>, full: bool) -> TickReport {
         let taken = !self.scratch.is_empty();
         // Deadlines precede collected terminals and a due Report's submission.
         if taken || self.authority_report_due() {
@@ -273,22 +318,27 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.fail_unwound_writes();
         }
         // Metadata submits share the burst ahead of reads, after every terminal of this tick applied.
-        let reports = self.authority_reports();
-        let metadata = self.metadata_step(self.tick.submit_burst - reports);
+        let burst = if full { 0 } else { self.tick.submit_burst };
+        self.queue_full = false;
+        let reports = if full { 0 } else { self.authority_reports() };
+        // A Report or a metadata command that the device queue refuses as full ends the tick's submits, as a flush the queue refuses does: the metadata step and the reads behind it submit nothing in this call.
+        let mut refused = std::mem::take(&mut self.queue_full);
+        let quota = if refused { 0 } else { burst - reports };
+        let metadata = self.metadata_step(quota);
+        refused |= std::mem::take(&mut self.queue_full);
         self.observe_recorded_loss();
+        let reads = if refused {
+            0
+        } else {
+            burst - metadata - reports
+        };
         let (submitted, validated_bytes) = if spare(out) >= 2
             && self.reads.live() > 0
             && (taken || self.quiesced || metadata > 0 || self.has_step(now))
         {
             let (count, first) = (self.reads.len(), self.cursor);
             self.cursor = if first + 1 == count { 0 } else { first + 1 };
-            self.serve(
-                now,
-                first,
-                stopped,
-                self.tick.submit_burst - metadata - reports,
-                out,
-            )
+            self.serve(now, first, stopped, reads, out)
         } else {
             (0, 0)
         };
@@ -653,10 +703,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         };
         match mapped.owner {
             Owner::Read(slot) => self.apply_read(slot, terminal, now),
-            Owner::Write(slot) => {
-                let written = matches!(terminal, Terminal::Written { .. });
-                self.apply_write(slot, written, mapped.units);
-            }
+            Owner::Write { slot, span } => self.apply_write(slot, Ending::of(&terminal), span),
+            Owner::Run(index) => self.apply_run(index, Ending::of(&terminal)),
             Owner::Metadata(cell) => self.apply_metadata(cell, terminal),
         }
     }
@@ -802,6 +850,29 @@ pub(super) fn busy(refusal: Refusal) -> bool {
                 reason: RefusalReason::QueueFull,
                 ..
             })
+    )
+}
+
+pub(super) fn for_good(refusal: Refusal) -> bool {
+    matches!(
+        refusal,
+        Refusal::Device(SubmitRefusal {
+            reason: RefusalReason::NotVerified
+                | RefusalReason::InvalidRange
+                | RefusalReason::Unsupported,
+            ..
+        })
+    )
+}
+
+/// Whether `refusal` is the device queue's own: the device holds as many outstanding commands as it can.
+pub(super) fn queue_full(refusal: Refusal) -> bool {
+    matches!(
+        refusal,
+        Refusal::Device(SubmitRefusal {
+            reason: RefusalReason::QueueFull,
+            ..
+        })
     )
 }
 

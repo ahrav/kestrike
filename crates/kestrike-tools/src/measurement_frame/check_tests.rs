@@ -22,8 +22,7 @@ use crate::text::{Text, text};
 
 const REPORT: &str = "crates/kestrike/src/storage/volume/report.rs";
 const RECORDS_RS: &str = "crates/kestrike/src/failover/records.rs";
-const JUDGE: &str = "scripts/hit-gate.py";
-const PREFIXED: &str = "def judge_runs_of_the_case";
+const PREFIXED: &str = "pub fn judge_runs_of_the_case";
 
 const PLANTED: [(&str, &[u8]); 5] = [
     ("crates/kestrike/tests/bind_cli.rs", b"fn scratch() {}\n"),
@@ -31,10 +30,7 @@ const PLANTED: [(&str, &[u8]); 5] = [
         "crates/kestrike/src/net/world_tests/boundary.rs",
         b"fn profile() {}\n",
     ),
-    (
-        "scripts/test-hit-gate.py",
-        b"def filled(sample=None):\n    return sample\n",
-    ),
+    ("scripts/test-hit-gate.rs", b"pub fn filled() {}\n"),
     (
         "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
         b"pub struct TenureA;\n",
@@ -48,7 +44,7 @@ const PLANTED: [(&str, &[u8]); 5] = [
 const REPLIED: [(&str, &str); 3] = [
     (REPORT, "gated\titem\tpub(crate) fn refuse_recovery_io"),
     (RECORDS_RS, "gated\titem\tconst NAMESPACE"),
-    (JUDGE, PREFIXED),
+    (REPORT, "production\titem\tpub fn judge_runs_of_the_case"),
 ];
 
 fn planted() -> Tree {
@@ -438,7 +434,7 @@ fn each_malformed_record_is_refused_by_its_own_rule() {
         let sentence = whole(&mut sources, row, &qualification);
         searched(row, &sentence);
     }
-    let prefixed = producer_at(JUDGE, PREFIXED);
+    let prefixed = producer_at(REPORT, PREFIXED);
     open(
         checked(
             &mut sources,
@@ -1023,9 +1019,59 @@ fn the_committed_records_pass_on_the_trees_declarations_alone() {
         sentence,
         format!(
             "malformed measurement records: held_capacity hardware source: {REPORT} declares no \
-             'pub struct UnplantedProbe' outside docstrings and test items"
+             'pub struct UnplantedProbe' outside test items"
         )
     );
+}
+
+/// `check` refuses a frame whose `held_capacity` hardware source is a producer on a path that ends
+/// in `.py`, at that field and with the sentence on a Python file, with the file the tree plants
+/// there and with the file removed, and replies of the tree stay unread behind the refused field.
+/// A check that passed over such a producer would return its open items and read every reply, and
+/// one that judged the file or the path's lookup would word the refusal otherwise for one of the
+/// two. The same producer on `scripts/held.rs` passes and leaves no reply unread.
+#[test]
+fn a_producer_on_a_python_path_is_refused_at_its_field_whether_or_not_its_file_exists() {
+    let qualification = qualification();
+    let built = |path: &str| build(Some(&producer_at(path, "pub held_units")), None, None, true);
+    let tree = Tree::new(&anchored_at("scripts/held.py"), &[], &[]);
+    let file = tree.root().join("scripts/held.py");
+    for (kept, wrong) in [
+        (true, "judges the file there"),
+        (false, "looks up the missing file"),
+    ] {
+        if !kept {
+            std::fs::remove_file(&file).expect("the file is removed");
+        }
+        let sentence = refused(
+            checked(
+                &mut tree.sources(),
+                &built("scripts/held.py"),
+                &qualification,
+            ),
+            "a producer on a Python path",
+        );
+        assert_eq!(
+            sentence,
+            "malformed measurement records: held_capacity hardware source: source \
+             scripts/held.py is a Python file, and this check reads Rust sources alone",
+            "a check that {wrong} words the refusal otherwise"
+        );
+        assert!(
+            !tree.unread().is_empty(),
+            "a check that passes over the producer reads the replies behind its field"
+        );
+    }
+    let tree = Tree::new(&anchored_at("scripts/held.rs"), &[], &[]);
+    open(
+        checked(
+            &mut tree.sources(),
+            &built("scripts/held.rs"),
+            &qualification,
+        ),
+        "the producer on a Rust path",
+    );
+    assert_eq!(tree.unread(), Vec::<String>::new());
 }
 
 #[test]

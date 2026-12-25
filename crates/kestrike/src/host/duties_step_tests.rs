@@ -43,7 +43,7 @@ use crate::storage::{
 };
 
 #[path = "duties_power_cut_tests.rs"]
-mod power_cut_tests;
+pub(crate) mod power_cut_tests;
 
 /// `NEVER` puts the time ceiling beyond the test duration, so only a due publication starts a capture pass.
 pub(crate) const NEVER: u64 = 1 << 60;
@@ -53,7 +53,7 @@ pub(super) const STEP_US: u64 = VIEW_US / 2;
 
 /// Feeds and publishes one FILL of object `n` with `payload`. `None` while the fill is pending, and `None` with
 /// `filling` left empty when the storage refused the fill's begin or its reservation.
-pub(super) fn fill<'w>(
+pub(crate) fn fill<'w>(
     owner: &mut TestOwner<'w>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
@@ -162,12 +162,12 @@ impl<'w> Churn<'w> {
     }
 }
 
-/// The fixture's suffix bounds: once the head lies within 3 blocks of the reserved end, a step records a reserved
-/// end up to 8 blocks past the head, at most the capacity.
+/// When the head lies within 5 blocks of the reserved end, a step records the lesser of the capacity and the
+/// position 8 blocks past the head as the new reserved end.
 pub(super) fn wide() -> SuffixBounds {
     SuffixBounds {
         step: 8,
-        margin: 3,
+        margin: 5,
         ..bounds()
     }
 }
@@ -181,8 +181,8 @@ fn step_duties_every<'w>(
 }
 
 /// [`step_duties`] whose lane reaches the stage's store through `store`, with a step period of `step_us`.
-pub(super) fn step_duties_on<'w, S: crate::storage::store::Store>(
-    stage: &Stage<'w>,
+pub(super) fn step_duties_on<'w, S: crate::storage::store::Store, D: crate::storage::Disk>(
+    stage: &Stage<'w, D>,
     store: S,
     policy: Option<CapturePolicy>,
     step_us: u64,
@@ -901,7 +901,7 @@ impl Reached {
 /// The bytes the `fill`th FILL of the seed writes for object `n`: the key's metadata prefix, then a body that opens
 /// with `0xa5`, a byte no warm object's body holds, and carries the fill number, so a refill differs from the warm
 /// object and from the key's earlier fills.
-fn versioned(n: u8, fill: u64) -> Vec<u8> {
+pub(super) fn versioned(n: u8, fill: u64) -> Vec<u8> {
     let mut body = [0xa5; 40];
     body[1..9].copy_from_slice(&fill.to_le_bytes());
     [&object_key(n)[..4], &body[..]].concat()
@@ -1793,21 +1793,7 @@ fn a_step_due_beside_an_outstanding_open_waits_for_the_idle_lane() {
 #[test]
 fn a_due_publication_with_no_capture_policy_sets_roll_due() {
     staged_over(warm_volume_certified(0), |mut stage| {
-        let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
-        let mut duties = Duties::new(
-            (
-                &HostGate::qualified(),
-                crate::failover::reconcile::StandbyGate::qualified(),
-            ),
-            Lane::inline(client, stage.storage),
-            records(),
-            None,
-            SuffixBounds {
-                margin: 1,
-                ..wide()
-            },
-            super::tests::periods().with_step(NonZeroU64::new(ROUND_US).unwrap()),
-        );
+        let mut duties = step_duties_every(&stage, None, ROUND_US);
         let storage = stage.storage;
         let mut churn = Churn::new();
         let ended = Cell::new(false);
@@ -2200,7 +2186,7 @@ fn reopening_confirm(committed: bool) -> (bool, Open, bool, u64, Option<SuffixDu
             handoff: true,
             publication: true,
         });
-        duties.settle(Ok((read, false)), Open::Opening, 0);
+        duties.settle((Ok((read, false)), false), Open::Opening, 0);
         let capture = duties.capture.as_ref().unwrap();
         let (due, published) = (capture.publish_due, capture.published);
         let settled = duties.unsettled.is_none();
