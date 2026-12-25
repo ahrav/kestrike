@@ -341,7 +341,7 @@
    "document": "crates/kestrike/src/failover/zone_loop/deploy.rs",
    "region": [{"after": "pub(super) fn deploy("}, {"before": "\n    }\n"}],
    "order": ["let outcome = deploy.gate.tick(&observation, commands);",
-             "let waiting: Vec<Action> = (deploy.gate.unreleased())",
+             "let due: Vec<Action> = (deploy.gate.unreleased())",
              "deploy.send(action, view, sink, now_us);"]},
   {"case": "a_committed_emergency_stop_bounds_an_unresolved_submission_and_names_the_send_the_transit_bound_counts_from",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
