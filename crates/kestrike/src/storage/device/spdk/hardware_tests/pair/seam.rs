@@ -17,6 +17,7 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::marker::PhantomData;
+use std::ptr::NonNull;
 
 use spdk_sys as sys;
 
@@ -123,6 +124,10 @@ unsafe impl<N: Native> Native for Seam<N> {
         unsafe { N::connect(trid, opts) }
     }
 
+    fn one_controller() -> bool {
+        N::one_controller()
+    }
+
     unsafe fn reservation_register(
         ns: *mut sys::spdk_nvme_ns,
         qpair: *mut sys::spdk_nvme_qpair,
@@ -184,10 +189,18 @@ unsafe impl<N: Native> Native for Seam<N> {
         data
     }
 
-    unsafe fn pci_ids(ctrlr: *mut sys::spdk_nvme_ctrlr) -> Option<(u16, u16)> {
+    unsafe fn pci_device(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+    ) -> Option<(NonNull<sys::spdk_pci_device>, (u16, u16))> {
         passed();
         // SAFETY: the caller's contract.
-        unsafe { N::pci_ids(ctrlr) }
+        unsafe { N::pci_device(ctrlr) }
+    }
+
+    unsafe fn release_requested(device: *mut sys::spdk_pci_device) -> bool {
+        passed();
+        // SAFETY: the caller's contract.
+        unsafe { N::release_requested(device) }
     }
 
     unsafe fn first_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u32 {

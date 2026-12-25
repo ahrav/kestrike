@@ -432,6 +432,8 @@ mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
 #[cfg(test)]
+mod unused_again_tests;
+#[cfg(test)]
 mod uptime_tests;
 mod walk;
 #[cfg(test)]

@@ -1847,7 +1847,10 @@ fn a_single_reach_statement_that_maps_no_reach_ends_each_sequence_with_neither()
     assert_eq!(script.calls(), ["start", "ready"]);
 }
 
-fn restart_refuses(store: &Shared, local: &impl HoldSource) -> (Refused, Vec<&'static str>) {
+pub(crate) fn restart_refuses(
+    store: &Shared,
+    local: &impl HoldSource,
+) -> (Refused, Vec<&'static str>) {
     let mut script = restart_script();
     let refused = restart_for(restart_holder(), instance())
         .run(&mut client(store), local, &mut script)
