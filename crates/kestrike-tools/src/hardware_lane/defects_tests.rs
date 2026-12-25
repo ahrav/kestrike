@@ -536,12 +536,19 @@ fn a_mappings_digest_that_differs_at_the_case_s_end_is_the_defect() {
 
 /// A case that names `KESTRIKE_RELEASE_STATE_DIR` and no `KESTRIKE_MAPPINGS` releases its binding,
 /// and a release that succeeds has unlinked the mappings file, so the lane reads no digest behind
-/// the case: a null `mappings_after` is no defect there. Another digest still is, and so is an
-/// absent member, which is no read of the lane's at all. Where the case names `KESTRIKE_MAPPINGS`
-/// as well, the null is the defect. A rule that refuses every null takes the credit of a run that
-/// released, a rule that passes a null wherever the state directory is named passes it for a file
-/// the case names itself, and a rule that reads an absent member as a null credits a receipt with
-/// no second read.
+/// the case. The null `mappings_after` is no defect only with the case's own evidence of that
+/// release: one `observed` event named `mappings-selected` and one named `mappings-released`, each
+/// of the case and each with the recorded `mappings.sha256` as its detail. With a released record
+/// of another digest, a selected record of another digest, no event, a second event of one name or
+/// events of another case, the same null is the defect: the case ran on, or released, another
+/// record than the lane read, or the receipt does not show which. Another end digest is the defect
+/// whatever the events, and so is an absent member, which is no read of the lane's at all. A rule
+/// that takes the null alone credits a release of a record the receipt never names, and a rule that
+/// refuses every null takes the credit of a run that released.
+///
+/// Where the case names `KESTRIKE_MAPPINGS` as well, the null is the defect with the events too. The
+/// manifest's check refuses a case of both names ahead of any judgment, so that row holds the rule's
+/// own reading and no state a checked manifest reaches.
 #[test]
 fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
     let directory = r#""KESTRIKE_RELEASE_STATE_DIR": "/var/lib/kestrike""#;
@@ -553,21 +560,56 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
         )
     };
     let alone_named = |after: &str| named(r#""KESTRIKE_RELEASE_STATE_DIR""#, directory, after);
-    for after in ["", r#", [["section", "cases", 0, "mappings_after"], null]"#] {
+    // The digest the base records for its mappings file, and another.
+    let (read, other) = ("ab".repeat(32), "cd".repeat(32));
+    let event = |name: &str, digest: &str, case: &str| {
+        format!(r#"{{"name": "mappings-{name}", "detail": "{digest}", "case": "{case}"}}"#)
+    };
+    let ending = |after: &str, events: &[String]| {
+        format!(
+            r#", [["section", "cases", 0, "mappings_after"], {after}],
+                [["section", "cases", 0, "observed"], [{}]]"#,
+            events.join(", ")
+        )
+    };
+    let released = [event("selected", &read, A), event("released", &read, A)];
+    for after in [String::new(), ending("null", &released)] {
         assert_eq!(
-            defects("pair", &alone_named(after)),
+            defects("pair", &alone_named(&after)),
             Vec::<String>::new(),
             "{after}"
         );
     }
-    let other = format!(
-        r#", [["section", "cases", 0, "mappings_after"], "{}"]"#,
-        "cd".repeat(32)
-    );
-    let absent = r#", [["section", "cases", 0, "mappings_after"]]"#;
-    for after in [other.as_str(), absent] {
+    let another = format!(r#""{other}""#);
+    for after in [
+        ending(
+            "null",
+            &[event("selected", &read, A), event("released", &other, A)],
+        ),
+        ending(
+            "null",
+            &[event("selected", &other, A), event("released", &read, A)],
+        ),
+        ending("null", &[]),
+        ending("null", &[event("selected", &read, A)]),
+        ending(
+            "null",
+            &[
+                event("selected", &read, A),
+                event("released", &read, A),
+                event("released", &read, A),
+            ],
+        ),
+        ending(
+            "null",
+            &[event("selected", &read, B), event("released", &read, B)],
+        ),
+        r#", [["section", "cases", 0, "mappings_after"], null]"#.to_owned(),
+        ending(&another, &released),
+        r#", [["section", "cases", 0, "mappings_after"]]"#.to_owned(),
+    ] {
         assert_eq!(
-            alone("pair", &alone_named(after)),
+            alone("pair", &alone_named(&after)),
             format!("{A} {ENDED}"),
             "{after}"
         );
@@ -575,9 +617,47 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
     let both = named(
         r#""KESTRIKE_MAPPINGS", "KESTRIKE_RELEASE_STATE_DIR""#,
         &format!("{file}, {directory}"),
-        r#", [["section", "cases", 0, "mappings_after"], null]"#,
+        &ending("null", &released),
     );
     assert_eq!(alone("pair", &both), format!("{A} {ENDED}"));
+}
+
+/// The lane gives a case the names of its role's `env` beside its own inputs, so a mappings file
+/// that the role's `env` alone pins selects the case's file as a declared input does, and the case
+/// comes under the end rule: with no path input declared by the case, the equal end digest is no
+/// defect, and another digest, a null and an absent member are each the one defect. Every recorded
+/// case of the role holds the pinned value and its identity, so no other defect stands beside it. A
+/// rule that reads the case's declared inputs alone passes all three.
+#[test]
+fn a_mappings_file_that_the_role_s_env_alone_pins_comes_under_the_end_rule() {
+    let file = "/var/lib/kestrike/mappings";
+    let read = "ab".repeat(32);
+    let pinned = |after: &str| {
+        format!(
+            r#"[[["role", "env"], {{"KESTRIKE_MAPPINGS": "{file}"}}],
+                [["role", "cases", 0, "inputs"], []],
+                [["section", "cases", 1, "inputs"], {{"KESTRIKE_MAPPINGS": "{file}"}}],
+                [["section", "cases", 1, "mappings"],
+                 {{"path": "{file}", "sha256": "{read}", "format": "4",
+                   "functions": ["0000:00:1f.0"]}}],
+                [["section", "cases", 1, "mappings_after"], "{read}"]{after}]"#
+        )
+    };
+    assert_eq!(defects("pair", &pinned("")), Vec::<String>::new());
+    for after in [
+        format!(
+            r#", [["section", "cases", 0, "mappings_after"], "{}"]"#,
+            "cd".repeat(32)
+        ),
+        r#", [["section", "cases", 0, "mappings_after"], null]"#.to_owned(),
+        r#", [["section", "cases", 0, "mappings_after"]]"#.to_owned(),
+    ] {
+        assert_eq!(
+            alone("pair", &pinned(&after)),
+            format!("{A} {ENDED}"),
+            "{after}"
+        );
+    }
 }
 
 /// The judge prints a role's first defect, so a defect's place among a case's defects decides the

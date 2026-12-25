@@ -1283,6 +1283,57 @@ fn a_mappings_file_with_another_digest_at_the_case_s_end_or_none_earns_no_credit
 
 const MAPPINGS: &str = "{'address': None, 'format': '4', 'functions': ['0000:00:00.0'], 'path': '/recorded/stopped/mappings', 'sha256': '7aa901e0e96aee4abd46330e72876b1f6121d84de5b9d323a619d3025e11194c', 'volume': None}";
 
+/// The judge reads its manifest through the check the lane's start reads it through, so a case that
+/// can receive both selectors of its mappings file is rejected input on replay too. The owner's case
+/// of the pair names `KESTRIKE_MAPPINGS`; with `KESTRIKE_RELEASE_STATE_DIR` in the owner's `env` the
+/// judge ends with exit 2 and the check's sentence, ahead of the registry's call and with no credit
+/// line, where the plain manifest credits the same two receipts.
+#[test]
+fn a_manifest_whose_case_holds_both_selectors_of_its_mappings_file_is_rejected_on_replay() {
+    let mut written = Written::new();
+    let owner = written_receipt(&written, "owner.json", &json::text(receipt("paired-owner")));
+    let plain = credited_args(&mut written, owner.clone());
+    let judged = run_judge(&plain, |_: &Value| Ok(()), "", &Cell::new(0));
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (
+            0,
+            "host-pair: credited on platform row x86_64-nitro-ebs\n",
+            ""
+        )
+    );
+
+    let mut manifest = json::parse(manifest_text("plain")).expect("the manifest is JSON");
+    let mut at = &mut manifest;
+    for key in ["profiles", "host-pair", "roles", "owner"] {
+        at = match at {
+            Value::Object(members) => members.get_mut(key).expect("the member stands"),
+            other => panic!("{key} stands in no object: {other:?}"),
+        };
+    }
+    let Value::Object(role) = at else {
+        panic!("the owner is an object")
+    };
+    let mut env = Object::new();
+    let directory = Value::String(Text::from("/var/lib/kestrike"));
+    env.insert("KESTRIKE_RELEASE_STATE_DIR", directory);
+    role.insert("env", Value::Object(env));
+    let path = written.at("selectors.json");
+    fs::write(&path, json::text(&manifest)).expect("the manifest is written");
+    let mut args = plain;
+    args[3] = path.into_os_string();
+    let calls = RefCell::new(Vec::new());
+    let judged = run_judge(&args, answered("plain", &calls), "", &Cell::new(0));
+    let refused = "rejected input: malformed hardware manifest: case \
+                   net::host_pair_tests::the_owner_serves_the_volume names both KESTRIKE_MAPPINGS \
+                   and KESTRIKE_RELEASE_STATE_DIR, two selectors of its mappings file\n";
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (2, refused, "")
+    );
+    assert_eq!(calls.borrow().len(), 0, "the registry is not asked");
+}
+
 fn with_section(name: &str, key: &str, value: Value) -> Value {
     let mut forged = receipt(name).clone();
     let Value::Object(top) = &mut forged else {
