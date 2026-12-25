@@ -252,11 +252,11 @@ const MARK: &str = "cell-unstopped";
 /// Held across each run of this module: a run installs the process's one stop guard.
 static RUNS: Mutex<()> = Mutex::new(());
 
-/// A sink that keeps what it is written, and the count of CPUs the thread of its last write was permitted.
+/// A sink that keeps what it is written, and the CPUs the thread of its last write was permitted.
 #[derive(Clone, Default)]
 struct Kept {
     bytes: Arc<Mutex<Vec<u8>>>,
-    cpus: Arc<Mutex<Option<usize>>>,
+    cpus: Arc<Mutex<Option<CpuSet>>>,
 }
 
 impl Kept {
@@ -265,14 +265,14 @@ impl Kept {
         String::from_utf8(bytes.clone()).expect("the lines are text")
     }
 
-    fn writer_cpus(&self) -> Option<usize> {
+    fn writer_cpus(&self) -> Option<CpuSet> {
         *self.cpus.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Write for Kept {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let permitted = CpuSet::current().map(|set| set.len()).ok();
+        let permitted = CpuSet::current().ok();
         *self.cpus.lock().unwrap_or_else(PoisonError::into_inner) = permitted;
         let mut kept = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
         kept.extend_from_slice(bytes);
@@ -301,7 +301,7 @@ struct Ran {
     err: String,
     out: String,
     cpus: [CpuSet; 2],
-    writer_cpus: Option<usize>,
+    writer_cpus: Option<CpuSet>,
 }
 
 /// One run of `line` on a thread of its own, on a host whose boot reads as `boot`.
@@ -515,7 +515,8 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     let [ahead, behind] = bound.cpus;
     assert_eq!(behind.len(), 1, "{:?}", cpus(&behind));
     assert!(cpus(&behind).iter().all(|&cpu| ahead.contains(cpu)));
-    assert_eq!(bound.writer_cpus, Some(ahead.len()), "the drain thread");
+    let writer = bound.writer_cpus.as_ref().map(cpus);
+    assert_eq!(writer, Some(cpus(&ahead)), "the drain thread");
     let (lowest, highest) = (cpus(&ahead)[0], cpus(&ahead)[ahead.len() - 1]);
     let mut recovery = ahead;
     recovery.remove(highest);
