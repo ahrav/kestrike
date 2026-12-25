@@ -667,7 +667,7 @@ pub struct SegmentV2(Reader<LinuxHost>);
 impl SegmentV2 {
     /// The reader takes its first suspend bracket at construction. On x86-64, failure to open either `segment` or `marker` makes every reading from that reader untrusted.
     ///
-    /// The segment opens with `O_NOATIME`, which suppresses access-time updates on its reads; when that open fails, as it does for a caller that neither owns the file nor holds `CAP_FOWNER`, the reader opens it with `File::open`.
+    /// The segment opens with `O_NOATIME`, which suppresses access-time updates on its reads; when that open fails, as it does for a caller that neither owns the file nor holds `CAP_FOWNER`, the reader opens it again without `O_NOATIME`.
     ///
     /// `scale` is the scale the host's realtime clock follows, `read_attempts` the attempts a reading makes, and `bracket_limit_ns` the widest suspend bracket an attempt admits.
     pub fn open(
@@ -702,7 +702,7 @@ impl SegmentV2 {
         Reader::new(host, scale, read_attempts, bracket_limit_ns).map(Self)
     }
 
-    /// The reader opens via [`Self::open`] and takes at most `bound_ns / 10_000_000 + 1` readings, where `bound_ns` is `bound` in nanoseconds capped at `u64::MAX`. A trusted reading at most `width_ns` wide or a reading satisfying [`Self::settled`] ends the wait. Otherwise, the wait sleeps 10 ms if monotonic elapsed time since the initial clock read is available and below `bound_ns` and `stopped()` returns `false`; it ends otherwise. The final round can also sleep.
+    /// The reader opens via [`Self::open`] and takes at most `bound_ns / 10_000_000 + 1` readings, where `bound_ns` is `bound` in nanoseconds capped at `u64::MAX`. A trusted reading at most `width_ns` wide or a reading satisfying [`Self::settled`] ends the wait. Otherwise, the wait sleeps 10 ms if monotonic elapsed time since the initial clock read is available and below `bound_ns`, less than one second has passed since the snapshot's generation last changed and since the writer last read `ClockWriter::Target` or `ClockWriter::Admitted`, and `stopped()` returns `false`; it ends otherwise. The final round can also sleep.
     #[expect(
         clippy::too_many_arguments,
         reason = "the wait takes the reader's five inputs with its bound, its stop and its width"
