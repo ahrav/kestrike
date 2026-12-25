@@ -12,10 +12,15 @@ use super::state;
 
 pub(crate) const BOUNDARY: &str = "BOUNDARY";
 pub(crate) const INVALIDATED: &str = "INVALIDATED";
-/// `LIMITS` are the record's limit words: the successor opened a copy of the former's store, the harness detached the former and read the listings, and each store had one writer at a time.
-pub(crate) const LIMITS: [&str; 3] = ["store-carried", "zone-loop-played", "one-store-writer"];
+/// The successor opens a copy of the former's store. The harness detaches the former and reads the listings. Each store has one writer at a time.
+pub(crate) const LIMITS: [&str; 4] = [
+    "store-carried",
+    "zone-loop-played",
+    "one-store-writer",
+    "no-invalidation-asked",
+];
 pub(crate) const UNMARKED: &str = "KESTRIKE_CELL_BOUNDARY: unset: a successor under the gated owner is judged by its takeover boundary";
-const MEMBERS: usize = 13;
+const MEMBERS: usize = 16;
 const ASKS: [Op; 2] = [Op::Fill, Op::Get];
 
 /// `Last` identifies the former ledger's last line at the boundary. `at` is the ledger file's modification time when `mark` read it.
@@ -54,6 +59,9 @@ pub(crate) struct Record {
     pub(crate) invalidated: Vec<(u64, u64)>,
     pub(crate) detached: String,
     pub(crate) at: [String; 2],
+    pub(crate) marked: String,
+    pub(crate) listened: bool,
+    pub(crate) ledger: Option<(u64, String)>,
     pub(crate) replies: Vec<(Op, Outcome)>,
     pub(crate) silent: Option<Silent>,
 }
@@ -179,6 +187,20 @@ impl Record {
                 "instants: the detach, the first listing and the second rise",
             ));
         }
+        let marked = timed(object.get("marked"), "marked")?;
+        let listened = object.get("listened").and_then(Value::as_bool);
+        let listened = listened.ok_or_else(|| refused("listened"))?;
+        let ledger = match object.get("ledger") {
+            Some(Value::Null) => None,
+            Some(Value::Object(closed)) if closed.len() == 2 => {
+                let bytes = closed.get("bytes").and_then(Value::as_u64);
+                let digest = closed.get("sha256").and_then(Value::as_str);
+                let digest = digest.filter(|digest| super::units::digest_formed(digest));
+                let closed = bytes.zip(digest).ok_or_else(|| refused("ledger"))?;
+                Some((closed.0, closed.1.to_owned()))
+            }
+            _ => return Err(refused("ledger")),
+        };
         let last_seq = match object.get("last_seq") {
             Some(Value::Null) => None,
             Some(seq) => Some(seq.as_u64().ok_or_else(|| refused("last_seq"))?),
@@ -211,6 +233,11 @@ impl Record {
         })?;
         let whole = replies.len() == ASKS.len();
         let probed = successor.1.is_some();
+        if ledger.is_some() != probed {
+            return Err(refused(
+                "ledger: the probe states it with the successor's session",
+            ));
+        }
         let worded = match (probed, whole) {
             (false, _) => replies.is_empty() && silent.is_none(),
             (true, whole) => whole != silent.is_some(),
@@ -229,6 +256,9 @@ impl Record {
             invalidated,
             detached,
             at,
+            marked,
+            listened,
+            ledger,
             replies,
             silent,
         })
@@ -251,6 +281,9 @@ impl Record {
             "invalidated": self.invalidated,
             "detached": self.detached,
             "at": self.at,
+            "marked": self.marked,
+            "listened": self.listened,
+            "ledger": self.ledger.as_ref().map(|(bytes, digest)| serde_json::json!({"bytes": bytes, "sha256": digest})),
             "replies": replies,
             "excluded_by": "listing",
             "store": "carried",
@@ -260,6 +293,14 @@ impl Record {
             value["silent"] = silent.word().into();
         }
         format!("{value}\n")
+    }
+
+    fn timely(&self) -> Option<u64> {
+        let last = self.last_acknowledged.as_ref()?;
+        match last.at > self.at[1] {
+            true => last.seq.checked_sub(1),
+            false => Some(last.seq),
+        }
     }
 
     fn takeover(&self, store: Store) -> Result<Takeover<'_>, String> {
@@ -274,7 +315,7 @@ impl Record {
                 cell: Cell(&self.successor.0),
                 session,
             },
-            last_seq: self.last_acknowledged.as_ref().map(|last| last.seq),
+            last_seq: self.timely(),
             replies: &self.replies,
             store,
             silent: self.silent.is_some(),
@@ -365,11 +406,21 @@ fn reopened(base: &Base, last: u64, taken: u64) -> Result<bool, String> {
     Ok(false)
 }
 
+pub(crate) fn closed(path: &std::path::Path) -> std::io::Result<(u64, String)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let bytes = file.metadata()?.len();
+    Ok((bytes, super::tools::sha256_through(&file)?))
+}
+
 pub(crate) fn boundary<'r>(
     record: &'r Record,
     base: &Base,
     (last, open): (u64, &Opening),
-    peer: Option<&Ledger>,
+    peer: Option<(&Ledger, &std::path::Path)>,
 ) -> Result<Boundary<'r>, String> {
     let name = Reader::name(BOUNDARY);
     let named = |why: String| format!("{name}: {why}");
@@ -387,7 +438,13 @@ pub(crate) fn boundary<'r>(
             ));
         }
     };
-    if let Some(former) = peer.filter(|_| succeeding) {
+    if let Some((former, path)) = peer.filter(|_| succeeding) {
+        if closed(path).ok() != record.ledger {
+            return Err(named(
+                "the peer's ledger is another file than the one the former's probe closed, by its length or its SHA-256"
+                    .to_owned(),
+            ));
+        }
         record.stated(former).map_err(named)?;
     }
     let takeover = record.takeover(store).map_err(named)?;

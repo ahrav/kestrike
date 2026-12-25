@@ -6,8 +6,8 @@ use super::owner::Opened;
 use super::owner_tests::Scratch;
 use super::pattern::{Act, DEFAULT_KEYS, Fate, Pattern};
 use super::rules::{
-    Answer, Arm, Boundary, Case, Cell, Composition, Event, Opening, Order, Peer, Six, Stood, Store,
-    Takeover, Tenure, admitted, covered, filled, follows, unjudged, unwritten,
+    Answer, Arm, Boundary, Case, Cell, Composition, Event, Inherited, Opening, Order, Peer, Six,
+    Stood, Store, Takeover, Tenure, admitted, covered, filled, follows, unjudged, unwritten,
 };
 
 pub(crate) const SEED: u64 = 11;
@@ -5324,7 +5324,7 @@ fn a_silent_former_fails_rule_6_and_a_former_that_answers_two_errors_passes() {
             silent: true,
             ..scene.record(Store::Carried, replies)
         };
-        let failed = (Ok(Some("6")), Ok(Err(Six::Silent)));
+        let failed = (Ok(Some("6-silent")), Ok(Err(Six::Silent)));
         assert_eq!(judged(silent), failed, "{replies:?}");
     }
     let acked = [(Op::Fill, Outcome::Acked)];
@@ -5366,6 +5366,42 @@ fn a_successor_with_no_line_of_its_own_owes_the_former_s_fill_of_its_first_key()
         Ok(Some("3")),
         "the key of the successor's own first act, with no line of the successor"
     );
+    let later = opening(Opened::Warm, session(3, 8));
+    let reopened = scene.record(Store::Reopened, &ANSWERED);
+    let stopped = |answers: &[Answer]| {
+        let case = Case {
+            clean: true,
+            ..scene.case(&later, answers, reopened)
+        };
+        case.verdict()
+    };
+    assert_eq!(stopped(&scene.answers()), Ok(None));
+    assert_eq!(
+        stopped(&lost),
+        Ok(Some("3")),
+        "a later open behind a clean stop that lost the former's fill of the first key"
+    );
+    let mut unissued = scene.answers();
+    unissued[0] = hit(&scene.based, 0, 3);
+    assert_eq!(
+        scene.case(&warm, &unissued, carried).verdict(),
+        Ok(Some("1")),
+        "the bytes of the successor's own first fill, which no line of its ledger shows"
+    );
+    let owed = scene
+        .case(&warm, &lost, carried)
+        .inherited_under(Arm::Event);
+    let filled = (0..KEYS).filter(|key| scene.pattern.fate(*key) != Fate::Invalidated);
+    let expected = Inherited {
+        owed: filled.clone().count() as u64,
+        hit: filled.count() as u64 - 1,
+        missed: vec![0],
+        excused: Vec::new(),
+    };
+    assert_eq!(owed, Ok(Some(expected)));
+    let apart = scene.record(Store::Apart, &ANSWERED);
+    let unowed = scene.case(&warm, &lost, apart).inherited_under(Arm::Event);
+    assert_eq!(unowed, Ok(None), "a store of its own inherits no key");
     let own: Vec<_> = scene.based.acts().into_iter().skip(1).take(1).collect();
     scene.own.lines = lines(&own, &[session(3, 6)]);
     scene.own.lines[0].seq = 0;

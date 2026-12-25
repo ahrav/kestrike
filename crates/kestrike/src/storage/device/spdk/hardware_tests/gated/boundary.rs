@@ -10,7 +10,7 @@ use super::super::cell::channel::{Call, outcome};
 use super::super::cell::commands::{
     self, Var, answering, last_open, outside_state, own_euid, roomed, stated_as, told,
 };
-use super::super::cell::exercise::{Exercise, record_name, reserved};
+use super::super::cell::exercise::{Exercise, record_name};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, LEDGER, Ledger};
 use super::super::cell::measure::tagged;
@@ -123,19 +123,31 @@ fn printed(out: &mut impl Write, line: &str) -> i32 {
 pub(crate) fn mark_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
     match stated_as(var, caller) {
-        Ok(exercise) => marking(var, &exercise, 0, &mut Printed),
+        Ok(exercise) => {
+            let seen = (SystemTime::now(), &answering as Listening<'_>);
+            marking(var, &exercise, 0, seen, &mut Printed)
+        }
         Err(why) => usage(&why),
     }
 }
 
-pub(super) fn marking(var: Var<'_>, exercise: &Exercise, owner: u32, out: &mut impl Write) -> i32 {
+pub(super) fn marking(
+    var: Var<'_>,
+    exercise: &Exercise,
+    owner: u32,
+    (now, listening): (SystemTime, Listening<'_>),
+    out: &mut impl Write,
+) -> i32 {
     let (exercise, hold) = match held(exercise, owner) {
         Ok(held) => held,
         Err(why) => return usage(&why),
     };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let admitted = match locked(base, "mark") {
+        Ok(admitted) => admitted,
+        Err(exit) => return exit,
+    };
     let taken = words(var).and_then(|words| {
-        reserved(dir, "mark", RESERVE)?;
         let (last, opening) = last_open(&exercise, &exercise.snapshot()?)?;
         Ok((words, last, opening))
     });
@@ -147,13 +159,15 @@ pub(super) fn marking(var: Var<'_>, exercise: &Exercise, owner: u32, out: &mut i
         Ok(session) => session,
         Err(why) => return failed(&why),
     };
-    let admitted = match locked(base, "mark") {
-        Ok(admitted) => admitted,
-        Err(exit) => return exit,
-    };
     let (last_acknowledged, invalidated, book) = match acknowledged(dir, &exercise) {
         Ok(read) => read,
         Err(why) => return usage(&why),
+    };
+    let seen = dated(now).ok_or("the wall clock".to_owned());
+    let seen = seen.and_then(|marked| Ok((marked, listening(dir)?)));
+    let (marked, listened) = match seen {
+        Ok(seen) => seen,
+        Err(why) => return failed(&why),
     };
     let record = Record {
         run: base.run.clone(),
@@ -164,6 +178,9 @@ pub(super) fn marking(var: Var<'_>, exercise: &Exercise, owner: u32, out: &mut i
         invalidated,
         detached: words.detached,
         at: words.at,
+        marked,
+        listened,
+        ledger: None,
         replies: Vec::new(),
         silent: None,
     };
@@ -260,8 +277,11 @@ pub(super) fn probing<C: Call>(
         Err(why) => return usage(&why),
     };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let admitted = match locked(base, "probe") {
+        Ok(admitted) => admitted,
+        Err(exit) => return exit,
+    };
     let taken = Reader(var).number(SESSION).and_then(|session| {
-        reserved(dir, "probe", RESERVE)?;
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(&exercise, &workload)?;
@@ -275,10 +295,6 @@ pub(super) fn probing<C: Call>(
     let (pattern, last, opening, record, session) = match taken {
         Ok(taken) => taken,
         Err(why) => return usage(&why),
-    };
-    let admitted = match locked(base, "probe") {
-        Ok(admitted) => admitted,
-        Err(exit) => return exit,
     };
     let ledger = match Book::open(dir, &exercise.header()) {
         Ok(ledger) => ledger,
@@ -314,14 +330,20 @@ pub(super) fn probing<C: Call>(
         Ok(asked) => asked,
         Err(why) => return failed(&why),
     };
+    let closed = match boundary::closed(&dir.join(LEDGER)) {
+        Ok(closed) => closed,
+        Err(error) => return failed(&format!("the ledger: {:?}", error.kind())),
+    };
     let record = Record {
+        ledger: Some(closed),
         successor: (record.successor.0, Some(session)),
         replies,
         silent,
         ..record
     };
     let (name, line) = (record_name(KIND, last), record.line());
-    let published = state::publish(dir, &name, line.as_bytes());
+    let publish = || state::publish(dir, &name, line.as_bytes());
+    let published = publish().or_else(|_| publish());
     drop((ledger, admitted, hold));
     match published {
         Ok(()) => printed(out, &line),
@@ -343,9 +365,9 @@ fn asked<C: Call>(
     (key, version): (u64, u64),
 ) -> Result<(Vec<(Op, Outcome)>, bool), String> {
     let mut replies = Vec::new();
-    let silent = |why: String, replies| match unanswered(&why) {
-        true => Ok((replies, true)),
-        false => Err(why),
+    let silent = |why: String, replies: Vec<(Op, Outcome)>| match unanswered(&why) {
+        false if replies.is_empty() => Err(why),
+        _ => Ok((replies, true)),
     };
     let mut call = match connected {
         Ok(call) => call,
