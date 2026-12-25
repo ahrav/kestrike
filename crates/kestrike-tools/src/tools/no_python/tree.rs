@@ -1369,4 +1369,59 @@ mod tests {
         assert_eq!(refused, Err(Spent::Listed));
         assert_eq!(faults(&found, &left).map(|lines| lines.len()), Ok(2));
     }
+
+    /// The copy of a line that the second read of a first parent's file gives stands behind a
+    /// reservation that can fail. The Git of this case is a text of `sh` for each of the three
+    /// commands of the read. The listing holds one Rust source, and the batch answers with a
+    /// source whose one line starts the interpreter through a constant and holds an `exec` of
+    /// it in a literal, so the read gives a finding of the class on a program's name and the
+    /// file is read a second time. The second read answers with the same source and a comment
+    /// of 4,096 letters behind that line, so the line of the second read is longer than every
+    /// other request of the thread: its lists ask for 32 slots at the most, the widest of
+    /// them six words a slot. Under a limit of one byte less than that line the copy is
+    /// refused and the count ends with the sentence of a commit's lists; with no limit it
+    /// gives the line. A count that copies the line by an allocation that aborts ends the
+    /// test executable at the refused request.
+    #[test]
+    fn a_refused_copy_of_a_line_of_the_second_read_is_the_cause_of_a_commit_s_lists() {
+        use std::process::{Command, Stdio};
+
+        use super::super::rule::Spent;
+        use super::{LISTING, full, started_of};
+
+        let id = "a".repeat(40);
+        let call = "    Command::new(RUNNER).arg(\"exec python3 run\");";
+        let head = format!("const RUNNER: &str = \"python3\";\nfn run() {{\n{call}");
+        // Each text writes one answer: the listing's one record, the batch's one reply, whose
+        // size counts the three bytes that close the source, and the second read's source.
+        let start = |args: &[&str], piped: bool| {
+            let text = match args {
+                ["ls-tree", ..] => r#"printf '100644 blob %s\tsrc/run.rs\0' "$ID""#,
+                ["cat-file", "--batch"] => {
+                    r#"read -r id; printf '%s blob %s\n%s\n}\n\n' "$id" "$((${#HEAD} + 3))" "$HEAD""#
+                }
+                _ => {
+                    r#"printf '%s // ' "$HEAD"; head -c 4096 /dev/zero | tr '\000' x; printf '\n}\n'"#
+                }
+            };
+            let mut child = Command::new("/bin/sh");
+            child.args(["-c", text]).env_clear();
+            child.env("PATH", "/usr/bin:/bin").env("ID", &id);
+            child.env("HEAD", &head);
+            child.stdin(if piped { Stdio::piped() } else { Stdio::null() });
+            child.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+        };
+        let read = |limit: usize| {
+            let paths = [b"src/run.rs".as_slice()];
+            let tree = Tree::Commit(&id);
+            let mut spare = usize::MAX;
+            crate::heap::limited(limit, || {
+                started_of(&start, tree, &paths, LISTING, &mut spare)
+            })
+        };
+        let long = format!("{call} // {}", "x".repeat(4096));
+        assert_eq!(read(long.len() - 1), Err(full(Spent::Listed)));
+        let line = (b"src/run.rs".to_vec(), long.into_bytes());
+        assert_eq!(read(usize::MAX), Ok(vec![line]));
+    }
 }

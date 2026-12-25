@@ -1665,6 +1665,72 @@ fn a_line_of_a_first_parent_s_second_read_is_charged_to_the_room_of_a_commit_s_l
     assert_eq!(read(charge - 1), Err(LISTS_FULL.to_owned()));
 }
 
+/// Where the second read of a first parent's file fails, the count of that parent's lines ends
+/// in an error and gives no line, so the comparison has no verdict: a file that cannot be read
+/// is not one that holds no starting line. The first parent holds the source of [`classed`],
+/// so its file is read a second time, by its id, and the Git of the case answers that one read
+/// in three ways. It does not start: the count ends with the error of the start. It writes one
+/// byte more than the 134,217,728 bytes that the rule holds of one file: the count ends with
+/// the standing sentence of an output above its bound. It writes that source with 4,000,000
+/// semicolons behind it, more pieces than the limit on one source holds: the count ends with
+/// the sentence of such a source.
+/// Each sentence is written by hand. A count that passes over a second read that failed, that
+/// holds the read under no bound, or that takes a source it cannot cut for one with no form
+/// gives an empty list in the error's place. A piece's slot is four words, so the pieces pass
+/// the limit at 32 bytes a slot and fit it where a pointer has 32 bits.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_first_parent_s_file_that_cannot_be_read_a_second_time_gives_an_error_and_no_line() {
+    use std::io;
+    use std::process::{Child, Stdio};
+
+    use kestrike_tools::tools::no_python::{LISTING, Tree, started_of};
+
+    let repo = passing("no-python-range-classed-unread");
+    let path = "src/run.rs";
+    added(&repo, path, &classed());
+    let parent = repo.commit(NOTHING);
+    let id = repo.git(&["rev-parse", &format!("{parent}:{path}")]);
+    let wide = repo.blob(format!("{}{}\n", classed(), ";".repeat(4_000_000)).as_bytes());
+    let git = git_in(&repo);
+    let read = |again: &dyn Fn() -> io::Result<Child>| {
+        let start = |args: &[&str], piped: bool| match args {
+            ["cat-file", "blob", _] => again(),
+            _ => git(args, piped),
+        };
+        let paths = [path.as_bytes()];
+        started_of(&start, Tree::Commit(&parent), &paths, LISTING, &mut {
+            usize::MAX
+        })
+    };
+    let gone = || Err(io::Error::other("the object store is gone"));
+    assert_eq!(
+        read(&gone),
+        Err(format!("git cat-file blob {id}: the object store is gone"))
+    );
+    let zeros = || {
+        let mut head = repo.command("head");
+        head.args(["-c", "134217729", "/dev/zero"]);
+        head.stdin(Stdio::null()).stdout(Stdio::piped());
+        head.stderr(Stdio::piped()).spawn()
+    };
+    assert_eq!(
+        read(&zeros),
+        Err(format!(
+            "git cat-file blob {id}: Git wrote more than 134217728 bytes to standard output and \
+             is stopped"
+        ))
+    );
+    let wider = || git(&["cat-file", "blob", &wide], false);
+    assert_eq!(
+        read(&wider),
+        Err(format!(
+            "{path}: the pieces of the Rust source and the lists read from them take more than \
+             the 134217728 bytes the rule holds for one file, or the memory for them is refused"
+        ))
+    );
+}
+
 /// A line that a literal's text makes a starting line waits in a row as every starting line
 /// does, and its row enters by the same comparison: the first parent holds the line in a Rust
 /// source and lists it not, and the commit that lists it passes the hosted step. A comparison
