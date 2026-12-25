@@ -735,12 +735,10 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   restart that refuses `unobserved` publishes no owner entry and does not page `hold-device`: do not wait for
   `entries.recovery.check` on it. A restart that refuses `unheld` ends on an exit that asks for a park, and no
   park follows a stop that is not proven. Behind a proven stop its park offers a parked status with an owner
-  entry whose `entries.recovery.check` reads `unheld`, as it begins and again ahead of each wait of at most one
-  status period, and `hold-no-holder` pages
-  on the first report that carries that entry
-  ([RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding)). A report carries the entry only while the
-  agent's last receipt of that status is at most 3 s old, and a later status of the volume, or a report that
-  already holds its cap of entries, leaves it out sooner, so a report without it does not show that no such park
+  entry whose `entries.recovery.check` reads `unheld`, and `hold-no-holder` pages
+  on a report that carries that entry:
+  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding) states when the park offers the status and
+  which reports carry the entry. A report without the entry does not show that no such park
   stands. Read the refused `open` line only if it passes step 1's line check for this run.
   The command to show it is `TBD - BLOCKS EXECUTION` (step 1). Without that line, do not infer `unobserved` from
   the host report, and read `unheld` from that entry alone. With `restart::Check::Unheld`, the restart finds nobody holding among the admitted registrants and

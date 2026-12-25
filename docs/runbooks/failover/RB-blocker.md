@@ -356,7 +356,7 @@ entry of the shard from that status only while the agent's last receipt of it is
 `hold`. That receipt is a necessary condition of the entry. Two more causes leave the entry out of a report: a
 later status of the volume, as a successor incarnation's `Starting` status, replaces the parked status at the
 agent, and a report holds at most 128 entries (`MAX_ENTRIES` in `failover/report.rs`; `Agent::seal` in
-`host/agent.rs`). `hold-no-holder` pages on the first report that carries that entry. The page shows that a
+`host/agent.rs`). `hold-no-holder` pages on the first report of a run of reports that carry that entry. The page shows that a
 restart of this host read nobody holding the reservation and parked with no device, and that the agent received
 the park's status at most 3 s before the report. It names no holder to wait for and requests nothing: no flip,
 no takeover and no replacement follows from it. The page fires under another shard's name too: where the volume
