@@ -234,15 +234,21 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
     }
 
+    /// `pick` returns `true` when a poll with a positive limit finds zero completions and the driver reports its queue drained.
+    #[inline(always)]
+    pub(super) fn pick(&mut self) -> bool {
+        let picked = self.table.poll(&mut self.scratch);
+        self.report.stale += picked.stale as u64;
+        picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained
+    }
+
     fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
         let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
         let mut drained = false;
         if room {
-            let picked = self.table.poll(&mut self.scratch);
-            self.report.stale += picked.stale as u64;
-            drained = picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained;
+            drained = self.pick();
             self.observe_recorded_loss();
         }
         self.pick_drained.set(drained);
