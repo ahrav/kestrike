@@ -427,7 +427,8 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   later read, or that leaves the unit in none of those four states at it, is caught by no read of this step.
 - **Expected invariant:** under a standing hold each unit reads `disabled` and inactive, and stays stopped
   until the reopen step, across a boot of its host; the rollback that ends the last hold returns the unit to
-  its state ahead of the first; each watermark file keeps every mark its service raised.
+  its state ahead of the first; a unit whose Rollback was cut can read `enabled` or run under its hold until
+  the Retry or reconcile field's rule ends it; each watermark file keeps every mark its service raised.
 - **Timeout:** `TimeoutStopSec` of the unit (300 s).
 - **Deviation:** a unit already exited 3: leave it stopped. A reconciler whose configuration names the table
   cannot be shown stopped: the fleet is not shown closed (step R3). The same statement goes for a unit whose
@@ -437,7 +438,15 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   or its `sync` failed in each try or the name no longer named the locked file; for a unit that another unit can start, because the listing or the `grep` prints
   a second unit, or whose start paths were not read; and for a host whose processes list a run of the
   program behind the stop, or were not listed.
-- **Retry or reconcile:** none.
+- **Retry or reconcile:** a run that lost its shell takes the unit's lock again and reads the file. Its
+  `hold` line with no `held` line: make the disable and the stop of the Action and write the `held` line.
+  Its Rollback was under way and its `end` line is absent: where no other hold has opened since, take the
+  Rollback again from its read of the file; where another hold has opened, enable nothing, start nothing and
+  write `left`. Its `end` line stands: the Rollback is complete. A unit that reads `enabled` or runs under a
+  hold with a `held` line can show a Rollback that was cut: a reader that is not that run changes nothing
+  and escalates to `{escalation_store}`, which with `{oncall}` decides who ends the hold of a run that cannot
+  be reached. The service manager reads neither the lock nor the file, so neither stops a boot or an
+  automatic restart.
 - **Rollback or roll-forward:** before a planned restore, while `describe-table` still shows the `TableId` this
   step recorded, the rollback ends this run's hold on each unit, under the unit's lock, taken and kept as the
   Action's rule states. Read the file. Where a hold of another run stands, the rollback enables nothing and
@@ -445,7 +454,10 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   the last hold returns the unit. Where no other hold stands, return the unit to the state of the latest
   `hold` line that carries one, the unit's own state ahead of the holds. A unit that line reads `enabled`:
   `sudo systemctl enable kestrike-reconciler`, `sync -f /etc/systemd/system`, and
-  `systemctl is-enabled kestrike-reconciler` prints `enabled`. Behind that, a unit that line reads `active`,
+  `systemctl is-enabled kestrike-reconciler` prints `enabled`. Where the `enable` or its `sync` fails, or
+  `is-enabled` prints another word, start nothing and write no `end` line: this run's hold stands, and the
+  rollback is made again or escalated to `{escalation_store}` with the failed command and both values read.
+  Behind that, a unit that line reads `active`,
   `activating` or `reloading`: `sudo systemctl start kestrike-reconciler`, since the stop ended a run, or a
   start the unit had pending (`Restart=always` leaves the unit `activating` between two runs), and
   `systemctl is-active kestrike-reconciler` prints `active` while that run goes on. A unit that line reads
@@ -455,10 +467,16 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   `{escalation_store}` with the file. Behind the last act on the unit, read the file once more: each line is
   appended under the lock, so it holds the lines this run read and no other. A `hold` line that it holds
   beside them was written by a run that took no lock: undo this run's enable and start, with the disable, its
-  sync and the stop of the Action, write `left`, and escalate to `{escalation_store}` with the file. Then write
-  this run's `end` line, with
-  `returned` where the rollback enabled or started the unit and `left` where it did neither, and release the
-  lock. On a detected entry there is none: the name points at the table after the event, and the unit stays
+  sync and the stop of the Action, write `left`, and escalate to `{escalation_store}` with the file. Write
+  that `left` only behind a read of `disabled` and of `inactive` or `failed`; where the undo fails, write no
+  `end` line and escalate with the values read. Then write
+  this run's `end` line with both values read: `returned` where the unit reads the boot setting of that
+  `hold` line and each start that line called for was issued, and `left` where the rollback made neither
+  act. Then release the lock. `returned` states the boot setting and an issued start: an `active` reading
+  shows the unit's state at that read alone. Where the start was issued and `is-active` prints another word
+  than `active`, write the `end` line with the values read all the same, release the lock, and take the unit
+  to [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) by its exit status,
+  since that step repairs nothing under a standing hold. On a detected entry there is none: the name points at the table after the event, and the unit stays
   stopped.
   The rollback's start runs the file that the unit's `ExecStart=` names as it stands on disk and waits for no
   reader check: the status reader entry of
