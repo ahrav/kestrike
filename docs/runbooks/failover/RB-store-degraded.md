@@ -140,11 +140,11 @@
     - A unit that a hold of [step R1](#step-r1-stop-the-reconciler-before-the-restore) holds stays stopped,
       whatever its exit status reads. Read the unit's holds on its host under the unit's lock, by the rule
       in that step's Action, which states when a hold stands, when it has ended and what a file that cannot
-      be read shows: take the lock, `cat -- {hold_file}`, and release it. This step's fields show neither
+      be read shows: take the lock, read the file through the locked descriptor, and release it. This step's fields show neither
       a hold nor its end: a clean stop exits 0 and leaves a `status.json` whose `client` reads `Admitted`.
       Do not start or repair a unit under a hold and do not follow RB-control-plane step 3 for it; go on to
       step 2 with the hosts' entries. The same goes for a unit whose lock another run holds, and for a unit
-      whose file stands as a hold because it cannot be read: for that one, also record that step R1's
+      whose file stands as a hold by that rule, an absent file among them: for that one, also record that step R1's
       disposition of the unit is unknown, and never that none was recorded, and escalate to
       `{escalation_store}` with what was read. This read stops no unit, and a unit that starts again by
       itself still does so. The branches below apply to a unit that no hold holds.
@@ -343,15 +343,24 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`.
 - **Action:** on each of them, in one shell on its host, take the unit's lock:
-  `exec 9>>{hold_file} && flock --nonblock 9 && echo locked`. Go on only behind `locked`. Where the line
-  prints none, take the lock again until the Timeout has passed (the Deviation).
+  `exec 8<{hold_file} && flock --nonblock 8 && echo locked`. Go on only behind `locked`. Where the open
+  fails, the file stands as a hold, as the rule below states. Where the `flock` exits 1,
+  take the lock again until the Timeout has passed (the Deviation).
 
   The hold's rule. `{hold_file}` is the lock of the unit `kestrike-reconciler` of its host and the record of
-  that unit's holds. Every run of this Action, every run of this step's Rollback, every start that a hold
+  that unit's holds. The unit's lock stands on descriptor 8 of the shell in every step that takes it, and
+  descriptor 9 carries the zone's directory lock alone. A step that needs both locks takes the directory lock first
+  and the unit's lock second; a `flock` on descriptor 8 that fails leaves descriptor 9 as it was, and
+  `exec 8<&-` releases the unit's lock alone. The open reads and creates no file.
+  Every run of this Action, every run of this step's Rollback, every start that a hold
   gates and every other read of the holds takes the lock ahead of its first read of the file and keeps it
   through its last act on the unit and its own line in the file; one that cannot take the lock enables
-  nothing and starts nothing. A file with no line shows no hold. Each line is
-  appended under the lock, `printf '%s\n' '<line>' >&9 && sync {hold_file}`, in one of three forms, each with
+  nothing and starts nothing. The file is provisioned once, as [the parameter](README.md#parameters) states,
+  with the first line `holds kestrike-reconciler v1`. It is never replaced, renamed or removed: it changes
+  only by an append under its lock. Each read and each append goes through the locked descriptor.
+  `cat /dev/fd/8` reads the locked file from its first line. Each line is appended under the lock,
+  `printf '%s\n' '<line>' >>/dev/fd/8 && sync /dev/fd/8 && [ /dev/fd/8 -ef {hold_file} ] && echo written`,
+  in one of three forms, each with
   the run's own name and the time:
   - `hold <run> <time> <enabled> <active>` opens a hold ahead of its first act. A run that finds no hold
     standing writes what `systemctl is-enabled kestrike-reconciler` and `systemctl is-active kestrike-reconciler`
@@ -361,15 +370,37 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
     `end <run> <time> <returned or left> <enabled> <active>` the Rollback's result for the unit, written
     behind its last act.
 
-  A hold stands from its `hold` line until the `end` line of its run, so a reader finds a hold ended only
-  behind the rollback's last enable and start. A file that cannot be read whole, or that holds a line of
-  another form, stands as a hold: nothing is enabled and nothing started, a run of this Action writes
-  `unknown` for both values of its `hold` line, and whoever finds it escalates with the file, a step of this
-  runbook to `{escalation_store}`. A
-  `hold` line that no `held` line of its run follows shows a run that was cut ahead of its stop: whoever
-  finds it under the lock makes the disable and the stop below and writes the `held` line of that run.
+  Each field is one word, and a line with another count of words is a line of another form. `<run>` is a
+  word that no other run in the file uses, the operator's login joined to the run's start time. A run whose
+  name already stands in the file from another run takes another name ahead of its `hold` line, and a run
+  uses one name in its `hold`, `held` and `end` lines, also where it resumes from a lost shell. `<time>` is
+  the word that `date -u +%Y-%m-%dT%H:%M:%SZ` prints. A reading of `is-enabled` or `is-active` that printed
+  nothing is written `unknown`. A line of another form keeps every start blocked until `{escalation_store}`
+  resolves it.
 
-  Under the lock, read the file, `cat -- {hold_file}`, and write this run's `hold` line. Then, on a unit
+  A line counts as written only behind `written`: its `printf` and its `sync` both exited 0, and the name
+  still names the locked file. Where the `printf` or the `sync` fails, the run goes on with its disable and
+  its stop, appends the same line once more, with the same two values, and takes it as written only behind
+  that try's `written`; a `sync` alone behind a failed one shows nothing of the first line. A line that no
+  try wrote out is not shown written (the Deviation), and the run escalates to `{escalation_store}` with the
+  exit of each command. A failed `end` line leaves the hold standing, and the rollback records no return on
+  it. A name that no longer names the locked file stands as a hold. The comparison shows a replacement made
+  ahead of it and prevents none behind it.
+
+  A file whose first line is `holds kestrike-reconciler v1` and that holds no `hold` line without the `end`
+  line of its run shows no hold. A hold stands from its `hold` line until the `end` line of its run, so a
+  reader finds a hold ended only
+  behind the rollback's last enable and start. An absent file, an empty file, a file without that first
+  line, a file that cannot be read whole, and a file that holds a line of
+  another form, a partly written line among them, each stand as a hold: nothing is enabled and nothing started, a run of this Action writes
+  `unknown` for both values of its `hold` line where the file takes a line, and whoever finds it escalates with the file, a step of this
+  runbook to `{escalation_store}`. No read of the holds creates the file or writes its first line. A
+  `hold` line that no `held` line of its run follows shows a run that was cut ahead of its stop: the hold
+  stands and its stop is not shown. A run of this step, the cut run or another, that
+  finds it under the lock makes the disable and the stop below and writes the `held` line of that run. A
+  reader of any other step changes nothing and escalates to its own step's contact with the file.
+
+  Under the lock, read the file, `cat /dev/fd/8`, and write this run's `hold` line. Then, on a unit
   that reads `enabled`, `sudo systemctl disable kestrike-reconciler`. The `disable` removes the unit's link
   under `multi-user.target.wants`, prints `Removed` with the link's path and syncs nothing, so a power cut
   can leave the link in place for the next boot. Write the removal out, `sync -f /etc/systemd/system`, which
@@ -377,17 +408,25 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   that holds the link's directory, and read `systemctl is-enabled kestrike-reconciler` once more, which
   prints `disabled`. A disabled unit still starts where a person starts it or another unit names it in
   `Wants=` or `Requires=`, and a run started outside the unit is not the unit's.
-  So read the other start paths: `systemctl list-dependencies --reverse kestrike-reconciler`, which
-  prints the unit alone where no loaded unit pulls it in, and
-  `grep -rl kestrike-reconciler /etc/systemd/system /run/systemd/system /usr/lib/systemd/system`, which
-  prints the unit's own file alone where no unit file names it, loaded or not. Behind that, on every unit of
+  So read the other start paths. `systemctl list-dependencies --reverse kestrike-reconciler` prints the
+  unit alone where no loaded unit pulls it in, and shows no timer, path or socket.
+  `systemctl show -p TriggeredBy -p OnFailureOf -p OnSuccessOf kestrike-reconciler` prints three empty values
+  where no loaded unit triggers it. Over the directories the service manager reads,
+  `units=$(systemctl show -p UnitPath --value)`,
+  `find $units \( -name '*kestrike-reconciler*' -o -lname '*kestrike-reconciler*' \)` prints the unit's own
+  file and its drop-in directory alone where no other unit has its name and no link names it, and
+  `grep -rls kestrike-reconciler $units` prints the unit's own file and its drop-ins alone where no unit
+  file names it, loaded or not. A directory of that list for which the `find` prints
+  `No such file or directory` is absent and counts as read; one for which it prints another error was not
+  read, and the start paths then count as not read. These reads cover no cron job, no script, no person
+  who runs `systemctl start` and no unit installed behind them. Behind that, on every unit of
   the target, whatever `is-enabled` read, `sudo systemctl stop kestrike-reconciler`. The stop alone holds a
   unit until the next boot of its host, which starts an enabled unit (`WantedBy=multi-user.target` in the
   unit file). Read both values back, `systemctl is-enabled kestrike-reconciler` and
   `systemctl is-active kestrike-reconciler`, which print `disabled` and `inactive` or `failed`, and the
   host's processes, `ps -ww -eo pid,user,lstart,args`, which list no process whose arguments name the program
   `kestrike-reconciler` with its word `run`. Write the
-  `held` line with both values and release the lock, `exec 9>&-`. Keep `{state_dir}/watermark` as it
+  `held` line with both values and release the lock, `exec 8<&-`. Keep `{state_dir}/watermark` as it
   is; do not run `init` on the directory. Read `Table.TableId`, `Table.CreationDateTime` and, where present,
   `Table.RestoreSummary` from the provider's reply:
   `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table} --output json`.
@@ -406,24 +445,39 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   later read, or that leaves the unit in none of those four states at it, is caught by no read of this step.
 - **Expected invariant:** under a standing hold each unit reads `disabled` and inactive, and stays stopped
   until the reopen step, across a boot of its host; the rollback that ends the last hold returns the unit to
-  its state ahead of the first; each watermark file keeps every mark its service raised.
+  its state ahead of the first; a unit whose Rollback was cut can read `enabled` or run under its hold until
+  the Retry or reconcile field's rule ends it; each watermark file keeps every mark its service raised.
 - **Timeout:** `TimeoutStopSec` of the unit (300 s).
 - **Deviation:** a unit already exited 3: leave it stopped. A reconciler whose configuration names the table
   cannot be shown stopped: the fleet is not shown closed (step R3). The same statement goes for a unit whose
   lock was not taken inside the Timeout; for a unit whose `disable` is not shown written out, because its
   `sync` failed or a read behind it did not print `disabled`, where a boot of that host ahead of the reopen
-  step cannot be ruled out; for a unit that another unit can start, because the listing or the `grep` prints
-  a second unit, or whose start paths were not read; and for a host whose processes list a run of the
+  step cannot be ruled out; for a unit whose `hold` or `held` line is not shown written, because its `printf`
+  or its `sync` failed in each try or the name no longer named the locked file; for a unit that another unit can start, because a read of the start paths prints
+  a second unit, a trigger or a link, or whose start paths were not read; and for a host whose processes list a run of the
   program behind the stop, or were not listed.
-- **Retry or reconcile:** none.
+- **Retry or reconcile:** a run that lost its shell takes the unit's lock again and reads the file. Its
+  `hold` line with no `held` line: make the disable and the stop of the Action and write the `held` line.
+  Its Rollback was under way and its `end` line is absent: where no other hold has opened since, take the
+  Rollback again from its read of the file; where another hold has opened, enable nothing, start nothing and
+  write `left`. Its `end` line stands: the Rollback is complete. A unit that reads `enabled` or runs under a
+  hold with a `held` line can show a Rollback that was cut: a reader that is not that run changes nothing
+  and escalates to `{escalation_store}`, which with `{oncall}` decides who ends the hold of a run that cannot
+  be reached. The service manager reads neither the lock nor the file, so neither stops a boot or an
+  automatic restart.
 - **Rollback or roll-forward:** before a planned restore, while `describe-table` still shows the `TableId` this
   step recorded, the rollback ends this run's hold on each unit, under the unit's lock, taken and kept as the
-  Action's rule states. Read the file. Where a hold of another run stands, the rollback enables nothing and
+  Action's rule states. Read the file. The rollback changes the unit only while this run's own hold stands:
+  where the file holds this run's `end` line the rollback is complete, and where it holds no `hold` line of
+  this run there is nothing to return; either way enable nothing, start nothing and write no line. Where a hold of another run stands, the rollback enables nothing and
   starts nothing, and writes this run's `end` line with `left` and both values read: the rollback that ends
   the last hold returns the unit. Where no other hold stands, return the unit to the state of the latest
   `hold` line that carries one, the unit's own state ahead of the holds. A unit that line reads `enabled`:
   `sudo systemctl enable kestrike-reconciler`, `sync -f /etc/systemd/system`, and
-  `systemctl is-enabled kestrike-reconciler` prints `enabled`. Behind that, a unit that line reads `active`,
+  `systemctl is-enabled kestrike-reconciler` prints `enabled`. Where the `enable` or its `sync` fails, or
+  `is-enabled` prints another word, start nothing and write no `end` line: this run's hold stands, and the
+  rollback is made again or escalated to `{escalation_store}` with the failed command and both values read.
+  Behind that, a unit that line reads `active`,
   `activating` or `reloading`: `sudo systemctl start kestrike-reconciler`, since the stop ended a run, or a
   start the unit had pending (`Restart=always` leaves the unit `activating` between two runs), and
   `systemctl is-active kestrike-reconciler` prints `active` while that run goes on. A unit that line reads
@@ -433,10 +487,16 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   `{escalation_store}` with the file. Behind the last act on the unit, read the file once more: each line is
   appended under the lock, so it holds the lines this run read and no other. A `hold` line that it holds
   beside them was written by a run that took no lock: undo this run's enable and start, with the disable, its
-  sync and the stop of the Action, write `left`, and escalate to `{escalation_store}` with the file. Then write
-  this run's `end` line, with
-  `returned` where the rollback enabled or started the unit and `left` where it did neither, and release the
-  lock. On a detected entry there is none: the name points at the table after the event, and the unit stays
+  sync and the stop of the Action, write `left`, and escalate to `{escalation_store}` with the file. Write
+  that `left` only behind a read of `disabled` and of `inactive` or `failed`; where the undo fails, write no
+  `end` line and escalate with the values read. Then write
+  this run's `end` line with both values read: `returned` where the unit reads the boot setting of that
+  `hold` line and each start that line called for was issued, and `left` where the rollback made neither
+  act. Then release the lock. `returned` states the boot setting and an issued start: an `active` reading
+  shows the unit's state at that read alone. Where the start was issued and `is-active` prints another word
+  than `active`, write the `end` line with the values read all the same, release the lock, and take the unit
+  to [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) by its exit status,
+  since that step repairs nothing under a standing hold. On a detected entry there is none: the name points at the table after the event, and the unit stays
   stopped.
   The rollback's start runs the file that the unit's `ExecStart=` names as it stands on disk and waits for no
   reader check: the status reader entry of
@@ -450,7 +510,7 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   run the journal shows admitted on `{store_table}`, and the three fields with their read time. Take the
   status ahead of the disable, which drops the exit status and the `InvocationID` of a stopped unit. A copy of each
   host's `{hold_file}` behind each line this run wrote, with each `Removed` line, the exit of each `sync`,
-  the two listings of the start paths and the listing of the host's processes, and each escalation. The file
+  the four reads of the start paths and the listing of the host's processes, and each escalation. The file
   on the host is the record that gates: a reader with no shell
   on that host reads the copy and takes a hold as standing until the copy carries its `end` line.
 

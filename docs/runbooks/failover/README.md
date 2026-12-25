@@ -901,6 +901,23 @@ the waits, wave values and controller commands each runbook names. A read step
 runs under a read-only role. A runbook that needs a value the operator file
 does not hold stops at that step.
 
+`{hold_file}` stands on a local file system that survives a boot, outside
+every directory that a cleaner empties, in a directory that root alone can
+write, and root alone writes the file. The operator provisions it once on
+each reconciler host, as root, ahead of the unit's first start on that host:
+`( set -o noclobber && printf '%s\n' 'holds kestrike-reconciler v1' > {hold_file} ) && sync {hold_file} && sync "$(dirname {hold_file})"`.
+The `noclobber` option makes the write fail over a file that exists, and the
+two `sync` commands write out the file and its directory entry, which holds
+across a power cut on a file system that honors them. A new unit starts
+behind those three exits of 0. On a host whose unit ran before the file
+existed, the provisioning carries each hold of step R1 that the evidence of
+earlier runs shows standing: behind the first line it appends one `hold`
+line for each, the first with the unit's recorded state ahead of the holds.
+Where that evidence does not show which holds stand, and where a provisioned
+file is lost, the file stays absent, which stands as a hold, and the
+escalation contact of the runbook that reads it decides the lines of a new
+file and records them. No runbook step writes the first line.
+
 ## Evidence
 
 Evidence goes to `{evidence_store}`. Record versions, digests, times and the
