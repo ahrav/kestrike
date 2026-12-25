@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
+use super::super::mappings::STAGING_SUFFIX;
 use super::child::{Child, Launch, launch};
 use super::record::Record;
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
@@ -645,7 +646,11 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
 }
 
 /// The open file holds the newest open line the child printed, whole, and a line of another tag neither
-/// counts as an open line nor is dropped: it goes into the record as the child wrote it.
+/// counts as an open line nor is dropped: it goes into the record as the child wrote it. An entry that
+/// stands at the open file's staging name ahead of the supervision, as a replacement that was cut short
+/// leaves one, does not keep the open file from being replaced, and the state directory holds the record and
+/// the open file alone behind it. The script stops the supervision once the stub's start line stands, which
+/// the stub writes behind its lines and its trap.
 #[test]
 fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_the_record() {
     exact_child::run(
@@ -654,16 +659,10 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
         || {
             let stage = Stage::new("supervise-lines");
             let open = stage.state.join(OPEN_NAME);
+            let stale = stage.state.join(format!("{OPEN_NAME}{STAGING_SUFFIX}"));
+            fs::write(stale, "a replacement that was cut short").unwrap();
             let (ended, said) = supervised(&stage, &["lines"], |stage| {
-                until("the second open line", || {
-                    let opened = fs::read_to_string(&open).unwrap_or_default();
-                    opened.ends_with(" opened-cold tenure=2.1\n").then_some(())
-                });
-                until("the other line", || {
-                    (stage.record().iter())
-                        .find(|line| line.starts_with("line "))
-                        .cloned()
-                });
+                until("the start", || stage.starts().first().cloned());
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
@@ -688,12 +687,12 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
                 !record.iter().any(|line| line.contains("text=open ")),
                 "{record:#?}"
             );
-            let staged: Vec<_> = fs::read_dir(&stage.state).unwrap().collect();
-            assert_eq!(
-                staged.len(),
-                2,
-                "the record and the open file alone: {staged:?}"
-            );
+            let mut names: Vec<OsString> = fs::read_dir(&stage.state)
+                .unwrap()
+                .map(|entry| entry.expect("an entry of the state directory").file_name())
+                .collect();
+            names.sort();
+            assert_eq!(names, [OPEN_NAME, RECORD_NAME]);
         },
     );
 }
