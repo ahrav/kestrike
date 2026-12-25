@@ -13,7 +13,8 @@ use crate::storage::store::{Key, Outcome as Written, StoreError};
 use super::super::super::actuate::{Cell, shard};
 use super::super::super::directory::instance;
 use super::super::super::observe::{in_use, volume};
-use super::super::super::takeover_fence::{FRESH_US, marked, nominated_tick};
+use super::super::super::takeover_fence::{FRESH_US, free_host, marked, nominated_tick};
+use super::super::super::takeover_set::attach;
 use super::super::super::world::ListingHook;
 use super::super::{flipped, lost_zone, named, peer, receipt, warning};
 use super::{
@@ -381,28 +382,31 @@ fn a_hold_over_the_named_spare_keeps_the_owner_s_end_deferred_under_the_fence_al
     crate::failover::loss::MARK_WRITER.set(false);
     for detached in [false, true] {
         let (mut cell, lost) = lost_zone();
-        named(&mut cell);
         let (owner, standby) = (lost.owner, lost.standby.unwrap());
+        let third = free_host(&cell, &[]);
+        attach(&mut cell, third);
+        named(&mut cell);
         if detached {
-            assert_eq!(turn(&mut cell).detaches.len(), 2);
+            assert_eq!(turn(&mut cell).detaches.len(), 3);
         }
         latch_hold(cell.store().clone())();
         let bound = cell.now_us + 3 * SETTLE_US;
-        let end = Step::End {
+        let end = |host| Step::End {
             shard: shard(1),
-            host: owner,
+            host,
+            fenced: true,
         };
         let mut alarms = 0;
         while cell.now_us < bound + 4 * TICK_US {
             let at = cell.now_us;
             let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
-            let expected: &[(Step, Verdict)] = match at >= bound {
-                true => &[(end, Verdict::Alarm(Reason::Fence))],
-                false => &[],
-            };
-            assert_eq!(fence_lines(&outcomes, owner), expected, "{detached} {at}");
-            alarms += expected.len();
-            assert!(cell.volume(1).live(owner).is_some(), "{detached} {at}");
+            for host in [owner, third] {
+                let line = (end(host), Verdict::Alarm(Reason::Fence));
+                let expected = Vec::from_iter((at >= bound).then_some(line));
+                assert_eq!(fence_lines(&outcomes, host), expected, "{detached} {at}");
+                assert!(cell.volume(1).live(host).is_some(), "{detached} {at}");
+            }
+            alarms += usize::from(at >= bound);
         }
         assert_eq!(alarms, 4, "{detached}");
         let request = receipt(&cell, 1).unwrap().request;

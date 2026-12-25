@@ -3,8 +3,8 @@
 //!
 //! Up, ahead of every acquisition, the stage takes the bound claim of the mapped device entry and keeps it for
 //! its attach; the mappings file's format holds no mark of the instance a bind bound, so the claim of an entry
-//! read from it is refused, and a `run` ends there on every host with `StartError::CallerClaim` and nothing
-//! acquired.
+//! read from it is refused, and a `run` that reaches the claim, behind the bring-up's own check of its
+//! inventory, ends there on every host with `StartError::CallerClaim` and nothing acquired.
 //!
 //! Up, behind the registration and ahead of the port's attach, a stage whose claim held runs the withheld attach
 //! under it: it resets and connects this host's own controller with no authority and the medium withheld,

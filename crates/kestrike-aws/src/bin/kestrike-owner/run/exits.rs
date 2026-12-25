@@ -3,7 +3,12 @@
 //! Each end of a `run` has one status, and the usage text lists them from the same table, so the status a
 //! starter reads and the text an operator reads cannot differ. An incarnation's exit maps to an end by its
 //! label: the closed set of labels holds eight, of which three park, and a park leaves through a stop or a
-//! rerun, so the table holds no status for a label that parks.
+//! rerun, so the table holds no status for a label that parks. A run that keeps its process has no end and no
+//! status, and the usage text says so in one line behind the table's.
+//!
+//! One end of an invocation of `run` stands outside the table, since it is no end of the word: where the
+//! binary's entry cannot set a write signal's action it tries no word and ends with status 1 (`answered` in
+//! `main.rs`), and the table's words for 1 do not describe that end.
 
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::Exit;
@@ -14,8 +19,12 @@ use kestrike::host::Exit;
 pub(crate) enum End {
     /// A stop request ended the tenure, the bring-up or the park.
     Stopped = 0,
-    /// The start ended short behind an accepted command line, configuration, key file and plan, ahead of
-    /// every open.
+    /// The start ended short behind an accepted command line, configuration and key file, with no device left
+    /// in reach of memory and ahead of every open: ahead of its plan where the thread's permitted CPUs or its
+    /// own CPU do not read or it is permitted no second CPU; at its storage or its output streams; at its
+    /// thread's bind, the dataplane's values, its stop guard or the owner lock; at the mark's lay, a listed
+    /// host whose boot id does not read among them; at the mappings, the assignment, the store's client or the
+    /// incarnation's inputs; or at a bring-up that was refused with nothing in reach.
     Failed = 1,
     /// The command line, the configuration, the key file or a value the start is planned from is refused.
     Refused = 2,
@@ -35,8 +44,11 @@ pub(crate) enum End {
     /// A store request ended unknown or failed as unavailable: the cycle ended, and the next start follows
     /// a reset.
     Cycle = 9,
-    /// A mark of the boot stands in the state directory that the start cannot tell stale: no memory was
-    /// taken and no device touched.
+    /// The admission of the boot's mark refused the start, with no memory taken and no device touched: a mark
+    /// of the running boot stands; a mark stands and the host's boot id was not read; a mark of another boot
+    /// stands and the host's boot id is malformed; the mark does not read or holds no boot's id; or a mark
+    /// of another boot was not removed. The run's line is the admission's refusal: it says which refusal it
+    /// is, and names the reboot where one is asked.
     Marked = 10,
 }
 
@@ -50,7 +62,8 @@ pub(crate) const ENDS: [(End, u8, &str); 11] = [
     (
         End::Failed,
         End::Failed.status(),
-        "the start ended short behind an accepted configuration, ahead of every open",
+        "the start ended short behind an accepted configuration and key file, with no device left in reach \
+         of memory: the run's line says where",
     ),
     (
         End::Refused,
@@ -96,12 +109,14 @@ pub(crate) const ENDS: [(End, u8, &str); 11] = [
     (
         End::Marked,
         End::Marked.status(),
-        "a mark of the boot stands in the state directory: a process took its device in this boot and no \
-         stop of it was proven, or the mark cannot be told stale; reboot the host before the next start",
+        "the mark of the boot in the state directory refused the start, with no memory taken and no device \
+         touched: a mark of this boot stands that no proven stop lifted, or the mark cannot be read, told \
+         stale or removed; the run's line says which refusal it is, and names the reboot where one is asked",
     ),
 ];
 
-/// The words of `--ended`, each with the label it names: `none` for a first start, and the eight labels.
+/// The words of `--ended`, each with the label it names: `none` where the last end left no label, at a first
+/// start and behind an end by a signal, and the eight labels.
 pub(crate) const LABELS: [(&str, Option<Label>); 9] = [
     ("none", None),
     ("stopped", Some(Label::Stopped)),

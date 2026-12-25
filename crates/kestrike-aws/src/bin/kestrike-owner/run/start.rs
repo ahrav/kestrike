@@ -7,9 +7,15 @@
 //!   constructor of its own (`Plan::of`) are judged, in that order, ahead of the owner lock and of the first
 //!   device, store or port, and a refusal of any of them ends the run with the status of a refusal. So is the
 //!   endpoint's caps, which the plan gives over the storage it initialized (`Plan::owner`): the engine's
-//!   memory is no device, store or port. The key file is loaded for the configuration's own clients and PUT
-//!   grant (`PrincipalKeys::of`). The dataplane's values come from the judged plan alone, by one call
-//!   (`Plan::dataplane`), and the endpoint's caps by no other road than `Plan::owner`.
+//!   memory is no device, store or port. The configuration is loaded through the admission the lab's other
+//!   two words pass (`lab_provision`), which judges its places with it: the state directory by the walk that
+//!   holds it private to its user, and the configuration and the key file under no name that a record write,
+//!   the lock's sweep or the mark of the boot takes. So against other users the lock is taken in an admitted
+//!   directory alone, and its sweep removes no file the run was given: the same user or root can exchange
+//!   the directory between the admission and the lock, which is not seen. The key file is loaded for the
+//!   configuration's own clients and PUT grant (`PrincipalKeys::of`). The dataplane's values come from the
+//!   judged plan alone, by one call (`Plan::dataplane`), and the endpoint's caps by no other road than
+//!   `Plan::owner`.
 //! - ONE-CPU: the owner's CPU is sampled once, beside the recovery CPUs that leave it out
 //!   (`plan::recovery_cpus`), and the start binds its thread to it behind the two handoffs and ahead of
 //!   every step below. The dataplane's start pins the owner's thread to the CPU it reads the thread on, so it
@@ -23,14 +29,21 @@
 //!   no claim of the device. Where the plan's DMA policy admits a host without an IOMMU, the start lays the
 //!   mark behind the admission and ahead of every step below, and lifts it only behind an end that left no
 //!   device in reach of memory (`hold::in_reach`). Nothing else lifts a mark: the run reads no option and no
-//!   environment word for it.
+//!   environment word for it. Behind the admission and ahead of every step below the start holds the mappings
+//!   to the instance and the boot its reader gave (`Mappings::check_current`): a start whose pair does not
+//!   read, or whose mappings are another instance's or another boot's, ends there, on a listed host and on
+//!   an unlisted one.
 //! - ORDER: under the mark's rule the start reads the mappings and the verified assignment with the binding
 //!   its admission checks admit, builds the qualification and both lab gates from that assignment, opens the
 //!   file store's client, and only then brings the dataplane up, whose owner stage takes its bound claim
 //!   ahead of every acquisition and, behind a claim that held, attaches the volume's controller with the
 //!   medium withheld. The incarnation is the bring-up's body.
 //! - KEPT-IN-REACH: an end that left a device in reach keeps the process (`hold`) and returns no status, on
-//!   a host with an IOMMU and on one without.
+//!   a host with an IOMMU and on one without, and so does a bring-up that unwinds, or whose body, the
+//!   incarnation, unwinds: it ran no release. A kept process keeps what its stage held: the stage is never
+//!   dropped. An end whose release was held with no device left in reach returns its status, and the start
+//!   never gives the owner lock back ahead of it: the lock ends with the process, as the bring-up asks of its
+//!   caller behind a held release.
 //! - DRAINED: the run's end offers its last line to the handoff in front of standard error and ends both
 //!   handoffs behind a bounded wait for their drain threads, so a line a handoff took is written before the
 //!   process ends, the open's line among them. An end whose lines were not all written whole says so by its
@@ -39,6 +52,7 @@
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::{self, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -51,11 +65,11 @@ use kestrike::failover::records::VolumeId;
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::Config;
 use kestrike::host::keys::PrincipalKeys;
-use kestrike::host::lab::{LabStop, lab_client};
+use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::{HostGate, Inputs, LabQualification};
-use kestrike::native::bring_up;
+use kestrike::native::{Ended, bring_up};
 use kestrike::net::OwnerConfig;
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
@@ -95,34 +109,56 @@ impl Words {
 }
 
 /// What one run reads and writes beside its files and devices: the host, the read of the host's instance and
-/// boot, its metadata, the stream that takes the lines of a run that ends ahead of its handoffs, and the
-/// maker of the two handoffs. The process's own invocation gives the reader the binder stamps its record by
-/// (`Host::shown_instance_and_boot`) as that read, so the boot a mark is judged against is the boot the
-/// mappings are held to.
+/// boot, its metadata, the one sample of its thread's CPUs, the stream that takes the lines of a run that
+/// ends ahead of its handoffs, and the maker of the two handoffs. The process's own invocation gives the
+/// reader the binder stamps its record by (`Host::shown_instance_and_boot`) as the read of the pair, and the
+/// plan's own sample (`plan::recovery_cpus`) as the sample. The start judges the mark against the boot of
+/// that pair and holds the mappings to the pair itself, ahead of the assignment's read and of the bring-up,
+/// whose own check of the inventory reads the host a second time by the same reader.
 pub(crate) struct Start<'a> {
     pub(crate) host: &'a Host,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
     pub(crate) metadata: &'a dyn Metadata,
+    /// The recovery CPUs and the owner's CPU they leave out (ONE-CPU), or the words of a sample that failed.
+    pub(crate) cpus: &'a dyn Fn() -> Result<(CpuSet, u32), String>,
     pub(crate) err: &'a mut dyn Write,
     pub(crate) lines: &'a dyn Fn() -> io::Result<Lines>,
 }
 
 /// The process's own invocation, whose words behind its name are `words`: the status of `run`, or `None`
-/// where the first word is another. The binary's entry has set the write signals ignored ahead of it.
+/// where the first word is another. The binary's entry has set the write signals ignored ahead of it. The
+/// run takes standard error unlocked, so each line locks the stream for its own write alone: a thread that
+/// is asked to contain the process while the run's thread stands inside the bring-up can write its cause
+/// (`hold`).
 pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let (word, words) = words.split_first()?;
     if word != "run" {
         return None;
     }
     let host = Host::system();
+    Some(on(&host, words, &mut io::stderr(), &Lines::standard))
+}
+
+/// The run of `words` on `host`, with the lines of an end ahead of its handoffs on `err` and its handoffs
+/// made by `lines`. The host's instance and boot are read by the reader the binder stamps its record by
+/// (`Host::shown_instance_and_boot`), which takes a text for the kernel's only where no mount covers it. A
+/// reader that reads past a mount could show the running boot's mark as another boot's, and the admission
+/// would then remove a mark it is to refuse over.
+pub(crate) fn on(
+    host: &Host,
+    words: &[OsString],
+    err: &mut dyn Write,
+    lines: &dyn Fn() -> io::Result<Lines>,
+) -> u8 {
     let start = Start {
-        host: &host,
+        host,
         identity: &|| host.shown_instance_and_boot(),
         metadata: &crate::lab::Service,
-        err: &mut io::stderr().lock(),
-        lines: &Lines::standard,
+        cpus: &plan::recovery_cpus,
+        err,
+        lines,
     };
-    Some(start.run(words))
+    start.run(words)
 }
 
 /// What the dataplane's bring-up and its release left: `Released` with the end's value where no device is
@@ -130,6 +166,46 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
 pub(crate) enum Custody<T> {
     Released(T),
     Kept(String),
+}
+
+/// What `up`, the bring-up with the incarnation as its body and with its release, left behind it
+/// (KEPT-IN-REACH): the custody of its end, or of its unwind, which stops here. An unwind is kept, since it
+/// ran no release and where it began cannot be told, and so is an end that left a device in reach of memory
+/// (`hold::in_reach`), each with its cause. Every other end is released, with the run's end and its last line
+/// and with whether its release was held: behind a held release the bring-up's caller keeps the owner lock
+/// for the life of the process.
+pub(crate) fn left(up: impl FnOnce() -> Ended<Outcome, String>) -> Custody<((End, String), bool)> {
+    let ended = match catch_unwind(AssertUnwindSafe(up)) {
+        Ok(ended) => ended,
+        Err(unwound) => {
+            // The payload is neither read nor dropped: its drop is code of the frame that unwound.
+            std::mem::forget(unwound);
+            let why = "the dataplane's start or the incarnation behind it unwound and ran no release; a device \
+                       may be left in reach of memory";
+            return Custody::Kept(why.to_owned());
+        }
+    };
+    let reach = in_reach(&ended);
+    let held = ended.release.is_err();
+    let release = match ended.release {
+        Ok(_) => String::new(),
+        Err(held) => {
+            let (stage, cause, ran) = (held.stage, held.cause, held.ran);
+            format!("; its release is held at {stage:?} behind {ran:?}: {cause:?}")
+        }
+    };
+    let (end, mut line) = match ended.body {
+        Err(refused) => (
+            End::Failed,
+            format!("the dataplane did not start: {refused:?}"),
+        ),
+        Ok(outcome) => closed(outcome),
+    };
+    line.push_str(&release);
+    match reach {
+        true => Custody::Kept(format!("{line}; a device is left in reach of memory")),
+        false => Custody::Released(((end, line), held)),
+    }
 }
 
 /// Runs `up`, the start's steps under the mark and the bring-up with its release, under the rule of the
@@ -217,10 +293,10 @@ impl Start<'_> {
             let _ = writeln!(self.err, "kestrike-owner: {}", usage());
             return End::Refused.status();
         };
-        let config = match Config::load(&words.config) {
-            Ok(config) => config,
+        let config = match lab_provision(&words.config, self.host) {
+            Ok((_, config)) => config,
             Err(refused) => {
-                let line = format!("the configuration is refused: {refused:?}");
+                let line = format!("the configuration is refused: {refused}");
                 return self.ended(End::Refused, line);
             }
         };
@@ -231,7 +307,7 @@ impl Start<'_> {
                 return self.ended(End::Refused, line);
             }
         };
-        let cpus = match plan::recovery_cpus() {
+        let cpus = match (self.cpus)() {
             Ok(sampled) => sampled,
             Err(failed) => return self.ended(End::Failed, failed),
         };
@@ -273,10 +349,11 @@ impl Start<'_> {
 
     /// The start behind the handoffs, in ORDER, to the run's end and its last line (ONE-CPU,
     /// MARK-BEFORE-MEMORY, KEPT-IN-REACH): the thread's bind to the owner's CPU, the dataplane's values, the
-    /// stop guard, the owner lock, and under the mark's rule the mappings, the verified assignment and its
-    /// admitted binding, the qualification and both lab gates, the file store's client, and the dataplane
-    /// with the incarnation as its body. An end ahead of the dataplane is [`End::Failed`] with what failed, or
-    /// [`End::Marked`].
+    /// stop guard, the owner lock, and under the mark's rule the mappings, held to the host's pair, the
+    /// verified assignment and its admitted binding, the qualification and both lab gates, the file store's
+    /// client, and the dataplane with the incarnation as its body. An end ahead of the dataplane is
+    /// [`End::Failed`] with what failed, or [`End::Marked`]. The owner's CPU of the plan's sample is the CPU
+    /// the plan's recovery set leaves out, and the one CPU the thread is bound to.
     fn started(&self, planned: &Planned<'_>, lines: &Lines) -> (End, String) {
         let Planned {
             words,
@@ -317,17 +394,29 @@ impl Start<'_> {
             }
             Err(error) => return failed(format!("the state directory's lock: {error}")),
         };
-        let boot = (self.identity)().map(|(_, boot)| boot);
+        let identity = (self.identity)();
+        let boot = identity.as_ref().map(|(_, boot)| boot.as_str());
         let listed = dataplane.dma.allow_no_iommu;
         let (host, metadata) = (self.host, self.metadata);
-        // The steps under the mark and the bring-up with its release, to the end and the line of an end that
-        // left no device in reach.
+        // The steps under the mark and the bring-up with its release, to the custody they left.
         let up = |lock: &mut OwnerLock| {
-            let short = |line: String| Custody::Released((End::Failed, line));
+            let short = |line: String| Custody::Released(((End::Failed, line), false));
             let mappings = match lock.mappings() {
                 Ok(mappings) => mappings,
                 Err(error) => return short(format!("the mappings: {error:?}")),
             };
+            // The mappings are held to the pair the mark was judged against, ahead of every step below.
+            let unheld = match &identity {
+                Some((instance, boot)) => (mappings.check_current(instance, boot).err())
+                    .map(|other| format!("the mappings are not this host's from this boot: {other:?}")),
+                None => Some(
+                    "the host's instance and boot cannot be read, so the mappings are held to no boot"
+                        .to_owned(),
+                ),
+            };
+            if let Some(line) = unheld {
+                return short(line);
+            }
             let Some(nvme) = mappings.nvme.clone() else {
                 return short("the mappings record no volume".to_owned());
             };
@@ -373,60 +462,52 @@ impl Start<'_> {
             };
             let mut stage = Stage::new(host, lock, &mappings, limits);
             let mut budget = EngineBudget::new(plan::BUDGET);
-            let ended = keys.with_view(|keys| {
-                let parts = Parts {
-                    gate: &gate,
-                    standby,
-                    config,
-                    plan,
-                    owner: caps,
-                    keys,
-                    run: (std::process::id(), words.incarnation),
-                    ended: words.ended,
-                    inputs,
-                    client,
-                    local,
-                    metadata,
-                    storage,
-                    cpus,
-                    stop: stop.flag(),
-                    out: &lines.out,
-                    err: &lines.err,
-                };
-                bring_up(
-                    &dataplane,
-                    &mappings,
-                    lock,
-                    Arc::new(Parked),
-                    LinuxPlatform,
-                    &mut budget,
-                    &mut stage,
-                    |dataplane, stage| incarnation(parts, dataplane, stage),
-                )
+            let custody = left(|| {
+                keys.with_view(|keys| {
+                    let parts = Parts {
+                        gate: &gate,
+                        standby,
+                        config,
+                        plan,
+                        owner: caps,
+                        keys,
+                        run: (std::process::id(), words.incarnation),
+                        ended: words.ended,
+                        inputs,
+                        client,
+                        local,
+                        metadata,
+                        storage,
+                        cpus,
+                        stop: stop.flag(),
+                        out: &lines.out,
+                        err: &lines.err,
+                    };
+                    bring_up(
+                        &dataplane,
+                        &mappings,
+                        lock,
+                        Arc::new(Parked),
+                        LinuxPlatform,
+                        &mut budget,
+                        &mut stage,
+                        |dataplane, stage| incarnation(parts, dataplane, stage),
+                    )
+                })
             });
-            let reach = in_reach(&ended);
-            let release = match ended.release {
-                Ok(_) => String::new(),
-                Err(held) => {
-                    let (stage, cause, ran) = (held.stage, held.cause, held.ran);
-                    format!("; its release is held at {stage:?} behind {ran:?}: {cause:?}")
-                }
-            };
-            let (end, mut line) = match ended.body {
-                Err(refused) => (
-                    End::Failed,
-                    format!("the dataplane did not start: {refused:?}"),
-                ),
-                Ok(outcome) => closed(outcome),
-            };
-            line.push_str(&release);
-            match reach {
-                true => Custody::Kept(format!("{line}; a device is left in reach of memory")),
-                false => Custody::Released((end, line)),
+            if let Custody::Kept(_) = custody {
+                // What the stage holds stays with the kept process: a bound claim's device lock, and a
+                // controller no stop was proven for.
+                std::mem::forget(stage);
             }
+            custody
         };
-        match guarded(&mut lock, boot.as_deref(), listed, up) {
-            Ok((Custody::Released((end, mut line)), unlifted)) => {
+        match guarded(&mut lock, boot, listed, up) {
+            Ok((Custody::Released(((end, mut line), held)), unlifted)) => {
+                if held {
+                    // Behind a held release the owner lock is never given back: it ends with the process.
+                    std::mem::forget(lock);
+                }
                 if let Some(unlifted) = unlifted {
                     line.push_str(&format!("; {unlifted}"));
                 }

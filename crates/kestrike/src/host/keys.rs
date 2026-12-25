@@ -7,8 +7,10 @@
 //! - REFUSE-BEFORE-ACCESS: [`PrincipalKeys::load`] takes a path, the configuration's principals and its PUT grant
 //!   and holds no disk, store or port, so each refusal returns before any device or store access.
 //! - ONE-CONFIGURATION: [`PrincipalKeys::of`] takes the key file's path, the peers and the PUT grant from one
-//!   loaded configuration, so a start that loads its keys through it hands the key source no peer and no grant
-//!   that another configuration states. [`PrincipalKeys::load`] takes the three apart and pairs nothing.
+//!   configuration value, so a start that hands it the configuration it loaded hands the key source no peer
+//!   and no grant that another configuration states. Every field of a configuration is public: that the value
+//!   is the loaded configuration, unchanged, is the caller's to hold. [`PrincipalKeys::load`] takes the three
+//!   apart and pairs nothing.
 //! - KEYS-NOT-QUOTED: no refusal holds key text, and `Debug` prints no key byte. A refusal of the loader's own
 //!   rules names a principal of the configuration or a line number: each line is judged by itself, from its
 //!   bytes, and a line whose key is malformed, bytes that are no text among them, names its principal where
@@ -92,7 +94,8 @@ fn key(digits: &[u8]) -> Option<[u8; KEY_LEN]> {
 
 impl PrincipalKeys {
     /// Reads the key file `config` names, for that configuration's own clients in peer order and its own PUT
-    /// grant (ONE-CONFIGURATION).
+    /// grant (ONE-CONFIGURATION). It pairs what `config` states: that the value is the loaded configuration,
+    /// unchanged, is the caller's to hold.
     ///
     /// # Errors
     ///
