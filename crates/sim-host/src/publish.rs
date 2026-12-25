@@ -487,7 +487,10 @@ fn once(
         &program,
         checkout,
         &["sim", "archive", "--output", &archive.to_string_lossy()],
-        &[("CARGO_PROFILE_DEV_OPT_LEVEL", "3")],
+        &[
+            ("CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
+            ("CARGO_PROFILE_DEV_CODEGEN_UNITS", "1"),
+        ],
         BUILD_WAIT,
     );
     match archived {
