@@ -581,6 +581,20 @@ impl ValidatedConfig {
         super::extent::empty_placeable(self.geometry.payload_units(), self.largest.units(0))
     }
 
+    /// The most placeable units of a volume that holds `residents` objects of `c` units each, `c` the units of
+    /// the largest object's first extent: `f(P - residents × c)`, with `P` the payload units and `f` the count of
+    /// [`placeable_ceiling`](Self::placeable_ceiling). The free units of such a volume are at most
+    /// `P - residents × c`, and `f` of the free units bounds the placeable units in every allocation state. A
+    /// `low_units` above this count has maintenance evict while that many such objects are resident.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[inline]
+    pub fn placeable_beside(&self, residents: u64) -> u64 {
+        let charge = self.largest.units(0);
+        let held = residents.saturating_mul(charge);
+        let free = self.geometry.payload_units().saturating_sub(held);
+        super::extent::empty_placeable(free, charge)
+    }
+
     /// The structural floor of `low_units` for an owner admitting `promises`
     /// PUTs: `R + promises × Cmax + T`, with `R` the clean reserve, `Cmax`
     /// the largest object's charged units, which validation checks as its

@@ -57,6 +57,21 @@ pub struct VolumeConfig {
     pub recovery: super::helpers::RecoveryLimits,
 }
 
+impl VolumeConfig {
+    /// Whether the read, metadata and reservation shares of a command table of `depth` slots leave a write a slot:
+    /// together they stay under the depth. Attach refuses [`AttachError::MetadataCommandsOutOfRange`] where they do
+    /// not, and code that sizes a table ahead of an attach holds its shares to this rule.
+    pub(crate) fn leaves_writes_a_slot(
+        read_commands: u32,
+        metadata_commands: u32,
+        reservation_commands: u32,
+        depth: u16,
+    ) -> bool {
+        u64::from(read_commands) + u64::from(metadata_commands) + u64::from(reservation_commands)
+            < u64::from(depth)
+    }
+}
+
 /// Validated volume geometry satisfies `payload_units = V - metadata_units` and `1 <= metadata_units < V`, where `V = raw_bytes / IO_UNIT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VolumeGeometry {
