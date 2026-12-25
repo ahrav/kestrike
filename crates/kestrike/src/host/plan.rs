@@ -114,10 +114,10 @@
 //! A session holds four request slots and a peer's share of the owner's table of eight is four, so the share
 //! refuses no GET that a client's session lets it send once the peer's earlier requests have left the table, and
 //! two peers take the whole table; a case holds two clients with four hits in flight each. Three rules of the
-//! endpoint still end a request inside a session's slots as request pressure, and the plan leaves each where it
-//! stood: a request that ended keeps its share until its read has drained; a peer holds one PUT at a time and
-//! the owner two; and a GET that joins a fill is held to the follower caps, two a fill, two a peer and four in
-//! all.
+//! endpoint end a request inside a session's slots as request pressure all the same, each under a value this
+//! module gives: a request that ended keeps its share until its read has drained; a peer holds one PUT at a time
+//! and the owner two; and a GET that joins a fill is held to the follower caps, two a fill, two a peer and four
+//! in all.
 //!
 //! The plan funds the storage's maintenance from its PUT cap. The storage's configuration holds watermarks: a
 //! retired allowance of one largest object's charge for each PUT of the cap, a free-slot floor of the slots the
