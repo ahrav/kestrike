@@ -625,7 +625,8 @@ mod program {
     /// write, no record, a `ready`
     /// record cut ahead of its last line feed, and a state directory its
     /// group can write or on a
-    /// file system outside the rule of owner's list. Where the host's count
+    /// file system outside the rule of owner's list, behind whose refusal
+    /// the step says that its words ran and ended at 0. Where the host's count
     /// moved during the case, each failure says so first.
     #[test]
     fn stop_runs_its_words_and_judges_the_end_record_they_leave_by_the_host_s_count() {
@@ -731,9 +732,18 @@ mod program {
         runs.push((stop(&leaving), failed(unbound)));
         let words = ["stop", "--state", "/sys/kernel/mm/hugepages", "--", "true"];
         let (status, _, err) = ran(client(), &words.map(str::to_owned));
-        runs.push(((status, err), failed(&format!("--state: {OTHER}"))));
+        // The words of both stops, `true`, ran and ended at 0. The refusal's line alone would read as a stop that was not sent, so the step writes a second line behind it.
+        let sent =
+            "the stop's words ran and ended at 0: a stop was sent, and no record of it was read";
+        let refused = |why: &str| {
+            (
+                Some(1),
+                format!("c_client: --state: {why}\nc_client: {sent}\n"),
+            )
+        };
+        runs.push(((status, err), refused(OTHER)));
         fs::set_permissions(&scene.state, fs::Permissions::from_mode(0o770)).expect("its mode");
-        let wide = failed("--state: a mode of its path is open to another user");
+        let wide = refused("a mode of its path is open to another user");
         runs.push((stop("true"), wide));
         let moved = if count(&pool) == free {
             ""

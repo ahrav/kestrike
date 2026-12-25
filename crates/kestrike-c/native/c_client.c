@@ -43,6 +43,9 @@
  * and the host's free hugepages equal that record's first count. It tries the
  * lock every turn and ends at 1 once the `ready` record is no longer the one
  * it noted; a service that keeps itself alive keeps the lock, and the wait.
+ * A `stop` whose state directory is refused runs its words too and ends at 1:
+ * behind the refusal's line it writes that they ran and ended at 0, so the
+ * refusal alone does not read as a stop that was not sent.
  *
  * A record holds `key=value` pairs, one a line, and a line the same pairs a
  * space apart. `format` (`c1`, this program's own), `word` and `run` (the
@@ -1318,8 +1321,11 @@ static int stop(const char *path, char **words)
 		;
 	if (child < 0 || !WIFEXITED(ended) || WEXITSTATUS(ended) != 0)
 		return failed("the stop's words did not run to an exit at 0", "");
-	if (state < 0)
-		return failed("--state: ", why);
+	if (state < 0) {
+		(void)failed("--state: ", why);
+		return failed("the stop's words ran and ended at 0: ",
+			      "a stop was sent, and no record of it was read");
+	}
 	if (stood > 0)
 		return failed("an end record stood ahead of the stop's words: ", "no served start was up");
 	if (stood < 0)
