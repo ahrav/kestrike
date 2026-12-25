@@ -21,7 +21,9 @@
 //! Arguments are read as OS strings: `--image` takes any path the OS can
 //! name, its bytes passed through unchanged. Option names must be UTF-8,
 //! and `--range` is two decimal `u64` offsets with `start <= end <=` the
-//! image length.
+//! image length. Each option is given once: a second `--image` or `--range`
+//! is refused. The usage behind a refused command line names the command
+//! words a first argument selects.
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
 //! exactly. The image is only read.
 
@@ -150,7 +152,7 @@ mod clock_probe {
     }
 
     /// Puts `value` into `slot`, or names a word given twice.
-    fn set<T>(slot: &mut Option<T>, name: &str, value: T) -> Result<(), String> {
+    pub(super) fn set<T>(slot: &mut Option<T>, name: &str, value: T) -> Result<(), String> {
         match slot.replace(value) {
             None => Ok(()),
             Some(_) => Err(format!("{name} is given twice")),
@@ -805,6 +807,7 @@ mod bind_words {
 }
 
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
+  a first argument of clock-probe, bind-record or bind-starts runs that command in place of the scan
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   exit 0: a record found, every record valid and, where the root slots are read, one whole
@@ -867,20 +870,16 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                 .to_str()
                 .ok_or_else(|| usage(&format!("{name} needs UTF-8")))
         };
+        // The scan reads one image over one range, so a second value is refused in the clock probe's words.
+        let twice = |message: String| usage(&message);
         let parsed = match name {
-            "--image" => {
-                image = Some(PathBuf::from(&value));
-                Ok(())
-            }
+            "--image" => clock_probe::set(&mut image, name, PathBuf::from(&value)).map_err(twice),
             "--range" => text().and_then(|text| {
                 match text
                     .split_once(':')
                     .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
                 {
-                    Some(bounds) => {
-                        range = Some(bounds);
-                        Ok(())
-                    }
+                    Some(bounds) => clock_probe::set(&mut range, name, bounds).map_err(twice),
                     None => Err(usage("--range needs <start>:<end> byte offsets")),
                 }
             }),
