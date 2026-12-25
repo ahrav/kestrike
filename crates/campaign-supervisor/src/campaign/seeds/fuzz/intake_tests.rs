@@ -130,6 +130,14 @@ fn filed(session: &Session<'_>, artifacts: &Path) -> Result<Filed, Error> {
     session.intake(&session.base(), &session.origin(), &failure, None)
 }
 
+fn deadline() -> impl FnMut(crate::step::Step) {
+    let mut left = 10_000;
+    move |_| {
+        left -= 1;
+        assert!(left > 0, "the drain passed its deadline of 10,000 steps");
+    }
+}
+
 fn held_at(path: &Path) -> HeldDir {
     HeldDir::open(path).unwrap()
 }
@@ -2396,7 +2404,8 @@ fn a_start_files_every_failing_input_of_a_killed_runs_directory() {
         let mut filing = next.filing.lock().unwrap();
         filing.record.keys.insert(format!("key {number}"), 1);
     }
-    next.advance(None).unwrap();
+    let advance = || next.advance(None);
+    crate::store::fixture::observed(deadline(), advance).unwrap();
     assert_eq!(count(&plan.root, OTHER), Some(2));
     assert_eq!(names(&merge), ["leak-3"]);
     assert_eq!(next.stop.get(), Some(&"key table full"));
@@ -7016,29 +7025,50 @@ fn a_repair_syncs_the_list_ahead_of_the_count_that_rests_on_its_line() {
     session!(case, plan, worker, session);
     recorded_at(&plan.root, "a claim");
     let line = line(&id("a claim"), &whole("a claim"));
-    std::fs::write(plan.root.join("findings.jsonl"), line).unwrap();
-    for failing in [0, 1] {
+    let list = plan.root.join("findings.jsonl");
+    for (late, failing) in [false, true]
+        .into_iter()
+        .flat_map(|late| [(late, Some(0)), (late, Some(1)), (late, None)])
+    {
+        let _ = std::fs::remove_file(&list);
+        let (at, text) = (list.clone(), line.clone());
+        let mut absent = true;
+        let mut appear = move || {
+            if std::mem::take(&mut absent) {
+                std::fs::write(&at, &text).unwrap();
+            }
+        };
+        if !late {
+            appear();
+        }
+        let failing = failing.map(|sync| sync + usize::from(late));
         crate::step::install(Some(Script {
-            nth: Some((Step::Sync, failing, Outcome::Errno(libc::EIO))),
+            nth: failing.map(|sync| (Step::Sync, sync, Outcome::Errno(libc::EIO))),
+            observe: Some(Box::new(move |step| {
+                if step == Step::Sync {
+                    appear();
+                }
+            })),
             ..Default::default()
         }));
         let mut keys = BTreeMap::new();
-        let unsynced = repaired(session.root, &mut keys);
-        crate::step::install(None);
-        assert!(
-            matches!(&unsynced, Err(Error::Held(_))),
-            "{failing}: {unsynced:?}"
+        let repair = repaired(session.root, &mut keys);
+        let reached = crate::step::install(None).unwrap().reached;
+        assert_eq!(
+            repair.is_ok(),
+            failing.is_none(),
+            "{late} {failing:?}: {repair:?}"
         );
-        assert!(keys.is_empty(), "{failing}: {keys:?}");
+        assert_eq!(
+            keys.len(),
+            usize::from(failing.is_none()),
+            "{late} {failing:?}"
+        );
+        assert!(!reached.contains(&Step::Write), "{late}: {reached:?}");
+        let syncs = reached.iter().filter(|step| **step == Step::Sync).count();
+        let clean = "the list, its directory and failures/";
+        assert_eq!(syncs, failing.map_or(3, |sync| sync + 1), "{late}: {clean}");
     }
-    let mut keys = BTreeMap::new();
-    let repair = || repaired(session.root, &mut keys);
-    let (repair, reached) = crate::store::fixture::traced(|_| {}, repair);
-    repair.unwrap();
-    let syncs = reached.iter().filter(|step| **step == Step::Sync).count();
-    assert_eq!(syncs, 3, "the list, its directory and failures/");
-    assert!(!reached.contains(&Step::Write), "{reached:?}");
-    assert_eq!(keys["a claim"], 1);
 }
 
 #[test]
@@ -7243,7 +7273,8 @@ fn a_repeat_keeps_its_files_uncounted_where_the_stored_input_left_the_record_s_d
         let run = session.held_run().unwrap();
         let failure = Failure::new("campaign", &[], &run, OsStr::new("w1")).unwrap();
         let failure = failure.under(session.root, &["runs", "0"]);
-        let drained = session.drained(&session.origin(), &failure, None);
+        let drain = || session.drained(&session.origin(), &failure, None);
+        let drained = crate::store::fixture::observed(deadline(), drain);
         let withheld = drained.unwrap().unwrap();
         assert_eq!((withheld.key.as_str(), withheld.rerun), ("a claim", None));
         assert!(withheld.kept, "{damage}");
@@ -7390,7 +7421,8 @@ fn a_start_files_an_input_behind_a_kept_repeat_and_one_between_two() {
         let log = session.directory.join("merge.stderr");
         std::fs::write(log, output.concat()).unwrap();
         drop(session);
-        let next = started(&plan, &worker, PEN, &locked).unwrap();
+        let start = || started(&plan, &worker, PEN, &locked);
+        let next = crate::store::fixture::observed(deadline(), start).unwrap();
         assert_eq!(next.number, 1);
         let kept: BTreeSet<_> = files
             .iter()
@@ -7431,7 +7463,7 @@ fn a_drain_offers_each_kept_repeat_once_and_the_next_start_offers_it_again() {
     let run = session.held_run().unwrap();
     let failure = Failure::new("campaign", &[], &run, OsStr::new("merge")).unwrap();
     let drain = || session.drained(&session.origin(), &failure, None);
-    let (first, reached) = crate::store::fixture::traced(|_| {}, drain);
+    let (first, reached) = crate::store::fixture::traced(deadline(), drain);
     let first = first.unwrap().unwrap();
     assert_eq!((first.key.as_str(), first.kept), ("a claim", true));
     let syncs = |reached: Vec<crate::step::Step>| {
@@ -7444,7 +7476,7 @@ fn a_drain_offers_each_kept_repeat_once_and_the_next_start_offers_it_again() {
     assert_eq!(names(&artifacts), files.map(|(file, _)| file));
     drop(session);
     let next = opened(&plan, &worker, PEN, &locked).unwrap();
-    let (offered, reached) = crate::store::fixture::traced(|_| {}, || next.leftover(None));
+    let (offered, reached) = crate::store::fixture::traced(deadline(), || next.leftover(None));
     offered.unwrap();
     assert_eq!(syncs(reached), 2, "one for each kept repeat of the start");
     assert_eq!(names(&artifacts), files.map(|(file, _)| file));
@@ -7463,7 +7495,9 @@ fn a_drain_files_a_claim_that_appears_behind_a_kept_repeat_without_one() {
     let run = session.held_run().unwrap();
     let failure = Failure::new("campaign", &[], &run, OsStr::new("merge")).unwrap();
     let (claim, mut kept) = (artifacts.join("first-failure.claim"), false);
+    let mut deadline = deadline();
     let observe = move |step| {
+        deadline(step);
         if step == crate::step::Step::Sync && !std::mem::replace(&mut kept, true) {
             std::fs::write(&claim, "a late claim\n").unwrap();
         }
