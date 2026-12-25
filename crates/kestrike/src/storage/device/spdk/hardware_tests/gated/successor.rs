@@ -339,6 +339,13 @@ impl Taking {
             }
             let behind = followed(dir, start)
                 .map_err(|why| format!("a restart follows an accepted takeover: {why}"))?;
+            if session_named(&record) != Some(behind.session) {
+                return Err(
+                    "a restart follows an accepted takeover: the shard record names another \
+                     tenure than the takeover's record"
+                        .to_owned(),
+                );
+            }
             *self.behind.borrow_mut() = Some(behind);
             return Ok(());
         };
@@ -1061,9 +1068,9 @@ impl Record {
                 open.open.word()
             ));
         }
-        let Some(first) = self.reports.first() else {
+        if self.reports.is_empty() {
             return Err("the record of an accepted open holds no Report".to_owned());
-        };
+        }
         if !self.takeover {
             let own = self.holders.first().is_some_and(|(_, holding)| {
                 holding
@@ -1134,12 +1141,6 @@ impl Record {
             || after != one(&self.hosts.1)
         {
             return Err("the Reports show another holder than the former owner first and the successor alone last".to_owned());
-        }
-        if first
-            .zip(marked)
-            .is_none_or(|(first, marked)| first < marked)
-        {
-            return Err("the first Report's reading stands ahead of the mark's".to_owned());
         }
         Ok(())
     }

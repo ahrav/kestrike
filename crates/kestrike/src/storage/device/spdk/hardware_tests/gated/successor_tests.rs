@@ -1302,66 +1302,141 @@ fn the_reader_holds_each_member_of_the_record_to_its_form() {
         alter(&mut altered);
         assert!(Record::parse(&format!("{altered}\n")).is_err(), "{what}");
     }
-    let unheld: [(&str, Alter); 20] = [
-        ("enroll", |value| value["acts"][1]["outcome"] = "ok".into()),
-        ("mark ahead", |value| value["acts"][5]["at_us"] = 1.into()),
-        ("mark stale", |value| {
-            let second = value["listings"][1]["at_us"].as_u64().unwrap();
-            value["acts"][5]["at_us"] = (second + 900_000_001).into();
-        }),
-        ("report", |value| value["reports"][0]["at_us"] = 1.into()),
-        ("holder", |value| {
-            value["former"]["pair"]["host_id"] = "03".repeat(16).into()
-        }),
-        ("former key", |value| {
-            value["former"]["pair"]["key"] = 7.into()
-        }),
-        ("own key", |value| {
-            value["successor"]["pair"]["key"] = 7.into()
-        }),
-        ("alone", |value| {
-            value["successor"]["pair"]["host_id"] = "03".repeat(16).into()
-        }),
-        ("run", |value| value["run"] = "another".into()),
-        ("cycle", |value| value["cycle"] = 2.into()),
-        ("reason_code", |value| {
-            value["reason_code"] = "opened cold".into()
-        }),
-        ("reports", |value| value["reports"] = serde_json::json!([])),
-        ("act unread", |value| {
-            value["acts"][0]["at_us"] = serde_json::Value::Null
-        }),
-        ("act falls", |value| {
-            let before = value["acts"][1]["at_us"].as_u64().unwrap();
-            value["acts"][2]["at_us"] = (before - 1).into();
-        }),
-        ("report unread", |value| {
-            value["reports"][1]["at_us"] = serde_json::Value::Null
-        }),
-        ("report falls", |value| {
-            let before = value["reports"][0]["at_us"].as_u64().unwrap();
-            value["reports"][1]["at_us"] = (before - 1).into();
-        }),
-        ("detach near", |value| {
-            let detached = value["detached_us"].as_u64().unwrap();
-            value["detached_us"] = (detached + 1).into();
-        }),
-        ("listings near", |value| {
-            let first = value["listings"][0]["at_us"].as_u64().unwrap();
-            value["listings"][0]["at_us"] = (first + 1).into();
-        }),
-        ("no digest", |value| {
-            value["carried"] = serde_json::json!([])
-        }),
-        ("digests unread", |value| {
-            value["carried"] = serde_json::Value::Null
-        }),
+    const HOLDER: &str = "the Reports show another holder";
+    const READING: &str = "states no reading, or one below the reading before it";
+    const MARK: &str = "the mark stands ahead of its second listing or more than 900 s behind it";
+    const SETTLE: &str = "nearer than the settle time";
+    const DIGEST: &str = "holds no digest of the carried store";
+    let unheld: [(&str, Alter, &str); 20] = [
+        (
+            "enroll",
+            |value| value["acts"][1]["outcome"] = "ok".into(),
+            "lacks an act",
+        ),
+        (
+            "mark ahead",
+            |value| {
+                let marked = value["acts"][5]["at_us"].as_u64().unwrap();
+                value["listings"][1]["at_us"] = (marked + 1).into();
+            },
+            MARK,
+        ),
+        (
+            "mark stale",
+            |value| {
+                let earlier = |reading: &mut serde_json::Value| {
+                    *reading = (reading.as_u64().unwrap() - 700_000_000).into();
+                };
+                earlier(&mut value["detached_us"]);
+                earlier(&mut value["listings"][0]["at_us"]);
+                earlier(&mut value["listings"][1]["at_us"]);
+            },
+            MARK,
+        ),
+        (
+            "report",
+            |value| value["reports"][0]["at_us"] = 1.into(),
+            READING,
+        ),
+        (
+            "holder",
+            |value| value["former"]["pair"]["host_id"] = "03".repeat(16).into(),
+            HOLDER,
+        ),
+        (
+            "former key",
+            |value| value["former"]["pair"]["key"] = 7.into(),
+            HOLDER,
+        ),
+        (
+            "own key",
+            |value| value["successor"]["pair"]["key"] = 7.into(),
+            HOLDER,
+        ),
+        (
+            "alone",
+            |value| value["successor"]["pair"]["host_id"] = "03".repeat(16).into(),
+            HOLDER,
+        ),
+        (
+            "run",
+            |value| value["run"] = "another".into(),
+            "another run or cycle",
+        ),
+        (
+            "cycle",
+            |value| value["cycle"] = 2.into(),
+            "another run or cycle",
+        ),
+        (
+            "reason_code",
+            |value| value["reason_code"] = "opened cold".into(),
+            "states another open",
+        ),
+        (
+            "reports",
+            |value| value["reports"] = serde_json::json!([]),
+            "holds no Report",
+        ),
+        (
+            "act unread",
+            |value| value["acts"][0]["at_us"] = serde_json::Value::Null,
+            READING,
+        ),
+        (
+            "act falls",
+            |value| {
+                let before = value["acts"][1]["at_us"].as_u64().unwrap();
+                value["acts"][2]["at_us"] = (before - 1).into();
+            },
+            READING,
+        ),
+        (
+            "report unread",
+            |value| value["reports"][1]["at_us"] = serde_json::Value::Null,
+            READING,
+        ),
+        (
+            "report falls",
+            |value| {
+                let before = value["reports"][0]["at_us"].as_u64().unwrap();
+                value["reports"][1]["at_us"] = (before - 1).into();
+            },
+            READING,
+        ),
+        (
+            "detach near",
+            |value| {
+                let detached = value["detached_us"].as_u64().unwrap();
+                value["detached_us"] = (detached + 1).into();
+            },
+            SETTLE,
+        ),
+        (
+            "listings near",
+            |value| {
+                let first = value["listings"][0]["at_us"].as_u64().unwrap();
+                value["listings"][0]["at_us"] = (first + 1).into();
+            },
+            SETTLE,
+        ),
+        (
+            "no digest",
+            |value| value["carried"] = serde_json::json!([]),
+            DIGEST,
+        ),
+        (
+            "digests unread",
+            |value| value["carried"] = serde_json::Value::Null,
+            DIGEST,
+        ),
     ];
-    for (what, alter) in unheld {
+    for (what, alter, why) in unheld {
         let mut altered = value.clone();
         alter(&mut altered);
         let parsed = Record::parse(&format!("{altered}\n")).unwrap();
-        assert!(parsed.held_to(&open).is_err(), "{what}");
+        let refused = parsed.held_to(&open).unwrap_err();
+        assert!(refused.contains(why), "{what}: {refused}");
     }
     let mut other = value.clone();
     other["ordinal"] = 2.into();
@@ -1556,6 +1631,36 @@ fn a_restart_wants_the_accepted_takeover_s_record_of_the_start_before_and_its_ve
     );
 
     let (former, mut doubled, took, record) = taken_over();
+    {
+        use crate::failover::records::ShardRecord;
+        use crate::storage::store::Key;
+        let (mut client, (shard, _, _)) = crate::soak::gated_client(&took.setup.lock).unwrap();
+        let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+        client.bump(&read).unwrap();
+    }
+    let before = doubled.registry().borrow().log.len();
+    let again = restarted((&former, &mut doubled, took, &record));
+    let tenured = &again.tenured;
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (
+            Opened::Refused,
+            "carried",
+            Some(
+                "a restart follows an accepted takeover: the shard record names another tenure \
+                 than the takeover's record"
+            )
+        ),
+        "the store moved on behind the takeover's record: {tenured:?}"
+    );
+    assert_eq!(doubled.registry().borrow().log.len(), before);
+    assert_eq!(again.drivers, 0);
+
+    let (former, mut doubled, took, record) = taken_over();
     let again = restarted((&former, &mut doubled, took, &record));
     assert_eq!(again.tenured.open, Opened::Warm, "{:?}", again.tenured);
     let dir = &again.setup.state;
@@ -1591,6 +1696,16 @@ fn a_restart_wants_the_accepted_takeover_s_record_of_the_start_before_and_its_ve
     let name = dir.join("cell-successor.1");
     let text = std::fs::read_to_string(&name).unwrap();
     let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    value["ordinal"] = 3.into();
+    std::fs::write(&name, format!("{value}\n")).unwrap();
+    assert_eq!(
+        successor::recorded(dir, false, 1),
+        1,
+        "the record at the takeover's name states another start"
+    );
+    value["ordinal"] = 1.into();
+    std::fs::write(&name, format!("{value}\n")).unwrap();
+    assert_eq!(successor::recorded(dir, false, 1), 0);
     drop(value["acts"].as_array_mut().unwrap().pop());
     std::fs::write(&name, format!("{value}\n")).unwrap();
     assert_eq!(

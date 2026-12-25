@@ -1178,7 +1178,7 @@ same names and bytes.
   open record, or the open is not `warm`. The unit stays active behind that exit until `stop` ends it.
 - **`successor_owner`** admits the carried store, plays the zone loop's acts and takes the volume over.
   Ahead of its first store call it reads every entry of the carried `soak-store` and keeps each file's name
-  and SHA-256, which the record states as `carried`: the store's own reads write record slots back, so the
+  and SHA-256, which the record states as `carried`: no store call of B stands ahead of the read, so the
   digests are those of the files as the caller copied them, and the caller compares them with the digests
   it took on A. A directory with more than 4,096 entries, an entry that is no regular file and a file above
   1 MiB are refused there.
@@ -1202,7 +1202,8 @@ same names and bytes.
   names no tenure of B on the bound volume, and a state directory with no store. It refuses the same way a
   restart whose start before is no accepted takeover: `cell-successor.<ordinal - 1>` and
   `cell-open.<ordinal - 1>` must read as a takeover of this run and cycle that its reader accepts beside an
-  accepted open, and the start records of both ordinals must state their boot. So a restart follows the
+  accepted open, the shard record must still name that takeover's tenure, and the start records of both
+  ordinals must state their boot. So a restart follows the
   takeover's start directly, and a restart behind a refused start or behind another restart is refused.
   `successor_restart` judges the start its launch made as `successor_start` does, and exits 1 as well where
   the record's `behind` and `boot_id` differ from what the state directory's records hold.

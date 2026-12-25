@@ -1420,7 +1420,9 @@ pub(crate) fn launched_start(dir: &Path, before: u64) -> Result<u64, String> {
     let ordinal = before.checked_add(1).ok_or("the start history is full")?;
     match last_start(dir) {
         Ok(last) if last == ordinal => Ok(ordinal),
-        Ok(_) => Err(format!("the launch left no start {ordinal}")),
+        Ok(last) => Err(format!(
+            "the state directory's last start is {last}, and this launch stood behind start {before}"
+        )),
         Err(error) => Err(format!("the start history: {:?}", error.kind())),
     }
 }
