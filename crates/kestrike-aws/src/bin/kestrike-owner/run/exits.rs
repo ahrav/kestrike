@@ -31,12 +31,14 @@ pub(crate) enum End {
     Refused = 2,
     /// The incarnation ended for a cause the next one resolves from the records, or left its park so.
     Rerun = 3,
-    /// The sequence holds at the shard record's last known tenure, or a stop request ended the bring-up:
-    /// the library withdraws a bring-up's storage on a stop request, and a withdrawn bring-up ends held.
+    /// The sequence holds at the shard record's last known tenure, or the bring-up ended short of serving,
+    /// as on a stop request: a bring-up that ends short of `Live` with no flip and no foreign format ends
+    /// held, and the library withdraws a bring-up's storage on a stop request, which ends it so.
     Held = 4,
     /// A later tenure of the shard exists.
     Deposed = 5,
-    /// The incarnation ended on a fault.
+    /// The incarnation ended, or left its park, on a fault: a park that a failed turn clock's own stop ended
+    /// is left on the clock's fault.
     Fault = 6,
     /// The records name this host standby or in no role: this build runs no standby's wait, and no recovery
     /// ran.
@@ -84,7 +86,8 @@ pub(crate) const ENDS: [(End, u8, &str); 11] = [
     (
         End::Held,
         End::Held.status(),
-        "the sequence holds at the shard record's last known tenure, or a stop request ended the bring-up",
+        "the sequence holds at the shard record's last known tenure, or the bring-up ended short of \
+         serving, as on a stop request",
     ),
     (
         End::Deposed,
@@ -94,7 +97,7 @@ pub(crate) const ENDS: [(End, u8, &str); 11] = [
     (
         End::Fault,
         End::Fault.status(),
-        "the incarnation ended on a fault",
+        "the incarnation ended, or left its park, on a fault",
     ),
     (
         End::Waits,
