@@ -718,10 +718,14 @@ write may shed: the write and the plan select that entry by one function
 omits or a live entry binds, and prefer one whose removal leaves the
 takeover fence room for the mark of the owner's entry. Where no entry
 leaves that room the record is written, and the owner's `End` then waits
-at the entry cap under `Alarm(EntryCap)`. The plan reads no report for
+at the entry cap: once the standby's nomination stands, each tick's
+outcomes read `Alarm(EntryCap)` on that `End`, and nothing names the
+missing room before it. The plan reads no report for
 this check, so a parked slot stays parked while the survey holds no report
-of its host. A start passes over a host whose instance an attach or ended
-entry binds, and the capacity end frees no attach for such a host. The
+of its host. A start passes over a host that needs a new attach entry and
+whose instance an attach or ended entry binds; a host that holds its own
+live attach stays a candidate. The capacity end frees no attach for an
+entry host whose instance such an entry binds. The
 record step and the end below read the survey's listing with the
 attachment IDs that the steps of their tick read behind the survey. The end of an unbound
 entry is a separate write under the same rule: where such an entry of a
