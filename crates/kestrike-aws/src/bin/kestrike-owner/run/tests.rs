@@ -203,8 +203,9 @@ fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
     }
 }
 
-/// The boot the cases' host reads as its own.
-const BOOT: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+/// The boot the cases' host reads as its own: the boot the lab host's mappings name, so a run that reads it
+/// holds those mappings as its own and goes on to the bring-up.
+const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
 /// Another boot's id.
 const EARLIER: &str = "f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f";
 /// The mark's name in a state directory.
@@ -396,10 +397,13 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
 /// MARK-BEFORE-MEMORY through a whole run. A mark of the running boot ends the run with status 10 and the
 /// admission's line: the mark stands, no other entry changes, and the owner lock is free behind the run. So
 /// does every mark where the host's boot does not read. A mark of another boot is removed, and the run goes
-/// on to the bring-up. On a host its configuration lists as one that may run without an IOMMU, a run whose
-/// boot does not read ends with status 1 ahead of the bring-up, since it can lay no mark, where the same run
-/// on an unlisted host goes on; and behind a bring-up that acquired nothing the listed run leaves no mark.
-/// A run that reads no mark, or one that starts a listed host with no boot id, fails it.
+/// on to the bring-up. A run whose boot does not read ends with status 1 ahead of the bring-up: on a host
+/// its configuration lists as one that may run without an IOMMU, since it can lay no mark, and on an unlisted
+/// one, since its mappings are held to no boot. So ends a run on a host whose boot is another than the one
+/// the mappings name. Behind a bring-up that acquired nothing the listed run leaves no mark. A run that reads
+/// no mark, one that starts a listed host with no boot id, and one that brings an unlisted host up over a
+/// boot id it could not read or over another boot's mappings each fail it: the bring-up's own line would
+/// stand where the start's does.
 #[test]
 fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up() {
     let _locks = locking();
@@ -435,11 +439,11 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     let unlaid = "kestrike-owner: run: the host's boot id cannot be read, so no mark of the boot is laid, \
                   and this host may run without an IOMMU\n";
     assert_eq!(run(&listed, None), (1, unlaid.to_owned()));
-    let (status, lines) = run(&config, None);
-    assert!(
-        status == 1 && lines.starts_with(UNSTARTED),
-        "{status}: {lines}"
-    );
+    let unheld = "kestrike-owner: run: the host's instance and boot cannot be read, so the mappings are \
+                  held to no boot\n";
+    assert_eq!(run(&config, None), (1, unheld.to_owned()));
+    let other = "kestrike-owner: run: the mappings are not this host's from this boot: Boot\n";
+    assert_eq!(run(&config, Some(EARLIER)), (1, other.to_owned()));
     let (status, lines) = run(&listed, Some(BOOT));
     assert!(
         status == 1 && lines.starts_with(UNSTARTED),

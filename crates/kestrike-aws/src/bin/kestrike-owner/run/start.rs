@@ -19,7 +19,10 @@
 //!   no claim of the device. Where the plan's DMA policy admits a host without an IOMMU, the start lays the
 //!   mark behind the admission and ahead of the bring-up, and lifts it only behind an end that left no
 //!   device in reach of memory (`hold::in_reach`). Nothing else lifts a mark: the run reads no option and no
-//!   environment word for it.
+//!   environment word for it. Behind the admission and ahead of the bring-up the start holds the mappings
+//!   to the instance and the boot its reader gave (`Mappings::check_current`): a start whose pair does not
+//!   read, or whose mappings are another instance's or another boot's, ends there, on a listed host and on
+//!   an unlisted one.
 //! - KEPT-IN-REACH: an end that left a device in reach keeps the process (`hold`) and returns no status, on
 //!   a host with an IOMMU and on one without.
 //!
@@ -77,8 +80,9 @@ impl Words {
 
 /// What one run reads and writes beside its files and devices: the host, the read of the host's instance and
 /// boot, and the stream that takes its lines. The process's own invocation gives the reader the binder
-/// stamps its record by (`Host::shown_instance_and_boot`) as that read, so the boot a mark is judged
-/// against is the boot the mappings are held to.
+/// stamps its record by (`Host::shown_instance_and_boot`) as that read. The start judges the mark against
+/// the boot of that pair and holds the mappings to the pair itself, ahead of the bring-up, whose own check of
+/// the inventory reads the host a second time by the reader that reads past a mount.
 pub(crate) struct Start<'a> {
     pub(crate) host: &'a Host,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
@@ -223,7 +227,8 @@ impl Start<'_> {
             }
             Err(error) => return failed(format!("the state directory's lock: {error}")),
         };
-        let boot = (self.identity)().map(|(_, boot)| boot);
+        let identity = (self.identity)();
+        let boot = identity.as_ref().map(|(_, boot)| boot.as_str());
         let listed = dataplane.dma.allow_no_iommu;
         // The bring-up and its release, to the line of an end that left no device in reach.
         let up = || {
@@ -231,6 +236,18 @@ impl Start<'_> {
                 Ok(mappings) => mappings,
                 Err(error) => return Custody::Released(format!("the mappings: {error:?}")),
             };
+            // The mappings are held to the pair the mark was judged against, ahead of the bring-up.
+            let unheld = match &identity {
+                Some((instance, boot)) => (mappings.check_current(instance, boot).err())
+                    .map(|other| format!("the mappings are not this host's from this boot: {other:?}")),
+                None => Some(
+                    "the host's instance and boot cannot be read, so the mappings are held to no boot"
+                        .to_owned(),
+                ),
+            };
+            if let Some(line) = unheld {
+                return Custody::Released(line);
+            }
             let mut stage = Stage::new(self.host, &lock, &mappings, config.limits);
             let mut budget = EngineBudget::new(plan::BUDGET);
             let ended = bring_up(
@@ -265,7 +282,7 @@ impl Start<'_> {
                 false => Custody::Released(line),
             }
         };
-        let (mut line, unlifted) = match guarded(&lock, boot.as_deref(), listed, up) {
+        let (mut line, unlifted) = match guarded(&lock, boot, listed, up) {
             Ok((Custody::Released(line), unlifted)) => (line, unlifted),
             Ok((Custody::Kept(why), _)) => hold(&why),
             Err(ended) => return ended,

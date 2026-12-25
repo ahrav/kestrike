@@ -16,7 +16,8 @@
 //! 4. Under the lock it reads the mark of the boot. A mark of the running boot, or one it cannot tell stale,
 //!    ends the run with status 10, with no hugepage taken and no device touched; a mark of another boot is
 //!    removed. On a host its configuration lists as one that may run without an IOMMU the start then lays
-//!    the mark.
+//!    the mark. It then reads the mappings and holds them to the host's instance and boot as its own reader
+//!    gave them: where that pair does not read, or the mappings are another's, the run ends with status 1.
 //! 5. The dataplane comes up with the owner role's stage. The stage takes the bound claim of the mapped device
 //!    entry ahead of every acquisition, and the claim of an entry read from the mappings file is refused, since
 //!    the file's format holds no mark of the instance a bind bound: a run ends there on every host, with status
