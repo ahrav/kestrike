@@ -4677,7 +4677,7 @@ resolves PREFIX and the file, each link followed, and stops with
 where the file stands outside the resolved prefix, and with
 `install.sh: FILE holds more than 1048576 bytes; the controlled build writes about ten kilobytes`
 for a longer file. Both searches for the `Source` line read one snapshot of the file, of that
-bound and a byte at the most. In both cases it requires that
+bound and a byte at the most. Under `build` and called alone it requires that
 the include root `pkg-config` names is the directory `PREFIX/include`, by device and inode, and
 stops with
 `install.sh: the install's pkg-config names the include root DIRECTORY, which is another directory than PREFIX/include`,
