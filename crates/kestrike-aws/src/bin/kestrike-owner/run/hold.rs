@@ -4,13 +4,18 @@
 //! followed, may still write the memory it was given. So nothing it could reach is released and the process
 //! does not end: [`hold`] parks the calling thread for good, with what it was handed still allocated and with
 //! the owner lock held. The arena stands mapped where the release left it mapped: behind a held release it
-//! stands, and behind a start that was refused at the environment's stage or behind it, whose release ran to
-//! its end, it is unmapped, and what a probed function could reach is the environment's own pages, which
-//! stay while the process lives. That holds on every host, with an IOMMU or without one. On a host its
-//! configuration lists as one that may run without an IOMMU the mark of the boot stands beside it, laid
-//! ahead of the start's first hugepage and never lifted on this path: where the held process is ended from
-//! outside, the boot's next start reads the mark and is refused. A held process ends by no stop request;
-//! containing the host is its operator's.
+//! stands, and behind a start that was refused at the environment's stage, whose release ran to its end and
+//! stopped no function, it is unmapped, and what a probed function could reach is the environment's own
+//! pages, which stay while the process lives. A start refused behind that stage with no port attached, at
+//! the registration, at the stage's attach or at the port's attach, is no such start: the bring-up's release
+//! stops the functions its environment was allowed itself, at the port's stop stage. Where that stop proved
+//! each function stopped the release ran on through it and the start is not kept, and where it gave no
+//! proof the release is held at that stage with the arena mapped and comes back to `run`, which keeps the
+//! process. That holds on every host, with an IOMMU or without one. On a host its configuration lists as one
+//! that may run without an IOMMU the mark of the boot stands beside a kept process, laid ahead of the
+//! start's first hugepage and never lifted on this path: where the held process is ended from outside, the
+//! boot's next start reads the mark and is refused. A held process ends by no stop request; containing the
+//! host is its operator's.
 //!
 //! A teardown that passes its deadline keeps the process as well, whatever its stops had proven: the
 //! watchdog asks [`Parked`] to contain on its own thread, which is held there, and the watchdog's drop joins

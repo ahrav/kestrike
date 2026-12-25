@@ -637,20 +637,26 @@ fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_t
     removed([files, state]);
 }
 
-/// KEPT-IN-REACH, by the stage a start was refused at and by what its release shows, each row with the
-/// release the bring-up returns for it. A start refused at its claim, as a second start, for an unreadable
-/// core or for its arena's configuration reached no device, and neither did one whose environment refused
-/// its own configuration, which starts nothing. A start refused at the environment's stage behind that, at
-/// the registration, at its caller's attach or at the port's attach, each behind the environment's probe
-/// with a release that stopped no port, left one in reach, though the release ran to its end. A start whose
+/// KEPT-IN-REACH, by the stage a start was refused at and by what its release shows. A start refused at its
+/// claim, as a second start, for an unreadable core or for its arena's configuration reached no device, and
+/// neither did one whose environment refused its own configuration, which starts nothing. A start refused
+/// at the environment's stage behind that left one in reach, though its release ran to its end: that
+/// release stops no function. Behind the environment's probe, at the registration, at its caller's attach
+/// or at the port's attach, a start with no port attached is released as the bring-up releases a start that
+/// claimed no function, with its own stop of the functions the environment was allowed in the port's stop
+/// stage, and two rows hold the releases it returns for a refused attach of the port: one that ran through
+/// that stop, with each function proven stopped, left none in reach, and one held at that stop as unproven
+/// left one. Five rows hold releases of those three refusals that stopped no function, whole and held; the
+/// bring-up returns them to no start that claims nothing, and each left one in reach. A start whose
 /// release ran through the port's stop left none, whether its body ran or a stage behind the port's attach
 /// refused. A held release leaves a device in reach where it is held at the caller's stop, at the port's
 /// stop or at the registration's undo, and where its undo ran with no port's stop ahead of it; it leaves
 /// none where it is held behind the undo with the port's stop in it, at the port's close as at the caller's
 /// detach. A rule that moves the boundary off the environment's stage, that keeps the process behind an
 /// environment that started nothing, that reads a release that ran to its end as proof, that reads the undo
-/// alone as proof, that asks a held release for the port's close in the undo's place, or that reads a held
-/// release as none fails it.
+/// alone as proof, that asks a held release for the port's close in the undo's place, that reads a held
+/// release as none, that keeps a start refused behind the probe whatever its release stopped, or that
+/// reads a hold at the port's stop as none where no port attached fails it.
 #[test]
 fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_its_stops_are_proven()
  {
@@ -706,9 +712,21 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
         EnvironmentFinish,
         ArenaRelease,
     ];
-    // Behind a refused attach of the port: the controller's stop and detach around the undo, and no port.
+    // Behind a refused attach of the port, with no function stopped: the controller's stop and detach around
+    // the undo. The bring-up returns it to no start that claims nothing.
     let portless = [
         CallerStop,
+        Undo,
+        CallerDetach,
+        EnvironmentFinish,
+        ArenaRelease,
+    ];
+    // Behind a refused attach of the port, as the bring-up releases a start that claimed no function: its
+    // stop of the functions the environment was allowed stands in the port's stop stage, behind the
+    // controller's stop.
+    let cleared = [
+        CallerStop,
+        PortStop,
         Undo,
         CallerDetach,
         EnvironmentFinish,
@@ -721,7 +739,7 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
         retained: false,
     };
     let unpooled = StartError::Config(BufferConfigError::NoPools);
-    let rows: [(&str, Start, bool); 18] = [
+    let rows: [(&str, Start, bool); 20] = [
         (
             "the claim",
             refused(StartError::CallerClaim(words()), whole(&[])),
@@ -795,6 +813,22 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
             true,
         ),
         (
+            "the port's attach, the allowed functions proven stopped",
+            refused(
+                StartError::PortAttach(DataplaneError::NoEni),
+                whole(&cleared),
+            ),
+            false,
+        ),
+        (
+            "the port's attach, held at the stop of the allowed functions",
+            refused(
+                StartError::PortAttach(DataplaneError::NoEni),
+                held(PortStop, Cause::Unproven, &cleared[..1]),
+            ),
+            true,
+        ),
+        (
             "the check",
             refused(StartError::CallerCheck(words()), whole(&unstarted)),
             false,
@@ -836,7 +870,9 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
 }
 
 /// KEPT-IN-REACH from the bring-up's end to the custody a run acts on. A bring-up that unwinds is stopped at
-/// the start and kept, with no line of an end. A start refused at its caller's attach, behind the
+/// the start and kept, with no line of an end. One end holds a release that stopped no function, as the
+/// bring-up returned for a refused attach until its release stopped the allowed functions itself, and it
+/// stands here for each release with no proven stop: a start refused at its caller's attach, behind the
 /// environment's probe, whose release stopped no port is kept, and its cause holds the refusal. A start
 /// refused at its claim is released with the refusal as the run's line, and a body that ran, with a release
 /// that ran to its end, is released with the line that names the incarnation and the label of its command
