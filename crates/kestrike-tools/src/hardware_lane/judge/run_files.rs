@@ -65,7 +65,9 @@ struct Exits {
 ///    case's `id`. Each must open, through any links, as a regular file; neither is read.
 /// 2. The log `../observer/<episode>.jsonl` from that directory, for an `episode` that is one file
 ///    name by [`is_episode_name`]. It must open as a regular file of UTF-8 text whose nonblank lines
-///    are each one JSON document, with `\r\n` and `\r` read as `\n`.
+///    are each one JSON document that repeats no member of an object, with `\r\n` and `\r` read as
+///    `\n`. A line of another role's event that repeats a member leaves this receipt with the defect
+///    too.
 /// 3. The log's events of kind `exit` that carry the section's `episode`, `profile` and `role` and
 ///    the case's `id`. One must stand, and the `status` of each must equal the case's `exit`, an
 ///    absent member read as null.
@@ -153,7 +155,8 @@ fn case_defect(run: &Path, case: &Value, exits: &Result<Exits, Text>) -> Option<
 /// # Errors
 ///
 /// `exits` returns the sentence of an `episode` that names no log, and of a log that does not open
-/// as a regular file, cannot be read, is not UTF-8 or holds a nonblank line that is no JSON document.
+/// as a regular file, cannot be read, is not UTF-8 or holds a nonblank line that is no JSON document
+/// or that repeats a member of an object, whatever its kind.
 fn exits(run: &Path, section: Option<&Object>) -> Result<Exits, Text> {
     let named = |key: &str| keyed(section, key);
     let episode = named("episode");
@@ -186,7 +189,7 @@ fn exits(run: &Path, section: Option<&Object>) -> Result<Exits, Text> {
     let mut events = Vec::new();
     let lines = newlines(lines);
     for line in lines.split('\n').filter(|line| !strip_str(line).is_empty()) {
-        let event = json::parse(line).map_err(|error| unread(error.to_string()))?;
+        let event = json::parse_unique(line).map_err(|error| unread(error.to_string()))?;
         let Value::Object(event) = event else {
             continue;
         };

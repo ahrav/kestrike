@@ -2017,9 +2017,10 @@ fn owner_exit(events: &str) -> &str {
 /// defect of each receipt that reads the file. A transcript that is gone, is a FIFO or is a
 /// directory names the owner's case and the transcript, ahead of the log where both are gone. A log
 /// that is gone, is a directory, holds a line that is no JSON, holds two JSON documents on one line
-/// with U+001C between them, which a split by Python's `splitlines` reads as two lines, or holds a
-/// byte that is no UTF-8, which a lossy decoder reads as a string's character, names the first case
-/// of both roles, which share the log. A log without the owner's exit event, one whose event of the
+/// with U+001C between them, which a split by Python's `splitlines` reads as two lines, holds an
+/// event that states its status twice, whichever of the two the receipt records, or holds a byte
+/// that is no UTF-8, which a lossy decoder reads as a string's character, names the first case of
+/// both roles, which share the log. A log without the owner's exit event, one whose event of the
 /// owner's case is of another kind, episode, profile or role, and one with a second exit event of
 /// another status, ahead of the first or behind it, or of no status name the owner's case. A
 /// transcript that stays a regular file and does not open names the open's error, where the
@@ -2100,6 +2101,22 @@ fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
         |_, log| fs::write(log, planted_log(log) + "{}\u{1c}{}\n").expect("the log is written"),
         |_, log| both(unread(log, "text after the value at byte 2")),
     );
+    for (statuses, what) in [
+        (r#""status": 1, "status": 0"#, "the receipt's status last"),
+        (r#""status": 0, "status": 1"#, "the receipt's status first"),
+    ] {
+        refuses(
+            &format!("the owner's event states its status twice, {what}"),
+            |_, log| {
+                let events = planted_log(log);
+                let exit = owner_exit(&events);
+                let twice = exit.replacen(r#""status": 0"#, statuses, 1);
+                assert_ne!(twice, exit, "the planted event records the status 0");
+                fs::write(log, events.replacen(exit, &twice, 1)).expect("the log is written");
+            },
+            |_, log| both(unread(log, "repeated member status")),
+        );
+    }
     let invalid = Cell::new(0);
     refuses(
         "the log holds a byte that is no UTF-8 inside a string of a line of its own",
