@@ -188,9 +188,10 @@ impl Case {
     ///
     /// # Panics
     ///
-    /// `awaited_beside` panics where the tool ended ahead of such a reading, with the tool's status
-    /// and the text of the case's log, and where [`OUTLASTED`] passes with the tool running and no
-    /// such reading, with the text of that log.
+    /// `awaited_beside` panics where a reading finds the tool ended and no such line feed, with the
+    /// tool's status and the text of the case's log, and where [`OUTLASTED`] passes with the tool
+    /// running and no such reading, with the text of that log. A reading that finds the line feed
+    /// returns the file's text whatever the tool's state.
     fn awaited_beside(&self, tool: &mut Tool, name: &str) -> String {
         let began = Instant::now();
         loop {
