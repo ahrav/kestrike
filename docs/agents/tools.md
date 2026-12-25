@@ -537,9 +537,10 @@ lays or links one. One case of `standins.rs` starts a stand-in through `/usr/bin
 path, with SIGSEGV blocked. `crates/kestrike-tools/tests/red_green/children.rs` gives the run of one case a `PATH` of
 one directory that holds a Git wrapper alone, so that both legs run their stand-ins with no other
 program on it, and in two more cases names as the legs' program a shell wrapper
-that records which signals it ignores or writes a marker and then runs the built binary, and one case of
+that records which signals it ignores or writes a marker and then runs the built binary. One case of
 `crates/kestrike-tools/tests/red_green/signals.rs` starts the test executable in the role of a parent
-recorder from two shell lines, as one case of `standins.rs` does from the second of them. The cases that stub the
+recorder from two shell texts, one that starts it as the shell's child and one that becomes it through
+`exec`, as one case of `standins.rs` does from the `exec` text. The cases that stub the
 runner name as the legs' program a POSIX `sh` stub that starts the test executable in a role, which runs
 the built binary and changes what it printed or left. The cases of `crates/kestrike-tools/tests/plant_runner/`
 run the plant runner, whose proof reruns start the built binary again as the tool `reproduce-test`, with a
