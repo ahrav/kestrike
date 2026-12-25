@@ -927,7 +927,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// another pass ran starts the next pass on the next turn. Where the duties' read names no checkpoint, so that
     /// the publication is the one a cold open made due, the policy's time ceiling ends that hold where it comes due
     /// first: the retry starts at the earlier of one view period and the ceiling, and under a ceiling shorter than
-    /// one view period no later than the ceiling alone would place it.
+    /// one view period no later than the ceiling alone would place it. Behind a Publish that ended in a store error
+    /// the duties hold no read until the next view, and the base of the unsettled Publish names what the read
+    /// named.
     fn finish<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
@@ -935,7 +937,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         now: u64,
     ) -> Pass {
         let view_us = self.periods.view_us;
-        let cold = (self.read.as_ref()).is_some_and(|read| read.value().checkpoint.is_none());
+        let cold = match &self.read {
+            Some(read) => read.value().checkpoint.is_none(),
+            None => (self.unsettled.as_ref()).is_some_and(|unsettled| unsettled.prior.is_none()),
+        };
         let capture = self.counts();
         match owner.storage().finish_capture(&mut capture.policy, counter) {
             Ok(()) => {}
