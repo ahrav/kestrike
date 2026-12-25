@@ -3164,13 +3164,14 @@ impl Gate {
                 return Decision::Refused(reason);
             }
         }
-        let other = (self.unreleased()).any(|action| action.release() != Some(release.id));
-        if other {
-            return Decision::Refused(Reason::Busy);
-        }
         let renewed = (self.wave.as_ref()).is_some_and(|started| {
             (started.release.id, started.authorization.wave) == (release.id, wave)
         });
+        let lapsed = (self.wave.as_ref()).is_some_and(|started| started.lapsed);
+        let other = (self.unreleased()).any(|action| action.release() != Some(release.id));
+        if other && !(renewed && lapsed && !rollback) {
+            return Decision::Refused(Reason::Busy);
+        }
         let unknown = || {
             (observation.shards.iter())
                 .any(|fact| fact.record.is_none() && !self.owners.contains_key(&fact.shard))

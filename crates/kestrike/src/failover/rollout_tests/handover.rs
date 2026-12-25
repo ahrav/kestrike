@@ -1191,3 +1191,29 @@ fn a_successor_by_the_record_is_the_way_past_the_name_bound() {
         "the successor took the wave and no name, and its next `Start` admits the first restart"
     );
 }
+
+#[test]
+fn a_successor_renews_its_lapsed_wave_beside_a_handoff_in_flight() {
+    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap();
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let mut earlier = gate_with(2, 2);
+    let restart = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+    world.later(1);
+    let command = handoff(&world, 2, 9);
+    let moved = tick(&mut earlier, &mut world, vec![command]);
+    assert_eq!(moved.admitted.len(), 1, "{:?}", moved.decisions);
+    let observation = world.observation();
+    assert_eq!(earlier.deliverable(restart.id, &observation), Ok(()));
+    let mut gate = Gate::new(wide);
+    let rebuilt = gate.rebuild(earlier.logged(), [], earlier.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    world.later(1);
+    let renewed = tick(&mut gate, &mut world, vec![renewal(A, release(1, NEW), 1)]);
+    assert_eq!(
+        renewed.decisions,
+        [Decision::Accepted],
+        "the renewal changes no wave, so the handoff in flight holds it no more than it held the wave"
+    );
+    assert_eq!(gate.deliverable(restart.id, &world.observation()), Ok(()));
+}
