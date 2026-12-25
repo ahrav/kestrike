@@ -241,12 +241,14 @@ fn a_command_line_of_another_form_ends_with_the_usage_and_status_2() {
 /// A configuration that does not load and a key file that does not load each end the run with status 2 and
 /// one line, the loader's refusal: an absent configuration, an absent key file, and a key file that holds a
 /// key for one of the configuration's two clients alone, which the key source refuses for the client without
-/// one. Behind a key file that holds both, the run ends with status 1 and the one line that says where the
-/// word ends, with the incarnation and the label its command line names. Each run, refused or accepted,
-/// leaves every entry of the two directories as it stood. The first four run with no owner lock held and no
-/// lock file in the state directory, so a run that takes the lock, or tries it and drops the refusal, leaves
-/// its file and fails the case; the last runs under the lock the case then holds, so a run that took it would
-/// end otherwise.
+/// one. Behind a key file that holds both, a second configuration of the same host, whose `put` line grants
+/// a principal that is no client of it, is refused by the grant's rule, so a run that hands the key source no
+/// grant, or its clients as the grant, fails the case; and the run of the host's own configuration ends with
+/// status 1 and the one line that says where the word ends, with the incarnation and the label its command
+/// line names. Each run, refused or accepted, leaves every entry of the two directories as it stood. Every
+/// run but the last stands with no owner lock held and no lock file in the state directory, so a run that
+/// takes the lock, or tries it and drops the refusal, leaves its file and fails the case; the last runs under
+/// the lock the case then holds, so a run that took it would end otherwise.
 #[test]
 fn a_refused_configuration_or_key_file_ends_with_status_2_and_an_accepted_one_ends_the_word_with_status_1()
  {
@@ -270,6 +272,13 @@ fn a_refused_configuration_or_key_file_ends_with_status_2_and_an_accepted_one_en
         &keys,
         &format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32)),
     );
+    let text = std::fs::read_to_string(&config).expect("the configuration's text");
+    assert!(text.contains("\nput=11;12\n"), "{text}");
+    let ungranted = files.join("ungranted.conf");
+    private(&ungranted, &text.replace("\nput=11;12\n", "\nput=11;13\n"));
+    let unknown = "kestrike-owner: run: the key file is refused: Put(Unknown { principal: 13 })\n";
+    let refused = kept(dirs, &line(&ungranted, "1", "none"));
+    assert_eq!(refused, (2, unknown.to_owned()));
     let ended = |incarnation: &str, label: &str| {
         format!(
             "kestrike-owner: run: incarnation {incarnation} behind the last end {label}: the command line, \
