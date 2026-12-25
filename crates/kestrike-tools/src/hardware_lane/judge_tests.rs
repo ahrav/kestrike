@@ -91,11 +91,46 @@ fn registry_answer(name: &str) -> Option<&'static str> {
     }
 }
 
+/// What a case's run printed, as far as its receipt records it: on standard output each line of
+/// the case's `summary`, and on standard error each witness of its `witness_counts` on a line of
+/// its own, as often as the count recorded for it.
+fn printed(case: &Object) -> [String; 2] {
+    let mut out = String::new();
+    if let Some(Value::Array(lines)) = case.get("summary") {
+        for line in lines.iter().map(string) {
+            out.push_str(&format!("{line}\n"));
+        }
+    }
+    let mut err = String::new();
+    if let Some(Value::Object(counts)) = case.get("witness_counts") {
+        for (witness, count) in counts.iter() {
+            let count: usize = json::text(count).parse().unwrap_or(0);
+            err.push_str(&format!("{witness}\n").repeat(count));
+        }
+    }
+    [out, err]
+}
+
+/// `transcripts` lays the two transcripts of each recorded case of `receipt` in the directory
+/// `run`, under the case's stem, with what [`printed`] gives for the case.
+fn transcripts(run: &Path, receipt: &Value) {
+    let section = object(member(object(receipt), "hardware"));
+    for case in array(member(section, "cases")).iter().map(object) {
+        let Some(Value::String(id)) = case.get("id") else {
+            continue;
+        };
+        for (extension, text) in ["stdout", "stderr"].into_iter().zip(printed(case)) {
+            let transcript = run.join(format!("{}.{extension}", artifact_name(id)));
+            fs::write(transcript, text).expect("the transcript is written");
+        }
+    }
+}
+
 /// `planted` lays, for each recorded case of `receipt`, what the lane's run leaves beside a receipt
-/// in the directory `run`: an empty standard output and standard error transcript under the case's
-/// stem, and, in `observer/<episode>.jsonl` of the directory that holds `run`, the exit event the
-/// case records under `end`, where it records one. A receipt with no object `hardware`, no array
-/// `cases` or no text `episode` gets no file.
+/// in the directory `run`: the two transcripts [`transcripts`] lays, and, in
+/// `observer/<episode>.jsonl` of the directory that holds `run`, the exit event the case records
+/// under `end`, where it records one. A receipt with no object `hardware`, no array `cases` or no
+/// text `episode` gets no file.
 fn planted(run: &Path, receipt: &Value) {
     let Value::Object(top) = receipt else { return };
     let Some(Value::Object(section)) = top.get("hardware") else {
@@ -106,15 +141,9 @@ fn planted(run: &Path, receipt: &Value) {
     else {
         return;
     };
+    transcripts(run, receipt);
     let mut events = String::new();
     for case in cases.iter().map(object) {
-        let Some(Value::String(id)) = case.get("id") else {
-            continue;
-        };
-        for extension in ["stdout", "stderr"] {
-            let transcript = run.join(format!("{}.{extension}", artifact_name(id)));
-            fs::write(transcript, "").expect("the transcript is written");
-        }
         if let Some(end @ Value::Object(_)) = case.get("end") {
             events.push_str(&json::line_sorted(end));
             events.push('\n');
@@ -1867,9 +1896,9 @@ fn revision_of(name: &str) -> &'static str {
 /// event retold as an exit of 0 the judge refuses that owner by both values, and with the second
 /// owner's standard error transcript gone it refuses that owner by that path while the first owner
 /// keeps the transcript of the same name. Laid in one directory, the three receipts of the killed
-/// set stand beside one pair of transcripts for the two owners, with both owners' recorded exit
-/// events in the log: the judge turns the second owner's claim of that pair back, where a judge
-/// that opens a pair for each receipt credits both owners by it.
+/// set stand beside one pair of transcripts for the two owners, the first owner's, with both
+/// owners' recorded exit events in the log: the judge turns the second owner's claim of that pair
+/// back, where a judge that opens a pair for each receipt credits both owners by it.
 #[test]
 fn a_whole_set_credits_with_the_files_of_each_run_beside_its_receipt() {
     let paired = ["@run:paired-owner", "@run:paired-client"];
@@ -1964,6 +1993,7 @@ fn a_whole_set_credits_with_the_files_of_each_run_beside_its_receipt() {
         "@receipt:killed-owner-b",
     ];
     let args = set(&mut flat, kill, None, &flattened);
+    transcripts(&flat.scratch.0, receipt("killed-owner-a"));
     let run = resolved(&flat.scratch.0);
     let log = planted_log(&run.join(format!("../observer/{episode}.jsonl")));
     for role in ["owner-a", "owner-b"] {
@@ -2105,7 +2135,12 @@ fn owner_exit(events: &str) -> &str {
 /// owner's case is of another kind, episode, profile or role, and one with a second exit event of
 /// another status, ahead of the first or behind it, or of no status name the owner's case. So does
 /// a receipt whose case records no exit event of its own beside a log that holds one of its status,
-/// and a log whose event of the case and status is another run's, here one from another host. A
+/// and a log whose event of the case and status is another run's, here one from another host. So
+/// does a transcript that says otherwise than the receipt: one cut to nothing, whose summary the
+/// receipt still records; one whose summary line reports a failure; one that lacks a witness the
+/// manifest declares; and, on Linux, one whose read fails, laid as a link to the process's own
+/// memory file, which is a regular file by its status and gives an error to a read at its start.
+/// A judge that opens a transcript and does not read it credits each of the four. A
 /// transcript that stays a regular file and does not open names the open's error, where the
 /// process is one that a file's mode holds off: the judge opens a transcript and does not read its
 /// entry's kind alone.
@@ -2312,6 +2347,65 @@ fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
             ))
         },
     );
+    let section = object(member(object(receipt("paired-owner")), "hardware"));
+    let recorded = object(&array(member(section, "cases"))[0]);
+    let passed = string(&array(member(recorded, "summary"))[0]);
+    assert!(passed.starts_with("test result: ok. 1 passed; 0 failed;"));
+    refuses(
+        "the standard output transcript is cut to nothing",
+        |run, _| fs::write(run.join(OWNER_STDOUT), "").expect("the transcript is written"),
+        |_, _| {
+            owner(format!(
+                "records the summary ['{passed}'] where its transcripts print []"
+            ))
+        },
+    );
+    let failed = passed.replacen("ok. 1 passed; 0 failed;", "FAILED. 0 passed; 1 failed;", 1);
+    refuses(
+        "the standard output transcript's summary line reports a failure",
+        |run, _| {
+            fs::write(run.join(OWNER_STDOUT), format!("{failed}\n"))
+                .expect("the transcript is written");
+        },
+        |_, _| {
+            owner(format!(
+                "records the summary ['{passed}'] where its transcripts print ['{failed}']"
+            ))
+        },
+    );
+    let witness = "owner serving until";
+    refuses(
+        "the standard error transcript lacks one declared witness",
+        |run, _| {
+            let stderr = run.join(OWNER_STDERR);
+            let whole = fs::read_to_string(&stderr).expect("the planted transcript reads");
+            let without = whole.replacen(&format!("{witness}\n"), "", 1);
+            assert_ne!(without, whole, "the planted transcript holds the witness");
+            fs::write(stderr, without).expect("the transcript is written");
+        },
+        |_, _| {
+            owner(format!(
+                "records 1 of the witness '{witness}' where its transcripts hold 0"
+            ))
+        },
+    );
+    if cfg!(target_os = "linux") {
+        refuses(
+            "the standard error transcript opens as a regular file and its read fails",
+            |run, _| {
+                gone(run.join(OWNER_STDERR));
+                std::os::unix::fs::symlink("/proc/self/mem", run.join(OWNER_STDERR))
+                    .expect("the link is made");
+            },
+            |run, _| {
+                let at = shown(&run.join(OWNER_STDERR));
+                owner(format!(
+                    "has a standard error transcript at {at} that cannot be read: Input/output \
+                     error (os error 5)"
+                ))
+            },
+        );
+    }
     let mut opens = false;
     let (judged, run, _) = paired(|run, _| {
         let transcript = run.join(OWNER_STDOUT);
@@ -2430,6 +2524,20 @@ fn a_link_beside_another_run_s_files_is_held_to_the_receipt_s_own_run() {
     assert!(first.with_file_name(OWNER_STDOUT).is_file());
     let beside = link(first.with_file_name("linked.json"), &owner);
     assert_eq!(judged_over(&head, [&beside, &client]), refused);
+}
+
+/// The reads count a witness as the lane's writer counts it, by the rule of Python's `str.count`:
+/// matches that do not overlap, and an empty witness ahead of each code point and at the end. A
+/// count of overlapping matches gives 2 for the first line, and one of bytes 5 for the third.
+#[test]
+fn a_witness_is_counted_without_overlap() {
+    let count = |text: &str, witness: &str| {
+        super::run_files::count(&Text::from(text), &Text::from(witness))
+    };
+    assert_eq!(count("aaa", "aa"), 1);
+    assert_eq!(count("abab ab", "ab"), 3);
+    assert_eq!(count("a\u{e9}b", ""), 4);
+    assert_eq!(count("", "a"), 0);
 }
 
 /// Under a scratch directory whose name holds an apostrophe, a backslash and a byte that is no UTF-8
@@ -2644,7 +2752,7 @@ fn the_reads_refuse_a_section_the_pass_refuses() {
     let unlisted = "the receipt records no case";
     let unnamed = |id: &str| format!("a recorded case names no transcript by its id {id}");
     assert_eq!(
-        super::run_files::defect(receipt, None, &mut Default::default())
+        super::run_files::defect(receipt, None, None, &mut Default::default())
             .map(|defect| defect.to_string()),
         Some(format!(
             "role None uncredited by its run's files: {unlisted}"
@@ -2659,8 +2767,12 @@ fn the_reads_refuse_a_section_the_pass_refuses() {
         (r#"[{"id": "a/b"}]"#, unnamed("'a/b'")),
     ] {
         let section = parsed(&format!(r#"{{"role": "owner", "cases": {cases}}}"#));
-        let found =
-            super::run_files::defect(receipt, Some(object(&section)), &mut Default::default());
+        let found = super::run_files::defect(
+            receipt,
+            Some(object(&section)),
+            None,
+            &mut Default::default(),
+        );
         assert_eq!(
             found.map(|defect| defect.to_string()),
             Some(format!(

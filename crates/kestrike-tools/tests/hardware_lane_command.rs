@@ -475,10 +475,11 @@ fn each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launche
 }
 
 /// The case lays the document's manifest and its two paired receipts as a sweep's roles leave
-/// them: each receipt in a run directory of its own under one artifacts directory, beside a
-/// standard output and standard error transcript of its case, each of text of its own, and the exit
-/// event each case records under `end` in the observer's log `observer/<episode>.jsonl` of the
-/// artifacts directory.
+/// them: each receipt in a run directory of its own under one artifacts directory, beside the
+/// standard output and standard error transcripts of its case, which print what the receipt
+/// records, the case's summary lines on the one and each recorded witness on the other, and the
+/// exit event each case records under `end` in the observer's log `observer/<episode>.jsonl` of
+/// the artifacts directory.
 /// The launcher's `judge` credits the profile over the two receipt paths and leaves every laid
 /// file's bytes as they were laid, which a judge that truncates a transcript does not.
 #[test]
@@ -506,9 +507,25 @@ fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_ru
         }
         for case in array(section, "cases", "the section") {
             let id = string(case, "id", "a case");
-            for extension in ["stdout", "stderr"] {
+            let mut out = String::new();
+            for line in array(case, "summary", "a case") {
+                let Value::String(line) = line else {
+                    panic!("a summary line of a case is no text");
+                };
+                out.push_str(&format!("{line}\n"));
+            }
+            let mut err = String::new();
+            for (witness, count) in object(case, "witness_counts", "a case").iter() {
+                let count: usize = json::text(count).parse().expect("a count is a number");
+                err.push_str(&format!("{witness}\n").repeat(count));
+            }
+            for (extension, text) in [("stdout", out), ("stderr", err)] {
                 let transcript = format!("{run}/{}.{extension}", id.replace("::", "-"));
-                files.insert(transcript, word(&format!("{role} {extension} of {id}\n")));
+                assert!(
+                    !text.is_empty(),
+                    "{transcript} prints what its receipt records"
+                );
+                files.insert(transcript, word(&text));
             }
             events.push_str(&json::line_sorted(member(case, "end", "a case")));
             events.push('\n');

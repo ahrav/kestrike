@@ -252,7 +252,10 @@ const OPTIONS: [Opt; 5] = [
 /// standard error transcript that does not open as a regular file in the receipt's own directory; a
 /// pair of transcripts that another case of the same judgment has claimed, by the identity of that
 /// directory and the case's stem, as two receipts laid in one directory claim one pair where their
-/// cases share a stem; an
+/// cases share a stem; a transcript that cannot be read, or the two transcripts of a case where
+/// the `test result:` lines they print are not the case's `summary`, or where a witness the
+/// manifest declares for the case stands in them another number of times than the case's
+/// `witness_counts` records; an
 /// `episode` that is no log's name by [`is_episode_name`](crate::hardware_lane::is_episode_name),
 /// for which no log is opened; and an observer's log `../observer/<episode>.jsonl` from that
 /// directory that cannot be read, holds no exit event of the case, holds one whose `status` is not
@@ -273,12 +276,12 @@ const OPTIONS: [Opt; 5] = [
 /// caller passes paths whose files it trusts. It resolves each receipt's path once, ahead of the read
 /// of its bytes, to the receipt's file behind every link: the receipt's own directory is the
 /// directory that holds that file, whatever directory a link to it stands in, and a change of a link
-/// or of the working directory behind that read moves no later read. It opens each transcript and
-/// reads each observer's log whole at the places that file's path, the receipt's `episode` and the
-/// `id`s of its cases name, so the caller trusts the receipt's directory and the directory
-/// `observer` beside it as well: a receipt copied beside another run's files is held to those
-/// files, and a pair of transcripts copied beside a receipt that stands alone in its directory is
-/// credited.
+/// or of the working directory behind that read moves no later read. It reads each transcript and
+/// each observer's log whole at the places that file's path, the receipt's `episode` and the
+/// `id`s of its cases name, with no bound on a transcript's size, so the caller trusts the
+/// receipt's directory and the directory `observer` beside it as well: a receipt copied beside
+/// another run's files is held to those files, and a pair of transcripts copied beside a receipt
+/// that stands alone in its directory is credited where it prints what the receipt records.
 ///
 /// # Errors
 ///
@@ -421,9 +424,16 @@ fn judged<E: fmt::Display, R: fmt::Display>(
         Some(&revision),
     )?;
     if reasons.is_empty() {
+        let roles = keyed(shape::object(declared).ok(), "roles");
+        let roles = shape::object(roles).ok();
         let mut claims = run_files::Claims::new();
         for (place, receipt) in places.iter().zip(&receipts) {
-            reasons.extend(run_files::defect(place, section(receipt), &mut claims));
+            reasons.extend(run_files::defect(
+                place,
+                section(receipt),
+                roles,
+                &mut claims,
+            ));
         }
     }
     if !reasons.is_empty() {
