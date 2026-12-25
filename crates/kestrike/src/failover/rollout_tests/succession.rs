@@ -478,6 +478,7 @@ fn shrunk(shape: Shape, steps: Vec<Timed>, found: String) -> (Vec<Timed>, String
     }
 }
 
+/// `run` answers `pair.kept` and `pair.successor` from one `observation`, so a gate and its successor share one clock.
 #[test]
 fn a_successor_made_from_a_gate_s_record_behind_any_tick_answers_as_that_gate_from_then_on() {
     for seed in 0..SEEDS {

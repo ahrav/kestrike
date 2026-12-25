@@ -353,3 +353,73 @@ fn a_renewal_beyond_the_longest_life_is_refused_and_leaves_the_authorization_the
         Some(near)
     );
 }
+
+#[test]
+fn a_start_renews_a_lapsed_wave_on_a_successor_s_clock_three_days_behind_and_a_rollback_keeps_the_comparison()
+ {
+    let ahead_us = 72 * HOUR_US;
+    let mut world = World::new();
+    world.later(ahead_us);
+    let mut gate = bounded(LIFE_US);
+    let held = world.now_us + STEP_US + HOUR_US;
+    let first = under(release(1, NEW), granted(A, NEW, held));
+    let shown = run(&mut gate, &mut world, vec![first], 1, World::complete);
+    assert_eq!(shown.decisions, [Decision::Accepted]);
+    assert_eq!(shown.restarts(), [(1, 1)]);
+    let canary = shown.actions[0].id;
+
+    world.now_us -= ahead_us;
+    let bounds = Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0, LIFE_US).unwrap();
+    let mut successor = Gate::new(bounds);
+    successor
+        .rebuild(gate.logged(), [], gate.handover(), world.now_us)
+        .unwrap();
+    let near = world.now_us + STEP_US + HOUR_US;
+    assert!(near < held);
+    let accepted = Decision::Accepted;
+    let refused = Decision::Refused(Reason::Authorization);
+    let lapsed = Err(Reason::Authorization);
+    let start: fn(Release, Authorization) -> Command = under;
+    let rows = [
+        (
+            "a start inside the bound",
+            start,
+            near,
+            accepted,
+            near,
+            Ok(()),
+        ),
+        (
+            "a rollback inside the bound",
+            back,
+            near,
+            accepted,
+            held,
+            lapsed,
+        ),
+        (
+            "a start above the record's end",
+            start,
+            held + 1,
+            refused,
+            held,
+            lapsed,
+        ),
+    ];
+    for (row, send, until_us, decision, installed, delivery) in rows {
+        let (mut successor, mut world) = (successor.clone(), world.clone());
+        let command = send(release(1, NEW), granted(A, NEW, until_us));
+        let shown = run(
+            &mut successor,
+            &mut world,
+            vec![command],
+            1,
+            World::complete,
+        );
+        assert_eq!(shown.decisions, [decision], "{row}");
+        let end = successor.installed().map(|(_, granted)| granted.until_us);
+        assert_eq!(end, Some(installed), "{row}");
+        let answer = successor.deliverable(canary, &world.observation());
+        assert_eq!(answer, delivery, "{row}");
+    }
+}

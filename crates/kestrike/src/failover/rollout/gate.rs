@@ -3174,8 +3174,9 @@ impl Gate {
                 && granted.wave == authorization.wave
                 && authorization.until_us <= granted.until_us
         };
-        let copied = (self.wave.as_ref())
-            .is_some_and(|started| replaced(&started.release, &started.authorization));
+        let copied = (self.wave.as_ref()).is_some_and(|started| {
+            (rollback || !started.lapsed) && replaced(&started.release, &started.authorization)
+        });
         if installed.is_some_and(|at| order < at) || copied {
             return Head::Decided(Decision::Accepted);
         }
