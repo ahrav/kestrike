@@ -2607,10 +2607,20 @@ tlc_prefix() {
 }
 
 tlc_tools() {
-  local prefix=$1 cache=$HOME/.cache/kestrike-tlc
+  local prefix=$1 cache=$HOME/.cache/kestrike-tlc differs
+  local -a compared=(bash scripts/tool.sh judge-tlc installed --jdk "$prefix/jdk" --jar "$prefix/tla2tools.jar")
   [[ $prefix == "$cache"/* && ${prefix#"$cache"/} =~ ^[0-9a-f]{16}-[0-9a-f]{16}$ ]] \
     || fail "the TLC tool cache entry is not 16 hexadecimal digits of each declared digest under $cache: $prefix; the lane makes and removes no other path"
-  [ -f "$prefix/tla2tools.jar" ] || tlc_install "$prefix"
+  if [ -f "$prefix/tla2tools.jar" ]; then
+    differs=$("${compared[@]}" 2>&1) && return
+    differs=${differs##*$'\n'}
+    [ -n "${GH_TOKEN:-}" ] \
+      || fail "the lane starts nothing of the cached TLC install, which differs from its declaration: $differs; with GH_TOKEN the lane installs it anew"
+    echo "the lane installs the cached TLC tools anew: $differs"
+  fi
+  tlc_install "$prefix"
+  differs=$("${compared[@]}" 2>&1) \
+    || fail "the TLC tools differ from their declaration behind their install: ${differs##*$'\n'}"
 }
 
 tlc() {

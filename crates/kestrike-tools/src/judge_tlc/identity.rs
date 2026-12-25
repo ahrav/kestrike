@@ -19,7 +19,7 @@ use crate::environ::Environ;
 use crate::fis_controller::SystemError;
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::hit_gate::write_receipt;
-use crate::install_digest::{DigestError, install_digest};
+use crate::install_digest::{DigestError, InstallDigest, install_digest};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
 use crate::process::{Interrupt, Overlong, captured_within, refuse_ignored_sigchld, spawned};
@@ -46,7 +46,7 @@ fn os(error: &io::Error, path: &Path) -> Error {
     ))
 }
 
-fn jar_bytes(jar: &Path) -> Result<Vec<u8>, Error> {
+pub(super) fn jar_bytes(jar: &Path) -> Result<Vec<u8>, Error> {
     let file = File::open(jar).map_err(|error| os(&error, jar))?;
     let mut bytes = Vec::new();
     file.take(JAR_BOUND + 1)
@@ -152,11 +152,15 @@ fn install_root(java: &Path) -> Result<PathBuf, Error> {
         })
 }
 
-fn tree(root: &Path) -> Result<Value, Error> {
-    let digest = install_digest(root).map_err(|error| match error {
+pub(super) fn digested(root: &Path) -> Result<InstallDigest, Error> {
+    install_digest(root).map_err(|error| match error {
         DigestError::NameNotUtf8 { .. } => Error::Runtime(error.to_string()),
         other => Error::Os(io::Error::other(other.to_string())),
-    })?;
+    })
+}
+
+fn tree(root: &Path) -> Result<Value, Error> {
+    let digest = digested(root)?;
     let mut found = Object::new();
     found.insert("sha256", Value::String(Text::from(digest.sha256())));
     found.insert("files", Value::Integer(Integer::from(digest.files())));

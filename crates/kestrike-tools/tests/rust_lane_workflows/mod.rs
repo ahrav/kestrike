@@ -1384,7 +1384,7 @@ const EARLIER_TLC_RUN: [&str; 15] = [
 ];
 
 #[cfg(target_os = "linux")]
-const ENDS_AT_IDENTITY: &str = "#!/bin/sh\ncase \"$1 ${2:-} ${3:-}\" in\n  'scripts/tool.sh judge-tlc identity') printf 'identity reached\\n'; exit 19 ;;\nesac\nexec /bin/bash \"$@\"\n";
+const ENDS_AT_IDENTITY: &str = "#!/bin/sh\ncase \"$1 ${2:-} ${3:-}\" in\n  'scripts/tool.sh judge-tlc installed') exit 0 ;;\n  'scripts/tool.sh judge-tlc identity') printf 'identity reached\\n'; exit 19 ;;\nesac\nexec /bin/bash \"$@\"\n";
 
 #[cfg(target_os = "linux")]
 fn earlier_tlc_run(lane: &crate::rust_lane::Lane) -> (std::path::PathBuf, std::path::PathBuf) {

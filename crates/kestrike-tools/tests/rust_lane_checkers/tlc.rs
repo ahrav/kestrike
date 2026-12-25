@@ -61,7 +61,7 @@ fn tlc_run(identity: u32, run: &str, judgment: u32) -> Tlc {
     written(&entry.join("tla2tools.jar"), "");
     let sleep = tool("sleep");
     let launcher = format!(
-        "#!/bin/sh\ncase \"${{1:-}} ${{2:-}} ${{3:-}}\" in\n  'scripts/tool.sh judge-tlc identity') exec {sleep} {identity} ;;\n  'scripts/tool.sh judge-tlc judge') exec {sleep} {judgment} ;;\n  'scripts/tool.sh tla-check '*) {run} ;;\n  *'/scripts/tool.sh lane-supervise '*)\n    {date} +%s >> \"$STUB_TIMER\"\n    printf \"%s\\n\" \"$3\" >> \"$STUB_LIMITS\"\n    shift\n    exec {supervisor} . \"$@\" ;;\nesac\nexec {} \"$@\"\n",
+        "#!/bin/sh\ncase \"${{1:-}} ${{2:-}} ${{3:-}}\" in\n  'scripts/tool.sh judge-tlc installed') exit 0 ;;\n  'scripts/tool.sh judge-tlc identity') exec {sleep} {identity} ;;\n  'scripts/tool.sh judge-tlc judge') exec {sleep} {judgment} ;;\n  'scripts/tool.sh tla-check '*) {run} ;;\n  *'/scripts/tool.sh lane-supervise '*)\n    {date} +%s >> \"$STUB_TIMER\"\n    printf \"%s\\n\" \"$3\" >> \"$STUB_LIMITS\"\n    shift\n    exec {supervisor} . \"$@\" ;;\nesac\nexec {} \"$@\"\n",
         tool("bash"),
         date = tool("date"),
         supervisor = quoted(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),

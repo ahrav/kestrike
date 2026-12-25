@@ -19,8 +19,9 @@ use kestrike_tools::python::hexdigest;
 use kestrike_tools::shell;
 
 use crate::fis_support::absent;
+use crate::judge_tlc::identity::stored;
 use crate::pre_push_checks::push::{Run, directory, top, which};
-use crate::restart::executable;
+use crate::restart::{executable, shell_word};
 use crate::rust_lane::Lane;
 use crate::rust_lane::tool::homes;
 
@@ -378,6 +379,23 @@ fn tlc_install(
     token: Option<&str>,
     inherited: &[(&str, &str)],
 ) -> Install {
+    tlc_lane(lane, java, None, "tlctools", token, inherited)
+}
+
+struct Planted<'a> {
+    jar: &'a [u8],
+    sha256: String,
+    install: String,
+}
+
+fn tlc_lane(
+    lane: &Lane,
+    java: JavaDigest,
+    planted: Option<&Planted<'_>>,
+    words: &str,
+    token: Option<&str>,
+    inherited: &[(&str, &str)],
+) -> Install {
     let root = lane.path("root");
     DirBuilder::new()
         .mode(0o700)
@@ -387,7 +405,13 @@ fn tlc_install(
         directory(&root.join(name), 0o700);
     }
     fs::copy(top().join(SCRIPT), root.join(SCRIPT)).expect("the lane script is copied");
-    symlink(top().join(LAUNCHER), root.join(LAUNCHER)).expect("the launcher is linked");
+    executable(
+        &root.join(LAUNCHER),
+        &format!(
+            "#!/usr/bin/env bash\nexec {} . \"$@\"\n",
+            shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")))
+        ),
+    );
     let mut declared =
         json::parse(&read(&top().join(DECLARATION))).expect("the declaration is JSON");
     let Value::Object(object) = &mut declared else {
@@ -403,6 +427,9 @@ fn tlc_install(
         if tool == "java" && matches!(java, JavaDigest::Leaving) {
             digest.replace_range(..16, LEAVING);
         }
+        if let Some(planted) = planted.filter(|_| tool == "jar") {
+            digest.clone_from(&planted.sha256);
+        }
         prefixes.push(digest[..16].to_owned());
         let declared_tool = tool_of(object, tool);
         declared_tool.insert("sha256", Value::String(digest.into()));
@@ -412,9 +439,16 @@ fn tlc_install(
         };
         urls.insert(name.to_owned(), url);
     }
+    let install = planted.map_or_else(|| hexdigest(b""), |planted| planted.install.clone());
+    tool_of(object, "java").insert("install", Value::String(install.into()));
     let entry = lane
         .path("home/.cache/kestrike-tlc")
         .join(prefixes.join("-"));
+    if let Some(planted) = planted {
+        fs::create_dir_all(entry.join("jdk/bin")).expect("the cached entry is made");
+        executable(&entry.join("jdk/bin/java"), JAVA);
+        fs::write(entry.join("tla2tools.jar"), planted.jar).expect("the cached jar is written");
+    }
     if matches!(java, JavaDigest::Leaving) {
         for made in [lane.path("home/.cache/kestrike-tlc"), entry.clone()] {
             fs::create_dir_all(&made).expect("a directory of the case is made");
@@ -424,13 +458,18 @@ fn tlc_install(
     fs::write(root.join(DECLARATION), json::line(&declared)).expect("the declaration is written");
     executable(&lane.bin().join("curl"), CURL);
     executable(&lane.bin().join("tar"), TAR);
-    let mut command = lane.lane(&root, Path::new(SCRIPT), &["tlctools"]);
+    let mut command = lane.lane(
+        &root,
+        Path::new(SCRIPT),
+        &words.split(' ').collect::<Vec<_>>(),
+    );
     command
         .env("HOME", HOME)
         .envs(homes())
         .envs(inherited.iter().copied())
         .env("STUB_FETCHES", lane.path("fetches"))
-        .env("STUB_UNPACKS", lane.path("unpacks"));
+        .env("STUB_UNPACKS", lane.path("unpacks"))
+        .env("STUB_STARTS", lane.path("starts"));
     match token {
         Some(token) => command.env("GH_TOKEN", token),
         None => command.env_remove("GH_TOKEN"),
@@ -674,4 +713,123 @@ fn a_declared_digest_that_names_a_path_outside_the_cache_removes_nothing_and_fet
     assert_eq!(read(&entry.join("kept")), "outside the cache\n");
     assert_eq!(listed(&outside).len(), 1, "{}", shown(&lane, &step));
     assert_eq!(calls.len(), 0);
+}
+
+const JAVA: &str = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_STARTS\"\nprintf 'openjdk version \"21\"\\n' >&2\n";
+
+fn archive(class: &[u8]) -> Vec<u8> {
+    let manifest = b"Manifest-Version: 1.0\nImplementation-Version: 2.19\n";
+    stored(&[
+        ("META-INF/MANIFEST.MF", &manifest[..]),
+        ("tlc2/TLC.class", class),
+    ])
+}
+
+fn java_tree() -> String {
+    hexdigest(format!("x {} bin/java\n", hexdigest(JAVA.as_bytes())).as_bytes())
+}
+
+#[test]
+fn a_cached_tlc_install_that_differs_from_its_declaration_is_refused_with_nothing_of_it_started() {
+    let (declared, other) = (archive(b"declared\n"), archive(b"other\n"));
+    let empty = hexdigest(b"");
+    for (row, jar, install, differs) in [
+        ("as declared", &declared, java_tree(), None),
+        ("the jar differs", &other, java_tree(), Some("the jar ")),
+        ("the tree differs", &declared, empty, Some("the JDK tree ")),
+    ] {
+        let lane = Lane::new();
+        let sha256 = hexdigest(&declared);
+        let planted = Planted {
+            jar,
+            sha256: sha256.clone(),
+            install: install.clone(),
+        };
+        let ran = tlc_lane(
+            &lane,
+            JavaDigest::Whole,
+            Some(&planted),
+            "tlc pr",
+            None,
+            &[],
+        );
+        let starts = lane.path("starts");
+        let started = (!absent(&starts)).then(|| read(&starts));
+        assert_eq!(ran.step.code, Some(1), "{row}: {}", shown(&lane, &ran.step));
+        assert!(ran.calls.is_empty(), "{row}: {} fetches", ran.calls.len());
+        assert_eq!(
+            fs::read(ran.entry.join("tla2tools.jar")).ok().as_ref(),
+            Some(jar),
+            "{row}: the cached entry stands"
+        );
+        let Some(differs) = differs else {
+            assert_eq!(started.as_deref(), Some("-version\n"), "{row}");
+            continue;
+        };
+        assert_eq!(started, None, "{row}: {}", shown(&lane, &ran.step));
+        let failure = lane.read("evidence/failure.txt");
+        let entry = format!(
+            "{HOME}/.cache/kestrike-tlc/{}",
+            ran.entry.file_name().expect("a name").display()
+        );
+        let (file, found, declared) = match differs {
+            "the jar " => ("tla2tools.jar", hexdigest(jar), sha256),
+            _ => ("jdk", java_tree(), install),
+        };
+        let reason = format!(
+            "the lane starts nothing of the cached TLC install, which differs from its declaration: judge-tlc: {differs}{entry}/{file} digests to {found}, declared {declared}; with GH_TOKEN the lane installs it anew\n"
+        );
+        assert_eq!(failure, reason, "{row}");
+    }
+}
+
+#[test]
+fn a_cached_tlc_install_that_differs_from_its_declaration_is_installed_anew_under_a_token() {
+    let fetched = hexdigest(b"tla2tools.jar\n");
+    for (row, jar, install, code) in [
+        ("the jar differs", &b"another jar\n"[..], hexdigest(b""), 0),
+        (
+            "the tree differs",
+            &b"tla2tools.jar\n"[..],
+            hexdigest(b""),
+            0,
+        ),
+        (
+            "the install differs too",
+            &b"another jar\n"[..],
+            java_tree(),
+            1,
+        ),
+    ] {
+        let lane = Lane::new();
+        let planted = Planted {
+            jar,
+            sha256: fetched.clone(),
+            install,
+        };
+        let ran = tlc_lane(
+            &lane,
+            JavaDigest::Whole,
+            Some(&planted),
+            "tlctools",
+            Some(TOKEN),
+            &[],
+        );
+        assert_eq!(
+            ran.step.code,
+            Some(code),
+            "{row}: {}",
+            shown(&lane, &ran.step)
+        );
+        assert_eq!(ran.calls.len(), 2, "{row}");
+        assert_eq!(ran.unpacks, Some(unpack(&ran.entry)), "{row}");
+        assert_eq!(read(&ran.entry.join("tla2tools.jar")), "tla2tools.jar\n");
+        assert!(absent(&ran.entry.join("jdk/bin")), "{row}: the old tree");
+        assert!(absent(&lane.path("starts")), "{row}: a start");
+        if code != 0 {
+            let failure = lane.read("evidence/failure.txt");
+            let reason = "the TLC tools differ from their declaration behind their install: judge-tlc: the JDK tree ";
+            assert!(failure.starts_with(reason), "{row}: {failure}");
+        }
+    }
 }

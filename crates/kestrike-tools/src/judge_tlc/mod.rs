@@ -14,6 +14,8 @@ mod derive;
 #[cfg(target_os = "linux")]
 mod identity;
 #[cfg(target_os = "linux")]
+mod installed;
+#[cfg(target_os = "linux")]
 mod pins;
 #[cfg(target_os = "linux")]
 mod registry;
@@ -34,6 +36,8 @@ pub use contract::{Basis, contract, profile_cases, static_contract};
 pub use derive::{Credited, Judgment, derive, judgment};
 #[cfg(target_os = "linux")]
 pub use identity::{JAR_BOUND, JAVA_VERSION_SECONDS, identity};
+#[cfg(target_os = "linux")]
+pub use installed::installed;
 #[cfg(target_os = "linux")]
 pub use pins::pins;
 #[cfg(target_os = "linux")]

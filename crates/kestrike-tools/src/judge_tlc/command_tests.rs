@@ -128,7 +128,8 @@ fn each_word_without_a_needed_option_is_a_usage_fault_that_writes_nothing() {
     let scratch = Scratch::new("judge-tlc-needs");
     let evidence = evidence(&scratch);
     let at = evidence.to_str().expect("the scratch path is UTF-8");
-    let rows: [(&str, &[(&str, &str)]); 5] = [
+    let rows: [(&str, &[(&str, &str)]); 6] = [
+        ("installed", &[("--jdk", "jdk"), ("--jar", "tla.jar")]),
         (
             "identity",
             &[("--evidence", at), ("--java", "java"), ("--jar", "tla.jar")],
@@ -214,7 +215,8 @@ fn derive_with_a_revision_prints_the_pair_and_writes_nothing() {
 
 #[test]
 fn the_parser_refuses_a_choice_a_leftover_and_an_unknown_word_in_its_order() {
-    let words = "'identity', 'judge', 'pins', 'derive', 'profile-cases', 'model-files'";
+    let words =
+        "'installed', 'identity', 'judge', 'pins', 'derive', 'profile-cases', 'model-files'";
     let rows: [(&[&str], String); 4] = [
         (
             &["pins", "--profile", "weekly", "--evidence", "e"],
