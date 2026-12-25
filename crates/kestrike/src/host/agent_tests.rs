@@ -5754,92 +5754,6 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
 }
 
 #[test]
-fn a_status_with_values_past_the_sealed_schema_seals_folded_beside_the_host_s_other_volumes() {
-    use crate::failover::report::{Exit, ExitOperation, ExitStatus, Restart, Retention, SCHEMA};
-    assert_eq!(SCHEMA, 6);
-    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
-    let exit = Exit {
-        operation: ExitOperation::new([7; 16]).unwrap(),
-        status: ExitStatus::Overtaken,
-    };
-    let account = |expired| Retention {
-        first_damage: None,
-        installed: Some(5),
-        omitted: Some(0),
-        expired,
-        held_units: 0,
-        failed_units: 0,
-        unread_units: 0,
-        suffix_damage: 0,
-        suffix_tails: 0,
-        suffix_dropped: 0,
-        suffix_unread: 0,
-        slot_superseded: 0,
-        slot_withheld: 0,
-    };
-    let rows: [(&str, Option<Ended>, VolumeEntry, Option<Ended>); 4] = [
-        (
-            "role-changed",
-            Some(Ended::RoleChanged),
-            reporting_status(2).entry.unwrap(),
-            Some(Ended::Rerun),
-        ),
-        (
-            "takeover",
-            Some(Ended::Takeover),
-            reporting_status(2).entry.unwrap(),
-            Some(Ended::Rerun),
-        ),
-        (
-            "overtaken and a witness",
-            None,
-            VolumeEntry {
-                exit: Some(exit),
-                witness: Some(true),
-                retention: Some(account(Some(4))),
-                ..reporting_status(2).entry.unwrap()
-            },
-            None,
-        ),
-        (
-            "an expired count",
-            None,
-            VolumeEntry {
-                retention: Some(account(Some(3))),
-                ..reporting_status(2).entry.unwrap()
-            },
-            None,
-        ),
-    ];
-    for (name, ended, entry, sealed) in rows {
-        let later = Status {
-            entry: Some(entry),
-            ended,
-            ..reporting_status(2)
-        };
-        let mut agent = synced(&records, &[reporting_status(1), later]);
-        let out = at(&mut agent, REPORT_US, &[]);
-        assert_eq!(out.seal_refused, None, "{name}");
-        let report = Reader::default()
-            .accept(out.report.as_ref().expect(name), reader_key)
-            .unwrap();
-        let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
-        assert_eq!(shards, [1, 2], "{name}");
-        let folded = report.entries[1];
-        assert_eq!(folded.ended, sealed, "{name}");
-        let status = folded.exit.map(|exit| exit.status);
-        let refused = ExitStatus::Restarting(Restart::TransferRefused);
-        assert_eq!(status, entry.exit.map(|_| refused), "{name}");
-        assert_eq!((folded.witness, folded.ended_exit), (None, None), "{name}");
-        let account = entry.retention.map(|kept| Retention {
-            expired: None,
-            ..kept
-        });
-        assert_eq!(folded.retention, account, "{name}");
-    }
-}
-
-#[test]
 fn a_waiting_standby_s_takeover_age_grows_by_the_time_since_its_status_was_published() {
     use crate::failover::report::{
         RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, held_tenure,
@@ -5875,120 +5789,51 @@ fn a_waiting_standby_s_takeover_age_grows_by_the_time_since_its_status_was_publi
 }
 
 #[test]
-fn a_folded_account_keeps_its_counts_and_grades_its_omitted_entry_as_load_damage() {
-    use crate::failover::report::Retention;
-    use crate::failover::rollout::tests as rollout;
-    use crate::failover::rollout::{Reason, State};
-    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
-    let account = Retention {
-        first_damage: None,
-        installed: Some(5),
-        omitted: Some(1),
-        expired: Some(0),
-        held_units: 0,
-        failed_units: 0,
-        unread_units: 0,
-        suffix_damage: 0,
-        suffix_tails: 0,
-        suffix_dropped: 0,
-        suffix_unread: 0,
-        slot_superseded: 0,
-        slot_withheld: 0,
+fn an_agent_one_link_version_behind_its_owner_takes_no_status_and_seals_the_role_with_no_producer()
+{
+    use crate::host::link::{LinkError, Message, STATUS_LEN, VERSION, decode, encode_status};
+    let records = [record(1, OWN, Some(11))];
+    let serving = reporting_status(1);
+    let mut bytes = [0; STATUS_LEN];
+    assert_eq!(encode_status(&serving, &mut bytes), Ok(STATUS_LEN));
+    let taken = |bytes: &[u8]| match decode(bytes) {
+        Ok(Message::Status(status)) => vec![*status],
+        Err(LinkError::Version) => Vec::new(),
+        other => panic!("{other:?}"),
     };
-    let folded = Some(Retention {
-        expired: None,
-        ..account
-    });
-    for witness in [None, Some(true)] {
-        let entry = VolumeEntry {
-            retention: Some(account),
-            witness,
-            ..reporting_status(2).entry.unwrap()
-        };
-        let later = Status {
-            entry: Some(entry),
-            ..reporting_status(2)
-        };
-        let mut agent = synced(&records, &[reporting_status(1), later]);
-        let out = at(&mut agent, REPORT_US, &[]);
+    let own = taken(&bytes);
+    bytes[..2].copy_from_slice(&(VERSION + 1).to_be_bytes());
+    let later = taken(&bytes);
+    assert_eq!((own.as_slice(), later.len()), ([serving].as_slice(), 0));
+    let now = RESTART_GRACE_US + REPORT_US;
+    for (statuses, healthy, missing, shards) in [(own, true, 0, vec![1]), (later, false, 1, vec![])]
+    {
+        let mut agent = synced(&records, &[]);
+        let out = agent.turn(
+            now,
+            Inputs {
+                statuses: &statuses,
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        assert_eq!(beat_to(&out, 11).0.healthy, healthy);
         let report = Reader::default()
             .accept(out.report.as_ref().unwrap(), reader_key)
             .unwrap();
-        let sealed = report.entries[1];
-        let mut world = rollout::solo();
-        let mut gate = rollout::gate();
-        let start = rollout::start(rollout::A, rollout::release(1, rollout::NEW));
-        let first = rollout::tick(&mut gate, &mut world, vec![start]);
-        world.later(20);
-        world.complete(&first.admitted[0]);
-        world.entry(1).retention = sealed.retention;
-        let read = rollout::tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(gate.halt(), Some(Reason::LoadDamage), "{witness:?}");
-        assert_eq!(read.state, State::Halted, "{witness:?}");
-        assert_eq!((sealed.retention, sealed.witness), (folded, None));
-    }
-}
-
-#[test]
-fn a_status_whose_account_holds_an_unknown_count_is_left_out_of_a_schema_6_seal() {
-    use crate::failover::report::Retention;
-    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
-    let account = |installed, omitted| Retention {
-        first_damage: None,
-        installed,
-        omitted,
-        expired: Some(3),
-        held_units: 0,
-        failed_units: 0,
-        unread_units: 0,
-        suffix_damage: 0,
-        suffix_tails: 0,
-        suffix_dropped: 0,
-        suffix_unread: 0,
-        slot_superseded: 0,
-        slot_withheld: 0,
-    };
-    let rows = [
-        (Some(5), None, vec![1]),
-        (None, Some(0), vec![1]),
-        (Some(5), Some(0), vec![1, 2]),
-    ];
-    for (installed, omitted, sealed) in rows {
-        let entry = VolumeEntry {
-            retention: Some(account(installed, omitted)),
-            ..reporting_status(2).entry.unwrap()
+        let sealed: Vec<u32> = report.entries.iter().map(|e| e.shard.get()).collect();
+        assert_eq!(sealed, shards);
+        let health = match healthy {
+            true => Health::Healthy,
+            false => Health::Unhealthy,
         };
-        let later = Status {
-            entry: Some(entry),
-            ..reporting_status(2)
-        };
-        let mut agent = synced(&records, &[reporting_status(1), later]);
-        let out = at(&mut agent, REPORT_US, &[]);
-        assert_eq!(out.seal_refused, None);
-        let report = Reader::default()
-            .accept(out.report.as_ref().unwrap(), reader_key)
-            .unwrap();
-        let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
-        assert_eq!(shards, sealed, "{installed:?} {omitted:?}");
+        assert_eq!(report.host.health, Some(health));
+        assert_eq!(
+            report.host.producer_missing,
+            Members::Known {
+                used: missing,
+                limit: 1
+            }
+        );
     }
-}
-
-pub(crate) fn sealed_of(
-    change: impl FnOnce(&mut VolumeEntry),
-    ended: Option<Ended>,
-) -> Option<VolumeEntry> {
-    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
-    let mut entry = reporting_status(2).entry.unwrap();
-    change(&mut entry);
-    let later = Status {
-        entry: Some(entry),
-        ended,
-        ..reporting_status(2)
-    };
-    let mut agent = synced(&records, &[reporting_status(1), later]);
-    let out = at(&mut agent, REPORT_US, &[]);
-    let report = Reader::default()
-        .accept(out.report.as_ref()?, reader_key)
-        .ok()?;
-    (report.entries.into_iter()).find(|entry| entry.shard.get() == 2)
 }

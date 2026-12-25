@@ -649,50 +649,6 @@ fn a_paid_displacement_covers_the_owner_change_read_at_its_halt_and_a_third_host
 }
 
 #[test]
-fn a_folded_exit_that_lost_to_a_takeover_is_no_reading_for_its_transfer() {
-    use crate::host::agent::tests::sealed_of;
-    assert_eq!(crate::failover::report::SCHEMA, 6);
-    let (mut world, mut gate, action) = admitted();
-    for hosted in world.hosts.values_mut() {
-        hosted.schema = 6;
-    }
-    let overtaken = exit(action.id, ExitStatus::Overtaken);
-    let sealed = sealed_of(|entry| entry.exit = overtaken, None).unwrap();
-    let mut left = world.entries[&shard(1)];
-    left.role = None;
-    left.serving = Some(Serving::Withdrawn);
-    left.withdrawal = Some(Withdrawal::Planned);
-    left.exit = sealed.exit;
-    left.recovery = Recovery::UNAVAILABLE;
-    leave(&mut world, left);
-    world.later(20);
-    serve(&mut world, action.shard.2, Some(Ended::Rerun));
-    assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
-
-    let (mut world, mut gate, action) = admitted();
-    for hosted in world.hosts.values_mut() {
-        hosted.schema = 6;
-    }
-    let mut left = world.entries[&shard(1)];
-    left.role = None;
-    left.serving = Some(Serving::Withdrawn);
-    left.withdrawal = Some(Withdrawal::Planned);
-    left.exit = exit(action.id, ExitStatus::Exited);
-    left.recovery = Recovery::UNAVAILABLE;
-    leave(&mut world, left);
-    world.later(20);
-    serve(&mut world, action.shard.2, Some(Ended::Takeover));
-    let served = world.entries[&shard(1)];
-    let sealed = sealed_of(|entry| entry.recovery = served.recovery, served.ended).unwrap();
-    let entry = world.entry(1);
-    (entry.ended, entry.recovery) = (sealed.ended, sealed.recovery);
-    for _ in 0..2 {
-        assert_eq!(read(&mut gate, &mut world), (None, 1));
-        world.later(1);
-    }
-}
-
-#[test]
 fn a_covered_owner_change_read_under_a_standing_halt_moves_the_baseline_to_the_record_read() {
     for third in [false, true] {
         let (mut world, mut gate, action) = admitted();

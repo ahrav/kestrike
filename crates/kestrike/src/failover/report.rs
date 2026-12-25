@@ -1628,45 +1628,6 @@ impl VolumeEntry {
         self.ended_exit.is_none() && self.witness.is_none() && self.retention.is_none_or(counted)
     }
 
-    pub(crate) fn folded(self) -> Self {
-        if SCHEMA > 6 {
-            return self;
-        }
-        let exit = self.exit.map(|exit| match exit.status {
-            ExitStatus::Overtaken => Exit {
-                status: ExitStatus::Restarting(Restart::TransferRefused),
-                ..exit
-            },
-            _ => exit,
-        });
-        let ended = self.ended.map(|ended| match ended {
-            Ended::RoleChanged | Ended::Takeover => Ended::Rerun,
-            ended => ended,
-        });
-        let lineage = self.recovery.kind == Some(RecoveryKind::Lineage)
-            && self.recovery.outcome == Some(RecoveryOutcome::Completed);
-        let recovery = match self.ended == Some(Ended::Takeover) && lineage {
-            true => Recovery {
-                attempts: self.recovery.attempts,
-                ..Recovery::UNAVAILABLE
-            },
-            false => self.recovery,
-        };
-        let carried = |kept: Retention| Retention {
-            expired: None,
-            ..kept
-        };
-        Self {
-            exit,
-            ended,
-            retention: self.retention.map(carried),
-            recovery,
-            ended_exit: None,
-            witness: None,
-            ..self
-        }
-    }
-
     /// The entry's fixed encoding in a schema-[`SCHEMA`] report, returned only when [`VolumeEntry::decode`] accepts
     /// it. The bytes carry no schema, so a sender that carries an entry outside a report names `SCHEMA` beside it.
     ///

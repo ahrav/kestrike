@@ -21,8 +21,7 @@
 //!
 //! Invariants:
 //!
-//! - ONE-ENCODING: an absent field has a clear presence bit and zero-filled bytes. At version [`VERSION`],
-//!   [`decode`] accepts exactly the
+//! - ONE-ENCODING: an absent field has a clear presence bit and zero-filled bytes. [`decode`] accepts exactly the
 //!   encodings [`encode`] and [`encode_status`] write, so a decoded message re-encodes to the bytes it came from. A
 //!   short, long or wrong-version encoding, an unknown kind or label byte and a field outside its type each return
 //!   a typed [`LinkError`].
@@ -54,9 +53,7 @@ use std::sync::{Mutex, MutexGuard, TryLockError};
 use super::exit::Exit;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VOLUME, VolumeId};
-use crate::failover::report::{
-    ENTRY_6, ENTRY_7, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry,
-};
+use crate::failover::report::{ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry};
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
@@ -77,18 +74,7 @@ const ENTRY: u8 = 1 << 4;
 const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
-pub const STATUS_LEN: usize = status_len(VERSION);
-pub const READS: (u16, u16) = (5, 6);
-
-const fn status_len(version: u16) -> usize {
-    let entry = match version {
-        5 => ENTRY_6,
-        _ => ENTRY_7,
-    };
-    HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 5 * 8 + entry
-}
-
-const ENDINGS_5: usize = 8;
+pub const STATUS_LEN: usize = HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 5 * 8 + ENTRY_LEN;
 pub const NOMINATE_LEN: usize = HEADER + 4 + TARGET_LEN + 8;
 pub const PEER_LEN: usize = HEADER + 1 + 8;
 
@@ -114,7 +100,7 @@ pub(super) const PHASES: [Phase; 8] = [
     Phase::Parked,
 ];
 
-pub(super) const ENDINGS: [Ended; 10] = [
+pub(super) const ENDINGS: [Ended; 8] = [
     Ended::Stopped,
     Ended::Rerun,
     Ended::Held,
@@ -123,8 +109,6 @@ pub(super) const ENDINGS: [Ended; 10] = [
     Ended::Refused,
     Ended::Retired,
     Ended::Fault,
-    Ended::RoleChanged,
-    Ended::Takeover,
 ];
 
 const fn phase_code(phase: Phase) -> u8 {
@@ -429,7 +413,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         .map(VolumeEntry::encode)
         .transpose()
         .map_err(LinkError::Entry)?;
-    if VERSION == 5 && usize::from(ended_code(status.ended)) > ENDINGS_5 {
+    if usize::from(ended_code(status.ended)) > ENDINGS.len() {
         return Err(LinkError::Field);
     }
     let mut out = header(out, STATUS_LEN, Kind::Status)?;
@@ -498,8 +482,7 @@ fn expected(bytes: &[u8]) -> Result<(Kind, usize), LinkError> {
     if bytes.len() < HEADER {
         return Err(LinkError::Length);
     }
-    let version = u16::from_be_bytes([bytes[0], bytes[1]]);
-    if !(READS.0..=READS.1).contains(&version) {
+    if u16::from_be_bytes([bytes[0], bytes[1]]) != VERSION {
         return Err(LinkError::Version);
     }
     let kind = match bytes[2] {
@@ -510,7 +493,7 @@ fn expected(bytes: &[u8]) -> Result<(Kind, usize), LinkError> {
         _ => return Err(LinkError::Kind),
     };
     let len = match kind {
-        Kind::Status => status_len(version),
+        Kind::Status => STATUS_LEN,
         Kind::Nominate => NOMINATE_LEN,
         Kind::Peer => PEER_LEN,
         Kind::Request => {
@@ -571,11 +554,6 @@ pub fn decode(bytes: &[u8]) -> Result<Message, LinkError> {
 }
 
 fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
-    let version = u16::from_be_bytes([body.bytes[0], body.bytes[1]]);
-    let endings = match version {
-        5 => &ENDINGS[..ENDINGS_5],
-        _ => &ENDINGS[..],
-    };
     let phase = usize::from(body.u8())
         .checked_sub(1)
         .and_then(|i| PHASES.get(i))
@@ -587,7 +565,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     }
     let ended = match usize::from(body.u8()) {
         0 => None,
-        code => Some(*endings.get(code - 1).ok_or(LinkError::Field)?),
+        code => Some(*ENDINGS.get(code - 1).ok_or(LinkError::Field)?),
     };
     let shard = Shard::new(body.u32()).ok_or(LinkError::Field)?;
     let pid = body.u32();
@@ -606,9 +584,11 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     let report_age_us = body.optional(presence & REPORT_AGE != 0)?;
     let read_age_us = body.optional(presence & READ_AGE != 0)?;
     let (io, completions, pending) = (body.u64(), body.u64(), body.u64());
-    let entry = match version {
-        5 => entry::<ENTRY_6>(body, presence & ENTRY != 0)?,
-        _ => entry::<ENTRY_7>(body, presence & ENTRY != 0)?,
+    let entry: [u8; ENTRY_LEN] = body.take();
+    let entry = match presence & ENTRY != 0 {
+        true => Some(VolumeEntry::decode(&entry).map_err(LinkError::Entry)?),
+        false if entry == [0; ENTRY_LEN] => None,
+        false => return Err(LinkError::Field),
     };
     Ok(Status {
         shard,
@@ -626,24 +606,6 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
         entry,
         ended,
     })
-}
-
-fn entry<const N: usize>(
-    body: &mut In<'_>,
-    present: bool,
-) -> Result<Option<VolumeEntry>, LinkError> {
-    let bytes: [u8; N] = body.take();
-    match present {
-        true => {
-            let entry = VolumeEntry::decode_as(&bytes).map_err(LinkError::Entry)?;
-            match entry.ended_exit {
-                None => Ok(Some(entry)),
-                Some(_) => Err(LinkError::Field),
-            }
-        }
-        false if bytes == [0; N] => Ok(None),
-        false => Err(LinkError::Field),
-    }
 }
 
 /// `mutex`'s guard when no other thread holds it, after a panic of its last holder included.

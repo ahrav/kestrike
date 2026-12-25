@@ -323,7 +323,8 @@ fn the_readers_build_admits_a_wave_with_the_landed_build_and_with_a_build_that_s
         reads: (low, low + 1),
         writes: (writes, writes),
     };
-    assert_eq!(current.versions(Family::Link), reads(5, 5));
+    let link = current.versions(Family::Link).writes.0;
+    assert_eq!(current.versions(Family::Link), Versions::one(link));
     assert_eq!(current.versions(Family::Report), reads(6, 6));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
@@ -331,8 +332,8 @@ fn the_readers_build_admits_a_wave_with_the_landed_build_and_with_a_build_that_s
         rows[Family::Report.position()] = report;
         FormatSet::new(rows).unwrap()
     };
-    let landed = with(Versions::one(5), Versions::one(6));
-    let sealing = with(reads(5, 6), reads(6, 7));
+    let landed = with(Versions::one(link), Versions::one(6));
+    let sealing = with(reads(link, link + 1), reads(6, 7));
     for (present, target) in [
         (&landed, &current),
         (&current, &landed),
@@ -341,9 +342,23 @@ fn the_readers_build_admits_a_wave_with_the_landed_build_and_with_a_build_that_s
     ] {
         assert_eq!(compatible(present, target), Ok(()));
     }
-    let direct = FormatRefusal::PresentReads(Family::Link);
-    assert_eq!(compatible(&landed, &sealing), Err(direct));
-    assert!(compatible(&sealing, &landed).is_err());
+    let report = Family::Report;
+    let unread = FormatRefusal::PresentReads(report);
+    assert_eq!(compatible(&landed, &sealing), Err(unread));
+    assert_eq!(
+        compatible(&sealing, &landed),
+        Err(FormatRefusal::TargetReads(report))
+    );
+    let apart = with(Versions::one(link + 1), current.versions(report));
+    let neither = FormatRefusal::PresentReads(Family::Link);
+    assert_eq!(compatible(&current, &apart), Err(neither));
+    assert_eq!(compatible(&apart, &current), Err(neither));
+    let one_way = with(Versions::one(link), reads(7, 7));
+    assert_eq!(
+        compatible(&current, &one_way),
+        Err(FormatRefusal::TargetReads(report)),
+        "every family but the link is read in both directions"
+    );
 }
 
 #[test]
