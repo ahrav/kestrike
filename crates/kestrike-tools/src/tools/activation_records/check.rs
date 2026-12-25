@@ -17,6 +17,7 @@
 
 use std::fmt;
 
+use super::operator::Operator;
 use super::record::{MARKED, Marked, Record, Taken};
 use super::runbook::{Runbook, Step, slot};
 
@@ -39,8 +40,6 @@ pub enum Mode {
 pub enum Pass {
     /// The strict check passed and the marked step's member is unsigned.
     HandedOver,
-    /// The strict check passed, and `signed_by` holds two different names that the Action item
-    /// names as persons. The names match; who wrote them the check does not show.
     TwoPerson,
     /// Every step's member present passed, and so did the marked step's member, which is
     /// unsigned while `part` or `open` holds a step. Each list holds steps ahead of the marked
@@ -146,7 +145,12 @@ fn taken(member: &Taken, step: &Step<'_>, refusals: &mut Vec<String>) -> Option<
 const NAMED: usize = 8;
 
 /// `signed` holds the marked step's member to the runbook's marked step and its names.
-fn signed(member: &Marked, runbook: &Runbook<'_>, refusals: &mut Vec<String>) {
+fn signed(
+    member: &Marked,
+    runbook: &Runbook<'_>,
+    operator: Option<&Operator>,
+    refusals: &mut Vec<String>,
+) {
     let marked = runbook.marked;
     if member.step != marked {
         refusals.push(format!(
@@ -154,8 +158,6 @@ fn signed(member: &Marked, runbook: &Runbook<'_>, refusals: &mut Vec<String>) {
             member.step
         ));
     }
-    // A role slot's name stands with or without its braces. A person the Action item names is
-    // no role slot, so `handed_to` holds none.
     let unbraced = |name| slot(name).filter(|slot| runbook.slots.contains(slot));
     let handed = member.handed_to.iter().map(String::as_str);
     let mut handed: Vec<&str> = handed.map(|name| unbraced(name).unwrap_or(name)).collect();
@@ -170,23 +172,27 @@ fn signed(member: &Marked, runbook: &Runbook<'_>, refusals: &mut Vec<String>) {
         ));
     }
     let signers = &member.signed_by;
-    let unnamed = |signer: &&String| !runbook.persons.contains(&signer.as_str());
+    let unnamed = |signer: &&String| !operator.is_some_and(|file| file.holds(signer));
+    let reason = match operator {
+        Some(file) => format!(
+            "is no person the operator file {} lists for a role slot of the step's Action item",
+            file.path()
+        ),
+        None => "is no person: no operator file binds the step's role slots, and `--operator \
+                 FILE` names one"
+            .to_owned(),
+    };
     for signer in signers.iter().filter(unnamed).take(NAMED) {
-        refusals.push(format!(
-            "step {marked}: the signer `{signer}` is no person the step's Action item names \
-             outside braces"
-        ));
+        refusals.push(format!("step {marked}: the signer `{signer}` {reason}"));
     }
-    let more = signers.iter().filter(unnamed).count().saturating_sub(NAMED);
+    let unlisted = signers.iter().filter(unnamed).count();
+    let more = unlisted.saturating_sub(NAMED);
     if more > 0 {
         refusals.push(format!(
-            "step {marked}: {more} more signers are no persons the step's Action item names \
-             outside braces"
+            "step {marked}: {more} more signers are no such persons"
         ));
     }
-    // The runbook's persons are no two spellings of one handle, so two signers that differ and
-    // are each one of them are two persons.
-    let two = matches!(signers.as_slice(), [one, other] if one != other);
+    let two = matches!(signers.as_slice(), [one, other] if !one.eq_ignore_ascii_case(other));
     if !signers.is_empty() && !two {
         let listed = match signers.len() {
             count if count > NAMED => format!("{count} names"),
@@ -195,6 +201,28 @@ fn signed(member: &Marked, runbook: &Runbook<'_>, refusals: &mut Vec<String>) {
         refusals.push(format!(
             "step {marked} is signed by {listed}, and two different persons sign it or none does"
         ));
+    }
+    let (Some(file), true, 0) = (operator, two, unlisted) else {
+        return;
+    };
+    if runbook.slots.len() != 2 {
+        refusals.push(format!(
+            "step {marked}'s Action item names {} role slots, and two persons sign for two",
+            runbook.slots.len()
+        ));
+        return;
+    }
+    // Two listed signers that differ fill both slots exactly when each slot's list holds one
+    // of them.
+    for slot in &runbook.slots {
+        let list = file.list(slot);
+        if !signers.iter().any(|signer| list.contains(signer)) {
+            refusals.push(format!(
+                "step {marked}: no signer is a person the operator file {} lists for the role \
+                 slot `{slot}`",
+                file.path()
+            ));
+        }
     }
 }
 
@@ -210,7 +238,12 @@ fn signed(member: &Marked, runbook: &Runbook<'_>, refusals: &mut Vec<String>) {
 /// the one sentence that counts it, and none of its members is held further; a step's evidence
 /// entries with no form get one sentence between them, and the signers that are no persons one
 /// each up to [`NAMED`] and one for the rest.
-pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass, Vec<String>> {
+pub fn check(
+    record: &Record,
+    runbook: &Runbook<'_>,
+    operator: Option<&Operator>,
+    mode: Mode,
+) -> Result<Pass, Vec<String>> {
     let strict = mode == Mode::Strict;
     let marked = runbook.marked;
     let mut refusals = Vec::new();
@@ -235,13 +268,19 @@ pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass,
         }
     }
     let (mut closed, mut part, mut open) = (Vec::new(), Vec::new(), Vec::new());
+    let mut blocked = Vec::new();
     for step in runbook.ahead() {
         let number = step.number;
         let mut members = record.steps.iter().filter(|member| member.step == number);
         let (state, reads) = match (members.next(), members.count()) {
             (None, _) => (State::Open, "is absent".to_owned()),
             (Some(member), 0) => match taken(member, step, &mut refusals) {
-                Some(state) => (state, format!("reads `{}`", member.result)),
+                Some(state) => {
+                    if member.result == "blocked" {
+                        blocked.push(number);
+                    }
+                    (state, format!("reads `{}`", member.result))
+                }
                 None => continue,
             },
             (Some(_), more) => {
@@ -280,7 +319,7 @@ pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass,
     // present.
     let is_signed = match &record.marked {
         Some(member) => {
-            signed(member, runbook, &mut refusals);
+            signed(member, runbook, operator, &mut refusals);
             // The two persons decide behind the steps ahead: a signature beside a step that is
             // not closed is refused in both modes, so a partial pass shows the member unsigned
             // while a step ahead is in part or open.
@@ -290,6 +329,14 @@ pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass,
                 refusals.push(format!(
                     "step {marked} is signed while steps ahead of it are not closed: {}",
                     listed(&unclosed)
+                ));
+            }
+            // The runbook permits a signature on the marked step only after every earlier
+            // step clears `blocked`.
+            if !member.signed_by.is_empty() && !blocked.is_empty() {
+                refusals.push(format!(
+                    "step {marked} is signed while steps ahead of it read `blocked`: {}",
+                    listed(&blocked)
                 ));
             }
             !member.signed_by.is_empty()
@@ -304,8 +351,6 @@ pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass,
     if !refusals.is_empty() {
         return Err(refusals);
     }
-    // No refusal stands, so the marked step's member is present, and a `signed_by` that holds a
-    // name holds two different persons of the Action item behind steps that are each closed.
     Ok(match mode {
         Mode::Partial => Pass::Partial { closed, part, open },
         Mode::Strict if is_signed => Pass::TwoPerson,
