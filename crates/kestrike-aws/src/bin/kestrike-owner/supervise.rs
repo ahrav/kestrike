@@ -284,7 +284,3 @@ pub(crate) fn status(words: &[OsString], out: &mut dyn Write, err: &mut dyn Writ
         }
     }
 }
-
-#[cfg(test)]
-#[path = "supervise_tests.rs"]
-mod tests;

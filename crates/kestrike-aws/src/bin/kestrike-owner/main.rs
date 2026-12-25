@@ -20,7 +20,8 @@
 //! in the guard's marker, a variable that a setter gives to its build's environment and to no compiler flags.
 //!
 //! Under the lab cfg the test build of this target holds the lab cases (`lab_tests`), which construct both gates
-//! from the qualification of a verified assignment.
+//! from the qualification of a verified assignment, the cases of the word `run` and the cases of the words
+//! `supervise` and `status` (`supervise_tests`).
 //! Under the lab cfg the binary also answers the two words of its lab module (`lab`), `init` and `reset`, behind
 //! its lab line. The two construct no gate, serve no volume and open no device; each loads the configuration its
 //! command line names and works on the files and the store records that the lab module's documentation lists.
@@ -50,6 +51,8 @@ mod lab_tests;
 mod run;
 #[cfg(kestrike_lab)]
 mod supervise;
+#[cfg(all(test, kestrike_lab))]
+mod supervise_tests;
 
 /// The refusal's line: the one line a default build prints, and the line a build under the lab cfg prints behind
 /// its lab line.

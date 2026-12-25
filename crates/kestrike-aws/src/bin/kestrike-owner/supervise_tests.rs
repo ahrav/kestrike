@@ -21,12 +21,12 @@ use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::Config;
 use kestrike::host::link::Incarnation;
 
-use super::{CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, own, status};
 use crate::lab_tests::{lab_host, locking};
 use crate::run::tests::{
     alone, exposed_to_the_size_signal, file_at_its_limit, filled, heard, removed, swapped, words,
 };
 use crate::run::{ENDS, Words, exited};
+use crate::supervise::{CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, own, status};
 
 /// The unit file of the supervisor, beside the binary's crate.
 const UNIT: &str = include_str!("../../../kestrike-owner@.service");
@@ -290,9 +290,9 @@ fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahe
 }
 
 /// The case whose child answers `supervise` through the binary's entry under a file size limit.
-const LIMIT_CASE: &str = "supervise::tests::a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_supervisor";
+const LIMIT_CASE: &str = "supervise_tests::a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_supervisor";
 /// The case whose child supervises with a standard error nobody reads.
-const UNREAD_CASE: &str = "supervise::tests::a_supervisor_whose_standard_error_nobody_reads_says_its_lines_and_ends_on_its_stop_request";
+const UNREAD_CASE: &str = "supervise_tests::a_supervisor_whose_standard_error_nobody_reads_says_its_lines_and_ends_on_its_stop_request";
 
 /// Sends this process its stop request once the record at `record` holds `bytes` bytes: the part of its
 /// first line that the file size limit lets the supervisor write. That write stands behind the launch of the
