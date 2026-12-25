@@ -2729,9 +2729,6 @@ fn resident(id: u32) -> Option<usize> {
 #[cfg(target_env = "gnu")]
 #[test]
 fn a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block() {
-    const NAME: &str =
-        "a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block";
-    const PHASES: [&str; 3] = ["ahead of the run", "with the run", "behind the run's free"];
     assert!(arranged().fixed, "`mallopt` took the trim threshold");
     if started_again(START).is_some() {
         let bench = PathBuf::from(std::env::var_os(BENCH).expect("the role is given its bench"));
@@ -2754,6 +2751,22 @@ fn a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_la
         drop(chunks);
         reached();
         return;
+    }
+    the_role_s_freed_run_read_from_outside();
+}
+
+/// `the_role_s_freed_run_read_from_outside` starts the role of
+/// `a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block` and
+/// holds the role's three readings to that case's bounds. It pins the role by the role's id,
+/// which names the role alone only while this process holds its children unreaped, so it refuses
+/// ([`UNHELD`]) to start a role that the kernel would reap.
+#[cfg(target_env = "gnu")]
+fn the_role_s_freed_run_read_from_outside() {
+    const NAME: &str =
+        "a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block";
+    const PHASES: [&str; 3] = ["ahead of the run", "with the run", "behind the run's free"];
+    if let Err(reaped) = waitable() {
+        panic!("{UNHELD}: {reaped}");
     }
     let bench = Scratch::new("watcher-threshold");
     let (mut role, start) = role(NAME, &bench.0);
@@ -2808,4 +2821,23 @@ fn a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_la
         "{RUN} bytes of chunks at the top of an arena of the role: {before} kB resident ahead \
          of them, {with} kB with them and {behind} kB behind their free"
     );
+}
+
+/// The case of the trim threshold starts no role in a process that ignores `SIGCHLD`: the kernel
+/// would reap the role, and the role's id could then name another process at the pin. The case
+/// runs that case's reader in a role started with `SIGCHLD` ignored and turns down a reader that
+/// starts its role there.
+#[cfg(target_env = "gnu")]
+#[test]
+fn the_threshold_case_refuses_to_start_a_role_the_kernel_would_reap() {
+    const NAME: &str = "the_threshold_case_refuses_to_start_a_role_the_kernel_would_reap";
+    if started_again(START).is_some() {
+        assert!(sigchld_ignored(), "the role handles SIGCHLD");
+        let said = refusal(std::panic::catch_unwind(
+            the_role_s_freed_run_read_from_outside,
+        ));
+        assert!(said.starts_with(UNHELD), "{said}");
+        return;
+    }
+    again(NAME, ignoring_sigchld);
 }
