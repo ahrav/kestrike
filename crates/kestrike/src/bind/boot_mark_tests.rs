@@ -11,10 +11,12 @@
 //! The ids are written out here and the expected standings are worked by hand from the kernel's form of a boot
 //! id: five groups of 8, 4, 4, 4 and 12 lowercase hexadecimal digits, joined by hyphens.
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use super::authority_tests::states;
 use super::record_step::{Reached, RecordStep, Scripted, scripted_run};
@@ -347,8 +349,13 @@ fn another_boot_s_mark_is_removed_and_the_running_boot_s_mark_refuses_its_next_s
 
 /// CREATE-ONLY: a lay over a name that links a file, a directory or a dangling link refuses as `Taken` and
 /// the entry stands by its inode and its bytes; a lay given a boot's id of no form refuses ahead of its first
-/// step; and a lay whose creation, write, file sync or link fails leaves the name linking nothing. A lay that
-/// replaces the entry at the name, as a rename over it does, fails it.
+/// step; and a lay whose creation, write, file sync or link fails leaves the name linking nothing. While a lay
+/// writes and syncs its file and until it links it, the directory holds no entry of the lay's: the file has no
+/// name. Another writer's file that reaches the name at the lay's link, behind every look a lay could make,
+/// stands by its inode behind a `Taken` lay. A write that takes part of the id is followed by the rest ahead of
+/// the file's sync, and one that fails behind such a part links nothing. A lay that replaces the entry at the
+/// name fails it, whether it renames over the entry or looks first and then publishes by a step that replaces;
+/// so do a lay that stages its file under a name and a lay that writes once and drops the count.
 #[test]
 fn a_lay_replaces_no_entry_and_links_nothing_behind_a_failed_step() {
     type Stand = fn(&Path);
@@ -391,6 +398,56 @@ fn a_lay_replaces_no_entry_and_links_nothing_behind_a_failed_step() {
         assert_eq!(told(laid), answer);
         assert_eq!(state.entries(), [], "{step:?}");
     }
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (dir, saw) = (state.dir.clone(), Rc::clone(&seen));
+    let looking = move |step| {
+        let unlinked = [RecordStep::Write, RecordStep::FileSync, RecordStep::Link];
+        if unlinked.contains(&step) {
+            let names: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .filter(|name| name != "bind.lock")
+                .collect();
+            saw.borrow_mut().push((step, names));
+        }
+    };
+    let (laid, _) = scripted_run(&[], looking, || state.lock.lay_boot_mark(BOOT));
+    let laid = laid.expect("the name links nothing");
+    let unnamed = [
+        (RecordStep::Write, vec![]),
+        (RecordStep::FileSync, vec![]),
+        (RecordStep::Link, vec![]),
+    ];
+    assert_eq!(*seen.borrow(), unnamed, "the entries at each step");
+    assert_eq!(told(state.lock.lift_boot_mark(laid)), "ok");
+
+    let other = Another::new(&state);
+    let arriving = other.arriving(RecordStep::Link, 1, state.mark());
+    let (laid, _) = scripted_run(&[], arriving, || state.lock.lay_boot_mark(BOOT));
+    assert_eq!(
+        told(laid),
+        "Taken",
+        "a file that reaches the name at the link"
+    );
+    assert_eq!(state.entries(), other.alone());
+    fs::remove_file(state.mark()).unwrap();
+
+    let script = [(RecordStep::Write, Scripted::Short(7))];
+    let (laid, reached) = scripted_run(&script, |_| {}, || state.lock.lay_boot_mark(BOOT));
+    let laid = laid.expect("a write that takes seven bytes is followed by the rest");
+    let written = [&LAY[..2], &LAY[1..]].concat();
+    assert_eq!(steps(&reached), written, "two writes ahead of the sync");
+    assert_eq!(fs::read(state.mark()).unwrap(), BOOT.as_bytes());
+    assert_eq!(told(state.lock.lift_boot_mark(laid)), "ok");
+    let script = [
+        (RecordStep::Write, Scripted::Short(7)),
+        (RecordStep::Write, Scripted::Errno(libc::ENOSPC)),
+    ];
+    let (laid, reached) = scripted_run(&script, |_| {}, || state.lock.lay_boot_mark(BOOT));
+    assert_eq!(told(laid), "write: StorageFull");
+    assert_eq!(steps(&reached), [&LAY[..2], &LAY[1..2]].concat());
+    assert_eq!(state.entries(), []);
 }
 
 /// CREATE-ONLY: a lay whose directory sync fails behind its link, or whose directory cannot be opened for that
