@@ -29,15 +29,21 @@ const HANG: Duration = Duration::from_secs(60);
 /// command's limit and the tool's lines.
 const RUN: Duration = Duration::from_secs(GRACE.as_secs() + REAP.as_secs() + HANG.as_secs());
 
-/// The bound of [`Case::awaited_beside`], above every bound that the tool sets itself on a run
-/// whose command has a limit of 600 seconds, the longest limit that a case of that wait passes:
-/// the two probe waits (10 s each), the launch (60 s), the command's limit (600 s), and the grace
-/// (30 s) and the reap (10 s) of the stop or the drain behind it, 720 seconds in all, with
-/// [`HANG`] (60 s) as the margin, 780 seconds. A tool that keeps its bounds ends first.
+/// The command's limit, in seconds, of the drain-stop case, whose wait for its marker is
+/// [`Case::awaited_beside`]. [`OUTLASTED`] holds this limit and no longer one.
+const LIMIT: u64 = 600;
+
+/// The bound of [`Case::awaited_beside`] on a run of the tool whose command's limit is [`LIMIT`]:
+/// the sum of the tool's timed waits on such a run, which are its two probe waits ([`PROBE`]
+/// each), the launch ([`LAUNCH`]), the command's limit, and the grace ([`GRACE`]) and the reap
+/// ([`REAP`]) of the stop or the drain behind it, with [`HANG`] on top. [`HANG`] covers what the
+/// sum leaves out: the tool's wait of up to a second for each line it writes outside those waits,
+/// and its start, its fork and the steps between its waits, which no timer bounds. A run with
+/// `--end` has further waits, which the sum does not hold.
 const OUTLASTED: Duration = Duration::from_secs(
     2 * PROBE.as_secs()
         + LAUNCH.as_secs()
-        + 600
+        + LIMIT
         + GRACE.as_secs()
         + REAP.as_secs()
         + HANG.as_secs(),
@@ -176,15 +182,15 @@ impl Case {
     }
 
     /// `awaited_beside` reads the tool's state and the file `name` in turn, until a reading finds
-    /// a line feed at the file's end. It has no cutoff inside the tool's own bounds: where the
-    /// command's setup never completes, the tool ends at one of them and the wait fails there.
+    /// a line feed at the file's end. Its one cutoff is [`OUTLASTED`], above the sum of the tool's
+    /// timed waits: where the command's setup never completes, a tool that keeps those waits and
+    /// spends less than [`HANG`] outside them ends first, and the wait fails at that end.
     ///
     /// # Panics
     ///
     /// `awaited_beside` panics where the tool ended ahead of such a reading, with the tool's status
     /// and the text of the case's log, and where [`OUTLASTED`] passes with the tool running and no
-    /// such reading, with the text of that log: a tool that passes its own bounds neither ends nor
-    /// has the file written.
+    /// such reading, with the text of that log.
     fn awaited_beside(&self, tool: &mut Tool, name: &str) -> String {
         let began = Instant::now();
         loop {
@@ -742,7 +748,8 @@ fn a_stop_inside_a_drain_kills_the_group_at_once_with_the_leader_held_unreaped()
     let leaving = "set +m\n\"$SCRATCH/member.sh\" > /dev/null 2>&1 &\n\
                    until [ -s \"$SCRATCH/member\" ]; do sleep 0.01; done\n\
                    echo $$ > \"$SCRATCH/leader\"\nexit 6\n";
-    let mut command = case.tool(&["--drain", "600", "bash", "-c", leaving]);
+    let limit = LIMIT.to_string();
+    let mut command = case.tool(&["--drain", &limit, "bash", "-c", leaving]);
     command.stdout(Stdio::null()).stderr(case.log());
     let mut tool = Tool::started(command);
     let leader = case.awaited_beside(&mut tool, "leader");
