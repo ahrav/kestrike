@@ -431,8 +431,13 @@ where
                 role,
                 unpublished,
                 unheld,
+                unrepaired,
                 ..
             } = *ended;
+            assert!(
+                unrepaired.is_none(),
+                "the fleet steps no park on a record that no host can complete on"
+            );
             cell.keep_unheld(of.host, unheld);
             assert!(
                 unpublished.is_none(),
