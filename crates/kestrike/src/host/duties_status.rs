@@ -272,6 +272,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 + volume.metadata_done
                 + volume.metadata_failed,
             completions: owner.answered(),
+            // `retained.reservations` leaves out each Report the table holds timed out, so the difference keeps
+            // that Report beside the payload and metadata commands.
             pending: u64::from(retained.commands - retained.reservations)
                 + u64::from(owner.census().live()),
             entry: owner.report_entry_at(authority, now, &observed),

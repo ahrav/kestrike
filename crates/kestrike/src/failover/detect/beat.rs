@@ -98,12 +98,15 @@ pub struct Header {
     /// The highest heartbeat sequence the sender received from the receiving host, in the receiving host's boot
     /// `ack_boot`.
     pub ack: u64,
-    /// Payload and metadata device commands that ended at the sender since boot, done or failed.
+    /// The sender's total of payload and metadata device commands that ended, done or failed, as the statuses of
+    /// its owner processes counted them: its agent adds each accepted status's increase of `io`, and the whole
+    /// count of a tenure's first status, since the agent started.
     pub io: u64,
     /// Requests the sender answered since boot.
     pub completions: u64,
-    /// Requests, payload and metadata device commands, and Reports past their deadline, outstanding at the sender
-    /// when it built the heartbeat.
+    /// The sum of `pending` over the sender's fresh statuses when it built the heartbeat: the live requests of its
+    /// owner processes, the payload and metadata device commands their volumes held, and each Report a volume had
+    /// timed out and still held, as each process's last status counted them.
     pub pending: u64,
     /// The receiving host's boot nonce from the heartbeat `ack` names; all zero when the sender received none.
     pub ack_boot: [u8; 16],

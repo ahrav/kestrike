@@ -240,7 +240,7 @@ pub struct TableReport {
     pub pending: u32,
     /// Cancelled commands whose terminal event has not come.
     pub abandoned: u32,
-    /// Reservation commands the table holds, less each Report timed out at its deadline. A timed-out Report leaves this count at [`CommandTable::timeout_report`] and stays in `abandoned` until its late terminal or the stop.
+    /// Reservation commands the table holds, less each Report that [`CommandTable::timeout_report`] marked timed out. A marked Report leaves this count at that call, whatever the caller's reason for it, and stays in `abandoned` until its late terminal or until the stopped drain delivers it.
     pub reservations: u32,
     /// Slots that issued the maximum generation and never issue again.
     pub retired: u32,
@@ -1048,6 +1048,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
 
     /// Detaches a Report at its deadline. Its certified terminal or a proven
     /// device stop ends custody; the late terminal exposes status only.
+    /// The table's report leaves a Report that this call marked out of `reservations` from the call on.
     /// Returns false for a stale token, a data command, a reservation operation other than Report, or an already timed-out Report.
     pub fn timeout_report(&mut self, token: CommandToken) -> bool {
         let pools = self.pools;
