@@ -3896,3 +3896,40 @@ fn a_volume_record_that_names_another_shard_retires_the_owner_the_fresh_holder_a
         );
     }
 }
+
+/// The owner's request names the shard its caller serves, and takes no shard from the volume record. The poll
+/// holds no shard read, the volume record names the shard after the serving one, and the listing shows an
+/// instance no check admits. The poll retires on the listing, and its request is the serving shard's: the
+/// serving shard's record admits it, and a record of the other shard, equal to it in `(g, owner, E)` and in the
+/// active volume, refuses it the stale target. A poll that stamps the volume record's shard where it holds no
+/// shard read issues a request that the other shard's record admits.
+#[test]
+fn an_owner_s_request_names_the_serving_shard_where_the_poll_holds_no_shard_read_and_the_volume_names_another()
+ {
+    let holder = owner();
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let named = VolumeRecord {
+        shard: Some(other),
+        ..volume(VolumeState::Active, holder.host)
+    };
+    let foreign = listed(&[holder.instance.as_str(), FOREIGN]);
+    let reads = Reads {
+        shard: None,
+        volume: Some(&named),
+        listed: Some(&foreign),
+        peers: &[],
+    };
+    let target = Target::of(&serving());
+    let trigger = Trigger::Attachment(Mismatch::Foreign(FOREIGN.to_owned()));
+    let verdict = polled(&holder, target, Ok(()), &reads);
+    assert_eq!(verdict, retired(&holder, Role::Active, target, trigger));
+    let Verdict::Retire(request) = verdict else {
+        unreachable!("the assertion above holds the verdict");
+    };
+    let elsewhere = ShardRecord {
+        shard: other,
+        ..serving()
+    };
+    assert_eq!(request.admit(&serving()), Ok(Admitted::Flip));
+    assert_eq!(request.admit(&elsewhere), Err(Stale::Target));
+}

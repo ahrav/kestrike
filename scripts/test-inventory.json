@@ -626,6 +626,7 @@
             "failover::poll_tests::the_holds_admit_a_late_register_under_an_ended_key",
             "failover::poll_tests::the_owners_events_rule_follows_its_target_with_or_without_the_shard_read",
             "failover::poll_tests::the_spare_and_fresh_checks_admit_no_instance_an_entry_binds",
+            "failover::poll_tests::an_owner_s_request_names_the_serving_shard_where_the_poll_holds_no_shard_read_and_the_volume_names_another",
             "failover::reach_readers_tests::reach_tokens_appear_only_under_the_five_reader_modules",
             "failover::reach_readers_tests::the_source_scan_reads_a_file_at_its_limit_and_refuses_one_byte_more",
             "failover::reconcile::supersession_tests::a_receipt_recording_an_unnamed_volume_is_superseded_only_after_the_volume_is_retired",
