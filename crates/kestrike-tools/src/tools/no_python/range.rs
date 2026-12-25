@@ -326,9 +326,10 @@ fn kept(held: &Held, spare: &mut usize) -> Result<Kept, String> {
 /// `ranged` returns the errors of [`chain`], [`read`], [`compared`], [`started`], [`rows`] and
 /// [`verdict`],
 /// and [`full`] where `room` does not hold a line of its own or a commit's room does not hold
-/// its lists, and where the allocator refuses the places of the lines of [`beyond`] among a
-/// commit's faults. `ranged` requires a port list in
+/// its lists. `ranged` requires a port list in
 /// each commit it judges, including `head` when the chain is empty.
+/// It returns [`full`] as well where the allocator refuses the places of the lines of
+/// [`beyond`] among a commit's faults.
 pub fn ranged(
     start: Start<'_>,
     head: &str,
@@ -403,7 +404,8 @@ pub fn ranged(
 
 #[cfg(test)]
 mod tests {
-    use super::{Spent, gained, rooted};
+    use super::rooted;
+    use super::{Spent, gained};
 
     /// The place of a fault line in the list of a comparison stands behind a reservation that
     /// can fail. A list of 129 rows that its first parent lacks gives 129 lines, and the list
