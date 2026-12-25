@@ -612,3 +612,61 @@ fn an_owners_end_reads_the_newest_listing_an_earlier_step_of_the_call_read() {
         assert_eq!(live, !(shows && read), "{case}");
     }
 }
+
+#[test]
+fn an_owners_end_binds_no_instance_that_an_earlier_step_of_the_call_read_under_another_hosts_gone_entry()
+ {
+    use super::takeover_fence::{attachments, end_alarmed, plant_gone};
+    for relisted in [true, false] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let volume = cell.shard(1).active;
+        let third = free_host(&cell, &[]);
+        let fourth = free_host(&cell, &[third]);
+        let (own, bound) = (instance(owner.get()), instance(third.get()));
+        plant_volume(&cell, 1, |held| {
+            let seq = held.live(owner).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = None;
+            plant_gone(held, fourth, own);
+            let seq = held.push(EventKind::Attach, third, ERA).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            let entry = entry.unwrap();
+            (entry.kind, entry.instance) = (EventKind::Ended, Some(bound));
+        });
+        attachments(&mut cell).retain(|id| id != own.as_str());
+        cell.fixture.world.attach(volume, bound);
+        let entry = nomination(&cell, FRESH_US);
+        let mut survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        let end = |step: &Step| matches!(step, Step::End { host, .. } if *host == owner);
+        let steps = &mut survey.edit().plan.steps;
+        assert!(steps.iter().any(end), "{relisted}: {steps:?}");
+        assert!(steps.iter().any(|step| detaches(step, third)), "{relisted}");
+        steps.sort_by_key(end);
+        let mut ids = vec![instance(standby.get()), bound];
+        if relisted {
+            ids.push(own);
+        }
+        let ids = ids.iter().map(|id| id.as_str().to_owned()).collect();
+        let answers = &mut cell.fixture.world.faults.answers;
+        answers.insert(volume, [Ok(ids)].into());
+        let before = cell.volume(1);
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let held = cell.volume(1);
+        let (seq, entry) = held.latest(owner).unwrap();
+        assert_eq!(detach_calls(&cell, owner), 0, "{relisted}");
+        if relisted {
+            let alarm = end_alarmed(owner, Reason::Binding);
+            assert!(outcomes.iter().any(alarm), "{outcomes:?}");
+            assert_eq!(held.event(seq), before.event(seq), "the End wrote nothing");
+            assert_eq!(held.live(owner), Some(seq));
+        } else {
+            assert_eq!(verdict(&outcomes, end), Some(Verdict::Advance));
+            assert_eq!((entry.kind, entry.instance), (EventKind::Ended, Some(own)));
+        }
+    }
+}

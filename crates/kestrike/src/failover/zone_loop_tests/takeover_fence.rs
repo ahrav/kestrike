@@ -3875,3 +3875,181 @@ fn an_end_whose_record_takes_a_gone_entry_of_its_instance_behind_its_survey_alar
     assert_eq!(detach_calls(&cell, owner), 0);
     cell.clean();
 }
+
+fn standby_recorded_over(
+    build: impl Fn(&mut VolumeRecord, Host, Host),
+) -> (Cell, Host, Host, VolumeRecord) {
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(40, |cell| super::first_binding::slot(cell, 1).is_some());
+    let owner = cell.shard(1).owner;
+    let candidate = super::first_binding::slot(&cell, 1).unwrap().host;
+    assert_eq!(cell.volume(1).live(candidate), None);
+    let bounds = *cell.bounds.bounds();
+    plant_volume(&cell, 1, |held| {
+        held.pairs.clear();
+        build(held, owner, candidate);
+        let pair = super::actuate::attach_pair(held, owner.get());
+        *held = held.enroll(owner, pair, &bounds).unwrap().unwrap();
+    });
+    let planted = cell.volume(1);
+    cell.run_until(200, enrolled);
+    assert_eq!(cell.shard(1).standby, Some(candidate));
+    (cell, owner, candidate, planted)
+}
+
+fn standby_on_a_full_record(fill: impl Fn(&mut VolumeRecord, Host)) -> (Cell, Host, Host, u32) {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    let build = |held: &mut VolumeRecord, owner: Host, candidate: Host| {
+        let own = instance(owner.get());
+        (held.events[0].kind, held.events[0].instance) = (EventKind::Gone, Some(own));
+        while held.events.len() < MAX_EVENTS - 1 {
+            fill(held, candidate);
+        }
+        held.push(EventKind::Attach, owner, ERA).unwrap();
+        held.events.last_mut().unwrap().instance = Some(own);
+    };
+    let (mut cell, owner, candidate, full) = standby_recorded_over(build);
+    assert_eq!(full.events.len(), MAX_EVENTS);
+    cell.lose(owner.get());
+    (cell, owner, candidate, full.events[0].seq)
+}
+
+#[test]
+fn a_returning_standby_s_record_keeps_the_row_of_the_owner_s_mark_and_the_standby_takes_over() {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    for (ahead, behind) in [(0, 14), (15, 0)] {
+        let build = |held: &mut VolumeRecord, owner: Host, candidate: Host| {
+            let theirs = instance(candidate.get());
+            held.events.clear();
+            (0..ahead).for_each(|_| plant_gone(held, candidate, theirs));
+            held.push(EventKind::Attach, owner, ERA).unwrap();
+            held.events.last_mut().unwrap().instance = Some(instance(owner.get()));
+            (0..behind).for_each(|_| plant_gone(held, candidate, theirs));
+        };
+        let (mut cell, owner, standby, planted) = standby_recorded_over(build);
+        assert_eq!(planted.events.len(), ahead + behind + 1);
+        let recorded = cell.volume(1).events.len();
+        assert_eq!(recorded, MAX_EVENTS - 1, "{ahead} ahead");
+        cell.lose(owner.get());
+        let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+            marked(&cell.volume(1), owner)
+        });
+        let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
+        let capped = outcomes.any(end_alarmed(owner, Reason::EntryCap));
+        assert!(!capped, "{ahead} ahead: {seen:?}");
+        assert!(marked(&cell.volume(1), owner), "{ahead} ahead");
+        assert_eq!(take_over(&cell, 1), standby, "{ahead} ahead");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_protected_shard_whose_owner_cannot_be_fenced_reads_attach_closed_while_the_owner_lives() {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::standbys::Closed;
+    let bystander = Host::new(40).unwrap();
+    let stray = instance(bystander.get());
+    let build = |held: &mut VolumeRecord, owner: Host, _: Host| {
+        held.events.clear();
+        plant_gone(held, bystander, stray);
+        while held.events.len() < MAX_EVENTS - 2 {
+            held.push(EventKind::Attach, Host::new(41).unwrap(), ERA)
+                .unwrap();
+            held.events.last_mut().unwrap().kind = EventKind::Gone;
+        }
+        held.push(EventKind::Attach, owner, ERA).unwrap();
+        held.events.last_mut().unwrap().instance = Some(instance(owner.get()));
+    };
+    let (mut cell, owner, standby, planted) = standby_recorded_over(build);
+    let witness = planted.events[0].seq;
+    assert_eq!(cell.volume(1).events.len(), MAX_EVENTS);
+    let row_of = |survey: &Survey| {
+        let row = survey.plan().shards[0];
+        (row.state, row.blocker, row.closed)
+    };
+    let clean = (ShardState::Protected, None, None);
+    let capped = (
+        ShardState::Protected,
+        Some(Blocker::AttachClosed),
+        Some(Closed::EntryCap),
+    );
+    assert_eq!(row_of(&cell.survey()), clean, "the record has the room");
+    let active = cell.shard(1).active;
+    cell.fixture.world.attach(active, stray);
+    (cell.fixture.world.faults.detach).extend(vec![DetachFault::Lingers; 2]);
+    let (mut parts, mut rows) = (Vec::new(), Vec::new());
+    while rows.len() < TICKS && rows.last() != Some(&clean) {
+        let tick = super::slot_host::part_tick(&mut cell);
+        assert!(!plans_end(&tick.survey, owner), "no nomination stands");
+        rows.push(row_of(&tick.survey));
+        cell.actuate(&tick.survey);
+        cell.after_actuate();
+        parts.push(tick.part);
+    }
+    let named = rows.iter().filter(|row| **row == capped).count();
+    assert!(named >= 2 && named + 1 == rows.len(), "{rows:?}");
+    assert!(fired_on_parts("attach-closed", &parts) >= 1);
+    assert!(!listed(&cell, bystander), "the loop detached the instance");
+    assert!(cell.volume(1).live(owner).is_some());
+    assert_eq!(detach_calls(&cell, owner), 0);
+
+    cell.lose(owner.get());
+    let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
+    assert!(
+        !outcomes.any(end_alarmed(owner, Reason::EntryCap)),
+        "{seen:?}"
+    );
+    assert!(marked(&cell.volume(1), owner), "no mark in {TICKS} ticks");
+    assert_eq!(cell.volume(1).event(witness), None, "the mark removes it");
+    assert_eq!(take_over(&cell, 1), standby);
+    cell.clean();
+}
+
+#[test]
+fn a_standby_recorded_on_a_full_record_leaves_the_fence_its_room_and_takes_over() {
+    let gone = |held: &mut VolumeRecord, candidate: Host| {
+        plant_gone(held, candidate, instance(candidate.get()));
+    };
+    let (mut cell, owner, standby, first) = standby_on_a_full_record(gone);
+    let recorded = cell.volume(1);
+    let kept = recorded.event(first).map(|entry| entry.kind);
+    assert_eq!(kept, Some(EventKind::Gone), "the owner's gone entry stays");
+    let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
+    let capped = outcomes.any(alarmed(owner, Reason::EntryCap));
+    assert!(!capped, "the owner's End is capped: {seen:?}");
+    assert!(marked(&cell.volume(1), owner), "no mark in {TICKS} ticks");
+    assert_eq!(cell.volume(1).event(first), None, "the mark sheds it");
+    assert_eq!(take_over(&cell, 1), standby);
+    cell.clean();
+}
+
+#[test]
+fn a_standby_whose_record_takes_the_one_gone_entry_leaves_the_owner_s_end_at_the_entry_cap() {
+    let unbound = |held: &mut VolumeRecord, _| {
+        let filler = Host::new(40).unwrap();
+        let era = crate::failover::records::ERA;
+        held.push(EventKind::Attach, filler, era).unwrap();
+        held.events.last_mut().unwrap().kind = EventKind::Gone;
+    };
+    let (mut cell, owner, standby, first) = standby_on_a_full_record(unbound);
+    assert_eq!(cell.volume(1).event(first), None, "the record sheds it");
+    let seen = run(&mut cell, Some(standby), 60, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
+    assert!(
+        outcomes.any(end_alarmed(owner, Reason::EntryCap)),
+        "{seen:?}"
+    );
+    assert!(cell.volume(1).live(owner).is_some());
+    assert_eq!(detach_calls(&cell, owner), 0);
+    cell.clean();
+}

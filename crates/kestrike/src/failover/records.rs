@@ -2102,7 +2102,7 @@ impl VolumeRecord {
     /// `attaching`. Shedding such an entry leaves the bare mark as the host's latest event, which `latest_entry` then
     /// reads as a detach, closing the host on this volume to new attaches. The attaching host's own entry reads false:
     /// the same write appends that host's attach behind its mark, and the attach is its latest event.
-    fn shed_closes(&self, at: usize, attaching: Option<Host>) -> bool {
+    pub(crate) fn shed_closes(&self, at: usize, attaching: Option<Host>) -> bool {
         let gone = &self.events[at];
         let seq = |found: Option<(u32, &AttachmentEvent)>| found.map(|(seq, _)| seq);
         let entry = seq(self.latest_entry(gone.host));

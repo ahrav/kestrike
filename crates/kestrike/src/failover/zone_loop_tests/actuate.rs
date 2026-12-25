@@ -56,7 +56,7 @@ pub(super) fn reconciler_client(store: &Shared) -> Client<AsReconciler<Shared>, 
     Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap()
 }
 
-fn attach_pair(held: &VolumeRecord, n: u64) -> Pair {
+pub(super) fn attach_pair(held: &VolumeRecord, n: u64) -> Pair {
     Pair {
         key: held.attach_key(host(n)).unwrap(),
         ..crate::failover::evidence_tests::pair(n as u8, n as u32, n as u32)

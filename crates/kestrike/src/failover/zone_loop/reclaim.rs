@@ -502,9 +502,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(verdict) => return (verdict, None),
         };
         let (rows, listed) = match lookup {
-            None => (Vec::new(), &[][..]),
+            None => (Vec::new(), Vec::new()),
             Some(_) => {
-                let Some(listed) = self.newest(tick, volume) else {
+                let Some(listed) = self.shown(tick, volume) else {
                     self.unread(volume);
                     return (Verdict::Wait(Reason::Unlisted), None);
                 };
@@ -518,7 +518,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             (false, Some(_)) => Judged::Exempt,
         };
         let ended = (self.reconciler)
-            .end_attach_bound(gate, shard, volume, host, seq, &rows, listed, judged);
+            .end_attach_bound(gate, shard, volume, host, seq, &rows, &listed, judged);
         if ended.is_ok() {
             self.confirmed.insert((volume, seq), shard);
         }

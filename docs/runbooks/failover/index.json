@@ -2503,6 +2503,11 @@
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "fn seal",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub(crate) fn bind_listed",
+     "sha256": null
     }
    ],
    "alarms": [

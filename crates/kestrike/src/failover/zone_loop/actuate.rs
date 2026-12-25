@@ -229,7 +229,7 @@ use crate::failover::reconcile::{
     Binding, ReconcileError, StandbyGate, belongs, bindings_hold, foreign, nameable, reservable,
 };
 use crate::failover::records::{
-    EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    EventKind, Host, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::HostReport;
 use crate::failover::report::status::{Alarmed, AttachOutcome, Reclaim as Reclaimed};
@@ -246,7 +246,7 @@ use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, closed_by_takeover, complete_loss, created, displaced, drained,
     listed_layout, next_generation, peers, pending, unissuable,
 };
-use crate::failover::zone_loop::reclaim::{Fresh, serves};
+use crate::failover::zone_loop::reclaim::{Fresh, seen, serves};
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
 use crate::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, LoopClock, RequestSink,
@@ -403,8 +403,7 @@ pub enum Reclaim {
     DetachUnknown,
     /// `Reconciler::release_attach` recorded the ended entry gone.
     Gone,
-    /// `Reconciler::record_standby` succeeded on a volume record the survey read with `MAX_EVENTS` entries and no
-    /// live entry of the host, so the write removed a gone entry to make room for the new one.
+    /// `Reconciler::record_standby` returned `Ok(recorded)` with `recorded.removed() > 0`.
     Removed,
 }
 
@@ -2012,6 +2011,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// `shown` returns the survey's identifiers for `volume`, followed by those of `seen(&tick.fresh, volume)`.
+    /// It returns `None` when [`Self::newest`] returns `None`, when the survey holds no listing of `volume`, or when
+    /// one of those identifiers fails [`InstanceId::new`].
+    pub(super) fn shown(&self, tick: &Tick<'_>, volume: VolumeId) -> Option<Vec<String>> {
+        self.newest(tick, volume)?;
+        let listed = listing(tick.view, volume)?;
+        let rows = || listed.iter().chain(seen(&tick.fresh, volume));
+        let read = rows().all(|id| InstanceId::new(id).is_some());
+        read.then(|| rows().cloned().collect())
+    }
+
     fn record(
         &mut self,
         gate: &StandbyGate,
@@ -2033,7 +2043,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Alarm(Reason::Era), false);
         }
         let volume = records.record.active;
-        let Some(listed) = self.newest(tick, volume) else {
+        let Some(listed) = self.shown(tick, volume) else {
             return (Verdict::Wait(Reason::Unlisted), false);
         };
         if listed.iter().any(|id| id == entry.instance.as_str()) {
@@ -2061,15 +2071,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let binding = Binding {
             instance: entry.instance,
             unbound: &unbound,
-            listing: Some(listed),
+            listing: Some(&listed),
         };
         let bounds = self.bounds.bounds();
         *writes -= 1;
         let recorded =
             (self.reconciler).record_standby(gate, shard, volume, host, era, bounds, &binding);
-        let full = held.events.len() >= MAX_EVENTS && held.live(host).is_none();
         match recorded {
-            Ok(_) => (Verdict::Advance, full),
+            Ok(recorded) => (Verdict::Advance, recorded.removed() > 0),
             Err(ReconcileError::Conflict) => {
                 self.telemetry.events.failed(ReconcileError::Conflict);
                 (Verdict::Wait(Reason::OwnerNotReady), false)

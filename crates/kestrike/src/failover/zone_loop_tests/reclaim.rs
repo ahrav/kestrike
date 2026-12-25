@@ -3232,13 +3232,7 @@ fn a_slot_is_reserved_beside_an_end_that_the_listing_refuses() {
     reserve_beside(Refused::Contradicted, 8);
 }
 
-/// A stuck entry whose end is refused leaves the capacity end of its shard planned. In the scene of
-/// [`refused_end`] the volume record takes a third host's live attach, bound to its instance, so the volume
-/// holds `MAX_ATTACHED` live attaches and every candidate's attach is closed. The third host's entry is new
-/// to the loop and so not stuck, and its host is neither lost nor retiring: the `End` the tick plans and runs
-/// for it is the capacity end (`Zone::crowded`), in the tick that names the candidate by its `End` and
-/// `Alarm(Binding)` with no step.
-fn capacity_end_beside(refused: Refused) {
+fn no_capacity_end_beside(refused: Refused) {
     let (mut cell, _, end) = refused_end(refused, 8);
     let third = plant_entry(&cell, EventKind::Attach);
     assert_eq!(cell.volume(1).live_hosts().count(), MAX_ATTACHED);
@@ -3247,36 +3241,27 @@ fn capacity_end_beside(refused: Refused) {
     let plan = survey.plan().shards[0];
     let closed = (ShardState::Closed, Some(Blocker::AttachClosed));
     assert_eq!((plan.state, plan.blocker), closed, "{refused:?}");
-    let stuck = cell.zone.stuck(survey.observation(), at);
-    let live = cell.volume(1).event(cell.volume(1).next - 1).unwrap().seq;
-    assert!(!stuck.contains(&(volume(1), live)), "{refused:?}");
-    let freed = Step::End {
-        shard: shard(1),
-        host: third,
-        fenced: false,
-    };
     let ends = |step: &&Step| matches!(step, Step::End { .. });
     let planned: Vec<&Step> = survey.plan().steps.iter().filter(ends).collect();
-    assert_eq!(planned, [&freed], "{refused:?}");
+    assert!(planned.is_empty(), "{refused:?}: {planned:?}");
+    assert!(cell.volume(1).live(third).is_some(), "{refused:?}");
     let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
-    let ended = Some((Verdict::Advance, Some(Reclaim::Ended)));
-    assert_eq!(named(&seen, at, freed), ended, "{refused:?}");
     assert_eq!(named(&seen, at, end), REFUSED, "{refused:?}");
 }
 
 #[test]
-fn a_capacity_end_is_planned_beside_a_refused_end_of_a_host_the_directory_does_not_list() {
-    capacity_end_beside(Refused::Unlisted);
+fn no_capacity_end_is_planned_beside_a_refused_end_of_a_host_the_directory_does_not_list() {
+    no_capacity_end_beside(Refused::Unlisted);
 }
 
 #[test]
-fn a_capacity_end_is_planned_beside_a_refused_end_whose_instance_another_entry_binds() {
-    capacity_end_beside(Refused::Taken);
+fn no_capacity_end_is_planned_beside_a_refused_end_whose_instance_another_entry_binds() {
+    no_capacity_end_beside(Refused::Taken);
 }
 
 #[test]
-fn a_capacity_end_is_planned_beside_an_end_that_the_listing_refuses() {
-    capacity_end_beside(Refused::Contradicted);
+fn no_capacity_end_is_planned_beside_an_end_that_the_listing_refuses() {
+    no_capacity_end_beside(Refused::Contradicted);
 }
 
 /// `Plan::refused` names the stuck entries whose end has no instance to bind by rising shard number and, within
@@ -6855,4 +6840,125 @@ fn the_record_writers_under_a_lowered_pair_cap_reach_it() {
     let reads = "a live attach that awaits enrollment reads PairCap";
     assert!(seen.closed > 0, "{reads}: {seen:?}");
     assert!(seen.crowded > 0, "{reads} on a full volume: {seen:?}");
+}
+
+#[test]
+fn a_first_record_reads_the_listing_a_step_of_its_tick_read_behind_the_survey() {
+    for garbled in [false, true] {
+        let mut cell = Cell::new(6, 2);
+        let unlanded = [AttachFault::Unlanded; 64];
+        cell.fixture.world.faults.attach.extend(unlanded);
+        let stray = run_stray(&mut cell);
+        cell.fixture.world.attach(volume(2), stray);
+        let attaching =
+            |step: &Step| matches!(*step, Step::Attach { shard: of, .. } if of == shard(1));
+        let recording =
+            |step: &Step| matches!(*step, Step::RecordAttach { shard: of, .. } if of == shard(2));
+        cell.planned(attaching);
+        assert!(parked(&cell.survey(), 2));
+        let owner = cell.shard(2).owner;
+        let taken: Vec<Host> = [1, 2]
+            .iter()
+            .flat_map(|&n| hosts_of(&cell.volume(n)))
+            .collect();
+        let third = (1..=6).map(host).find(|at| !taken.contains(at)).unwrap();
+        cell.fixture.world.detach(volume(2), stray);
+        plant_volume(&cell, 2, |held| {
+            held.events.push(AttachmentEvent {
+                seq: held.next,
+                kind: EventKind::Ended,
+                host: third,
+                era: ERA,
+                instance: Some(instance(third.get())),
+            });
+            held.next += 1;
+        });
+        cell.fixture.world.attach(volume(2), instance(third.get()));
+        let survey = cell.survey();
+        let steps = &survey.plan().steps;
+        let detaching =
+            |step: &Step| matches!(*step, Step::Detach { shard: of, .. } if of == shard(2));
+        let found = |wanted: &dyn Fn(&Step) -> bool| steps.iter().position(wanted);
+        assert!(found(&attaching) < found(&recording), "{steps:?}");
+        assert!(
+            found(&attaching).is_some() && found(&detaching).is_some(),
+            "{steps:?}"
+        );
+        let waits = match garbled {
+            false => {
+                cell.fixture.world.attach(volume(2), stray);
+                Verdict::Wait(Reason::RowUnlisted)
+            }
+            true => {
+                let mut rows = cell.fixture.world.volumes.iter_mut();
+                let row = rows.find(|row| row.volume == volume(2)).unwrap();
+                row.attachments.push("no instance".to_owned());
+                Verdict::Wait(Reason::Unlisted)
+            }
+        };
+        let before = cell.volume(2);
+        let outcomes = cell.actuate(&survey);
+        assert_eq!(recorded(&outcomes, 2), [waits], "{outcomes:?}");
+        assert_eq!(cell.volume(2), before);
+        assert_eq!(bound(&cell, 2, owner), None);
+    }
+}
+
+#[test]
+fn an_end_of_an_unbound_entry_reads_the_listing_a_step_of_its_tick_read_behind_the_survey() {
+    let mut config = config_of(8);
+    (config.attach_stuck_us, config.enroll_inflight_max) = (120 * S, 1);
+    let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+    let unlanded = [AttachFault::Unlanded; 64];
+    cell.fixture.world.faults.attach.extend(unlanded);
+    let owners = [cell.shard(1).owner, cell.shard(2).owner];
+    let mut others = (1..=6).map(host).filter(|at| !owners.contains(at));
+    let (stuck, third) = (others.next().unwrap(), others.next().unwrap());
+    cell.drain(stuck);
+    cell.drain(third);
+    let entry = |kind: EventKind, of: Host, instance: Option<InstanceId>| {
+        move |held: &mut VolumeRecord| {
+            let seq = held.next;
+            held.events.push(AttachmentEvent {
+                seq,
+                kind,
+                host: of,
+                era: ERA,
+                instance,
+            });
+            held.next += 1;
+        }
+    };
+    plant_volume(&cell, 2, entry(EventKind::Attach, stuck, None));
+    let seq = cell.volume(2).live(stuck).unwrap();
+    let sighted_us = cell.now_us;
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    while cell.now_us < sighted_us + stuck_us {
+        cell.tick();
+    }
+    let ended = Some(instance(third.get()));
+    plant_volume(&cell, 2, entry(EventKind::Ended, third, ended));
+    cell.fixture.world.attach(volume(2), instance(third.get()));
+    let end = Step::End {
+        shard: shard(2),
+        host: stuck,
+        fenced: false,
+    };
+    let survey = cell.survey();
+    let steps = &survey.plan().steps;
+    let attaching = |step: &Step| matches!(*step, Step::Attach { shard: of, .. } if of == shard(1));
+    let detaching = |step: &Step| matches!(*step, Step::Detach { shard: of, .. } if of == shard(2));
+    let ending = |step: &Step| *step == end;
+    let found = |wanted: &dyn Fn(&Step) -> bool| steps.iter().position(wanted);
+    assert!(found(&attaching) < found(&ending), "{steps:?}");
+    assert!(found(&ending) < found(&detaching), "{steps:?}");
+    assert!(found(&attaching).is_some(), "{steps:?}");
+    let stray = run_stray(&mut cell);
+    cell.fixture.world.attach(volume(2), stray);
+    let before = cell.volume(2);
+    let outcomes = cell.actuate(&survey);
+    let refused = outcomes.iter().find(|outcome| outcome.step == end);
+    let refused = refused.map(|outcome| (outcome.verdict, outcome.reclaim));
+    assert_eq!(refused, REFUSED, "{outcomes:?}");
+    assert_eq!(cell.volume(2).event(seq), before.event(seq));
 }

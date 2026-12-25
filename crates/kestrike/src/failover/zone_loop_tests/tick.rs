@@ -1676,11 +1676,14 @@ fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_re
     let reads = super::loss::reads(&every.world)[before..].to_vec();
     tick(&mut every, START + 210 * S);
     tick(&mut every, START + 220 * S);
+    bumped(&every, 3, 1);
+    let raised = attempts(&every, 3);
+    assert_eq!(raised, three + 1, "premise");
     let (holed, behind) = tick_failing_volume_2(&mut every, &reads, START + 230 * S);
     assert!(!holed.part.flags.store, "the store flag reads false");
     assert_eq!(
         holed.part.budgets.attempts,
-        known(three),
+        known(raised),
         "shard 3, listed behind the shard whose read failed, still reaches the budget"
     );
     let third = [Key::Shard(Shard::new(3).unwrap()), Key::Volume(volume(3))];
