@@ -7602,6 +7602,18 @@
         "tools"
       ],
       "required": {
+        "kestrike_tools": {
+          "modules": [
+            "kani"
+          ],
+          "tests": [
+            "kani::judge::tests::the_committed_list_names_each_local_package_that_a_path_dependency_reaches",
+            "kani::judge::tests::a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_of_the_judge",
+            "kani::surface::tests::a_kani_path_in_a_package_that_a_path_dependency_reaches_refuses",
+            "kani::surface::tests::a_path_dependency_on_a_package_outside_the_judge_s_list_refuses_by_the_package",
+            "kani::surface::tests::a_listed_package_with_tracked_files_that_no_path_dependency_reaches_refuses"
+          ]
+        },
         "tools": {
           "modules": [
             "probe_fence",

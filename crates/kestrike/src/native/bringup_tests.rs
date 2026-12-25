@@ -54,6 +54,8 @@ use crate::storage::{
     ReleaseBlocked, Released, RetainedMapping, ValidatedBufferConfig,
 };
 
+mod runner;
+
 /// The acquisition order.
 pub(super) const UP: [Stage; 16] = [
     Stage::Arena,
@@ -343,7 +345,7 @@ struct Scripted {
     late: Option<&'static OpsState>,
     /// How often the start in hand asked for a teardown watchdog.
     armed: u32,
-    /// What a hosted start claimed ahead of its bring-up, over the scripted host and the scripted function's file-backed register, and what shows it to control that function: the bring-up's own custody, which the script gives its port's reading alone.
+    /// What the start's caller claimed ahead of the bring-up, as a hosted start does, over the scripted host and the scripted function's file-backed register, and what shows the start to control that function: the bring-up's own custody, which the script gives its port's reading alone.
     custody: Custody,
     /// How often the start in hand read the port at the claimed address: the reading at the environment's stage is the first, the bring-up's reading ahead of the attach the second, and the attach's own the third.
     readings: u32,
