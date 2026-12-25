@@ -1894,8 +1894,7 @@ pub(crate) const OTHER_ZONE: &str =
 pub(crate) const DEPOSED_SERVED: &str = "a deposed host served after its zone returned";
 pub(crate) const NO_BUMP: &str = "a returning owner restarted without an attempt bump";
 pub(crate) const RESTART_TWICE: &str = "a zone log holds one returning restart twice";
-pub(crate) const UNROWED: &str =
-    "a zone restart, a lost volume or a stalled volume names a shard that holds no shard row";
+pub(crate) const UNROWED: &str = "a zone restart, a lost or a stalled volume or a stall window names a shard that holds no shard row";
 pub(crate) const COLD_RETURN: &str = "a returning owner did not serve its retained set warm";
 pub(crate) const HANDED_OFF: &str = "witness handoff-committed missing";
 pub(crate) const TARGET_SERVED: &str = "witness target-lineage-served missing";
@@ -2850,6 +2849,20 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         }
         None => format!("shard {shard} holds no single history"),
     };
+    let windowed = volumes.stall_versions.iter().map(|&(shard, ..)| shard);
+    let logged = (volumes.lost.iter().map(|&shard| ("lost volume", shard)))
+        .chain(
+            volumes
+                .stalled
+                .iter()
+                .map(|&shard| ("stalled volume", shard)),
+        )
+        .chain(windowed.map(|shard| ("stall window", shard)));
+    let mut rowless = logged.filter(|&(_, shard)| shard_row(report, shard).is_none());
+    if let Some((log, shard)) = rowless.next() {
+        let at = format!("a {log} of shard {shard}");
+        return Err(Verdict::Fail(UNROWED, at));
+    }
     let moved_twice =
         (volumes.stall_versions.iter()).find(|stall| in_stall(stall).is_none_or(|moves| moves > 1));
     if let Some(stall) = moved_twice {
@@ -2953,10 +2966,6 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let displaced = match scenario {
         Scenario::Replace(cell) if cell.strands() => match volumes.lost.first() {
             Some(&shard) => {
-                if shard_row(report, shard).is_none() {
-                    let at = format!("a lost volume of shard {shard}");
-                    return Err(Verdict::Fail(UNROWED, at));
-                }
                 let Some(versions) = filed(shard) else {
                     let at = format!("shard {shard} holds no single history");
                     return Err(Verdict::Fail(DISPLACED_STRANDED, at));
@@ -2980,14 +2989,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     // In the stall scenario one stalled volume's shard changes hands; the `MOVED_TWICE` check above bounds every
     // stalled shard at one move inside its stall.
     let stalled_taken = (volumes.stall_versions.iter()).any(|stall| in_stall(stall) == Some(1));
-    let mut stalled_rows = Vec::with_capacity(volumes.stalled.len());
-    for &shard in &volumes.stalled {
-        let Some(row) = shard_row(report, shard) else {
-            let at = format!("a stalled volume of shard {shard}");
-            return Err(Verdict::Fail(UNROWED, at));
-        };
-        stalled_rows.push(row);
-    }
+    let stalled_rows: Vec<usize> = (volumes.stalled.iter())
+        .filter_map(|&shard| shard_row(report, shard))
+        .collect();
     // `all` holds over no row: a witness of a stalled shard's recovery asks a stalled row, so a run with no stalled
     // shard reaches none of them.
     let stalled = !stalled_rows.is_empty();

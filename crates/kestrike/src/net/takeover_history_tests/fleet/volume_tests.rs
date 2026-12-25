@@ -1502,14 +1502,31 @@ fn a_shard_id_that_names_no_row_fails_the_unrowed_rule_from_each_log_that_names_
         judged.push(altered(&flipped, |r| r.volumes.lost[0] = id));
         unrowed.push(format!("a lost volume of shard {id}"));
     }
+    for id in [0, flipped.shards.len() as u32 + 1] {
+        judged.push(altered(&flipped, |r| r.volumes.lost.push(id)));
+        unrowed.push(format!("a lost volume of shard {id}"));
+    }
     for id in [0, brief.shards.len() as u32 + 1] {
         judged.push(altered(&brief, |r| r.volumes.stalled[0] = id));
         unrowed.push(format!("a stalled volume of shard {id}"));
+    }
+    assert_eq!(brief.volumes.stall_versions.len(), 1);
+    for id in [0, brief.shards.len() as u32 + 1] {
+        judged.push(altered(&brief, |r| r.volumes.stall_versions[0].0 = id));
+        unrowed.push(format!("a stall window of shard {id}"));
     }
     let unrowed: Vec<Verdict> = (unrowed.into_iter())
         .map(|at| Verdict::Fail(hosts::UNROWED, at))
         .collect();
     assert_eq!(judged, unrowed);
+    let lost = flipped.volumes.lost[0];
+    let unfiled = altered(&flipped, |r| {
+        r.evidence
+            .histories
+            .retain(|(shard, _)| shard.get() != lost);
+    });
+    let at = format!("shard {lost} holds no single history");
+    assert_eq!(unfiled, Verdict::Fail(hosts::DISPLACED_STRANDED, at));
     let handoff = passing(&Config::handoff(1));
     let served = [(true, hosts::HANDED_OFF), (true, hosts::TARGET_SERVED)];
     assert_eq!(hosts::handed_off(&handoff), served);

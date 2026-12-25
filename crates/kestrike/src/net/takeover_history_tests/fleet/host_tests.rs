@@ -18915,8 +18915,7 @@ enum Cut {
     /// An unknown-reply run, which has no reconciler and names no witness that reads the cut row. Its fault is the
     /// duty shard's, so the host rules fail the cut by its shard rows ahead of crediting the fault.
     Faulted,
-    /// `Stalled` cuts the stalled shard's row from an impairment run. `hosts::moved_in_stall` reads the stall
-    /// window's history through that row, so the stall rule fails the report ahead of the witnesses.
+    /// `Stalled` removes the stalled shard's row from an impairment run.
     Stalled,
 }
 
@@ -19033,6 +19032,9 @@ fn a_report_cut_to_fewer_shards_and_rows_reads_the_witness_of_the_cut_row_unreac
             if unrecorded {
                 let histories = &mut short.evidence.histories;
                 histories.retain(|(shard, _)| shard.get() as usize <= keep);
+                let lost = short.volumes.lost.iter_mut();
+                lost.filter(|shard| **shard as usize > keep)
+                    .for_each(|shard| *shard = 1);
             }
             assert!(oracles::listed(&short), "{id:?} {keep}");
             let expected = match cut {
@@ -19049,11 +19051,11 @@ fn a_report_cut_to_fewer_shards_and_rows_reads_the_witness_of_the_cut_row_unreac
                     Verdict::Fail(oracles::SHARD_ROWS, at)
                 }
                 Cut::Stalled => {
-                    let at = format!("shard {} holds no single history", absent + 1);
-                    let unfiled = Verdict::Fail(hosts::MOVED_TWICE, at);
-                    assert_eq!(hosts::expected(&short), unfiled, "{id:?} {keep}");
+                    let at = format!("a stalled volume of shard {}", absent + 1);
+                    let unrowed = Verdict::Fail(hosts::UNROWED, at);
+                    assert_eq!(hosts::expected(&short), unrowed, "{id:?} {keep}");
                     short.evidence.settled.truncate(keep);
-                    unfiled
+                    unrowed
                 }
             };
             assert_eq!(hosts::expected(&short), expected, "{id:?} {keep}");
