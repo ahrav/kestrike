@@ -260,7 +260,8 @@ fn a_check_is_read_in_the_lane_form_alone() {
 }
 
 /// A property links a record where its `intent.ref` opens with the catalog's path, a comma and
-/// the word `record`, and names an id of one word behind them.
+/// the word `record`, and names an id of one word behind them. An id that holds white space or
+/// a control character, a line feed or U+0001 among them, is no one word and links none.
 #[test]
 fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
     let linked_by = |named: &str| {
@@ -273,6 +274,7 @@ fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
         "verification/obligations.json, record ",
         "verification/obligations.json, record a record",
         r"verification/obligations.json, record a\nrecord",
+        r"verification/obligations.json, record a\u0001record",
         "verification/obligations.json record a-record",
         "see verification/obligations.json, record a-record",
         "the owner's statement",
@@ -736,8 +738,10 @@ fn unread<'a>(left: &'a Items, right: &'a Items) -> Option<&'a str> {
 }
 
 /// Two lists of items differ at the first place that holds another item or that one of them
-/// lacks, or past the shorter list's end. A pair of files is asked of the two sides only where
-/// the comparison reaches it, so a file behind a differing item is not read.
+/// lacks, or past the shorter list's end. An item is its name with what it holds, so one value
+/// under two names at a place is two items, and the comparison names the lesser name. A pair of
+/// files is asked of the two sides only where the comparison reaches it, so a file behind a
+/// differing item is not read.
 #[test]
 fn two_lists_of_items_differ_at_the_first_place_that_holds_another_item() {
     let item = |name: &str, bytes: &[u8]| (name.to_owned(), Item::Bytes(Some(bytes.to_vec())));
@@ -758,6 +762,10 @@ fn two_lists_of_items_differ_at_the_first_place_that_holds_another_item() {
     );
     let absent = vec![item("one", b"1"), ("other".to_owned(), Item::Bytes(None))];
     assert_eq!(unread(&both(), &absent), Some("other"));
+    assert_eq!(
+        unread(&vec![item("one", b"1")], &vec![item("other", b"1")]),
+        Some("one")
+    );
     assert_eq!(unread(&vec![one], &both()), Some("other"));
     assert_eq!(unread(&both(), &vec![other]), Some("one"));
     let filed = || vec![item("one", b"1"), file("a"), file("b")];
