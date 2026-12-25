@@ -2528,7 +2528,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         }
                         let created = matches!(current.phase, Phase::Created(_));
                         if current.held && !current.released && created {
-                            self.bar_hold(gate, request)?;
+                            self.bar_hold(gate, request, &mut false)?;
                         }
                         return Ok(Some(read.clone()));
                     }
@@ -2570,7 +2570,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 None => self.client.create(Key::Replacement(shard), next)?,
             };
             if created && written.value().held {
-                self.bar_hold(gate, request)?;
+                self.bar_hold(gate, request, &mut false)?;
             }
             return Ok(Some(written));
         }
@@ -2640,7 +2640,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 self.client.replace(&read, next)?
             }
         };
-        self.bar_hold(gate, request)?;
+        self.bar_hold(gate, request, &mut false)?;
         Ok(latched)
     }
 
@@ -2655,12 +2655,19 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         self.write_back(gate, &read)
     }
 
-    fn bar_hold(&mut self, gate: &StandbyGate, request: Request) -> Result<(), ReconcileError> {
+    fn bar_hold(
+        &mut self,
+        gate: &StandbyGate,
+        request: Request,
+        wrote: &mut bool,
+    ) -> Result<(), ReconcileError> {
         for _ in 0..HOLD_ROUNDS {
             let read = self.client.read::<ShardRecord>(Key::Shard(request.shard))?;
             if read.value().generation >= request.generation {
                 return Err(ReconcileError::HoldLost);
             }
+            shared(read.value())?;
+            *wrote = true;
             if self.write_back(gate, &read)? {
                 return Ok(());
             }
@@ -2792,8 +2799,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         if current.held {
             if !current.released && matches!(current.phase, Phase::Created(_)) {
-                *wrote = true;
-                self.bar_hold(gate, current.request)?;
+                self.bar_hold(gate, current.request, wrote)?;
             }
             return Err(ReconcileError::Held);
         }
@@ -2805,7 +2811,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             };
             self.client.replace(&read, next)?;
             if matches!(current.phase, Phase::Created(_)) {
-                self.bar_hold(gate, current.request)?;
+                self.bar_hold(gate, current.request, wrote)?;
             }
             return Err(ReconcileError::Held);
         }
@@ -4464,7 +4470,9 @@ pub(crate) fn standby_listed(
                 && event.instance == Some(*instance)
         };
         let names = |peer: &Peer| peer.host != standby && peer.instance == *instance;
-        entries.any(binds) || peers.iter().any(names)
+        entries.any(binds)
+            || peers.iter().any(names)
+            || of_another(held, peers, listing, standby, *instance)
     };
     let looked_up = || row_of(peers, standby).filter(|instance| !of_other(instance));
     let read = listing.iter().all(|id| InstanceId::new(id).is_some());
