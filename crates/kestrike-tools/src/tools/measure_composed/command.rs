@@ -11,9 +11,9 @@ use super::NAME;
 use super::member::{Split, split};
 use super::tape::{self, Refusal};
 use super::third::{ACKED, Composed, Row};
+use crate::json;
 use crate::measure::judge::{self, Line, MEASURES, Unit, Verdict};
-use crate::measure::reader::{self, Value};
-use crate::measure::samples::{Op, Outcome, PhaseName, Samples};
+use crate::measure::samples::{LINE_MAX_BYTES, Op, Outcome, PhaseName, Samples};
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 use crate::measure::{input, sha256};
@@ -39,10 +39,12 @@ measure. It refuses files that name another digest than the workload file's SHA-
 seed than each other, another retired_units or attach_budget_bytes than the member's, a composed file whose
 last line states another SHA-256 than its bytes ahead of that line or the samples file hold, one with
 fewer than five closed phases, a phase whose rows count by word and outcome otherwise than the samples file and
-the composed file hold them, and an invalidate or replace row that stands outside its phase's span in the
-samples file, names a key outside the population or a size that is none of sizes.object_bytes. It
-then prints the MEASURE lines of measure-judge samples for the samples file: every measure, or with
---targets the measures of the rows that file holds for the workload's kind. Where the restart phase holds an
+the composed file hold them, and an invalidate or replace row whose intended time stands ahead of its phase's
+command_us in the samples file, or of its begin_us where the phase holds none, whose end stands behind the
+phase's end_us, or that names a key outside the population or a size that is none of sizes.object_bytes. It
+refuses a samples file whose first line is longer than 4096 bytes or ends with no line feed. It
+then prints the MEASURE lines of measure-judge samples for the samples file: each measure that the run's
+phases give a line for, or with --targets those of them that the file's rows name for the workload's kind. Where the restart phase holds an
 acknowledged replace that ends inside the restart's span, it prints first-recovered-hit over the hits that no
 acknowledged fill or replace of their key ended ahead of, the span's seconds where none is left, and names the
 count of such replaces on standard error. Where a phase counts failed payload write commands beside fills or replaces that count as
@@ -142,24 +144,25 @@ pub fn judged(
     if third.phases.len() != 5 || third.phases.iter().any(|phase| phase.elapsed_us.is_none()) {
         return stated("holds fewer than five closed phases");
     }
-    let end = samples
-        .iter()
-        .position(|&byte| byte == b'\n')
-        .unwrap_or(samples.len());
-    let sampled_of = match reader::parse(&samples[..end]) {
-        Ok(Value::Object(members)) => members.into_iter().find_map(|(key, value)| match value {
-            Value::Text(text) if key == "workload_sha256" => Some(text),
-            _ => None,
-        }),
-        _ => None,
+    let bounded = &samples[..samples.len().min(LINE_MAX_BYTES + 1)];
+    let Some(end) = bounded.iter().position(|&byte| byte == b'\n') else {
+        let problem = match samples.len() > LINE_MAX_BYTES {
+            true => format!("is longer than {LINE_MAX_BYTES} bytes"),
+            false => "ends with no line feed".to_owned(),
+        };
+        return Err(format!("the samples file: line 1: {problem}"));
     };
-    let header = std::str::from_utf8(&samples[..end]).unwrap_or("");
-    let digits = header
-        .find(&digest)
-        .filter(|_| header.matches(&digest).count() == 1);
-    let Some(digits) = digits.filter(|_| sampled_of.as_deref() == Some(digest.as_str())) else {
-        return Err("the samples file names another workload file's digest".to_owned());
+    let other = || "the samples file names another workload file's digest".to_owned();
+    let header = std::str::from_utf8(&samples[..end]).map_err(|_| other())?;
+    let members = json::member_spans(header, 0).map_err(|_| other())?;
+    let mut named = members.iter().filter(|(key, _)| *key == "workload_sha256");
+    let (Some((_, span)), None) = (named.next(), named.next()) else {
+        return Err(other());
     };
+    if header[span.clone()] != format!("\"{digest}\"") {
+        return Err(other());
+    }
+    let digits = span.start + 1;
     samples[digits..digits + digest.len()].copy_from_slice(read.sha256().as_bytes());
     let sampled = Samples::read(samples).map_err(|why| format!("the samples file: {why}"))?;
     let head = sampled.header();
@@ -191,15 +194,19 @@ pub fn judged(
                 "counts the rows of phase {word} otherwise than the files hold them"
             ));
         }
-        let span = held.map(|phase| (phase.begin_us(), phase.end_us()));
-        let within =
-            |row: &Row| span.is_some_and(|(begin, end)| begin <= row.start_us && row.end_us <= end);
+        let span = held.map(|phase| {
+            let from = phase.command_us().unwrap_or(phase.begin_us());
+            (from, phase.end_us())
+        });
+        let within = |row: &Row| {
+            span.is_some_and(|(from, end)| from <= row.intended_us && row.end_us <= end)
+        };
         let loaded = |row: &Row| {
             row.key < read.population_objects() && read.object_bytes().contains(&row.bytes)
         };
         if !phase.rows.iter().all(|row| within(row) && loaded(row)) {
             return stated(&format!(
-                "holds a row of phase {word} outside the phase's span in the samples, of a key outside the population or of a size of no class"
+                "holds a row of phase {word} intended ahead of the phase's command in the samples, or of its begin where it holds none, or ended behind its end, of a key outside the population or of a size of no class"
             ));
         }
     }

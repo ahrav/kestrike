@@ -276,10 +276,11 @@ fn files_of_another_digest_run_seed_or_member_and_a_run_short_of_five_phases_are
         composed(unacked).refusal(),
         "the composed file counts the rows of phase steady otherwise than the files hold them"
     );
-    let outside = "the composed file holds a row of phase steady outside the phase's span in the samples, of a key outside the population or of a size of no class";
+    let outside = "the composed file holds a row of phase steady intended ahead of the phase's command in the samples, or of its begin where it holds none, or ended behind its end, of a key outside the population or of a size of no class";
     for (from, to) in [
         ("[6856833,6858500,6860250,", "[6856833,6858500,6860251,"),
         ("[5023500,5024250,5026500,", "[5023499,5023499,5026500,"),
+        ("[5023500,5024250,5026500,", "[5023499,5024250,5026500,"),
         (
             "\"replace\",2,4096,\"acked\"]\n{",
             "\"replace\",8,4096,\"acked\"]\n{",
@@ -486,4 +487,123 @@ fn the_judge_holds_both_files_to_the_digests_of_the_composed_file_s_last_line() 
     );
     assert_ne!(upper, by_the_cell);
     assert_eq!(judge(&files.samples, &upper), Err(unsealed.to_owned()));
+}
+
+#[test]
+fn a_mutation_row_intended_ahead_of_its_phase_s_command_is_refused_and_one_at_the_command_is_taken()
+{
+    let whole = files();
+    assert!(
+        whole
+            .samples
+            .contains("{\"phase\":\"restart\",\"begin_us\":7871250,\"command_us\":7871750}\n")
+    );
+    let at_the_command = "[7871750,7875250,7877500,\"replace\",0,4096,\"refused\"]\n";
+    assert!(whole.composed.contains(at_the_command));
+    assert!(whole.judged(None).is_ok(), "a row intended at 7871750");
+
+    let ahead =
+        format!("[7871250,7871300,7871500,\"replace\",4,200000,\"acked\"]\n{at_the_command}");
+    let composed = changed(&whole.composed, at_the_command, &ahead);
+    let acked = RESTART_REPLACES.replace("\"acked\":0", "\"acked\":1");
+    let composed = changed(&composed, RESTART_REPLACES, &acked);
+    let composed = changed(
+        &composed,
+        "\"invalidate\":3,\"replace\":5}",
+        "\"invalidate\":3,\"replace\":6}",
+    );
+    let composed = changed(&composed, "\"rows\":8", "\"rows\":9");
+    let between = Files {
+        composed,
+        ..files()
+    };
+    assert_eq!(
+        between.refusal(),
+        "the composed file holds a row of phase restart intended ahead of the phase's command in the samples, or of its begin where it holds none, or ended behind its end, of a key outside the population or of a size of no class",
+        "a replace of key 4 acknowledged between the restart's begin at 7871250 and its command"
+    );
+}
+
+#[test]
+fn a_samples_file_whose_first_line_passes_4096_bytes_or_holds_no_line_feed_is_refused_at_line_1() {
+    let whole = files();
+    let judged = whole.judged(None).unwrap();
+    let header = whole.samples.lines().next().unwrap();
+    let padded = |bytes: usize| {
+        let spaces = " ".repeat(bytes - header.len());
+        let line = header.replacen("\"kind\":", &format!("\"kind\":{spaces}"), 1);
+        assert_eq!(line.len(), bytes);
+        Files {
+            samples: whole.samples.replacen(header, &line, 1),
+            ..files()
+        }
+    };
+    assert_eq!(padded(4096).judged(None).as_ref(), Ok(&judged));
+    let long = "the samples file: line 1: is longer than 4096 bytes";
+    assert_eq!(padded(4097).refusal(), long);
+    for bytes in [4097, 1 << 20] {
+        let numbers = format!("[{}]\n", "0,".repeat(bytes / 2 - 1) + "0");
+        assert!(numbers.len() > bytes);
+        let rows = Files {
+            samples: format!("{numbers}{}", whole.samples),
+            ..files()
+        };
+        assert_eq!(
+            rows.refusal(),
+            long,
+            "a first line of {bytes} bytes of numbers"
+        );
+    }
+    let unended = Files {
+        samples: header.to_owned(),
+        ..files()
+    };
+    assert_eq!(
+        unended.refusal(),
+        "the samples file: line 1: ends with no line feed"
+    );
+    let empty = Files {
+        samples: String::new(),
+        ..files()
+    };
+    assert_eq!(
+        empty.refusal(),
+        "the samples file: line 1: ends with no line feed"
+    );
+}
+
+#[test]
+fn a_run_whose_id_is_the_workload_file_s_digest_is_judged_and_a_second_digest_member_is_refused() {
+    let whole = files();
+    let judged = whole.judged(None).unwrap();
+    let digest = sha256::hex(whole.workload.as_bytes());
+    let named = format!("\"run\":\"{digest}\"");
+    let of_the_digest = Files {
+        samples: changed(&whole.samples, "\"run\":\"made-run-1\"", &named),
+        composed: changed(&whole.composed, "\"run\":\"made-run-1\"", &named),
+        ..files()
+    };
+    assert_eq!(of_the_digest.samples.matches(&digest).count(), 2);
+    assert_eq!(of_the_digest.judged(None).as_ref(), Ok(&judged));
+
+    let other = "the samples file names another workload file's digest";
+    let member = format!("\"workload_sha256\":\"{digest}\"");
+    let twice = Files {
+        samples: changed(&whole.samples, &member, &format!("{member},{member}")),
+        ..files()
+    };
+    assert_eq!(twice.refusal(), other);
+    let another = Files {
+        samples: changed(
+            &of_the_digest.samples,
+            &member,
+            &format!("\"workload_sha256\":\"{}\"", "0".repeat(64)),
+        ),
+        ..files()
+    };
+    assert_eq!(
+        another.refusal(),
+        other,
+        "the run's id alone holds the digest"
+    );
 }

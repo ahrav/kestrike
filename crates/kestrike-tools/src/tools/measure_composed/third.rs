@@ -33,6 +33,7 @@ pub struct Run {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
+    pub intended_us: u64,
     pub start_us: u64,
     pub end_us: u64,
     pub replace: bool,
@@ -152,6 +153,7 @@ fn row(items: &[Value]) -> Option<Row> {
     let outcome = text(outcome).filter(|word| ["acked", "refused", "error"].contains(word))?;
     let outcome = OUTCOMES.iter().position(|word| *word == outcome)?;
     (intended_us <= start_us && start_us <= end_us).then_some(Row {
+        intended_us,
         start_us,
         end_us,
         replace,
