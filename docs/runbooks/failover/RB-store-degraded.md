@@ -459,7 +459,9 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   automatic restart.
 - **Rollback or roll-forward:** before a planned restore, while `describe-table` still shows the `TableId` this
   step recorded, the rollback ends this run's hold on each unit, under the unit's lock, taken and kept as the
-  Action's rule states. Read the file. Where a hold of another run stands, the rollback enables nothing and
+  Action's rule states. Read the file. The rollback changes the unit only while this run's own hold stands:
+  where the file holds this run's `end` line the rollback is complete, and where it holds no `hold` line of
+  this run there is nothing to return; either way enable nothing, start nothing and write no line. Where a hold of another run stands, the rollback enables nothing and
   starts nothing, and writes this run's `end` line with `left` and both values read: the rollback that ends
   the last hold returns the unit. Where no other hold stands, return the unit to the state of the latest
   `hold` line that carries one, the unit's own state ahead of the holds. A unit that line reads `enabled`:
