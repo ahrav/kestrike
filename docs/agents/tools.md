@@ -447,6 +447,21 @@ of the executable, whether or not the case uses `Start`:
   exit of its forking thread is then the only cleanup, and a child whose request the kernel
   cleared is not ended.
 
+Ahead of a start through `Start::of` (`crates/kestrike-tools/src/restart/mod.rs`), the process the
+handlers were registered in also asks the allocator to return free memory to the system
+(`malloc_trim`), once it has entered `fork` through the C library, at most one claim in two seconds
+and on glibc alone (`trim_ahead_of_a_start` of `crates/kestrike-tools/src/restart/watcher.rs`): a
+`fork` costs what the process holds resident, and under the whole line most of that is memory the
+cases have freed. The trim runs in normal context. The executable `tools` trims in its fork handler,
+ahead of one in 64 of its forks; the library's executable trims in `Start::of`, since its fork
+handlers call async-signal-safe functions alone and `malloc_trim` takes the allocator's locks. The
+fork handler that runs in the parent stores the process's id and does nothing else, and the case
+`the_prepare_handler_stores_the_forker_alone_and_a_trim_is_claimed_once_when_due` of
+`crates/kestrike-tools/src/restart/watcher_tests.rs` holds it to that. A case that reads its own
+process's resident size, its mapped size or the allocator's free bytes reads it in a process it starts
+again, which trims nothing until two seconds have passed since its first `Start::of` behind a `fork`
+of its own through the C library.
+
 A child that the standard library starts through `posix_spawn`, a
 process that left its starter's group and a child of a process that forked and ran on without `exec`
 are outside the arrangement. So is a start inside `crate::restart::exempt`: use it for a child that
@@ -473,6 +488,7 @@ starts the host's `rustc` where `PATH` holds one, and prints one line and return
 scratch directory, which the child finds because that directory is its whole PATH or stands ahead of the
 host's PATH, or because the case names the stand-in to the tool by its whole path.
 A case that starts a program it wrote writes it through `stand_in` (`crates/kestrike-tools/tests/stand_in/mod.rs`), since a file the test process wrote can be busy at its start.
+On Linux the install starts its writer with no `pre_exec` hook and with the staging directory's entry under `/proc/self/fd` as the writer's working directory, so the standard library can start the writer without a `fork`: the install needs a procfs at `/proc`, and a writer started so runs no fork handler, so the watcher of the library's test executable holds no record of it. On every other target the writer starts through a `pre_exec` hook that calls `fchdir` on the directory's descriptor, and the standard library forks for it.
 The guest binder cases use the tracked `crates/kestrike-tools/tests/guest_binder/qemu` stand-in, which trusts the case's state directory and starts `/bin/bash`, `/usr/bin/stat`, `/usr/bin/head`, `/usr/bin/tr`, `/usr/bin/iconv` and `/usr/bin/sleep` by their whole paths. The run needs `git`, which a case starts from the host's `PATH` on a scratch tree the
 case makes; some cases also ask `git` about the checkout itself and write no tracked file there, as
 `crates/kestrike-tools/src/hook_tests.rs`, `crates/kestrike-tools/src/rust_tokens_tests.rs` and
