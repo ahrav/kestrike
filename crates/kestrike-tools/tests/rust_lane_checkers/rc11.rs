@@ -304,6 +304,41 @@ fn a_checker_run_stopped_in_its_first_lock_digest_is_summarized_red_behind_a_cre
 }
 
 #[test]
+fn an_rc11_run_ends_at_a_linked_set_directory_with_the_records_behind_the_link_kept() {
+    let lane = Lane::new();
+    let (root, archive) = (lane.path("root"), lane.path("archive"));
+    made(&root);
+    written(&root.join("Cargo.lock"), "# tracked\n");
+    made(&archive);
+    let records = ["report.json", "receipt.json"];
+    for record in records {
+        written(&archive.join(record), EARLIER);
+    }
+    made(&lane.path("evidence"));
+    let linked = lane.path("evidence/aarch64");
+    symlink(&archive, &linked).expect("the link is made");
+    let step = lane.run_within(
+        lane.lane(&root, &checkout(SCRIPT), &["rc11"]),
+        Duration::from_secs(120),
+    );
+    for record in records {
+        assert_eq!(
+            read_file(&archive.join(record)),
+            EARLIER,
+            "{record}: {step:?}"
+        );
+    }
+    assert_eq!((step.code, step.stdout.as_str()), (Some(2), ""), "{step:?}");
+    assert_eq!(
+        step.stderr,
+        format!(
+            "rc11: the evidence directory of the set aarch64 is a symbolic link: {}\n",
+            lane.quoted(&linked)
+        )
+    );
+}
+
+#[test]
 fn an_rc11_or_a_verus_run_ends_at_a_linked_or_stepped_evidence_path_with_its_records_kept() {
     for name in ["rc11", "verus"] {
         let lane = Lane::new();

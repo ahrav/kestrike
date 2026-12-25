@@ -494,7 +494,13 @@ case ${1:-} in
   quint) ;;
   rc11)
     EARLIER=("$RECORD" receipt.json credit.json failure.txt)
-    for set in "${RC11_SETS[@]:1}"; do EARLIER+=("$set/$RECORD" "$set/receipt.json"); done
+    for set in "${RC11_SETS[@]:1}"; do
+      if [ -L "$EVIDENCE/$set" ]; then
+        printf 'rc11: the evidence directory of the set %s is a symbolic link: %q\n' "$set" "$EVIDENCE/$set" >&2
+        exit 2
+      fi
+      EARLIER+=("$set/$RECORD" "$set/receipt.json")
+    done
     ;;
   verus) EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
   kani | genmc) [ -z "${2:-}" ] || EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
