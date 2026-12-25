@@ -1241,11 +1241,13 @@ fn a_line_that_holds_a_lone_surrogate_is_rejected_input() {
     }
 }
 
-/// The lane reads the owner's mappings file ahead of its case and again behind it, and the case
-/// waits and runs between the two reads. Where the receipt's `mappings_after` is another digest
-/// than `mappings.sha256`, or null, the recorded identity is not that of the file the case ran on,
-/// and the judge credits nothing. The unedited pair credits. A judge that reads no `mappings_after`
-/// credits both edited receipts, and one that compares only a string credits the null.
+/// The lane reads the owner's mappings file by its path ahead of its case and again behind it; the
+/// owner follows no role, so no wait for another role's readiness stands between the first read and
+/// its case. Where the receipt's `mappings_after` is another digest than `mappings.sha256`, or
+/// null, the second read found another digest or none, which leaves open which file the case ran
+/// on, and the judge credits nothing. The unedited pair credits. A judge that reads no
+/// `mappings_after` credits both edited receipts, and one that compares only a string credits the
+/// null.
 #[test]
 fn a_mappings_file_with_another_digest_at_the_case_s_end_or_none_earns_no_credit() {
     let id = "net::host_pair_tests::the_owner_serves_the_volume";

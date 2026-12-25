@@ -7,6 +7,13 @@
 //! individual defect messages with single edits, and cover inputs that yield an empty defect list, the
 //! order of reported defects, and each fault site.
 //!
+//! The recording's script read no `mappings_after`, and its bases hold none. The replay gives each
+//! recorded case of a base that holds `mappings` that member, equal to the case's `mappings.sha256`,
+//! ahead of a row's edits, so the library's result is compared with a row's recorded outcome on the
+//! row's recorded inputs and that one member more. The recorded rows therefore do not decide the
+//! rule on a case's end digest: on the bases as recorded, a row whose case comes to that rule would
+//! hold its defect. The cases of this file that edit `mappings_after` decide it.
+//!
 //! A change that departs by intent from a rule these rows decide retires those rows in the same pull
 //! request and names them there with the reason. The retired rows stay in the repository's history.
 
@@ -505,11 +512,12 @@ fn a_path_input_without_a_mappings_identity_is_the_defect() {
 const ENDED: &str =
     "names a mappings file that has another digest at the case's end than before it, or none";
 
-/// The lane reads a case's mappings file ahead of the case and again behind it, and a bind between
-/// the two reads gives the case another file than the one `mappings` records. A case that names
-/// `KESTRIKE_MAPPINGS` ends on the digest it started on: another digest, a null and an absent
-/// member are each the one defect. A rule that reads no `mappings_after` passes all three, and one
-/// that compares only where the member is a string passes the null and the absent member.
+/// The lane reads a case's mappings file by its path ahead of the case and again behind it. A
+/// second read that finds another digest, or none, leaves open which file the case ran on, so a
+/// case that names `KESTRIKE_MAPPINGS` earns credit only where the second read finds the digest of
+/// the first: another digest, a null and an absent member are each the one defect. A rule that
+/// reads no `mappings_after` passes all three, and one that compares only where the member is a
+/// string passes the null and the absent member.
 #[test]
 fn a_mappings_digest_that_differs_at_the_case_s_end_is_the_defect() {
     let other = "cd".repeat(32);
@@ -527,11 +535,13 @@ fn a_mappings_digest_that_differs_at_the_case_s_end_is_the_defect() {
 }
 
 /// A case that names `KESTRIKE_RELEASE_STATE_DIR` and no `KESTRIKE_MAPPINGS` releases its binding,
-/// and a release that restores every device unlinks the mappings file, so the lane reads none
-/// behind the case: a null `mappings_after`, or an absent one, is no defect there, and another
-/// digest still is. Where the case names `KESTRIKE_MAPPINGS` as well, the null is the defect. A rule
-/// that refuses every null takes the credit of a run that released, and a rule that passes a null
-/// wherever the state directory is named passes it for a file the case names itself.
+/// and a release that succeeds has unlinked the mappings file, so the lane reads no digest behind
+/// the case: a null `mappings_after` is no defect there. Another digest still is, and so is an
+/// absent member, which is no read of the lane's at all. Where the case names `KESTRIKE_MAPPINGS`
+/// as well, the null is the defect. A rule that refuses every null takes the credit of a run that
+/// released, a rule that passes a null wherever the state directory is named passes it for a file
+/// the case names itself, and a rule that reads an absent member as a null credits a receipt with
+/// no second read.
 #[test]
 fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
     let directory = r#""KESTRIKE_RELEASE_STATE_DIR": "/var/lib/kestrike""#;
@@ -543,11 +553,7 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
         )
     };
     let alone_named = |after: &str| named(r#""KESTRIKE_RELEASE_STATE_DIR""#, directory, after);
-    for after in [
-        "",
-        r#", [["section", "cases", 0, "mappings_after"], null]"#,
-        r#", [["section", "cases", 0, "mappings_after"]]"#,
-    ] {
+    for after in ["", r#", [["section", "cases", 0, "mappings_after"], null]"#] {
         assert_eq!(
             defects("pair", &alone_named(after)),
             Vec::<String>::new(),
@@ -558,13 +564,46 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
         r#", [["section", "cases", 0, "mappings_after"], "{}"]"#,
         "cd".repeat(32)
     );
-    assert_eq!(alone("pair", &alone_named(&other)), format!("{A} {ENDED}"));
+    let absent = r#", [["section", "cases", 0, "mappings_after"]]"#;
+    for after in [other.as_str(), absent] {
+        assert_eq!(
+            alone("pair", &alone_named(after)),
+            format!("{A} {ENDED}"),
+            "{after}"
+        );
+    }
     let both = named(
         r#""KESTRIKE_MAPPINGS", "KESTRIKE_RELEASE_STATE_DIR""#,
         &format!("{file}, {directory}"),
         r#", [["section", "cases", 0, "mappings_after"], null]"#,
     );
     assert_eq!(alone("pair", &both), format!("{A} {ENDED}"));
+}
+
+/// The judge prints a role's first defect, so a defect's place among a case's defects decides the
+/// sentence an operator reads. The end digest's defect stands behind the defects of the case's
+/// inputs and ahead of the function gap: a case that ran with an undeclared input, ended on another
+/// digest and bound a function outside its row's envelope holds the three in that order. A rule
+/// that tests the end digest behind the function gap gives the gap second.
+#[test]
+fn an_end_digest_s_defect_stands_behind_the_inputs_and_ahead_of_the_function_gap() {
+    let edits = format!(
+        r#"[[["section", "cases", 0, "inputs", "KESTRIKE_EXTRA"], "1"],
+            [["section", "cases", 0, "mappings_after"], "{}"],
+            [["section", "cases", 0, "mappings", "functions"], ["0000:00:02.0"]]]"#,
+        "cd".repeat(32)
+    );
+    assert_eq!(
+        defects("pair", &edits),
+        [
+            format!("{A} ran with inputs ['KESTRIKE_EXTRA'] the manifest does not declare for it"),
+            format!("{A} {ENDED}"),
+            format!(
+                "{A} binds PCI functions ['0000:00:02.0'] outside platform row r's envelope \
+                 devices ['0000:00:1f.0']"
+            ),
+        ]
+    );
 }
 
 #[test]

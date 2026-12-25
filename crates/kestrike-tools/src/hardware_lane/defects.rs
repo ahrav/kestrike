@@ -53,8 +53,9 @@ static NO_CASES: Value = Value::Array(Vec::new());
 ///   other than an object of strings; declared inputs the recorded `inputs` lack; the
 ///   [`declared_inputs_differ`] of the role's `env`; recorded inputs that neither the case nor the
 ///   role's `env` declares, sorted; where the case's `inputs` holds a name of [`PATH_INPUTS`], no
-///   [`mappings_identity`] or, where that identity holds, a `mappings_after` other than the recorded
-///   `mappings.sha256`, and then the [`function_gap`] of the row; where it holds `CHANNEL[0]`, no
+///   [`mappings_identity`] or, where that identity holds, a `mappings_after` that is absent or other
+///   than the recorded `mappings.sha256`, but for the one null stated below, and then the
+///   [`function_gap`] of the row; where it holds `CHANNEL[0]`, no
 ///   [`acknowledged_exchange`]; where the role's `after` is truthy, a falsy `ack`; a present `stop`;
 ///   the duration; a truthy `closed`; in a role that holds `kill`, a `killed` other than an object of
 ///   kind `killed` with an ordinal, or an `exit` other than -9, and in another role an `exit` other
@@ -67,14 +68,27 @@ static NO_CASES: Value = Value::Array(Vec::new());
 /// tests for a name of [`PATH_INPUTS`] and for `CHANNEL[0]` are membership in `inputs` as it stands: a
 /// key of an object, an equal item of an array, or a substring of a string.
 ///
-/// The lane reads a case's mappings file ahead of the case, for `mappings`, and again behind it, for
-/// `mappings_after`: the digest it then finds, or null where it reads no file. A role that follows
-/// another waits for that role's readiness between the first read and the case's start, and a bind
-/// inside that wait leaves another file at the same path, on which the case runs. So a
-/// `mappings_after` other than the recorded `mappings.sha256` is the defect, an absent one reading
-/// as null. One null is no defect: a case whose `inputs` hold no `KESTRIKE_MAPPINGS` names its file
-/// by `KESTRIKE_RELEASE_STATE_DIR` alone and releases that binding, and a release that restores
-/// every device unlinks the file.
+/// The lane reads a case's mappings file by its path ahead of the case, for `mappings`, and again
+/// behind it, for `mappings_after`: the digest it then finds, or null where it reads no digest, be it
+/// that no file stands there or that the read fails. A role that follows another waits for that
+/// role's readiness between the first read and the case's start, and a release and a bind inside
+/// that wait leave another file at the same path, on which the case then runs. So a
+/// `mappings_after` other than the recorded `mappings.sha256` is the defect, and so is an absent
+/// one: a receipt with no second read shows nothing of the file at the case's end. One null is no
+/// defect: a case whose declared `inputs` hold `KESTRIKE_RELEASE_STATE_DIR` and no
+/// `KESTRIKE_MAPPINGS` is taken as one that releases the binding of that directory, and a release
+/// that succeeds has unlinked the file.
+///
+/// The rule compares two reads by path and holds no more than they show. It finds a file that
+/// differs at the lane's second read. A file replaced and put back between the two reads passes it,
+/// and neither read is the case's own, so equal digests do not show which file the case read. The
+/// null of a released binding does not show which binding the case released, since a release and a
+/// bind between the lane's first read and the case's own leave the same null, and it does not show
+/// that the file is gone, since a read that fails leaves it too. The rule reads the case's declared
+/// `inputs` and not the role's `env`, as the tests for a name of [`PATH_INPUTS`] do: a path input
+/// that a role's `env` alone names comes under none of the path rules, and a `KESTRIKE_MAPPINGS`
+/// of the `env` beside a declared `KESTRIKE_RELEASE_STATE_DIR` leaves a null with no defect for the
+/// file the `env` names.
 ///
 /// A case's duration limit is its `deadline` plus the poll of 0.05 plus [`OBSERVER_SECONDS`], plus its
 /// `grace` in a role that holds `kill`, summed in that order as doubles. A recorded `seconds` that is a
@@ -414,7 +428,8 @@ impl Context<'_> {
         if identified {
             let before = keyed(shape::object(read("mappings")).ok(), "sha256");
             let after = read("mappings_after");
-            let released = !names_mappings && matches!(after, Value::Null);
+            let released =
+                !names_mappings && matches!(entry.get("mappings_after"), Some(Value::Null));
             if !released && !equal(after, before) {
                 say(text!(
                     "names a mappings file that has another digest at the case's end than before it, or none"
