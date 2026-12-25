@@ -254,6 +254,8 @@ fn pinned_has_no_verdict_without_one_commit_in_the_object_store() {
         format!("read at commit, `{}`\n", fixture.commit),
         format!("read at commit (`{}`)\n", fixture.commit),
         format!("read at **commit** `{}`\n", fixture.commit),
+        format!("**Read at commit:** `{}`\n", fixture.commit),
+        format!("read at commit **`{}`**\n", fixture.commit),
     ] {
         fixture.rows(&format!("{ROWS}{declared}"));
         assert_eq!(fixture.run("pinned"), refused(&second), "{declared}");

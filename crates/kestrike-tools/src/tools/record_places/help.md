@@ -20,7 +20,8 @@ them whatever the record says elsewhere. The quotation
 `not stated` is the record's own word for a cell and is counted apart. The record names the
 commit its places were read at once, as a code span of a full commit id, in either case, behind
 the words `read at commit`, with any white space between them, a line break included. The three
-words match in either letter case, with the asterisks of emphasis around a word taken off, and
+words match in either letter case, with the asterisks of emphasis taken off around a word, around
+the mark behind the last word and ahead of the span, and
 with one colon, comma or opening parenthesis between the last word and the span. The word
 `read` stands alone or behind a character that continues no identifier, as in `(read`; an
 underscore continues one, so `sys_read` opens no declaration. Each code

@@ -8,12 +8,18 @@
 pub(super) const CELL: &str = "not stated";
 
 /// The record's commit follows these three words. White space of any length separates them from
-/// each other and from the code span, a line break included.
+/// each other and from the code span, a line break included. One colon, comma or opening
+/// parenthesis may follow the last word. Emphasis asterisks may surround each word and the
+/// punctuation and may precede the code span.
 const READ_AT: [&str; 3] = ["read", "at", "commit"];
 
+fn bare(text: &str) -> &str {
+    text.trim_end_matches(|sign: char| sign.is_whitespace() || sign == '*')
+}
+
 fn marked(before: &str) -> bool {
-    let before = before.trim_end();
-    let before = before.strip_suffix([':', ',', '(']).unwrap_or(before);
+    let before = bare(before);
+    let before = bare(before.strip_suffix([':', ',', '(']).unwrap_or(before));
     let mut words = before
         .split_whitespace()
         .rev()

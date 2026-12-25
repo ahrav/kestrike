@@ -148,6 +148,12 @@ fn the_three_words_declare_in_either_case_with_emphasis_and_one_mark_behind_them
         "read at **commit**",
         "**Read at commit**:",
         "*read* at\ncommit ,",
+        "**Read at commit:**",
+        "*read at commit,*",
+        "read at commit **",
+        "read at commit: **",
+        "read at commit (**",
+        "read at\ncommit:\n*",
     ] {
         let declared = format!("{words} `{ID}`\n");
         let line = declared.lines().count();
@@ -160,6 +166,9 @@ fn the_three_words_declare_in_either_case_with_emphasis_and_one_mark_behind_them
         "read at _commit_",
         "read: at commit",
         "read at commits",
+        "**read at commit:**:",
+        "read at commit:*:",
+        "read at commit **;",
     ] {
         let other = format!("{words} `{ID}`\n");
         assert_eq!(commits(&other), [], "{other}");
