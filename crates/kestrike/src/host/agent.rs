@@ -697,19 +697,18 @@ impl Agent {
                 };
                 entry.encode().is_ok().then_some(entry)
             };
-            // A latch stands at the place of its volume's fresh row where that row is the latch's own status, or is
-            // no final held status and seals an entry. The latch then costs its volume no place that the row holds,
-            // and a row that seals no entry gives its latch no place.
-            let stands_at = |row: &Status, held: &Status| {
-                row == held || (!Self::final_held(row) && seals(row).is_some())
-            };
+            // A latch stands at the place of its volume's fresh row where that row is no final held status and seals
+            // an entry. The latch then costs its volume no place that the row holds, and a row that seals no entry
+            // gives its latch no place.
+            let stands_at = |row: &Status| !Self::final_held(row) && seals(row).is_some();
             let placed = |held: &&Status| {
-                (self.fresh(now)).any(|row| row.volume == held.volume && stands_at(row, held))
+                (self.fresh(now)).any(|row| row.volume == held.volume && stands_at(row))
             };
             // A latch with no such row stands behind the rows of its own pass where its final status took the
-            // volume's row, which has gone stale. The latch of a hold on a collided or metadata-failed load took no
-            // row: it adds a listing and stands behind the candidates of both passes, so it costs no other volume a
-            // place.
+            // volume's row, while that row is fresh and once it is stale: the row that the status replaced may have
+            // sealed no entry, and behind the pass's rows the latch costs none of them a place. The latch of a hold
+            // on a collided or metadata-failed load took no row: it adds a listing and stands behind the candidates
+            // of both passes, so it costs no other volume a place.
             let keeps_pass = |held: &&Status| !Self::unrefused_hold(held);
             let placeless = |first: bool, keeps: bool| {
                 (self.latched.iter()).filter(move |held| {
@@ -723,7 +722,7 @@ impl Agent {
                 (self.fresh(now).filter(move |row| listed(row) == first))
                     .filter_map(|row| {
                         match (self.latched.iter()).find(|held| held.volume == row.volume) {
-                            Some(held) => stands_at(row, held).then_some(held),
+                            Some(held) => stands_at(row).then_some(held),
                             None => (!Self::final_held(row)).then_some(row),
                         }
                     })

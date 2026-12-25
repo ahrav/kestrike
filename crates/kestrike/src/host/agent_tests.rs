@@ -6337,19 +6337,27 @@ fn a_collided_load_s_latch_keeps_its_volume_s_place_in_a_full_report() {
     );
 }
 
-/// A held restart's final status takes its volume's row, and while that row is fresh its latch stands at the row's
-/// place: the report of the turn that takes the status holds the volume, with the final entry, and leaves out the
-/// row the cap left out before. A seal that chains the latch behind the rows of its pass seals that last row's
-/// entry and none of the latched volume.
+/// A latch whose final status took its volume's row stands behind the rows of its own pass while that row is fresh,
+/// so a final status that takes the place of a row with no entry costs no volume of its pass a place. An agent
+/// before its first sync holds a fresh row for each of shards 1 to [`MAX_ENTRIES`] + 1, in that order and in one
+/// pass, and shard 5's row is the `Starting` status of its incarnation, which carries no entry: the report holds the
+/// [`MAX_ENTRIES`] other shards. The held restart's final status of that incarnation then takes shard 5's row and
+/// latches, and the report of the turn that takes it holds the same shards and no entry of the latched volume. A
+/// seal that puts a latch at its own fresh row's place also where the row that its final status replaced sealed no
+/// entry seals the latch's entry and leaves the last row's out.
 #[test]
-fn a_held_restart_s_latch_keeps_its_fresh_row_s_place_in_a_full_report() {
-    let (shards, own) = full_report_behind(held_final);
-    assert_eq!(
-        shards,
-        (1..=MAX_ENTRIES as u32).collect::<Vec<_>>(),
-        "the latched volume, and not the row the cap left out"
-    );
-    assert!(own.is_some_and(|entry| entry.held_restart()), "{own:?}");
+fn a_held_restart_s_latch_that_adds_a_listing_takes_no_place_of_its_own_pass_in_a_full_report() {
+    let cut = MAX_ENTRIES as u32 + 1;
+    let mut rows: Vec<Status> = (1..=cut).map(reporting_status).collect();
+    let fifth = rows[4];
+    rows[4] = Status::idle(fifth.shard, fifth.volume, fifth.run(), Phase::Starting);
+    let kept: Vec<u32> = (1..5).chain(6..=cut).collect();
+    let mut agent = wide_agent();
+    let before = sealed_entries(&mut agent, 0, &rows, None);
+    assert_eq!(shards_held(&before), kept, "the row seals none");
+    let held = held_final(&record(5, OWN, None), fifth.run());
+    let full = sealed_entries(&mut agent, REPORT_US, &[held], None);
+    assert_eq!(shards_held(&full), kept, "the latch takes no place");
 }
 
 /// A latch that adds a listing costs no other volume a place. [`MAX_ENTRIES`] - 1 listed rows seal, the listed role
