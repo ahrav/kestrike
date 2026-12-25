@@ -2005,7 +2005,7 @@ fn a_removed_gone_entry_s_relisted_instance_takes_no_detach_witness_and_retires_
         let (own, live) = (c_pair(), held.live(c_host()));
         poll(
             &holder,
-            target,
+            (tenure.shard, target),
             own,
             live,
             Ok(&report(&entries)),
@@ -2014,7 +2014,7 @@ fn a_removed_gone_entry_s_relisted_instance_takes_no_detach_witness_and_retires_
         )
     };
     let foreign = Trigger::Attachment(Mismatch::Foreign(b.as_str().to_owned()));
-    let retires = Retirement::new(active, Role::Active, target, foreign).unwrap();
+    let retires = Retirement::new(tenure.shard, active, Role::Active, target, foreign).unwrap();
     assert_eq!(polled(&reads), Verdict::Retire(retires));
     let clean = Reads {
         listed: Some(&shown),

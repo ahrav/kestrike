@@ -58,6 +58,7 @@ fn fixture(reach: Reach, attempts: u32) -> (Shared, Inputs) {
         instance: crate::failover::sim::instance_of_host(host(SPARE)),
     };
     let request = Retirement::new(
+        sid(),
         active,
         Role::Active,
         Target::of(&stored),
@@ -218,6 +219,7 @@ fn the_flip_guard_stands_behind_its_callers_past_stale_and_spare_checks() {
             let recorder = Recorder::new(&store);
             let before = all_commits(&store);
             let behind = Retirement::new(
+                sid(),
                 inputs.request.volume,
                 Role::Active,
                 stale(&store),
@@ -1093,7 +1095,7 @@ fn each_retirement_refuses_a_shard_record_of_format_5_or_6_before_its_volume_or_
         assert_eq!(active, Err(refusal), "format {format}");
         let displaced = reconciler.retire(sid(), vol("vol-0e")).map(drop);
         let after_displaced = all_commits(&store);
-        let request = drop_request(vol("vol-0b"), target);
+        let request = drop_request(sid(), vol("vol-0b"), target);
         let spare = reconciler.retire_spare(sid(), &request).map(drop);
         let after_spare = all_commits(&store);
         match format {

@@ -217,8 +217,9 @@ fn spared() -> (Shared, AttachRecorded) {
     (store, spare)
 }
 
-fn drop_request(id: VolumeId, target: Target) -> Retirement {
+fn drop_request(shard: Shard, id: VolumeId, target: Target) -> Retirement {
     Retirement::new(
+        shard,
         id,
         Role::Spare,
         target,
@@ -461,7 +462,7 @@ fn unknown_outcome_adopts_nothing() {
         ] {
             let spare = attach(&mut reconciler, vol(id), 14);
             reconciler.add_spare(sid(), next, &spare).unwrap();
-            let request = drop_request(vol(id), next);
+            let request = drop_request(sid(), vol(id), next);
             let shard_commits = commits(&store, Key::Shard(sid()));
             unknown_then_retry(&store, requests, arm, || {
                 reconciler.retire_spare(sid(), &request)
@@ -1745,11 +1746,12 @@ fn retire_refuses_a_named_volume() {
     let target = Target::of(&empty());
     assert_eq!(
         reconciler
-            .retire_spare(sid(), &drop_request(record().active, target))
+            .retire_spare(sid(), &drop_request(sid(), record().active, target))
             .map(drop),
         Err(ReconcileError::Named)
     );
     let active = Retirement::new(
+        sid(),
         vol("vol-0b"),
         Role::Active,
         target,
@@ -1772,7 +1774,7 @@ fn retire_refuses_a_named_volume() {
     ] {
         assert_eq!(
             reconciler
-                .retire_spare(sid(), &drop_request(vol("vol-0b"), stale))
+                .retire_spare(sid(), &drop_request(sid(), vol("vol-0b"), stale))
                 .map(drop),
             Err(ReconcileError::Stale)
         );
@@ -1821,7 +1823,7 @@ fn a_stale_spare_removal_leaves_the_receipt_that_records_the_spare() {
     ] {
         assert_eq!(
             reconciler(&store)
-                .retire_spare(sid(), &drop_request(made, stale))
+                .retire_spare(sid(), &drop_request(sid(), made, stale))
                 .map(drop),
             Err(ReconcileError::Stale)
         );
@@ -1879,7 +1881,7 @@ fn retirement_keeps_what_it_does_not_retire() {
         let shard = commits(&store, Key::Shard(sid()));
         if spare {
             reconciler
-                .retire_spare(sid(), &drop_request(vol(id), next))
+                .retire_spare(sid(), &drop_request(sid(), vol(id), next))
                 .unwrap();
         } else {
             reconciler.retire(sid(), vol(id)).unwrap();
@@ -1888,7 +1890,7 @@ fn retirement_keeps_what_it_does_not_retire() {
         assert_eq!(commits(&store, Key::Shard(sid())), shard + 1, "{id}");
         assert_eq!(stored(&store).1.checkpoint, Some(named), "{id}");
     }
-    let request = drop_request(vol("vol-0d"), next);
+    let request = drop_request(sid(), vol("vol-0d"), next);
     reconciler.retire_spare(sid(), &request).unwrap();
     assert_eq!(stored(&store).1.spare, None);
     assert_eq!(stored(&store).1.checkpoint, Some(named));
@@ -2027,7 +2029,7 @@ fn retire_spare_ends_a_pending_add_spare() {
         let (store, spare) = spared();
         let mut reconciler = reconciler(&store);
         let target = Target::of(&empty());
-        let request = drop_request(vol("vol-0b"), target);
+        let request = drop_request(sid(), vol("vol-0b"), target);
         park(&store, SPARE_RETIRE_WRITE, Arm::Hold);
         assert_eq!(
             reconciler.retire_spare(sid(), &request).map(drop),
@@ -2171,7 +2173,7 @@ fn naming_after_the_shard_read_refuses_the_settling_write() {
         });
         let mut racing =
             Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap());
-        let request = drop_request(id, target);
+        let request = drop_request(sid(), id, target);
         let mut step = || {
             if spare_step {
                 racing.retire_spare(sid(), &request)
@@ -2216,7 +2218,10 @@ fn retirement_reads_the_volume_before_the_shard() {
             Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap());
         let result = if spare_step {
             racing
-                .retire_spare(sid(), &drop_request(vol("vol-0b"), Target::of(&empty())))
+                .retire_spare(
+                    sid(),
+                    &drop_request(sid(), vol("vol-0b"), Target::of(&empty())),
+                )
                 .map(drop)
         } else {
             racing.retire(sid(), vol("vol-0b")).map(drop)
@@ -6709,7 +6714,7 @@ fn abandon_follows_the_shard_record() {
         .unwrap();
     reconciler(&store).add_spare(sid(), target, &first).unwrap();
     let witness = reconciler(&store)
-        .retire_spare(sid(), &drop_request(made, target))
+        .retire_spare(sid(), &drop_request(sid(), made, target))
         .unwrap();
     assert_eq!(shard_held(&store).spare, None);
     let next = reconciler(&store)
@@ -8482,7 +8487,7 @@ impl Step {
     ) -> Result<Retired, ReconcileError> {
         match self {
             Self::Retire => reconciler.retire(sid(), id),
-            Self::RetireSpare => reconciler.retire_spare(sid(), &drop_request(id, target)),
+            Self::RetireSpare => reconciler.retire_spare(sid(), &drop_request(sid(), id, target)),
         }
     }
 }
@@ -8667,7 +8672,7 @@ const RETIRE: RetireStep = |client, shard, volume, _| {
 
 /// [`Reconciler::retire_spare`], for a request of the spare role at the shard record's tenure.
 const RETIRE_SPARE: RetireStep = |client, shard, volume, target| {
-    let retired = Reconciler::new(client).retire_spare(shard, &drop_request(volume, target));
+    let retired = Reconciler::new(client).retire_spare(shard, &drop_request(shard, volume, target));
     retired.map(drop)
 };
 
@@ -9155,7 +9160,7 @@ fn a_flip_leaves_no_name_on_another_shard_s_first_volume_and_the_removal_refuses
         );
         let current = Target::of(&stored_shard(&store, other));
         let removal = Reconciler::new(client(&store))
-            .retire_spare(other, &drop_request(first, current))
+            .retire_spare(other, &drop_request(other, first, current))
             .map(drop);
         assert_eq!(
             removal,
@@ -9262,7 +9267,7 @@ const REMOVE_A_SPARE_THAT_NAMES_NO_SHARD: RetireStep = |mut writer, shard, volum
     if (read.value().shard).is_some_and(|named| named != shard) {
         return Err(ReconcileError::ForeignVolume);
     }
-    let removed = writer.retire(&record, &drop_request(volume, target))?;
+    let removed = writer.retire(&record, &drop_request(shard, volume, target))?;
     let next = VolumeRecord {
         state: VolumeState::Retired,
         ..read.value().clone()
@@ -9413,7 +9418,7 @@ fn judge_spare_writes_nothing_for_a_named_spare() {
         (store, made, target, [1, 2, 1])
     };
     for (store, spare, target, writes) in [unrecorded, recorded] {
-        let request = drop_request(spare, target);
+        let request = drop_request(sid(), spare, target);
         let keys = [
             Key::Volume(spare),
             Key::Shard(sid()),
@@ -10409,7 +10414,7 @@ fn a_standby_attach_entry_binds_its_instance_and_the_owners() {
     let verdict = |volume: &VolumeRecord| {
         poll(
             &holder,
-            Target::of(&shard),
+            (shard.shard, Target::of(&shard)),
             crate::failover::evidence_tests::pair(1, 1, 1),
             crate::failover::records::attachment_seq(
                 crate::failover::evidence_tests::pair(1, 1, 1).key,
@@ -14210,7 +14215,7 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
     assert_eq!(
         poll(
             &holder,
-            Target::of(&shard),
+            (shard.shard, Target::of(&shard)),
             crate::failover::evidence_tests::pair(1, 1, 1),
             crate::failover::records::attachment_seq(
                 crate::failover::evidence_tests::pair(1, 1, 1).key
@@ -14294,7 +14299,7 @@ fn owners_poll(
             host: host(OWNER),
             instance: crate::failover::attachments::InstanceId::new(OWNER_INSTANCE).unwrap(),
         },
-        Target::of(&shard),
+        (shard.shard, Target::of(&shard)),
         own,
         crate::failover::records::attachment_seq(own.key),
         Ok(&report(&entries)),
@@ -14312,7 +14317,14 @@ fn owners_poll(
 fn owner_retires(store: &Shared, trigger: Trigger) -> crate::failover::poll::Verdict {
     let shard = stored(store).1;
     crate::failover::poll::Verdict::Retire(
-        Retirement::new(shard.active, Role::Active, Target::of(&shard), trigger).unwrap(),
+        Retirement::new(
+            shard.shard,
+            shard.active,
+            Role::Active,
+            Target::of(&shard),
+            trigger,
+        )
+        .unwrap(),
     )
 }
 

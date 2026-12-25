@@ -1311,7 +1311,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         trigger: Trigger,
         budget: &mut Budget,
     ) -> (Verdict, Option<Replaced>) {
-        let Some(request) = Retirement::new(volume, Role::Spare, target, trigger) else {
+        let Some(request) = Retirement::new(shard, volume, Role::Spare, target, trigger) else {
             return (self.conflicted(), None);
         };
         let judged = match self.reconciler.judge_spare(shard, &request) {
@@ -1784,7 +1784,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (observed, volume): (&Receipt, VolumeId),
         budget: &mut Budget,
     ) -> Result<Retired, Verdict> {
-        let request = Retirement::new(volume, Role::Spare, target, Trigger::VolumeState);
+        let request = Retirement::new(shard, volume, Role::Spare, target, Trigger::VolumeState);
         let Some(request) = request else {
             return Err(self.conflicted());
         };

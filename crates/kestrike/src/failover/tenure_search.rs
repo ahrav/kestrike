@@ -1138,6 +1138,7 @@ impl Model for Records {
                 seen.decision("Retirement::new");
                 let read = next.reconciler.read.as_ref().expect("enabled").value();
                 next.request = Retirement::new(
+                    shard(),
                     read.active,
                     Role::Active,
                     Target::of(read),

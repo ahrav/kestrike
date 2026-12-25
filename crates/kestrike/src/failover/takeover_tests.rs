@@ -1229,6 +1229,7 @@ fn two_successor_requests_yield_one_tenure() {
         vec![registrant(c_pair(), 2, true)]
     );
     let stale = Retirement::new(
+        shard(),
         volume_id(),
         Role::Active,
         Target::of(&shard_record()),

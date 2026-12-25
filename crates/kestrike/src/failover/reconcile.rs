@@ -3024,8 +3024,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// # Errors
     ///
     /// [`ReconcileError::Conflict`] before any request for a request of another role than active, and when the
-    /// shard record's spare changes between rounds; [`ReconcileError::Stale`] when [`Retirement::admit`] refuses the
-    /// read record; [`ReconcileError::Retry`] after `FLIP_ROUNDS` version-condition losses; otherwise the errors of
+    /// shard record's spare changes between rounds; [`ReconcileError::Stale`] before any request for a request that
+    /// another shard than `shard` issued, whatever the two shard records hold, and when [`Retirement::admit`] refuses
+    /// the read record; [`ReconcileError::Retry`] after `FLIP_ROUNDS` version-condition losses; otherwise the errors of
     /// `Reconciler::flip`. A later round's refusal can follow volume-record writes of earlier rounds.
     pub fn flip_for(
         &mut self,
@@ -3035,6 +3036,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ) -> Result<Flip, ReconcileError> {
         if request.role != Role::Active {
             return Err(ReconcileError::Conflict);
+        }
+        // STALE-REQUEST-REFUSED: the test stands ahead of the first read, so another shard's request is answered
+        // neither `Past` nor from a record of this shard.
+        if request.shard != shard {
+            return Err(ReconcileError::Stale);
         }
         let mut first_spare = None;
         for _ in 0..FLIP_ROUNDS {
@@ -3601,7 +3607,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///
     /// # Errors
     ///
-    /// The store client's errors; [`ReconcileError::Stale`] in case 2, when the request's `(g, owner, E)` differs
+    /// The store client's errors; [`ReconcileError::Stale`] before any request, in each of the three cases, for a
+    /// request that another shard than `shard` issued (STALE-REQUEST-REFUSED in
+    /// [`retire`](crate::failover::retire)), and in case 2, when the request's `(g, owner, E)` differs
     /// from the shard record's;
     /// [`ReconcileError::Named`] while the shard record names the volume active; [`ReconcileError::Conflict`] for a
     /// request of the active role; [`ReconcileError::ForeignVolume`], before any write, in case 2 for a spare whose
@@ -3626,6 +3634,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ) -> Result<SpareJudged<'r>, ReconcileError> {
         if request.role != Role::Spare {
             return Err(ReconcileError::Conflict);
+        }
+        // STALE-REQUEST-REFUSED: cases 1 and 3 write under any `(g, owner, E)` the request carries, so the issuing
+        // shard is judged here, ahead of the reads that select a case.
+        if request.shard != shard {
+            return Err(ReconcileError::Stale);
         }
         let volume = request.volume;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
