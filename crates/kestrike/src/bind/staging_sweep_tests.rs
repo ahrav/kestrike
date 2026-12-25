@@ -371,6 +371,10 @@ fn the_sweep_keeps_and_names_a_device_node_of_the_owner_at_a_staging_name() {
     if made != 0 {
         let refused = std::io::Error::last_os_error();
         fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            matches!(refused.raw_os_error(), Some(libc::EPERM | libc::EACCES)),
+            "the node's creation failed otherwise than for the caller's privilege: {refused}"
+        );
         return super::fixture::not_run(&format!(
             "the directory takes no character device node 0:0 from this user: {refused}"
         ));
