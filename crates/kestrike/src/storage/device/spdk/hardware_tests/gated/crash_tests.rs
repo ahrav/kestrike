@@ -101,12 +101,8 @@ impl Cycle {
         state::publish(dir, &record_name("start", ordinal), start.as_bytes()).unwrap();
         let tenure = tenure_record(base, ordinal);
         state::publish(dir, &record_name("tenure", ordinal), tenure.as_bytes()).unwrap();
-        readied(
-            base,
-            ordinal,
-            &sha256_of(&self.exercise.snapshot().unwrap()),
-        )
-        .unwrap();
+        let digest = sha256_of(&self.exercise.snapshot().unwrap());
+        readied(base, ordinal, &digest).unwrap();
         if given.instant.is_some() {
             assert_eq!(super::commands::armed(&self.exercise, given), 0);
         }
@@ -1877,9 +1873,9 @@ fn check_behind(exercise: &Exercise, behind: impl FnOnce()) -> (i32, String) {
 
 /// A connection that passes each call through and answers the read of one key with a hit of the stated bytes at
 /// version 0, which the standing check resolves to the issued version whose content the bytes equal.
-struct Stale<C> {
-    call: C,
-    hit: Option<(u64, Vec<u8>)>,
+pub(super) struct Stale<C> {
+    pub(super) call: C,
+    pub(super) hit: Option<(u64, Vec<u8>)>,
 }
 
 impl<C: Call> Call for Stale<C> {

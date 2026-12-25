@@ -3,8 +3,9 @@
 //!
 //! Invariants:
 //!
-//! - WORD-ADMITTED: an instant is one of the three words of [`Instant`]; an empty word is no instant, and another
-//!   word is refused ahead of any launch.
+//! - WORD-ADMITTED: an instant is one of the three words of [`Instant`], and the same variable names a kind of
+//!   damage at rest by one of the four words of [`Kind`]; an empty word is neither, and another word is refused
+//!   ahead of any launch.
 //! - UNARMED-FREE: the serving turn calls [`turned`] once, which reads [`WATCH`]. The thread-local holds nothing
 //!   unless [`watching`] installed a watch on the owner's thread, and the call then builds no view and reads no
 //!   counter. An installed watch is handed a [`Turn`] every turn, armed or not: the wire's counts, a copy of the

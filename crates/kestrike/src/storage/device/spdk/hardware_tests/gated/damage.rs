@@ -13,20 +13,23 @@
 //! - PRODUCT-NAMES: the keys a damage record names are the product's own reading: a journal block's are those of
 //!   the records with a part in it, and a checkpoint unit's are the entries that the slot reader held ahead of the
 //!   write and lacks behind it.
-//! - ACCOUNT-AHEAD-OF-OPEN: the owner of a start that was given a kind of damage writes its account ahead of the
-//!   start's open record, accepted or refused, and serves no turn ahead of it.
-//! - NAMED-OR-ACCOUNTED: behind a damage record a miss of a filled key passes only where the record names the key
-//!   and no later session filled it, or where the load that lost it was refused and its account holds the refusal's
-//!   code and a damage.
+//! - ACCOUNT-AHEAD-OF-OPEN: the tenure of a start that was given a kind of damage writes its account ahead of the
+//!   start's open record, accepted or refused, and serves no turn ahead of it. A start that is refused ahead of its
+//!   tenure, at its binding for one, writes none.
+//! - NAMED-OR-ACCOUNTED: behind a damage record and a warm open a miss of a filled key passes only where the record
+//!   names the key and no later session filled it. Behind a refused open every miss passes only where that start's
+//!   account holds the refusal's code and a damage, and behind the first accepted open that follows it, a cold one,
+//!   by the same account. A cycle goes no further: a later open is excused by no account.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::super::cell::binding::{Host, OwnerLock};
 use super::super::cell::commands::{self, Var, own_euid, stated_as, told};
@@ -36,7 +39,7 @@ use super::super::cell::exercise::{
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::Ledger;
 use super::super::cell::measure::{clock_us, read_label, tagged};
-use super::super::cell::ops::key_bytes;
+use super::super::cell::ops::{Op, key_bytes};
 use super::super::cell::owner::{FORM, Opened, variant};
 use super::super::cell::rules::Opening;
 use super::super::cell::state;
@@ -44,11 +47,12 @@ use super::super::cell::tools::{Printed, sha256_of};
 use super::super::cell::units::{Systemd, Units, named, prefix};
 use super::check::failed_as;
 use super::commands::{carried, usage};
-use super::crash::filled;
 use super::instants::{Given, INSTANT, line, recorded};
-use super::reading::is_volume;
+use super::reading::{Found, node};
 use super::sizing::{self, Wide};
-use crate::failover::records::{Layout, ShardRecord, Suffix, VolumeRecord, delta_blocks};
+use crate::failover::records::{
+    Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord, delta_blocks,
+};
 use crate::host::incarnation::SHORT;
 use crate::net::ownership::session_of;
 use crate::storage::checkpoint::tests::Inline;
@@ -60,6 +64,7 @@ use crate::storage::recovery::LoadLimits;
 use crate::storage::recovery::delta::{
     Assembler, Block, BlockHole, Decoded, Record as Change, decode,
 };
+use crate::storage::recovery::delta_replay::lsns;
 use crate::storage::store::{Key, StoreError};
 use crate::storage::{EngineBudget, RecoveryReport, Storage};
 
@@ -97,20 +102,6 @@ impl Kind {
 
     pub(crate) fn parse(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.word() == word)
-    }
-
-    /// `given` reads the kind that the instant's variable names for `damage`.
-    ///
-    /// # Errors
-    ///
-    /// The variable's name with the kinds, for an unset variable and for every other word.
-    fn given(var: Var<'_>) -> Result<Self, String> {
-        let word = Reader(var).set(INSTANT)?;
-        let kind = word.as_deref().and_then(Self::parse);
-        kind.ok_or_else(|| {
-            let words = Self::ALL.map(Self::word).join(", ");
-            format!("{}: damage takes one of {words}", Reader::name(INSTANT))
-        })
     }
 
     pub(crate) fn word(self) -> &'static str {
@@ -160,17 +151,6 @@ pub(crate) struct Stated {
     pub(crate) end: u64,
 }
 
-impl From<Suffix> for Stated {
-    fn from(suffix: Suffix) -> Self {
-        Self {
-            session: suffix.session,
-            start: suffix.start,
-            certified: suffix.certified,
-            end: suffix.end,
-        }
-    }
-}
-
 /// The record `cell-damage.<ordinal>`: what `damage` wrote behind the tenure of start `ordinal`, the last start of
 /// the cycle when it ran.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,26 +179,6 @@ pub(crate) struct Damage {
     /// the recovery's corruption table.
     pub(crate) ahead: String,
     pub(crate) behind: String,
-}
-
-impl Damage {
-    /// `all` returns the damage records of `base`'s cycle that starts below `last` stand behind, by rising ordinal.
-    ///
-    /// # Errors
-    ///
-    /// `all` returns the failure of the listing, [`recorded`]'s refusal of a record, and an error for a record
-    /// that the listing named and that is absent at its read.
-    pub(super) fn all(dir: &Path, base: &Base, last: u64) -> Result<Vec<Self>, String> {
-        let unlisted = |error: io::Error| format!("the damage records: {:?}", error.kind());
-        let mut listed = ordinals(dir, "damage").map_err(unlisted)?;
-        listed.retain(|ordinal| *ordinal < last);
-        listed.sort_unstable();
-        let read = |ordinal| {
-            recorded(dir, "damage", ordinal, base)?
-                .ok_or_else(|| format!("{} left its name", record_name("damage", ordinal)))
-        };
-        listed.into_iter().map(read).collect()
-    }
 }
 
 /// The ten counts of a load, in the words of the recovery's record line.
@@ -261,7 +221,7 @@ impl From<&UnitDamage> for First {
 }
 
 /// The record `cell-account.<ordinal>`: what the load of start `ordinal` kept and lost, by the recovery's own
-/// report. The owner of a start that was given a kind of damage writes it, whatever its open came to.
+/// report. The tenure of a start that was given a kind of damage writes it, whatever its open came to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Account {
@@ -283,7 +243,7 @@ pub(crate) struct Account {
 }
 
 impl Account {
-    fn of((base, ordinal, kind): (&Base, u64, Kind), report: Option<&RecoveryReport>) -> Self {
+    fn of(owing: &Owing, report: Option<&RecoveryReport>) -> Self {
         let warm = report.map(|report| &report.warm);
         let counts = warm.map(|warm| Counts {
             installed: warm.installed,
@@ -299,10 +259,10 @@ impl Account {
         });
         Self {
             form: FORM,
-            run: base.run.clone(),
-            cycle: base.cycle,
-            ordinal,
-            kind,
+            run: owing.base.run.clone(),
+            cycle: owing.base.cycle,
+            ordinal: owing.ordinal,
+            kind: owing.kind,
             counts,
             first: warm.and_then(|warm| warm.first_damage.as_ref().map(First::from)),
             cause: warm.and_then(|warm| Some(format!("{:?}", warm.cause?))),
@@ -320,14 +280,10 @@ impl Account {
     /// Whether the account gives a refused open's loss a cause: it holds the refusal's code and a damaged unit or
     /// a damaged suffix.
     fn accounts(&self) -> bool {
-        let damaged = (self.counts).is_some_and(|counts| {
-            [
-                counts.failed_units,
-                counts.unread_units,
-                counts.suffix_damage,
-            ] != [0; 3]
-        });
-        self.refusal.is_some() && (damaged || self.first.is_some())
+        let damaged = |counts: Counts| {
+            counts.failed_units > 0 || counts.unread_units > 0 || counts.suffix_damage > 0
+        };
+        self.refusal.is_some() && (self.counts.is_some_and(damaged) || self.first.is_some())
     }
 }
 
@@ -375,11 +331,8 @@ pub(crate) fn owing(base: &Base, ordinal: u64, kind: Kind) -> Owes {
 type Publish<'p> = &'p dyn Fn(&str, &[u8]) -> io::Result<()>;
 
 /// `served` publishes the account of a load whose open was accepted, at the tenure's first serving turn and at no
-/// other. With no account owed it reads [`OWING`] and calls neither `report` nor `publish`.
-///
-/// # Errors
-///
-/// The record's name with the kind of the publication's failure. The tenure ends on it ahead of its open record.
+/// other. With no account owed it reads [`OWING`] and calls neither `report` nor `publish`. The tenure ends on its
+/// error ahead of its open record.
 pub(super) fn served(
     report: impl FnOnce() -> RecoveryReport,
     publish: Publish<'_>,
@@ -388,8 +341,7 @@ pub(super) fn served(
         let Some(owing) = owing.as_mut().filter(|owing| owing.published.is_none()) else {
             return Ok(());
         };
-        let of = (&owing.base, owing.ordinal, owing.kind);
-        let account = Account::of(of, Some(&report()));
+        let account = Account::of(owing, Some(&report()));
         publish_account(&account, publish)?;
         owing.published = Some(account);
         Ok(())
@@ -400,10 +352,6 @@ pub(super) fn served(
 /// recovery's report states of the load. That report is the one a bring-up short of `Live` left in [`SHORT`], or
 /// the one of the account that the same tenure published at its first serving turn, which this account replaces.
 /// With no account owed it reads [`OWING`] alone.
-///
-/// # Errors
-///
-/// The record's name with the kind of the publication's failure.
 pub(super) fn refused(
     (code, fallback): (&str, Option<&str>),
     publish: Publish<'_>,
@@ -412,8 +360,7 @@ pub(super) fn refused(
         let Some(owing) = owing else {
             return Ok(());
         };
-        let of = (&owing.base, owing.ordinal, owing.kind);
-        let short = || Account::of(of, SHORT.get().flatten().as_ref());
+        let short = || Account::of(owing, SHORT.get().flatten().as_ref());
         let account = Account {
             refusal: Some(code.to_owned()),
             fallback: fallback.map(str::to_owned),
@@ -444,51 +391,42 @@ impl Volume {
     }
 
     /// `opened` opens the kernel's node `namespace` of `host` for reads and writes with direct I/O, following no
-    /// link, and admits it only as the volume `serial` ([`is_volume`]).
+    /// link, and admits the opened file only as the volume `serial`, as [`node`] admits one. That node takes no
+    /// byte to read: its admission alone is asked.
     pub(super) fn opened(host: &Host, namespace: &str, serial: &str) -> Result<Self, String> {
-        let unopened = |error: io::Error| {
-            format!(
-                "the node {namespace} does not open: {}",
-                read_label(Err(error))
-            )
+        let kept = Arc::new(OnceLock::new());
+        let keep = Arc::clone(&kept);
+        let open = move |path: &Path| {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)?;
+            let meta = keep.get_or_init(|| file).metadata()?;
+            Ok(Found {
+                rdev: meta.rdev(),
+                block: meta.file_type().is_block_device(),
+                read: Box::new(|_, _| Ok(0)),
+            })
         };
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(host.dev().join(namespace))
-            .map_err(unopened)?;
-        let meta = file.metadata().map_err(unopened)?;
-        let block = meta.file_type().is_block_device();
-        is_volume(host, (namespace, serial), (meta.rdev(), block))?;
-        Ok(Self::over(file))
-    }
-
-    fn bytes(&mut self) -> Result<u64, String> {
-        (self.file.seek(SeekFrom::End(0)))
-            .map_err(|error| format!("the volume's size: {}", read_label(Err(error))))
-    }
-
-    fn aligned(&mut self) -> &mut [u8] {
-        &mut self.buffer[self.at..self.at + UNIT_LEN]
+        node(host, namespace, (serial, 0), Arc::new(open))?;
+        let file = Arc::into_inner(kept).and_then(OnceLock::into_inner);
+        file.map(Self::over).ok_or("the node was not opened".into())
     }
 
     fn unit(&mut self, start: u64) -> Result<[u8; UNIT_LEN], String> {
-        let (at, end) = (self.at, self.at + UNIT_LEN);
-        match self.file.read_at(&mut self.buffer[at..end], start) {
-            Ok(UNIT_LEN) => {}
-            read => return Err(format!("the read at byte {start}: {}", read_label(read))),
+        let aligned = &mut self.buffer[self.at..self.at + UNIT_LEN];
+        match self.file.read_at(aligned, start) {
+            Ok(UNIT_LEN) => Ok(std::array::from_fn(|at| aligned[at])),
+            read => Err(format!("the read at byte {start}: {}", read_label(read))),
         }
-        let mut unit = [0; UNIT_LEN];
-        unit.copy_from_slice(self.aligned());
-        Ok(unit)
     }
 
     /// `write` writes `unit` at byte `start` and syncs the volume.
     fn write(&mut self, start: u64, unit: &[u8; UNIT_LEN]) -> Result<(), String> {
-        self.aligned().copy_from_slice(unit);
-        let (at, end) = (self.at, self.at + UNIT_LEN);
-        let written = self.file.write_all_at(&self.buffer[at..end], start);
+        let aligned = &mut self.buffer[self.at..self.at + UNIT_LEN];
+        aligned.copy_from_slice(unit);
+        let written = self.file.write_all_at(aligned, start);
         (written.and_then(|()| self.file.sync_all()))
             .map_err(|error| format!("the write at byte {start}: {}", read_label(Err(error))))
     }
@@ -498,47 +436,36 @@ impl Volume {
     /// `marker`, and zeros behind it.
     fn marked(&mut self, marker: &str, cap: u64) -> Result<(), String> {
         let unit = UNIT_LEN as u64;
-        let last = (self.bytes()? / unit)
-            .checked_sub(1)
-            .map(|last| last * unit);
+        let bytes = self.file.seek(SeekFrom::End(0));
+        let bytes = bytes.map_err(|error| format!("the volume's size: {:?}", error.kind()))?;
+        let last = (bytes / unit * unit).checked_sub(unit);
         let last = last.filter(|last| *last >= cap);
-        let last =
-            last.ok_or("the volume holds no block above the exercise's bytes for its marker")?;
+        let last = last.ok_or("the volume holds no block for a marker above the exercise's")?;
         let block = self.unit(last)?;
-        let len = block
-            .iter()
-            .rposition(|byte| *byte != 0)
-            .map_or(0, |at| at + 1);
-        let stated = std::str::from_utf8(&block[..len]).ok();
-        let object = stated.and_then(|text| text.strip_prefix(MARKED));
-        let object = object.and_then(|text| serde_json::from_str::<Value>(text).ok());
-        let members = object.as_ref().and_then(Value::as_object);
-        let formed = members.filter(|members| {
-            members.len() == 3 && members.contains_key("cell") && members.contains_key("slot")
-        });
+        let stated = std::str::from_utf8(&block).ok();
+        let object = stated.and_then(|text| text.trim_end_matches('\0').strip_prefix(MARKED));
+        let object = object.and_then(|text| serde_json::from_str::<Map<String, Value>>(text).ok());
+        let members = ["cell", "marker", "slot"];
+        let formed = object.filter(|object| object.keys().eq(members));
         let formed = formed.ok_or("the volume's last block holds no marker")?;
-        match formed.get("marker").and_then(Value::as_str) == Some(marker) {
+        match formed["marker"].as_str() == Some(marker) {
             true => Ok(()),
             false => Err("the volume's marker is another than the command's".to_owned()),
         }
     }
 }
 
-/// The unit a run writes: a data unit of the named slot, or a journal block of the last suffix.
+/// The unit a run writes: a data unit of the named checkpoint, or a journal block of the last suffix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Place {
-    Unit { slot: u32, unit: u32 },
-    Block { lsn: u64 },
+pub(super) enum Place {
+    Unit { named: NamedCheckpoint, unit: u32 },
+    Block { suffix: Suffix, lsn: u64 },
 }
 
 /// `chosen` picks the unit that `kind` takes of the volume that `record` and `layout` describe, with its first byte:
 /// the last data unit of the named checkpoint, or the middle block of the last suffix's certified blocks at or
-/// above the cut.
-///
-/// # Errors
-///
-/// The reason there is no such unit, and the refusal of one that ends past `cap`.
-fn chosen(
+/// above the cut. A unit that ends past `cap` is refused.
+pub(super) fn chosen(
     kind: Kind,
     (record, layout): (&ShardRecord, &Layout),
     cap: u64,
@@ -550,28 +477,23 @@ fn chosen(
             if unit == 0 {
                 return Err("the named checkpoint holds unit 0 alone".to_owned());
             }
-            let slot = named.slot;
-            (Place::Unit { slot, unit }, layout.prefix_unit(slot, unit))
+            let at = layout.prefix_unit(named.slot, unit);
+            (Place::Unit { named, unit }, at)
         }
         Kind::BlockHeader | Kind::BlockChunk => {
+            let whole = |suffix: &Suffix| lsns(suffix, record.cut, layout).start..suffix.certified;
             let suffix = record.ancestry.as_slice().last();
-            let range = suffix.map(|suffix| suffix.start.max(record.cut)..suffix.certified);
-            let range = range.filter(|range| !range.is_empty());
-            let range = range.ok_or("no journal block lies at or above the cut and certified")?;
+            let suffix = suffix.filter(|suffix| !whole(suffix).is_empty());
+            let suffix = suffix.ok_or("no journal block lies at or above the cut and certified")?;
+            let (range, suffix) = (whole(suffix), *suffix);
             let lsn = range.start + (range.end - range.start) / 2;
-            (Place::Block { lsn }, block_at(layout, lsn))
+            (Place::Block { suffix, lsn }, block_at(layout, lsn))
         }
     };
-    let offset = unit.and_then(|unit| unit.checked_mul(UNIT_LEN as u64));
-    let inside = |offset: &u64| {
-        offset
-            .checked_add(UNIT_LEN as u64)
-            .is_some_and(|end| end <= cap)
-    };
-    let offset = offset.filter(inside);
-    let offset =
-        offset.ok_or_else(|| format!("{place:?} lies outside the exercise's {cap} bytes"))?;
-    Ok((place, offset))
+    let ends = |unit: &u64| (unit + 1).checked_mul(UNIT_LEN as u64);
+    let unit = unit.filter(|unit| ends(unit).is_some_and(|end| end <= cap));
+    let unit = unit.ok_or_else(|| format!("{place:?} lies outside the exercise's {cap} bytes"))?;
+    Ok((place, unit * UNIT_LEN as u64))
 }
 
 /// The prefix unit of the journal block `lsn`, in the delta region that ends the prefix; `None` for a layout with no
@@ -581,23 +503,24 @@ fn block_at(layout: &Layout, lsn: u64) -> Option<u64> {
     lsn.checked_rem(region).map(|at| layout.units - region + at)
 }
 
-/// What the product's readers read the volume by: the shard record and the layout the store holds, the storage that
-/// the gated sizing builds over that layout, and the session that the next start's tenure reads under.
+/// What the product's readers read the volume by: the shard record and the layout the store holds, and the session
+/// that the next start's tenure reads under.
 struct Reads<'r> {
     record: &'r ShardRecord,
     layout: &'r Layout,
-    storage: &'r Storage<TestPlatform>,
     reader: u64,
 }
 
 impl Reads<'_> {
-    /// `slot` is the slot reader's load of the named checkpoint and the suffixes behind it, as a warm attach of the
-    /// next tenure builds and drives it. The kind `ebs` writes the atomic block encoding alone.
-    fn slot(&self, volume: &mut Volume) -> Result<SlotLoad, String> {
-        let (record, storage) = (self.record, self.storage);
-        let named = record
-            .checkpoint
-            .ok_or("the shard record names no checkpoint")?;
+    /// `slot` is the slot reader's load of the checkpoint `named` and the suffixes behind it, as a warm attach of
+    /// the next tenure builds and drives it over `storage`, which the gated sizing builds over the layout. The kind
+    /// `ebs` writes the atomic block encoding alone.
+    fn slot(
+        &self,
+        volume: &mut Volume,
+        (named, storage): (NamedCheckpoint, &Storage<TestPlatform>),
+    ) -> Result<SlotLoad, String> {
+        let record = self.record;
         let descriptor = storage.pool.descriptor();
         let index = storage
             .index()
@@ -654,7 +577,7 @@ impl Reads<'_> {
         let (mut assembler, mut keys) = (Assembler::default(), Keys::new());
         // The first block of the record that the blocks read so far leave open.
         let mut begun = None;
-        for at in suffix.start.max(self.record.cut)..suffix.end {
+        for at in lsns(suffix, self.record.cut, self.layout) {
             if at > lsn && begun.is_none() {
                 break;
             }
@@ -707,92 +630,92 @@ fn held(load: &SlotLoad) -> Keys {
     entries.collect()
 }
 
-/// `made` runs the product's reader on the chosen unit, writes `kind`'s damage over it and runs the reader again.
-/// It returns the reader's two verdicts on the unit and the keys that the reader names on it.
-///
-/// # Errors
-///
-/// Ahead of the write: a unit that fails its reader, a load that does not install, and a read's failure. From the
-/// write on: the write's failure, with the volume's status, and a unit that still passes its reader.
-fn made(
+/// The refusal of a unit that `damage` wrote and that its reader still passes.
+const PASSES: &str = "it still passes its reader";
+
+/// `rewritten` writes `kind`'s damage over the unit at byte `offset` and returns what `read` then reads. Every
+/// failure from the write on says that the unit was, or may be, written.
+fn rewritten<T>(
     volume: &mut Volume,
-    kind: Kind,
-    reads: &Reads<'_>,
-    (place, offset): (Place, u64),
-) -> Result<((String, String), Keys), String> {
-    let passes = |row: &str| format!("{place:?} reads {row} ahead of the write");
-    let ahead = match place {
-        Place::Unit { .. } => {
-            let load = reads.slot(volume)?;
-            if let Some(damage) = &load.damage {
-                return Err(passes(&First::from(&damage.first).row));
-            }
-            if load.verdict.is_err() || !load.installable() {
-                return Err("the named checkpoint and its suffixes do not load".to_owned());
-            }
-            Ahead::Slot(held(&load))
-        }
-        Place::Block { lsn } => {
-            let suffix = *reads.record.ancestry.as_slice().last().ok_or("no suffix")?;
-            let row = reads.block(volume, (&suffix, lsn), block_row)?;
-            if row != WHOLE {
-                return Err(passes(row));
-            }
-            Ahead::Block(suffix, lsn, reads.keys_on(volume, (&suffix, lsn))?)
-        }
-    };
+    (kind, offset): (Kind, u64),
+    read: impl FnOnce(&mut Volume) -> Result<T, String>,
+) -> Result<T, String> {
     let unit = volume.unit(offset)?;
-    volume.write(offset, &kind.damaged(&unit))?;
-    let (row, keys) = match ahead {
-        Ahead::Slot(ahead) => {
-            let load = reads.slot(volume)?;
-            let row = load
-                .damage
-                .as_ref()
-                .map(|damage| First::from(&damage.first).row);
-            let keys = ahead.difference(&held(&load)).copied().collect();
-            (row.unwrap_or_else(|| WHOLE.to_owned()), keys)
-        }
-        Ahead::Block(suffix, lsn, keys) => {
-            let row = reads.block(volume, (&suffix, lsn), block_row)?;
-            (row.to_owned(), keys)
-        }
-    };
-    match row == WHOLE {
-        true => Err(format!("{place:?} was written and still passes its reader")),
-        false => Ok(((WHOLE.to_owned(), row), keys)),
-    }
+    let written = volume.write(offset, &kind.damaged(&unit));
+    let read = written.and_then(|()| read(volume));
+    read.map_err(|why| format!("the unit at byte {offset} was written, or may be: {why}"))
 }
 
-/// What the product's reader read of the chosen unit ahead of the write: the keys of the slot's load, or the
-/// journal block with the keys on it.
-enum Ahead {
-    Slot(Keys),
-    Block(Suffix, u64, Keys),
+/// `unit_damaged` runs the slot reader over the checkpoint `of`, writes `kind`'s damage over its unit at byte
+/// `offset` and runs the reader again. It returns the reader's verdict on the unit behind the write, and the keys of
+/// the entries that it held ahead of the write and lacks behind it. A checkpoint that reads damaged or does not
+/// install is refused ahead of the write.
+fn unit_damaged(
+    volume: &mut Volume,
+    to: (Kind, u64),
+    reads: &Reads<'_>,
+    of: (NamedCheckpoint, &Storage<TestPlatform>),
+) -> Result<(String, Keys), String> {
+    let load = reads.slot(volume, of)?;
+    if let Some(damage) = &load.damage {
+        let First { unit, row } = First::from(&damage.first);
+        return Err(format!("unit {unit} reads {row} ahead of the write"));
+    }
+    if load.verdict.is_err() || !load.installable() {
+        return Err("the named checkpoint and its suffixes do not load".to_owned());
+    }
+    let ahead = held(&load);
+    rewritten(volume, to, |volume| {
+        let load = reads.slot(volume, of)?;
+        let damage = load.damage.as_ref().ok_or(PASSES)?;
+        let lost = ahead.difference(&held(&load)).copied().collect();
+        Ok((First::from(&damage.first).row, lost))
+    })
+}
+
+/// `block_damaged` runs the journal's block reader on block `lsn` of `suffix`, writes `kind`'s damage over it at byte
+/// `offset` and runs the reader again. It returns the reader's verdict behind the write, and the keys of the records
+/// with a part in the block. A block that fails its reader ahead of the write is refused there.
+fn block_damaged(
+    volume: &mut Volume,
+    to: (Kind, u64),
+    reads: &Reads<'_>,
+    (suffix, lsn): (&Suffix, u64),
+) -> Result<(String, Keys), String> {
+    let row = reads.block(volume, (suffix, lsn), block_row)?;
+    if row != WHOLE {
+        return Err(format!("block {lsn} reads {row} ahead of the write"));
+    }
+    let keys = reads.keys_on(volume, (suffix, lsn))?;
+    rewritten(volume, to, |volume| {
+        match reads.block(volume, (suffix, lsn), block_row)? {
+            WHOLE => Err(PASSES.to_owned()),
+            row => Ok((row.to_owned(), keys)),
+        }
+    })
 }
 
 pub(crate) fn damage_command(var: Var<'_>) -> i32 {
     let host = Host::system();
-    let read = Kind::given(var).and_then(|kind| {
+    let read = || {
+        let kind = Kind::parse(&Reader(var).text(INSTANT)?).ok_or_else(|| {
+            let words = Kind::ALL.map(Kind::word).join(", ");
+            format!("{}: damage takes one of {words}", Reader::name(INSTANT))
+        })?;
         let exercise = stated_as(var, (0, (own_euid(), &host)))?;
-        let marker = Reader(var).text(MARKER)?;
-        Ok((kind, exercise, marker))
-    });
-    let (kind, exercise, marker) = match read {
+        Ok::<_, String>((kind, exercise, Reader(var).text(MARKER)?))
+    };
+    let (kind, exercise, marker) = match read() {
         Ok(read) => read,
         Err(why) => return usage(&why),
     };
     let mut units = Systemd::new(exercise.base.limit_s);
     let open = |namespace: &str, serial: &str| Volume::opened(&host, namespace, serial);
-    let given = (kind, marker.as_str());
-    damaging(
-        &exercise,
-        0,
-        given,
-        (&mut units, &mut clock_us),
-        open,
-        &mut Printed,
-    )
+    let (given, over) = (
+        (kind, marker.as_str()),
+        (&mut units as _, &mut clock_us as _),
+    );
+    damaging(&exercise, 0, given, over, open, &mut Printed)
 }
 
 /// `damaging` damages one unit of the cell's volume at rest, in the directory that its hold of the state directory
@@ -830,10 +753,6 @@ pub(super) fn damaging(
 
 /// `damaged` takes the steps of [`damaging`] under the state directory's owner lock, which it holds from ahead of
 /// its listing of the cycle's units to its record's publication, so no start binds the volume meanwhile.
-///
-/// # Errors
-///
-/// The reason of the step that refuses or fails. One that follows the write says that the unit was written.
 fn damaged(
     exercise: &Exercise,
     (kind, marker): (Kind, &str),
@@ -859,43 +778,33 @@ fn damaged(
     reserved(dir, "damage", RESERVE)?;
     let (mut client, (shard, ..)) = crate::soak::gated_client(&lock.0)?;
     let unread = |error: StoreError| format!("the store: StoreError::{}", variant(&error));
-    let read = client
-        .read::<ShardRecord>(Key::Shard(shard))
-        .map_err(unread)?;
+    let read = (client.read::<ShardRecord>(Key::Shard(shard))).map_err(unread)?;
     let record = read.value();
-    let volume = client
-        .read::<VolumeRecord>(Key::Volume(record.active))
-        .map_err(unread)?;
+    let volume = (client.read::<VolumeRecord>(Key::Volume(record.active))).map_err(unread)?;
     let layout = volume.value().layout;
     let (place, offset) = chosen(kind, (record, &layout), base.bytes)?;
     let mut volume = open(namespace, &serial)?;
     volume.marked(marker, base.bytes)?;
-    let workload = exercise.snapshot()?;
-    let (pattern, width) = carried(exercise, &sha256_of(&workload), &Given::default(), None)?;
-    let (_, shape) = exercise.shaped(&workload, None)?;
-    let wide = Wide {
-        shape: &shape,
-        width,
-    };
-    let storage = sizing::storage(&wide, pattern, &layout)?;
-    let attempt = record
-        .attempts
-        .checked_add(1)
-        .and_then(|next| next.checked_mul(2));
+    let attempt = (record.attempts.checked_add(1)).and_then(|next| next.checked_mul(2));
     let generation = u32::try_from(record.generation.get()).ok();
-    let reader = generation
-        .zip(attempt)
-        .ok_or("the shard record's attempts are spent")?;
+    let reader = generation.zip(attempt);
+    let (generation, attempt) = reader.ok_or("the shard record's attempts are spent")?;
     let reads = Reads {
         record,
         layout: &layout,
-        storage: &storage,
-        reader: session_of(reader.0, reader.1),
+        reader: session_of(generation, attempt),
     };
-    let ((ahead, behind), keys) = made(&mut volume, kind, &reads, (place, offset))?;
-    let (slot, unit, blocks) = match place {
-        Place::Unit { slot, unit } => (Some(slot), Some(unit), Vec::new()),
-        Place::Block { lsn } => (None, None, vec![lsn]),
+    let to = (kind, offset);
+    let ((behind, keys), (slot, unit), blocks) = match place {
+        Place::Unit { named, unit } => {
+            let storage = sized(exercise, &layout)?;
+            let read = unit_damaged(&mut volume, to, &reads, (named, &storage))?;
+            (read, (Some(named.slot), Some(unit)), Vec::new())
+        }
+        Place::Block { suffix, lsn } => {
+            let read = block_damaged(&mut volume, to, &reads, (&suffix, lsn))?;
+            (read, (None, None), vec![lsn])
+        }
     };
     let damage = Damage {
         form: FORM,
@@ -909,11 +818,16 @@ fn damaged(
         blocks,
         units: record.checkpoint.map(|named| named.units),
         cut: record.cut,
-        suffix: record.ancestry.as_slice().last().copied().map(Stated::from),
+        suffix: record.ancestry.as_slice().last().map(|suffix| Stated {
+            session: suffix.session,
+            start: suffix.start,
+            certified: suffix.certified,
+            end: suffix.end,
+        }),
         keys: (0..exercise.keys)
             .filter(|key| keys.contains(&key_bytes(*key)))
             .collect(),
-        ahead,
+        ahead: WHOLE.to_owned(),
         behind,
     };
     state::lodged_first(dir, &name, line(&damage).as_bytes()).map_err(|error| {
@@ -923,55 +837,72 @@ fn damaged(
     Ok(damage)
 }
 
+/// `sized` is the storage that the gated sizing builds over `layout` for the exercise's pattern.
+fn sized(exercise: &Exercise, layout: &Layout) -> Result<Storage<TestPlatform>, String> {
+    let workload = exercise.snapshot()?;
+    let (pattern, width) = carried(exercise, &sha256_of(&workload), &Given::default(), None)?;
+    let (_, shape) = exercise.shaped(&workload, None)?;
+    let wide = Wide {
+        shape: &shape,
+        width,
+    };
+    sizing::storage(&wide, pattern, layout)
+}
+
 /// What a cycle's records state of damage behind the start that `check` judged, `last`.
 pub(super) struct Behind {
-    /// The cycle's damage records below `last`, each with the session under which the start it stands behind
-    /// opened; null for a start whose open names none.
+    /// `damages` are the cycle's records below `last`, each with the session its start opened under, if any.
     damages: Vec<(Damage, Option<u64>)>,
     /// The account of `last`.
     account: Option<Account>,
-    /// The account of the latest start below `last` and behind the first damage whose open was refused.
+    /// The account of the latest start whose refused open an account gives a cause, behind the first damage and
+    /// with no accepted open between it and `last`.
     refused: Option<Account>,
 }
 
 impl Behind {
     /// `read` returns `None` for a cycle that this module's rule does not judge: no damage record stands below
-    /// `last`, and `last` holds no account, so it was given no kind of damage.
-    ///
-    /// # Errors
-    ///
-    /// The refusal of a record it reads, and an error for a start of a damage record with no open record.
+    /// `last`, and `last` holds no account, so it was given no kind of damage. An open record that does not stand
+    /// under a name it reads is an error.
     pub(super) fn read(dir: &Path, base: &Base, last: u64) -> Result<Option<Self>, String> {
         let any_launch = Base {
             launch: None,
             ..base.clone()
         };
         let account = Account::read(dir, base, last)?;
-        let mut damages = Vec::new();
-        for damage in Damage::all(dir, base, last)? {
-            let name = record_name("open", damage.ordinal);
-            let open = opened(dir, damage.ordinal, &any_launch)?;
-            let (open, _) = open.ok_or_else(|| format!("{name} does not stand"))?;
-            damages.push((damage, open.session));
-        }
-        let Some(first) = damages.first().map(|(damage, _)| damage.ordinal) else {
-            let undamaged = |account| Self {
-                damages,
-                account: Some(account),
-                refused: None,
-            };
-            return Ok(account.map(undamaged));
+        let absent = |kind, ordinal| format!("{} does not stand", record_name(kind, ordinal));
+        let open = |ordinal| {
+            let open = opened(dir, ordinal, &any_launch)?.map(|(open, _)| open);
+            open.ok_or_else(|| absent("open", ordinal))
         };
-        let unlisted = |error: io::Error| format!("the open records: {:?}", error.kind());
-        let mut opens = ordinals(dir, "open").map_err(unlisted)?;
-        opens.retain(|ordinal| (first + 1..last).contains(ordinal));
-        opens.sort_unstable();
+        // The ordinals of the records of `kind` between two starts, in rising order.
+        let between = |kind, after: u64| {
+            let listed = ordinals(dir, kind);
+            let mut listed =
+                listed.map_err(|error| format!("the {kind} records: {:?}", error.kind()))?;
+            listed.retain(|ordinal| after < *ordinal && *ordinal < last);
+            listed.sort_unstable();
+            Ok::<_, String>(listed)
+        };
+        let mut damages: Vec<(Damage, _)> = Vec::new();
+        for ordinal in between("damage", 0)? {
+            let damage = recorded(dir, "damage", ordinal, base)?;
+            let damage = damage.ok_or_else(|| absent("damage", ordinal))?;
+            damages.push((damage, open(ordinal)?.session));
+        }
+        if damages.is_empty() && account.is_none() {
+            return Ok(None);
+        }
+        let first = damages.first().map_or(last, |(damage, _)| damage.ordinal);
         let mut refused = None;
-        for ordinal in opens {
-            let open = opened(dir, ordinal, &any_launch)?;
-            if open.is_some_and(|(open, _)| open.open == Opened::Refused) {
-                refused = Account::read(dir, base, ordinal)?;
-            }
+        for ordinal in between("open", first)? {
+            refused = match open(ordinal)?.open {
+                Opened::Refused => {
+                    let account = Account::read(dir, base, ordinal)?;
+                    account.filter(Account::accounts).or(refused)
+                }
+                Opened::Warm | Opened::Cold => None,
+            };
         }
         Ok(Some(Self {
             damages,
@@ -982,11 +913,11 @@ impl Behind {
 
     /// Why the cycle is no result: its start was given a kind of damage and none was made.
     pub(super) fn unmade(&self) -> Option<String> {
-        let given = self.account.as_ref().filter(|_| self.damages.is_empty());
-        let kind = given.map(|account| account.kind.word());
-        kind.map(|kind| {
-            format!("the start was given {kind}, and no damage record of the cycle stands")
-        })
+        let given = self.account.as_ref().filter(|_| self.damages.is_empty())?;
+        let word = given.kind.word();
+        Some(format!(
+            "the start was given {word}, and no damage record of the cycle stands"
+        ))
     }
 
     /// Whether a damage record names `key`, whose last ledger row stands under `session`, for a miss of that row:
@@ -1010,20 +941,15 @@ impl Behind {
         (ledger, missed): (&Ledger, &BTreeSet<u64>),
         result: &mut Value,
     ) -> Value {
-        let missed = (filled(ledger).into_iter()).filter(|(key, _)| missed.contains(key));
-        let lost: BTreeSet<u64> = missed.map(|(key, _)| key).collect();
-        let named = |key: &u64| {
-            let row = ledger.last(*key);
-            row.is_some_and(|row| self.names(*key, row.session))
-        };
-        let (named, unnamed): (Vec<u64>, Vec<u64>) = lost.into_iter().partition(named);
-        let account = match opening.open {
-            Opened::Warm | Opened::Refused => self.account.as_ref(),
-            Opened::Cold => self.refused.as_ref(),
-        };
-        let accounted = match opening.open {
-            Opened::Warm => unnamed.is_empty(),
-            Opened::Cold | Opened::Refused => account.is_some_and(Account::accounts),
+        let filled = |key: &u64| ledger.last(*key).filter(|row| row.op == Op::Fill);
+        let lost = missed.iter().copied().filter(|key| filled(key).is_some());
+        let named = |key: &u64| filled(key).is_some_and(|row| self.names(*key, row.session));
+        let (named, unnamed): (Vec<u64>, Vec<u64>) = lost.partition(named);
+        let covers = |account: &Option<Account>| account.as_ref().is_some_and(Account::accounts);
+        let (account, accounted) = match opening.open {
+            Opened::Warm => (&self.account, unnamed.is_empty()),
+            Opened::Refused => (&self.account, covers(&self.account)),
+            Opened::Cold => (&self.refused, covers(&self.refused)),
         };
         let code = result["reason_code"].as_str();
         let replaced = code.is_some_and(|code| ["check:3", "check:open"].contains(&code));
@@ -1036,14 +962,12 @@ impl Behind {
                 false => failed_as(result, UNACCOUNTED),
             }
         }
-        let records = self
-            .damages
-            .iter()
-            .map(|(damage, _)| json!({"ordinal": damage.ordinal, "kind": damage.kind.word()}));
+        let records =
+            |(damage, _): &(Damage, _)| json!({"ordinal": damage.ordinal, "kind": damage.kind});
         json!({
-            "records": records.collect::<Vec<_>>(),
+            "records": self.damages.iter().map(records).collect::<Vec<_>>(),
             "open": opening.open.word(),
-            "fallback": account.and_then(|account| account.fallback.as_deref()),
+            "fallback": account.as_ref().and_then(|account| account.fallback.as_deref()),
             "account": account,
             "named": named,
             "unnamed": unnamed,

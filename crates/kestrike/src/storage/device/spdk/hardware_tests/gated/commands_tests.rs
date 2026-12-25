@@ -2931,6 +2931,7 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
     );
 }
 
+#[derive(Default)]
 pub(super) struct Lingering {
     pub(super) ran: Vec<Vec<String>>,
     pub(super) stopped: Vec<String>,

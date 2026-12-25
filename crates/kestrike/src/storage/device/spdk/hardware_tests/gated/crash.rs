@@ -85,8 +85,9 @@
 //!   shares its session with another accepted open of the cycle: every row of that session binds the recovery.
 //! - DAMAGE-FIRST: a cycle with a damage record below the judged start, or whose judged start was given a kind of
 //!   damage, is judged by [`Behind::ruled`] in the place of the crash's rules. It is no result where no damage
-//!   record stands, where the judged start stands behind an interrupted one, and where a reuse record of the
-//!   cycle is not read; `check:1` and `check:2` stand ahead of these three as they do of the crash's.
+//!   record stands, where the judged start stands behind an interrupted one, where a record of the damage or a
+//!   reuse record of the cycle is not read, where the cycle has an event, and where an owner answered behind a
+//!   refused open; `check:1` and `check:2` stand ahead of these as they do of the crash's.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
@@ -118,7 +119,7 @@ use super::super::cell::measure::{clock_us, inside, marked, tagged};
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::pattern::Pattern;
-use super::super::cell::rules::{Opening, follows, unwritten};
+use super::super::cell::rules::{Event, Opening, follows, unwritten};
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
@@ -2515,41 +2516,45 @@ fn judged(
         named: std::cell::OnceCell::new(),
     };
     let met = changed(&held, &pattern, last);
-    if let Some(behind) = Behind::read(dir, base, last)? {
+    // A record of the damage that is refused is a refusal of the judgment as one of an interrupted start is.
+    let (behind, interruptions) = match Behind::read(dir, base, last) {
+        Ok(behind) => (behind, interruptions),
+        Err(why) => (None, Err(why)),
+    };
+    if let Some(behind) = behind {
         let (mut result, clock) = printed_verdict(&handed.name, printed)?;
         let mut report = reported(exercise, last, handed)?;
         if matches!(met, Ok(Carried::Hit)) {
             super::check::failed_as(&mut result, "check:1");
         }
-        let interrupted =
-            interruptions.map(|all| (!all.is_empty()).then(|| INTERRUPTED.to_owned()));
-        let unread = met.and(interrupted).unwrap_or_else(Some);
+        let unread = match met.and(interruptions) {
+            Ok(interrupted) if interrupted.is_empty() => None,
+            Ok(_) => Some("the rule on damage at rest judges no interrupted start".to_owned()),
+            Err(why) => Some(why),
+        };
+        // The standing check names its first failure alone, so a later rule of an event could stand behind the
+        // one that this rule replaces, and behind a refused open it compares no hit of an owner that answers.
+        let beyond = exercise.event != Event::Plain || (!accepted && reads.session.is_some());
+        let beyond =
+            beyond.then(|| "the rule on damage judges no event and no adopted owner".into());
         // A changed byte and a served invalidation are read from the check's own reads: they stand ahead of every
         // reason to withhold a result.
-        let withheld = behind
-            .unmade()
-            .or(unread)
-            .filter(|_| stood(&result).is_none());
+        let withheld = behind.unmade().or(unread).or(beyond);
+        let withheld = withheld.filter(|_| stood(&result).is_none());
         report["damage"] = behind.ruled(&opening, (ledger, missed), &mut result);
-        report["result"] = withheld
-            .as_ref()
-            .map_or_else(|| result.clone(), |_| Value::Null);
         report["no_result"] = withheld.clone().into();
-        let verdict = withheld.map_or(Ok((result, clock)), Err);
-        return Ok(Some((report, verdict)));
+        let verdict = withheld.map_or(Ok(result), Err);
+        report["result"] = verdict.clone().unwrap_or_default();
+        return Ok(Some((report, verdict.map(|result| (result, clock)))));
     }
     // The judged start stands behind no interrupted start.
     let lone = matches!(&interruptions, Ok(all) if all.is_empty());
-    let line_of = |tag: &str| {
-        let line = |line: &str| line.strip_prefix(tag)?.strip_prefix(' ').map(str::to_owned);
-        printed.lines().find_map(line)
-    };
     // The count of the carried misses that fail this verdict: those `changed` counts, where the standing check
     // printed a verdict that holds. A standing failure stays as it reads, and beside a hit with other bytes
     // the count is 0.
     let carried = match &met {
         Ok(Carried::Misses(unserved)) if *unserved > 0 => {
-            let result = line_of("RESULT");
+            let result = line_of(printed, "RESULT");
             let result =
                 result.and_then(|result| serde_json::from_str::<Value>(result.trim_end()).ok());
             let holds = result.is_some_and(|result| result["ok"].as_bool() == Some(true));
@@ -2651,9 +2656,11 @@ fn judged(
     Ok(Some((report, verdict.map(|result| (result, clock)))))
 }
 
-/// The refusal of a damage exercise's cycle that a kill interrupted: the rule at rest places no miss against an
-/// interrupted session's record.
-const INTERRUPTED: &str = "the rule on damage at rest judges no cycle with an interrupted start";
+/// The text of the line that `printed` holds under `tag`.
+fn line_of(printed: &str, tag: &str) -> Option<String> {
+    let line = |line: &str| line.strip_prefix(tag)?.strip_prefix(' ').map(str::to_owned);
+    printed.lines().find_map(line)
+}
 
 /// The `RESULT` object and the `CLOCK` text that the standing check printed.
 ///
@@ -2661,11 +2668,7 @@ const INTERRUPTED: &str = "the rule on damage at rest judges no cycle with an in
 ///
 /// An error for a line that is absent, and one that names the report `name` for a `RESULT` that is no JSON.
 fn printed_verdict(name: &str, printed: &str) -> Result<(Value, String), String> {
-    let line_of = |tag: &str| {
-        let line = |line: &str| line.strip_prefix(tag)?.strip_prefix(' ').map(str::to_owned);
-        printed.lines().find_map(line)
-    };
-    let lines = line_of("RESULT").zip(line_of("CLOCK"));
+    let lines = line_of(printed, "RESULT").zip(line_of(printed, "CLOCK"));
     let (result, clock) = lines.ok_or("the standing check printed no RESULT and CLOCK")?;
     let result = serde_json::from_str::<Value>(result.trim_end())
         .map_err(|error| format!("{name}: {error}"))?;
