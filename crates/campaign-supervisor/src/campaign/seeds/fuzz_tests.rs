@@ -870,6 +870,10 @@ fn the_last_sixteen_run_directories_stay() {
     assert_eq!(names(&runs), kept);
 }
 
+fn recovered(root: &Path) -> io::Result<()> {
+    super::recovered(&HeldDir::open(root)?)
+}
+
 fn twenty_runs(root: &Path, text: &str) {
     for number in 0..20 {
         let run = root.join("runs").join(number.to_string());
@@ -1006,6 +1010,32 @@ fn a_start_makes_and_removes_no_run_directory_in_a_root_that_took_the_root_s_pat
         let stores = reached.iter().filter(|step| **step == Step::Rename).count();
         assert_eq!(stores, 1 + usize::from(moment != moments[0]), "{moment}");
     }
+}
+
+#[test]
+fn a_start_recovers_the_corpus_of_the_root_it_claimed() {
+    let _processes = processes();
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let worker = worker(&case, "worker.sh", PASSING, COPYING);
+    let locked = claim(&plan.root).unwrap();
+    let (other, aside) = (case.root.join("other"), case.root.join("aside"));
+    for root in [&plan.root, &other] {
+        for name in ["corpus", "corpus.old", "corpus.new"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("entry"), name).unwrap();
+        }
+    }
+    let theirs = snapshot(&other);
+    std::fs::rename(&plan.root, &aside).unwrap();
+    std::fs::rename(&other, &plan.root).unwrap();
+    opened(&plan, &worker, PEN, &locked).unwrap();
+    assert_eq!(snapshot(&plan.root), theirs);
+    assert_eq!(names(&aside), ["corpus", "fuzz.json"]);
+    assert_eq!(
+        std::fs::read(aside.join("corpus/entry")).unwrap(),
+        b"corpus"
+    );
 }
 
 #[test]
