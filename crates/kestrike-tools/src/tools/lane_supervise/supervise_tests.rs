@@ -1704,11 +1704,11 @@ static LOST_THREAD: AtomicU32 = AtomicU32::new(0);
 static WAITID_REFUSED: AtomicBool = AtomicBool::new(false);
 
 fn lost_behind_its_fork(command: &mut Command) -> io::Result<Child> {
-    let child = crate::restart::exempt(|| command.spawn())?;
-    STARTED_BY_THE_LOST_THREAD.store(child.id(), Ordering::SeqCst);
     // SAFETY: `gettid` takes no operand and reads no memory of the caller.
     let thread = unsafe { libc::gettid() };
     LOST_THREAD.store(thread.unsigned_abs(), Ordering::SeqCst);
+    let child = crate::restart::exempt(|| command.spawn())?;
+    STARTED_BY_THE_LOST_THREAD.store(child.id(), Ordering::SeqCst);
     released();
     panic!("the case ends the starter thread behind its fork and ahead of its answer");
 }
@@ -2343,6 +2343,7 @@ fn lost(cut: bool) -> Lost {
     use crate::process_support::{Pinned, answering, continued, failure};
     RELEASED.store(false, Ordering::SeqCst);
     STARTED_BY_THE_LOST_THREAD.store(0, Ordering::SeqCst);
+    LOST_THREAD.store(0, Ordering::SeqCst);
     let interrupt = Interrupt::new();
     let lines = RefCell::new(Vec::new());
     let (membership, member) = (OnceCell::new(), OnceCell::<Pinned>::new());
@@ -2387,11 +2388,14 @@ fn lost(cut: bool) -> Lost {
             WAITID_REFUSED.store(false, Ordering::SeqCst);
             RELEASED.store(true, Ordering::SeqCst);
             let thread = LOST_THREAD.load(Ordering::SeqCst);
+            assert_ne!(thread, 0, "premise: the starter stored its thread ID");
             let task = format!("/proc/self/task/{thread}");
             let began = Instant::now();
             while Path::new(&task).exists() && began.elapsed() < HANG {
                 thread::sleep(Duration::from_millis(1));
             }
+            let gone = !Path::new(&task).exists();
+            assert!(gone, "premise: the starter's thread ended");
         }
         (Kernel::REAL.mark)(pipe)
     };
