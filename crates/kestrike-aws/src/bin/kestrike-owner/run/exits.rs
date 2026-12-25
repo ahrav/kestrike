@@ -36,7 +36,8 @@ pub(crate) const ENDS: [(End, u8, &str); 2] = [
     ),
 ];
 
-/// The words of `--ended`, each with the label it names: `none` for a first start, and the eight labels.
+/// The words of `--ended`, each with the label it names: `none` where the last end left no label, at a first
+/// start and behind an end by a signal, and the eight labels.
 pub(crate) const LABELS: [(&str, Option<Label>); 9] = [
     ("none", None),
     ("stopped", Some(Label::Stopped)),
