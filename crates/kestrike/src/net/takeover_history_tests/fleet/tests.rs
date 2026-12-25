@@ -241,6 +241,7 @@ fn the_digest_changes_with_every_part_of_a_report() {
                 actor: 6,
                 step: Step::Detach { shard, host },
                 verdict: Verdict::Wait(Reason::Settling),
+                sent: false,
             });
         }),
     ];
