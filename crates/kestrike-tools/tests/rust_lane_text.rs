@@ -1767,7 +1767,8 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// package with `-p`; the flags deny warnings and carry `lse` on
 /// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
-/// functions of the binary's lab cases in their file's order. The script's text holds the cfg's name once, in
+/// functions of the binary's lab cases and, behind them, of the cases of its word `run`, each file's in its
+/// order: a case of either file that the list lacks fails here. The script's text holds the cfg's name once, in
 /// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
 /// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and
 /// `the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds` holds it.
@@ -1846,12 +1847,20 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
         .as_str()
         .split_whitespace()
         .collect();
-    let cases = read("crates/kestrike-aws/src/bin/kestrike-owner/lab_tests.rs");
-    let declared: Vec<String> = find_all(&format!(r"(?m)^#\[test\]\nfn ({WORD}+)\("), &cases)
-        .into_iter()
-        .map(|case| format!("lab_tests::{case}"))
-        .collect();
-    assert!(!declared.is_empty(), "{cases}");
+    let owner = "crates/kestrike-aws/src/bin/kestrike-owner";
+    let declared: Vec<String> = [
+        ("lab_tests", "lab_tests.rs"),
+        ("run::tests", "run_tests.rs"),
+    ]
+    .into_iter()
+    .flat_map(|(module, file)| {
+        let cases = read(&format!("{owner}/{file}"));
+        let declared = find_all(&format!(r"(?m)^#\[test\]\nfn ({WORD}+)\("), &cases);
+        assert!(!declared.is_empty(), "{cases}");
+        let named = declared.iter().map(|case| format!("{module}::{case}"));
+        named.collect::<Vec<String>>()
+    })
+    .collect();
     assert_eq!(listed, declared);
     // Each entry of LAB_DOC_CASES names a source and the module path of an item of it, and requires as many
     // passing lines as that source holds `compile_fail` blocks.
