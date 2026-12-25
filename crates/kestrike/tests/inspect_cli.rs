@@ -310,6 +310,23 @@ fn a_report_that_standard_output_refuses_exits_2_and_names_the_write() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Command lines that only near the clock probe's word, which `main` sends to the image scan: the scan refuses
+/// each as an unknown argument. The cases of a diagnostic that cannot be written run each on their descriptors.
+const NEAR_MISSES: [(&str, &[&str]); 3] = [
+    (
+        "the probe's word behind another argument",
+        &["--range", "0:0", "clock-probe"],
+    ),
+    (
+        "the probe's word misspelled",
+        &["clock_probe", "--wait-ms", "0"],
+    ),
+    (
+        "the probe's word behind dashes",
+        &["--clock-probe", "--wait-ms", "0"],
+    ),
+];
+
 #[test]
 fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
     let dir = scratch("unwritable-output");
@@ -344,7 +361,7 @@ fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
             .expect("premise: /dev/full opens for writing")
     };
     let absent = dir.join("absent.img");
-    let refusals: [(&str, Vec<&OsStr>); 3] = [
+    let mut refusals: Vec<(&str, Vec<&OsStr>)> = vec![
         ("a usage error", vec!["--bogus".as_ref()]),
         (
             "an open error",
@@ -352,6 +369,8 @@ fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
         ),
         ("a sizing error", vec!["--image".as_ref(), dir.as_os_str()]),
     ];
+    refusals
+        .extend(NEAR_MISSES.map(|(name, words)| (name, words.iter().map(OsStr::new).collect())));
     for (name, args) in refusals {
         let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
             .env_clear()
@@ -444,6 +463,17 @@ fn a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal() {
     let refused = limited("ulimit -f 0; exec \"$@\" 2>>report", &words[..1], unused);
     assert_eq!(status(&refused), Some(2), "{refused:?}");
     assert_eq!(fs::read(&report).unwrap(), b"");
+    for (name, near) in NEAR_MISSES {
+        let words: Vec<&OsStr> = words[..1]
+            .iter()
+            .copied()
+            .chain(near.iter().map(OsStr::new))
+            .collect();
+        let unused = fs::File::open(&report).unwrap();
+        let refused = limited("ulimit -f 0; exec \"$@\" 2>>report", &words, unused);
+        assert_eq!(status(&refused), Some(2), "{name}: {refused:?}");
+        assert_eq!(fs::read(&report).unwrap(), b"", "{name}");
+    }
     assert_eq!(fs::read(&image).unwrap(), golden());
     let _ = fs::remove_dir_all(&dir);
 }
