@@ -200,7 +200,7 @@ fn a_record_of_a_later_generation_than_its_shard_s_mark_adopts_no_checkpoint() {
     let observed = watermark.observe(Key::Shard(shard), (Version::FIRST, (5, 0)));
     assert_eq!(observed, Ok(true));
     let mut seen = Vec::new();
-    for generation in [6, 5] {
+    for generation in [6, 5, 6] {
         watermark.adopt_checkpoint(&record(generation));
         let adopted = watermark.marks[&Entry::Shard(shard)].adopted;
         let loaded = Watermark::decode(&watermark.encode().unwrap());
@@ -209,9 +209,9 @@ fn a_record_of_a_later_generation_than_its_shard_s_mark_adopts_no_checkpoint() {
     let at_the_mark = Some((ShardGeneration::new(5).unwrap(), named));
     assert_eq!(
         seen,
-        [(None, true), (at_the_mark, true)],
+        [(None, true), (at_the_mark, true), (at_the_mark, true)],
         "(the adopted checkpoint, the encoding decodes to the watermark): a record one generation above the \
-         mark, then one at the mark's generation"
+         mark, then one at the mark's generation, then one above the mark again, which leaves the adoption"
     );
 }
 
