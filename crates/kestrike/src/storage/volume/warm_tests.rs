@@ -2576,7 +2576,7 @@ fn a_refused_clock_opens_absent_pairs_and_refuses_each_place_of_a_present_pair()
     use super::super::super::recovery::checkpoint::{Damage, UnitDamage};
     type Build = fn(&Storage<TestPlatform>, Vec<CaptureEntry>) -> SlotLoad;
     type Case = (&'static str, &'static [bool], Build, (bool, bool));
-    let cases: [Case; 8] = [
+    let cases: [Case; 9] = [
         ("every pair absent", &[true, true], handed, (false, false)),
         (
             "a failed counts unit among whole data units",
@@ -2632,6 +2632,22 @@ fn a_refused_clock_opens_absent_pairs_and_refuses_each_place_of_a_present_pair()
                 load.damage = Some(Damage {
                     first: UnitDamage::Chunk { unit: 2 },
                     failed: vec![2],
+                    unread: Vec::new(),
+                    other: false,
+                });
+                load
+            },
+            (true, false),
+        ),
+        (
+            "a failed counts unit and a failed data unit among whole entries",
+            &[true, true],
+            |storage, entries| {
+                let mut load = handed(storage, entries);
+                load.slot_found = 2;
+                load.damage = Some(Damage {
+                    first: UnitDamage::Chunk { unit: 0 },
+                    failed: vec![0, 2],
                     unread: Vec::new(),
                     other: false,
                 });

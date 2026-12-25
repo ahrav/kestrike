@@ -843,7 +843,7 @@ fn a_second_displaced_host_is_detached_and_marked_after_the_nomination_lapses() 
 fn behind_the_owner_s_mark_a_named_spare_lets_the_second_mark_then_the_takeover_then_the_flip_land()
 {
     use super::replace::{FLIP_TICKS, flipped, lost_zone, named};
-    crate::failover::loss::MARK_WRITER.set(false);
+    let _writer_held = crate::failover::loss::WriterHeld::set();
     let (mut cell, lost) = lost_zone();
     let owner = cell.shard(1).owner;
     let standby = cell.shard(1).standby.unwrap();
@@ -1008,7 +1008,8 @@ fn a_draining_third_host_ends_as_reclaim_while_a_named_spare_defers_the_fence_s_
 }
 
 #[test]
-fn a_stuck_host_with_no_instance_to_bind_alarms_binding_alone_while_no_standby_starts_the_fence() {
+fn a_stuck_host_with_no_instance_to_bind_alarms_binding_and_fence_while_no_standby_starts_the_fence()
+ {
     let (mut cell, owner) = fenced_cell();
     let standby = cell.shard(1).standby.unwrap();
     let third = free_host(&cell, &[]);
@@ -1026,13 +1027,17 @@ fn a_stuck_host_with_no_instance_to_bind_alarms_binding_alone_while_no_standby_s
     end(&cell, owner);
     planted(&cell, third, EventKind::Attach, None);
     planted(&cell, fourth, EventKind::Ended, Some(third));
-    let until = cell.now_us + 3 * cell.bounds.fence_us();
+    let from = cell.now_us;
+    let until = from + 3 * cell.bounds.fence_us();
     let seen = run(&mut cell, None, TICKS, |cell| cell.now_us > until);
     assert_eq!(cell.shard(1).standby, Some(standby));
     assert!(cell.volume(1).enrolled(standby).is_none());
     let binding = first_at(&seen, alarmed(third, Reason::Binding)).expect("the Binding alarm");
+    let fence = first_at(&seen, alarmed(third, Reason::Fence)).expect("the Fence alarm");
+    let bound = from + cell.bounds.fence_us();
+    let tick_us = cell.bounds.config().tick_us;
+    assert!(fence + tick_us >= bound && fence <= bound + 3 * tick_us);
     assert!(until > binding + cell.bounds.fence_us());
-    assert_eq!(first_at(&seen, alarmed(third, Reason::Fence)), None);
 }
 
 #[test]
@@ -1132,7 +1137,8 @@ fn an_attach_that_would_take_the_row_of_an_owed_mark_is_refused_until_every_disp
         let before = cell.volume(1);
         assert!(!before.fenced(third), "{row}");
         let bounds = *cell.bounds.bounds();
-        let open = Attach::reserving(&before, owner, fresh, &bounds) == Attach::Open;
+        let candidate = (fresh, Some(instance(fresh.get())));
+        let open = Attach::reserving(&before, &cell.shard(1), candidate, &bounds) == Attach::Open;
         assert_eq!(open, free > 3, "{row}");
         let peers = cell.fixture.directory().peers();
         let listing = cell.listed(1);
@@ -1152,6 +1158,127 @@ fn an_attach_that_would_take_the_row_of_an_owed_mark_is_refused_until_every_disp
         run(&mut cell, Some(standby), TICKS, both);
         assert!(both(&cell), "{row}: no marks within {TICKS} ticks");
         cell.clean();
+    }
+}
+
+#[test]
+fn a_new_attach_is_admitted_exactly_where_each_owed_mark_keeps_a_row_behind_it() {
+    use super::actuate::reconciler_client;
+    use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
+    use crate::failover::records::VolumeRecord;
+    use crate::failover::standbys::{Attach, Population, Refusal};
+    #[derive(Clone, Copy)]
+    enum Row {
+        StandbyHasItsOwn,
+        GoneOn(fn(Host, Host) -> Host),
+        MarkedBefore,
+    }
+    let rows = [
+        (
+            "the named standby alone has a gone entry of its own",
+            Row::StandbyHasItsOwn,
+            14,
+            false,
+        ),
+        (
+            "a gone entry on the marked owner's instance",
+            Row::GoneOn(|owner, _| owner),
+            15,
+            true,
+        ),
+        (
+            "a gone entry on the attaching host's instance",
+            Row::GoneOn(|_, fresh| fresh),
+            15,
+            false,
+        ),
+        (
+            "the attaching host's own gone entry behind its mark",
+            Row::MarkedBefore,
+            15,
+            false,
+        ),
+    ];
+    for (name, row, len, admitted) in rows {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let third = free_host(&cell, &[]);
+        let fresh = free_host(&cell, &[third]);
+        let entry = |held: &mut VolumeRecord, kind: EventKind, host: Host, bound: Option<Host>| {
+            let seq = held.push(kind, host, ERA).unwrap();
+            let bound = bound.map(|bound| instance(bound.get()));
+            held.events.last_mut().unwrap().instance = bound;
+            seq
+        };
+        if !matches!(row, Row::StandbyHasItsOwn) {
+            attach(&mut cell, third);
+            end(&cell, third);
+        }
+        end(&cell, owner);
+        plant_volume(&cell, 1, |held| {
+            let own = held.events.iter_mut().find(|entry| entry.host == owner);
+            own.unwrap().instance = Some(instance(owner.get()));
+            match row {
+                Row::StandbyHasItsOwn => {
+                    let older = held.events.iter_mut().find(|entry| entry.host == standby);
+                    older.unwrap().instance = None;
+                    entry(held, EventKind::Gone, standby, Some(standby));
+                    let seq = entry(held, EventKind::Attach, standby, Some(standby));
+                    let pair = held.pairs.iter_mut().find(|pair| pair.host == standby);
+                    pair.unwrap().attach = seq;
+                }
+                Row::GoneOn(_) | Row::MarkedBefore => {
+                    held.events.retain(|entry| entry.host != standby);
+                    held.pairs.retain(|pair| pair.host != standby);
+                    entry(held, EventKind::Detach, owner, None);
+                }
+            }
+            match row {
+                Row::StandbyHasItsOwn => {}
+                Row::GoneOn(host) => {
+                    let gone = crate::failover::sim::host(78);
+                    entry(held, EventKind::Gone, gone, Some(host(owner, fresh)));
+                }
+                Row::MarkedBefore => {
+                    entry(held, EventKind::Gone, fresh, Some(fresh));
+                    entry(held, EventKind::Detach, fresh, None);
+                }
+            }
+        });
+        fill_to(&cell, crate::failover::sim::host(77), len);
+        let before = cell.volume(1);
+        let bounds = *cell.bounds.bounds();
+        let candidate = (fresh, Some(instance(fresh.get())));
+        let planned = Attach::reserving(&before, &cell.shard(1), candidate, &bounds);
+        assert_eq!(planned == Attach::Open, admitted, "{name}: the plan");
+        let peers = cell.fixture.directory().peers();
+        let binding = Binding {
+            instance: instance(fresh.get()),
+            unbound: &peers,
+            listing: Some(&[]),
+        };
+        let gate = StandbyGate::qualified();
+        let mut steps = Reconciler::new(reconciler_client(cell.store()));
+        let active = cell.shard(1).active;
+        if matches!(row, Row::MarkedBefore) {
+            let reserved = steps.reserve(
+                &gate,
+                &Population { cap: 8 },
+                &bounds,
+                super::observe::ZONE,
+                shard(1),
+                Target::of(&cell.shard(1)),
+                &crate::failover::standbys::tests::roomy(fresh),
+                |_| None,
+                |_| true,
+            );
+            let closed = Err(ReconcileError::Population(Refusal::Closed));
+            assert_eq!(reserved, closed, "{name}: the reservation");
+        }
+        let recorded = steps.record_standby(&gate, shard(1), active, fresh, ERA, &bounds, &binding);
+        let refused = (!admitted).then_some(ReconcileError::Conflict);
+        assert_eq!(recorded.err(), refused, "{name}");
+        assert_eq!(cell.volume(1) == before, !admitted, "{name}");
     }
 }
 
@@ -1250,9 +1377,14 @@ fn a_former_owner_that_a_transfer_left_ended_and_unmarked_holds_the_next_takeove
     let done = take_over(&cell, &table, (c, c_pair), &local).expect("C's takeover");
     assert_eq!((cell.shard(1).owner, holders(&table)), (c, vec![c_pair]));
     assert!(invalidate(&cell, done), "C's INVALIDATE is acknowledged");
+    table.borrow_mut().rtype = 0;
+    assert!(
+        lands(&cell, &table.borrow(), volume, (c, c_pair)),
+        "no reservation refuses an attached host"
+    );
     assert!(
         !lands(&cell, &table.borrow(), volume, (a, a_pair)),
-        "A's medium command lands"
+        "A's medium command lands with no reservation held"
     );
     cell.clean();
 }
