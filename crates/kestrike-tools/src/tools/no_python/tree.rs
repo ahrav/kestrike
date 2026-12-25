@@ -1089,18 +1089,20 @@ mod tests {
     use std::io::{self, Cursor};
     use std::os::unix::process::ExitStatusExt;
     use std::process::ExitStatus;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::{Stoppable, Tree, entries, reply, stopped};
 
     struct Scripted {
         statuses: Vec<io::Result<Option<ExitStatus>>>,
+        asked: usize,
         signal: Option<io::Error>,
         signals: usize,
     }
 
     impl Stoppable for Scripted {
         fn status(&mut self) -> io::Result<Option<ExitStatus>> {
+            self.asked += 1;
             match self.statuses.len() {
                 0 => Ok(None),
                 _ => self.statuses.remove(0),
@@ -1116,6 +1118,7 @@ mod tests {
     fn scripted(statuses: Vec<io::Result<Option<ExitStatus>>>) -> Scripted {
         Scripted {
             statuses,
+            asked: 0,
             signal: None,
             signals: 0,
         }
@@ -1144,21 +1147,26 @@ mod tests {
         assert_eq!(child.signals, 1);
     }
 
+    /// A kill that fails is reported at once: the child is asked for its status once and
+    /// sent one signal, and no more. A `stopped` that waits out the grace behind a failed
+    /// kill asks the child again. A child that stays is reported at the grace: the pauses of
+    /// the poll are 1, 2, 4, 8, 16 and 20 milliseconds, 51 together, so a poll that ends at
+    /// a grace of 50 asks at most seven times behind the kill, eight with the first, however
+    /// late the thread runs. A `stopped` that polls on behind the grace asks more often.
+    /// The counts are the scripted child's own, and no clock of the case bounds the run.
     #[test]
     fn a_kill_that_fails_or_a_child_that_stays_is_reported_within_the_grace() {
         let mut child = scripted(vec![Ok(None)]);
         child.signal = Some(io::Error::from_raw_os_error(1));
-        let began = Instant::now();
         let note = stopped(&mut child, GRACE).expect("the failed kill is reported");
         assert!(note.starts_with("Git cannot be killed: "), "{note}");
-        assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
+        assert_eq!((child.asked, child.signals), (1, 1));
         let mut child = scripted(Vec::new());
-        let began = Instant::now();
         let note = stopped(&mut child, GRACE);
         let sentence = "Git did not exit within 0.05 seconds of its kill";
         assert_eq!(note.as_deref(), Some(sentence));
         assert_eq!(child.signals, 1);
-        assert!(began.elapsed() < GRACE * 20, "{:?}", began.elapsed());
+        assert!((2..=8).contains(&child.asked), "{}", child.asked);
         let mut child = scripted(vec![Ok(None), Ok(None), Ok(Some(ExitStatus::from_raw(9)))]);
         assert_eq!(stopped(&mut child, GRACE), None);
     }
