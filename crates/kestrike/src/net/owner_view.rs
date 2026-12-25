@@ -34,7 +34,8 @@ pub(super) struct OwnerView {
     /// grants it to no other tenure.
     fresh: Option<(ShardGeneration, u32, Host)>,
     /// `retired` becomes true when the own volume's record reaches `VolumeState::Retired` or a later shard record
-    /// names another active volume.
+    /// names another active volume. `retired` also becomes true when the shard read returns `None` and the
+    /// own-volume record names a shard other than `session.shard()`.
     retired: bool,
     /// The state of the own volume's last read record, and whether that record lists a pair of the local host.
     own_read: Option<(VolumeState, bool)>,
