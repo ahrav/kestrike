@@ -1,6 +1,6 @@
 //! The three calls a holder of a process descriptor makes through it: a signal, a wait and a poll. The binder's
-//! tool runner (`tool`) and the supervisor's shell (`supervise`) are the two holders, and each reads its
-//! child's exit and signals it through these functions.
+//! tool runner (`tool`) is the holder: it polls, waits for and signals its child through these functions, and
+//! its signal by process ID stays its own.
 //!
 //! Invariants owned by this module:
 //!
