@@ -247,10 +247,12 @@ const OPTIONS: [Opt; 5] = [
 /// empty. It then judges the receipts with [`judge_profile`] under that revision. Where that judgment
 /// leaves no reason, `judge` reads the files of each role's run beside its receipt, in the order of
 /// the receipt paths, and the first defect of each receipt is a reason: a case's standard output or
-/// standard error transcript that does not open as a regular file in the receipt's own directory, and
-/// an observer's log `../observer/<episode>.jsonl` from that directory that cannot be read, holds no
-/// exit event of the case, or holds one whose `status` is not the receipt's `exit`. A profile that the
-/// receipts' own values leave uncredited keeps the reasons of [`judge_profile`] alone.
+/// standard error transcript that does not open as a regular file in the receipt's own directory; an
+/// `episode` that is no log's name by [`is_episode_name`](crate::hardware_lane::is_episode_name),
+/// for which no log is opened; and an observer's log `../observer/<episode>.jsonl` from that
+/// directory that cannot be read, holds no exit event of the case, or holds one whose `status` is not
+/// the recorded case's `exit`. A profile that the receipts' own values leave uncredited keeps the
+/// reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
 /// `<profile>: credited on platform row <row>` and 0, with the platform row the first receipt's

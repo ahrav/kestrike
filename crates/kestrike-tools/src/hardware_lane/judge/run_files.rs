@@ -2,19 +2,27 @@
 //! credit: the two transcripts of each recorded case, and the case's exit event in the observer's
 //! log of the receipt's episode.
 //!
-//! The lane makes a role's run directory directly under its artifacts directory and writes the
-//! receipt and each case's transcripts there. A sweep hands every role one artifacts directory and,
-//! where none is named, the observer directory `observer` under it. The log of a receipt's episode
-//! is therefore `observer/<episode>.jsonl` in the directory that holds the receipt's own directory.
-//! Every read starts from the receipt's path. The section's `artifacts` is relative to the role's
-//! working directory, which a judge started elsewhere does not share, and is not read.
+//! The lane makes a role's run directory under its artifacts directory, directly under it where the
+//! run's id holds no path separator, and writes the receipt and each case's transcripts there. A
+//! sweep hands every role one artifacts directory and, where none is named, the observer directory
+//! `observer` under it. The log of a receipt's episode is then `observer/<episode>.jsonl` in the
+//! directory that holds the receipt's own directory. Every read starts from the path the receipt is
+//! read by, whose parent is the receipt's own directory. The section's `artifacts` is relative to
+//! the role's working directory, which a judge started elsewhere does not share, and is not read.
 //!
-//! A receipt of a role that ran with no observer directory, or with one named elsewhere, has no
-//! exit event at that place, and a receipt that stands away from its run directory has no
-//! transcript beside it: each has a defect. A transcript is opened and not read, so a case's
-//! summary and witnesses are not counted again from it. The log is read with no lock, behind the
-//! run: a judge started while a role still appends can read a part of a line, which is a log that
-//! cannot be read.
+//! The reads hold a receipt to what resolves at those places and to nothing more. A receipt of a
+//! role that ran with no observer directory, or with one named elsewhere, or whose run directory
+//! stands deeper than directly under the artifacts directory, as a run id that holds a separator
+//! puts it, has no exit event at that place; a receipt read by a path whose directory lacks a
+//! transcript's name has no transcript beside it: each has a defect. The reads do not show that the
+//! files they find came from the receipt's run, so the caller trusts both directories. Every exit
+//! event of a case under the receipt's episode, profile and role must carry the case's `exit`: a
+//! role started twice under one episode, which a sweep refuses and the lane's `run` does not,
+//! leaves both runs' events in the log, and each run's receipt has a defect where the other run
+//! ended the case with another status, while a second event of the same status keeps the credit.
+//! A transcript is opened and not read, so a case's summary and witnesses are not counted again
+//! from it. Each open follows links. The log is read with no lock, behind the run: a judge started
+//! while a role still appends can read a part of a line, which is a log that cannot be read.
 
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
@@ -49,7 +57,8 @@ struct Exits {
 /// is the path the receipt was read by, and its own directory is that path's parent, the working
 /// directory for a bare file name.
 ///
-/// The recorded cases are read in the receipt's order, and for each one, in this order:
+/// The log is read once for a receipt, ahead of its cases. The recorded cases are then judged in the
+/// receipt's order, and the list below orders the defects of one case:
 ///
 /// 1. The standard output transcript `<stem>.stdout` and the standard error transcript
 ///    `<stem>.stderr` in the receipt's own directory, with the stem [`artifact_name`] gives the
