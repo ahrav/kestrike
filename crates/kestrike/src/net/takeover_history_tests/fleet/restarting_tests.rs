@@ -3992,15 +3992,16 @@ fn each_takeover_clause_fails_alone_and_each_takeover_witness_reads_unreached_wi
 #[test]
 #[ignore = "a drawn root of the held restart after an unknown bump reply; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_s_attempt() {
-    use super::cycles::{Kind, Kinds};
+    use super::cycles::{FIRST_ROUND, Kind, Kinds, SPAN_ROUNDS};
+    use crate::failover::report::{RecoveryKind, RecoveryNext, RecoveryOutcome};
     let config = Config {
         drawn: Kinds::ELEVEN.with(Kind::RestartUnknown),
         ..Config::large(6)
     };
-    let shard_6 = |report: &Report| {
+    let shard_of = |report: &Report, id: u32| {
         let mut shards = report.shards.iter();
-        let shard = shards.find(|shard| shard.placement.shard.get() == 6);
-        shard.expect("shard 6").clone()
+        let shard = shards.find(|shard| shard.placement.shard.get() == id);
+        shard.unwrap_or_else(|| panic!("shard {id}")).clone()
     };
     let tenures = |shard: &ShardReport| -> Vec<(u64, u64)> {
         let activated = shard.activated.iter();
@@ -4031,7 +4032,7 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
         "{}",
         report.summary()
     );
-    let shard = shard_6(&report);
+    let shard = shard_of(&report, 6);
     assert!(
         shard.blockers.iter().any(|blocker| blocker == "Bump"),
         "{:?}",
@@ -4068,10 +4069,51 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
         "{}",
         planted.summary()
     );
-    let shard = shard_6(&planted);
+    let shard = shard_of(&planted, 6);
     assert_eq!(shard.blockers, ["Bump"]);
     assert_eq!(tenures(&shard), [(10, 1003)]);
     assert_eq!(shard.attempts, 6);
+    // The draw's second such restart is H1001's, member 0, in round 13. H1001's report starts one held entry of shard
+    // 3, in that round's span, with the recovery of a restart whose bump refused as a hold under the store class of an
+    // unknown reply.
+    assert_eq!(planted.cycles.kinds[12], (Kind::RestartUnknown, 0));
+    let unknown = (
+        Some(RecoveryKind::Restart),
+        Some(RecoveryOutcome::Refused),
+        Some(RecoveryCheck::Bump),
+        Some(RecoveryNext::Hold),
+        Some(StoreClass::Unknown),
+    );
+    let held: Vec<_> = (planted.hosts.held.iter().zip(&planted.hosts.held_recovery))
+        .filter(|((_, host, shard), _)| (*host, *shard) == (1001, 3))
+        .map(|(&(round, ..), recovery)| {
+            (round.saturating_sub(FIRST_ROUND) / SPAN_ROUNDS, *recovery)
+        })
+        .collect();
+    assert_eq!(held, [(12, unknown)]);
+    // The bump committed, and the plant leaves shard 3 on its boot tenure alone, at the bumped attempt 6, as it leaves
+    // shard 6: each logged takeover period of shard 3 is H1004's, its standby's, names the record ahead of the bump, at
+    // attempt 5, reads the bumped record and ends `Stopped` with no write and no command.
+    let shard = shard_of(&planted, 3);
+    assert_eq!(shard.blockers, ["Bump"]);
+    assert_eq!(tenures(&shard), [(10, 1001)]);
+    assert_eq!(shard.attempts, 6);
+    assert_eq!(shard.standby.get(), 1004);
+    let periods: BTreeSet<_> = (planted.hosts.takeovers.iter())
+        .filter(|period| period.shard == 3)
+        .map(|period| {
+            let consumed = period.consumed.expect("the period's own row");
+            let named = consumed.nomination.3.attempts;
+            let read = consumed.read.map(|read| read.attempts);
+            let ended = (period.refused.as_deref(), &period.commands[..]);
+            (period.host, ended, named, read, consumed.wrote.is_some())
+        })
+        .collect();
+    let stopped = (Some("Stopped"), &[][..]);
+    assert_eq!(
+        periods,
+        BTreeSet::from([(1004, stopped, 5, Some(6), false)])
+    );
     println!("fleet: scheduled unknown-bump standby-takeover root 6: pass");
 }
 
