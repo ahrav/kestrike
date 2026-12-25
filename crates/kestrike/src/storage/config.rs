@@ -581,17 +581,17 @@ impl ValidatedConfig {
         super::extent::empty_placeable(self.geometry.payload_units(), self.largest.units(0))
     }
 
-    /// The most placeable units of a volume that holds `residents` objects of `c` units each, `c` the units of
-    /// the largest object's first extent: `f(P - residents × c)`, with `P` the payload units and `f` the count of
-    /// [`placeable_ceiling`](Self::placeable_ceiling). The free units of such a volume are at most
-    /// `P - residents × c`, and `f` of the free units bounds the placeable units in every allocation state. A
-    /// `low_units` above this count has maintenance evict while that many such objects are resident.
+    /// The most placeable units of a volume that holds one object of `c` units, `c` the units of the largest
+    /// object's first extent: `f(P - c)`, with `P` the payload units and `f` the count of
+    /// [`placeable_ceiling`](Self::placeable_ceiling). The free units of such a volume are at most `P - c`, and
+    /// `f` of the free units bounds the placeable units in every allocation state: one free run attains the
+    /// bound, and separate free runs each lose a remainder of their own. Under a `low_units` above this count
+    /// a volume that holds such an object reads short of units while no eviction is in flight.
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     #[inline]
-    pub fn placeable_beside(&self, residents: u64) -> u64 {
+    pub fn placeable_beside_largest(&self) -> u64 {
         let charge = self.largest.units(0);
-        let held = residents.saturating_mul(charge);
-        let free = self.geometry.payload_units().saturating_sub(held);
+        let free = self.geometry.payload_units().saturating_sub(charge);
         super::extent::empty_placeable(free, charge)
     }
 

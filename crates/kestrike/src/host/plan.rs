@@ -35,9 +35,9 @@
 //!   plan adds the arithmetic that joins them, each step checked, and restates no range. The
 //!   low-unit mark is the structural floor the storage states for the plan's PUT cap
 //!   ([`ValidatedConfig::structural_floor`]), the units placeable beside a resident object are the storage's
-//!   count ([`ValidatedConfig::placeable_beside`]), and the maintenance work is the storage's own minimum. The
-//!   reservation command count is held by the comparison the attach itself calls, over the attach shape's
-//!   shares and depth. The storage driver's largest command is a constant with no constructor ahead of the
+//!   count ([`ValidatedConfig::placeable_beside_largest`]), and the maintenance work is the storage's own
+//!   minimum. The reservation command count is held by the comparison the attach itself calls, over the attach
+//!   shape's shares and depth. The storage driver's largest command is a constant with no constructor ahead of the
 //!   device, and the plan holds the reservation report to that constant by its name. What has no body ahead of
 //!   the attach stays where it is judged: the endpoint's start judges its PUT shares against the attached
 //!   volume's write share, and the attach refuses an empty recovery CPU set, which [`recovery_cpus`] never
@@ -528,8 +528,8 @@ fn owner(endpoint: u32) -> OwnerConfig {
 /// Behind the floor the sizing must keep one object at rest. Headroom counts the whole charges of `c` units in
 /// each free run, `c` the units of the largest object's first extent, which is the largest object this storage
 /// places. With one such object resident the placeable units are at most the storage's count for it
-/// ([`ValidatedConfig::placeable_beside`]), and where that count lies under the mark maintenance evicts the
-/// object once its lease ends, so the volume keeps nothing of that size.
+/// ([`ValidatedConfig::placeable_beside_largest`]), and where that count lies under the mark maintenance evicts
+/// the object once its lease ends, so the volume keeps nothing of that size.
 ///
 /// # Errors
 ///
@@ -560,7 +560,7 @@ fn watermarked(
         .map_err(refused)?;
     config.volume.maintenance = Some(marks(floor));
     let validated = config.validate().map_err(refused)?;
-    let beside = validated.placeable_beside(1);
+    let beside = validated.placeable_beside_largest();
     if beside < floor {
         return Err(format!(
             "the sizing keeps no object of the largest size its storage places at rest: beside one such object \
