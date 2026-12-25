@@ -1837,7 +1837,8 @@ fn a_shard_the_volume_record_does_not_name_starts_no_stuck_clock_on_the_named_sh
 /// instance. Shard 2's record names the candidate in no role and shard 2's census slot stands on another host.
 /// Two hosts that no slot and no record names then take an entry of volume 1 as well, and the second one's is
 /// ended, `change` alters the records and the census, and volume 1's record takes shard 2's name: the volume
-/// shard 1's record names active is one that another shard's record names, and the survey reads both shards.
+/// that shard 1's record names active is one whose own record names shard 2, while shard 2's record stays on
+/// volume 2 unless `change` moves it, and the survey reads both shards.
 /// Returns the cell, the candidate, and those two hosts, the one with the live entry first.
 fn candidate_under_another_shard_s_name(
     change: impl FnOnce(&Cell, Host),
@@ -1976,6 +1977,39 @@ fn a_shard_ends_detaches_and_releases_its_own_candidate_s_entry_on_a_volume_whos
     assert_eq!(entry, marked.map(|seq| (seq, EventKind::Gone)));
     assert_eq!(cell.volume(1).shard, Some(shard(2)), "the name stands");
     cell.clean();
+}
+
+/// The exit stands where both shard records name the volume active: the scene above with the other shard's
+/// record moved onto volume 1 before the name lands, so the volume that shard 1's record names active is the
+/// one that shard 2's record names active and that names shard 2. Shard 2's record names the candidate in no
+/// role and shard 2's slot stands on another host, so the candidate's entry is still shard 1's own to end: shard
+/// 1's steps end it at the first survey, request its detach once and mark it gone. The steps are told by their
+/// shard, since shard 2's plan holds steps on the entries of the volume as well.
+#[test]
+fn the_exit_stands_where_the_other_shard_s_record_names_the_volume_active_as_well() {
+    let both = |cell: &Cell, _: Host| plant_shard(cell, 2, |record| record.active = volume(1));
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(both);
+    assert_eq!(
+        [1, 2].map(|number| cell.shard(number).active),
+        [volume(1); 2]
+    );
+    let named_us = cell.now_us;
+    let seen = run(&mut cell, 200, |cell| gone(cell, 1, candidate));
+    assert!(gone(&cell, 1, candidate));
+    let own = |(_, outcome): &&(u64, Outcome)| {
+        outcome.step.shard() == shard(1) && host_of(&outcome.step) == Some(candidate)
+    };
+    let reclaimed: Vec<(u64, Reclaim)> = (seen.iter().filter(own))
+        .filter_map(|(at, outcome)| Some((*at, outcome.reclaim?)))
+        .collect();
+    assert_eq!(
+        kinds(&reclaimed),
+        [Reclaim::Ended, Reclaim::DetachRequested, Reclaim::Gone],
+        "shard 1's steps on the candidate's entry: {:?}",
+        entry_steps(&seen, candidate)
+    );
+    assert_eq!(reclaimed[0].0, named_us, "the end at the first survey");
+    assert_eq!(detach_requests(&cell, 1, candidate), 1);
 }
 
 /// The exit keeps the shard's census slot. The scene is the one above with the shard record's attempt count
