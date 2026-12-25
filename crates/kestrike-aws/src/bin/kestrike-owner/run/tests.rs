@@ -501,9 +501,12 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
 /// assignment's read, which ends it with status 1, and no entry of the two directories changes. The CPU is
 /// the one the run's sample names as the owner's: the case gives a run a sample of the highest CPU its thread
 /// is permitted beside a recovery set that leaves that CPU out, on a thread it first bound to the lowest, and
-/// that thread is left permitted the highest alone. A start that binds no thread, one that makes its handoffs
-/// behind the bind, and one that binds its thread to the CPU it runs on or to any other CPU of the recovery
-/// set each fail it.
+/// that thread is left permitted the highest alone. On the same thread a run whose sample failed, and one
+/// whose handoffs cannot be made, each end with status 1 and one line on the stream of a run that ends ahead
+/// of its handoffs, and leave the thread on the lowest CPU: no bind stands ahead of either. A start that
+/// binds no thread, one that makes its handoffs behind the bind, one that binds its thread to the CPU it
+/// runs on or to any other CPU of the recovery set, and one that ends a failed sample as a refusal each
+/// fail it.
 #[test]
 fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     let _locks = locking();
@@ -531,28 +534,46 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     let (lowest, highest) = (cpus(&ahead)[0], cpus(&ahead)[ahead.len() - 1]);
     let mut recovery = ahead;
     recovery.remove(highest);
-    let given = || {
+    let given = |sample: Result<(CpuSet, u32), String>, made: bool| {
         let one = CpuSet::from_cpus(&[lowest]).expect("a CPU of the mask");
         one.apply_current().expect("the bind to the lowest CPU");
         let (host, mut direct) = (Host::system(), Vec::new());
         let (out, err) = (Kept::default(), Kept::default());
-        let handoffs = || patient(out.clone(), err.clone());
+        let handoffs = || match made {
+            true => patient(out.clone(), err.clone()),
+            false => Err(io::Error::other("no thread starts")),
+        };
         let start = Start {
             host: &host,
             identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
             metadata: &Unread,
-            cpus: &|| Ok((recovery, highest as u32)),
+            cpus: &|| sample.clone(),
             err: &mut direct,
             lines: &handoffs,
         };
         let status = start.run(&words(&line(&config, "1", "none")));
         let behind = CpuSet::current().expect("the thread's affinity mask");
-        (status, err.text(), cpus(&behind))
+        let direct = String::from_utf8(direct).expect("the lines are text");
+        (status, format!("{direct}{}", err.text()), cpus(&behind))
     };
-    let (status, lines, behind) = {
+    let threaded = |sample, made| {
         let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
-        std::thread::scope(|scope| scope.spawn(given).join().expect("the start's thread"))
+        let run = || given(sample, made);
+        std::thread::scope(|scope| scope.spawn(run).join().expect("the start's thread"))
     };
+    let said = |what: &str| format!("kestrike-owner: run: {what}\n");
+    let unsampled = threaded(Err("the thread's CPUs: unread".to_owned()), true);
+    let short = (1, said("the thread's CPUs: unread"), vec![lowest]);
+    assert_eq!(unsampled, short, "a sample that failed");
+    let sampled = Ok((recovery, highest as u32));
+    let unmade = threaded(sampled.clone(), false);
+    let short = (
+        1,
+        said("the output streams: no thread starts"),
+        vec![lowest],
+    );
+    assert_eq!(unmade, short, "handoffs that cannot be made");
+    let (status, lines, behind) = threaded(sampled, true);
     assert!(
         status == 1 && lines.starts_with(UNSTARTED),
         "{status}: {lines}"
