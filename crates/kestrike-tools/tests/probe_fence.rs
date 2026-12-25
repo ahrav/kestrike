@@ -621,6 +621,9 @@ const RECORD: &str = "record";
 const RAN_ON: &str = "record.ran";
 /// The case's gate in that directory, on which the traced stand-in then waits.
 const GATE: &str = "record.gate";
+/// The file of that directory in which the stand-in leaves the refusal of a host that lets no
+/// child be traced by its parent.
+const UNTRACED: &str = "record.untraced";
 const NO_RECORD: &str = "the case made the file of the stand-in's record";
 
 fn traced_case() -> String {
@@ -647,8 +650,10 @@ fn traced_wrapper(place: &Path) -> String {
 /// shell whose two streams are the null device, which makes the file [`RAN_ON`] and waits for a
 /// line of the case's gate, [`GATE`]. The `execve` of a traced process stops it with SIGTRAP,
 /// which the stand-in sets to be ignored first: the stop is reported to the tracer all the
-/// same, and the shell runs on once its tracer has ended, so its file shows that it did. Every
-/// other process returns at once.
+/// same, and the shell runs on once its tracer has ended, so its file shows that it did. Where
+/// the host refuses the request to be traced, as under the Yama scope 3, a security module's
+/// policy or a system call filter, the stand-in leaves the refusal in the file [`UNTRACED`] and
+/// returns. Every other process returns at once.
 #[test]
 fn a_stand_in_prints_the_expected_text_and_stops_under_its_starter_s_trace() {
     let Some(place) = started_by_shell(TRACED_AT) else {
@@ -673,7 +678,19 @@ fn a_stand_in_prints_the_expected_text_and_stops_under_its_starter_s_trace() {
         "{}",
         std::io::Error::last_os_error()
     );
-    try_trace_me().expect("the starter traces the stand-in");
+    match try_trace_me() {
+        Ok(()) => {}
+        Err(refusal)
+            if matches!(
+                refusal.raw_os_error(),
+                Some(libc::EPERM | libc::EACCES | libc::ENOSYS)
+            ) =>
+        {
+            fs::write(place.join(UNTRACED), refusal.to_string()).expect("the refusal is written");
+            return;
+        }
+        Err(other) => panic!("the starter traces the stand-in: {other}"),
+    }
     let mut held = Command::new("/bin/sh");
     held.arg("-c")
         .arg(r#": > "$MARK.ran"; read -r line < "$MARK.gate""#)
@@ -696,7 +713,9 @@ fn only_a_claimed_wrapper_start_plays_the_traced_stand_in() {
 /// case holds. The case waits for that file, so a child that stayed stopped or was ended fails
 /// it and a loaded host does not; it holds the child by a process descriptor, reads through it
 /// that it runs, and ends it. The gate is declared ahead of the tool's start, so a case that
-/// fails ahead of the child's guard drops it and the child's read ends.
+/// fails ahead of the child's guard drops it and the child's read ends. On a host that refuses
+/// the stand-in's request to be traced the case holds nothing: it prints the refusal and
+/// returns, as the pre-push cases that stop a tool by a trace do.
 #[test]
 fn a_command_that_stops_under_the_tool_s_trace_ends_the_tool_with_no_receipt() {
     adopting();
@@ -708,6 +727,13 @@ fn a_command_that_stops_under_the_tool_s_trace_ends_the_tool_with_no_receipt() {
     earlier(&tree.0);
     let _gate = Gate::at(&place.join(GATE));
     let ran = probed(&tree.0, FENCE);
+    if let Ok(refusal) = fs::read_to_string(place.join(UNTRACED)) {
+        println!(
+            "skipped: this host refuses a child's request to be traced by its parent ({refusal}), \
+             and the case stops the stand-in by that trace"
+        );
+        return;
+    }
     let child = Judge::published(&place.join(RECORD));
     let row = "a probe that stops under the tool's trace";
     ended(&ran, &tree.0, 2, row);
