@@ -6736,7 +6736,9 @@ pull request that cites a mutation report, follow
   there. The inventory declares no module unbuilt.
   The cases of `crates/kestrike-tools/src/selector/lane_build_tests.rs`,
   `each_lane_architecture_lists_every_required_control` with the cases of
-  its reader, hold the declarations to the sources: for each libtest target
+  the listing reader in
+  `crates/kestrike-tools/src/verify_receipts/lane_tests.rs`, hold the
+  declarations to the sources: for each libtest target
   whose witnesses the inventory declares, the first
   reads the `cfg` attributes on the way to each required control and each
   test the registry ignores for that target, on each `mod` declaration
@@ -6762,6 +6764,22 @@ pull request that cites a mutation report, follow
   each architecture are compared with those `rustc --print cfg` prints for
   that architecture's Linux target by
   `the_lane_values_are_the_ones_rustc_prints_for_each_architecture`.
+  The case `the_readers_read_each_module_file_of_the_checkout_as_a_parser_does`
+  of `crates/kestrike-tools/src/verify_receipts/parsed_tree_tests.rs` holds
+  the listing reader, and the regression reader's rule for a `#[test]` fn,
+  to a `syn` walk of every module file that those targets and the tools
+  crate's library reach. It asks the listing reader for each module and
+  each `#[test]` fn the walk finds, on both architectures, and for each
+  `fn` and `mod` name of the reader's own index, and it compares the
+  `#[test]` fns of each scope with the ones the regression reader takes.
+  A declaration in a form outside the readers' lists fails the case with
+  its file, its line and its source lines: write the declaration in a form
+  the readers take, or add the form to the reader with a case of its own.
+  A name under a `cfg` option that the lane's tables hold no value for
+  passes where the case's list `REFUSED` names the option. The case reads
+  no module and no test that a macro's expansion declares, but for a
+  `#[test]` fn written in a macro's input, which it asks of the regression
+  reader alone.
 
 ### Intake
 
