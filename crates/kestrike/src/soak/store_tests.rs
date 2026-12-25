@@ -4009,7 +4009,8 @@ fn names(dir: &Path) -> Vec<String> {
 
 /// A reset empties the store's records and its watermark and the volume's local records, the authority record
 /// with its staging entry, a retained refusal and a single-reach hold, and it keeps the host key, the
-/// assignment, the mappings, the owner lock's file and an entry it does not know. It seeds nothing: the store
+/// assignment, the mappings, the mark of the boot, the owner lock's file and an entry it does not know. It
+/// seeds nothing: the store
 /// directory stands empty, and the next run over the directory is a first run at session epoch 2. A second
 /// reset removes nothing and still syncs the store directory at its end, which covers a sync that an earlier
 /// reset stopped ahead of.
@@ -4020,7 +4021,13 @@ fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_noth
     for _ in 0..2 {
         volume_session(&mut lock, "vol-0a").unwrap();
     }
-    let kept = ["assignment", "host.key", "mappings", "principals.1"];
+    let kept = [
+        "assignment",
+        "cell-unstopped",
+        "host.key",
+        "mappings",
+        "principals.1",
+    ];
     let local = [
         "authority",
         "authority-refused-0a1b",

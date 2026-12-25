@@ -2172,7 +2172,8 @@ fn unguarded(
 /// store directory with no link followed, and the entry that stands last is the listed one with the device
 /// and inode that look read, so a file under another ASCII case of a record's name, which no open reads on a
 /// directory that does not fold case, goes ahead of it with the other entries. It keeps the host key,
-/// the assignment, the mappings and every other entry but the spellings of a local record's name, and it
+/// the assignment, the mappings, the mark of the boot and every other entry but the spellings of a local
+/// record's name, and it
 /// seeds nothing: the store directory stands empty
 /// behind it, created where it was absent as every open of the store creates it. A local record is told by
 /// its name alone ([`local_record`]): on a state directory that does not fold case, the reset also removes
