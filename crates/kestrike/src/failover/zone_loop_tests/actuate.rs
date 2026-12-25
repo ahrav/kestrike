@@ -1215,7 +1215,9 @@ fn a_refused_attach_retries_the_same_host_with_backoff_until_the_stuck_bound_mov
 
 /// One round of [`Cell::tick`] through [`ZoneLoop::tick`] in place of the bare survey: the round's status part, which
 /// counts the events of the rounds before it, and its outcomes.
-fn status_round(cell: &mut Cell) -> (crate::failover::report::status::ZonePart, Vec<Outcome>) {
+pub(super) fn status_round(
+    cell: &mut Cell,
+) -> (crate::failover::report::status::ZonePart, Vec<Outcome>) {
     let tick = super::slot_host::part_tick(cell);
     let outcomes = cell.actuate(&tick.survey);
     cell.after_actuate();
