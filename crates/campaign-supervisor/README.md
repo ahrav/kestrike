@@ -1722,7 +1722,9 @@ passes 64 MiB, so an output can end longer than that, and an input
 whose report or file line lies past the first 64 MiB keeps the kind
 key. Each other failing input of a merge is keyed by the report that
 names it. An input that a merge left under two kinds, as a `timeout-`
-and a `crash-` file of the same bytes, is filed once under each. The error type is
+and a `crash-` file of the same bytes, is filed once under each, where
+the directory holds no `first-failure.input`: the filing of a kept
+input takes every file of its bytes. The error type is
 that line's words behind `ERROR: `, up to the first word that is `on`,
 `after` or `at` or holds a digit, such as
 `AddressSanitizer: heap-buffer-overflow` or `libFuzzer: deadly signal`.
@@ -1745,9 +1747,13 @@ the runtimes, or with no error type, keeps the kind key. So does an
 `oom-` file, whose report prints a heap profile in place of the failing
 stack, and a `crash-`, `timeout-` or `leak-` file that no report in the
 bytes read names, whichever file of its directory it is. A failure
-whose output file is absent keeps the kind key too. An output that
-fails to open or to read holds the filing: no key is counted, the
-failure's files stay, and the next start files them. A root that an
+whose output file is absent keeps the kind key too. Where the key of a
+`crash-`, `timeout-` or `leak-` file is read from an output that fails
+to open or to read, the filing is held: no key is counted and the
+failure's files stay. A later start files a worker's or the merge's
+directory again, once the output reads. The next start's control
+removes `control/`, so copy it aside first to keep the files of a
+control whose intake ended this way. A root that an
 earlier `campaign` wrote keeps its `libfuzzer: crash` key with its count
 and directory, and a later crash whose report names a place files beside
 it. Such a root holds a leak under `libfuzzer: other artifact`, and a

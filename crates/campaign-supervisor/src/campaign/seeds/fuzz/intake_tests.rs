@@ -5854,6 +5854,7 @@ fn a_failed_open_or_read_of_the_output_holds_the_filing_and_gives_no_kind_key() 
     let (clean, reached) = scripted("clean", None);
     assert_eq!(clean.unwrap().key, placed("clean"));
     let mut output_held = 0;
+    let mut unread = 0;
     for step in [Step::Open, Step::Read] {
         for nth in 0..reached.iter().filter(|at| **at == step).count() {
             let name = format!("{step:?}_{nth}").to_lowercase();
@@ -5866,15 +5867,18 @@ fn a_failed_open_or_read_of_the_output_holds_the_filing_and_gives_no_kind_key() 
                 Err(_) => {}
             }
             let stored = plan.root.join("failures").join(id(&placed(&name)));
-            if let Ok(tail) = std::fs::read_to_string(stored.join("stderr.tail")) {
-                assert_eq!(tail, output(&name), "{name}: the stored end of the output");
+            match std::fs::read_to_string(stored.join("stderr.tail")) {
+                Ok(tail) if tail.is_empty() => unread += 1,
+                Ok(tail) => assert_eq!(tail, output(&name), "{name}: the stored end"),
+                Err(_) => {}
             }
         }
     }
     assert_eq!(
-        output_held, 4,
-        "a new key reads the output for its place and for its stored end, and the open and \
-         the read of each hold one filing"
+        (output_held, unread),
+        (2, 2),
+        "the open and the read of the output hold the filing that takes its place from the \
+         output, and each leaves an empty end where a filing stores the output's end"
     );
     assert_eq!(count(&plan.root, "libfuzzer: crash"), None);
 }

@@ -250,8 +250,9 @@ impl<'a> Failure<'a> {
         read(log).map(Some).map_err(|error| failed(error.into()))
     }
 
-    fn tail(&self) -> Result<Vec<u8>, Error> {
-        Ok(self.output(tail_of)?.unwrap_or_default())
+    fn tail(&self) -> Vec<u8> {
+        let read = self.output(tail_of);
+        read.ok().flatten().unwrap_or_default()
     }
 
     /// `reported` returns the place and the error type of the report
@@ -1830,9 +1831,8 @@ impl Session<'_> {
             record["untracked"] = json!(build.untracked);
         }
         let bytes = serde_json::to_vec(&record).expect("the record encodes");
-        let tail = failure.tail()?;
         staged
-            .replace(&entry("stderr.tail"), &tail)
+            .replace(&entry("stderr.tail"), &failure.tail())
             .and_then(|()| staged.replace(&entry("record.json"), &bytes))
             .map_err(held)?;
         Ok((rerun, record, staged))
