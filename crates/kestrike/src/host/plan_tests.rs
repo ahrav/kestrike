@@ -395,15 +395,23 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
     // The lab configuration's prefix spans 1,240 units with its four checkpoint slots, and the records' rule
     // for a created volume asks two payload units behind it. A volume of 1,241 units is refused in that rule's
-    // words, with the widest prefix the volume holds. A layout of three slots would span 1,188 units and fit: no
-    // plan falls back to it. On 1,242 units the four slots fit, and the refusal is the storage's own, for a
-    // payload of two units.
+    // words, with the widest prefix the volume holds. A layout of three slots would span 1,188 units and fit the
+    // rule: no plan falls back to it. On 1,242 units the four slots fit, and the refusal is the storage's own,
+    // for a payload of two units.
     let narrow = Config {
         volume_bytes: 1241 * IO_UNIT as u64,
         ..configured()
     };
     let words = "layout: TooWide { units: 1240, max: 1239 }".to_owned();
-    assert_eq!(refusal(&narrow), (sizing.clone(), words));
+    assert_eq!(refusal(&narrow), (sizing.clone(), words.clone()));
+    // The same keys with objects of 1 KiB lay the same entries and the same prefix, and behind three slots the
+    // volume's 53 payload units would hold a storage of such objects, so a plan that fell back to three slots
+    // where four do not fit would plan here. The refusal is the same.
+    let small = Config {
+        object_bytes: 1 << 10,
+        ..narrow
+    };
+    assert_eq!(refusal(&small), (sizing.clone(), words));
     let fitting = Config {
         volume_bytes: 1242 * IO_UNIT as u64,
         ..configured()
