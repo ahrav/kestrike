@@ -397,8 +397,9 @@ fn a_line_that_is_no_text_names_its_principal_only_where_the_configuration_holds
 /// `client.<n>` as peer `n` whatever the order of the lines, and for its own PUT grant. The configuration names
 /// principal 12 as peer 0 and 11 as peer 1 and grants PUT to 12 alone: the view holds the peers in that order,
 /// where a load of the principals in the order of their numbers holds 11 first, and the grant of 12 alone,
-/// where a load that grants each client holds both. The same configuration with a grant for principal 13,
-/// which is no client of it, is refused by the grant's rule, where a load with no grant accepts the file.
+/// where a load that grants each client holds both. The same configuration with a grant for 12 and then for
+/// principal 13, which is no client of it, is refused by the grant's rule for 13, where a load with no grant,
+/// or with the grant's first principal alone, accepts the file.
 #[test]
 fn the_keys_of_a_configuration_load_for_its_own_clients_and_its_own_put_grant() {
     let scratch = Scratch::new("owner-keys");
@@ -422,7 +423,7 @@ fn the_keys_of_a_configuration_load_for_its_own_clients_and_its_own_put_grant() 
     loaded.with_view(|view| {
         assert_eq!((view.principals, view.put), (&[12, 11][..], &[12][..]));
     });
-    let refused = PrincipalKeys::of(&configured("13")).map(drop);
+    let refused = PrincipalKeys::of(&configured("12;13")).map(drop);
     let no_client = KeysError::Put(KeyError::Unknown { principal: 13 });
     assert_eq!(refused, Err(no_client));
 }
