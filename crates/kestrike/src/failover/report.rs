@@ -537,9 +537,9 @@ labels! {
 pub struct Captures {
     pub refused: Option<u64>,
     pub abandoned: Option<u64>,
-    /// A pass of the entry's tenure ended abandoned at its side-list bound; bit 6 of the flags byte. The decoder
-    /// accepts a set `side_list` flag only when `abandoned` is `Some(n)` with `n > 0`, because `n` includes that
-    /// pass.
+    /// Bit 6 of the flags byte encodes `entries.captures.side_list`. It stays set for the rest of the tenure after a
+    /// capture pass ends abandoned at its side-list bound or ends with its side-list mark unread.
+    /// A set `side_list` flag requires a positive `abandoned` count because the count includes that pass.
     pub side_list: bool,
 }
 
@@ -755,7 +755,8 @@ pub struct VolumeEntry {
     pub attaches: Gauge,
     pub store: StoreOutcomes,
     pub coverage: Coverage,
-    /// Held INVALIDATEs awaiting their coverage write, of the hold bound.
+    /// Held INVALIDATEs awaiting their coverage write, and acknowledged ones whose INVALIDATED the owner keeps until
+    /// the asker's reply ring has room, of the bound the two share.
     pub invalidations: Gauge,
     /// Reads of the tenure whose terminal outcome was a header or chunk mismatch. A key mismatch of the first extent,
     /// which the owner answers missing, counts among them, and a fingerprint's collision counts as one.
