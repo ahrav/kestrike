@@ -1723,7 +1723,6 @@
             "failover::takeover::tests::a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_back",
             "host::duties::cover_tests::a_hundred_invalidates_a_second_over_64_pages_wait_under_100_ms_at_the_median_at_a_store_of_10_ms",
             "host::duties::cover_tests::a_store_that_answers_no_page_write_takes_sixteen_requests_and_then_one_a_view_period",
-            "host::duties::cover_tests::sixteen_pages_that_acknowledge_64_pairs_of_one_peer_in_one_turn_drop_no_reply",
             "host::incarnation::tests::an_end_of_another_host_s_attach_refuses_the_owner_s_bump_and_the_next_run_opens_warm",
             "failover::takeover::tests::a_self_suspecting_standby_takes_nothing_over",
             "failover::takeover::tests::a_served_poll_after_a_takeover_withdraws_once_the_own_entry_left_the_record",
