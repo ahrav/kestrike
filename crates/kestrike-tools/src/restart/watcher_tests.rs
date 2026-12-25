@@ -1209,10 +1209,8 @@ fn a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit() {
     }
 }
 
-/// The link names the image this process runs, whatever file stands at the test executable's path
-/// by the start.
 fn launcher() -> Command {
-    Command::new("/proc/self/exe")
+    Command::new(std::env::current_exe().expect("the test executable"))
 }
 
 fn role(name: &str, bench: &Path) -> (Command, Start) {
