@@ -1216,7 +1216,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The attempt ends `Unloadable` with the guard's refusal when `verdict` refuses, `Unreadable` when a unit or a
     /// suffix block went unread, including when `load.refused_by_final_set()` and `suffix.missed > 0`, `OtherEncoding` when a suffix block at or above its suffix's certified end verifies
     /// under the other block-write encoding, `StaleWrite` when the suffix history is damaged or the slot's damage left no entry,
-    /// `Unrestorable` when the slot decode or the suffix withheld an entry or the recovery clock's verdict refuses, and `Memory` when the
+    /// `Unrestorable` when the slot decode or the suffix withheld an entry or the recovery clock's verdict refuses a load that may hold a present pair, and `Memory` when the
     /// volume's engine budget cannot hold [`warm_bytes`] beside the reader's charge; `MetadataFailed` when the storage
     /// has no index or pool, or the stage starts a helper pool and the start fails. A load whose failed units lose
     /// entries installs the rest and keeps its damage as the loss record, which the recovery report carries.

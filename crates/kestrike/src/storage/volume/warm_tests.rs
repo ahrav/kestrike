@@ -2647,8 +2647,14 @@ fn a_refused_clock_opens_absent_pairs_and_refuses_each_place_of_a_present_pair()
             let name = format!("{name}, planted: {plant}");
             let (outcome, recorded, omitted) = clocked(absent, build, (true, plant));
             if refuses {
+                let opened =
+                    "a load under a refused clock opened over a saved pair that is present";
                 let unrestorable = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
-                assert_eq!((outcome, recorded), (unrestorable, refusal), "{name}");
+                assert_eq!(
+                    (outcome, recorded),
+                    (unrestorable, refusal),
+                    "{name}: {opened}"
+                );
             } else {
                 assert_eq!(
                     (outcome, recorded),

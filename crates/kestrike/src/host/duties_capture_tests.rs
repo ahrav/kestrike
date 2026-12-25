@@ -1168,8 +1168,9 @@ fn one_present_pair_keeps_the_clock_s_refusal_wherever_the_replay_leaves_it() {
             let risen = restart(&left, UNTRUSTED, &[]);
             KEPT_PAIRS_ALONE.with(|armed| armed.set(false));
             let held = risen.map(|opened| opened.counts).err();
+            let opened = "a load under a refused clock opened over a saved pair that is present";
             let expected = (!(plant && hidden)).then(clocked);
-            assert_eq!(held, expected, "{place}, planted {plant}");
+            assert_eq!(held, expected, "{place}, planted {plant}: {opened}");
         }
     }
 }
