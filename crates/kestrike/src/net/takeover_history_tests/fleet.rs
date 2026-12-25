@@ -198,7 +198,7 @@ mod zone_tests;
 use self::draws::{Draws, Refusal, Tag};
 use self::faults::{Faults, Hostile, Reach};
 use self::hosts::{HostActor, HostLog, Loss, Scenario};
-use self::oracles::{HostUse, Judged, Retention, Settle, Volumes, Watched};
+use self::oracles::{HostUse, Judged, Settle, Volumes, Watched};
 use self::reconcile::{ReconLog, ReconcilerActor};
 use self::topology::{Placement, Placing, Shape, Topology};
 
@@ -1622,6 +1622,7 @@ pub(crate) struct ShardReport {
     /// What the shard's supervisors and the incarnations of its owner processes did, in order, which the
     /// Starting-order oracle judges ([`supervised::starting_order`]).
     pub(crate) supervised: Vec<supervised::Supervised>,
+    pub(crate) judged: Judged,
 }
 
 impl ShardReport {
@@ -1878,10 +1879,6 @@ pub(crate) struct Evidence {
     pub(crate) watched: Vec<Watched>,
     pub(crate) neighbour_gets: Vec<(crate::net::ownership::Shard, bool)>,
     pub(crate) overlapped: usize,
-    /// The retained-set check's, the restart settle check's and the host-share check's inputs: each shard's
-    /// activations, sweeps and history judgment, each shard's state when the run ended, and each host's roles,
-    /// shares and peak reads.
-    pub(crate) retention: Vec<Retention>,
     pub(crate) settle: Vec<Settle>,
     pub(crate) host_use: Vec<HostUse>,
     /// Each checkpoint drop the driver recorded, in commit order ([`Fleet::fall_back`]).
@@ -2347,119 +2344,23 @@ impl From<Refusal> for Stopped {
 /// otherwise, the census verdict when reconcilers ran, and the fence verdict on a zoned layout. Reconcilers ran
 /// when a repairing scenario records a `recon.incarnations` entry. `Fleet::report` writes one entry per
 /// reconciler actor.
-/// In every run `judge` keeps a retention row's failure and otherwise fails the retained-set verdict by
-/// `oracles::RETENTION_ROWS` when the sorted shard numbers of `evidence.retention` differ from
-/// `1..=config.shape.shards`. Credit evaluation reads every failed verdict in every scenario
-/// ([`Report::failures`]).
 fn judge(report: &Report) -> Verdicts {
     let Report {
         config,
         crashes,
         shards,
         evidence,
-        duties,
         recon,
         ..
     } = report;
     let (crashes, faults) = (*crashes, (&report.volumes, &report.end_faults()));
     let repairs = config.scenario.repairs() && !recon.incarnations.is_empty();
     let cap = usize::from(config.shape.cap);
-    let mut rostered: Vec<u32> = (evidence.retention.iter())
-        .map(|row| row.shard.get())
-        .collect();
-    rostered.sort_unstable();
     let placed = |of: crate::net::ownership::Shard| {
         let mut logged = (shards.iter()).filter(|shard| shard.placement.shard == of);
         match (logged.next(), logged.next()) {
             (Some(shard), None) => Some(shard),
             _ => None,
-        }
-    };
-    let swept = |row: &oracles::Retention| {
-        let Some(shard) = placed(row.shard) else {
-            return false;
-        };
-        let dropped: Vec<Tenure> = (evidence.drops.iter())
-            .filter(|drop| drop.shard == row.shard)
-            .map(|drop| drop.tenure)
-            .collect();
-        let own = evidence
-            .activations
-            .iter()
-            .filter(|(of, ..)| *of == row.shard);
-        let opened = own
-            .clone()
-            .filter(|(.., ended)| matches!(ended, BringUp::Opened | BringUp::Served));
-        let lined = (duties.lines.iter())
-            .filter(|(of, _)| *of == row.shard.get())
-            .all(|(_, tenure)| opened.clone().any(|(_, logged, ..)| logged == tenure));
-        let served = own.filter(|(.., ended)| *ended == BringUp::Served);
-        let recovered = shard.recoveries.iter().map(|r| (r.tenure, r.host));
-        let taken = served
-            .map(|&(_, tenure, host, _)| (tenure, host))
-            .eq(recovered);
-        let counted = shard.recoveries.len() <= row.activations;
-        let sweeps = shard.recoveries.iter().map(|recovered| recovered.sweep);
-        let mut histories = (evidence.histories.iter()).filter(|(of, _)| *of == row.shard);
-        let history = match (histories.next(), histories.next()) {
-            (Some((of, versions)), None) if versions.iter().all(|v| v.shard == *of) => {
-                Some(&versions[..])
-            }
-            _ => None,
-        };
-        let behind_a_drop = |tenure: Tenure| dropped.iter().any(|drop| *drop < tenure);
-        let behind = shard.recoveries.iter().any(|r| behind_a_drop(r.tenure));
-        let sourced = history.is_some() || !behind;
-        let cold_behind_a_drop = |tenure: Tenure| {
-            let loaded = first_naming(history.unwrap_or_default(), tenure);
-            behind_a_drop(tenure) && loaded.is_some_and(|version| version.checkpoint.is_none())
-        };
-        let listed = |recovered: &Recovered| {
-            let missed = (shard.unserved.iter()).filter(|(of, _)| *of == recovered.tenure);
-            let missed = missed.count() as u64;
-            match recovered.sweep {
-                None => missed == 0,
-                Some((asked, _)) if cold_behind_a_drop(recovered.tenure) => {
-                    asked == 0 && missed == 0
-                }
-                Some((asked, served)) => u64::from(served) + missed == u64::from(asked),
-            }
-        };
-        let swept_by = |tenure: Tenure| shard.recoveries.iter().any(|r| r.tenure == tenure);
-        let accounted = shard.recoveries.iter().all(listed)
-            && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure));
-        let backed = sweeps.eq(row.sweeps.iter().copied());
-        lined && taken && counted && backed && sourced && accounted
-    };
-    let retained = match oracles::retained(&evidence.retention) {
-        failed @ Verdict::Fail(..) => failed,
-        _ if !rostered.iter().copied().eq(1..=config.shape.shards) => {
-            let shards = config.shape.shards;
-            let at = format!("retention rows of shards {rostered:?} in a shape of {shards}");
-            Verdict::Fail(oracles::RETENTION_ROWS, at)
-        }
-        judged => {
-            let unbacked = evidence.retention.iter().find(|row| !swept(row));
-            let unborne =
-                (0..evidence.activations.len()).find(|&at| !oracles::borne_out(report, at));
-            let mut named = shards.iter().map(|shard| shard.placement.shard.get());
-            let unretained = named.find(|shard| !rostered.contains(shard));
-            match (unbacked, unretained) {
-                (Some(row), _) => Verdict::Fail(
-                    oracles::RETENTION_BACKING,
-                    format!("shard {}", row.shard.get()),
-                ),
-                (None, Some(shard)) => {
-                    Verdict::Fail(oracles::UNRETAINED_ROW, format!("shard {shard}"))
-                }
-                (None, None) => match unborne.map(|at| evidence.activations[at]) {
-                    Some((shard, tenure, _, ended)) => {
-                        let at = format!("shard {} tenure {tenure:?} {ended:?}", shard.get());
-                        Verdict::Fail(oracles::UNBORNE, at)
-                    }
-                    None => judged,
-                },
-            }
         }
     };
     let mut settling: Vec<u32> = (evidence.settle.iter())
@@ -2498,7 +2399,7 @@ fn judge(report: &Report) -> Verdicts {
             crashes,
             &evidence.losses,
         ),
-        retained,
+        retained: oracles::retained_set(report),
         settles: match (config.scenario.hosted(), repairs) {
             (_, true) => oracles::settled(&evidence.settled, recon, faults),
             (true, false) => by_recoveries(by_roster(oracles::unsettled(&evidence.settle))),
@@ -6475,31 +6376,6 @@ impl<'c> Fleet<'c> {
         let activations: Vec<_> = (self.activations.iter())
             .map(|&(at, tenure, host, ended)| (self.cells[at].placement.shard, tenure, host, ended))
             .collect();
-        let retention: Vec<Retention> = (self.cells.iter().enumerate())
-            .map(|(at, cell)| Retention {
-                shard: cell.placement.shard,
-                activations: (self.activations.iter())
-                    .filter(|(of, tenure, _, ended)| {
-                        let shard = cell.placement.shard;
-                        // A tenure with a recorded checkpoint drop ended at its refused warm load, ahead of its sweep.
-                        let recorded =
-                            |drop: &Dropped| (drop.shard, drop.tenure) == (shard, *tenure);
-                        *of == at && ended.owes_a_sweep() && !self.drops.iter().any(recorded)
-                    })
-                    .count(),
-                sweeps: cell.recoveries.iter().map(|r| r.sweep).collect(),
-                // The World's history records each capture, the seeded one and each the serving duties published, and
-                // no certified suffix. A planned scenario's later recovery that loads the seeded checkpoint restores
-                // from the suffix its predecessor's duties certified, so it stays undecided there; its sweep is still
-                // judged.
-                judged: match self.config.scenario.plans()
-                    && restored_a_suffix(&histories[at].1, &cell.recoveries)
-                {
-                    true => Judged::Undecided,
-                    false => cell.judged(),
-                },
-            })
-            .collect();
         let settle: Vec<Settle> = (self.cells.iter().zip(live).zip(&histories))
             .map(|((cell, serving), (_, history))| {
                 let record = history.last().expect("a stored shard record");
@@ -6603,7 +6479,6 @@ impl<'c> Fleet<'c> {
             watched,
             neighbour_gets,
             overlapped,
-            retention,
             settle,
             host_use,
             drops: self.drops.clone(),
@@ -6647,6 +6522,12 @@ impl<'c> Fleet<'c> {
                     wait_exits: cell.wait_exits.clone(),
                     unmodeled_waits: cell.unmodeled_waits.clone(),
                     supervised: cell.supervised.borrow().clone(),
+                    judged: match self.config.scenario.plans()
+                        && restored_a_suffix(history, &cell.recoveries)
+                    {
+                        true => Judged::Undecided,
+                        false => cell.judged(),
+                    },
                 })
                 .collect(),
             crashes: self.crashes,

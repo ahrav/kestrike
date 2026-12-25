@@ -32,7 +32,7 @@ fn a_damaged_certified_suffix_block_drops_the_checkpoint_and_the_next_incarnatio
         let config = Config::cold_fallback(root, true);
         let report = run_shared(&config).expect("a run that ends");
         let summary = report.summary();
-        let judged = report.evidence.retention[FAULTED].judged;
+        let judged = report.shards[FAULTED].judged;
         assert_eq!(judged, Judged::Passed, "root {root}: {summary}");
         assert_eq!(
             hosts::expected(&report),
@@ -117,7 +117,7 @@ fn a_damaged_certified_suffix_block_drops_the_checkpoint_and_the_next_incarnatio
                 at + 1
             );
             assert_eq!(other.recoveries.len(), 1, "root {root}: shard {}", at + 1);
-            assert_eq!(report.evidence.retention[at].judged, Judged::Passed);
+            assert_eq!(report.shards[at].judged, Judged::Passed);
         }
     }
 }
@@ -157,7 +157,7 @@ fn an_intact_certified_suffix_block_restores_warm_and_the_record_keeps_its_check
         let restored = u32::from(report.config.shape.objects) - 1;
         assert_eq!(recovered.sweep, Some((restored, restored)), "root {root}");
         assert_eq!(report.hosts.stale_hits, 0, "root {root}");
-        assert_eq!(report.evidence.retention[FAULTED].judged, Judged::Passed);
+        assert_eq!(report.shards[FAULTED].judged, Judged::Passed);
     }
 }
 
@@ -166,23 +166,25 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
     let legal = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");
     assert_eq!(legal.verdicts.retained, Verdict::Pass);
     assert_eq!(legal.credit(), Verdict::Pass);
-    let faulted = &legal.evidence.retention[FAULTED];
-    assert_eq!(legal.activated_at(FAULTED).len(), 2);
-    assert_eq!((faulted.activations, faulted.sweeps.len()), (1, 1));
     let [recorded] = legal.evidence.drops[..] else {
         panic!("one recorded drop: {:?}", legal.evidence.drops);
     };
-    for (at, shard) in legal.shards.iter().enumerate() {
-        let owed = legal.evidence.retention[at].activations;
-        let logged = legal.activated(shard.placement.shard).len();
-        assert_eq!(
-            owed,
-            logged - usize::from(at == FAULTED),
-            "shard {}",
-            at + 1
-        );
-    }
     let other = (FAULTED + 1) % legal.shards.len();
+    let third = (FAULTED + 2) % legal.shards.len();
+    assert!(
+        other != FAULTED && third != FAULTED && third != other,
+        "three shards"
+    );
+    let [id, next] = [other, third].map(|at| legal.shards[at].placement.shard);
+    let unserved = legal.evidence.activations.iter();
+    let unserved: Vec<_> = unserved
+        .filter(|(.., ended)| *ended != BringUp::Served)
+        .map(|&(shard, tenure, _, ended)| (shard, tenure, ended))
+        .collect();
+    assert_eq!(
+        unserved,
+        [(recorded.shard, recorded.tenure, BringUp::Refused)]
+    );
     let neighbours = legal.activated_at(other);
     assert!(
         neighbours
@@ -190,16 +192,13 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
             .any(|(tenure, _)| *tenure == recorded.tenure),
         "a neighbour's activation at the dropped tenure stays owed"
     );
-    assert_eq!(legal.evidence.retention[other].sweeps.len(), 1);
     let altered = |edit: &dyn Fn(&mut Report)| {
         let mut report = legal.clone();
         edit(&mut report);
         report.verdicts = report.judged();
         report
     };
-    let undecided = altered(&|report| {
-        report.evidence.retention[other].judged = Judged::Undecided;
-    });
+    let undecided = altered(&|report| report.shards[other].judged = Judged::Undecided);
     assert_eq!(hosts::expected(&undecided), Verdict::Pass);
     assert_eq!(
         undecided.credit(),
@@ -208,12 +207,8 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
     );
     let unswept = altered(&|report| {
         report.shards[other].recoveries.clear();
-        report.evidence.retention[other].sweeps.clear();
-        let id = report.shards[other].placement.shard;
-        let entries = report.evidence.activations.iter_mut();
-        let mut own = entries.filter(|(of, ..)| *of == id);
-        own.next().expect("the boot tenure's activation").3 = BringUp::Opened;
-        report.evidence.retention[other].judged = Judged::Unserved(NEVER_SERVED);
+        activations_of(report, other)[0].3 = BringUp::Opened;
+        report.shards[other].judged = Judged::Unserved(NEVER_SERVED);
     });
     assert_eq!(hosts::expected(&unswept), Verdict::Pass);
     assert_eq!(
@@ -221,30 +216,91 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
         Verdict::Unrun(oracles::UNSWEPT),
         "another shard's boot tenure never swept and its retained entry went unserved"
     );
-    let third = (FAULTED + 2) % legal.shards.len();
-    assert!(
-        other != FAULTED && third != FAULTED && third != other,
-        "three shards"
+    let undropped = altered(&|report| report.evidence.drops.clear());
+    assert_eq!(
+        undropped.verdicts.retained,
+        Verdict::Unrun(oracles::UNSWEPT),
+        "a refused load with no recorded drop owes its sweep"
     );
-    let rows = legal.evidence.retention.len();
-    let unlisted = altered(&|report| {
-        report.evidence.retention.remove(other);
+    let judgment = |report: &Report| (report.verdicts.retained.clone(), report.credit());
+    let unlisted = |report: &Report| {
+        let rows = report.shards.iter().map(|row| row.placement.shard.get());
+        let rows: Vec<u32> = rows.collect();
+        let shards = report.config.shape.shards;
+        let failed = Verdict::Fail(
+            oracles::SHARD_ROWS,
+            format!("shard rows {rows:?} of {shards} shards"),
+        );
+        (failed.clone(), failed)
+    };
+    let planned = run_shared(&Config::planned_handoff(1)).expect("a run that ends");
+    assert!(!planned.config.scenario.judges("retained set"));
+    assert_eq!(judgment(&planned), (Verdict::Pass, Verdict::Pass));
+    let replanned = |edit: &dyn Fn(&mut Report)| {
+        let mut report = planned.clone();
+        report.shards[0].judged = Judged::Violated(NEVER_SERVED);
+        edit(&mut report);
+        report.verdicts = report.judged();
+        report
+    };
+    let kept = replanned(&|_| ());
+    assert_eq!(kept.verdicts.retained.rule(), Some(NEVER_SERVED));
+    assert_eq!(kept.credit().rule(), Some(NEVER_SERVED));
+    let misrostered = [
+        (
+            "a planned run's failing shard row removed",
+            replanned(&|report| {
+                report.shards.remove(0);
+            }),
+        ),
+        (
+            "a planned run's failing shard row replaced by a copy of the next shard's row",
+            replanned(&|report| report.shards[0] = report.shards[1].clone()),
+        ),
+        (
+            "no row of another shard",
+            altered(&|report| {
+                report.shards.remove(other);
+            }),
+        ),
+        (
+            "a copy of a third shard's row in another shard's place",
+            altered(&|report| report.shards[other] = report.shards[third].clone()),
+        ),
+        (
+            "another shard's row under an id above the shape's shards",
+            altered(&|report| {
+                let beyond = report.config.shape.shards + 1;
+                let id = crate::net::ownership::Shard::new(beyond).expect("a shard id");
+                report.shards[other].placement.shard = id;
+            }),
+        ),
+        (
+            "no row of another shard beside a third shard's undecided history",
+            altered(&|report| {
+                report.shards[third].judged = Judged::Undecided;
+                report.shards.remove(other);
+            }),
+        ),
+    ];
+    let mut credited = Vec::new();
+    for (name, report) in &misrostered {
+        let judged = judgment(report);
+        credited.extend(Some((name, judged)).filter(|(_, judged)| *judged != unlisted(report)));
+    }
+    assert!(credited.is_empty(), "{credited:#?}");
+    let violated = altered(&|report| {
+        report.shards[FAULTED].judged = Judged::Violated(NEVER_SERVED);
+        report.shards.remove(other);
     });
-    let copied = altered(&|report| {
-        report.evidence.retention[other] = report.evidence.retention[third].clone();
-    });
-    assert_eq!(copied.evidence.retention.len(), rows);
-    let relabeled = altered(&|report| report.shards[other].recoveries.clear());
-    assert_eq!(relabeled.shards[other].recoveries, []);
-    assert_eq!(relabeled.evidence.retention, legal.evidence.retention);
-    let resized = altered(&|report| {
-        report.shards[other].recoveries[0].sweep = Some((9, 9));
-    });
-    assert_eq!(resized.evidence.retention[other].sweeps, [Some((8, 8))]);
+    assert_eq!(
+        violated.credit().rule(),
+        Some(NEVER_SERVED),
+        "a present row's violated history beside a missing row"
+    );
     let [backing] = legal.shards[other].recoveries[..] else {
         panic!("one recovery: {:?}", legal.shards[other].recoveries);
     };
-    let id = legal.shards[other].placement.shard;
     let logged = &legal.evidence.activations;
     assert!(logged.contains(&(id, backing.tenure, backing.host, BringUp::Served)));
     let never = Tenure {
@@ -253,7 +309,6 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
     };
     let elsewhere = legal.shards[third].recoveries[0].host;
     assert_ne!(elsewhere, backing.host);
-    let next = legal.shards[third].placement.shard;
     assert!(
         logged.contains(&(next, backing.tenure, elsewhere, BringUp::Served)),
         "the third shard activated that tenure on its own host"
@@ -262,121 +317,31 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
     assert!(
         !logged
             .iter()
-            .any(|(shard, tenure, _, _)| *shard == id && *tenure == never)
+            .any(|(shard, tenure, ..)| *shard == id && *tenure == never)
     );
-    let unactivated = altered(&|report| {
-        report.shards[other].recoveries[0].tenure = never;
-    });
-    let hosted_elsewhere = altered(&|report| {
-        report.shards[other].recoveries[0].host = elsewhere;
-    });
-    for report in [&unactivated, &hosted_elsewhere] {
-        assert_eq!(report.evidence.retention, legal.evidence.retention);
-    }
-    let renumbered = altered(&|report| {
-        let beyond = report.config.shape.shards + 1;
-        let id = crate::net::ownership::Shard::new(beyond).expect("a shard id");
-        report.evidence.retention[other].shard = id;
-    });
-    let surplus = altered(&|report| {
-        let again = report.evidence.retention[third].clone();
-        report.evidence.retention.push(again);
-    });
-    assert_eq!(surplus.evidence.retention.len(), rows + 1);
-    let roster = "the retention rows are not one for each shard of the report's shape";
-    assert_eq!(roster, oracles::RETENTION_ROWS);
-    let unrostered = |report: &Report| {
-        let rows = report.evidence.retention.iter();
-        let mut held: Vec<u32> = rows.map(|row| row.shard.get()).collect();
-        held.sort_unstable();
-        let shards = report.config.shape.shards;
-        let at = format!("retention rows of shards {held:?} in a shape of {shards}");
-        Verdict::Fail(roster, at)
+    let unserved_at = |shard: crate::net::ownership::Shard| {
+        let failed = Verdict::Fail(oracles::UNSERVED_RECOVERY, format!("shard {}", shard.get()));
+        (failed.clone(), failed)
     };
-    let planned = run_shared(&Config::planned_handoff(1)).expect("a run that ends");
-    assert!(!planned.config.scenario.judges("retained set"));
-    assert_eq!(planned.verdicts.retained, Verdict::Pass);
-    assert_eq!(planned.credit(), Verdict::Pass);
-    let replanned = |edit: &dyn Fn(&mut Report)| {
-        let mut report = planned.clone();
-        report.evidence.retention[0].judged = Judged::Violated(NEVER_SERVED);
-        edit(&mut report);
-        report.verdicts = report.judged();
-        report
-    };
-    let kept = replanned(&|_| ());
-    assert_eq!(kept.verdicts.retained.rule(), Some(NEVER_SERVED));
-    assert_eq!(kept.credit().rule(), Some(NEVER_SERVED));
-    let removed = replanned(&|report| {
-        report.evidence.retention.remove(0);
-    });
-    let overwritten = replanned(&|report| {
-        report.evidence.retention[0] = report.evidence.retention[1].clone();
-    });
-    let unjudged = [
-        ("a planned run's failing retention row removed", &removed),
-        (
-            "a planned run's failing retention row replaced by a copy of the next shard's row",
-            &overwritten,
-        ),
-    ];
-    let mut credited = Vec::new();
-    for (name, report) in unjudged {
-        let required = (unrostered(report), unrostered(report));
-        let judged = (report.verdicts.retained.clone(), report.credit());
-        credited.extend(Some((name, judged)).filter(|(_, judged)| *judged != required));
-    }
-    assert!(credited.is_empty(), "{credited:#?}");
-    let misrostered = [
-        ("no retention row of another shard", &unlisted),
-        (
-            "a copy of a third shard's passing row in another shard's place",
-            &copied,
-        ),
-        (
-            "another shard's passing row under an id above the shape's shards",
-            &renumbered,
-        ),
-        (
-            "a second copy of a third shard's passing row beside one row a shard",
-            &surplus,
-        ),
-    ];
-    let mut credited = Vec::new();
-    for (name, report) in misrostered {
-        assert_eq!(hosts::expected(report), Verdict::Pass, "{name}");
-        let required = (unrostered(report), unrostered(report));
-        let judged = (report.verdicts.retained.clone(), report.credit());
-        credited.extend(Some((name, judged)).filter(|(_, judged)| *judged != required));
-    }
-    assert!(credited.is_empty(), "{credited:#?}");
     let unbacked = [
         (
-            "a passing retention row of another shard, whose shard row holds no recovery",
-            &relabeled,
+            "a shard that holds no recovery beside its served activation",
+            altered(&|report| report.shards[other].recoveries.clear()),
         ),
         (
-            "a retention row whose sweep counts differ from those of its shard's recovery",
-            &resized,
+            "a recovery of a tenure its shard did not activate",
+            altered(&|report| report.shards[other].recoveries[0].tenure = never),
         ),
         (
-            "a retention row backed by a recovery of a tenure its shard did not activate",
-            &unactivated,
-        ),
-        (
-            "a retention row backed by a recovery on another shard's host, where that shard activated the tenure",
-            &hosted_elsewhere,
+            "a recovery on another shard's host, where that shard activated the tenure",
+            altered(&|report| report.shards[other].recoveries[0].host = elsewhere),
         ),
     ];
-    let unbacked_at = |shard: crate::net::ownership::Shard| {
-        Verdict::Fail(oracles::RETENTION_BACKING, format!("shard {}", shard.get()))
-    };
     let mut credited = Vec::new();
-    for (name, report) in unbacked {
+    for (name, report) in &unbacked {
         assert_eq!(hosts::expected(report), Verdict::Pass, "{name}");
-        let judged = (report.verdicts.retained.clone(), report.credit());
-        let required = (unbacked_at(id), unbacked_at(id));
-        credited.extend(Some((name, judged)).filter(|(_, judged)| *judged != required));
+        let judged = judgment(report);
+        credited.extend(Some((name, judged)).filter(|(_, judged)| *judged != unserved_at(id)));
     }
     assert!(credited.is_empty(), "{credited:#?}");
     let restarts = run_shared(&Config::six(1)).expect("a run that ends");
@@ -394,48 +359,15 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
     assert!(
         !entries
             .iter()
-            .any(|(shard, tenure, _, _)| *shard == restarted && *tenure == unlogged)
+            .any(|(shard, tenure, ..)| *shard == restarted && *tenure == unlogged)
     );
     let mut second = restarts.clone();
     second.shards[2].recoveries[1].tenure = unlogged;
     second.verdicts = second.judged();
     assert_eq!(
-        (second.verdicts.retained.clone(), second.credit()),
-        (unbacked_at(restarted), unbacked_at(restarted)),
+        judgment(&second),
+        unserved_at(restarted),
         "a restart's second recovery under a tenure its shard did not activate, beside its activated boot recovery"
-    );
-    let violated = altered(&|report| {
-        report.evidence.retention.remove(other);
-        report.evidence.retention[FAULTED].judged = Judged::Violated(NEVER_SERVED);
-    });
-    assert_eq!(
-        violated.credit().rule(),
-        Some(NEVER_SERVED),
-        "a present row's violated history beside a missing row"
-    );
-    let reordered = altered(&|report| report.evidence.retention.reverse());
-    assert_eq!(
-        reordered.credit(),
-        Verdict::Pass,
-        "one row a shard in another order"
-    );
-    let undecided_unlisted = altered(&|report| {
-        report.evidence.retention[third].judged = Judged::Undecided;
-        report.evidence.retention.remove(other);
-    });
-    assert_eq!(
-        oracles::retained(&undecided_unlisted.evidence.retention),
-        Verdict::Inconclusive(oracles::INCONCLUSIVE)
-    );
-    assert_eq!(hosts::expected(&undecided_unlisted), Verdict::Pass);
-    let unlisted = unrostered(&undecided_unlisted);
-    assert_eq!(
-        (
-            undecided_unlisted.verdicts.retained.clone(),
-            undecided_unlisted.credit()
-        ),
-        (unlisted.clone(), unlisted),
-        "no retention row of another shard beside a third shard's undecided history"
     );
 }
 
@@ -1133,7 +1065,7 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     );
     let lost = "a retained entry outside every damage set was lost on host loss";
     let violated = altered(&|report| {
-        report.evidence.retention[FAULTED].judged = Judged::Violated(lost);
+        report.shards[FAULTED].judged = Judged::Violated(lost);
     });
     assert_eq!(hosts::expected(&violated), reopened);
     assert_eq!(violated.credit().rule(), Some(lost));
@@ -2512,15 +2444,12 @@ fn a_report_whose_lists_are_reordered_or_cut_credits_no_witness_from_another_sha
     let other = (FAULTED + 1) % legal.shards.len();
     let lost = "a retained entry outside every damage set was lost on host loss";
     let mut swapped = legal.clone();
-    swapped.evidence.retention[FAULTED].judged = Judged::Violated(lost);
-    swapped.evidence.retention.swap(FAULTED, other);
-    assert_eq!(swapped.evidence.retention[FAULTED].judged, Judged::Passed);
+    swapped.shards[FAULTED].judged = Judged::Violated(lost);
     assert_eq!(
         hosts::expected(&swapped),
         Verdict::Unrun(hosts::COLD_REOPENED)
     );
     let mut reordered = legal.clone();
-    reordered.evidence.retention.swap(FAULTED, other);
     reordered.evidence.histories.swap(FAULTED, other);
     assert_eq!(hosts::situations(&reordered), hosts::situations(&legal));
     let mut moved = legal.clone();
@@ -2534,9 +2463,9 @@ fn a_report_whose_lists_are_reordered_or_cut_credits_no_witness_from_another_sha
     moved.evidence.histories.remove(other);
     assert_eq!(hosts::moved_in_stall(&moved, stall), None);
     let mut unlisted = legal.clone();
-    unlisted.evidence.retention.remove(FAULTED);
+    unlisted.evidence.histories.remove(FAULTED);
     assert_eq!(
-        hosts::situations(&unlisted),
+        hosts::fallback_witnesses(&unlisted, true),
         [
             (false, hosts::CHECKPOINT_DROPPED),
             (false, hosts::COLD_REOPENED)
@@ -2897,10 +2826,7 @@ fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_i
     let boot = unanswered.shards[FAULTED].recoveries[0];
     assert_eq!(unanswered.evidence.drops, []);
     assert_eq!(unanswered.shards[FAULTED].recoveries, [boot]);
-    assert_eq!(
-        unanswered.evidence.retention[FAULTED].judged,
-        Judged::Violated(lost)
-    );
+    assert_eq!(unanswered.shards[FAULTED].judged, Judged::Violated(lost));
     for (arm, report) in [
         (COMMITTED, committed_drop()),
         (Arm::Hold, &hosted_drop(Arm::Hold, Then::Release, passes)),
@@ -2931,7 +2857,7 @@ fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_i
         };
         assert_eq!(report.evidence.drops, [recorded], "{arm:?}");
         assert_eq!(shard.blockers, [STALE], "{arm:?}");
-        let judged = report.evidence.retention[FAULTED].judged;
+        let judged = report.shards[FAULTED].judged;
         assert_eq!(judged, Judged::Passed, "{arm:?}");
         let [warm, cold] = &shard.recoveries[..] else {
             panic!("{arm:?}: {:?}", shard.recoveries);
@@ -2975,7 +2901,7 @@ fn a_held_drop_that_commits_at_the_host_loops_exit_is_settled_behind_the_drain_a
     };
     assert_eq!(report.evidence.drops, [recorded]);
     assert_eq!(shard.blockers, [STALE]);
-    let judged = report.evidence.retention[FAULTED].judged;
+    let judged = report.shards[FAULTED].judged;
     assert_eq!(judged, Judged::Passed);
     let [warm, cold] = &shard.recoveries[..] else {
         panic!("{:?}", shard.recoveries);
@@ -3013,7 +2939,7 @@ fn a_parked_drop_released_as_the_script_ends_is_recorded_in_the_report() {
     };
     assert_eq!(report.evidence.drops, [recorded]);
     assert_eq!(report.shards[FAULTED].recoveries, [boot]);
-    let judged = report.evidence.retention[FAULTED].judged;
+    let judged = report.shards[FAULTED].judged;
     assert_eq!(judged, Judged::Passed);
 }
 
@@ -3317,9 +3243,9 @@ fn control_a_clear_committed_behind_a_load_refused_for_the_clock_loses_the_refus
     use crate::oracle::LoadCause::{Clock, Limit, Saved};
     let lost = "a retained entry outside every damage set was lost on host loss";
     let cleared = clock_cleared();
-    let judged = cleared.report.evidence.retention[FAULTED].judged;
+    let judged = cleared.report.shards[FAULTED].judged;
     assert_eq!(judged, Judged::Violated(lost));
-    let retained = super::oracles::retained(&cleared.report.evidence.retention);
+    let retained = cleared.report.judged().retained;
     assert_eq!(retained.rule(), Some(lost));
     let rules: Vec<_> = (cleared.retention.iter())
         .map(|(cause, judged)| {

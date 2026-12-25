@@ -2066,7 +2066,7 @@ fn captured_by(
 /// row must name the shard, and each history record must hold the shard's id. The history and version rows must
 /// have equal lengths, and store versions must count up by one from the store's first version. Any violation
 /// yields `None`.
-fn paired(report: &super::Report, shard: u32) -> Option<(&[ShardRecord], &[u64])> {
+pub(super) fn paired(report: &super::Report, shard: u32) -> Option<(&[ShardRecord], &[u64])> {
     let mut histories = (report.evidence.histories.iter()).filter(|(of, _)| of.get() == shard);
     let (Some((id, versions)), None) = (histories.next(), histories.next()) else {
         return None;
@@ -3663,10 +3663,6 @@ pub(super) fn fallback_witnesses(
     let Some((versions, _)) = paired(report, id.get()) else {
         return unreached;
     };
-    let mut rows = (report.evidence.retention.iter()).filter(|row| row.shard == id);
-    let (Some(retention), None) = (rows.next(), rows.next()) else {
-        return unreached;
-    };
     let tenure = |record: &ShardRecord| (record.generation.get(), u64::from(record.attempts) * 2);
     let certified = |record: &ShardRecord| {
         let suffixes = record.ancestry.as_slice().iter();
@@ -3686,7 +3682,6 @@ pub(super) fn fallback_witnesses(
         .last()
         .filter(|last| last.host == shard.owner);
     if damaged {
-        let judged = retention.judged;
         let mut settled = (report.evidence.settle.iter()).filter(|row| row.shard == id);
         let serving = matches!((settled.next(), settled.next()), (Some(row), None) if row.serving);
         // A later version with an empty checkpoint corroborates the owner's final recovery at tenure (g, a + 2),
@@ -3711,7 +3706,7 @@ pub(super) fn fallback_witnesses(
                 && ended
                 && serving
                 && last.sweep == Some((0, 0))
-                && judged == super::oracles::Judged::Passed
+                && shard.judged == super::oracles::Judged::Passed
         });
         return vec![
             (drop.is_some(), CHECKPOINT_DROPPED),

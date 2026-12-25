@@ -1615,14 +1615,11 @@ fn host_loss_controls_fail_retention_and_untouched_shards_and_a_removed_crash_re
     };
     assert_eq!(judged(&|_| {}).verdicts, report.verdicts);
     fn last_sweep(report: &mut Report) -> &mut Option<(u32, u32)> {
-        let sweeps = &mut report.evidence.retention[1].sweeps;
-        sweeps.last_mut().expect("s1's sweeps")
+        let last = report.shards[1].recoveries.last_mut();
+        &mut last.expect("s1's recoveries").sweep
     }
-    let eligible = report.evidence.retention[1]
-        .sweeps
-        .last()
-        .expect("s1's sweeps");
-    let eligible = eligible.expect("s1's last sweep").0;
+    let last = report.shards[1].recoveries.last();
+    let eligible = last.and_then(|last| last.sweep).expect("s1's last sweep").0;
     let missed = judged(&|report| *last_sweep(report) = Some((eligible, eligible - 1)));
     let unserved = Verdict::Fail(
         "a retained entry was not served its exact bytes at the recovered tenure",
@@ -1631,9 +1628,7 @@ fn host_loss_controls_fail_retention_and_untouched_shards_and_a_removed_crash_re
     assert_eq!(missed.verdicts.retained, unserved);
     let skipped = judged(&|report| {
         *last_sweep(report) = None;
-        let recoveries = &mut report.shards[1].recoveries;
-        recoveries.last_mut().expect("s1's recoveries").sweep = None;
-        report.evidence.retention[1].judged = oracles::Judged::Unserved(NEVER_SERVED);
+        report.shards[1].judged = oracles::Judged::Unserved(NEVER_SERVED);
     });
     let unswept = Verdict::Unrun("the retained-set sweep did not run");
     assert_eq!(skipped.verdicts.retained, unswept);
@@ -1671,7 +1666,7 @@ pub(super) fn host_loss_retention_controls_on(root: u64) {
     let skipped = hostile(config, Plant::SkippedSweep, 1);
     // The skipped sweep leaves s1's retained entries unserved in its history, and the check reads the sweep first.
     let never_served = oracles::Judged::Unserved(NEVER_SERVED);
-    assert_eq!(skipped.evidence.retention[1].judged, never_served);
+    assert_eq!(skipped.shards[1].judged, never_served);
     let unswept = Verdict::Unrun("the retained-set sweep did not run");
     assert_eq!(skipped.verdicts.retained, unswept);
     assert_eq!(skipped.credit(), unswept);
@@ -6857,12 +6852,18 @@ fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_t
         assert_eq!(verdict, &Verdict::Pass, "{name}");
     }
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
-    let s3 = &report.evidence.retention[hosts::FAULTED];
-    let logged = report.activated_at(hosts::FAULTED).len();
-    assert_eq!((logged, s3.activations, s3.sweeps.len()), (3, 2, 2));
+    let s3 = &report.shards[hosts::FAULTED];
+    let entries = &report.evidence.activations;
+    let ends = entries.iter().filter(|(of, ..)| *of == s3.placement.shard);
+    let ends: Vec<BringUp> = ends.map(|(.., ended)| *ended).collect();
+    assert_eq!(ends, [BringUp::Served, BringUp::Crashed, BringUp::Served]);
+    let at = entries
+        .iter()
+        .position(|(.., ended)| *ended == BringUp::Crashed);
+    let at = at.expect("the dropped tenure's activation");
     let unswept = Verdict::Unrun(oracles::UNSWEPT);
     let mut counted = report.clone();
-    counted.evidence.retention[hosts::FAULTED].activations += 1;
+    counted.evidence.activations[at].3 = BringUp::Opened;
     counted.verdicts = counted.judged();
     assert_eq!(counted.verdicts.retained, unswept);
     assert_eq!(counted.credit(), unswept);
@@ -8350,6 +8351,12 @@ fn an_incarnation_that_ended_with_a_rerun_exit_and_no_hold_counts_no_recovery_at
     assert_eq!(served, [H3, H3], "the boot and the rerun that served");
 }
 
+fn owing(report: &Report, row: &ShardReport) -> usize {
+    let entries = report.evidence.activations.iter();
+    let own = entries.filter(|(of, ..)| *of == row.placement.shard);
+    own.filter(|(.., ended)| ended.owes_a_sweep()).count()
+}
+
 pub(super) fn crashed_inside_a_rise() -> Report {
     fn rising_on_h3(fleet: &Fleet<'_>) -> bool {
         (fleet.rises.iter()).any(|rise| fleet.cells[rise.at].holder == 3)
@@ -8410,8 +8417,11 @@ fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
     assert_eq!(activated[1], dropped, "{activated:?}");
     let recovered: Vec<Tenure> = s0.recoveries.iter().map(|r| r.tenure).collect();
     assert_eq!(recovered, [activated[0], activated[2]]);
-    let retention = &report.evidence.retention;
-    let owed: Vec<usize> = retention.iter().map(|shard| shard.activations).collect();
+    let owed: Vec<usize> = report
+        .shards
+        .iter()
+        .map(|row| owing(&report, row))
+        .collect();
     let mut logged: Vec<usize> = (report.shards.iter())
         .map(|shard| report.activated(shard.placement.shard).len())
         .collect();
@@ -8419,7 +8429,9 @@ fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
     logged[0] -= 1;
     assert_eq!(owed, logged);
     let mut counted = report.clone();
-    counted.evidence.retention[0].activations += 1;
+    let mut entries = counted.evidence.activations.iter_mut();
+    let crashed = entries.find(|(.., ended)| *ended == BringUp::Crashed);
+    crashed.expect("the dropped tenure's activation").3 = BringUp::Opened;
     assert_eq!(counted.judged().retained, Verdict::Unrun(oracles::UNSWEPT));
     assert_eq!(
         report.activated(s0.placement.shard)[1..],
@@ -8437,7 +8449,7 @@ fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
     assert_eq!(ends(recovered[1]), Some(BringUp::Served));
     let served = (shard.get(), recovered[1]);
     assert!(report.duties.lines.contains(&served));
-    let unbacked = Verdict::Fail(oracles::RETENTION_BACKING, "shard 1".to_string());
+    let unbacked = Verdict::Fail(oracles::UNSERVED_RECOVERY, "shard 1".to_string());
     assert_eq!(refiled.judged().retained, unbacked);
     refiled.duties.lines.retain(|line| *line != served);
     assert_eq!(refiled.judged().retained, unbacked);
@@ -8474,8 +8486,11 @@ fn a_crash_that_drops_a_tenure_whose_session_opened_leaves_its_sweep_due() {
         .collect();
     let recovered: Vec<Tenure> = s0.recoveries.iter().map(|r| r.tenure).collect();
     assert_eq!(recovered, [activated[0], activated[2]], "{activated:?}");
-    let retention = &report.evidence.retention;
-    let owed: Vec<usize> = retention.iter().map(|shard| shard.activations).collect();
+    let owed: Vec<usize> = report
+        .shards
+        .iter()
+        .map(|row| owing(&report, row))
+        .collect();
     let logged: Vec<usize> = (report.shards.iter())
         .map(|shard| report.activated(shard.placement.shard).len())
         .collect();
@@ -16327,7 +16342,7 @@ fn a_get_whose_owner_withdraws_behind_its_data_joins_the_history_as_a_read_cut_s
         Ok(())
     });
     let report = ran.expect("a run inside the limits");
-    let retained = &report.evidence.retention[at];
+    let retained = &report.shards[at];
     assert_eq!(
         retained.judged,
         Judged::Passed,
@@ -16415,7 +16430,7 @@ fn a_whole_read_that_ends_failed_stamps_its_tenure_s_admission_and_settles_unser
     });
     let report = ran.expect("a run inside the limits");
     assert_eq!(
-        report.evidence.retention[at].judged,
+        report.shards[at].judged,
         Judged::Violated(boundary),
         "the shard's history with the failed read"
     );
@@ -16726,7 +16741,7 @@ fn deposed_reply_behind_a_refused_frame(reply: Reply) -> Judged {
         Ok(())
     });
     let report = ran.expect("a run inside the limits");
-    report.evidence.retention[at].judged
+    report.shards[at].judged
 }
 
 #[test]
@@ -17195,10 +17210,7 @@ fn a_sweep_get_its_owner_answers_missing_counts_a_miss_behind_another_gets_refus
     });
     let report = ran.expect("a run inside the limits");
     let below = "a client accepted a response tagged below its high-water";
-    assert_eq!(
-        report.evidence.retention[AT].judged,
-        Judged::Violated(below)
-    );
+    assert_eq!(report.shards[AT].judged, Judged::Violated(below));
 }
 
 #[test]

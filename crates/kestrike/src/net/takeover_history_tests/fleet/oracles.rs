@@ -41,11 +41,14 @@ pub(crate) const INCONCLUSIVE: &str = "the history oracle decided nothing";
 pub(crate) const ACCOUNT: &str =
     "the history oracle's account of a swept tenure does not hold every object served";
 pub(crate) const UNSWEPT: &str = "the retained-set sweep did not run";
-pub(crate) const RETENTION_ROWS: &str =
-    "the retention rows are not one for each shard of the report's shape";
-pub(crate) const RETENTION_BACKING: &str = "a retention row holds other sweeps than its shard's recoveries or counts fewer activations than its shard's recoveries and the further tenures with a recovery line, or a recovery of its shard takes no activation of its own or a recovery line of its shard names none, or the shard's unserved objects do not account for a sweep, or the shard holds a recovery above a recorded drop and no one history row of its own records";
+pub(crate) const UNSERVED_RECOVERY: &str = "a shard's recoveries are not, in order, the tenures and hosts of its activations that read served";
+pub(crate) const UNOPENED_LINE: &str =
+    "a recovery line names a tenure that no activation of its shard reads opened or served";
+pub(crate) const UNSOURCED: &str = "a recovery above a recorded drop of its shard has no one history row that its store versions number";
+pub(crate) const UNACCOUNTED: &str =
+    "a shard's unserved objects do not account for the sweeps of its recoveries";
+pub(crate) const UNOPENED_SERVED: &str = "an incarnation that ended with no session returned a tenure that its shard's activation reads served";
 pub(crate) const UNBORNE: &str = "an activation names an end of its bring-up that the report's histories and logs do not bear out";
-pub(crate) const UNRETAINED_ROW: &str = "a shard row names a shard that no retention row names";
 /// A published cut's entries differ from the entries of its tenure at every point its pass can have walked
 /// (`World::note_capture`): the cut leaves out an entry the history holds live then, or holds one it does not.
 pub(crate) const OFF_WALK: &str = "a published cut's entries are not the entries live at its walk";
@@ -262,6 +265,108 @@ pub(crate) fn retained(shards: &[Retention]) -> Verdict {
         return Verdict::Inconclusive(INCONCLUSIVE);
     }
     Verdict::Pass
+}
+
+pub(crate) fn retained_set(report: &super::Report) -> Verdict {
+    use super::restarting::Ending;
+    let owed = |row: &super::ShardReport| {
+        let shard = row.placement.shard;
+        let recorded = |tenure| {
+            let mut drops = report.evidence.drops.iter();
+            drops.any(|drop| (drop.shard, drop.tenure) == (shard, tenure))
+        };
+        let entries = report.evidence.activations.iter();
+        let owed = entries.filter(|(of, tenure, _, ended)| {
+            *of == shard && ended.owes_a_sweep() && !recorded(*tenure)
+        });
+        Retention {
+            shard,
+            activations: owed.count(),
+            sweeps: row.recoveries.iter().map(|r| r.sweep).collect(),
+            judged: row.judged,
+        }
+    };
+    let rows: Vec<Retention> = report.shards.iter().map(owed).collect();
+    let judged = retained(&rows);
+    if matches!(judged, Verdict::Fail(..)) {
+        return judged;
+    }
+    if let Some(failed) = misrowed(report) {
+        return failed;
+    }
+    for row in &report.shards {
+        if let Some(rule) = unbacked(report, row) {
+            return fail(rule, format!("shard {}", row.placement.shard.get()));
+        }
+    }
+    let entries = &report.evidence.activations;
+    let mut unopened = (report.degraded.restarts.incarnations.iter())
+        .filter(|of| of.ending == Ending::Unopened)
+        .filter_map(|of| Some((of.shard, super::owners::tenure_at(of.returned?))));
+    let served = |named: &(u32, Tenure)| {
+        let served = |entry: &super::Activation| {
+            (entry.0.get(), entry.1) == *named && entry.3 == super::BringUp::Served
+        };
+        entries.iter().any(served)
+    };
+    if let Some((shard, tenure)) = unopened.find(served) {
+        return fail(UNOPENED_SERVED, format!("shard {shard} tenure {tenure:?}"));
+    }
+    if let Some(at) = (0..entries.len()).find(|&at| !borne_out(report, at)) {
+        let (shard, tenure, _, ended) = entries[at];
+        let at = format!("shard {} tenure {tenure:?} {ended:?}", shard.get());
+        return fail(UNBORNE, at);
+    }
+    judged
+}
+
+fn unbacked(report: &super::Report, row: &super::ShardReport) -> Option<&'static str> {
+    use super::BringUp;
+    let shard = row.placement.shard;
+    let own = || {
+        let entries = report.evidence.activations.iter();
+        entries.filter(|(of, ..)| *of == shard)
+    };
+    let served = own().filter(|(.., ended)| *ended == BringUp::Served);
+    let served = served.map(|&(_, tenure, host, _)| (tenure, host));
+    if !served.eq(row.recoveries.iter().map(|r| (r.tenure, r.host))) {
+        return Some(UNSERVED_RECOVERY);
+    }
+    let opened = |named: &Tenure| {
+        own().any(|(_, tenure, _, ended)| {
+            tenure == named && matches!(ended, BringUp::Opened | BringUp::Served)
+        })
+    };
+    let lines = report.duties.lines.iter();
+    let mut lines = lines.filter(|(of, _)| *of == shard.get());
+    if !lines.all(|(_, tenure)| opened(tenure)) {
+        return Some(UNOPENED_LINE);
+    }
+    let behind_a_drop = |tenure: Tenure| {
+        let mut drops = report.evidence.drops.iter();
+        drops.any(|drop| drop.shard == shard && drop.tenure < tenure)
+    };
+    let history = super::hosts::paired(report, shard.get());
+    if history.is_none() && row.recoveries.iter().any(|r| behind_a_drop(r.tenure)) {
+        return Some(UNSOURCED);
+    }
+    let versions = history.map_or(&[][..], |(versions, _)| versions);
+    let cold_behind_a_drop = |tenure: Tenure| {
+        let loaded = super::first_naming(versions, tenure);
+        behind_a_drop(tenure) && loaded.is_some_and(|version| version.checkpoint.is_none())
+    };
+    let accounted = row.recoveries.iter().all(|recovered| {
+        let missed = (row.unserved.iter()).filter(|(of, _)| *of == recovered.tenure);
+        let missed = missed.count() as u64;
+        match recovered.sweep {
+            None => missed == 0,
+            Some((asked, _)) if cold_behind_a_drop(recovered.tenure) => asked == 0 && missed == 0,
+            Some((asked, served)) => u64::from(served) + missed == u64::from(asked),
+        }
+    });
+    let swept = |tenure: Tenure| row.recoveries.iter().any(|r| r.tenure == tenure);
+    let listed = row.unserved.iter().all(|&(tenure, _)| swept(tenure));
+    (!(accounted && listed)).then_some(UNACCOUNTED)
 }
 
 pub(crate) fn borne_out(report: &super::Report, at: usize) -> bool {
@@ -1292,6 +1397,18 @@ pub(crate) fn listed(report: &super::Report) -> bool {
     rows.eq(1..=report.config.shape.shards)
 }
 
+fn misrowed(report: &super::Report) -> Option<Verdict> {
+    let rows = report.shards.iter().map(|row| row.placement.shard.get());
+    let shards = report.config.shape.shards;
+    (!listed(report)).then(|| {
+        let held: Vec<u32> = rows.collect();
+        fail(
+            SHARD_ROWS,
+            format!("shard rows {held:?} of {shards} shards"),
+        )
+    })
+}
+
 /// The failure, by [`SHARD_ROWS`], of a report that holds other shard rows than its shape's shards, one row a shard
 /// from shard 1 on, as the fleet places and reports them: the judgments of each cell, of a restart cell's other
 /// shards and of the duties a store window faults read those rows, and would pass a shard whose row a report lacks
@@ -1299,15 +1416,11 @@ pub(crate) fn listed(report: &super::Report) -> bool {
 /// one settled row a shard row, in the rows' order, which the recovery judgment ([`UNRECOVERED`]) reads; a run
 /// with no reconciler writes none, and that judgment reads none there.
 fn unlisted(report: &super::Report) -> Option<Verdict> {
+    if let Some(failed) = misrowed(report) {
+        return Some(failed);
+    }
     let rows = || report.shards.iter().map(|shard| shard.placement.shard);
     let shards = report.config.shape.shards;
-    if !listed(report) {
-        let held: Vec<u32> = rows().map(|shard| shard.get()).collect();
-        return Some(fail(
-            SHARD_ROWS,
-            format!("shard rows {held:?} of {shards} shards"),
-        ));
-    }
     let settled = || report.evidence.settled.iter().map(|settled| settled.shard);
     if report.config.scenario.repairs() && !settled().eq(rows()) {
         let held: Vec<u32> = settled().map(|shard| shard.get()).collect();
