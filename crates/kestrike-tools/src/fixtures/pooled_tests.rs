@@ -819,7 +819,13 @@ fn grouped(token: &str, rest: &str) -> String {
     )
 }
 
-/// `member` waits up to ten seconds for `marker` and pins the one process it names through a
+/// `member` is [`member_within`] with a wait of ten seconds for `marker`.
+#[cfg(target_os = "linux")]
+fn member(marker: &Path, token: &str) -> Result<crate::process_support::Pinned, String> {
+    member_within(marker, token, Duration::from_secs(10))
+}
+
+/// `member_within` waits up to `wait` for `marker` and pins the one process it names through a
 /// process descriptor. The pin holds where the process carries `token`, runs, and still has the
 /// record it wrote, in the process group its parent leads. Every later read of the member, and
 /// the SIGKILL of the pin's drop, goes through that descriptor.
@@ -829,12 +835,16 @@ fn grouped(token: &str, rest: &str) -> String {
 /// A sentence that opens with `setup:` for a marker that stays away and for a process that is
 /// another than the case's running member. A refused process keeps running.
 #[cfg(target_os = "linux")]
-fn member(marker: &Path, token: &str) -> Result<crate::process_support::Pinned, String> {
+fn member_within(
+    marker: &Path,
+    token: &str,
+    wait: Duration,
+) -> Result<crate::process_support::Pinned, String> {
     use crate::process_support::{Pinned, records};
 
     let begun = std::time::Instant::now();
     while !marker.exists() {
-        if begun.elapsed() >= Duration::from_secs(10) {
+        if begun.elapsed() >= wait {
             return Err(format!("setup: no member published {}", marker.display()));
         }
         thread::sleep(Duration::from_millis(1));
@@ -920,25 +930,45 @@ fn a_member_pin_refuses_a_process_without_the_token_and_leaves_it_running() {
     );
 }
 
+/// The wait for the marker of a member whose job is to run into its limit. The marker follows the
+/// start of the stand-in and the start of its member, and a start through `fork` beside other
+/// cases returns only once the children that their threads forked meanwhile have run their
+/// programs or ended, so the wait runs far past their lives.
+#[cfg(target_os = "linux")]
+const STARTED: Duration = Duration::from_secs(600);
+
 /// The stand-in's shell and its member make up the job's process group at the limit. The member
 /// ignores SIGTERM, so it ends by the group's SIGKILL. The case pins the member while the job
 /// runs and reads its end through that pin, well ahead of the end of the member's `sleep`.
+///
+/// A job's limit counts from the return of its start, and the member publishes its marker behind
+/// that return, through a start of its own, which beside other cases can outlast the limit. So
+/// the case starts the leader as a job of the pool starts, pins the member within [`STARTED`] and
+/// only then waits for the leader under the limit through `led`, as `limited_with` does behind a
+/// start: the limit spans no start.
+/// [`a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took`] holds that the pool
+/// hands a job's limit to that wait.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_limit_stops_the_process_group_of_a_pooled_job() {
+    use super::super::quint::led;
+
     let scratch = Scratch::new("pool-limit-group");
     let quint = scratch.0.join("quint");
     let token = format!("limit-{}", std::process::id());
     super::super::tests::script(&quint, &grouped(&token, "wait"));
     let limit = Duration::from_secs(2);
-    let marker = scratch.0.join("member");
-    let (outcome, elapsed, pinned) = thread::scope(|scope| {
-        let pin = scope.spawn(|| member(&marker, &token));
-        let at = std::time::Instant::now();
-        let outcome = super::started(quint.as_os_str(), &[], &scratch.0, Stdio::null, Some(limit));
-        let elapsed = at.elapsed();
-        (outcome, elapsed, pin.join().expect("the pin's thread ends"))
-    });
+    let mut child = leader(&quint, &scratch.0);
+    let pinned = member_within(&scratch.0.join("member"), &token, STARTED);
+    let at = std::time::Instant::now();
+    let outcome = if pinned.is_ok() {
+        led(&mut child, limit, &|| None, &mut crate::process::pidfd)
+    } else {
+        Ok(())
+    };
+    let elapsed = at.elapsed();
+    let _ = child.kill();
+    let _ = child.wait();
     let pinned = pinned.expect("the member is pinned ahead of the limit");
     assert!(
         ends_within(&pinned, Duration::from_secs(10)),
@@ -954,6 +984,38 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
         elapsed >= limit && elapsed < Duration::from_secs(20),
         "{elapsed:?}"
     );
+}
+
+/// The pool gives a job's limit to the wait behind the job's start: a stand-in that sleeps a
+/// minute is stopped two seconds behind the return of its start, with the limit as the cause.
+/// The cut's clock runs three hundred times slower than the host's, so the start has ten minutes
+/// on it where the run has its two seconds: a start through `fork` beside other cases can take
+/// longer than the limit, and the case holds the run to the limit and the start to none.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {
+    use super::super::quint::{Cause, Failure};
+
+    let scratch = Scratch::new("pool-limit-run");
+    let quint = scratch.0.join("quint");
+    super::super::tests::script(&quint, "#!/bin/sh\nexec sleep 60\n");
+    let directory = scratch.0.clone();
+    let set = move |command: &mut std::process::Command| {
+        command.current_dir(&directory).stdout(Stdio::null());
+    };
+    let limit = Duration::from_secs(2);
+    let origin = std::time::Instant::now();
+    let clock = || origin + origin.elapsed() / 300;
+    let outcome = super::limited_with(quint.as_os_str(), set, limit, &|| None, &clock);
+    let failure = outcome.expect_err("the job ran past its limit");
+    assert_eq!(
+        failure.to_string(),
+        "Quint ran past 2 seconds; its process group was stopped"
+    );
+    let Failure::Group { cause, .. } = failure else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(cause, Cause::Limit(limit));
 }
 
 /// The role is a writer of two traces whose jobs have a limit. Its first job's stand-in starts
