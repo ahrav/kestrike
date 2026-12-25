@@ -2480,6 +2480,16 @@ fn a_receipt_that_moves_to_another_attempt_inside_the_writing_step_writes_no_fli
 
 #[test]
 fn a_named_spare_at_its_fence_keeps_a_call_beside_two_attach_steps_that_request_on_every_tick() {
+    a_fence_s_two_detaches_each_find_a_call(false);
+}
+
+#[test]
+fn a_named_spare_whose_fence_goes_on_over_kept_loss_evidence_keeps_a_call_beside_two_attach_steps()
+{
+    a_fence_s_two_detaches_each_find_a_call(true);
+}
+
+fn a_fence_s_two_detaches_each_find_a_call(recovers: bool) {
     use super::super::observe::error;
     use super::super::turns::two_attaches_requesting;
     let (mut cell, before, _) = two_attaches_requesting();
@@ -2516,6 +2526,9 @@ fn a_named_spare_at_its_fence_keeps_a_call_beside_two_attach_steps_that_request_
             .count();
         if named {
             fenced.push((step.map(|step| step.verdict), attaches, detaches));
+        }
+        if recovers && fenced.len() == 1 {
+            cell.fixture.world.volume(before.active, in_use());
         }
         if fenced.len() == 2 {
             break;
