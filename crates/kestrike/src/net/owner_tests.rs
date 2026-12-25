@@ -85,7 +85,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     },
 };
 
-/// [`OWNER`] under a reply ring of one entry, which drops a peer's reply while it holds another. One peer may park one GET, the widest peer cap a start with joins on admits beside that ring.
+/// [`OWNER`] under a reply ring of one entry, which drops a peer's reply while it holds another, an INVALIDATED excepted, which the owner keeps for an asker whose session is active. One peer may park one GET, the widest peer cap a start with joins on admits beside that ring.
 pub(super) const ONE_REPLY_RING: OwnerConfig = OwnerConfig {
     serve: ServeConfig {
         replies: 1,
