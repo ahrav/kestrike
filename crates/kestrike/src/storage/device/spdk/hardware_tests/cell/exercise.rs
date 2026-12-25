@@ -570,10 +570,8 @@ pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String>
         .ok_or("the state directory holds no identity record")?;
     let value: Value = serde_json::from_str(&text).map_err(|_| "the identity record")?;
     let serial = value["serial"].as_str().ok_or("the identity record")?;
-    let namespace = (base.device.file_name())
-        .and_then(|name| name.to_str())
-        .ok_or("the device's name")?;
-    if super::record::identity(base, serial, namespace) != text {
+    let recorded = value["namespace"].as_str().ok_or("the identity record")?;
+    if super::record::identity(base, serial, recorded) != text {
         return Err("the state directory is of another run, cycle, size or device".to_owned());
     }
     Ok(serial.to_owned())
