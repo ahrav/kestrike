@@ -219,6 +219,12 @@ impl Kind {
         (Self::WhoHolds as u8..=Self::ProbeReply as u8).contains(&(self as u8))
     }
 
+    /// Whether a frame of this kind carries an object's bytes as its body, which its tag covers through their digest under the session's data key: DATA and PUT DATA.
+    #[inline]
+    pub fn digests_body(self) -> bool {
+        matches!(self, Self::Data | Self::PutData)
+    }
+
     /// The one way a frame of this kind travels.
     pub fn direction(self) -> Direction {
         match self {
@@ -1187,9 +1193,9 @@ impl<'b> Frame<'b> {
             .expect("a bootstrap kind's body holds its caps")
     }
 
-    /// The bytes the tag covers, for `endpoint` and `direction`: the domain block, the header's first 176 bytes and the whole body. `None` for DATA, whose covered body is the universal hash of its body under its session's data key; [`KeyRing::authenticate`](super::KeyRing::authenticate) builds that input.
+    /// The bytes the tag covers, for `endpoint` and `direction`: the domain block, the header's first 176 bytes and the whole body. `None` for DATA and PUT DATA, whose covered body is the universal hash of the frame's body under its session's data key; [`KeyRing::authenticate`](super::KeyRing::authenticate) builds that input.
     pub fn mac_input(&self, endpoint: u32, direction: Direction) -> Option<MacInput<'b>> {
-        if self.kind == Kind::Data {
+        if self.kind.digests_body() {
             return None;
         }
         Some(MacInput {
@@ -1236,7 +1242,7 @@ pub struct MacInput<'b> {
     pub endpoint: u32,
     pub direction: Direction,
     pub header: &'b [u8; AUTHENTICATED_LEN],
-    /// The covered body in at most two borrowed slices: the whole body of a frame other than DATA, and a DATA frame's 16-byte body digest.
+    /// The covered body in at most two borrowed slices: the whole body of a frame other than DATA and PUT DATA, and the 16-byte body digest of a frame of those two.
     pub body: [&'b [u8]; MAX_PAYLOAD_SLICES],
 }
 
@@ -1543,7 +1549,7 @@ fn encode_header(
 
 /// The MAC input of an encoded header sent with `payload`, the slices [`encode`] took: the domain block, `encoded[..176]` and `payload`, the covered body.
 ///
-/// `None` when the version is not [`VERSION`], the kind is unlisted or is DATA, whose covered body is the universal hash of its body under its session's data key and whose input [`KeyRing`](super::KeyRing) builds, or when the payload's length differs from the header's datagram body length.
+/// `None` when the version is not [`VERSION`], the kind is unlisted or is DATA or PUT DATA, whose covered body is the universal hash of the frame's body under its session's data key and whose input [`KeyRing`](super::KeyRing) builds, or when the payload's length differs from the header's datagram body length.
 #[inline]
 pub fn mac_input_for<'b>(
     encoded: &'b [u8; HEADER_LEN],
@@ -1551,7 +1557,7 @@ pub fn mac_input_for<'b>(
     endpoint: u32,
     direction: Direction,
 ) -> Option<MacInput<'b>> {
-    Kind::from_wire(encoded[KIND_AT]).filter(|&kind| kind != Kind::Data)?;
+    Kind::from_wire(encoded[KIND_AT]).filter(|kind| !kind.digests_body())?;
     let declared = usize::try_from(be32(encoded, DATAGRAM_AT)).ok()?;
     if be16(encoded, VERSION_AT) != VERSION || payload[0].len() + payload[1].len() != declared {
         return None;
@@ -1564,7 +1570,7 @@ pub fn mac_input_for<'b>(
     })
 }
 
-/// The owner and client boot nonces of an encoded DATA header whose datagram body length is `payload_len`, naming the session whose data key digests its body; `None` for any other length.
+/// The owner and client boot nonces of an encoded DATA or PUT DATA header whose datagram body length is `payload_len`, naming the session whose data key digests its body; `None` for any other length.
 #[inline]
 pub(super) fn data_session(
     encoded: &[u8; HEADER_LEN],
@@ -1581,7 +1587,7 @@ pub(super) fn data_session(
     Some((nonce(OWNER_NONCE_AT), nonce(CLIENT_NONCE_AT)))
 }
 
-/// The MAC input of a DATA frame whose first 176 header bytes are `header`: the domain block, `header` and, as the covered body, `digest`, the 16-byte universal hash of the frame's body under its session's data key.
+/// The MAC input of a DATA or PUT DATA frame whose first 176 header bytes are `header`: the domain block, `header` and, as the covered body, `digest`, the 16-byte universal hash of the frame's body under its session's data key.
 pub(super) fn data_mac_input<'b>(
     header: &'b [u8; AUTHENTICATED_LEN],
     digest: &'b [u8; DATA_DIGEST_LEN],
@@ -1596,7 +1602,7 @@ pub(super) fn data_mac_input<'b>(
     }
 }
 
-/// Bytes of a DATA frame's body digest, the covered body of its MAC input.
+/// Bytes of a DATA or PUT DATA frame's body digest, the covered body of its MAC input.
 pub const DATA_DIGEST_LEN: usize = 16;
 
 /// Writes `tag` into an encoded header; the header crc excludes the tag, so the header stays canonical.

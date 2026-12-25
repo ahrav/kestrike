@@ -4,7 +4,7 @@
 //!
 //! - A [`KeyRing`] holds exactly one distinct 32-byte key per configured peer, in arrays allocated and charged once at initialization and rewritten in place by a re-key; loading refuses a missing, malformed, unknown or duplicated principal and two principals sharing one key, and changes nothing on refusal.
 //! - A tag is HMAC-SHA256 (RFC 2104 with FIPS 180-4 SHA-256) over a frame's MAC input, keyed by the peer's key, truncated to its leftmost 16 bytes; verification compares those bytes in constant time.
-//! - A GET DATA frame's tag covers its body through a 16-byte digest that takes the covered body's place in the MAC input. The digest is POLYVAL (RFC 8452) of the body, its two slices read as one stream zero-padded to whole 16-byte blocks, under the session's data key. The data key is the leftmost 16 bytes of HMAC-SHA256 under the peer's key over the owner-to-client domain block and one 176-byte block of a fixed label and the session's owner and client boot nonces. The header carries the body length, which separates bodies that differ only in trailing zeros, and the send sequence; it enters the HMAC beside the digest, so the tag is HMAC applied to a universal hash of the body, and the digest stays inside the tag computation. Each peer key keeps the data key of the last session for which it tagged a DATA frame or authenticated a received one, and derives a new key when a frame names another owner endpoint or session. A received frame's derived key replaces the kept one only after its tag verifies, and a re-key empties the kept key. A received DATA frame whose tag fails costs one POLYVAL pass over its body, plus one derivation when it names an owner endpoint or session other than the kept key's, and leaves the kept key in place. The data key and the digest stay in the peer key's memory and the tag computation; diagnostics and wire bytes carry the tag alone.
+//! - A GET DATA frame's tag and a PUT DATA frame's tag each cover the frame's body through a 16-byte digest that takes the covered body's place in the MAC input, DATA travelling owner to client and PUT DATA client to owner; what follows states it for DATA, and it holds for PUT DATA under the same data key, whose MAC input differs by its domain block's direction and its header. The digest is POLYVAL (RFC 8452) of the body, its two slices read as one stream zero-padded to whole 16-byte blocks, under the session's data key. The data key is the leftmost 16 bytes of HMAC-SHA256 under the peer's key over the owner-to-client domain block and one 176-byte block of a fixed label and the session's owner and client boot nonces. The header carries the body length, which separates bodies that differ only in trailing zeros, and the send sequence; it enters the HMAC beside the digest, so the tag is HMAC applied to a universal hash of the body, and the digest stays inside the tag computation. Each peer key keeps the data key of the last session for which it tagged a DATA frame or authenticated a received one, and derives a new key when a frame names another owner endpoint or session. A received frame's derived key replaces the kept one only after its tag verifies, and a re-key empties the kept key. A received DATA frame whose tag fails costs one POLYVAL pass over its body, plus one derivation when it names an owner endpoint or session other than the kept key's, and leaves the kept key in place. The data key and the digest stay in the peer key's memory and the tag computation; diagnostics and wire bytes carry the tag alone.
 //! - [`Authenticated`] is the only way to read a received frame's header for session and request processing, and only the ring's authenticate methods build one, after the tag verified under the frame's principal and the ring's key epoch. [`KeyRing::authenticate_tagged`] verifies a tag the caller computed over the frame's bytes under the peer's key with [`KeyRing::tag`] or [`KeyRing::tag_pair`], and is callable only within `net`.
 //!
 //!   ```compile_fail,E0624
@@ -14,8 +14,8 @@
 //!   # }
 //!   ```
 //! - Diagnostics from this module carry no key or tag bytes: `Debug` of a ring prints its principals and epoch, `Debug` of an [`Authenticated`] prints peer, kind, principal, session epoch and sequence, and refusals name principals, epochs and lengths.
-//! - Tagging and verification allocate nothing: each peer keeps the SHA-256 states of its key's two pad blocks and memoizes, for each of GET, START, DATA, ACK and COMPLETE, for each PUT kind from BEGIN through RESULT, and in one slot shared by the other kinds, the state after the first block of the last frame it tagged or checked, so a frame whose first block is memoized costs three chained compressions plus one per block of covered body, plus one padding block when the body is empty, ends on a block boundary, or leaves fewer than nine bytes free in its last block. The covered body is hashed in place from at most two borrowed slices, a block that straddles them and the final partial block assembled in a stack buffer, and the final one or two blocks carry the FIPS 180-4 padding; a covered body whose first slice holds 16 bytes and whose second is empty, a DATA frame's digest among them, ends its inner hash on one block copied from the constant [`PAD_DATA`] in [`KeyRing::tag`], [`KeyRing::authenticate`] and the one input [`KeyRing::tags`] hashes alone; the group path, which serves [`KeyRing::tag_pair`], [`KeyRing::authenticate_pair`], [`KeyRing::authenticate_group`] and the groups of four, three and two of [`KeyRing::tags`], and the vector pass assemble the same block in the stack buffer. Verification hints the frame's body, which the body crc check reads right after the tag, [`HINTS`] lines at a time. Verified alone, a frame gets two batches before the header's middle blocks, then, with a covered body, one before each run of up to 16 whole body blocks or before the one block of a 16-byte single-slice body, or, with no covered body, one before each of the last two compressions. Verified in a pair or a group, a frame gets every line before its tag computation starts. A DATA frame gets none, since its digest read its body before the tag. A re-key empties every slot. The memo is interior-mutable, so a ring is not `Sync`.
-//! - [`KeyRing::authenticate_group`] verifies frames whose tags cover their bodies through the group path, and [`KeyRing::tag_pair`] and [`KeyRing::authenticate_pair`] compute two frames' tags through it with two chains: after each chain's first block, up to four frames' chains compress every later block together. The header's middle blocks take one pass. When every covered body is shorter than 56 bytes, as for header-only frames and DATA digests, each chain's one last inner block takes one pass; otherwise the whole blocks at the start of each body take one pass per run the live chains share, and every later block, from the straddling block through the padding, takes one pass per block, each pass holding the chains with blocks left. The outer blocks take one pass. On aarch64 with `sha2`, a group of two to four frames whose covered bodies are all empty, the shape of GET, ACK and CANCEL frames, runs as one kernel pass from each chain's middle blocks through its outer block. Each chain compresses its own blocks in order from its own state, so each tag is the same function of its frame as alone, and the processor's pipeline overlaps the chains' compressions.
+//! - Tagging and verification allocate nothing: each peer keeps the SHA-256 states of its key's two pad blocks and memoizes, for each of GET, START, DATA, ACK and COMPLETE, for each PUT kind from BEGIN through RESULT, and in one slot shared by the other kinds, the state after the first block of the last frame it tagged or checked, so a frame whose first block is memoized costs three chained compressions plus one per block of covered body, plus one padding block when the body is empty, ends on a block boundary, or leaves fewer than nine bytes free in its last block. The covered body is hashed in place from at most two borrowed slices, a block that straddles them and the final partial block assembled in a stack buffer, and the final one or two blocks carry the FIPS 180-4 padding; a covered body whose first slice holds 16 bytes and whose second is empty, a DATA frame's digest among them, ends its inner hash on one block copied from the constant [`PAD_DATA`] in [`KeyRing::tag`], [`KeyRing::authenticate`] and the one input [`KeyRing::tags`] hashes alone; the group path, which serves [`KeyRing::tag_pair`], [`KeyRing::authenticate_pair`], [`KeyRing::authenticate_group`] and the groups of four, three and two of [`KeyRing::tags`], and the vector pass assemble the same block in the stack buffer. Verification hints the frame's body, which the body crc check reads right after the tag, [`HINTS`] lines at a time. Verified alone, a frame gets two batches before the header's middle blocks, then, with a covered body, one before each run of up to 16 whole body blocks or before the one block of a 16-byte single-slice body, or, with no covered body, one before each of the last two compressions. Verified in a pair or a group, a frame gets every line before its tag computation starts. A DATA or PUT DATA frame gets none, since its digest read its body before the tag. A re-key empties every slot. The memo is interior-mutable, so a ring is not `Sync`.
+//! - [`KeyRing::authenticate_group`] verifies frames through the group path, a PUT DATA frame over its body's digest, and [`KeyRing::tag_pair`] and [`KeyRing::authenticate_pair`] compute two frames' tags through it with two chains: after each chain's first block, up to four frames' chains compress every later block together. The header's middle blocks take one pass. When every covered body is shorter than 56 bytes, as for header-only frames and DATA digests, each chain's one last inner block takes one pass; otherwise the whole blocks at the start of each body take one pass per run the live chains share, and every later block, from the straddling block through the padding, takes one pass per block, each pass holding the chains with blocks left. The outer blocks take one pass. On aarch64 with `sha2`, a group of two to four frames whose covered bodies are all empty, the shape of GET, ACK and CANCEL frames, runs as one kernel pass from each chain's middle blocks through its outer block. Each chain compresses its own blocks in order from its own state, so each tag is the same function of its frame as alone, and the processor's pipeline overlaps the chains' compressions.
 //! - [`KeyRing::tags`] gives each input the tag [`KeyRing::tag`] gives it. On x86_64 with `avx512f`, `avx512bw` and `vpclmulqdq`, groups of fifteen or sixteen inputs run their inner hash chains in the sixteen 32-bit lanes of AVX-512 registers, one message block per lane per step, while every lane has a block left; each chain then finishes and takes its outer hash alone. The other inputs, on every architecture, hash through the group path [`KeyRing::authenticate_group`] uses: four chains at a time, with a remainder of five as three chains and two, of three as three chains and of two as two chains, and an input alone only when it is the one input left.
 //! - Boot nonces come from the operating system's entropy through `getrandom`, and an all-zero nonce is refused, because zero marks an absent nonce on the wire.
 
@@ -467,7 +467,7 @@ impl KeyRing {
         Some(digest.bytes)
     }
 
-    /// The MAC input of the encoded header `encoded` sent with `payload` between owner `endpoint` and `peer`: [`mac_input_for`]'s, or for DATA the domain block, `encoded[..176]` and the [`data_digest`](Self::data_digest) of `payload` under the session the header names, written to `digest`. `None` where `mac_input_for` refuses a kind other than DATA, for DATA travelling client to owner, for a DATA payload whose length differs from the header's datagram body length, or for a peer outside the ring.
+    /// The MAC input of the encoded header `encoded` sent with `payload` between owner `endpoint` and `peer`: [`mac_input_for`]'s, or for DATA and PUT DATA the domain block, `encoded[..176]` and the [`data_digest`](Self::data_digest) of `payload` under the session the header names, written to `digest`. `None` where `mac_input_for` refuses a kind other than those two, for DATA travelling client to owner or PUT DATA owner to client, for a payload of either whose length differs from the header's datagram body length, or for a peer outside the ring.
     #[inline]
     pub(super) fn mac_input<'s>(
         &self,
@@ -477,10 +477,11 @@ impl KeyRing {
         (endpoint, direction): (u32, Direction),
         digest: &'s mut [u8; DATA_DIGEST_LEN],
     ) -> Option<MacInput<'s>> {
-        if encoded[KIND_AT] != Kind::Data as u8 {
+        let Some(kind) = Kind::from_wire(encoded[KIND_AT]).filter(|kind| kind.digests_body())
+        else {
             return mac_input_for(encoded, payload, endpoint, direction);
-        }
-        if direction != Direction::OwnerToClient {
+        };
+        if direction != kind.direction() {
             return None;
         }
         let nonces = data_session(encoded, payload[0].len() + payload[1].len())?;
@@ -493,7 +494,7 @@ impl KeyRing {
         ))
     }
 
-    /// Returns the same input as [`mac_input`](Self::mac_input) using the supplied body digest. The caller must compute `digest` with [`data_digest`](Self::data_digest) over the same payload bytes under the session named by the header, which also confirmed the peer is in the ring. Returns `None` when the kind differs from DATA, the direction differs from owner to client, or `payload_len` differs from the header's datagram body length.
+    /// Returns the same input as [`mac_input`](Self::mac_input) using the supplied body digest. The caller must compute `digest` with [`data_digest`](Self::data_digest) over the same payload bytes under the session named by the header, which also confirmed the peer is in the ring. Returns `None` when the kind is neither DATA nor PUT DATA, the direction differs from the kind's own, or `payload_len` differs from the header's datagram body length.
     #[inline]
     pub(super) fn mac_input_digested<'s>(
         &self,
@@ -502,9 +503,8 @@ impl KeyRing {
         (endpoint, direction): (u32, Direction),
         digest: &'s [u8; DATA_DIGEST_LEN],
     ) -> Option<MacInput<'s>> {
-        if encoded[KIND_AT] != Kind::Data as u8 || direction != Direction::OwnerToClient {
-            return None;
-        }
+        Kind::from_wire(encoded[KIND_AT])
+            .filter(|kind| kind.digests_body() && kind.direction() == direction)?;
         data_session(encoded, payload_len)?;
         Some(data_mac_input(
             encoded.first_chunk()?,
@@ -514,9 +514,9 @@ impl KeyRing {
         ))
     }
 
-    /// The covered-body digest of a DATA frame received from `peer` for owner `endpoint` travelling `direction`, computed from its raw body before its tag is checked.
+    /// The covered-body digest of a DATA or PUT DATA frame received from `peer` for owner `endpoint` travelling `direction`, computed from its raw body before its tag is checked.
     ///
-    /// Zeros for every other kind and for a DATA frame travelling client to owner, whose input carries zeros in the digest's place. [`mac_input`](Self::mac_input) returns `None` for client-to-owner DATA when sending, and the owner drops such a frame at dispatch.
+    /// Zeros for every other kind and for a frame of the two travelling against its kind's direction, whose input carries zeros in the digest's place. [`mac_input`](Self::mac_input) returns `None` for client-to-owner DATA when sending, and the owner drops such a frame at dispatch.
     #[inline]
     fn frame_digest(
         &self,
@@ -526,7 +526,7 @@ impl KeyRing {
         direction: Direction,
     ) -> BodyDigest {
         let header = frame.header();
-        if header.kind != Kind::Data || direction != Direction::OwnerToClient {
+        if !header.kind.digests_body() || direction != header.kind.direction() {
             return BodyDigest {
                 bytes: [0; DATA_DIGEST_LEN],
                 derived: None,
@@ -741,7 +741,7 @@ impl KeyRing {
         Some(laned(self.lanes, keys, inputs.map(|(_, input)| input)))
     }
 
-    /// Authenticates frames whose tags cover their bodies, such as PUT DATA frames, as [`authenticate`](Self::authenticate) does.
+    /// Authenticates a group of frames, such as the PUT DATA frames of one receive, as [`authenticate`](Self::authenticate) does each.
     pub fn authenticate_group<'f, 'b, const N: usize>(
         &self,
         frames: [(&'f Frame<'b>, PeerId); N],
@@ -945,17 +945,17 @@ fn key_hash(key: &[u8]) -> usize {
     (mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize
 }
 
-/// The bytes a received frame's verification hints ahead of reading them: its raw body, which the body crc check reads next, except for DATA, whose digest already read the body.
+/// The bytes a received frame's verification hints ahead of reading them: its raw body, which the body crc check reads next, except for DATA and PUT DATA, whose digest already read the body.
 #[inline]
 fn ahead_of<'b>(frame: &Frame<'b>) -> &'b [u8] {
-    if frame.header().kind == Kind::Data {
+    if frame.header().kind.digests_body() {
         &[]
     } else {
         frame.raw_body()
     }
 }
 
-/// The MAC input of a received `frame` for `endpoint` and `direction`: [`Frame::mac_input`]'s, or for DATA, which that method leaves to the caller, the domain block and the authenticated header with `digest` as the covered body.
+/// The MAC input of a received `frame` for `endpoint` and `direction`: [`Frame::mac_input`]'s, or for DATA and PUT DATA, which that method leaves to the caller, the domain block and the authenticated header with `digest` as the covered body.
 fn input_of<'s>(
     frame: &'s Frame<'_>,
     digest: &'s [u8; DATA_DIGEST_LEN],

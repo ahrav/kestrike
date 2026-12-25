@@ -11,7 +11,7 @@ use super::auth::{AuthError, KeyEntry, KeyRing};
 use super::auth_tests::crc_preserving_flip;
 use super::datagram::{HEADER_LEN, PeerId};
 use super::frame::tests::vector as v3;
-use super::frame::{Direction, Field, FrameError, Header, Kind, Status, mac_input_for, parse};
+use super::frame::{Direction, Field, FrameError, Header, Kind, Status, parse};
 use super::frame_tests::{Raw, bitwise_crc32c, crc, goldens, reseal};
 use crate::storage::EngineBudget;
 
@@ -912,12 +912,15 @@ fn swapped(direction: Direction) -> Direction {
     }
 }
 
-/// Version 3 vector `bytes` with its tag: a non-DATA vector's fixed tag as
-/// stored, and a DATA vector, which stores the placeholder, sealed under
-/// `ring`'s key for peer 0 at [`ENDPOINT`] in its kind's direction.
+/// Version 3 vector `bytes` with its tag: the fixed tag as stored for a kind
+/// whose tag covers its whole body, and a DATA or PUT DATA vector, whose tag
+/// covers its body's digest, sealed under `ring`'s key for peer 0 at
+/// [`ENDPOINT`] in its kind's direction; a DATA vector stores the placeholder.
 fn signed(ring: &KeyRing, mut bytes: Vec<u8>) -> Vec<u8> {
-    if bytes[10] == Kind::Data as u8 {
-        assert_eq!(bytes[176..192], PLACEHOLDER);
+    if let Some(kind) = Kind::from_wire(bytes[10]).filter(|kind| kind.digests_body()) {
+        if kind == Kind::Data {
+            assert_eq!(bytes[176..192], PLACEHOLDER);
+        }
         let (head, body) = bytes.split_first_chunk::<HEADER_LEN>().expect("a header");
         let mut digest = [0; 16];
         let input = ring
@@ -925,10 +928,10 @@ fn signed(ring: &KeyRing, mut bytes: Vec<u8>) -> Vec<u8> {
                 PeerId(0),
                 head,
                 [body, &[]],
-                (ENDPOINT, Direction::OwnerToClient),
+                (ENDPOINT, kind.direction()),
                 &mut digest,
             )
-            .expect("a DATA MAC input");
+            .expect("a DATA or PUT DATA MAC input");
         let tag = ring.tag(PeerId(0), &input).expect("a ring peer");
         bytes[176..192].copy_from_slice(&tag);
     }
@@ -1073,16 +1076,16 @@ fn fixed_tags_verify_only_under_their_key_principal_and_direction() {
 const SPLIT_STRIDE: usize = 1021;
 
 /// The golden PUT DATA first fragment, an 8192-byte body at index 0 of 3,
-/// carrying its tag under [`V3_KEY`] toward the owner, computed outside the
-/// crate with a standard HMAC-SHA256 over the domain block, the header's first
-/// 176 bytes and the whole body.
+/// which [`signed`] seals under the test's ring toward the owner.
 fn tagged_put_data_first() -> (&'static str, Vec<u8>) {
-    let mut bytes = golden("put data first").expect("the golden");
-    bytes[176..192].copy_from_slice(&hex16(b"e6628bfc837048e93ea74f39805999b7"));
-    ("golden put data first", bytes)
+    (
+        "golden put data first",
+        golden("put data first").expect("the golden"),
+    )
 }
 
-/// A fixed PUT tag covers the whole body.
+/// A PUT tag covers the whole body: a fixed tag directly, and a PUT DATA
+/// frame's sealed tag through the body's digest.
 /// The same tag computes from the body in two slices split every
 /// `SPLIT_STRIDE` bytes and at the end, and from two empty slices for an
 /// empty body.
@@ -1092,6 +1095,7 @@ fn a_fixed_put_tag_covers_every_body_byte() {
     let (mut empty, mut bodies) = (0, 0);
     let fixed = super::frame::tests::vectors().into_iter();
     for (name, bytes) in fixed.chain([tagged_put_data_first()]) {
+        let bytes = signed(&primary, bytes);
         let frame = parse(crc(), &bytes, false).expect("canonical");
         if !frame.header().kind.is_put() {
             continue;
@@ -1102,7 +1106,15 @@ fn a_fixed_put_tag_covers_every_body_byte() {
         let splits = (0..=body.len()).step_by(SPLIT_STRIDE).chain([body.len()]);
         for split in splits {
             let (first, second) = body.split_at(split);
-            let input = mac_input_for(header, [first, second], ENDPOINT, direction)
+            let mut digest = [0; 16];
+            let input = primary
+                .mac_input(
+                    PeerId(0),
+                    header,
+                    [first, second],
+                    (ENDPOINT, direction),
+                    &mut digest,
+                )
                 .expect("the declared body");
             assert_eq!(
                 primary.tag(PeerId(0), &input),

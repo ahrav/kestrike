@@ -23,7 +23,7 @@ use crate::storage::{
 use super::auth::{KeyRing, TAG_LEN};
 use super::datagram::{HEADER_LEN, MAX_DATAGRAM, PeerId};
 use super::frame::{
-    Direction, Header, Kind, MAX_WINDOW, MacInput, Status, encode_with_body_crc, mac_input_for,
+    DATA_DIGEST_LEN, Direction, Header, Kind, MAX_WINDOW, MacInput, Status, encode_with_body_crc,
     raw_body_crc,
 };
 use super::namespace::{Cached, Operation, Refusal, Route};
@@ -388,7 +388,7 @@ pub(super) struct Retag<'r> {
 }
 
 impl Retag<'_> {
-    /// `compare` checks resend bodies against retained evidence by restoring each original sequence and comparing tags in constant time. Equal tags for unequal bodies require a collision of HMAC-SHA256 truncated to 128 bits. Each result contains the original sequence and tag equality; an entry is `None` when the resend is absent or header encoding, MAC input construction, or tagging fails.
+    /// `compare` checks resend bodies against retained evidence by restoring each original sequence and comparing tags in constant time. Equal tags for unequal bodies require two bodies of one digest under the session's data key, which a holder of the peer's key can form and no other party can aim for, or a collision of HMAC-SHA256 truncated to 128 bits. Each result contains the original sequence and tag equality; an entry is `None` when the resend is absent or header encoding, MAC input construction, or tagging fails.
     fn compare<const N: usize>(&self, resends: [Option<Resend<'_>>; N]) -> [Option<Verdict>; N] {
         const { assert!(N <= LANES) };
         let encoded: [Option<[u8; HEADER_LEN]>; N] = std::array::from_fn(|at| {
@@ -408,13 +408,20 @@ impl Retag<'_> {
             .ok()?;
             Some(out)
         });
+        // A PUT DATA frame's tag covers its body through the body's digest under its session's data key, which the resend's own authentication left as the peer's kept key.
+        let digests: [Option<[u8; DATA_DIGEST_LEN]>; N] = std::array::from_fn(|at| {
+            let resend = resends[at].as_ref()?;
+            let session = (resend.header.owner_nonce, resend.header.client_nonce);
+            self.ring
+                .data_digest(resend.peer, self.endpoint, session, [resend.body, &[]])
+        });
         let inputs: [Option<(PeerId, MacInput<'_>, Evidence)>; N] = std::array::from_fn(|at| {
             let resend = resends[at].as_ref()?;
-            let input = mac_input_for(
+            let input = self.ring.mac_input_digested(
                 encoded[at].as_ref()?,
-                [resend.body, &[]],
-                self.endpoint,
-                Direction::ClientToOwner,
+                resend.body.len(),
+                (self.endpoint, Direction::ClientToOwner),
+                digests[at].as_ref()?,
             )?;
             Some((resend.peer, input, resend.evidence))
         });

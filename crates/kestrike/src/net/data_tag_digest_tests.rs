@@ -1,8 +1,8 @@
 //! The MAC input is a 16-byte domain block (the owner endpoint identifier, the direction,
 //! eleven zero bytes), the canonical header bytes `[0, 176)`, then the covered body: the whole declared body
-//! of every kind except DATA, and for DATA the 16-byte digest of its body. A DATA frame whose tag does not
-//! cover its body's digest, so that a changed body byte still authenticates under the kept header and tag,
-//! breaks the property.
+//! of every kind except DATA and PUT DATA, and for those two the 16-byte digest of the frame's body. A DATA or
+//! PUT DATA frame whose tag does not cover its body's digest, so that a changed body byte still authenticates
+//! under the kept header and tag, breaks the property.
 //!
 //! Each test seals one frame as its sender does, with the tag `KeyRing::tag` gives the input of
 //! `KeyRing::mac_input`, and records two things. The first is the input itself: its domain block, its header
@@ -13,7 +13,8 @@
 //!
 //! - DATA, owner to client: the covered body is the 16-byte `KeyRing::data_digest` of the body under the
 //!   session the header's nonces name, and it is not the body.
-//! - PUT DATA, client to owner, the control with a body covered whole: the covered body is the body.
+//! - PUT DATA, client to owner: the covered body is the same digest of its own body, and the owner refuses
+//!   the frame tagged over its whole body.
 
 use crate::storage::{Crc32c, EngineBudget};
 
@@ -209,13 +210,18 @@ fn a_data_tag_covers_the_session_keyed_digest_of_its_body() {
     );
 }
 
-/// The control whose body is covered whole: a client-to-owner PUT DATA frame's MAC input covers the domain
-/// block, the header bytes `[0, 176)` and the whole declared body, the owner authenticates the frame, and
-/// the same datagram with any one body bit changed is refused `Tag`.
+/// A client-to-owner PUT DATA frame: the MAC input covers the domain block, the header bytes `[0, 176)` and
+/// the 16-byte digest of the body under the frame's session, the owner authenticates the frame, and the same
+/// datagram with any one body bit changed is refused `Tag`. A tag over the whole body, the input a frame
+/// outside the two digested kinds takes, is refused as well.
 #[test]
-fn a_put_data_tag_covers_its_whole_declared_body() {
+fn a_put_data_tag_covers_the_session_keyed_digest_of_its_body() {
     let (owner, client) = rings();
     let (header, body) = put_frame(Kind::PutData, &session_header(Kind::Get));
+    let nonces = (OWNER_NONCE, CLIENT_NONCE);
+    let digest = owner
+        .data_digest(PeerId(0), ENDPOINT, nonces, [&body, &[]])
+        .expect("premise: peer 0 holds a key");
     let seen = sealed_and_received(&client, &owner, &header, &body, Direction::ClientToOwner);
     assert_eq!(
         seen.sent,
@@ -231,18 +237,48 @@ fn a_put_data_tag_covers_its_whole_declared_body() {
         body.len(),
         "premise: the header declares the body"
     );
+    assert_ne!(
+        digest.to_vec(),
+        body,
+        "premise: the body is not its own digest"
+    );
     assert_eq!(seen.domain, domain(1), "the domain block, {seen:?}");
     assert!(
         seen.header_covered,
         "the canonical header bytes [0, 176), {seen:?}"
     );
     assert_eq!(
-        seen.covered, body,
-        "the covered body is the whole declared body, {seen:?}"
+        seen.covered, digest,
+        "a PUT DATA frame's covered body is the 16-byte digest of its body, {seen:?}"
     );
     assert_eq!(
         seen.admitted,
         [],
-        "a body changed under the kept header and tag is refused, {seen:?}"
+        "a PUT DATA body changed under the kept header and tag is refused, {seen:?}"
+    );
+    // The same frame tagged over its whole body, as a kind with no digest is.
+    let crc = Crc32c::detect();
+    let mut encoded = [0u8; HEADER_LEN];
+    encode(crc, &header, [&body, &[]], &mut encoded).expect("premise: the header encodes");
+    let whole = super::frame::MacInput {
+        endpoint: ENDPOINT,
+        direction: Direction::ClientToOwner,
+        header: encoded.first_chunk().expect("176 of 192 bytes"),
+        body: [&body, &[]],
+    };
+    let tag = client
+        .tag(PeerId(0), &whole)
+        .expect("premise: peer 0 holds a key");
+    let mut sealed = encoded;
+    seal(&mut sealed, tag);
+    let mut datagram = sealed.to_vec();
+    datagram.extend_from_slice(&body);
+    let frame = parse(crc, &datagram, false).expect("premise: the datagram parses");
+    assert_eq!(
+        owner
+            .authenticate(&frame, PeerId(0), ENDPOINT, Direction::ClientToOwner)
+            .map(|_| ()),
+        Err(AuthError::Tag),
+        "a PUT DATA frame tagged over its whole body is refused"
     );
 }

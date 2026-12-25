@@ -1106,24 +1106,34 @@ fn the_mac_input_is_the_domain_block_the_header_and_the_control_body() {
     );
     let put = Raw::put_data(10, 20_000, 2).bytes();
     let frame = parse(crc(), &put, false).unwrap();
-    let input = frame.mac_input(7, Direction::ClientToOwner).unwrap();
-    assert_eq!(
-        input.body,
-        [&put[HEADER_LEN..], &[][..]],
-        "a PUT body is covered whole"
+    assert!(
+        frame.mac_input(7, Direction::ClientToOwner).is_none(),
+        "a PUT DATA frame's input needs its session's data key"
     );
     let mut put_header = [0u8; HEADER_LEN];
     put_header.copy_from_slice(&put[..HEADER_LEN]);
-    let (first, second) = put[HEADER_LEN..].split_at(1000);
-    let split = mac_input_for(&put_header, [first, second], 7, Direction::ClientToOwner).unwrap();
+    assert!(
+        mac_input_for(
+            &put_header,
+            [&put[HEADER_LEN..], &[]],
+            7,
+            Direction::ClientToOwner
+        )
+        .is_none(),
+        "an encoded PUT DATA header's input needs its session's data key"
+    );
+    let (first, second) = hello[192..].split_at(3);
+    let split = mac_input_for(
+        &encoded,
+        [first, second],
+        0x0A0B_0C0D,
+        Direction::ClientToOwner,
+    )
+    .unwrap();
     assert_eq!(
         split.body,
         [first, second],
-        "a PUT body is covered in its slices"
-    );
-    assert!(
-        mac_input_for(&put_header, [first, &[]], 7, Direction::ClientToOwner).is_none(),
-        "a PUT body shorter than its declared length is no MAC input"
+        "a body is covered in its slices"
     );
     let begin = Raw::put_begin().bytes();
     let mut begin_header = [0u8; HEADER_LEN];

@@ -33,7 +33,7 @@
     "crates/kestrike/src/storage/device/table_tests.rs": "01ff9513c397253f8e34adbac6208c0251e7bf9da1147ad4c217a3134ca8285e",
     "crates/kestrike/src/net/upload.rs": "244df835fbd3653da693073f2d18f8b5f218526ef8ba434e18f56065deb7a063",
     "crates/kestrike/src/storage/device/nic_tests.rs": "bd53aec3b269e9383dbddfc0c45e35cbe5aba51f525da85b7b8510826f58a3ee",
-    "crates/kestrike/src/net/upload_tests.rs": "164209477f05be90442c17423a92a20237dfef2f884712eb996df966b169966d",
+    "crates/kestrike/src/net/upload_tests.rs": "a0a058b4036130105384e34d9b4aace84c8a9331ab34d1e26be64e01d7774035",
     "crates/kestrike/src/storage/device/spdk/staging.rs": "68d4f30bf253f3f71d314149fca13baef4bde0595c1dbf60c67f0fd7a817d3b7",
     "crates/kestrike/src/storage/device/spdk/disk.rs": "dba4e46e597d32b2b02278d78e7353ef6eacd4c17b293a266d690c8b6d1ac6ce",
     "crates/kestrike/src/storage/device/spdk/native.rs": "c8fb13d9dfcff405747931c91159dfed3a0df4546c718a7381d389ed21e8eacb",

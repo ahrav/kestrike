@@ -1,4 +1,4 @@
-//! POLYVAL (RFC 8452) of a GET DATA body under its session's data key: the digest a DATA frame's tag covers in the body's place.
+//! POLYVAL (RFC 8452) of a GET DATA or PUT DATA body under its session's data key: the digest the frame's tag covers in the body's place.
 //!
 //! Invariants owned by this module:
 //!

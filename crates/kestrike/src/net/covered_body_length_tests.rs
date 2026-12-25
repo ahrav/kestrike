@@ -1,12 +1,12 @@
 //! The MAC input of an encoded header sent with `payload`, the slices `encode` took, is the
 //! domain block, `encoded[..176]` and `payload`. There is none when the version is not `VERSION`, the kind is
-//! unlisted or is DATA, or the payload's length differs from the header's datagram body length.
+//! unlisted or is DATA or PUT DATA, or the payload's length differs from the header's datagram body length.
 //!
 //! Each header here is one `encode` wrote from the codec tests' golden frames. Each test hands
 //! `mac_input_for` that header with the slices `encode` took and gets the input back, then hands it the same
 //! header with a payload one byte shorter or one byte longer, in one slice or in two, and gets none. A header
 //! that declares no body gets none for one stray byte. The controls keep the payload's length right and change
-//! one other thing: the version field, the kind byte to one no kind lists, or the kind to DATA.
+//! one other thing: the version field, the kind byte to one no kind lists, or the kind to DATA or PUT DATA.
 //!
 //! Every expected value is stated by the test: the domain block from the endpoint and the direction, the
 //! covered header from the encoded bytes, and the covered body from the slices the test passed.
@@ -60,16 +60,28 @@ fn put_data() -> ([u8; HEADER_LEN], Vec<u8>) {
     (encoded(&header, [&body, &[]]), body)
 }
 
-/// A PUT DATA header that declares 100 body bytes yields its MAC input for exactly 100 payload bytes, whole or
-/// split across the two slices, and none for 99 or 101 bytes however the slices divide them, nor for an empty
+/// The golden HELLO header, which declares its 8-byte body, and that body: a kind whose tag covers its whole
+/// body.
+fn hello() -> ([u8; HEADER_LEN], Vec<u8>) {
+    let (_, raw) = goldens()
+        .into_iter()
+        .find(|(name, _)| *name == "hello")
+        .unwrap();
+    let header = header_of(&raw);
+    assert_eq!((header.datagram_len, raw.payload.len()), (8, 8));
+    (encoded(&header, [&raw.payload, &[]]), raw.payload)
+}
+
+/// A HELLO header that declares 8 body bytes yields its MAC input for exactly 8 payload bytes, whole or
+/// split across the two slices, and none for 7 or 9 bytes however the slices divide them, nor for an empty
 /// payload.
 #[test]
 fn a_payload_one_byte_off_the_declared_body_yields_no_mac_input() {
-    let (header, body) = put_data();
+    let (header, body) = hello();
     let direction = Direction::ClientToOwner;
     let longer = [&body[..], &[0x3C]].concat();
     let whole: [&[u8]; 2] = [&body, &[]];
-    let (first, second) = body.split_at(40);
+    let (first, second) = body.split_at(3);
 
     let seen = [
         covered(&header, whole, direction),
@@ -78,23 +90,23 @@ fn a_payload_one_byte_off_the_declared_body_yields_no_mac_input() {
     ];
     let refused = [
         (
-            "99 bytes in one slice",
-            covered(&header, [&body[..99], &[]], direction),
+            "7 bytes in one slice",
+            covered(&header, [&body[..7], &[]], direction),
         ),
         (
-            "101 bytes in one slice",
+            "9 bytes in one slice",
             covered(&header, [&longer, &[]], direction),
         ),
         (
-            "99 bytes in two slices",
-            covered(&header, [first, &second[..59]], direction),
+            "7 bytes in two slices",
+            covered(&header, [first, &second[..4]], direction),
         ),
         (
-            "101 bytes in two slices",
-            covered(&header, [first, &longer[40..]], direction),
+            "9 bytes in two slices",
+            covered(&header, [first, &longer[3..]], direction),
         ),
         (
-            "99 bytes in the second slice",
+            "7 bytes in the second slice",
             covered(&header, [&[], &body[1..]], direction),
         ),
         ("no payload", covered(&header, [&[], &[]], direction)),
@@ -117,7 +129,7 @@ fn a_payload_one_byte_off_the_declared_body_yields_no_mac_input() {
     }
 }
 
-/// Every golden frame of a kind other than DATA yields its MAC input for the payload `encode` took and none
+/// Every golden frame of a kind other than DATA and PUT DATA yields its MAC input for the payload `encode` took and none
 /// for that payload with one byte more or, when it has a body, one byte less. The goldens hold bootstrap,
 /// GET-path and PUT kinds with a body and kinds with none, so a kind with no body refuses a stray byte.
 #[test]
@@ -126,10 +138,10 @@ fn every_golden_header_yields_an_input_for_its_own_payload_length_alone() {
     let mut bodiless = 0;
     let mut wrong = Vec::new();
     for (name, raw) in goldens() {
-        if raw.kind == Kind::Data as u8 {
+        let header = header_of(&raw);
+        if header.kind.digests_body() {
             continue;
         }
-        let header = header_of(&raw);
         let direction = header.kind.direction();
         let payload: [&[u8]; 2] = [&raw.payload, &[]];
         let bytes = encoded(&header, payload);
@@ -160,14 +172,16 @@ fn every_golden_header_yields_an_input_for_its_own_payload_length_alone() {
 }
 
 /// With the payload's length right, each other refusal stands alone: the header recast to each of the versions
-/// 0, 1, 2, 4, 0x0300 and 0xFFFF, the kind byte set to a value no kind lists, and a DATA header each yield no
-/// input, and the header they were made from yields one.
+/// 0, 1, 2, 4, 0x0300 and 0xFFFF, the kind byte set to a value no kind lists, and a DATA or PUT DATA header
+/// each yield no input, and the header they were made from yields one.
 #[test]
 fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data() {
-    let (header, body) = put_data();
+    let (header, body) = hello();
     let direction = Direction::ClientToOwner;
     let whole: [&[u8]; 2] = [&body, &[]];
     let control = covered(&header, whole, direction);
+    let (put_header, put_body) = put_data();
+    let put = covered(&put_header, [&put_body, &[]], direction);
 
     let recast: Vec<(u16, bool)> = [0u16, 1, 2, 4, 0x0300, u16::MAX]
         .into_iter()
@@ -203,7 +217,7 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
     assert_eq!(
         control,
         Some(expected(&header, whole, direction)),
-        "the version 3 PUT DATA header yields its input"
+        "the version 3 HELLO header yields its input"
     );
     assert_eq!(
         recast,
@@ -230,5 +244,9 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
             ("data exact", false)
         ],
         "a DATA header's input needs its session's data key"
+    );
+    assert_eq!(
+        put, None,
+        "a PUT DATA header's input needs its session's data key"
     );
 }

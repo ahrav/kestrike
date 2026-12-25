@@ -272,7 +272,13 @@ fn header_only_groups_run_one_tail_pass_each() {
         &mut with_body,
     )
     .unwrap();
-    let covered = mac_input_for(&with_body, [&body, &[]], ENDPOINT, direction).unwrap();
+    // Built field by field: a PUT DATA frame's own input covers its body's digest, and this input covers the header with the body's bytes, the shape the tail kernel is held to.
+    let covered = MacInput {
+        endpoint: ENDPOINT,
+        direction,
+        header: with_body.first_chunk().unwrap(),
+        body: [&body, &[]],
+    };
     let peer = PeerId(0);
     let other = control(1, 1);
     let other_input = header_only(&other, direction);
@@ -445,7 +451,22 @@ fn drawn_frames(
             };
             let mut out = [0; HEADER_LEN];
             encode(crc(), &header, [&body, &[]], &mut out).unwrap();
-            let input = mac_input_for(&out, [&body, &[]], endpoint, direction).unwrap();
+            let (mut digest, zeros) = ([0; 16], [0; 16]);
+            // A PUT DATA frame drawn against its kind's direction has no input of the ring's: zeros stand in its digest's place, as the verifying ring reads it.
+            let input = oracle
+                .mac_input(
+                    PeerId(peer as u16),
+                    &out,
+                    [&body, &[]],
+                    (endpoint, direction),
+                    &mut digest,
+                )
+                .unwrap_or(MacInput {
+                    endpoint,
+                    direction,
+                    header: out.first_chunk().unwrap(),
+                    body: [&zeros, &[]],
+                });
             let tag = oracle.tag(PeerId(peer as u16), &input).unwrap();
             seal(&mut out, tag);
             let mut datagram = out.to_vec();

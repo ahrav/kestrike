@@ -136,10 +136,23 @@ pub(super) fn sealed(
 ) -> Vec<u8> {
     let mut out = [0u8; HEADER_LEN];
     encode(crc(), header, [body, &[]], &mut out).unwrap();
-    let mut digest = [0; 16];
+    let (mut digest, zeros) = ([0; 16], [0; 16]);
+    let header = out;
+    // A DATA or PUT DATA frame sent against its kind's direction has no input of the ring's: zeros stand in its digest's place, as the receiving ring reads it.
     let input = ring
-        .mac_input(peer, &out, [body, &[]], (ENDPOINT, direction), &mut digest)
-        .unwrap();
+        .mac_input(
+            peer,
+            &header,
+            [body, &[]],
+            (ENDPOINT, direction),
+            &mut digest,
+        )
+        .unwrap_or(MacInput {
+            endpoint: ENDPOINT,
+            direction,
+            header: header.first_chunk().unwrap(),
+            body: [&zeros, &[]],
+        });
     let tag = ring.tag(peer, &input).unwrap();
     seal(&mut out, tag);
     let mut datagram = out.to_vec();
@@ -1908,12 +1921,17 @@ fn tagging_authentication_and_admission_allocate_nothing() {
     let allocations = crate::instrument::allocations();
     for bytes in &datagrams {
         let frame = parse(crc(), bytes, false).unwrap();
-        let tag = client_ring
-            .tag(
+        let mut digest = [0; 16];
+        let input = client_ring
+            .mac_input(
                 PeerId(0),
-                &frame.mac_input(ENDPOINT, Direction::ClientToOwner).unwrap(),
+                bytes.first_chunk::<HEADER_LEN>().unwrap(),
+                [frame.raw_body(), &[]],
+                (ENDPOINT, Direction::ClientToOwner),
+                &mut digest,
             )
             .unwrap();
+        let tag = client_ring.tag(PeerId(0), &input).unwrap();
         assert_eq!(tag, frame.header().tag);
         let frame = owner_ring
             .authenticate(&frame, PeerId(0), ENDPOINT, Direction::ClientToOwner)
@@ -3888,7 +3906,12 @@ fn each_put_kind_from_begin_through_result_keeps_its_own_first_block() {
     for (at, kind) in kinds.into_iter().enumerate() {
         tagged(kind, 7, 1 + at as u64);
     }
-    assert_eq!(fresh() - before, kinds.len(), "one first block a kind");
+    // PUT DATA's digest derives the session's data key once, and the derivation's own first block lands in the slot the unlisted kinds share.
+    assert_eq!(
+        fresh() - before,
+        kinds.len() + 1,
+        "one first block a kind, and the data key's"
+    );
     // Two more uploads, their frames interleaved and in reverse kind order.
     for (at, kind) in kinds.into_iter().rev().enumerate() {
         tagged(kind, 8, 20 + at as u64);
@@ -3896,8 +3919,8 @@ fn each_put_kind_from_begin_through_result_keeps_its_own_first_block() {
     }
     assert_eq!(
         fresh() - before,
-        kinds.len(),
-        "every later frame found its kind's block memoized"
+        kinds.len() + 1,
+        "every later frame found its kind's block memoized and the data key kept"
     );
     let before = fresh();
     for (at, kind) in [Kind::PutError, Kind::Error, Kind::PutError]
@@ -5264,7 +5287,7 @@ fn a_refused_frame_sends_its_pair_or_group_through_single_verification() {
     );
 }
 
-/// Verification hints every line of each PUT DATA frame's body once, alone, in a pair and in a group: 128 lines for 8192 bytes and 1 for a single byte alone, 128 + 1 = 129 for that pair, and 128 + 1 + 1 + 64 = 194 for a group of 8192, 1, 64 and 4096 bytes. Groups of two over every ordered pair of honest and forged frames, and groups of four drawn from them, give each frame the result [`KeyRing::authenticate`] gives it, and each forged frame, its last body byte flipped after sealing, fails alone with `AuthError::Tag`.
+/// Verification hints no line of a PUT DATA frame's body, alone, in a pair or in a group of 8192, 1, 64 and 4096 bytes: the frame's digest read its body ahead of the tag, as a DATA frame's does. Groups of two over every ordered pair of honest and forged frames, and groups of four drawn from them, give each frame the result [`KeyRing::authenticate`] gives it, and each forged frame, its last body byte flipped after sealing, fails alone with `AuthError::Tag`.
 #[test]
 fn verification_hints_each_body_line_once_and_groups_match_single_results() {
     let (owner_ring, client_ring) = rings();
@@ -5279,7 +5302,7 @@ fn verification_hints_each_body_line_once_and_groups_match_single_results() {
         .map(|(sequence, len)| put_datagram(&client_ring, len, sequence, true))
         .collect();
     let frames: Vec<Frame<'_>> = honest.iter().map(|bytes| parsed(bytes)).collect();
-    for (frame, lines) in frames.iter().zip([128, 1]) {
+    for (frame, lines) in frames.iter().zip([0, 0]) {
         let before = hints();
         assert!(
             owner_ring
@@ -5301,7 +5324,7 @@ fn verification_hints_each_body_line_once_and_groups_match_single_results() {
         Direction::ClientToOwner,
     );
     assert!(ra.is_ok() && rb.is_ok());
-    assert_eq!(hints() - before, 129, "8192 and 1 bytes in a pair");
+    assert_eq!(hints() - before, 0, "8192 and 1 bytes in a pair");
     let before = hints();
     let results = owner_ring.authenticate_group(
         std::array::from_fn::<_, 4, _>(|at| (&frames[at], PeerId(0))),
@@ -5309,11 +5332,7 @@ fn verification_hints_each_body_line_once_and_groups_match_single_results() {
         Direction::ClientToOwner,
     );
     assert!(results.iter().all(Result::is_ok));
-    assert_eq!(
-        hints() - before,
-        194,
-        "8192, 1, 64 and 4096 bytes in a group"
-    );
+    assert_eq!(hints() - before, 0, "8192, 1, 64 and 4096 bytes in a group");
     let cases: Vec<Frame<'_>> = honest
         .iter()
         .chain(&forged)
@@ -5407,7 +5426,7 @@ fn v3_fixed_tags_cover_ready_tenure_and_every_ownership_body_in_single_and_group
             &mut budget,
         )
         .unwrap();
-        if frame.header().kind == Kind::Data {
+        if frame.header().kind.digests_body() {
             let mut h = frame.header();
             h.tag = [0; 16];
             let data = sealed(&ring, PeerId(0), &h, frame.raw_body(), direction);

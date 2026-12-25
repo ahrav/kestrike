@@ -694,14 +694,14 @@ fn v3_fast_and_ordered_parsing_agree_and_the_codec_allocates_nothing() {
     assert_eq!(crate::instrument::allocations(), allocations);
 }
 
-/// The version 3 MAC input covers the whole declared body of every kind but DATA, from both the parsed frame and the sender's slices; both refuse DATA, whose digest input the key ring builds, and WHO HOLDS and PROBE travel client to owner.
+/// The version 3 MAC input covers the whole declared body of every kind but DATA and PUT DATA, from both the parsed frame and the sender's slices; both refuse DATA and PUT DATA, whose digest input the key ring builds, and WHO HOLDS and PROBE travel client to owner.
 #[test]
 fn v3_mac_inputs_cover_whole_non_data_bodies_and_data_keeps_its_digest() {
     for (name, bytes) in vectors() {
         let parsed = parse(crc(), &bytes, false).unwrap();
         let direction = parsed.header().kind.direction();
         let encoded = bytes[..HEADER_LEN].try_into().unwrap();
-        if parsed.header().kind == Kind::Data {
+        if parsed.header().kind.digests_body() {
             assert!(parsed.mac_input(1, direction).is_none());
             assert!(mac_input_for(encoded, [parsed.raw_body(), &[]], 1, direction).is_none());
         } else {

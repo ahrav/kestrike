@@ -337,16 +337,23 @@ fn seal_encoded(
     payload: [&[u8]; 2],
     direction: Direction,
 ) {
-    let mut digest = [0; 16];
+    let (mut digest, zeros) = ([0; 16], [0; 16]);
+    let header = *encoded;
+    // A DATA or PUT DATA frame sent against its kind's direction has no input of the ring's: zeros stand in its digest's place, as the receiving ring reads it.
     let input = ring
         .mac_input(
             PeerId(0),
-            encoded,
+            &header,
             payload,
             (ENDPOINT, direction),
             &mut digest,
         )
-        .expect("a canonical frame");
+        .unwrap_or(super::frame::MacInput {
+            endpoint: ENDPOINT,
+            direction,
+            header: header.first_chunk().expect("176 of 192 bytes"),
+            body: [&zeros, &[]],
+        });
     let tag = ring.tag(PeerId(0), &input).expect("a key");
     seal(encoded, tag);
 }

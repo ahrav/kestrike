@@ -37,8 +37,8 @@ use super::fetch::{
     FragmentLease, Outcome, Releases, Terminal, Wanted,
 };
 use super::frame::{
-    Direction, Frame, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW, Status, encode, encode_with_body_crc,
-    mac_input_for, parse, seal,
+    DATA_DIGEST_LEN, Direction, Frame, Header, KIND_AT, Kind, MAX_SLOT_CAP, MAX_WINDOW, Status,
+    data_session, encode, encode_with_body_crc, mac_input_for, parse, seal,
 };
 use super::ownership::{OwnershipBody, Shard, Tenure};
 use super::packet::{PacketLease, PacketPool};
@@ -1582,7 +1582,7 @@ fn tag_frame(ring: &KeyRing, endpoint: u32, body: &[u8], encoded: &mut [u8; HEAD
     true
 }
 
-/// Tags each encoded DATA frame of `frames` with the bytes of its slot in `slots`, up to sixteen frames to one [`KeyRing::tags`] call, and returns the count of frames tagged from the start; a frame that fails to tag ends the count, and it and every later frame stay due.
+/// Tags each encoded PUT DATA frame of `frames` over the digest of the bytes of its slot in `slots` under the session's data key, up to sixteen frames to one [`KeyRing::tags`] call, and returns the count of frames tagged from the start; a frame that fails to tag ends the count, and it and every later frame stay due.
 pub(super) fn seal_data(
     ring: &KeyRing,
     endpoint: u32,
@@ -1611,7 +1611,7 @@ pub(super) fn yields_a_frame(after: usize, vector: impl FnOnce() -> bool) -> boo
     after == 1 && !vector()
 }
 
-/// Tags each frame of `frames` over the body `body` returns for its index, up to sixteen frames to one [`KeyRing::tags`] call. A call of sixteen that one frame follows [`yields_a_frame`] to it. The return value counts frames tagged consecutively from the start of `frames`.
+/// Tags each frame of `frames` over the body `body` returns for its index, a PUT DATA frame over that body's digest, up to sixteen frames to one [`KeyRing::tags`] call. A call of sixteen that one frame follows [`yields_a_frame`] to it. The return value counts frames tagged consecutively from the start of `frames`.
 fn seal_tagged<'b>(
     ring: &KeyRing,
     endpoint: u32,
@@ -1627,13 +1627,25 @@ fn seal_tagged<'b>(
         }
         let mut tags = [[0; TAG_LEN]; GROUP];
         let mut taken = 0;
+        // A PUT DATA frame's tag covers its body through the body's digest under the session's data key, computed here ahead of the group's tags; a frame whose digest cannot be formed has no input below and ends the sealed prefix.
+        let mut digests = [None; GROUP];
+        for at in sealed..end {
+            if frames[at][KIND_AT] == Kind::PutData as u8
+                && let Some(body) = body(at)
+                && let Some(nonces) = data_session(&frames[at], body.len())
+            {
+                digests[at - sealed] = ring.data_digest(OWNER, endpoint, nonces, [body, &[]]);
+            }
+        }
+        let digests: &[Option<[u8; DATA_DIGEST_LEN]>; GROUP] = &digests;
         let input = |at: usize| {
-            mac_input_for(
-                &frames[at],
-                [body(at)?, &[]],
-                endpoint,
-                Direction::ClientToOwner,
-            )
+            let (body, outbound) = (body(at)?, (endpoint, Direction::ClientToOwner));
+            if frames[at][KIND_AT] == Kind::PutData as u8 {
+                let digest = digests[at - sealed].as_ref()?;
+                ring.mac_input_digested(&frames[at], body.len(), outbound, digest)
+            } else {
+                mac_input_for(&frames[at], [body, &[]], endpoint, Direction::ClientToOwner)
+            }
         };
         if let Some(first) = input(sealed) {
             // `MacInput` has no empty value, so the first input fills the array before each slot takes its own.
