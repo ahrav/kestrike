@@ -1246,7 +1246,11 @@ fn a_linked_file_whose_target_is_no_rust_file_of_the_checkout_refuses_the_lookup
 /// a stand-in reply for its bytes: a lookup of `C` that read the file first would refuse its size
 /// under that limit, and one that listed it under the default limit would start the lister and
 /// answer no declaration. One `Constants` keeps the refusal behind a link retargeted to a Rust
-/// file of the checkout, where a fresh `Constants` lists that file and finds no `C`.
+/// file of the checkout, where a fresh `Constants` lists that file and finds no `C`. A link that
+/// leads to itself, and whose name ends in the containment problem's last words, does not resolve:
+/// the read names its problem, and behind the link's repair the same `Constants` reads the
+/// value. An `unlisted` that told the containment problem by its ending kept the resolver's
+/// sentence for that path.
 #[test]
 fn a_lookup_through_a_link_to_a_file_outside_the_checkout_is_refused_ahead_of_the_read() {
     let planted = checkout(&LINKED, &[]);
@@ -1286,6 +1290,23 @@ fn a_lookup_through_a_link_to_a_file_outside_the_checkout_is_refused_ahead_of_th
         planted.starts() > 0,
         "the Rust file of the checkout is listed"
     );
+    let named = "p/src/x is outside the repository";
+    let looped = planted.root.join(named);
+    symlink(&looped, &looped).expect("the link leads to itself");
+    let (asked, name, mut kept) = (planted.path(named), Text::from("B"), Constants::new());
+    let unread = constant(&mut limited, &mut kept, &asked, &name);
+    assert_eq!(
+        refused_source(&planted, unread),
+        format!(
+            "Rust source <root>/{named}: Rust source '<root>/{named}' is unreadable: Too many \
+             levels of symbolic links"
+        ),
+        "the read names the problem of a path that does not resolve"
+    );
+    fs::remove_file(&looped).expect("the link is removed");
+    symlink(planted.root.join("q/src/a.rs"), &looped).expect("the link is repaired");
+    let repaired = constant(&mut limited, &mut kept, &asked, &name);
+    assert_eq!(repaired, Ok(Some(9)), "behind the link's repair");
 }
 
 /// A direct lookup through a link whose target is no Rust file by its name is refused, and one

@@ -247,9 +247,10 @@ fn unlisted(sources: &Sources, constants: &mut Constants, path: &Text) -> Option
     }
     let problem = match spelled_path(sources.root(), path) {
         Ok((_, target)) => unrusted(path, &target)?,
-        // `spelled_path` gives both of its problems as text. The containment problem ends in these
-        // words; the problem of a path that does not resolve ends in its reason.
-        Err(outside) if outside.as_bytes().ends_with(b" is outside the repository") => outside,
+        // `spelled_path` gives both of its problems as text. The containment problem is this
+        // sentence whole; the problem of a path that does not resolve goes on behind the path
+        // with `does not resolve` and a reason, which can end in the same words.
+        Err(outside) if outside == text!("path ", path, " is outside the repository") => outside,
         Err(_) => return None,
     };
     constants.unlisted.insert(path.clone(), problem.clone());
