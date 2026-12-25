@@ -1110,7 +1110,8 @@ pub enum ReconcileError {
     /// shard or none, and a displaced volume whose record names another shard; the steps on an attach entry of the
     /// active volume ([`Reconciler::end_attach`], [`Reconciler::end_attach_bound`], [`Reconciler::detachable`],
     /// [`Reconciler::relisted`] and [`Reconciler::release_attach`]) refuse a record that names another shard
-    /// (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)).
+    /// (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)), but for the entry of the shard's own candidate,
+    /// which the four of them that take a zone prove by `Reconciler::entry_exits` and act on.
     /// The step wrote nothing; for [`Reconciler::flip_for`], nothing in the round that refused.
     ForeignVolume,
     /// `Unlisted` indicates that [`Provider::read_volume`] returned incomplete information about the volume's
