@@ -3291,7 +3291,8 @@
         "bind::authority_tests::each_writer_refuses_a_mapping_of_namespace_zero_or_the_all_namespaces_id_before_its_write_and_bump",
         "bind::authority_tests::each_writer_refuses_a_recorded_geometry_no_attach_accepts_before_its_write_and_bump",
         "storage::device::spdk::reach_tests::each_single_reach_entry_point_refuses_a_namespace_id_of_zero_or_the_all_namespaces_id_before_the_device_lock",
-        "storage::device::spdk::reach_tests::each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_its_connect_with_no_namespace_lookup"
+        "storage::device::spdk::reach_tests::each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_before_the_device_lock_and_the_connect",
+        "storage::device::spdk::attach_tests::attach_restart_refuses_a_recorded_sector_size_of_zero_before_the_device_claim_and_the_connect"
       ],
       "controls": [
         {
