@@ -1672,10 +1672,7 @@ fn main() -> ExitCode {
     let mut classes = EniClasses::default();
     let mut asked = Vec::new();
     let (result, kept) = match &arguments.action {
-        Action::Release => {
-            let (released, kept) = binder.release_kept(&arguments.others);
-            (released.map(verdict), kept)
-        }
+        Action::Release => released_line(&binder, &arguments),
         Action::Bind(manifest_path) => {
             let manifest = match WcManifest::read(manifest_path) {
                 Ok(manifest) => &*approved.insert(manifest),
@@ -1774,6 +1771,21 @@ fn reported(
     };
     ended(outcome, kept, asked, one_pipe);
     status
+}
+
+fn released_line(
+    binder: &Binder<SysfsKernel>,
+    arguments: &Arguments,
+) -> (Result<String, BindError>, Vec<KeptStaging>) {
+    let (found, kept) = binder.release_found(&arguments.others);
+    let line = found.map(|found| match found {
+        Some(released) => verdict(released),
+        None => format!(
+            "nothing to release: the state directory {} holds no mappings record",
+            escaped(&arguments.state_dir)
+        ),
+    });
+    (line, kept)
 }
 
 fn verdict(released: Released) -> String {
@@ -4080,7 +4092,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 28] = [
+    const OWN: [(&str, &str); 29] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -4174,6 +4186,10 @@ mod tests {
         (
             "`cleared the record of the earlier boot <boot>`",
             "format!(\"cleared the record of the earlier boot {boot}\")",
+        ),
+        (
+            "`nothing to release: the state directory \"<directory>\" holds no mappings record`",
+            "\"nothing to release: the state directory {} holds no mappings record\",",
         ),
     ];
 
@@ -5253,6 +5269,72 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn a_release_of_a_directory_that_holds_no_record_says_so_on_standard_output_and_exits_0() {
+        if let Some(dir) = std::env::var_os(REPORT_CHILD) {
+            let arguments = request(&["--release", "--state-dir", dir.to_str().unwrap()]);
+            let binder = Binder {
+                host: Host::system(),
+                kernel: SysfsKernel,
+                state_dir: arguments.state_dir.clone(),
+            };
+            let (result, kept) = released_line(&binder, &arguments);
+            let report = located(&kept, &arguments.state_dir);
+            let classes = EniClasses::default();
+            std::process::exit(i32::from(reported(
+                result,
+                report,
+                vec![],
+                &arguments,
+                None,
+                &classes,
+            )))
+        }
+        let id = "tests::a_release_of_a_directory_that_holds_no_record_says_so_on_standard_output_and_exits_0";
+        let dir = state_scratch("nothing");
+        let ran = ["kb \u{a0}", "linked"].map(|name| {
+            let state = dir.join(name);
+            std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                .create(&state)
+                .expect("premise: a fresh state directory");
+            if name == "linked" {
+                std::os::unix::fs::symlink(state.join("absent"), state.join("mappings")).unwrap();
+            }
+            let (reader, writer) = pipe();
+            let (status, stdout) = child(id, state.to_str().unwrap(), writer);
+            let mut errors = String::new();
+            std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut errors).unwrap();
+            let first = errors.lines().next().map(str::to_owned);
+            (status.code(), stdout, first, entries(&state))
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+        let said = format!(
+            "nothing to release: the state directory \"{}/kb \\xc2\\xa0\" holds no mappings record\n",
+            dir.display()
+        );
+        let [(status, stdout, first, left), linked] = ran;
+        assert_eq!(
+            (status, stdout.ends_with(&said), first, left),
+            (Some(0), true, None, vec!["bind.lock".to_owned()]),
+            "(status, standard output ends with the line, the first line of standard error, the \
+             directory's entries) of a release whose directory holds no record: {stdout:?}"
+        );
+        let (status, stdout, first, left) = linked;
+        assert_eq!(
+            (status, stdout.contains("nothing to release"), left),
+            (
+                Some(1),
+                false,
+                vec!["bind.lock".to_owned(), "mappings".to_owned()]
+            ),
+            "a link at the record's name is a refusal: {first:?}"
+        );
+        assert!(
+            first.is_some_and(|line| line.starts_with("kestrike-bind: Mappings(Io(")),
+            "the refusal's first line names the record's read"
+        );
     }
 
     #[test]

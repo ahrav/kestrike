@@ -2041,10 +2041,45 @@ impl<K: Kernel> Binder<K> {
         Result<(Released, String), BindError>,
         Vec<super::KeptStaging>,
     ) {
+        let (ended, kept) = self.release_read(others);
+        let absent = |absent| BindError::Mappings(MappingsError::Io(absent));
+        (ended.and_then(|found| found.map_err(absent)), kept)
+    }
+
+    /// `release_found` returns `Ok(None)` when the read of the mappings record and `link_metadata` on
+    /// `MAPPINGS_NAME` both return `NotFound` under the owner lock.
+    pub fn release_found(
+        &self,
+        others: &[PathBuf],
+    ) -> (Result<Option<Released>, BindError>, Vec<super::KeptStaging>) {
+        let (ended, kept) = self.release_read(others);
+        let found = ended.map(|found| found.ok().map(|(released, _)| released));
+        (found, kept)
+    }
+
+    fn release_read(
+        &self,
+        others: &[PathBuf],
+    ) -> (
+        Result<Result<(Released, String), io::Error>, BindError>,
+        Vec<super::KeptStaging>,
+    ) {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                (self.released(others, lock), kept)
+                let read = checkpoint::step("readRecord", "", || lock.mappings_digested());
+                let looked = || lock.directory().link_metadata(OsStr::new(MAPPINGS_NAME));
+                let unrecorded = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+                let ended = match read {
+                    Ok((mappings, digest)) => self.released(others, lock, mappings, digest).map(Ok),
+                    Err(MappingsError::Io(absent))
+                        if unrecorded(&absent) && looked().is_err_and(|look| unrecorded(&look)) =>
+                    {
+                        Ok(Err(absent))
+                    }
+                    Err(error) => Err(BindError::Mappings(error)),
+                };
+                (ended, kept)
             }
             Err(error) => (Err(BindError::Lock(error)), Vec::new()),
         }
@@ -2054,10 +2089,9 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
         lock: OwnerLock,
+        mappings: Mappings,
+        record_sha256: String,
     ) -> Result<(Released, String), BindError> {
-        let (mappings, record_sha256) =
-            checkpoint::step("readRecord", "", || lock.mappings_digested())
-                .map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         let earlier = match mappings.check_current(&instance, &boot) {
             Ok(()) => false,

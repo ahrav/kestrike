@@ -7433,6 +7433,41 @@ fn a_release_reports_the_staging_entries_its_lock_kept_beside_its_result() {
     assert!(!mappings_path(&fixture.state_dir()).exists());
 }
 
+#[test]
+fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that_asks() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let kind = |ended: Result<Option<Released>, BindError>| match ended {
+        Ok(found) => Ok(found),
+        Err(BindError::Mappings(MappingsError::Io(error))) => Err(error.kind()),
+        Err(other) => panic!("another refusal than the record's read: {other}"),
+    };
+    let found = kind(binder.release_found(&[]).0);
+    let kept = kind(binder.release_kept(&[]).0.map(Some));
+    let plain = kind(binder.release(&[]).map(|()| None));
+    let record = mappings_path(&fixture.state_dir());
+    symlink(fixture.state_dir().join("absent"), &record).unwrap();
+    let over_a_link = binder.release_found(&[]).0;
+    fs::remove_file(&record).unwrap();
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    let bound = kind(binder.release_found(&[]).0);
+    assert_eq!(
+        (found, kept, plain, bound),
+        (
+            Ok(None),
+            Err(io::ErrorKind::NotFound),
+            Err(io::ErrorKind::NotFound),
+            Ok(Some(Released::Restored)),
+        ),
+        "(release_found with no record, release_kept there, release there, release_found over a bind)"
+    );
+    assert!(
+        matches!(over_a_link, Err(BindError::Mappings(_))),
+        "a link at the record's name is a refusal of the read: {over_a_link:?}"
+    );
+}
+
 /// A record of an earlier boot of the fixture's instance for its volume's controller, which stands on the
 /// kernel's driver, so a release clears the record with no bind ahead of it. The lines stand in the reverse of
 /// the writer's order, so these bytes are not the ones the decoded record encodes to.

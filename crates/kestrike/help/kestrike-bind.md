@@ -687,7 +687,7 @@ apart:
 
 | Status | Kind | Ends |
 | --- | --- | --- |
-| 0 | go | A bind or a release that completes, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
+| 0 | go | A bind or a release that completes, a release whose state directory holds no mappings record, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
 | 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
 | 2 | usage | A request the parser refuses, with the usage line. |
 | 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused or found the host or the network unreachable. The refusal comes ahead of every record and driver write, and the same command may pass later. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
@@ -928,6 +928,20 @@ clears, as a tmpfs is, loses its record with the reboot. A state
 directory on persistent storage keeps the record through a reboot: the
 record then names a bind of an earlier boot, and a bind in that directory
 refuses with `AlreadyBound`.
+
+A release of a state directory that holds no mappings record restores
+nothing. The release takes the state directory's lock and reads the
+record under it. Where that read finds no entry at `<state-dir>/mappings`,
+and the lookup of that name under the same lock finds none, the tool
+prints
+`nothing to release: the state directory "<directory>" holds no mappings record`
+on standard output and exits 0, with the directory's bytes outside
+printable ASCII escaped between the quotes. The line shows that the
+directory recorded no binding at that read. It shows no device's driver:
+a device that a bind of another state directory moved stays where that
+bind left it. A link or any other entry at the record's name is refused
+with its `Mappings` line and exit 1, and a state directory that does not
+stand is refused by name with exit 1.
 
 A release of such a directory clears the record. Where the record names
 this instance and a boot ID of the kernel's form other than this boot's,

@@ -1427,7 +1427,12 @@ What the read does not see:
   Deviation states what each line of the read shows.
 - **Deviation:** each line the tool prints, and each end with no line, has one item below.
   The tool's exit status names the kind of its end, as its help states. Status `0`: the bind or the release
-  completed. Status `75`: a bind was refused ahead of every record and driver write, by
+  completed, or a release found no mappings record at its read under the state directory's lock and printed
+  `nothing to release: the state directory "<directory>" holds no mappings record` on standard output. That line
+  shows that the directory recorded no binding at that read, and it shows no device's driver. A release is
+  complete by the line that the item or the Rollback that makes it names, `released` or the cleared line, with
+  exit 0: exit 0 with the `nothing to release` line goes where that item sends every other end of its release.
+  Status `75`: a bind was refused ahead of every record and driver write, by
   `Lock(Kind(WouldBlock))` or by an `instance metadata:` line of a service out of reach, and the same command
   may pass later. Status `75` is necessary for a new start and does not permit one by itself: follow the line's
   item below, and start the command again only as that item states. Status `1`: no caller starts the command
@@ -2296,7 +2301,12 @@ What the read does not see:
   read's line `record: of another boot`, the same command restores no device: it clears the record, prints
   `cleared the record of the earlier boot <boot>` and exits 0, or refuses and keeps it, as that item states; where
   it prints `mappings failed`, the unlink can have removed the record ahead of a directory open or sync that
-  failed, and that item's escalation holds with no further release. A
+  failed, and that item's escalation holds with no further release. Where `{bind_state_dir}` holds no mappings
+  record at the release's read, the command prints
+  `nothing to release: the state directory "<directory>" holds no mappings record` and exits 0: it restored no
+  device and removed no entry, the controller is where the last bind or release left it, and the directory named
+  between the quotes is the one the command read, so compare it with `{bind_state_dir}` byte for byte and
+  escalate to `{escalation_owner}` with the output where a release was owed. A
   release reads the other owners' records by the same check (`Binder::release` in `bind/binder.rs`). It returns
   nothing that a process lost to a miss. Nor does it return a store that the count's set of the block size
   dropped. An unresolved stop of a hosted client on the present boot of `{bind_host}` is a stop
