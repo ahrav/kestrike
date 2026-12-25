@@ -1755,9 +1755,7 @@ fn a_failed_retention_reads_by_the_step_its_marker_write_and_its_removal_failed_
 fn a_failed_retention_whose_removal_also_fails_keeps_the_local_record_and_the_restart_runs() {
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::fresh::{Check, Refusals};
-    use crate::failover::records::ShardRecord;
     use crate::failover::restart::{self, Failed, LocalSource};
-    use crate::storage::store::Key;
     use crate::storage::store_tests::{client, shard};
     let setup = owner_setup();
     let store = tests::store(tests::shard_record(0), tests::volume_record());
@@ -1822,12 +1820,8 @@ fn a_failed_retention_whose_removal_also_fails_keeps_the_local_record_and_the_re
         (false, Ok(tests::local_record()))
     );
     let request = refused.retirement(tests::holder().volume).unwrap();
-    let read = |store: &crate::storage::store::sim::Shared| {
-        let record = client(store).read::<ShardRecord>(Key::Shard(shard()));
-        *record.unwrap().value()
-    };
     assert!(
-        request.admit(&read(&store)).is_ok(),
+        request.admit(&tests::shard_now(&store)).is_ok(),
         "at E = 1 the record admits the request"
     );
     card.fail = None;
@@ -1839,15 +1833,13 @@ fn a_failed_retention_whose_removal_also_fails_keeps_the_local_record_and_the_re
         *log.borrow(),
         ["start", "ready", "host", "report", "preempt", "report"]
     );
-    let current = client(&store)
-        .read::<ShardRecord>(Key::Shard(shard()))
-        .unwrap();
+    let current = tests::shard_now(&store);
     assert_eq!(
-        (current.value().attempts, restarted.session().epoch().get()),
+        (current.attempts, restarted.session().epoch().get()),
         (2, 4)
     );
     assert_eq!(
-        request.admit(current.value()),
+        request.admit(&current),
         Err(crate::failover::retire::Stale::Target),
         "behind the restart's bump the returned request reads stale"
     );

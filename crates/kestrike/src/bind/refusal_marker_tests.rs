@@ -494,10 +494,9 @@ struct Start {
 }
 
 impl Start {
-    fn exit_behind(effect: &str, occurrence: usize) -> Self {
-        let named = |(_, name): &(usize, &&str)| **name == effect;
-        let (at, _) = (EFFECTS.iter().enumerate().filter(named).nth(occurrence))
-            .unwrap_or_else(|| panic!("no effect {effect} number {occurrence}"));
+    fn exit_behind(effect: &str) -> Self {
+        let at = (EFFECTS.iter().position(|name| *name == effect))
+            .unwrap_or_else(|| panic!("no effect {effect}"));
         Self {
             exits: Some(at + 1),
             ..Self::default()
@@ -1614,7 +1613,7 @@ fn a_former_owner_named_standby_again_takes_over_unless_it_retained_a_refusal() 
     for refuses in [false, true] {
         let mut world = World::over(new_shard());
         let first = world.start(match refuses {
-            false => Start::exit_behind("store page 0", 0),
+            false => Start::exit_behind("store page 0"),
             true => Start::failing_write(Failed(None)),
         });
         assert_eq!(
@@ -1666,7 +1665,7 @@ fn a_marker_an_earlier_run_left_reads_retained_in_a_restart_a_takeover_and_a_fre
     let kept = |world: &World| std::fs::read(marker_path(&world.setup, &local_record())).unwrap();
 
     let mut world = World::over(new_shard());
-    let first = world.start(Start::exit_behind("device acquire", 0));
+    let first = world.start(Start::exit_behind("device acquire"));
     assert!(matches!(first.end, End::Exited), "{:?}", first.end);
     let marker = mark(&world);
     let own = own_target(&world.store);
@@ -1681,7 +1680,7 @@ fn a_marker_an_earlier_run_left_reads_retained_in_a_restart_a_takeover_and_a_fre
     assert_eq!((kept(&world), own_target(&world.store)), (marker, own));
 
     let mut world = World::over(new_shard());
-    let first = world.start(Start::exit_behind("store page 0", 0));
+    let first = world.start(Start::exit_behind("store page 0"));
     assert!(matches!(first.end, End::Exited), "{:?}", first.end);
     let marker = mark(&world);
     let unfenced = takeover::tests::Unfenced::set();
