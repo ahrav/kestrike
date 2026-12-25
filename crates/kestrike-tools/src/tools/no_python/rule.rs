@@ -1077,33 +1077,38 @@ fn ends(byte: &u8) -> bool {
     b" \t\n\r<>|&;()\"'`".contains(byte)
 }
 
-/// `runs` tells whether `text`, the bytes a string literal spells, holds `exec` or `env`, one
-/// space or tab or more, and the executable's word, which names a Python interpreter by
-/// [`program`]. The word runs to the text's end or to its first byte that [`ends`] takes. A
-/// word that opens with `-` is an option and none. Behind `env` a word that holds `=` is an
-/// assignment and none; behind `exec` the word is the executable whatever `=` it holds, as the
-/// path `build=debug/bin/python3` is.
+/// `executed` returns the executable's word of a call where it names a Python interpreter by
+/// [`program`]. `behind` holds the bytes behind the call's `exec` or `env`, and `assigns` tells
+/// that the call is `env`. The word stands behind one space or tab or more and runs to the end
+/// of `behind` or to its first byte that [`ends`] takes. A word that opens with `-` is an
+/// option and none. Behind `env` a word that holds `=` is an assignment and none; behind `exec`
+/// the word is the executable whatever `=` it holds, as the path `build=debug/bin/python3` is.
+fn executed(behind: &[u8], assigns: bool) -> Option<&[u8]> {
+    let blank = |byte: &&u8| matches!(byte, b' ' | b'\t');
+    let gap = behind.iter().take_while(blank).count();
+    // With no space or tab behind the call the bytes behind it are no word of it, and a long
+    // word that holds many calls is read once and not once for each.
+    if gap == 0 {
+        return None;
+    }
+    let word = behind[gap..].split(ends).next().unwrap_or_default();
+    // An option opens with `-`, and an operand of `env` that holds `=` is an assignment:
+    // neither is the executable.
+    let assigned = assigns && word.contains(&b'=');
+    (!word.starts_with(b"-") && !assigned && program(word)).then_some(word)
+}
+
+/// `runs` tells whether `text`, the bytes a string literal spells, holds `exec` or `env` with
+/// the executable's word behind it that [`executed`] takes.
 fn runs(text: &[u8]) -> bool {
     found(text, b'e', |at| {
         let rest = &text[at..];
-        // The bytes behind the call, and whether the call is `env`, which alone assigns.
-        let (behind, assigns) = match (rest.strip_prefix(b"exec"), rest.strip_prefix(b"env")) {
-            (Some(behind), _) => (behind, false),
-            (None, Some(behind)) => (behind, true),
-            (None, None) => return false,
+        let word = match (rest.strip_prefix(b"exec"), rest.strip_prefix(b"env")) {
+            (Some(behind), _) => executed(behind, false),
+            (None, Some(behind)) => executed(behind, true),
+            (None, None) => None,
         };
-        let blank = |byte: &&u8| matches!(byte, b' ' | b'\t');
-        let gap = behind.iter().take_while(blank).count();
-        // With no space or tab behind the call the bytes behind it are no word of it, and a
-        // long word that holds many calls is read once and not once for each.
-        if gap == 0 {
-            return false;
-        }
-        let word = behind[gap..].split(ends).next().unwrap_or_default();
-        // An option opens with `-`, and an operand of `env` that holds `=` is an assignment:
-        // neither is the executable.
-        let assigned = assigns && word.contains(&b'=');
-        !word.starts_with(b"-") && !assigned && program(word)
+        word.is_some()
     })
 }
 
@@ -1224,9 +1229,10 @@ fn calls(ahead: &[u8]) -> bool {
     }
 }
 
-/// `invokes` returns each line of the Rust source `held` on which a string literal opens whose
-/// text starts a Python interpreter, in the source's order and once each, without its line
-/// feed. The text is the bytes [`spelled`] gives for the literal, and it holds one of two forms:
+/// `invokes` returns each line of the Rust source `held` that starts a Python interpreter by a
+/// form of a string literal's text or of the source's code, in the source's order and once
+/// each, without its line feed. A literal's text is the bytes [`spelled`] gives for the
+/// literal, and it holds one of two forms:
 ///
 /// - its first line, which ends at the text's first line feed, is a script's and names the
 ///   interpreter, by the test of a file's first line: `#!`, a word that does not open with `[`,
@@ -1241,7 +1247,14 @@ fn calls(ahead: &[u8]) -> bool {
 ///   `=` it holds. The form reads `exec` and `env` at any byte of the text,
 ///   also at the end of a longer word, as in `pyenv python3`.
 ///
-/// Code outside a string literal, a comment and a char literal hold no form, and the line of a
+/// The second form is read in the code of the source as well, as in the tokens of a macro's
+/// call: a word of the code that ends in `exec` or `env`, one space or tab or more behind it
+/// in the source's bytes, and the executable's word by the same test, [`executed`], read in
+/// those bytes. The name of such a word is a piece of the source, so a name that stands in a
+/// comment is none.
+///
+/// A comment and a char literal hold no form. The line of a form of the code is the line that
+/// holds it, and the line of a
 /// form that stands on a later line of its literal is the line on which the literal opens. A
 /// literal is read for a form only where its text holds the letters as the source spells them,
 /// by [`heads`] for the first form and by [`words`] for the second, so the verdict on a literal
@@ -1276,7 +1289,7 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     if !(words(held) || found(held, b'#', opens)) {
         return Some(Vec::new());
     }
-    // The pieces stand in the source's order, so the line of each literal opens at or behind
+    // The pieces stand in the source's order, so the line of each form opens at or behind
     // `start`, where the line of the byte at `read` opens. What the pieces leave of the limit
     // is the room of the two lists below, as in `launches`.
     let pieces = pieces(held, most)?;
@@ -1284,19 +1297,37 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         .capacity()
         .checked_mul(size_of::<(usize, Piece<'_>)>())?;
     let mut room = most.checked_sub(slots)?;
+    // The offset in the source of the first byte of `part`, a part of the source's bytes.
+    let place = |part: &[u8]| part.as_ptr().addr() - held.as_ptr().addr();
     let (mut read, mut start) = (0, 0);
     let mut opened: Vec<usize> = Vec::new();
     for (offset, piece) in &pieces {
-        let Piece::Text(text, escapes) = *piece else {
-            continue;
+        let formed = match *piece {
+            Piece::Text(text, escapes) => {
+                let (headed, worded) = (heads(text, escapes), words(text));
+                if !(headed || worded) {
+                    continue;
+                }
+                let text = spelled(text, escapes)?;
+                let first = text.split(|&byte| byte == b'\n').next().unwrap_or_default();
+                headed && names(first) || worded && runs(&text)
+            }
+            // The word that calls and the bytes behind it stand in the source as they are
+            // read. A name that is no piece of the source stands in a comment.
+            Piece::Word(word) => {
+                let assigns = word.ends_with(b"env");
+                let behind = &held[place(word) + word.len()..];
+                let called = (assigns || word.ends_with(b"exec")).then_some(behind);
+                let executable = called.and_then(|behind| executed(behind, assigns));
+                executable.is_some_and(|word| {
+                    let name = word.rsplit(|&byte| byte == b'/').next();
+                    let at = |offset: &(usize, Piece<'_>)| offset.0;
+                    name.is_some_and(|name| pieces.binary_search_by_key(&place(name), at).is_ok())
+                })
+            }
+            Piece::Mark(_) => false,
         };
-        let (headed, worded) = (heads(text, escapes), words(text));
-        if !(headed || worded) {
-            continue;
-        }
-        let text = spelled(text, escapes)?;
-        let first = text.split(|&byte| byte == b'\n').next().unwrap_or_default();
-        if headed && names(first) || worded && runs(&text) {
+        if formed {
             let feed = held[read..*offset].iter().rposition(|&byte| byte == b'\n');
             start = feed.map_or(start, |feed| read + feed + 1);
             read = *offset;

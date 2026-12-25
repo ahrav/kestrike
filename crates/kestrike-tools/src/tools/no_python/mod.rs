@@ -117,7 +117,9 @@ fn help() -> String {
          with #! and a word and holds the letters python in any case; or exec or env, spaces\n\
          or tabs, and python, alone or with a version, as the executable's one shell word, by\n\
          itself or as the last part of a path. The text is read with the escapes \\n, \\r, \\t,\n\
-         \\0, \\\\, \\' and \\\" as the bytes they spell.\n\n\
+         \\0, \\\\, \\' and \\\" as the bytes they spell. The second form is read in the file's code\n\
+         as well, outside its comments: a word that ends in exec or env, spaces or tabs behind\n\
+         it, and the executable's word.\n\n\
          With --since, the tool reads the tree of each commit on COMMIT's first-parent chain\n\
          that BASE does not reach, and COMMIT's own tree where BASE reaches it. Such a commit\n\
          also fails for each row of its port list beyond those its first parent allows, where\n\

@@ -2083,7 +2083,8 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
 - for each line of a regular file whose name ends in `.rs`, outside the rule's own two directories
   `crates/kestrike-tools/src/tools/no_python/` and `crates/kestrike-tools/tests/no_python/`, whose
   sources hold such texts as the rule's words and its cases, on which a string literal opens whose
-  text starts a Python interpreter in one of two forms, where the line is none of the item above.
+  text starts a Python interpreter in one of two forms, or whose code holds the second of the
+  two, where the line is none of the item above.
   Such a line is a starting line, as a line of the third item is, and passes on a row of the port
   list. The text is the literal's bytes: the escapes `\n`, `\r`, `\t`, `\0`, `\\`, `\'` and `\"` are
   read as the bytes they spell and a backslash at a line's end as nothing, with the white space
@@ -2106,8 +2107,12 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
      reads `exec` and `env` at any byte of the text, also behind an escape, as in
      `"shift\nexec python3"`, and at the end of a longer word, as in `pyenv python3`.
 
-  A form of the two is read in a string literal's text alone: code outside a literal holds none,
-  and neither does a comment.
+  The second form is read in the code of a source as well, as in the tokens of a macro's call
+  (`sh!(exec python3 </dev/null)`) and in a shell text in a file whose name ends `.rs`: a word of
+  the code that ends in `exec` or `env`, one space or tab or more behind it in the source's bytes,
+  and the executable's word by the same test, read in those bytes. The name of such a word is a
+  piece of the source, so a name that stands in a comment is none (`env //python3`). A comment
+  holds no form of either reading, and the first form is read in a string literal's text alone.
 
   Where a Rust source opens with an interpreter line as the compiler tells one, the rule reads
   the bytes behind that line by the item above and by the two forms, since the compiler reads no
@@ -2124,8 +2129,9 @@ text is out of its reach. The rule cuts a Rust source into its pieces only where
 its comments among them, spell the name directly behind a `/`, or directly behind a `"` in a source
 that holds the word `Command`, in each case with or without a backslash at a line's end between the
 two; every other source is held whole and read no further for that class. For the two forms of a
-literal's text the rule cuts a source, and reads a literal's bytes, only where the
-text, as the source spells it, holds the letters in a place a form may hold them: in the bytes
+literal's text and the second form in a source's code the rule cuts a source, and reads a
+literal's bytes, only where the
+source's bytes hold the letters in a place a form may hold them: in the bytes
 that spell the first line of a text that opens with `#!`, or as the name behind a
 `/`, white space or the escape of a tab, with the text's end, a byte that ends a word or a backslash
 behind it, and with `exec` or `env` ahead of it on the same line of the source or on a line that a
@@ -2138,8 +2144,8 @@ the cutting reads the source's bytes as they stand, its comments and its code am
 source whose bytes hold the letters in no such place, as one that holds them behind a script's
 first line alone, is not cut into its pieces for the two forms, and one that holds them
 there in a comment alone is cut, within
-the limit on one source's pieces and lists, though no form can hold. The verdict on a literal is
-that of its own bytes.
+the limit on one source's pieces and lists, though a comment holds no form. The verdict on a
+literal is that of its own bytes.
 
 The rule reads text, and these pass it. Each stays the reviewer's, as
 [the review policy](../../REVIEW.md) states:
@@ -2177,7 +2183,8 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   to read one. An `exec` of the bare name in a script's text,
   which the `PATH` resolves, and a script's text with no `#!` line are no form of the class on a
   program's name, and the second form of a literal's text takes both;
-- in the text of a string literal of a Rust source, a start in another way than the two forms. A
+- in the text of a string literal of a Rust source, or in its code, a start in another way than
+  the two forms. A
   line of a shell text that calls a file named `python3` by its bare name or by its path, with
   neither `exec` nor `env` ahead of it, as `"#!/bin/sh\n/opt/scratch/python3 \"$@\"\n"`: a form
   that refused it would read a path and a name with an argument behind them, and would take path

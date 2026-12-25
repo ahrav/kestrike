@@ -2434,8 +2434,7 @@ fn a_literal_whose_text_names_the_word_in_no_form_passes() {
         "    let error = command.exec(); // python",
         r##"    let venv = PathBuf::from("venv/python3");"##,
         r##"    plant("python3 -c 'print(1)'");"##,
-        // Code outside a literal and a comment hold no form.
-        "    sh!(exec python3 </dev/null);",
+        // A comment holds no form.
         " \t/// exec python3 \"$@\"",
         r##"    /* "exec python3" */ plant("run");"##,
     ] {
@@ -2449,6 +2448,73 @@ fn a_literal_whose_text_names_the_word_in_no_form_passes() {
         findings(b"scripts/run", Some(held.as_bytes())),
         [starting("scripts/run", words)]
     );
+}
+
+/// The form of `exec` and `env` is read in the code of a source as well as in a literal's
+/// text: a word of the code that ends in `exec` or `env`, blanks, and the executable's word,
+/// by the test of a literal's text. Each line of the first table holds it in the tokens of a
+/// macro's call or as a line of a shell text in a file whose name ends `.rs`, and is a starting
+/// line through the combined rule: a reading that takes a form in a literal's text alone passes
+/// each. Each line of the second table names the word and holds no form: the name stands in a
+/// comment, behind an option, an assignment or a quote mark, in braces, or behind no blank. A
+/// reading of the source's bytes that knows no comment takes the first four of them.
+#[test]
+fn an_exec_or_an_env_of_an_interpreter_in_a_source_s_code_is_a_starting_line() {
+    for line in [
+        "    sh!(exec python3 </dev/null);",
+        "    let _ = stringify!(exec python3);",
+        "    let _ = stringify!(env /usr/bin/python3);",
+        "    run!(env python3.12 -m venv v);",
+        "    run!(exec\tpython3);",
+        "    run!(exec build=debug/bin/python3);",
+        // No word bound stands ahead of `exec` or `env`, as in a literal's text.
+        "    run!(pyenv python3 tool);",
+        "exec python3 \"$0\" \"$@\"",
+    ] {
+        assert_eq!(invoked(line), [line], "{line}");
+        assert_eq!(found(&around(line)), [starting(SOURCE, line)], "{line}");
+    }
+    for line in [
+        // The name stands in a comment.
+        "    sh!(env //python3",
+        "    sh!(exec /usr//bin/python3",
+        "    sh!(exec /opt/*/python3 */ true);",
+        "    run(); // exec python3",
+        "    sh!(env /* python3 */ true);",
+        // A name in braces, behind a quote mark, behind an option and behind an assignment.
+        "    sh!(exec {python});",
+        "    sh!(exec \"python3\");",
+        "    sh!(env -i python3);",
+        "    sh!(exec -a py python3);",
+        "    sh!(env PYTHONPATH=. python3);",
+        "    sh!(env build=debug/bin/python3);",
+        // The word is longer than the name, or the call is another word.
+        "    sh!(exec python3-config);",
+        "    sh!(execute python3);",
+        // No space or tab stands behind the call.
+        "    command.exec(python3);",
+        "    let env = python3;",
+        "    Command::new(PYTHON)",
+    ] {
+        assert_eq!(invoked(line), [] as [&str; 0], "{line}");
+        assert_eq!(found(&around(line)), [], "{line}");
+    }
+    // A shell text in a file whose name ends `.rs`, behind its own script line.
+    let path = "scripts/run.rs";
+    for line in [
+        "exec python3 \"$0\" \"$@\"",
+        "exec /usr/bin/env python3 -u tool",
+    ] {
+        let held = format!("#!/bin/sh\nset -e\n{line}\n");
+        assert_eq!(
+            findings(path.as_bytes(), Some(held.as_bytes())),
+            [
+                starting(path, line),
+                Finding::Shell(path.as_bytes().to_vec())
+            ],
+            "{line}"
+        );
+    }
 }
 
 /// The start through `Command::new` is read by the class on a program's name and by no reading
