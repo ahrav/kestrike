@@ -28,6 +28,7 @@
 //! port's attach refuses ends with its typed error and a complete release
 //! that holds no port's close: no port attached, so the release's stop
 //! stage clears the bus mastering of the function the environment probed,
+//! which the environment's port at its address shows the start to control,
 //! with its read-back. The driver's close, which runs at an exit through
 //! the C library's exit alone, frees the function's queues and neither
 //! resets the function nor clears its bus mastering. A start whose
@@ -558,6 +559,10 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
         self.0.stop()
     }
 
+    fn holds(&self, bdf: &str) -> bool {
+        self.0.holds(bdf)
+    }
+
     fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), C::Error> {
         self.0.detach(undone)
     }
@@ -813,7 +818,8 @@ fn started<C: CallerStage<TestPlatform>>(
 /// The release stops the port where the port attached. Where the port's
 /// attach refuses, against this case's design, no port attached, and the
 /// release's stop stage clears the bus mastering of the function the
-/// environment probed, with its read-back; the driver's close at an exit
+/// environment probed, which the environment's port at its address shows
+/// the start to control, with its read-back; the driver's close at an exit
 /// through the C library's exit stops nothing. A port's stop that gives no
 /// proof asks the case's supervisor, which fails the run; a clear that
 /// gives no proof holds the release, and the case fails. Either way its
@@ -915,7 +921,9 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 /// the driver's null guards and without them.
 /// No port attached, so the release stops no port. Its stop stage clears
 /// the bus mastering of the function the environment probed, with its
-/// read-back, and the release names that stage; the driver's close at an
+/// read-back, and the release names that stage: the environment's ENA
+/// port at the recorded address shows the start to control the function,
+/// whatever MAC the altered record states of it. The driver's close at an
 /// exit through the C library's exit frees the function's queues and stops
 /// nothing. A clear that gives no proof holds the
 /// release, and this case then fails with no proof that the function

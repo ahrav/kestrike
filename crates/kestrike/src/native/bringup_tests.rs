@@ -25,8 +25,8 @@ use super::bringup::{
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, current, stations,
-    stop_functions, stop_port,
+    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, controls, current,
+    stations, stop_functions, stop_port,
 };
 use super::dataplane_tests::{bound, host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
@@ -295,6 +295,8 @@ pub(super) struct Script {
     /// Whether the inventory the start is given records the volume's controller, whose address the environment's
     /// stage is then given beside the ENI's.
     volume: Cell<bool>,
+    /// What the release handed the stop of the allowed functions as the caller's stage's hold of the recorded controller, where the release called that stop.
+    handed: Cell<Option<bool>>,
 }
 
 impl Script {
@@ -858,9 +860,15 @@ impl Stages<TestPlatform> for Scripted {
         stop_port(port)
     }
 
-    fn stop_allowed(&mut self, mappings: &Mappings) -> Result<(), Unproven> {
+    fn stop_allowed(
+        &mut self,
+        _: &Environment,
+        mappings: &Mappings,
+        controller: bool,
+    ) -> Result<(), Unproven> {
         // The call is recorded first, so a case reads from the script's log whether the release called the stop at all.
         let refused = self.script.down(ReleaseStage::PortStop);
+        self.script.handed.set(Some(controller));
         let inventory = self::mappings(self.script.volume.get());
         assert_eq!(
             allowed_devices(mappings),
@@ -870,6 +878,8 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.plants(Plant::UnclearedStop) {
             return Ok(());
         }
+        // The scripted function is the inventory's ENI. The production reading of control judges the script's next reading of the port at its address.
+        let held = controls(&self.reading());
         let function = Command::file_backed(&self.pci.0).unwrap();
         if refused {
             let config = OpenOptions::new()
@@ -880,7 +890,7 @@ impl Stages<TestPlatform> for Scripted {
                 config.write_all_at(&PROBED.to_le_bytes(), 4).unwrap();
             });
         }
-        stop_functions([Ok(function)])
+        stop_functions([Ok((function, held))])
     }
 
     fn claims(&self) -> bool {
@@ -1086,6 +1096,11 @@ impl CallerStage<TestPlatform> for Caller {
             self.claimed = Some(DeviceClaim::acquire(host, nvme).map_err(|_| Refused)?);
         }
         Ok(())
+    }
+
+    fn holds(&self, bdf: &str) -> bool {
+        let claimed = self.claiming.as_ref().filter(|_| self.claimed.is_some());
+        claimed.is_some_and(|(_, nvme)| nvme.bdf == bdf)
     }
 
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), Refused> {
@@ -1840,20 +1855,15 @@ fn an_admitted_start_under_that_configuration_releases_through_its_port_s_one_st
     assert_eq!(process.supervisor.requests(), 0);
 }
 
-/// The three arms over a function that sets its bus mastering again ahead
-/// of the clear's read-back, so the clear proves nothing: the release is
+/// The three arms, each over a process that `prepare` set up ahead of its
+/// start and under `plant`: the release is
 /// held at the port's stop as unproven, behind the caller's stop alone on
 /// the arm whose caller attached. The script is called for no stage behind
 /// the port's stop, so nothing is undone or finished: the arena makes no
 /// unmap call and stays mapped, the teardown watchdog stays unarmed, and
 /// nothing asks for containment. The function's bus mastering reads
 /// enabled, which is what the hold answers.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_clear_that_does_not_read_back_holds_the_release_at_the_port_s_stop() {
+fn held_at_the_port_s_stop(prepare: impl Fn(&Process), plant: Option<Plant>) {
     let stop = ReleaseStage::PortStop;
     let arms = [
         (Stage::Registration, &[][..]),
@@ -1861,8 +1871,9 @@ fn a_clear_that_does_not_read_back_holds_the_release_at_the_port_s_stop() {
         (Stage::PortAttach, &[ReleaseStage::CallerStop]),
     ];
     for (stage, ran) in arms {
-        let unread = Some(Plant::Refuse(stop));
-        let (left, called, process) = left_behind_the_probe(Process::new(), Some(stage), unread);
+        let process = Process::new();
+        prepare(&process);
+        let (left, called, process) = left_behind_the_probe(process, Some(stage), plant);
         let held = Left {
             mastering: true,
             release: Err(Held {
@@ -1881,6 +1892,79 @@ fn a_clear_that_does_not_read_back_holds_the_release_at_the_port_s_stop() {
         assert_eq!(process.mapped(), 1, "{stage:?}: the arena stays mapped");
         assert_eq!(process.stages.armed, 0, "{stage:?}: no teardown watchdog");
         assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
+    }
+}
+
+/// The three arms over a function that sets its bus mastering again ahead
+/// of the clear's read-back, so the clear proves nothing: the release is
+/// held at the port's stop as unproven, as [`held_at_the_port_s_stop`]
+/// reads it on each arm.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_clear_that_does_not_read_back_holds_the_release_at_the_port_s_stop() {
+    let unread = Plant::Refuse(ReleaseStage::PortStop);
+    held_at_the_port_s_stop(|_| {}, Some(unread));
+}
+
+/// The three arms of a start that is not shown to control its network
+/// function: its environment shows no port at the recorded address, or the
+/// reading of that port fails. The stop writes nothing, so the function
+/// reads as the probe left it, bus mastering on, and the release is held at
+/// the port's stop as unproven, as [`held_at_the_port_s_stop`] reads it on
+/// each arm. A stop that clears a function by its driver link alone, with
+/// no look at who holds it, completes the release over a cleared function
+/// and fails here on both.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_start_with_no_port_of_its_own_writes_no_function_and_holds_the_release() {
+    held_at_the_port_s_stop(|process| process.script.unheld.set(true), None);
+    let unread = |process: &Process| process.script.seen.set(Some([Seen::Failed; 3]));
+    held_at_the_port_s_stop(unread, None);
+}
+
+/// The release hands the stop of the allowed functions the word of the
+/// caller's own stage on the recorded controller, over an inventory that
+/// records the volume, on the arm of a refused caller's attach. A stage
+/// that claimed nothing holds none, so the stop is handed no hold and writes
+/// no controller. The scripted caller's stage that took its controller's
+/// device claim ahead of the environment, as an owner's stage does, holds
+/// it at the stop, and the stop is handed that hold. A release that takes
+/// every recorded controller for the start's own hands a hold for the
+/// stage that claimed nothing and fails here.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_release_hands_the_stop_the_caller_s_hold_of_the_recorded_controller() {
+    for claims in [false, true] {
+        let mut process = Process::new();
+        let inventory = mappings(true);
+        let nvme = inventory
+            .nvme
+            .clone()
+            .expect("the inventory records the volume");
+        process.script.volume.set(true);
+        process.inventory = inventory;
+        // The stage reads its controller on a host of its own, which shows the recorded pair at the recorded address.
+        let owner = crate::bind::authority_tests::Setup::new();
+        let function = owner.host().pci(&nvme.bdf);
+        std::fs::write(function.join("vendor"), format!("{:#06x}\n", nvme.pci.0)).unwrap();
+        std::fs::write(function.join("device"), format!("{:#06x}\n", nvme.pci.1)).unwrap();
+        if claims {
+            process.caller.claiming = Some((owner.host().clone(), nvme));
+        }
+        let (ended, _) = process.served(Some(Stage::CallerAttach), None);
+        assert_eq!(ended.body.err(), Some(planted(Stage::CallerAttach)));
+        assert_eq!(process.caller.claimed.is_some(), claims, "premise");
+        let handed = process.script.handed.get();
+        assert_eq!(handed, Some(claims), "the stage claimed: {claims}");
     }
 }
 

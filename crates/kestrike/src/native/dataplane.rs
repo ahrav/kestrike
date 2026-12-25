@@ -24,9 +24,10 @@
 //!   mempools and then retires the port's lease, so the registration may
 //!   undo.
 //! - [`stop_allowed`] is the stop of a start that claimed no function and
-//!   attached no port: it clears the bus mastering of each function the
-//!   environment was allowed that stands on `vfio-pci` or on no driver,
-//!   and each clear's read-back is that function's proof.
+//!   attached no port: it shows stopped each function the environment was
+//!   allowed that stands on `vfio-pci` or on no driver. It clears one the
+//!   start is shown to control, with the clear's read-back as its proof,
+//!   and reads one it is not shown to control, writing nothing.
 //! - [`PATCHES`] states two digests of the native patch set, as the binding
 //!   crate's library holds them: the one the linked install's build record
 //!   states and the one of the checkout the build read.
@@ -43,7 +44,7 @@ use std::sync::Arc;
 
 use super::burst::{Port, Unproven};
 use super::dma::DmaReport;
-use super::ena::{EnaConfig, EnaPort, PortError, PortReading, PortReport};
+use super::ena::{EnaConfig, EnaPort, PortError, PortReading, PortReport, identified};
 use super::env::{Environment, PciAddress};
 use super::mempool::PacketMempool;
 use super::pci::{BUS_MASTER, Command};
@@ -320,15 +321,34 @@ impl Claimed {
     ///
     /// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, and `Other` for a register that reads bus mastering on.
     pub(crate) fn stop(&self, held: bool) -> io::Result<()> {
-        if held {
-            return self.command.set_bus_master(false);
-        }
-        if self.command.command()? & BUS_MASTER == 0 {
-            return Ok(());
-        }
-        let unheld = "bus mastering reads on, and no port of the start holds the function";
-        Err(io::Error::other(unheld))
+        shown_stopped(&self.command, held)
     }
+}
+
+/// Shows the function behind `command` stopped, or fails. `held` says whether the start is shown to control the function: a hosted start's claimed function by a port of its environment that reports the recorded MAC ([`Claimed::stop`]), a function of a start that claimed none by the readings of [`stop_allowed`].
+///
+/// Where `held`, this clears bus mastering and reads the clear back, as a port's stop does. Where not, it writes nothing: it reads the command register once and passes only where bus mastering reads off, so that a function another driver or another process holds takes no write of this start's.
+///
+/// # Errors
+///
+/// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, and `Other` for a register that reads bus mastering on.
+fn shown_stopped(command: &Command, held: bool) -> io::Result<()> {
+    if held {
+        return command.set_bus_master(false);
+    }
+    if command.command()? & BUS_MASTER == 0 {
+        return Ok(());
+    }
+    let unheld = "bus mastering reads on, and the start is not shown to control the function";
+    Err(io::Error::other(unheld))
+}
+
+/// Whether `reading`, a reading of the port at a function's recorded address in the start's environment, shows a port of the environment's ENA driver there, whatever its MAC: what shows a start that claimed no function to control its network function. An absent port and a failed reading show no control.
+///
+/// The hosted start's claim asks more, the recorded MAC as well ([`Custody`](super::bringup::Custody)), and keeps that test. This one asks the driver's name alone, by [`identified`] with the port's own MAC as the expected one: a start whose port's attach refused for the port's MAC still drives the function through that port, and its release stops it.
+pub(crate) fn controls(reading: &PortReading) -> bool {
+    // The port's own MAC stands as the expected one, so the landed check of a port's identity asks the driver's name alone here: a port of the ENA driver shows control whatever MAC it reports.
+    matches!(reading, PortReading::Port(driver, mac) if identified(driver, *mac, *mac))
 }
 
 /// Checks the inventory against the running host, then attaches and leases the recorded ENA port. `read` takes what the attach's own reading of that port shows, where the attach made it; a refusal ahead of that reading leaves `read` as it stood.
@@ -405,31 +425,47 @@ pub fn stop_port(port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven> {
 /// and `vfio-pci`.
 const UIO: [&str; 2] = ["igb_uio", "uio_pci_generic"];
 
-/// The stop of a start that claimed no function and attached no port, on `host`: clears the bus
-/// mastering of each function [`allowed_devices`] gave the environment that stands on `vfio-pci` or on
-/// no driver, with `open` as the opener of a function's command register, [`Command::open`] for the
-/// process's own stages. It needs no port and no lease, so it stops a function behind a refused
-/// registration or a refused attach. The release calls it for no start that claimed its network
-/// function ([`claim`]): that function is shown stopped by its claim's own rule ([`Claimed::stop`]).
+/// The stop of a start that claimed no function and attached no port, on `host`: shows stopped each
+/// function [`allowed_devices`] gave the environment that stands on `vfio-pci` or on no driver, with
+/// `open` as the opener of a function's command register, [`Command::open`] for the process's own
+/// stages. It needs no port's lease, so it stops a function behind a refused registration or a
+/// refused attach. The release calls it for no start that claimed its network function ([`claim`]):
+/// that function is shown stopped by its claim's own rule ([`Claimed::stop`]).
 ///
-/// Which recorded function takes the write turns on the bind module's judgment of its address and of
+/// The stop writes a function only where the start is shown to control it, and reads it where not:
+///
+/// - The network function, the inventory's ENI: control is a port of the environment's ENA driver at
+///   its recorded address, whatever its MAC ([`controls`]). `port` reads the port at an address in the
+///   start's environment, here, at the stop.
+/// - The volume's controller: control is `controller`, the answer of the caller's own stage that it
+///   holds its device claim of that function
+///   ([`CallerStage::holds`](super::bringup::CallerStage::holds)). A stage that claimed nothing
+///   holds none. The stop takes no lock of its own.
+/// - A function with control shown is cleared, and the clear's read-back is its proof.
+/// - A function with no control shown takes no write. It counts as stopped where its command
+///   register reads bus mastering off, and makes the stop unproven where the register reads on or
+///   cannot be read: another holder may drive it, and a clear would stop that holder's device.
+///
+/// Which recorded function is opened at all turns on the bind module's judgment of its address and of
 /// its `config` path, and then on its driver link, each read here, at the stop:
 ///
 /// - With an address or a path that judgment refuses, or a link that cannot be read: no write, and the
 ///   stop is unproven. The judgment comes first: an address that is not canonical can name another
 ///   function's directory, whose link would be read as this one's.
-/// - On `vfio-pci`, the driver a bind leaves it on and the probe opens it through: opened and cleared.
+/// - On `vfio-pci`, the driver a bind leaves it on and the probe opens it through: opened, and shown
+///   stopped as its control reads.
 /// - On a UIO driver ([`UIO`]), through which the probe can open and enable a function as well: no
 ///   open and no write, and the stop is unproven. No bind of this tree leaves a function there, so one
 ///   that stands there was moved from outside behind its record, and nothing here shows who drives
 ///   it: a clear could stop another holder's device, and a skip would report a function stopped that
 ///   the probe may have enabled.
-/// - On no driver, with its entry standing on the bus: opened and cleared. What holds of such a
+/// - On no driver, with its entry standing on the bus: opened, and shown stopped as its control
+///   reads. What holds of such a
 ///   function is that its link read absent at the stop's read, and no more. The kernel takes a
 ///   driver's link away ahead of that driver's remove, so a driver can still be live behind the
-///   write; and a function that is unbound while a process still holds it open can read so, with its
-///   bus mastering as the probe left it. An entry that stands with no `config` does not open, and
-///   the stop is unproven.
+///   link's read; and a function that is unbound while a process still holds it open can read so,
+///   with its bus mastering as the probe left it. An entry that stands with no `config` does not
+///   open, and the stop is unproven.
 /// - On no driver, with no entry on the bus: no write, and it counts as stopped. It has left the bus,
 ///   and the probe opened no such function. That it left the bus is taken as its stop: nothing here
 ///   shows it for a function that kept its bus mastering behind a detach from a UIO driver and was
@@ -437,21 +473,26 @@ const UIO: [&str; 2] = ["igb_uio", "uio_pci_generic"];
 /// - On any other driver: no write, and it counts as stopped. A clear would stop the writes of a
 ///   device under its own live driver, and the probe opens no function through one.
 ///
-/// Two limits stand with that rule. The stop asks no port and no holder of the function, so it does
-/// not show that this start controls a function it writes. And nothing holds a function's binding
-/// between the read of its link and the write: a function that is bound to another driver in between
-/// takes the clear all the same. The stop asks nothing of the function's `reset`.
+/// What the control does not show stands with that rule. A port of the start's environment is that
+/// environment's hold of the function. The caller's claim is another matter: it and its device lock
+/// hold among holders that take the same lock alone, and pin no binding. And the read of a
+/// function's driver link is a snapshot: nothing holds the binding between that read and the write,
+/// so a function whose control rests on the caller's claim and that is bound to another driver in
+/// between takes the clear all the same. The stop asks nothing of the function's `reset`.
 ///
 /// # Errors
 ///
 /// [`Unproven`] where a recorded function's address or `config` path is refused, its driver link
 /// cannot be read or names a UIO driver, and as [`stop_functions`] over `open` of each function it
-/// clears.
+/// opens.
 pub(crate) fn stop_allowed(
     host: &Host,
     mappings: &Mappings,
+    port: impl Fn(&str) -> PortReading,
+    controller: bool,
     open: impl Fn(&Host, &str) -> io::Result<Command>,
 ) -> Result<(), Unproven> {
+    let interface = mappings.eni.as_ref().map(|eni| eni.eni.bdf.as_str());
     let probed = allowed(mappings).filter_map(|(bdf, _)| {
         let unjudged = || Some(Err(io::Error::from(io::ErrorKind::Other)));
         let Ok(config) = host.function_config(bdf) else {
@@ -462,7 +503,13 @@ pub(crate) fn stop_allowed(
             Some(Some(driver)) if UIO.contains(&driver.as_str()) => unjudged(),
             Some(Some(driver)) if driver != VFIO => None,
             Some(None) if absent(&config) => None,
-            Some(_) => Some(open(host, bdf)),
+            Some(_) => {
+                let held = match interface == Some(bdf) {
+                    true => controls(&port(bdf)),
+                    false => controller,
+                };
+                Some(open(host, bdf).map(|command| (command, held)))
+            }
         }
     });
     stop_functions(probed)
@@ -477,8 +524,10 @@ fn absent(config: &Path) -> bool {
     matches!(entry, Some(Err(gone)) if gone.kind() == io::ErrorKind::NotFound)
 }
 
-/// Clears the bus mastering of each function of `functions` through [`Command::set_bus_master`], which
-/// refuses unless the clear reads back: the read-back is the proof that the function issues no further
+/// Shows each function of `functions` stopped, each with whether the start is shown to control it:
+/// a function with control shown is cleared through [`Command::set_bus_master`], which
+/// refuses unless the clear reads back, and a function with none is read and not written, and passes
+/// only where its bus mastering reads off. The read-back, or that read, is the proof that the function issues no further
 /// memory request. That rests on the premise of [`pci`](super::pci), that a cleared enable stops a
 /// function's memory requests: that module asks host evidence for it on receive buffers, and nothing
 /// here shows it for what a function with no port can still write. The proof covers this release
@@ -492,14 +541,15 @@ fn absent(config: &Path) -> bool {
 ///
 /// # Errors
 ///
-/// [`Unproven`] where a function did not open, or its clear failed or did not read back.
+/// [`Unproven`] where a function did not open, its clear failed or did not read back, or, with no
+/// control shown, its command register reads bus mastering on or cannot be read.
 pub(crate) fn stop_functions(
-    functions: impl IntoIterator<Item = io::Result<Command>>,
+    functions: impl IntoIterator<Item = io::Result<(Command, bool)>>,
 ) -> Result<(), Unproven> {
     let mut proven = true;
     for function in functions {
-        let cleared = function.and_then(|function| function.set_bus_master(false));
-        proven &= cleared.is_ok();
+        let stopped = function.and_then(|(command, held)| shown_stopped(&command, held));
+        proven &= stopped.is_ok();
     }
     if proven { Ok(()) } else { Err(Unproven) }
 }

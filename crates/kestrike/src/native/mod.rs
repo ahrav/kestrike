@@ -111,7 +111,8 @@
 //!   bring-up's release clears that bus mastering through a port's stop,
 //!   or, for a start that claimed nothing and is refused behind its
 //!   environment with no port attached, through its stop of the allowed
-//!   functions; the environment's finish reaches no network function. For
+//!   functions, which writes a function only where the start is shown to
+//!   control it and reads it where not; the environment's finish reaches no network function. For
 //!   a port that a refused attach left open, the driver's close, where the
 //!   environment's exit handler runs it at an exit through the C library's
 //!   exit, frees those queues. It is no verified clear of bus mastering,
@@ -141,7 +142,9 @@
 //!   stop cleared no function. A claim here is a hosted start's claim of
 //!   its network function; a device claim of the caller's stage
 //!   ([`CallerStage::claim`]) is none, and a start that holds one is given
-//!   the stop, which then reads its controller as well as its ENI.
+//!   the stop, which then reads its controller as well as its ENI and
+//!   writes the controller only where the stage says that it holds that
+//!   claim ([`CallerStage::holds`]).
 
 #[cfg(test)]
 mod arena_pool_charge_tests;
