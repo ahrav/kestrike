@@ -521,6 +521,82 @@ fn a_port_that_closes_behind_the_owner_s_close_sets_no_flag() {
     );
 }
 
+/// The turn names the exit ahead of the teardown, and whatever the teardown
+/// can do. The schedule is the one of `net::lost_link_close_tests`: a GET
+/// streams while the port withholds its transmit returns, so the device
+/// holds the GET's chains, and the port then asks for a reset whose stop
+/// is unproven, which leaves the link lost. Behind the turn that closed
+/// the port the owner is open, its GET is live, and `ended` names
+/// `Rerun::PortClosed`. The owner then closes, as the serving loop's
+/// teardown closes it. A lost device returns nothing, so the closed owner
+/// stays blocked by that one draining GET: its parts do not come back, and
+/// the incarnation does not end on the exit its turn named.
+#[test]
+fn a_lost_link_names_the_exit_while_its_teardown_stays_blocked() {
+    let storage = storage(8);
+    let object = payload(40_000, 31);
+    let mut c = composed(&storage, &[(key(1), 0, &object)], |port| {
+        port.proven_stops = 0
+    });
+    c.withhold_returns();
+    let sent_before = c.owner.transport().report().sent;
+    let get = c
+        .client
+        .get(key(1), 0, 1 << 20, c.turn * 100, 30_000_000)
+        .expect("premise: the client begins a GET");
+    c.turns_until(200, |c| c.owner.transport().report().sent > sent_before);
+    c.turns(40);
+    let held_at_fault = c.chains_held();
+    c.port().reset = true;
+    c.turns_until(200, |c| c.owner.transport().link() != Link::Up);
+    let link = c.owner.transport().link();
+    let closed = c.owner.transport_closed();
+    let serving = c.owner.blockers();
+    let exit = ended(&c.owner);
+    c.return_within_turn();
+    c.turns(40);
+    while c.client.take(get).is_some() {}
+    let _ = c.owner.close(c.turn * 100);
+    c.turns(400);
+    let torn_down = c.owner.blockers();
+    let held_after_close = c.chains_held();
+    drop(c);
+    drop(storage);
+
+    assert!(
+        held_at_fault > 0,
+        "premise: the GET put chains with the device before the reset"
+    );
+    assert_eq!(
+        link,
+        Link::Lost,
+        "premise: the recovery's stop was unproven"
+    );
+    assert!(
+        closed,
+        "premise: the owner's receive returned its transport closed"
+    );
+    assert!(
+        serving.is_some_and(|blockers| blockers.open && blockers.census.active == 1),
+        "premise: the owner is open and its GET is live behind the turn that closed the port: {serving:?}"
+    );
+    assert_eq!(
+        exit,
+        Some(Exit::Rerun(Rerun::PortClosed)),
+        "the turn that closed the port names the exit while a request is live"
+    );
+    assert_eq!(
+        held_after_close, held_at_fault,
+        "premise: the lost device returned no chain, before the close or behind it"
+    );
+    assert!(
+        torn_down.is_some_and(|blockers| {
+            !blockers.open && (blockers.census.active, blockers.census.draining) == (0, 1)
+        }),
+        "the closed owner stays blocked by the one draining GET: {torn_down:?}"
+    );
+}
+
 /// Turns an owner's receive fails with a reported failure.
 const FAILING_TURNS: u64 = 1_000;
 
