@@ -209,10 +209,13 @@ pub(crate) use dataplane::{StopFailure, watched};
 pub use dma::{DmaMode, DmaPolicy, DmaReport, IovaMode};
 #[cfg(test)]
 pub(crate) use ena::CAUSE_TURNS;
-pub use ena::{ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReading, PortReport};
+pub use ena::{
+    ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
+};
 pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Unfinished};
 #[cfg(test)]
 pub(crate) use env_latch_tests::refused_pre_init;
+pub(crate) use handoff::write_signals_blocked;
 pub use handoff::{Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};

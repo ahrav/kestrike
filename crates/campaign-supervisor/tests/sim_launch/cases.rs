@@ -586,8 +586,59 @@ pub(crate) fn the_gate_starts_the_verified_worker_behind_a_replaced_name() {
     );
 }
 
-/// A summary claiming credit with no decision exits 4 although the
-/// worker exits 0.
+pub(crate) fn a_launch_whose_result_line_passes_its_file_size_limit_ends_by_the_signal() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    const LIMIT: u64 = 64 << 20;
+    let case = Case::new("limit-unwritten");
+    let (archive, _) = archive();
+    let manifest = case.manifest();
+    let args = case.run_args(archive, &manifest, &["--run-id", "attempt-1"]);
+    let printed = fs::OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(case.dir.join("printed"))
+        .expect("the output file is made");
+    printed.set_len(LIMIT).expect("the file takes its length");
+    let limit = libc::rlimit {
+        rlim_cur: LIMIT,
+        rlim_max: LIMIT,
+    };
+    let mut command = case.command(&args);
+    // SAFETY: the hook runs in the forked child ahead of its exec. The
+    // closure owns `limit`, so its address stays valid through the
+    // `setrlimit` call. The call takes no lock and allocates nothing,
+    // and the hook builds its `io::Error` from `errno`, stored inline.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let ended = command
+        .stdout(printed)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("campaign starts");
+    assert_eq!(
+        (ended.status.signal(), ended.status.code()),
+        (Some(libc::SIGXFSZ), None),
+        "{}",
+        String::from_utf8_lossy(&ended.stderr)
+    );
+    let dir = case.dir.join("artifacts/attempt-1");
+    let view = View::open(&dir).expect("the artifact directory opens");
+    let name = Name::new("artifact").expect("a name");
+    let stored = view
+        .read_record::<Artifact>(view.root(), &name)
+        .expect("the record reads")
+        .expect("the launch stored its record");
+    assert_eq!(stored.record().class.as_str(), "counts");
+}
+
+/// A launch with a stored `counts` record exits 0 even when standard
+/// output rejects the result line.
 pub(crate) fn a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_written() {
     let case = Case::new("counting-unwritten");
     let (archive, _) = archive();
@@ -617,6 +668,9 @@ pub(crate) fn a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_wri
     assert_eq!(stored.record().class.as_str(), "counts");
     assert_eq!(ended.status.code(), Some(0));
 }
+
+/// A summary claiming credit with no decision exits 4 although the
+/// worker exits 0.
 pub(crate) fn counts_with_no_decision_is_incomplete() {
     let one = Case::new("one-decision");
     let printed = summary(&[("decisions: 61", "decisions: 1")]);
@@ -3131,7 +3185,8 @@ pub(crate) fn triage_output_paths_admit_printable_ascii_before_workers() {
     ];
     let ended = case.ended(self::output(case.command(&args)));
     ended.class(2, "rejected");
-    assert!(ended.reason().contains("Ancestor"), "{}", ended.reason());
+    let ancestor = "is writable by group or others without the sticky bit";
+    assert!(ended.reason().contains(ancestor), "{}", ended.reason());
     assert!(case.calls().is_empty());
     assert!(!target.exists());
 
@@ -3147,7 +3202,8 @@ pub(crate) fn triage_output_paths_admit_printable_ascii_before_workers() {
     ];
     let ended = case.ended(self::output(case.command(&args)));
     ended.class(2, "rejected");
-    assert!(ended.reason().contains("Filesystem"), "{}", ended.reason());
+    let filesystem = "it lies on a proc filesystem, and the store takes ext4 or xfs";
+    assert!(ended.reason().ends_with(filesystem), "{}", ended.reason());
     assert!(case.calls().is_empty());
     assert!(!target.exists());
 
@@ -4364,7 +4420,11 @@ pub(crate) fn default_acls_preserve_private_worker_evidence_and_refuse_external_
         "acl-refused",
     )));
     refused.class(2, "rejected");
-    assert!(refused.reason().contains("DefaultAcl"));
+    assert!(
+        refused.reason().contains("carries a default ACL"),
+        "{}",
+        refused.reason()
+    );
     assert_eq!(case.calls(), calls);
     assert!(!case.dir.join("reduction").exists());
     assert_eq!(acl(&case.dir), before);
