@@ -5600,7 +5600,13 @@ A change to that helper alone does not select the TLC hook row. The workspace te
 runs those cases when its workflow is enabled.
 TLC recordings that remain in the tree
 are historical inputs. To regenerate a historical recording, find the runner blob and command in
-its `recorded` header and run that command from the revision that holds the named inputs. At the
+its `recorded` header and run that command from the revision that holds the named inputs.
+`crates/kestrike-tools/src/tla_check/loss_fence_recorded.json` is no historical input: its cases hold
+it to the present files. After a change to one of the four files that its `recorded.inputs` names,
+write that file's `git hash-object` there. After a change to a case or a table of `loss_fence.rs`,
+write its new line as `each_case_is_its_recorded_line_in_order` or
+`each_table_holds_its_recorded_value` prints it on the declared side, with the escapes of the printed
+string undone. At the
 current revision, the Rust tests replay the retained rows and use made inputs for the live runner.
 A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` checks that
