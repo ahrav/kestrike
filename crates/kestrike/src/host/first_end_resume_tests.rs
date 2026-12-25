@@ -251,15 +251,14 @@ fn requests(volume: &Volume) -> Vec<u64> {
 fn with_the_switch_off_each_gate_parks_unheld_with_the_refusal_the_status_and_the_requests_of_a_bare_restart()
  {
     use crate::failover::report::{RecoveryCheck, RecoveryNext};
-    type Gate = (&'static str, fn() -> HostGate);
-    let gates: [Gate; 2] = [
-        ("the fixture gate", HostGate::qualified),
-        ("the serving gate", HostGate::serving),
-    ];
-    for ((gate, gate_of), behind) in gates
+    for (serving, behind) in [false, true]
         .into_iter()
         .flat_map(|gate| SPANS.map(|at| (gate, at)))
     {
+        let gate = match serving {
+            true => "the serving gate",
+            false => "the fixture gate",
+        };
         let name = format!("{gate}, {behind:?}");
         let twin = first_start_ending(behind, 2);
         let (disk, control) = host_over(&twin.registry, &twin.media, fresh_tests::own());
@@ -281,8 +280,12 @@ fn with_the_switch_off_each_gate_parks_unheld_with_the_refusal_the_status_and_th
         let clock = Driving::new(&control, []);
         let mut attempts = RecoveryStatus::NO_ATTEMPT;
         let mut refusals = Refusals::default();
+        let gate = match serving {
+            true => HostGate::serving(),
+            false => HostGate::qualified(),
+        };
         let recovery = recover(
-            &gate_of(),
+            &gate,
             (Role::Restart, reached_over(&volume.store)),
             (&inputs(), &[]),
             Sources {
