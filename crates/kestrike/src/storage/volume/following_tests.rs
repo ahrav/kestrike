@@ -843,6 +843,77 @@ fn a_short_read_and_a_following_read_that_end_in_one_tick_are_followed_in_either
 }
 
 #[test]
+fn a_short_and_a_long_get_that_end_in_one_tick_are_followed_once_in_either_order() {
+    for short_first in [true, false] {
+        let storage = storage(4, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+        let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
+        let stream = Stream::placed(&scene);
+        let short = scene.get(&stream.small);
+        let long = scene.get(&stream.large);
+        let held = scene.control.held();
+        let order = match short_first {
+            true => [held[0].token, held[1].token],
+            false => [held[1].token, held[0].token],
+        };
+        scene.now = 1_000;
+        scene.control.advance_to(1_000);
+        for token in order {
+            scene.control.post(token);
+        }
+        let report = scene.volume.poll_storage(1_000, &mut scene.events);
+        scene.collect();
+        scene.delay_accepted();
+        assert_eq!(
+            (report.terminals, report.submitted),
+            (2, 1),
+            "the short GET's terminal posted first: {short_first}"
+        );
+        let start = scene.device_start(&stream.small);
+        assert_eq!(scene.read_commands().last(), Some(&(start, FOLLOWING)));
+        for (op, record) in [(short, &stream.small), (long, &stream.large)] {
+            let end = scene.end_of(op);
+            assert_eq!(
+                (end.status, &end.bytes),
+                (ReadStatus::Complete, &record.payload)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_short_get_whose_command_ends_later_is_not_followed() {
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
+    let small = scene.place(0, SMALL, 1);
+    let op = scene.get(&small);
+    scene.volume.cancel_read(op).expect("a live read");
+    scene.run_to(100);
+    assert_eq!(
+        (scene.end_of(op).status, scene.control.outstanding()),
+        (ReadStatus::Cancelled, 1),
+        "premise: the GET ended while its command is at the device"
+    );
+    scene.now = 1_000;
+    scene.control.advance_to(1_000);
+    scene.control.tick(64);
+    scene.volume.poll_terminals(1_000, &scene.events);
+    scene.volume.poll_storage_prepared(1_000, &mut scene.events);
+    let mut full = Vec::with_capacity(1);
+    scene.volume.poll_storage(1_500, &mut full);
+    assert_eq!(
+        (
+            scene.volume.table_report().abandoned,
+            scene.control.accepted(Operation::Read),
+            scene.sent()
+        ),
+        (0, 1, 0),
+        "the command's terminal applied and no later work step sent a following read"
+    );
+}
+
+#[test]
 fn a_burst_of_gets_beside_three_following_reads_takes_the_free_read_command_and_the_rest_in_turn() {
     let storage = storage(8, 4);
     let arena = arena_sized(20, FOLLOWING, 4);
@@ -1140,23 +1211,6 @@ fn a_read_is_short_below_three_quarters_of_the_following_read() {
             scene.read_commands(),
             commands,
             "a GET of {command} bytes under transfers of {transfer}"
-        );
-    }
-}
-
-#[test]
-fn a_pool_with_fewer_than_three_buffers_beyond_the_gets_backing_follows_no_read() {
-    for (buffers, sent) in [(10, 0), (11, 1)] {
-        let storage = storage(4, 4);
-        let arena = arena_sized(buffers, FOLLOWING, 4);
-        let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
-        let small = scene.place(0, SMALL, 1);
-        scene.get(&small);
-        scene.settle();
-        assert_eq!(
-            (scene.sent(), scene.volume.following.is_some()),
-            (sent, sent == 1),
-            "{buffers} read buffers for four reads of two buffers each"
         );
     }
 }

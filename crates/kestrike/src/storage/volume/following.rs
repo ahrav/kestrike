@@ -21,27 +21,27 @@ pub(super) const MOST: u32 = 3;
 pub(super) struct Following {
     /// `len` ranges from [`SHORTEST`] to [`LONGEST`] bytes.
     len: u32,
-    /// The first unit of a whole short read whose terminal is the last read terminal applied since the work step's last send point.
+    /// `ended` records the starting unit of the most recent whole read command shorter than three quarters of the following read length.
     ended: Option<u64>,
     /// The count of outstanding following reads, at most [`MOST`].
     out: u32,
 }
 
 impl Following {
-    pub(super) fn on(facts: &AttachFacts, limit: u32, spare: u32) -> Option<Self> {
+    pub(super) fn on(facts: &AttachFacts, limit: u32) -> Option<Self> {
         let len = limit.min(LONGEST) / IO_UNIT as u32 * IO_UNIT as u32;
-        (hdd_on_ebs(facts) && len >= SHORTEST && spare >= MOST).then_some(Self {
+        (hdd_on_ebs(facts) && len >= SHORTEST).then_some(Self {
             len,
             ended: None,
             out: 0,
         })
     }
 
-    /// `whole` carries the read's first unit and the command's byte length when one command carries the entire record. A whole short read arms one following read for the work step; any other read command clears that opportunity.
-    pub(super) fn read_ended(&mut self, whole: Option<(u64, u32)>) {
-        self.ended = whole
-            .filter(|&(_, len)| u64::from(len) * 4 < u64::from(self.len) * 3)
-            .map(|(unit, _)| unit);
+    /// When a whole read command is shorter than three quarters of the following read length, `ended` records the command's starting unit.
+    pub(super) fn read_ended(&mut self, unit: u64, len: u32) {
+        if u64::from(len) * 4 < u64::from(self.len) * 3 {
+            self.ended = Some(unit);
+        }
     }
 }
 

@@ -321,9 +321,9 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "RTerminal",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn apply_read(&mut self, slot: u32, terminal: Terminal<'a>, now: u64)", "digest": "41a1651aa618e4e3e62fe215e9ba1c85c6bf31ca96337bde00ac4587b8de1c24"}
+        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn apply_read(&mut self, slot: u32, terminal: Terminal<'a>, now: u64)", "digest": "567c253cad217029161fe425458ed0df202e2e6a0db3787dc689b958ba9c095e"}
       ],
-      "note": "`apply_read` takes a read command's terminal: the current command's bytes move to verification and a command ahead's wait as `arrived`. The model's terminal has no failure; the code's failed, short and quiesced terminals end the read. On a volume that follows its short reads `apply_read` also tells the `following` module whether the applied terminal is that of a command that carries its whole record, is short and belongs to a record still in `Reading`, which arms one following read for the tick's work step; every other read command's terminal clears it. The model has no following read, and the call changes no read's state."
+      "note": "`apply_read` takes a read command's terminal: the current command's bytes move to verification and a command ahead's wait as `arrived`. The model's terminal has no failure; the code's failed, short and quiesced terminals end the read. On a volume that follows its short reads `apply_read` also tells the `following` module whether the applied terminal is that of a command that carries its whole record, is short and belongs to a record still in `Reading`, which arms one following read for the tick's work step. The model has no following read, and the call changes no read's state."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "RChunk",

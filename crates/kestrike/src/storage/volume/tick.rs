@@ -715,9 +715,6 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 "a read terminal applies to a command the share counts"
             );
             self.read_free += 1;
-            if let Some(following) = self.following.as_mut() {
-                following.read_ended(None);
-            }
             let arrived = matches!(terminal, Terminal::Read { .. });
             self.report.reads_done += u64::from(arrived);
             self.report.reads_failed += u64::from(!arrived);
@@ -756,10 +753,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             "a read terminal applies to a command the share counts"
         );
         self.read_free += 1;
-        if let Some(following) = self.following.as_mut() {
-            let whole = (matches!(record.stage, Stage::Reading) && record.whole())
-                .then_some((record.start_unit, record.command.len));
-            following.read_ended(whole);
+        if let Some(following) = self.following.as_mut()
+            && matches!(record.stage, Stage::Reading)
+            && record.whole()
+        {
+            following.read_ended(record.start_unit, record.command.len);
         }
         let arrived = matches!(terminal, Terminal::Read { .. });
         self.report.reads_done += u64::from(arrived);
