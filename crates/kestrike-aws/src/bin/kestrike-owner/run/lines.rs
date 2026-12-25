@@ -142,7 +142,7 @@ pub(crate) fn kept_panic() -> Option<&'static str> {
 }
 
 /// Offers `line` to `err`, the handoff in front of standard error, as one of the run's own lines.
-fn said(mut err: &Handoff, line: impl std::fmt::Display) {
+pub(super) fn said(mut err: &Handoff, line: impl std::fmt::Display) {
     let _ = err.write(format!("kestrike-owner: run: {line}\n").as_bytes());
 }
 

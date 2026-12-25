@@ -55,14 +55,31 @@
 //!   library's stands outside this: a port's recovery, which the owner's poll runs, replays the driver's
 //!   reset log to the native environment's stream, the process's standard error where it holds none, and
 //!   can wait there on a reader. The body formats no open line: the library writes each open's one line.
+//! - STATUSES-RELAYED: a run that was given a status descriptor publishes through the incarnation
+//!   function's link with the status period, its `Starting` status first, and a relay on a thread of the
+//!   incarnation's scope takes each status of the link's cell and writes it to the descriptor as one frame
+//!   of the link codec, whole or not at all (`kestrike::bind::supervise::frames`). The incarnation waits a
+//!   status period at the most for the relay's take of its `Starting` status, so that status is on its way
+//!   to the supervisor ahead of the role read. The relay places itself on the recovery CPUs ahead of its
+//!   first take: a thread the owner's thread starts inherits the owner's one CPU, where a relay would wake
+//!   beside the owner's poll. A relay whose placement fails relays nothing, and the body says so once,
+//!   ahead of the incarnation. The incarnation
+//!   holds a sender for as long as it runs, and the relay ends when that sender drops, at the
+//!   incarnation's return and where it unwinds. The status the cell still holds and the final status the
+//!   incarnation returned unpublished are then written from the body's thread, so the run's last frame
+//!   rests on no ordering between the two threads. A run with no descriptor starts no relay, publishes to a
+//!   cell that nothing takes from, and its tenure publishes no status.
 
 use std::cell::Cell;
 use std::convert::Infallible;
+use std::fs::File;
 use std::io;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
 
+use kestrike::bind::supervise::frames;
 use kestrike::bind::{FreshRecords, Metadata};
 use kestrike::failover::admission::AdmissionError;
 use kestrike::failover::attachments::InstanceId;
@@ -75,10 +92,13 @@ use kestrike::failover::report::{Ended as Label, RecoveryStatus};
 use kestrike::failover::restart::LocalSource;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
-use kestrike::host::incarnation::{Announce, Composition, Device, Ending, Held, Opening, Stopped};
+use kestrike::host::duties::STATUS_US;
+use kestrike::host::incarnation::{
+    Announce, Composition, Device, Ending, Held, Opening, Serving, Stopped,
+};
 use kestrike::host::lab::{LabHanded, lab_clock};
 use kestrike::host::lane::Plane;
-use kestrike::host::link::{Link, Run};
+use kestrike::host::link::{Link, Run, Status};
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
@@ -90,12 +110,13 @@ use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{BootClock, CpuSet, LinuxPlatform, ServingClock, SpdkAttachError, Storage};
 
 use super::hold::hold;
-use super::lines::kept_panic;
+use super::lines::{kept_panic, said};
 use super::stage::Stage;
 
-/// The tries of the `Starting` publication and of each hand-over of a final status: no agent takes a status
-/// of this process, so one try is every try.
-const TRIES: NonZeroU32 = NonZeroU32::MIN;
+/// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
+/// process's statuses is the relay of its status pipe, which holds the cell for one copy of a status, so a
+/// second try follows a take it met. With no relay nothing takes from the cell and the first try holds.
+const TRIES: NonZeroU32 = NonZeroU32::new(3).unwrap();
 /// The drain bound of each teardown, in microseconds of the turn clock.
 const PATIENCE_US: u64 = 30_000_000;
 /// How often a serving turn reads the store client's gain, in microseconds of the turn clock.
@@ -109,7 +130,8 @@ const PARK_US: u64 = 1_000_000;
 /// What the start hands the body beside the dataplane: the gates, the plan and the configuration it was
 /// built from, the endpoint's caps the plan gave over the storage, the run and the label of the volume's
 /// last end, the inputs of the sequences, the store's client, the host-local records, the storage, and the
-/// process's stop flag and two handoffs.
+/// process's stop flag and two handoffs, and the write end of its supervisor's status pipe where it was
+/// given one.
 pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) gate: &'p HostGate,
     pub(crate) standby: StandbyGate,
@@ -129,6 +151,8 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) stop: &'p AtomicBool,
     pub(crate) out: &'p Handoff,
     pub(crate) err: &'p Handoff,
+    /// The write end of the supervisor's status pipe, where the run was given one (STATUSES-RELAYED).
+    pub(crate) status: Option<&'p File>,
 }
 
 /// How the body's incarnation ended.
@@ -355,6 +379,7 @@ where
         stop,
         out,
         err,
+        status,
     } = parts;
     let (arena, registration) = (dataplane.arena, dataplane.registration);
     let volume = inputs.holder().volume;
@@ -413,7 +438,8 @@ where
             run,
             ended,
             tries: TRIES,
-            taken_us: 0,
+            // A relayed run waits for the relay's take of its `Starting` status (STATUSES-RELAYED).
+            taken_us: status.map_or(0, |_| STATUS_US),
         },
         inputs: &inputs,
         instance: &unbound,
@@ -442,7 +468,10 @@ where
             receive: dataplane.view,
         },
         budget: dataplane.budget,
-        serving: plan.serving(Plane(Box::new(config.listing(volume))), config.periods),
+        serving: Serving {
+            status_us: status.map(|_| STATUS_US),
+            ..plan.serving(Plane(Box::new(config.listing(volume))), config.periods)
+        },
         stop,
         witness_us: &mut witness_us,
         window_us: 0,
@@ -457,7 +486,32 @@ where
     let cycle = Cell::new(None::<CycleEnd>);
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let mut checked = 0_u64;
+    // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
+    // where it unwinds (STATUSES-RELAYED).
+    let (publishing, published) = mpsc::channel::<Infallible>();
     let incarnated = std::thread::scope(|threads| {
+        if let Some(mut pipe) = status {
+            let cell = &link.status;
+            let (placed, placement) = mpsc::sync_channel(1);
+            threads.spawn(move || {
+                let applied = cpus.apply_current();
+                let relays = applied.is_ok();
+                let _ = placed.send(applied);
+                if relays {
+                    frames::relay(cell, &mut pipe, published);
+                }
+            });
+            // The handoff is this thread's own, so this thread says what the relay's placement refused.
+            if let Ok(Err(error)) = placement.recv() {
+                said(
+                    err,
+                    format_args!(
+                        "the status relay is not placed on the recovery CPUs and relays nothing: {error}"
+                    ),
+                );
+            }
+        }
+        let _publishing = publishing;
         let lane = |client: &mut Option<Client<S, L>>| {
             let start = |client: &mut Option<Client<S, L>>| {
                 Lane::start(gate, threads, client, storage, cpus)
@@ -506,18 +560,30 @@ where
         )
     });
     let install = install.take();
+    // The relay has returned: the status the cell still holds and, behind it, the final status the
+    // incarnation returned unpublished are the run's last frames (STATUSES-RELAYED).
+    let last_frames = |unpublished: Option<&Status>| {
+        if let Some(mut pipe) = status {
+            frames::finish(&link.status, &mut pipe, unpublished);
+        }
+    };
     let (returned, outcome) = match incarnated {
         Incarnated::Waits {
             role, transport, ..
-        } => (Some(transport), Outcome::Waits(role)),
+        } => {
+            last_frames(None);
+            (Some(transport), Outcome::Waits(role))
+        }
         Incarnated::Ended(ending) => {
             let Ending {
                 exit,
                 left,
                 stopped,
                 client,
+                unpublished,
                 ..
             } = ending;
+            last_frames(unpublished.as_deref());
             // The tally of the client's whole life names an end that the serving turns' gain did not
             // show: a request of the role read, of the sequence or of the park.
             let tallied = client.map(|client| CycleEnd::of(&client.outcomes()));

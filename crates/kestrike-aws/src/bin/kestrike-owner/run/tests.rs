@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild, Launch, Launched};
+use kestrike::bind::supervise::frames;
 use kestrike::bind::{Host, Metadata, OwnerLock};
 use kestrike::failover::assignment::Content;
 use kestrike::failover::records::{CoveragePage, Namespace, VolumeId};
@@ -402,6 +403,78 @@ fn private(path: &Path, text: &str) {
 fn a_command_line_of_another_form_ends_with_the_usage_and_status_2() {
     let (status, lines) = ran(&["--config", "/etc/owner.conf"]);
     assert_eq!((status, lines), (2, format!("kestrike-owner: {USAGE}\n")));
+}
+
+/// The words of a supervisor's start read as the one form with the status descriptor's number behind it,
+/// and the one form alone reads with none. Every other place or form of the descriptor's
+/// words reads as none: the flag with no number, a number that is no number or is beyond a descriptor's
+/// type, the two words ahead of the one form, and the two words twice. A reader that took the flag at any
+/// place would read the line that opens with it, and one that dropped a number it could not read would
+/// start a supervised run with no relay.
+#[test]
+fn the_status_descriptor_s_words_read_behind_the_one_form_alone() {
+    let one = line(Path::new("/etc/owner.conf"), "7", "held");
+    let read = Words::read(&words(&one)).expect("the one form");
+    assert_eq!(Words::relayed(&words(&one)), Some((read.clone(), None)));
+    let supervised = [&one[..], &["--status-fd", "12"][..]].concat();
+    assert_eq!(Words::relayed(&words(&supervised)), Some((read, Some(12))));
+    let behind: [&[&str]; 4] = [
+        &["--status-fd"],
+        &["--status-fd", "three"],
+        &["--status-fd", "4294967296"],
+        &["--status-fd", "3", "--status-fd", "4"],
+    ];
+    for behind in behind {
+        let line = [&one[..], behind].concat();
+        assert_eq!(Words::relayed(&words(&line)), None, "{line:?}");
+    }
+    let ahead = [&["--status-fd", "3"][..], &one[..]].concat();
+    assert_eq!(Words::relayed(&words(&ahead)), None, "{ahead:?}");
+}
+
+/// A status descriptor that is no write end of a status pipe ends the run with status 2 and the one line
+/// that says so, ahead of the configuration's load: a standard stream's number, and a number that names no
+/// open descriptor. The write end of a status pipe is taken: the run goes on to its configuration, whose
+/// refusal is then its line, it writes no frame, and its own descriptor on the pipe is closed by its
+/// return, so the pipe reads closed once the case has dropped its end. A run that judged no descriptor
+/// would load the configuration under a number that names nothing, and one that refused every descriptor
+/// could not be supervised.
+#[test]
+fn a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_status_2() {
+    let config = Path::new("/nonexistent/owner.conf");
+    let one = line(config, "1", "none");
+    let relayed = |number: &str| ran(&[&one[..], &["--status-fd", number][..]].concat());
+    let refusal = "kestrike-owner: run: the status descriptor is refused: ";
+    let standard = format!("{refusal}a status descriptor stands above the standard streams\n");
+    assert_eq!(relayed("0"), (2, standard));
+    let (status, lines) = relayed("2147483647");
+    assert_eq!(status, 2, "{lines}");
+    assert!(
+        lines.starts_with(refusal) && lines.ends_with("(os error 9)\n"),
+        "{lines}"
+    );
+    assert_eq!(lines.matches('\n').count(), 1, "{lines}");
+
+    let (mut read, theirs) = frames::pipe().expect("a status pipe");
+    let (status, lines) = relayed(&theirs.as_raw_fd().to_string());
+    assert_eq!(status, 2, "{lines}");
+    let unloaded = "kestrike-owner: run: the configuration is refused: ";
+    assert!(lines.starts_with(unloaded), "{lines}");
+    drop(theirs);
+    // A process another case forked holds a copy of the write end until its exec.
+    let bound = Instant::now() + Duration::from_secs(30);
+    loop {
+        match frames::next(&mut read) {
+            frames::Next::Closed => break,
+            frames::Next::Empty => {
+                assert!(Instant::now() < bound, "the status pipe did not close");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            frames::Next::Frame(frame) => {
+                panic!("a frame of a run that published nothing: {frame:?}")
+            }
+        }
+    }
 }
 
 /// The lab host of one case with a key file for both of its configuration's clients: its files' directory,

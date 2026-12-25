@@ -2,10 +2,14 @@
 //! to a serving tenure or to the incarnation's one exit, with each open's line on standard output and a
 //! status that names the end.
 //!
-//! `run --config FILE --incarnation N --ended LABEL`, in this order:
+//! `run --config FILE --incarnation N --ended LABEL`, with `--status-fd D` behind them where a supervisor
+//! starts the run, in this order:
 //!
 //! 1. The command line is read: `N` is the incarnation its starter assigns the run, and `LABEL` the label of
-//!    the volume's last end, or `none`. Another form ends the run with status 2 and the usage text.
+//!    the volume's last end, or `none`. Another form ends the run with status 2 and the usage text. `D` is
+//!    the number under which a supervisor left the write end of its status pipe open for the run: the run
+//!    takes a descriptor of its own on that end, and a `D` that names no such end ends the run with status 2
+//!    and one line that says so, ahead of the configuration.
 //! 2. The configuration at `FILE` is loaded and its places are admitted, as for `init` and `reset`
 //!    (`lab_provision`): its state directory is private to its user, and neither the configuration nor the key
 //!    file stands under a name that a record write, the owner lock's sweep or the mark of the boot takes. Then
@@ -76,9 +80,17 @@
 //!   that holds no proof that its cycle named no end: one whose incarnation returned no store client, one
 //!   whose incarnation or park ended on an unwind, and one whose process kept a panic, a store job's on the
 //!   lane's thread among them. A panic that stood in no store call ends its run the same way.
+//! - A run that was given a status descriptor publishes through the incarnation function's link with the
+//!   status period, and a relay on a thread of its own, placed on the recovery CPUs, takes each status of
+//!   the link's cell and writes it to that descriptor as one frame of the link codec, whole or not at all:
+//!   the `Starting` status first, which the incarnation waits a status period at the most for the relay to
+//!   take; then the tenure's statuses and a park's; and last the status the cell still holds at the
+//!   incarnation's end and the final status the incarnation returned unpublished (`tenure`). A run with no
+//!   status descriptor publishes to a cell that nothing takes from, and its tenure publishes no status.
 //! - The statuses stand in one table (`exits`), which the usage text prints.
 //!
-//! What this build leaves out: the status link, the standby's wait, and the retirement intake. No peer of a
+//! What this build leaves out: a link to a host agent (the statuses go to a supervisor's pipe alone, and the
+//! link's inbox takes no message), the standby's wait, and the retirement intake. No peer of a
 //! restart is bound, since the lookup of a standby's instance answers none. The two record files of the state
 //! directory are the supervisor's (the module `supervise`), which takes each open's line from this run's
 //! standard output, and reads this run's status against the table of `exits` (`exits::exited`).
