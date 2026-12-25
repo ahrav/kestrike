@@ -1505,7 +1505,7 @@ fn a_steps_body_holds_its_own_env_and_the_harnesss_variables_and_no_other_variab
     let held = |step: &[&str]| {
         let runner = ["GITHUB_REPOSITORY", "GITHUB_SERVER_URL", "RUNNER_TEMP"];
         let stand_ins = ["GH_CALLS", "GIT_CALLS", "GIT_INFO"];
-        let all = [step, &runner, &stand_ins, &["PATH", "PWD", "SHLVL"]].concat();
+        let all = [step, &runner, &stand_ins, &["PATH", "SHLVL", "PWD"]].concat();
         let mut names: Vec<String> = all.into_iter().map(str::to_owned).collect();
         names.sort_unstable();
         (Some(0), names, String::new())
