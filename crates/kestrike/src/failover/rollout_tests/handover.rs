@@ -1120,3 +1120,43 @@ fn admitted_pairs_of(admitted: &[Action]) -> Vec<(u64, u32)> {
         .map(|action| (action.host.get(), action.shard.0.get()))
         .collect()
 }
+
+#[test]
+fn a_successor_reads_a_handoff_that_its_rebuild_ended_complete_inside_the_row_s_window() {
+    let alarmed = (State::Halted, Some(Reason::StoreRegression));
+    let mut world = World::new();
+    let mut earlier = gate();
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut earlier, &mut world, vec![command]).admitted[0];
+    world.later(20);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut earlier, &mut world, Vec::new());
+    assert_eq!(read(&halted), alarmed);
+    world.inputs.store_alarm = false;
+    world.omitted.push(shard(1));
+    tick(&mut earlier, &mut world, Vec::new());
+    world.omitted.clear();
+    let marked = |gate: &Gate| -> Vec<u32> {
+        let kept = gate.kept().filter(|kept| kept.marked);
+        kept.map(|kept| kept.shard.get()).collect()
+    };
+    assert_eq!(marked(&earlier), [1]);
+    let mut gate = Gate::new(bounds());
+    let rebuilt = gate.rebuild([], [], earlier.handover(), world.now_us);
+    assert_eq!((rebuilt, gate.unreleased().count()), (Ok(()), 0));
+    world.complete(&action);
+    world.later(1);
+    let first = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (read(&first), marked(&gate)),
+        (alarmed, Vec::new()),
+        "one microsecond behind the rebuild the tick records the handoff's target as the owner"
+    );
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (resumed.decisions, gate.halt()),
+        (vec![Decision::Accepted], None),
+        "the completed handoff reads as no takeover"
+    );
+}

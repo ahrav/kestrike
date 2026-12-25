@@ -2374,6 +2374,7 @@ impl Gate {
             if ended && target(&admitted.action).is_some() {
                 let mut standing = admitted.clone();
                 standing.progress = Progress::Unverified;
+                standing.action.admitted_us = 0;
                 let read = standing.read(observation, &self.bounds, backed);
                 if matches!(read.progress, Progress::Verified { .. }) {
                     verified.push(read.action);
