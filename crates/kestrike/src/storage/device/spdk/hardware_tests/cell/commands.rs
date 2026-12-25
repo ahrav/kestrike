@@ -2462,9 +2462,7 @@ pub(crate) fn submitted(
     let launch = (env.as_slice(), unset.as_slice());
     let lane = (binder.case(), super::subcommands::started());
     let words = cased_words(&unit, base.limit_s, launch, executable, lane);
-    let ran = words
-        .map_err(Unlaunched::Unstarted)
-        .and_then(|words| units.run(&words));
+    let ran = units.run(&words);
     let opened = (ran.as_ref())
         .map_err(ToString::to_string)
         .and_then(|()| units.deadline())

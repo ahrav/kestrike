@@ -96,7 +96,7 @@ pub(crate) fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Op
     clock()?.checked_add(limit_s.checked_mul(1_000_000)?)
 }
 
-/// Each uncaptured write calls [`written_within`] on descriptor 1. Any event on the first poll, including a hangup or descriptor error, sends the call directly to the write attempt. If the first poll reports zero events, the call starts its own [`window`] of `limit_s` seconds. An unavailable window or a later post-poll clock reading of `None` or at or beyond the deadline causes the call to return `TimedOut` before writing. A write that starts within the window can block past the deadline.
+/// A write that finds descriptor 1 writable goes out at once and reads no clock. Any other uncaptured write starts its own [`window`] of `limit_s` seconds and returns `TimedOut` before writing any bytes if the window is unavailable or a clock check behind a poll yields no reading or reaches or passes the deadline.
 pub(crate) struct PrintedWithin<'c> {
     pub(crate) clock: &'c mut dyn FnMut() -> Option<u64>,
     pub(crate) limit_s: u64,
@@ -115,7 +115,7 @@ impl Write for PrintedWithin<'_> {
     }
 }
 
-/// `written_within` attempts one write of up to `PIPE_BUF` bytes after a poll of `out` reports any event, including a hangup or descriptor error. A first-poll event leads directly to the attempt. If the first poll reports zero events, one [`window`] of `limit_s` seconds covers all later polls. `written_within` checks `clock` after each later poll, even one reporting an event, and returns `TimedOut` before writing if `clock` returns `None` or reaches or passes the deadline. `written_within` propagates `poll` errors other than `EINTR`. Another writer can consume pipe capacity between the poll and the write, so a write to a blocking `out` can wait past the deadline.
+/// A writable result permits one write of up to `PIPE_BUF` bytes. Another writer can consume pipe capacity between the poll and the write. While `out` stays unwritable, `written_within` polls it under one [`window`] of `limit_s` seconds and returns `TimedOut` before writing if `clock` returns `None` or a reading at or above the deadline.
 pub(crate) fn written_within(
     out: libc::c_int,
     bytes: &[u8],
@@ -125,13 +125,9 @@ pub(crate) fn written_within(
     let most = &bytes[..bytes.len().min(libc::PIPE_BUF)];
     if !polled(out, libc::POLLOUT, Duration::ZERO)? {
         let limit_us = window(clock, limit_s).ok_or(io::ErrorKind::TimedOut)?;
-        loop {
-            let ready = polled(out, libc::POLLOUT, POLL)?;
+        while !polled(out, libc::POLLOUT, POLL)? {
             if !clock().is_some_and(|now| now < limit_us) {
                 return Err(io::ErrorKind::TimedOut.into());
-            }
-            if ready {
-                break;
             }
         }
     }
@@ -717,9 +713,9 @@ fn captured(
                 .stdin(Stdio::null())
                 .stdout(out)
                 .stderr(super::said::child_error());
-            let mut quiet = super::binding::spawn_quiet();
+            let quiet = super::binding::spawn_quiet();
             let spawned = match cloexec_above_stderr() {
-                Ok(()) => super::binding::spawned(&mut quiet, &mut command),
+                Ok(()) => command.spawn(),
                 Err(error) => Err(error),
             };
             drop(quiet);
