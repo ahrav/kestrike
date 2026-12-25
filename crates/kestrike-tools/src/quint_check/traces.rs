@@ -39,10 +39,13 @@ pub struct Trace {
     model: String,
     metadata: Object,
     steps: Integer,
+    /// The leading steps the replay drives and compares.
+    driven: Integer,
 }
 
 impl Trace {
-    /// The count of steps is the integer `steps` where `metadata` holds it, else the length of `recipe`.
+    /// The count of steps is the integer `steps` where `metadata` holds it, else the length of `recipe`. The
+    /// replay drives all of them unless [`Trace::driven`] says otherwise.
     ///
     /// # Errors
     ///
@@ -75,8 +78,26 @@ impl Trace {
             name,
             model: model.into(),
             metadata,
+            driven: steps.clone(),
             steps,
         })
+    }
+
+    /// The replay stops ahead of the trace's end: it drives and compares the first `steps` steps alone, and its
+    /// report counts those.
+    ///
+    /// # Errors
+    ///
+    /// A `Refusal` names a trace that holds fewer steps than `steps`.
+    pub fn driven(mut self, steps: usize) -> Result<Self, Refusal> {
+        self.driven = Integer::from(steps);
+        if self.driven > self.steps {
+            return Err(Refusal(format!(
+                "{}: a replay drives {} steps of a trace of {}",
+                self.name, self.driven, self.steps
+            )));
+        }
+        Ok(self)
     }
 
     pub fn name(&self) -> &str {
@@ -185,8 +206,9 @@ impl Dispatch {
         }
     }
 
-    /// `replay_steps` returns step counts for traces matching `<family>.qnt`, in declaration order, and
-    /// `Ok(None)` wherever [`Dispatch::replay_traces`] returns `Ok(None)`.
+    /// `replay_steps` returns the count of steps the replay drives of each trace matching `<family>.qnt`, in
+    /// declaration order, which the judge holds the replay's report to, and `Ok(None)` wherever
+    /// [`Dispatch::replay_traces`] returns `Ok(None)`.
     ///
     /// # Errors
     ///
@@ -198,7 +220,7 @@ impl Dispatch {
                 .traces
                 .iter()
                 .filter(|t| t.model == model)
-                .map(|t| t.steps.clone())
+                .map(|t| t.driven.clone())
                 .collect()
         }))
     }
