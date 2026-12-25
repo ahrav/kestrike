@@ -310,6 +310,15 @@ fn owner_writes(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn executable(path: &Path) -> Result<(), String> {
+    let shown = |error: std::io::Error| format!("{}: {error}", path.display());
+    let file = file::open_plain(path)
+        .map_err(shown)?
+        .ok_or_else(|| format!("{} is missing", path.display()))?;
+    file.set_permissions(fs::Permissions::from_mode(0o755))
+        .map_err(shown)
+}
+
 fn probe(staging: &Path, halt: Halt) -> Result<(), String> {
     let artifacts = staging.join("probe");
     file::private_dir(&artifacts).map_err(|error| format!("{}: {error}", artifacts.display()))?;
@@ -616,8 +625,7 @@ pub fn fetch(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Re
         fs::rename(unpacked.join("archive"), staging.join("archive"))
             .map_err(|error| error.to_string())?;
         fs::remove_dir(&unpacked).map_err(|error| error.to_string())?;
-        fs::set_permissions(staging.join("campaign"), fs::Permissions::from_mode(0o755))
-            .map_err(|error| error.to_string())?;
+        executable(&staging.join("campaign"))?;
         check(&staging, build, &commit.campaign)?;
         probe(&staging, bucket.halt)?;
         let record = serde_json::to_vec_pretty(commit).map_err(|error| error.to_string())?;
@@ -792,6 +800,65 @@ mod tests {
             assert_eq!(mode & 0o7777, confined, "{name}");
         }
         fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_link_at_the_staged_binary_is_refused_and_its_target_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = scratch("staged-binary-link");
+        let target = dir.join("outside");
+        crate::file::replace(&target, b"binary").expect("a file outside the staged tree");
+        let staged = dir.join("campaign");
+        std::os::unix::fs::symlink(&target, &staged).expect("a link");
+        let refusal = super::executable(&staged).expect_err("a link at the staged binary");
+        assert!(
+            refusal.starts_with(&format!("{}: ", staged.display())),
+            "{refusal}"
+        );
+        let mode = |path: &std::path::Path| {
+            fs::metadata(path).expect("the file").permissions().mode() & 0o7777
+        };
+        assert_eq!(mode(&target), 0o600, "the mode change followed the link");
+        fs::remove_file(&staged).expect("the link leaves");
+        fs::write(&staged, "binary").expect("a downloaded binary");
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o664)).expect("the mode");
+        super::executable(&staged).expect("a regular file");
+        assert_eq!(mode(&staged), 0o755);
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_link_at_the_commit_record_is_refused_whether_or_not_its_target_stands() {
+        let state = scratch("record-link");
+        let build = crate::file::sha256(b"record");
+        let archive = super::archive(&state, &build);
+        crate::file::private_dir(&archive).expect("the archive directory");
+        crate::file::replace(&archive.join("build"), b"record").expect("the build record");
+        crate::file::replace(&super::campaign(&state, &build), b"binary").expect("the binary");
+        let commit = super::Commit {
+            format: 1,
+            commit: "a".repeat(40),
+            build: build.clone(),
+            campaign: crate::file::sha256(b"binary"),
+        };
+        let kept = state.join("kept.json");
+        let bytes = serde_json::to_vec(&commit).expect("the commit record");
+        crate::file::replace(&kept, &bytes).expect("a record of the user's own");
+        let record = super::record(&state, &build);
+        for target in [kept, state.join("absent.json")] {
+            std::os::unix::fs::symlink(&target, &record).expect("a link");
+            let refusal = super::verify_recorded(&state, &build)
+                .expect_err("a link at record.json is followed or read as an absent record");
+            assert!(
+                refusal.starts_with(&format!("{}: ", record.display()))
+                    && !refusal.contains("is not on disk"),
+                "{refusal}"
+            );
+            fs::remove_file(&record).expect("the link leaves");
+        }
+        crate::file::replace(&record, &bytes).expect("the commit record");
+        assert_eq!(super::verify_recorded(&state, &build), Ok(commit));
+        fs::remove_dir_all(&state).expect("cleanup");
     }
 
     #[test]

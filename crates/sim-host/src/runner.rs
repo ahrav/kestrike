@@ -618,7 +618,7 @@ impl Runner {
         let refusal = match self.probed.get(&pair) {
             Some(Verdict::Refused(reason)) => Some(refused(&pair, reason)),
             _ if self.usable(named) => None,
-            _ if !self.usable(fetched) => Some(earlier()?),
+            _ if !self.fetching(fetched) && !self.on_disk(fetched) => Some(earlier()?),
             _ => return None,
         };
         self.fetched = None;
@@ -3100,6 +3100,40 @@ mod tests {
             assert_eq!(runner.copy_error, refusal, "record readable {readable}");
             std::fs::remove_dir_all(&dir).expect("cleanup");
         }
+    }
+
+    #[test]
+    fn a_fetched_build_refused_under_an_earlier_profile_set_stays_while_a_fetch_of_its_id_runs() {
+        let dir = crate::file::scratch("refused-earlier-fetching");
+        let (mut runner, _, fetched) = with_a_fetched_fallback(&dir);
+        runner.probed.insert(
+            Pair::new(&fetched.build, &["a".to_owned()]),
+            Verdict::Refused("refused".to_owned()),
+        );
+        let named = runner.latest.take().expect("the latest read").1;
+        runner.latest = Some((document(vec!["b".into()]), named));
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        runner.fetch = Some(super::Fetching {
+            commit: Commit {
+                campaign: crate::file::sha256(b"another binary"),
+                ..fetched.clone()
+            },
+            handle: std::thread::spawn(move || {
+                let _ = released.recv();
+                Ok(())
+            }),
+        });
+        runner.compose().expect("the stint composes");
+        let kept = runner.fetched.clone();
+        release.send(()).expect("the fetch returns");
+        let fetching = runner.fetch.take().expect("the fetch");
+        let _ = fetching.handle.join();
+        assert_eq!(
+            kept,
+            Some(fetched),
+            "a running fetch of the build's id reads as a failed check of its tree"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]

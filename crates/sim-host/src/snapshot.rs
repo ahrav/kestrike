@@ -684,7 +684,7 @@ mod tests {
             deleting: false,
         };
         let root_dir = crate::state::roots(&state).join(root.campaign());
-        std::fs::create_dir_all(root_dir.join("confirm/state")).expect("the confirm state");
+        crate::file::private_dir(&root_dir.join("confirm/state")).expect("the confirm state");
         std::fs::write(root_dir.join("suspects.jsonl"), "a\nb\nc\n").expect("three lines");
         let observed = super::Observation {
             stamp: super::stamp(&root_dir),

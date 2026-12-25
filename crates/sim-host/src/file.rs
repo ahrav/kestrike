@@ -137,7 +137,7 @@ pub fn read_plain(path: &Path, bound: u64) -> io::Result<Option<Vec<u8>>> {
 /// `PermissionDenied` when [`shared`] gives a refusal reason for the
 /// opened file.
 pub fn read_sole(path: &Path, bound: u64) -> io::Result<Option<Vec<u8>>> {
-    let file = open_regular(path)?;
+    let file = open_plain(path)?;
     if let Some(file) = &file
         && let Some(refusal) = shared(&file.metadata()?)
     {

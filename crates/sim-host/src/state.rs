@@ -290,6 +290,18 @@ mod tests {
         }
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("the mode");
         assert_eq!(super::load(&dir), Ok(state));
+        let kept = dir.join("kept.json");
+        std::fs::rename(&path, &kept).expect("the record moves aside");
+        for target in [kept, dir.join("absent.json")] {
+            std::os::unix::fs::symlink(&target, &path).expect("a link");
+            let refusal = super::load(&dir)
+                .expect_err("a link at state.json is followed or read as an empty state");
+            assert!(
+                refusal.starts_with(&format!("{}: ", path.display())),
+                "{refusal}"
+            );
+            std::fs::remove_file(&path).expect("the link leaves");
+        }
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 

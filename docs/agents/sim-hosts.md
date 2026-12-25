@@ -741,7 +741,8 @@ build that fails its check is forgotten as well where the runner still
 holds a refusal of it under an earlier set of profiles: no probe can ask
 a build that fails its check, so that refusal is its last verdict, and
 the stint names it. A fetched build that reads is asked under the new
-set and stays. A stint that
+set and stays, and so does one whose id a running fetch names: the
+runner judges no tree that a fetch may be replacing. A stint that
 forgets a refused build names the refusal under `assignment_error` and
 builds no new copy, unless it selects the build `current.json` names;
 the stint after it judges the pair of the build it selects. The next store
@@ -1168,7 +1169,10 @@ now in place.
    a root without `sweep.json`, of which the store pass takes no
    snapshot; and
    `a stop was requested, so no command of the build was started`, for
-   each root that a SIGTERM or SIGINT to `retire` came ahead of. Each row
+   each root whose listing `retire` reached after it had seen a SIGTERM
+   or SIGINT. A signal that comes behind that look meets a started
+   command, which `retire` then ends: a cut listing is an error of its
+   row, and a cut `dispose` is exit 10. Each row
    under `findings` of a listing holds the finding's `id`, `resolved`,
    true or false, `blocker`, true while the finding counts against a
    release, which an unresolved violation, panic or abort does by
@@ -1219,12 +1223,12 @@ now in place.
    | Exit | What to do |
    | --- | --- |
    | 0 | `dispose` printed the disposition it recorded. List the root again, as after exit 10: the finding's `dispositions` hold one entry more than the listing you kept, a `resolved` with the call's evidence. Read every entry added since that listing, not the last one alone: a `harness` or a `release-blocker` among them is a decision a person reads |
-   | 2 | `retire` refused the call and started no `dispose`; no disposition was written. Its line on standard error names the cause: the state directory, or its `builds/`, `builds/<build>/`, `assignments/` or `roots/`, is not private to this user, the instance id, `state.json`, the copy in force or the build's files did not read or failed their check, the copy in force names `BUILD` or `state.json` names no copy, the root is not one that step 1 lists, a SIGTERM or SIGINT reached `retire` ahead of the start of `dispose`, or, in the first form, the document could not be written to standard output, which can hide a root whose listing failed. The exit is 2 also where the refusal's own line could not be written. While the copy in force names `BUILD` the host has not moved, and the runner keeps a root of the assigned build: wait until the host sweeps another build, then go back to step 1. Where `state.json` is missing or names no copy, or the line reads `build <BUILD> is not on disk`, check that `STATE` is the runner's `--state` and `BUILD` the build of step 1's listing, its `build` member |
+   | 2 | `retire` refused the call and started no `dispose`; no disposition was written. Its line on standard error names the cause: the state directory, or its `builds/`, `builds/<build>/`, `assignments/` or `roots/`, is not private to this user, the instance id, `state.json`, the copy in force or the build's files did not read or failed their check, the copy in force names `BUILD` or `state.json` names no copy, the root is not one that step 1 lists, `retire` had seen a SIGTERM or SIGINT at its last look ahead of the start of `dispose`, or, in the first form, the document could not be written to standard output, which can hide a root whose listing failed. The exit is 2 also where the refusal's own line could not be written. While the copy in force names `BUILD` the host has not moved, and the runner keeps a root of the assigned build: wait until the host sweeps another build, then go back to step 1. Where `state.json` is missing or names no copy, or the line reads `build <BUILD> is not on disk`, check that `STATE` is the runner's `--state` and `BUILD` the build of step 1's listing, its `build` member |
    | 12 | `dispose` exited 2: it refused the call, such as an unknown finding or an evidence text it does not take: correct the call and run it again |
    | 13 | `dispose` exited 3 (`another process holds the state directory lock`): another process holds the lock of the root's `confirm/state`, such as a `confirm` of the root or the runner deleting it: list the roots again after the runner's next pass, and skip a root the runner has removed |
    | 14 | `dispose` exited 4: it holds, such as on a record under the root's `confirm/state` that does not read or verify. A hold can come ahead of the write or behind it, so whether the disposition was written is unknown: read the line `dispose` printed, then list the root again and compare the finding's `dispositions`, as after exit 10 |
    | 10 | `dispose` ended any other way: another code, a signal, a stop request, a wait of 600 seconds that ran out, output past its bound or a pipe held open, or a start that failed. The line of `retire` on standard error names the cause, and where `retire` ended `dispose` itself or gave up on its output, it prints nothing `dispose` wrote. Whether the disposition was written is unknown: list the root again and compare the finding's numbered `dispositions` with the listing from before the call. `resolved` shows the latest decision alone, so it does not tell. Where no entry was added, nothing was written and the call may be repeated; each call that lands appends one entry, a `resolved` with the call's evidence. Read every entry added since the kept listing, not the last one alone: where one of them is a `harness` or a `release-blocker`, a person reads that decision first. A listing that fails, or a row with no `dispositions` member, settles nothing: leave the root |
-   | killed by a signal | `retire` itself ended by a signal it does not handle, such as SIGKILL, and the shell shows 128 plus the signal's number. A `dispose` it had started gets SIGKILL with it, ahead of its write or behind it, so whether the disposition was written is unknown: list the root again and compare, as after exit 10. SIGTERM and SIGINT do not end `retire` this way: ahead of the start of `dispose` they give exit 2, and during it exit 10 |
+   | killed by a signal | `retire` itself ended by a signal it does not handle, such as SIGKILL, and the shell shows 128 plus the signal's number. A `dispose` it had started gets SIGKILL with it, ahead of its write or behind it, so whether the disposition was written is unknown: list the root again and compare, as after exit 10. SIGTERM and SIGINT do not end `retire` this way: seen at the last look of `retire` ahead of the start of `dispose` they give exit 2, and behind that look exit 10 |
    | 64 | the command line was refused: `--build` takes 64 lowercase hex digits, and `--root` and `--finding` come together |
 
    The first form exits 0 with every root listed, 1 where a root's
@@ -1960,7 +1964,8 @@ instance id, nonce and build, and its current root among them, or the
 runner does not start. A `state.json` that belongs to another user, or
 that its group or other users can write, is refused by its path, by the
 runner at its start and by `retire`; the runner's own staged write
-gives the file mode 0600. A root recorded without `deleting` loads as
+gives the file mode 0600. A link at `state.json`, or at a build's
+`record.json`, is refused as well, whether or not its target stands. A root recorded without `deleting` loads as
 not marked. It writes inside a root only through `campaign`.
 The state directory and its `roots`, `logs`, `builds`, `assignments` and
 `uploads` directories must belong to `sim` and be writable by no group or
