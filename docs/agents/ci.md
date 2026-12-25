@@ -3531,15 +3531,19 @@ unless the abort mark's `detail` opens with `no stop request was sent` and
 `; `. The abort path opens the `detail` with one of three texts, and
 `restore` reads a request that was sent and answered, one that may have left
 and a `detail` that opens with none of the three alike: as a request that can
-still take effect. Within the clock error a launch dated up to
-`SKEW_SECONDS` after the time `stop.json` holds can lie before the request,
-so there only a launch dated more than `SKEW_SECONDS` after that time dates
-a return, and at its bound `restore` ends the line
+still take effect. `stop.json` holds the time of the check ahead of the
+request, which leaves up to half of `effect_timeout_seconds` later, so a
+launch dated after that time can lie before the request. The abort path
+reads the abort mark's time after the stop call returned, so that time lies
+behind the request, and within the clock error a launch dated up to
+`SKEW_SECONDS` after it can lie before it,
+so there only a launch dated more than `SKEW_SECONDS` after the abort's time
+dates a return, and at its bound `restore` ends the line
 of exit 1, behind what its last read showed, by saying that the stop's
 outcome is open until a read shows a launch more than `SKEW_SECONDS` after
-the request, and what
+the abort, and what
 the operator does: where the instance was started that long after the
-request, run `restore` again; otherwise see the instance stop and start it,
+abort, run `restore` again; otherwise see the instance stop and start it,
 or stop and start it
 by hand, then run `restore` again. A read that shows the instance running,
 and a wait, show nothing about a request that left, so `restore` records a

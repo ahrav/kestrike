@@ -646,7 +646,7 @@ fn after_an_abort_with_no_stop_shown_an_older_launch_dates_no_restoration_behind
         answered.starts_with("the stop request was sent and answered; "),
         "{answered}"
     );
-    let requested = time(&marks["stop"]);
+    let aborted = time(&marks["abort"]);
     case.plane
         .borrow_mut()
         .instances
@@ -661,7 +661,7 @@ fn after_an_abort_with_no_stop_shown_an_older_launch_dates_no_restoration_behind
     let unread = format!(
         ": a read failed: LaunchTime None is no UTC time YYYY-MM-DDTHH:MM:SS[.fraction] ending \
          in Z or +00:00{}",
-        open_end(requested)
+        open_end(aborted)
     );
     assert!(case.stdout().ends_with(&unread), "{}", case.stdout());
     case.plane.borrow_mut().shape(RECORD, Vec::new());
@@ -671,10 +671,10 @@ fn after_an_abort_with_no_stop_shown_an_older_launch_dates_no_restoration_behind
     assert!(!marks.contains_key("stopped"));
     assert!(!marks.contains_key("restoration"));
     let reason = format!(
-        ": the target's record dates its last launch at 0.0, not more than 5 s after the stop \
-         request at {}, so it shows no start after that request{}",
-        repr_float(requested),
-        open_end(requested)
+        ": the target's record dates its last launch at 0.0, not more than 5 s after the abort \
+         at {}, so it shows no start after the stop request{}",
+        repr_float(aborted),
+        open_end(aborted)
     );
     assert!(case.stdout().ends_with(&reason), "{}", case.stdout());
     assert!(

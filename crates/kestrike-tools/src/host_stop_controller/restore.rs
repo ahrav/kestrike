@@ -31,9 +31,10 @@ struct Times {
     start: f64,
     floor: Number,
     stopped_at: Option<Number>,
-    /// `open_stop` holds the stop request time while its outcome is unresolved: `stopped_at` is
-    /// `None` and either `aborted` is false or the abort detail indicates that the request may have
-    /// been sent.
+    /// `open_stop` holds the abort's time while the stop request's outcome is unresolved:
+    /// `stopped_at` is `None` and the abort detail indicates that the request left or may have
+    /// left. The abort path dates its mark after the stop call returns, so a launch that follows
+    /// that time by more than [`SKEW_SECONDS`] follows the request.
     open_stop: Option<Number>,
 }
 
@@ -153,7 +154,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             start,
             floor,
             stopped_at,
-            open_stop: (left && stopped_at.is_none()).then(|| stop.time()),
+            open_stop: aborted_at.filter(|_| left && stopped_at.is_none()),
         };
         self.injection = Some(injection);
         let mut seen = Text::from("no status read was made");
@@ -183,14 +184,15 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 self.operator.deadline_seconds()
             ));
             line.push_text(&seen);
-            if let Some(requested) = times.open_stop {
+            if let Some(aborted) = times.open_stop {
                 line.push_str(&format!(
-                    "; the stop request at {requested} left or may have left by the opening of \
+                    "; a stop request left or may have left by the opening of \
                      injection/abort.json's detail and no stopped.json stands, so until a read \
-                     shows a launch more than {SKEW_SECONDS} s after it the stop's outcome is \
-                     open: if the instance was started more than {SKEW_SECONDS} s after that \
-                     request, run restore again; otherwise see the instance stop and start it, or \
-                     stop and start it by hand, then run restore again"
+                     shows a launch more than {SKEW_SECONDS} s after the abort at {aborted}, \
+                     which the run dated behind that request, the stop's outcome is open: if \
+                     the instance was started more than {SKEW_SECONDS} s after that abort, run \
+                     restore again; otherwise see the instance stop and start it, or stop and \
+                     start it by hand, then run restore again"
                 ));
             }
             self.cx.say(Stream::Out, &line);
@@ -300,7 +302,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
 
     /// For the ready read at wall reading `at`, `dated` returns `Ok(Err(reason))` when the record
     /// provides insufficient evidence to establish a restoration time. While `times.open_stop`
-    /// holds a request time, `dated` returns `Ok(Err(reason))` unless `launch` minus
+    /// holds the abort's time, `dated` returns `Ok(Err(reason))` unless `launch` minus
     /// [`SKEW_SECONDS`] compares later than that time: any other launch leaves a post-request
     /// start unproven. When the record establishes
     /// a time, `dated` returns `Ok(Ok(time))`, where `time` is the greater of `times.floor` and
@@ -328,13 +330,13 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             );
             return Ok(Err(Text::from(shown)));
         }
-        if let Some(requested) = times.open_stop
-            && launch.minus(skew).partial_cmp(&requested) != Some(Ordering::Greater)
+        if let Some(aborted) = times.open_stop
+            && launch.minus(skew).partial_cmp(&aborted) != Some(Ordering::Greater)
         {
             let shown = format!(
                 "the target's record dates its last launch at {launch}, not more than \
-                 {SKEW_SECONDS} s after the stop request at {requested}, so it shows no start after \
-                 that request"
+                 {SKEW_SECONDS} s after the abort at {aborted}, so it shows no start after the \
+                 stop request"
             );
             return Ok(Err(Text::from(shown)));
         }
