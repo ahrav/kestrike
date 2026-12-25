@@ -98,8 +98,8 @@ use crate::bind::{
     staged_record,
 };
 use crate::bind::{
-    Family, KEPT_ACT, KeptStaging, Mappings, Misplaced, NvmeBinding, OwnerLock, Place, Unconfirmed,
-    Unsynced, canonical_number, sweep_at,
+    DisplacedTaken, Family, KEPT_ACT, KeptStaging, Mappings, Misplaced, NvmeBinding, OwnerLock,
+    Place, Unconfirmed, Unsynced, canonical_number, sweep_at,
 };
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
@@ -129,6 +129,11 @@ const PRIVATE_WATERMARK: &str = "where the file is this store's own watermark, g
 
 /// For [`UnreadFormat`], running the writer binary preserves the log's marks.
 const WRITER: &str = "run the binary that wrote it; the log stands as it was written";
+
+/// The step behind the record writer's refusal over an entry at the watermark's displaced name. The writer's
+/// text tells the move of that entry and the condition of the move, and names no place for the entry; in a
+/// soak store the place is outside the store directory, whose entries a reset removes.
+const MOVED_OUT: &str = "move that entry, under the condition above and no other, to a place outside the store directory: a lab build's reset removes every entry of the store directory, one moved aside inside it among them";
 
 pub(super) const PRIVATE_STORE: &str = "where the directory is this volume's soak store, give it this user and mode 0700 (`chown` and `chmod 700`) and run again; a symbolic link or another file at that name is no store: restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
@@ -1257,7 +1262,8 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
 
 /// `InvalidData` and `NotFound` from `Client::open` describe the watermark log's own state, so their text ends in
 /// an operator step: [`WRITER`] for an [`UnreadLog`] error, [`UNLINK`] for a [`Linked`] error and [`RESTORE`]
-/// for the rest.
+/// for the rest. The refusal of the log's conversion over an entry at the watermark's displaced name
+/// ([`DisplacedTaken`]) ends in [`MOVED_OUT`].
 /// Other reload I/O errors retain their original messages.
 fn unopened(error: io::Error) -> Unopened {
     let unread = |cause: &(dyn std::error::Error + Send + Sync + 'static)| cause.is::<UnreadLog>();
@@ -1267,6 +1273,9 @@ fn unopened(error: io::Error) -> Unopened {
     }
     if Misplaced::of(&error).is_some() {
         return Unopened::other(format!("soak watermark: {}", worded(&error)));
+    }
+    if DisplacedTaken::under(&error) {
+        return Unopened::other(format!("soak watermark: {error}; {MOVED_OUT}"));
     }
     let step = match error.kind() {
         _ if Linked::of(&error) => UNLINK,

@@ -681,6 +681,32 @@ impl std::fmt::Display for Unsynced {
 
 impl std::error::Error for Unsynced {}
 
+/// The cause under the text of [`Mappings::write_kept_over`]'s refusal over an entry at the record's displaced
+/// name, with the error of the move that found the entry. The write changed nothing, and the entry stands
+/// until an operator moves it. The refusal's text tells that move and names no place for the entry, so a
+/// caller whose directory has a rule for that place tells this refusal by the cause and states the place
+/// behind the text. The error's kind is `AlreadyExists`, which the link of a staging file over an entry
+/// returns as well.
+#[derive(Debug)]
+pub(crate) struct DisplacedTaken(io::Error);
+
+impl DisplacedTaken {
+    /// Whether `error` is a record write's refusal over an entry at the record's displaced name.
+    pub(crate) fn under(error: &io::Error) -> bool {
+        let text = (error.get_ref()).and_then(|cause| cause.downcast_ref::<Precondition>());
+        text.and_then(|text| text.error.get_ref())
+            .is_some_and(|cause| cause.is::<Self>())
+    }
+}
+
+impl std::fmt::Display for DisplacedTaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for DisplacedTaken {}
+
 /// The rename that publishes a record write's staging file `from` onto the record's name `to` in the held
 /// directory: [`HeldDirectory::rename`] for the replacing form, and for the create-only form a rename that
 /// leaves a standing entry. The exchanging form is published by no `Publication`: its exchange stands in the
@@ -1256,8 +1282,9 @@ impl Mappings {
     ///   unlink failed: the write's file may then stand, at the staging name behind step 1 and at the
     ///   displaced name behind steps 3 and 4. The sweep of the watermark log's next open keeps a staged file
     ///   that holds marks beside an absent log, over which that open is refused.
-    /// - `AlreadyExists`, with a text that names the displaced name, where an entry stands there at step 2.
-    ///   Nothing is changed, and the write's file is unlinked at the staging name.
+    /// - `AlreadyExists`, with a text that names the displaced name and [`DisplacedTaken`] under it, where an
+    ///   entry stands there at step 2. Nothing is changed, and the write's file is unlinked at the staging
+    ///   name.
     /// - The exchange's own error, with a text that names the flags where it is `EINVAL` or `ENOSYS`, and the
     ///   error of the look of step 4. The record's name links what it linked, and the write's file is unlinked
     ///   at the displaced name.
@@ -1463,7 +1490,8 @@ impl Mappings {
     /// # Errors
     ///
     /// [`Unconfirmed::Displaced`] where `name` links another file than `read` or none, and the look's own
-    /// error, each with nothing renamed. `AlreadyExists`, with a text that names the displaced name, where an
+    /// error, each with nothing renamed. `AlreadyExists`, with a text that names the displaced name and
+    /// [`DisplacedTaken`] under it, where an
     /// entry stands there: the move leaves it as it stood. The move's own error otherwise, with a text that
     /// names the flag where it is `EINVAL` or `ENOSYS`. Behind each the write's file stands at `staging`.
     fn moved(
@@ -1498,7 +1526,8 @@ impl Mappings {
                      where that is not shown, leave both as they stand and start no owner over the directory. Keep \
                      the moved entry, and remove it only where its own origin shows that nothing else needs it"
                 );
-                Err(Precondition::error(text, taken))
+                let cause = io::Error::new(taken.kind(), DisplacedTaken(taken));
+                Err(Precondition::error(text, cause))
             }
             Err(error) => Err(unflagged(error)),
         }

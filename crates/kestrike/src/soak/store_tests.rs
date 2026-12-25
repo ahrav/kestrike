@@ -6339,6 +6339,61 @@ fn the_store_s_open_leaves_a_whole_file_at_the_watermark_s_displaced_name_and_op
     );
 }
 
+/// The store's open over a watermark it converts, beside an entry at the watermark's displaced name: the
+/// conversion refuses over the entry, and the open's line holds the record writer's refusal, which tells
+/// the move of the entry only once the record is shown to hold what its owner last wrote and names no place
+/// for it, with the store's step behind it: under that condition the entry goes to a place outside the
+/// store directory, since a reset removes the store directory's entries. The step follows that refusal
+/// alone. A link of the conversion's staging file that fails over an entry is an error of the same kind,
+/// and its line ends at the writer's text.
+#[test]
+fn the_store_s_open_over_a_taken_displaced_name_sends_the_moved_entry_out_of_the_store_directory() {
+    let (state, mut lock) = shardless("displaced-open-line");
+    let store = state.join(STORE_DIR);
+    fs::remove_file(store.join("watermark")).unwrap();
+    staged(&store.join("watermark"), &unmarked_format_3());
+    let linked = [(RecordStep::Link, Scripted::Errno(libc::EEXIST))];
+    let (staging, _) = scripted_run(
+        &linked,
+        |_| {},
+        || volume_session(&mut lock, "vol-0a").map(drop),
+    );
+    staged(
+        &store.join("watermark.displaced"),
+        &Watermark::default().encode().unwrap(),
+    );
+    let refused = volume_session(&mut lock, "vol-0a").map(drop).unwrap_err();
+    drop(lock);
+    remove(&state);
+    let named = "soak watermark: the displaced name \"watermark.displaced\" holds an entry, and this write \
+                 changed nothing";
+    let condition = "only once the record is shown to hold what its owner last wrote";
+    let told = refused
+        .rsplit_once("; ")
+        .map(|(text, step)| (text.starts_with(named), text.contains(condition), step));
+    assert_eq!(
+        told,
+        Some((
+            true,
+            true,
+            "move that entry, under the condition above and no other, to a place outside the store \
+             directory: a lab build's reset removes every entry of the store directory, one moved aside \
+             inside it among them"
+        )),
+        "(the line opens with the writer's refusal, the refusal states the move's condition, the step \
+         behind it): {refused}"
+    );
+    assert_eq!(
+        staging,
+        Err(
+            "soak watermark: the staging name \"watermark.tmp\" holds an entry this write did not make; \
+             the write leaves that entry and the record as they stand"
+                .to_owned()
+        ),
+        "control: the line of a staging link that fails over an entry"
+    );
+}
+
 #[test]
 fn a_fifo_at_a_record_s_name_takes_no_data_open_from_the_store_s_read_or_its_exact_write() {
     let state = state("record-fifo");
