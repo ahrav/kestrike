@@ -1,16 +1,19 @@
-//! Damage at rest. The command `damage` writes one unit of the cell's volume between a `stop` and the next `start`,
-//! the owner of a start that was given a kind of damage writes the account of its load, and the crash exercise's
-//! `check` holds the misses behind the damage to these two records.
+//! Damage of the cell's volume. The command `damage` writes one unit between a `stop` and the next `start`, or every
+//! journal block above the certified end between a `kill` and the next `start`. The owner of a start that was given a
+//! kind of damage at rest writes the account of its load, and the crash exercise's `check` holds the misses behind
+//! the damage to these two records.
 //!
 //! Invariants:
 //!
 //! - MARKED-DEVICE: `damage` writes only through the block node whose numbers are the exercise's namespace's and
 //!   whose serial is the state directory's, and only behind a read of the marker in the node's last block that
 //!   names the marker the command was given. The unit it writes ends inside the exercise's bytes, below that block.
-//! - ONE-UNIT: a run writes one unit of 4,096 bytes, once, under the state directory's owner lock and with no unit
-//!   of the cycle active. The unit passed the product's reader ahead of the write. A refusal ahead of the write
-//!   leaves the volume and the state directory's records as they stood.
-//! - PRODUCT-NAMES: the keys a damage record names are the product's own reading: a journal block's are those of
+//! - ONE-UNIT: a run writes one unit of 4,096 bytes at rest, once, and behind a kill each journal block from the
+//!   stated end through the head of the killed owner's record, once each. It runs under the state directory's owner
+//!   lock and with no unit of the cycle active. Each unit that an owner wrote passed the product's reader ahead of
+//!   the first write. A refusal ahead of that write leaves the volume and the state directory's records as they
+//!   stood.
+//! - PRODUCT-NAMES: the keys that a record of damage at rest names are the product's own reading: a journal block's are those of
 //!   the records with a part in it, and a checkpoint unit's are the entries that the slot reader held ahead of the
 //!   write and lacks behind it.
 //! - ACCOUNT-AHEAD-OF-OPEN: the tenure of a start that was given a kind of damage writes its account ahead of the
@@ -20,6 +23,10 @@
 //!   names the key and no later session filled it. Behind a refused open every miss passes only where that start's
 //!   account holds the refusal's code and a damage, and behind the first accepted open that follows it, a cold one,
 //!   by the same account. A cycle goes no further: a later open is excused by no account.
+//! - STATED-END: behind a kill the bound is the certified end that the store's shard record holds for the killed
+//!   session, and not the owner's record's: the lane can certify while the owner is parked. A ledger row binds by the
+//!   journal end sampled at its acknowledgment. A key whose every row's end lies at or below the stated end is owed;
+//!   one with a row above it is named, and a miss of it passes. No naming lifts a rule on an invalidated key.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -47,7 +54,8 @@ use super::super::cell::tools::{Printed, sha256_of};
 use super::super::cell::units::{Systemd, Units, named, prefix};
 use super::check::failed_as;
 use super::commands::{carried, usage};
-use super::instants::{Given, INSTANT, line, recorded};
+use super::crash::{Interrupted, misses, scanned};
+use super::instants::{Given, INSTANT, Instant, Record, line, owed, recorded};
 use super::reading::{Found, node};
 use super::sizing::{self, Wide};
 use crate::failover::records::{
@@ -81,8 +89,8 @@ const RESERVE: usize = 2;
 /// The failure of a cycle that lost a fill with no record of the loss.
 pub(super) const UNACCOUNTED: &str = "check:damage-unaccounted";
 
-/// What `damage` does to a unit at rest: which unit it takes, and whether the unit then fails the check of its
-/// record header or of its payload. A record holds a kind as its word.
+/// What `damage` does: which unit it takes at rest and whether the unit then fails the check of its record header or
+/// of its payload, or every journal block above the certified end behind a kill. A record holds a kind as its word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub(crate) enum Kind {
@@ -90,18 +98,31 @@ pub(crate) enum Kind {
     UnitChunk,
     BlockHeader,
     BlockChunk,
+    /// `damage` alone is given this one, in a cycle whose other commands are given `prefix-uncertified`.
+    BlocksUncertified,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Self; 4] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::UnitHeader,
         Self::UnitChunk,
         Self::BlockHeader,
         Self::BlockChunk,
+        Self::BlocksUncertified,
     ];
 
     pub(crate) fn parse(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.word() == word)
+    }
+
+    /// Whether the kind damages one unit at rest: every gated command of its cycle is given it.
+    pub(crate) fn rests(self) -> bool {
+        self != Self::BlocksUncertified
+    }
+
+    /// `resting` parses the word of a kind at rest.
+    pub(crate) fn resting(word: &str) -> Option<Self> {
+        Self::parse(word).filter(|kind| kind.rests())
     }
 
     pub(crate) fn word(self) -> &'static str {
@@ -110,14 +131,15 @@ impl Kind {
             Self::UnitChunk => "checkpoint-unit-chunk",
             Self::BlockHeader => "journal-block-header",
             Self::BlockChunk => "journal-block-chunk",
+            Self::BlocksUncertified => "journal-blocks-uncertified",
         }
     }
 
-    /// The bytes that replace `unit`: zeros for a header kind, and for a chunk kind `unit` with the first byte
-    /// behind its record header flipped.
+    /// The bytes that replace `unit`: zeros, but for a chunk kind `unit` with the first byte behind its record header
+    /// flipped.
     fn damaged(self, unit: &[u8; UNIT_LEN]) -> [u8; UNIT_LEN] {
         match self {
-            Self::UnitHeader | Self::BlockHeader => [0; UNIT_LEN],
+            Self::UnitHeader | Self::BlockHeader | Self::BlocksUncertified => [0; UNIT_LEN],
             Self::UnitChunk | Self::BlockChunk => {
                 let mut flipped = *unit;
                 flipped[HEADER_LEN] ^= 0xff;
@@ -161,7 +183,7 @@ pub(crate) struct Damage {
     cycle: u64,
     ordinal: u64,
     pub(crate) kind: Kind,
-    /// The byte of the volume that the written unit starts at.
+    /// The byte of the volume that the written unit starts at, or the first of several.
     pub(crate) offset: u64,
     /// The checkpoint slot and its unit that were written; null for a journal kind.
     pub(crate) slot: Option<u32>,
@@ -171,12 +193,14 @@ pub(crate) struct Damage {
     /// The unit count of the checkpoint that the shard record names; null where it names none.
     pub(crate) units: Option<u32>,
     pub(crate) cut: u64,
-    /// The shard record's last suffix; null where it holds none.
+    /// The shard record's last suffix; null where it holds none. Its certified end is the stated end of
+    /// `journal-blocks-uncertified`.
     pub(crate) suffix: Option<Stated>,
-    /// The pattern's keys that the product's reader names on the unit, in rising order.
+    /// The pattern's keys that the product's reader names on the unit, in rising order; for
+    /// `journal-blocks-uncertified` those that [`above`] names.
     pub(crate) keys: Vec<u64>,
-    /// The verdict of the product's reader on the unit ahead of the write and behind it: [`WHOLE`], or the row of
-    /// the recovery's corruption table.
+    /// The verdict of the product's reader on the unit ahead of the write and behind it, the first of several:
+    /// [`WHOLE`], or the row of the recovery's corruption table.
     pub(crate) ahead: String,
     pub(crate) behind: String,
 }
@@ -458,16 +482,30 @@ impl Volume {
 /// The unit a run writes: a data unit of the named checkpoint, or a journal block of the last suffix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
-    Unit { named: NamedCheckpoint, unit: u32 },
-    Block { suffix: Suffix, lsn: u64 },
+    Unit {
+        named: NamedCheckpoint,
+        unit: u32,
+    },
+    Block {
+        suffix: Suffix,
+        lsn: u64,
+    },
+    /// The blocks from `suffix`'s certified end through `head`, of which the owner wrote those below `written`.
+    Tail {
+        suffix: Suffix,
+        head: u64,
+        written: u64,
+    },
 }
 
 /// `chosen` picks the unit that `kind` takes of the volume that `record` and `layout` describe, with its first byte:
 /// the last data unit of the named checkpoint, or the middle block of the last suffix's certified blocks at or
-/// above the cut. A unit that ends past `cap` is refused.
+/// above the cut. A unit that ends past `cap` is refused. Behind a kill it picks [`tail`]'s blocks, for the hold
+/// that `killed` records.
 pub(super) fn chosen(
     kind: Kind,
     (record, layout): (&ShardRecord, &Layout),
+    killed: Option<&Record>,
     cap: u64,
 ) -> Result<(Place, u64), String> {
     let (place, unit) = match kind {
@@ -489,11 +527,57 @@ pub(super) fn chosen(
             let lsn = range.start + (range.end - range.start) / 2;
             (Place::Block { suffix, lsn }, block_at(layout, lsn))
         }
+        Kind::BlocksUncertified => {
+            let killed = killed.ok_or("no record of the killed owner")?;
+            tail((record, layout), killed, cap)?
+        }
     };
     let ends = |unit: &u64| (unit + 1).checked_mul(UNIT_LEN as u64);
     let unit = unit.filter(|unit| ends(unit).is_some_and(|end| end <= cap));
     let unit = unit.ok_or_else(|| format!("{place:?} lies outside the exercise's {cap} bytes"))?;
     Ok((place, unit * UNIT_LEN as u64))
+}
+
+/// `tail` picks the journal blocks from the stated end, the certified end that the store holds for the session whose
+/// hold `killed` records, through that record's head, with the first one's prefix unit.
+///
+/// It refuses a last suffix of another session; a stated end that is not below the record's persisted prefix, above
+/// which the owner wrote no block; and a region that does not hold these blocks beside each that a replay reads. The
+/// unit is `None` where the region, to whose start the blocks can wrap, ends past `cap`.
+fn tail(
+    (record, layout): (&ShardRecord, &Layout),
+    killed: &Record,
+    cap: u64,
+) -> Result<(Place, Option<u64>), String> {
+    let suffixes = record.ancestry.as_slice();
+    let own = suffixes
+        .last()
+        .filter(|suffix| suffix.session == killed.session);
+    let suffix = *own.ok_or("the store's last suffix is not the killed owner's session's")?;
+    let (stated, written, head) = (
+        suffix.certified,
+        killed.journal.persisted,
+        killed.journal.head,
+    );
+    if stated >= written {
+        return Err(format!(
+            "the stated end {stated} is not below the persisted prefix {written} of the killed owner"
+        ));
+    }
+    let start = suffixes[0].start.max(record.cut).min(stated);
+    if head - start >= delta_blocks(layout) {
+        return Err(format!(
+            "the journal's region does not hold blocks {start} to {head} at once"
+        ));
+    }
+    let place = Place::Tail {
+        suffix,
+        head,
+        written,
+    };
+    let inside = layout.units.checked_mul(UNIT_LEN as u64);
+    let inside = inside.is_some_and(|end| end <= cap);
+    Ok((place, block_at(layout, stated).filter(|_| inside)))
 }
 
 /// The prefix unit of the journal block `lsn`, in the delta region that ends the prefix; `None` for a layout with no
@@ -568,6 +652,14 @@ impl Reads<'_> {
         };
         let decoded = decode(Crc32c::detect(), block, self.reader, &unit, Vec::new());
         Ok(with(decoded))
+    }
+
+    /// `passed` refuses a block that fails the journal's block reader ahead of a write.
+    fn passed(&self, volume: &mut Volume, (suffix, lsn): (&Suffix, u64)) -> Result<(), String> {
+        match self.block(volume, (suffix, lsn), block_row)? {
+            WHOLE => Ok(()),
+            row => Err(format!("block {lsn} reads {row} ahead of the write")),
+        }
     }
 
     /// `keys_on` returns the keys of each record of `suffix` with a part in block `lsn`, by the journal's record
@@ -680,19 +772,67 @@ fn block_damaged(
     volume: &mut Volume,
     to: (Kind, u64),
     reads: &Reads<'_>,
-    (suffix, lsn): (&Suffix, u64),
+    of: (&Suffix, u64),
 ) -> Result<(String, Keys), String> {
-    let row = reads.block(volume, (suffix, lsn), block_row)?;
-    if row != WHOLE {
-        return Err(format!("block {lsn} reads {row} ahead of the write"));
-    }
-    let keys = reads.keys_on(volume, (suffix, lsn))?;
+    reads.passed(volume, of)?;
+    let keys = reads.keys_on(volume, of)?;
+    Ok((block_rewritten(volume, to, reads, of)?, keys))
+}
+
+/// `block_rewritten` writes `kind`'s damage over a journal block at byte `offset` and returns the verdict of the
+/// block's reader behind the write.
+fn block_rewritten(
+    volume: &mut Volume,
+    to: (Kind, u64),
+    reads: &Reads<'_>,
+    of: (&Suffix, u64),
+) -> Result<String, String> {
     rewritten(volume, to, |volume| {
-        match reads.block(volume, (suffix, lsn), block_row)? {
+        match reads.block(volume, of, block_row)? {
             WHOLE => Err(PASSES.to_owned()),
-            row => Ok((row.to_owned(), keys)),
+            row => Ok(row.to_owned()),
         }
     })
+}
+
+/// `tail_damaged` writes `kind`'s damage over each block of `suffix` from its certified end through `head`, and
+/// returns the verdict of the first one's reader behind its write. Each of them below `written` passes the reader
+/// ahead of the first write.
+fn tail_damaged(
+    volume: &mut Volume,
+    kind: Kind,
+    reads: &Reads<'_>,
+    (suffix, head, written): (&Suffix, u64, u64),
+) -> Result<String, String> {
+    for lsn in suffix.certified..written {
+        reads.passed(volume, (suffix, lsn))?;
+    }
+    let mut rows = Vec::new();
+    for lsn in suffix.certified..=head {
+        let at = block_at(reads.layout, lsn).ok_or("the layout holds no journal block")?;
+        let to = (kind, at * UNIT_LEN as u64);
+        rows.push(block_rewritten(volume, to, reads, (suffix, lsn))?);
+    }
+    Ok(rows.swap_remove(0))
+}
+
+/// `above` names each key with a ledger row of `session` whose sampled journal end lies above `stated`. `ends` holds
+/// the samples of that session's acknowledgments, the `i`th of which wrote the session's `i`th row, so another count
+/// of rows than of samples places no row and is refused.
+pub(super) fn above(
+    ledger: &Ledger,
+    (session, ends): (u64, &[u64]),
+    stated: u64,
+) -> Result<BTreeSet<u64>, String> {
+    let rows = ledger.lines.iter().filter(|row| row.session == session);
+    let (held, acked) = (rows.clone().count(), ends.len());
+    if held != acked {
+        return Err(format!(
+            "the ledger holds {held} rows of session {session}, and its owner acknowledged {acked} acts"
+        ));
+    }
+    let above = rows.zip(ends).filter(|(_, end)| **end > stated);
+    Ok(above.map(|(row, _)| row.key).collect())
 }
 
 pub(crate) fn damage_command(var: Var<'_>) -> i32 {
@@ -718,8 +858,8 @@ pub(crate) fn damage_command(var: Var<'_>) -> i32 {
     damaging(&exercise, 0, given, over, open, &mut Printed)
 }
 
-/// `damaging` damages one unit of the cell's volume at rest, in the directory that its hold of the state directory
-/// pins, and prints `DAMAGE` with the record it published.
+/// `damaging` runs `damage` over the cell's volume, in the directory that its hold of the state directory pins, and
+/// prints `DAMAGE` with the record it published.
 ///
 /// It exits 2 for a state directory it cannot hold, and 1 for every other refusal and failure, each with its
 /// reason on the error stream, no line and no record.
@@ -782,7 +922,18 @@ fn damaged(
     let record = read.value();
     let volume = (client.read::<VolumeRecord>(Key::Volume(record.active))).map_err(unread)?;
     let layout = volume.value().layout;
-    let (place, offset) = chosen(kind, (record, &layout), base.bytes)?;
+    let killed = match kind.rests() {
+        true => None,
+        false => Some(held_uncertified(dir, base, ordinal)?),
+    };
+    let (place, offset) = chosen(kind, (record, &layout), killed.as_ref(), base.bytes)?;
+    let named = match (&killed, &place) {
+        (Some(killed), Place::Tail { suffix, .. }) => {
+            let ends = (killed.session, killed.ends.as_deref().unwrap_or_default());
+            above(&scanned(exercise)?, ends, suffix.certified)?
+        }
+        _ => BTreeSet::new(),
+    };
     let mut volume = open(namespace, &serial)?;
     volume.marked(marker, base.bytes)?;
     let attempt = (record.attempts.checked_add(1)).and_then(|next| next.checked_mul(2));
@@ -805,6 +956,15 @@ fn damaged(
             let read = block_damaged(&mut volume, to, &reads, (&suffix, lsn))?;
             (read, (None, None), vec![lsn])
         }
+        Place::Tail {
+            suffix,
+            head,
+            written,
+        } => {
+            let row = tail_damaged(&mut volume, kind, &reads, (&suffix, head, written))?;
+            let blocks = (suffix.certified..=head).collect();
+            ((row, Keys::new()), (None, None), blocks)
+        }
     };
     let damage = Damage {
         form: FORM,
@@ -825,7 +985,7 @@ fn damaged(
             end: suffix.end,
         }),
         keys: (0..exercise.keys)
-            .filter(|key| keys.contains(&key_bytes(*key)))
+            .filter(|key| keys.contains(&key_bytes(*key)) || named.contains(key))
             .collect(),
         ahead: WHOLE.to_owned(),
         behind,
@@ -835,6 +995,16 @@ fn damaged(
         format!("the unit at byte {offset} was written, and {name} did not publish: {kind:?}")
     })?;
     Ok(damage)
+}
+
+/// `held_uncertified` returns the record of the owner of start `ordinal` that held at `prefix-uncertified`, and
+/// refuses the record of every other owner, an absent one among them.
+fn held_uncertified(dir: &Path, base: &Base, ordinal: u64) -> Result<Record, String> {
+    let record = Record::read(dir, base, ordinal)?.filter(|record| record.ends.is_some());
+    record.ok_or_else(|| {
+        let word = Instant::PrefixUncertified.word();
+        format!("the owner of start {ordinal} left no record of a hold at {word}")
+    })
 }
 
 /// `sized` is the storage that the gated sizing builds over `layout` for the exercise's pattern.
@@ -852,12 +1022,21 @@ fn sized(exercise: &Exercise, layout: &Layout) -> Result<Storage<TestPlatform>, 
 /// What a cycle's records state of damage behind the start that `check` judged, `last`.
 pub(super) struct Behind {
     /// `damages` are the cycle's records below `last`, each with the session its start opened under, if any.
-    damages: Vec<(Damage, Option<u64>)>,
+    pub(super) damages: Vec<(Damage, Option<u64>)>,
     /// The account of `last`.
-    account: Option<Account>,
+    pub(super) account: Option<Account>,
     /// The account of the latest start whose refused open an account gives a cause, behind the first damage and
     /// with no accepted open between it and `last`.
-    refused: Option<Account>,
+    pub(super) refused: Option<Account>,
+}
+
+/// What the one interrupted session of a cycle owes the recovery behind damage above its certified end.
+pub(super) struct Killed {
+    session: u64,
+    /// The count of the session's first ledger rows whose sampled journal end lies at or below the stated end.
+    owed: u64,
+    /// The keys with a row above it, by [`above`].
+    above: BTreeSet<u64>,
 }
 
 impl Behind {
@@ -929,37 +1108,95 @@ impl Behind {
         })
     }
 
+    /// `killed` places the cycle's `interrupted` starts for [`Behind::ruled`]. It returns `None` where every damage
+    /// was made at rest and no start was interrupted, and what the one interrupted session owes where the cycle's one
+    /// damage record is of the kind `journal-blocks-uncertified` and stands behind that start.
+    ///
+    /// # Errors
+    ///
+    /// An error for every other cycle: another count of either, an interrupted start beside damage at rest, a record
+    /// that names another session, and an owner that left no record of a hold at `prefix-uncertified` or one with
+    /// an act in flight. [`above`]'s refusal where the session's rows are not its acknowledgments.
+    pub(super) fn killed(
+        &self,
+        interrupted: &[Interrupted],
+        ledger: &Ledger,
+    ) -> Result<Option<Killed>, String> {
+        let rests = self.damages.iter().all(|(damage, _)| damage.kind.rests());
+        if rests && interrupted.is_empty() {
+            return Ok(None);
+        }
+        let ([(damage, _)], [start], false) = (self.damages.as_slice(), interrupted, rests) else {
+            let (made, held) = (self.damages.len(), interrupted.len());
+            return Err(format!(
+                "{made} damage records beside {held} interrupted starts: the rule judges one interrupted start \
+                 behind one record of {}, and none beside damage at rest",
+                Kind::BlocksUncertified.word()
+            ));
+        };
+        let hold = (start.record.as_ref())
+            .filter(|hold| start.ordinal == damage.ordinal && hold.in_flight.is_none());
+        let held = hold.and_then(|hold| Some((hold.session, hold.ends.as_deref()?)));
+        let own = |suffix: &Stated| Some(suffix.session) == start.session;
+        let (held, suffix) = held.zip(damage.suffix.filter(own)).ok_or_else(|| {
+            let start = start.ordinal;
+            format!("start {start} left no record of its hold that places the damage behind it")
+        })?;
+        Ok(Some(Killed {
+            session: held.0,
+            owed: owed(held.1, suffix.certified),
+            above: above(ledger, held, suffix.certified)?,
+        }))
+    }
+
     /// `ruled` holds the misses of the judged start to the damage and account records in the place of the standing
     /// rules on a missed fill and on the open, `check:3` and `check:open`: it sets `result` and returns the
     /// report's member. `missed` holds the keys whose first read by the standing check missed. Behind a warm open
     /// each filled key that missed must be named. Behind a refused open its own account, and behind a cold one the
     /// account of the refused start ahead of it, must give the loss a cause, which every miss then has. Every other
     /// standing failure stays as it reads. The kind of the open is stated and not judged.
+    ///
+    /// Behind a kill, whose session's debt `killed` holds, the standing rules stay and no account is read. A filled
+    /// key that missed passes where the damage record names it and a row of it lies above the stated end. Another
+    /// one fails: as the crash's rule on an owed fill reads it ([`misses`]) where its rows lie at or below that end,
+    /// and else as unaccounted.
     pub(super) fn ruled(
         &self,
         opening: &Opening,
         (ledger, missed): (&Ledger, &BTreeSet<u64>),
+        killed: Option<&Killed>,
         result: &mut Value,
     ) -> Value {
         let filled = |key: &u64| ledger.last(*key).filter(|row| row.op == Op::Fill);
         let lost = missed.iter().copied().filter(|key| filled(key).is_some());
-        let named = |key: &u64| filled(key).is_some_and(|row| self.names(*key, row.session));
-        let (named, unnamed): (Vec<u64>, Vec<u64>) = lost.partition(named);
+        let named = |key: &u64| {
+            filled(key).is_some_and(|row| self.names(*key, row.session))
+                && killed.is_none_or(|killed| killed.above.contains(key))
+        };
+        let (named, unnamed): (BTreeSet<u64>, BTreeSet<u64>) = lost.partition(named);
         let covers = |account: &Option<Account>| account.as_ref().is_some_and(Account::accounts);
         let (account, accounted) = match opening.open {
             Opened::Warm => (&self.account, unnamed.is_empty()),
+            _ if killed.is_some() => (&None, unnamed.is_empty()),
             Opened::Refused => (&self.account, covers(&self.account)),
             Opened::Cold => (&self.refused, covers(&self.refused)),
         };
+        let owes = |killed: &Killed| {
+            misses(ledger, &[(killed.session, killed.owed)], &unnamed, None).0 > 0
+        };
+        let rule = match killed.is_some_and(owes) {
+            true => "check:missed-fill",
+            false => UNACCOUNTED,
+        };
         let code = result["reason_code"].as_str();
         let replaced = code.is_some_and(|code| ["check:3", "check:open"].contains(&code));
-        if result["ok"] == true || replaced {
+        if result["ok"] == true || (replaced && killed.is_none()) {
             match accounted {
                 true => {
                     result["ok"] = true.into();
                     result["reason_code"] = opening.reason_code.as_str().into();
                 }
-                false => failed_as(result, UNACCOUNTED),
+                false => failed_as(result, rule),
             }
         }
         let records =

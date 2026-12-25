@@ -3890,6 +3890,16 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
         (plain.fills + 2 * refilled(&acts), plain.invalidations),
         "the tenure holds the pattern's acts and the stream's refills"
     );
+    let round = Given {
+        instant: Some(Instant::PrefixUncertified),
+        ..Given::default()
+    };
+    let round = carried(&round).unwrap();
+    assert_eq!(
+        (round.fills, round.invalidations),
+        (plain.fills + refilled(&acts), plain.invalidations),
+        "the pattern's acts and one round of refills"
+    );
     let many = Given {
         rounds: 1_000,
         ..given

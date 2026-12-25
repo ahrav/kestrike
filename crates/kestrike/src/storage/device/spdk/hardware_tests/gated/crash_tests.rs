@@ -184,9 +184,11 @@ pub(super) fn tenure<T: Send>(
         raised.store(true, Ordering::Release);
     });
     let of = (ordinal, cycle.exercise.keys);
-    let watch = Watch::of(cycle.dir(), cycle.base(), of, given.instant, park).unwrap();
-    let watching = super::commands::watched((cycle.base(), ordinal), given, watch);
     let refills = given.refills(&cycle.acts).unwrap();
+    let whole = cycle.acts.steps().count() as u64 + refills;
+    let watch = Watch::of(cycle.dir(), cycle.base(), of, given.instant, park);
+    let watch = watch.unwrap().arming(whole);
+    let watching = super::commands::watched((cycle.base(), ordinal), given, watch);
     let requested = AtomicBool::new(false);
     let open = cycle.dir().join(record_name("open", ordinal));
     let (tenured, done) = std::thread::scope(|threads| {
@@ -302,7 +304,11 @@ impl std::io::Write for Relayed<'_> {
 
 /// `driven` waits for the end of the watcher that flushed a matching relay, fill completion, or expiry of `SPAN`
 /// before setting `kill`.
-fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, String), bool) {
+pub(super) fn driven(
+    exercise: &Exercise,
+    given: &Given,
+    kill: &AtomicBool,
+) -> ((i32, String), bool) {
     let instant = given.instant.expect("a fill at an instant");
     let (seen, returned) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
     let mut out = Relayed::of(instant, &seen);
@@ -832,7 +838,11 @@ impl<C: Call> Call for Changing<'_, C> {
     }
 }
 
-fn check_with(exercise: &Exercise, miss: Option<u64>, ordinal: u64) -> (i32, Value, Value) {
+pub(super) fn check_with(
+    exercise: &Exercise,
+    miss: Option<u64>,
+    ordinal: u64,
+) -> (i32, Value, Value) {
     let seen = Seen {
         boot: None,
         host_time: false,
@@ -7872,7 +7882,7 @@ fn a_reuse_with_no_pattern_record_exits_1_behind_an_ended_owner_or_a_refused_ope
     assert_eq!(left, [None, None], "and the reuse asks and records nothing");
 }
 
-const SESSION: u64 = (1 << 32) | 2;
+pub(super) const SESSION: u64 = (1 << 32) | 2;
 /// A stream of one act and one refilled key, for the cases whose start was armed with no stream.
 const ONE: Stream = Stream {
     acts: 1,
@@ -7880,7 +7890,7 @@ const ONE: Stream = Stream {
     written: 1,
 };
 
-fn rows_of(acts: &[(Op, u64, u64, u64)]) -> Ledger {
+pub(super) fn rows_of(acts: &[(Op, u64, u64, u64)]) -> Ledger {
     let row = |(seq, &(op, key, version, session)): (u64, &(Op, u64, u64, u64))| Line {
         seq,
         op,
@@ -8098,7 +8108,7 @@ fn a_binding_invalidation_behind_the_fill_of_a_clean_tenure_excuses_the_miss_of_
     );
 }
 
-fn armed(word: &str, rounds: Option<u64>) -> Armed {
+pub(super) fn armed(word: &str, rounds: Option<u64>) -> Armed {
     let record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
         "instant": word, "rounds": rounds, "pace_ms": rounds.map(|_| 5),
@@ -8106,7 +8116,11 @@ fn armed(word: &str, rounds: Option<u64>) -> Armed {
     serde_json::from_value(record).unwrap()
 }
 
-fn held_record(word: &str, (payload, metadata): (u64, u64), ranges: &[[u64; 2]]) -> Record {
+pub(super) fn held_record(
+    word: &str,
+    (payload, metadata): (u64, u64),
+    ranges: &[[u64; 2]],
+) -> Record {
     let record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
         "instant": word, "ask": null, "session": SESSION,

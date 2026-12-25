@@ -85,9 +85,9 @@
 //!   shares its session with another accepted open of the cycle: every row of that session binds the recovery.
 //! - DAMAGE-FIRST: a cycle with a damage record below the judged start, or whose judged start was given a kind of
 //!   damage, is judged by [`Behind::ruled`] in the place of the crash's rules. It is no result where no damage
-//!   record stands, where the judged start stands behind an interrupted one, where a record of the damage or a
-//!   reuse record of the cycle is not read, where the cycle has an event, and where an owner answered behind a
-//!   refused open; `check:1` and `check:2` stand ahead of these as they do of the crash's.
+//!   record stands, where [`Behind::killed`] does not place the cycle's interrupted starts, where a record of the
+//!   damage or a reuse record of the cycle is not read, where the cycle has an event, and where an owner answered
+//!   behind a refused open; `check:1` and `check:2` stand ahead of these as they do of the crash's.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
@@ -542,7 +542,8 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// and streams in the directory that hold pins, whatever the configured path names later.
 ///
 /// At a held instant a watcher relays the owner's record while the act in flight waits for its reply; the fill
-/// sends nothing more, and its wait ends with the channel or at the limit. Beside `streaming` the fill asks for
+/// sends nothing more, and its wait ends with the channel or at the limit. At `prefix-uncertified` it first sends
+/// one round of refills behind the pattern, whose last acknowledgment arms the hold. Beside `streaming` the fill asks for
 /// the record behind the acknowledgment of half of the first fills, relays it once it stands and streams behind
 /// the pattern's last act. With no instant it waits until the owner's record counts every acknowledged act as
 /// owed. The watcher and the settlement take a record only under the session of the last start's open record.
@@ -731,6 +732,15 @@ pub(super) fn filling_with<C: Call>(
                 Err("the fill published no ask for the owner's record".to_owned())
             }
             (0, Some(Instant::Streaming)) => streamed(exercise, given, &noted, pause),
+            // The instant's one round behind the pattern, with no pause between two refills.
+            (0, Some(Instant::PrefixUncertified)) => {
+                let round = Given {
+                    rounds: 1,
+                    pace_ms: 0,
+                    ..*given
+                };
+                streamed(exercise, &round, &noted, pause)
+            }
             _ => Ok(()),
         };
         let awaited =
@@ -2310,7 +2320,7 @@ fn unended(pattern: &Pattern, ledger: &Ledger, session: u64) -> Option<String> {
 
 /// `scanned` opens a separate descriptor so it can read the ledger while a [`Book`] holds the lock. The scan
 /// preserves any unterminated ledger tail.
-fn scanned(exercise: &Exercise) -> Result<Ledger, String> {
+pub(super) fn scanned(exercise: &Exercise) -> Result<Ledger, String> {
     let unread = |error: std::io::Error| format!("the ledger: {:?}", error.kind());
     let file = state::unfollowed(&exercise.base.state, LEDGER).map_err(unread)?;
     let rows = std::io::BufReader::new(file.ok_or("the cycle holds no ledger")?);
@@ -2527,10 +2537,11 @@ fn judged(
         if matches!(met, Ok(Carried::Hit)) {
             super::check::failed_as(&mut result, "check:1");
         }
-        let unread = match met.and(interruptions) {
-            Ok(interrupted) if interrupted.is_empty() => None,
-            Ok(_) => Some("the rule on damage at rest judges no interrupted start".to_owned()),
-            Err(why) => Some(why),
+        let killed = met.and(interruptions);
+        let killed = killed.and_then(|interrupted| behind.killed(&interrupted, ledger));
+        let (killed, unplaced) = match killed {
+            Ok(killed) => (killed, None),
+            Err(why) => (None, Some(why)),
         };
         // The standing check names its first failure alone, so a later rule of an event could stand behind the
         // one that this rule replaces, and behind a refused open it compares no hit of an owner that answers.
@@ -2539,9 +2550,9 @@ fn judged(
             beyond.then(|| "the rule on damage judges no event and no adopted owner".into());
         // A changed byte and a served invalidation are read from the check's own reads: they stand ahead of every
         // reason to withhold a result.
-        let withheld = behind.unmade().or(unread).or(beyond);
+        let withheld = behind.unmade().or(unplaced).or(beyond);
         let withheld = withheld.filter(|_| stood(&result).is_none());
-        report["damage"] = behind.ruled(&opening, (ledger, missed), &mut result);
+        report["damage"] = behind.ruled(&opening, (ledger, missed), killed.as_ref(), &mut result);
         report["no_result"] = withheld.clone().into();
         let verdict = withheld.map_or(Ok(result), Err);
         report["result"] = verdict.clone().unwrap_or_default();
