@@ -1558,10 +1558,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if !records_admit_standby(tenure, held, host) {
             return Ok(Readiness::Refused);
         }
-        Ok(match serving(&mut self.client, held, tenure)? {
-            true => Readiness::Ready,
-            false => Readiness::Unfenced(Target::of(tenure)),
-        })
+        let fence = page_fence(&mut self.client, tenure.shard)?;
+        Ok(Readiness::of(fence, tenure))
     }
 
     /// A successful call ends only the attach identified by `seq`, even if `host` later reattaches to `volume`: a
@@ -4187,11 +4185,26 @@ pub(crate) fn records_admit_standby(tenure: &ShardRecord, held: &VolumeRecord, h
 pub(crate) enum Readiness {
     /// The records admit the standby, and the coverage page 0 fence check succeeds.
     Ready,
-    /// The records admit the standby, and the coverage page 0 fence check fails. The value is [`Target::of`] the
-    /// shard record the call read.
+    /// The records admit the standby, and coverage page 0 holds a zero fence or an activated session's fence of an
+    /// earlier generation. The value is [`Target::of`] the shard record the call read.
     Unfenced(Target),
+    /// The records admit the standby, and coverage page 0 holds any other fence value.
+    Unjudged,
     /// The records refuse the standby, and the call returns ahead of the page read.
     Refused,
+}
+
+impl Readiness {
+    fn of(fence: u64, tenure: &ShardRecord) -> Self {
+        let earlier = Session::is_activated(fence) && fence >> 32 < tenure.generation.get();
+        if fences(fence, tenure) {
+            Self::Ready
+        } else if fence == 0 || earlier {
+            Self::Unfenced(Target::of(tenure))
+        } else {
+            Self::Unjudged
+        }
+    }
 }
 
 /// `standing` returns [`Standing::SingleReach`] for `Instance` or `Attached` reach. For `Shared` reach, it checks
@@ -4263,12 +4276,19 @@ fn serving<S: Store, L: WatermarkLog>(
     if !owner_recorded(held, tenure) {
         return Ok(false);
     }
-    let fence = client
-        .read::<CoveragePage>(Key::Page(tenure.shard, 0))?
-        .value()
-        .fence;
-    let generation = tenure.generation.get();
-    Ok(fence >> 32 == generation && Session::is_activated(fence))
+    Ok(fences(page_fence(client, tenure.shard)?, tenure))
+}
+
+fn page_fence<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    shard: Shard,
+) -> Result<u64, StoreError> {
+    let page = client.read::<CoveragePage>(Key::Page(shard, 0))?;
+    Ok(page.value().fence)
+}
+
+fn fences(fence: u64, tenure: &ShardRecord) -> bool {
+    fence >> 32 == tenure.generation.get() && Session::is_activated(fence)
 }
 
 /// `held` names `shard`: the judgment of a retirement step (RETIRE-UNDER-NAMED-SHARD), and of the spare naming and

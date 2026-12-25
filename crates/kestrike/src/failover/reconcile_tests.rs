@@ -2814,11 +2814,8 @@ fn a_page_zero_fence_of_the_exhausted_generation_records_no_standby() {
     bump(&store);
     assert_eq!(
         reconciler(&store).standby_ready(sid(), active, host(SPARE)),
-        Ok(Readiness::Unfenced(Target::of(&stored_shard(
-            &store,
-            sid()
-        )))),
-        "an exhausted generation's fence shows no serving owner"
+        Ok(Readiness::Unjudged),
+        "an exhausted generation's fence shows no serving owner and no unfenced generation"
     );
     let before = commits(&store, Key::Volume(active));
     let recorded = reconciler(&store).record_standby(
@@ -2876,11 +2873,26 @@ fn standby_ready_reads_page_0_only_behind_admitting_records_and_names_the_target
         (Err(StoreError::Unavailable), paged.clone()),
         "a failed read of page 0"
     );
-    fence_page(&store, 0, (generation.get() << 32) | 2);
+    let unjudged = (Ok(Readiness::Unjudged), paged.clone());
+    plant_fence(&store, (generation.get() << 32) | 3);
+    assert_eq!(
+        answer(&store),
+        unjudged,
+        "a stamp of the record's generation that no session writes"
+    );
+    plant_fence(&store, (generation.get() << 32) | 4);
     assert_eq!(
         answer(&store),
         (Ok(Readiness::Ready), paged),
         "a fence of the record's generation"
+    );
+    plant_fence(&store, ((generation.get() + 1) << 32) | 2);
+    assert_eq!(answer(&store), unjudged, "a fence of a later generation");
+    plant_fence(&store, (u64::from(u32::MAX) << 32) | 2);
+    assert_eq!(
+        answer(&store),
+        unjudged,
+        "a stamp of the exhausted generation"
     );
 }
 

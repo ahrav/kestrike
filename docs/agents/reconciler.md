@@ -1295,8 +1295,14 @@ build seals one schema, the `schema` of the
 reader built for one schema accepts that schema alone: it refuses a status
 of another by name, `Schema { found: <n> }`, ahead of the key lookup and
 the tag. The status line and `status.json` carry the same fields under
-every schema, and the `format` of `status.json` numbers that document
-alone.
+every schema but for the member `part` of `status.json`, which holds the
+members of the schema that the writing build seals: a build that seals
+schema 6 prints `part.owners_lost_unfenced` and
+`part.owners_lost_unfenced_replaced`, and a document that lacks them was
+written by a build of an earlier schema, between an upgrade and the new
+run's first publish or behind a rollback, so a reader takes an absent
+member as unread and never as zero. The `format` of `status.json` numbers
+that document alone and does not step with the schema.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
 on standard output, ahead of the status line of the first tick whose

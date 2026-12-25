@@ -289,7 +289,7 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     field(part.enrolling_past <= part.standby[at(STANDBYS, Standby::Enrolling)])?;
     f.counts(&mut part.events.alarms)?;
     f.count(&mut part.owners_lost_unfenced)?;
-    field(part.owners_lost_unfenced <= part.classes[at(CLASSES, Class::Fresh)])?;
+    field(u64::from(part.owners_lost_unfenced) <= MAX_SLOTS as u64)?;
     f.count(&mut part.owners_lost_unfenced_replaced)?;
     field(part.owners_lost_unfenced_replaced <= part.owners_lost_unfenced)
 }

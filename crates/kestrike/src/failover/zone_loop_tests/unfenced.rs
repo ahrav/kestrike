@@ -19,6 +19,7 @@ use super::config::bounds;
 use super::directory::{instance, listing};
 use super::observe::{S, in_use, volume};
 use super::replace::{FLIP_TICKS, flipped, lost_zone, receipt};
+use super::slot_host::part_tick;
 
 const ROW: &str = "owner-lost-unfenced";
 
@@ -34,14 +35,8 @@ fn lost_hosts(part: &ZonePart) -> u32 {
 }
 
 fn surveyed(cell: &mut Cell) -> Tick {
-    for number in 1..=cell.fixture.hosts {
-        if !cell.silent.contains(&number) {
-            cell.fixture.publish(number, &[]);
-        }
-    }
-    let directory = Ok(cell.fixture.directory());
     crate::failover::zone_loop::plan::FRESH_FIRST.set(cell.withholds);
-    (cell.zone).tick(directory, &mut cell.fixture.world, cell.now_us)
+    part_tick(cell)
 }
 
 fn round(cell: &mut Cell) -> (Tick, Vec<Outcome>) {
@@ -327,4 +322,141 @@ fn a_reading_of_an_earlier_actuation_counts_on_no_status_behind_a_later_one() {
         (0, 0),
         "the later actuation read the fence"
     );
+}
+
+#[test]
+fn the_count_takes_the_target_the_attach_step_read_and_not_the_one_its_survey_planned() {
+    use crate::failover::zone_loop::directory::DirectoryState;
+    let (mut cell, bumped) = unfenced_behind_its_bump();
+    let records =
+        |step: &Step| matches!(step, Step::RecordAttach { shard, .. } if shard.get() == 1);
+    let mut planned = None;
+    for _ in 0..20 {
+        let tick = surveyed(&mut cell);
+        if tick.survey.plan().steps.iter().any(records) {
+            planned = Some(tick);
+            break;
+        }
+        cell.actuate(&tick.survey);
+        cell.after_actuate();
+    }
+    let planned = planned.expect("a survey plans the attach record of shard 1");
+    let mut owner = super::actuate::owner(cell.store());
+    let read = owner.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    owner.bump(&read).unwrap();
+    let again = cell.shard(1);
+    assert_eq!(
+        (again.generation, again.owner, again.attempts),
+        (bumped.generation, bumped.owner, 2)
+    );
+    let outcomes = cell.actuate(&planned.survey);
+    assert!(waited_on_the_owner(&outcomes, 1), "{outcomes:?}");
+    cell.after_actuate();
+    cell.list(bumped.owner, DirectoryState::Retired);
+    let behind = round_unactuated(&mut cell);
+    assert_eq!(lost_hosts(&behind.part), 1, "a retired host reads lost");
+    assert_eq!(
+        counts(&behind.part),
+        (1, 0),
+        "the reading at the record's own attempt"
+    );
+    assert_eq!(counts(&round_unactuated(&mut cell).part), (0, 0));
+}
+
+#[test]
+fn a_listing_gap_under_a_standing_loss_ends_no_firing_inside_the_row_s_count_of_clear_statuses() {
+    use crate::failover::report::alarm_tests::{catalog, row};
+    use crate::failover::zone_loop::evidence::InstanceState;
+    let mut cell = Cell::new(4, 1);
+    let first = host(4);
+    create_unstarted(&mut cell, 2, first);
+    let mut listed = cell.fixture.world.instances.iter_mut();
+    let stopped = listed.find(|listed| listed.instance == instance(first.get()));
+    stopped.unwrap().state = InstanceState::Stopped;
+    cell.silent.push(first.get());
+    let window = window_of(ROW);
+    let again = row(&catalog(), ROW)["again"]["reports"].as_u64().unwrap() as usize;
+    let complete = |part: &ZonePart| {
+        let flags = part.flags;
+        flags.store && flags.reports && flags.instances
+    };
+    let counted = |parts: &[ZonePart]| {
+        let run = parts.iter().rev().take_while(|part| counts(part).0 == 1);
+        run.count()
+    };
+    let mut parts = Vec::new();
+    while counted(&parts) < window + 2 {
+        assert!(parts.len() < 80, "the stopped dwell passes within 80 ticks");
+        parts.push(round(&mut cell).0.part);
+    }
+    assert_eq!(fired_on_parts(ROW, &parts), 1);
+    cell.fixture.world.faults.instances = true;
+    let failed = round(&mut cell).0.part;
+    assert_eq!((failed.flags.instances, counts(&failed)), (false, (0, 0)));
+    parts.push(failed);
+    cell.fixture.world.faults.instances = false;
+    let mut clear = 0;
+    while counted(&parts) < window + 2 {
+        assert!(parts.len() < 200, "the dwell passes again within 200 ticks");
+        let part = round(&mut cell).0.part;
+        if counts(&part).0 == 0 {
+            assert!(complete(&part), "a zero on a complete status");
+            assert_eq!(lost_hosts(&part), 0, "the dwell starts again");
+            clear += 1;
+        }
+        parts.push(part);
+    }
+    assert!(
+        clear >= window && clear < again,
+        "{clear} clear statuses, enough to end a run and fewer than the row's {again}"
+    );
+    assert_eq!(fired_on_parts(ROW, &parts), 1, "one firing across the gap");
+}
+
+fn stamp(cell: &Cell, fence: u64) {
+    use crate::failover::records::CoveragePage;
+    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
+    let key = Key::Page(shard(1), 0);
+    let held = cell.store().0.borrow().current(&key).cloned().unwrap();
+    let page = CoveragePage {
+        fence,
+        ..super::actuate::stored(cell.store(), key)
+    };
+    let write = Write::Exact {
+        expect: held.version,
+        value: page.encoded(&key).unwrap(),
+    };
+    let written = cell.store().clone().write(&key, &write);
+    assert!(matches!(written, Written::Committed(_)), "{written:?}");
+}
+
+#[test]
+fn a_page_0_stamp_that_no_session_writes_keeps_the_attach_waiting_and_counts_nothing() {
+    let (mut cell, bumped) = unfenced_behind_its_bump();
+    cell.lose(bumped.owner.get());
+    let mut counted = false;
+    for _ in 0..40 {
+        counted = counts(&round(&mut cell).0.part).0 == 1;
+        if counted {
+            break;
+        }
+    }
+    assert!(counted, "the stretch behind the bump counts");
+    let generation = bumped.generation.get();
+    for (fence, why) in [
+        ((generation << 32) | 3, "an odd epoch of the generation"),
+        (
+            ((generation + 1) << 32) | 2,
+            "a fence of a later generation",
+        ),
+    ] {
+        stamp(&cell, fence);
+        let (_, outcomes) = round(&mut cell);
+        assert!(waited_on_the_owner(&outcomes, 1), "{why}: {outcomes:?}");
+        let (behind, _) = round(&mut cell);
+        assert_eq!(lost_hosts(&behind.part), 1, "{why}");
+        assert_eq!(counts(&behind.part), (0, 0), "{why}");
+        assert_eq!(behind.part.needs[need_at(Need::Fresh)], 1, "{why}");
+    }
+    assert_eq!(cell.shard(1), bumped);
 }
