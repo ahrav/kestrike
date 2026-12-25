@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 63 |
+| Revision | 66 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. Ahead of the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, the entry shows the evaluator's reader for the schema that executable seals, or records the check as waived, and the install goes on; or the entry records why it failed and that executable is kept from that path. The entry holds no start. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. On a closed gate as on an open one it applies also to the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, an install, an upgrade or a rollback of the reconciler service alone and one that a change which enters at step 12 brings among them: that install takes step 11's status reader entry alone, and a start of the file that stands at that path takes none. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -255,16 +255,16 @@ the deployment runs on AArch64.
     the previous incarnation's hand-over of its final status (`recover::hand_over`) before the next one publishes
     its `Starting` status.
   - HOST-HEALTH, the host agent's rule (`Agent::healthy`): the agent reads a process silent once its last status
-    is older than `RESTART_GRACE_US` (60 s), unless that status reads phase `Parked` or `Closing`, and it reads
+    is older than `RESTART_GRACE_US` (60 s), unless that status reads phase `Closing`, or phase `Parked` on any status but the parked status of a restart refused for want of a holder (`Agent::unheld_park`), and it reads
     a role that has had no status for that long the same way. One silent process of a shard whose record names a
     standby on another host turns the host's health bit false, and the bit is host-wide: every shard the host
     owns with a standby on another host is then open to a takeover. The agent counts the grace from its own
     receipt of the process's last status to its receipt of the next status of that volume, which replaces it
     (`Received::at`, set in `Agent::receive`; `silent` in `Agent::healthy`). So after an end that leaves a last
-    status of phase `Starting`, `Recovering`, `Standby`, `Serving` or `Withdrawn`, the span the 60 s cover runs
+    status of phase `Starting`, `Recovering`, `Standby`, `Serving` or `Withdrawn`, and after the end of a no-holder park, whose last status is that parked status, the span the 60 s cover runs
     from that last status to the successor's first status, and three times add up to it: the time the ended
     incarnation ran behind its last status, the backoff, and the successor's start time up to its first status
-    at the agent. That sum does not pass `RESTART_GRACE_US`, or the change names each wait that passes it and
+    at the agent. For the end of a no-holder park the first of the three counts from the agent's last receipt of the parked status through the last park call and the role read behind it. That sum does not pass `RESTART_GRACE_US`, or the change names each wait that passes it and
     accepts that effect. A supervisor sized so that the backoff plus the start time alone stay below the grace
     can pass it by the first term. The change names which status each end leaves last, and the longest time an
     incarnation can run behind that status: on this tree the serving duties publish a tenure's last status in
@@ -299,9 +299,9 @@ the deployment runs on AArch64.
 - **Expected invariant:** a backoff value is named and is above zero; the policy has no retry limit; one
   incarnation of a volume runs at a time, each with the next incarnation number; the hand-over ends before the
   next start; every process of the host runs in the host's initial time namespace; after every end whose last status reads phase `Starting`, `Recovering`, `Standby`, `Serving` or
-  `Withdrawn`, the time from that last status to the successor's first status, the ended incarnation's run
+  `Withdrawn`, and after the end of a no-holder park, whose run behind its last status counts from the agent's last receipt of the parked status through the last park call and the role read behind it, the time from that last status to the successor's first status, the ended incarnation's run
   behind its last status included, does not pass `RESTART_GRACE_US` or is named with its effect. An end whose
-  last status reads `Parked` or `Closing`, and a held end, are outside this bound.
+  last status is any other `Parked` status or reads `Closing`, and a held end, are outside this bound.
   For a role with no status at the agent, the time from the first sync that names it to its first status does
   not pass `RESTART_GRACE_US` or is named with its effect.
 - **Timeout:** none.
@@ -780,13 +780,13 @@ the deployment runs on AArch64.
     at a check of the metadata step in a drained tick, a tick whose pick ran with room, returned no completion and
     whose driver stated its queue empty (`Disk::drained`), on a valid sample of the platform's monotonic clock
     strictly more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, so a suspend of the host
-    adds nothing; `storage/volume/metadata.rs`) past the stamp of a command still outstanding: the sample of its
-    accepted submit where that sample is at or above the highest sample the bootstrap has observed or, where that
-    sample failed or fell below it, once, the first valid sample of a later check at or above that highest sample.
-    For a command stamped at a later check, the count starts at that check: it omits the awake time between the
-    acceptance and the stamp, can run short of the command's awake age and never over it, and is no admission age. A
-    failed sample, and a sample below that highest one, starts no count and shows no expiry, and nothing is rebased;
-    while samples keep failing no count starts or advances and no finite time to a held exit holds. The bound
+    adds nothing; `storage/volume/metadata.rs`) past the stamp of a command still outstanding. An accepted submit leaves its command without a stamp, and the
+    command takes as its stamp, once, the first valid sample at or above the highest sample the bootstrap has observed that a check of the metadata step takes
+    in a drained tick behind that submit. The count starts at that check, behind the driver's poll of that tick, which on the SPDK driver rings the doorbell
+    of each queue entry written before it: it omits the awake time between the acceptance and the stamp, a stall of the owner ahead of that poll included, can
+    run short of the command's awake age and never over it, and is no admission age. A failed sample, and a sample below that highest one, starts no count and
+    shows no expiry, and nothing is rebased; while samples keep failing no count starts, no check reads an expiry and no finite time to a held exit holds,
+    while the count of a stamped command is the next valid sample less its stamp, so the time across failed samples counts in full at that check. The bound
     assumes faithful monotonic readings: a single false forward reading raises the highest sample, so every lower
     reading after it starts no count and shows no expiry until the clock reaches that reading, and a check in a
     drained tick that takes that reading compares every older stamp with it, while a check in any other tick
@@ -963,7 +963,7 @@ the deployment runs on AArch64.
   report of it the loop still holds: a volume it attached or a store item it wrote can remain past the
   retirement. For each such build confirm, on
   the declared set of the executable with its digest, family by family, that the release's target reads every
-  version that build writes (the half of `rollout::compatible` that refuses `TargetReads`). For each family
+  version that build writes (the half of `rollout::compatible` that refuses `TargetReads`). For the recovery block family take the build as a writer of `0x8005` where it is a possible writer of it, as [RB-rollback](RB-rollback.md#a-possible-writer-of-the-sealed-root) defines one, an entry whose kind reads unknown among them, whatever write range it declares: where the target's declared recovery block read range leaves `0x8005` out, the family fails for that build. The same rule holds for the roots that a possible writer which the host reports or can start left on its devices, beside the comparison of its declared set. Record each such build's kind in the deployment evidence, with the driver of a build from outside this repository, or that its kind reads unknown. The comparison of a listed set with its artifact stays on the declared set. For each family
   that fails, record in the deployment evidence the evidence that each retained item of that family the build
   wrote was migrated or removed: evidence of the roots stands for the roots alone and for no family whose items
   stand elsewhere. Where the build's declared set cannot be read, that evidence is owed for every family. This

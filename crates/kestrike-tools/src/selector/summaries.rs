@@ -1,6 +1,6 @@
 //! The parser extracts each target's summary counts and case names from a libtest run's text.
 //!
-//! The parser splits the text with [`Text::splitlines`] and trims each line with [`Text::strip`]. It
+//! The parser applies [`Text::strip`] to each line before matching it against the rules. It
 //! refuses a line that holds a lone surrogate. Otherwise the first matching rule, in this order, decides
 //! the line: a target header, a cancel or timeout marker, a case's outcome on its own line, a lone verdict
 //! while a case is started, a case's start, a line that does not start with `test result:`, and a summary
@@ -282,7 +282,9 @@ pub fn parse_summaries(run: &Text) -> Result<Vec<(String, Summary)>, Error> {
         verdict: None,
         overflow: None,
     };
-    for line in run.splitlines() {
+    for range in run.line_ranges() {
+        let mut line = Text::new();
+        line.push_range(run, range);
         parser.read(&line.strip())?;
     }
     parser.commit();

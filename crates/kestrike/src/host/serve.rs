@@ -534,7 +534,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let closed = |owner: &mut Owner<'_, 'a, '_, P, D, T>| {
         record && !turned.is_some_and(|now| owner.record_window_open(now))
     };
-    let ended = over(owner);
+    let ended = matches!(owner.authority_state(), State::Withdrawn | State::Closed);
     if !ended && owner.readiness() == Readiness::Loaded {
         // A loaded record-basis owner can reach `Live` only while its record window is open.
         if closed(owner) {
