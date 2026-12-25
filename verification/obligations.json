@@ -6191,6 +6191,7 @@
         "net::observe_tests::the_rule_is_unsuccessful_once_its_storage_is_finalized",
         "net::observe_tests::the_rule_is_unsuccessful_over_a_live_storage_without_an_index",
         "storage::conservation::tests::the_free_slot_copy_covers_level_0_of_a_64_and_a_65_slot_set",
+        "storage::conservation::tests::the_free_slot_copy_covers_the_third_level_0_word_of_a_129_slot_set",
         "net::observe_tests::each_conservation_fault_maps_to_its_obligation_and_text",
         "net::observe_tests::the_tables_read_conserved_unreadable_or_violated",
         "net::observe_tests::warm_lenses_are_passive_and_allocate_nothing",
@@ -18540,6 +18541,28 @@
         }
       ],
       "reference": "tla/Lifecycle.tla at the bounds tla/Lifecycle.cfg and each case's settings state"
+    },
+    {
+      "id": "receipt-admission-reads-the-quint-declaration-as-its-judge-and-only-where-it-stands",
+      "property": "ADMISSION-QUINT-DECLARATION",
+      "transition": "one run of verify-receipts admit over a checkout, through the built tool: the one read of verification/quint/expected.json that the catalog's lookup of a Quint record's names and the check of the blocked mapping share, the read of the evidence-quint upload's path list in the committed workflow, and the saved-join-only notice",
+      "invariant": "the admission takes the Quint declaration by the two rules the lane's judge holds it to, a regular file alone and no object that repeats a member, judges one read of it, and judges none that is absent where no Quint record asks for it: a declaration that holds blocked twice at its top level ends the run at exit 2 in the crash unreadable <path>: repeated member blocked, under an upload that lists the directory of the shard runs and under one that lists the join's five saved files in its place; a FIFO at the declaration's path, with no writer, ends the run at exit 2 in the crash it is no regular file inside the 120 seconds the cases' runner gives a run, under both uploads and over a catalog with a Quint record as over one with none, so the read waits on no writer; a declaration with a valid empty blocked mapping that one with an empty gate replaces between the catalog's lookup and the check of the mapping ends the run at exit 0 with no crash under both uploads, so the two uses judge the version that was read; over a catalog with no Quint record and a workflow whose quint job starts no credit command, a checkout with no entry at the declaration or none at its directory is admitted at exit 0 with no crash and no saved-join-only notice, under an upload that lists the directory, under one that lists the five saved files and under one that spells the directory as the glob shards/**, and under the glob a declaration that stands there with an empty gate in its blocked mapping still ends the run at exit 2 in the lane's validation; the glob keeps its answer, since the admission expands none: over one Quint record that no gate withholds, a list that holds the glob ends the run at exit 0 with one saved-join-only notice line, and a list that holds the join's report alone ends it at exit 0 with the record under saved-join-only in the report and one such notice line, whose reason is in both that the path list of the evidence-quint upload names no shards directory, and a list that names the directory ends it with no such notice and no record under that name",
+      "job": "workspace",
+      "tests": [
+        "verify_receipts_replay::declaration::the_admission_refuses_a_declaration_that_repeats_a_member_as_unreadable",
+        "verify_receipts_replay::declaration::a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no_run",
+        "verify_receipts_replay::declaration::a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob_spelling",
+        "verify_receipts_replay::admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_while_the_upload_lists_no_shards_directory",
+        "verify_receipts_replay::declaration::an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_crash",
+        "verify_receipts_replay::declaration::the_admission_passes_the_declaration_it_read_where_a_refused_one_replaces_it_behind_its_lookup"
+      ],
+      "controls": [
+        {
+          "test": "verify_receipts_replay::declaration::a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob_spelling",
+          "violation": "a declaration with an empty gate stands over a catalog that holds no Quint record"
+        }
+      ],
+      "reference": "the lane's own reader of the same file, read_json of crates/kestrike-tools/src/judge_quint/readers.rs, which takes a regular file alone and refuses an object that repeats a member, and the lane's validation of the blocked mapping, blocked_cases of crates/kestrike-tools/src/judge_quint/registry.rs, whose refusal of an empty gate the admission prints; for the absent declaration and for the notice's reason the expected lines are written out in the cases beside the tool's standard error, and the fixture is the pointer cases' checkout with the upload's list replaced in its workflow. Two of the cases witness this record's change and fail at the commit that holds the cases alone, the case of the glob spelling and the notice's pinned case; the case of an absent declaration and the case of a replaced declaration fail there as well, in the one row and in the notice's words that the change moved; the case of a repeated member and the case of a FIFO are standing regressions of rules that earlier changes brought. The two readers agree in those two rules and are not held equal beyond them: each keeps its own bound on a text's nesting, and the catalog's lookup of a declaration's test names is the admission's own. Each count of notices is a count of saved-join-only notices; a run with no base prints its own notice beside them. The control's row is decided by the check of the saved join; the crash of an absent declaration over a Quint record comes from the catalog's lookup ahead of that check, and the condition that no shape-valid Quint record stands is held by the library case verify_receipts::admit::tests::an_absent_declaration_is_no_fault_where_no_shape_valid_quint_record_asks_for_it alone. The cases do not reach the reads that aggregate, credit and row make by the file's path, which keep the last value of a repeated member, nor the upload action's expansion of a glob and the artifact it makes: the admission answers of the list's text alone"
     },
     {
       "id": "reclaim-slot-reuse-model",

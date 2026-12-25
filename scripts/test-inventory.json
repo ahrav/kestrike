@@ -5485,6 +5485,7 @@
             "storage::conservation::tests::sequences_whole_and_partly_held_pass",
             "storage::conservation::tests::the_free_run_reader_matches_the_allocators_free_set_on_a_fragmented_volume",
             "storage::conservation::tests::the_free_slot_copy_covers_level_0_of_a_64_and_a_65_slot_set",
+            "storage::conservation::tests::the_free_slot_copy_covers_the_third_level_0_word_of_a_129_slot_set",
             "storage::conservation::tests::the_free_slot_set_and_the_raw_free_term_of_a_live_storage_fail_by_their_own_fault",
             "storage::coverage_hull_tests::a_hull_only_the_page_makes_blocks_fills_before_its_write_is_issued",
             "storage::device::acceptance_tests::a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_bytes",
@@ -7571,7 +7572,8 @@
         "tools": {
           "modules": [
             "probe_fence",
-            "runbook_commands"
+            "runbook_commands",
+            "verify_receipts_replay"
           ],
           "tests": [
             "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
@@ -7584,7 +7586,13 @@
             "probe_fence::a_fence_id_that_stands_twice_ends_the_tool_ahead_of_both_commands",
             "probe_fence::a_receipt_for_another_command_than_its_row_s_reads_stale",
             "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
-            "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step"
+            "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
+            "verify_receipts_replay::declaration::the_admission_refuses_a_declaration_that_repeats_a_member_as_unreadable",
+            "verify_receipts_replay::declaration::a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no_run",
+            "verify_receipts_replay::declaration::a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob_spelling",
+            "verify_receipts_replay::admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_while_the_upload_lists_no_shards_directory",
+            "verify_receipts_replay::declaration::an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_crash",
+            "verify_receipts_replay::declaration::the_admission_passes_the_declaration_it_read_where_a_refused_one_replaces_it_behind_its_lookup"
           ]
         }
       }
