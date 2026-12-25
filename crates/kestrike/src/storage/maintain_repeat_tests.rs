@@ -177,6 +177,11 @@ fn hold_pool_gate(storage: &'static Storage<TestPlatform>) {
 }
 
 fn hold_capture_mutex(storage: &'static Storage<TestPlatform>) {
+    assert_eq!(
+        storage.capture_lost(),
+        0,
+        "the read of the suffix queue behind the first victim landed and raised nothing"
+    );
     held_by_a_thread(move || storage.live_pool().unwrap().capture_lock().unwrap());
 }
 
@@ -190,6 +195,11 @@ fn release_holder() {
 fn a_busy_pool_gate_behind_the_second_victim_ends_the_stage_unfinished() {
     let (storage, report) = ended_by(hold_pool_gate);
     release_holder();
+    assert_eq!(
+        storage.capture_lost(),
+        0,
+        "a busy pool gate is no lost try of the capture mutex"
+    );
     assert_eq!(
         (
             report.evicted,
@@ -207,6 +217,11 @@ fn a_busy_pool_gate_behind_the_second_victim_ends_the_stage_unfinished() {
 fn a_busy_capture_mutex_behind_the_second_victim_ends_the_stage_with_no_third_selection() {
     let (storage, report) = ended_by(hold_capture_mutex);
     release_holder();
+    assert_eq!(
+        storage.capture_lost(),
+        1,
+        "the stage's read of the suffix queue is the call's one try of the held capture mutex, in the pool's count"
+    );
     assert_eq!(
         (
             report.evicted,
