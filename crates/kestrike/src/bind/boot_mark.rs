@@ -1,0 +1,286 @@
+//! The mark of the boot: the entry [`BOOT_MARK_NAME`] of an owner's state directory, which holds the id of the
+//! boot in which a process took the directory's device and whose stop no process has proven since. A device
+//! with no IOMMU in front of it can go on writing the memory an ended process held, so a start that finds a
+//! mark of the running boot takes no memory for a device and touches none. The mark names a boot; the mark
+//! of the instance a bind bound is another record ([`InstanceMark`](super::InstanceMark)), held in the
+//! mappings file, and the two share the boot id's form alone.
+//!
+//! Invariants:
+//!
+//! - ONE-RECORD: the mark is the record the measurement cell's commands lodge and read under the same name,
+//!   and its bytes are judged in one place, [`MarkedBoot::of`], which those commands call. So an owner's
+//!   start and the cell's start, measure and stop read one record to learn that a driver of an earlier
+//!   process may still reach the device.
+//! - REFUSED-BY-BOOT: [`OwnerLock::admit_boot`] refuses a mark that holds the running boot's id, a mark that
+//!   holds no boot's id, and any mark where the running boot's id is no boot's id or was not read. A mark that
+//!   holds the well-formed id of another boot is stale: that boot ended, and with it every device's reach
+//!   into memory, so the admission removes it. The admission takes the boot's id and nothing else: no option,
+//!   environment word or flag of its caller lifts a mark of the running boot.
+//! - CREATE-ONLY: [`OwnerLock::lay_boot_mark`] writes and syncs a file that has no name and links it at the
+//!   mark's name, so the lay replaces no entry and stages none: an entry that stands at the name stays as it
+//!   stood, and the lay refuses.
+//! - REMOVES-ITS-FILE: a removal names a file, the one [`OwnerLock::lift_boot_mark`]'s own lay wrote or the
+//!   one an admission read as stale, and never unlinks the mark's name. Behind a look at the name it renames
+//!   the entry to a name of its own process, with no entry replaced, and unlinks it there only where it is
+//!   that file. An entry of another writer that reached the mark's name between the look and the rename is
+//!   renamed back, with no entry replaced, and the removal refuses.
+//!
+//! Each of the three acts in the locked state directory, through the lock's held descriptor of it. The cell's
+//! commands write the same record by the directory's path, and a removal does not rest on every writer of the
+//! name holding the directory's lock at its write: it holds REMOVES-ITS-FILE. Its limits are the cell's: an
+//! entry that reaches the mark's name between a removal's look and its rename is absent from that name between
+//! the two renames; a process that ends between them leaves the entry at the process's name; an entry that
+//! stands at the process's name refuses the removal; and a stale mark whose bytes a writer changes in place
+//! behind the admission's read is removed as the admission read it, which no writer of this tree does.
+//!
+//! When a start lays the mark and when it lifts it is its caller's rule: this module names no host and reads
+//! no configuration.
+
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read, Write};
+
+use super::binder::formed_boot_id;
+use super::held_directory::HeldDirectory;
+use super::lock::OwnerLock;
+use super::mappings::Mappings;
+use super::record_step::{RecordStep, StepWriter, step};
+
+/// The mark's name in the state directory. It is the name the measurement cell's commands lodge their stop
+/// mark under, so the two are one record (ONE-RECORD).
+pub const BOOT_MARK_NAME: &str = "cell-unstopped";
+
+/// The most bytes of a mark an admission reads: one more than a boot's id holds. A longer entry holds no
+/// boot's id, so a mark reads as stale only where the whole entry is one id.
+const READ_BYTES: u64 = 37;
+
+/// The boot a mark holds, as the running boot's id reads it (REFUSED-BY-BOOT).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkedBoot {
+    /// The mark holds the running boot's id, byte for byte.
+    Current,
+    /// The mark holds the well-formed id of another boot than the running one, whose id is well formed.
+    Stale,
+    /// The mark holds other bytes than the running boot's id, and they are no boot's id.
+    Malformed,
+    /// The mark holds another boot's id, and the running boot's id is no boot's id.
+    Unbooted,
+}
+
+impl MarkedBoot {
+    /// What a mark that holds `held` names in the boot whose id reads `boot`.
+    pub fn of(held: &[u8], boot: &str) -> Self {
+        let formed = |id: &[u8]| std::str::from_utf8(id).is_ok_and(formed_boot_id);
+        match (
+            held == boot.as_bytes(),
+            formed(held),
+            formed(boot.as_bytes()),
+        ) {
+            (true, ..) => Self::Current,
+            (false, false, _) => Self::Malformed,
+            (false, true, false) => Self::Unbooted,
+            (false, true, true) => Self::Stale,
+        }
+    }
+}
+
+/// Why an admission, a lay or a lift of the mark refused.
+#[derive(Debug)]
+pub enum BootMarkRefusal {
+    /// A mark of the running boot stands ([`MarkedBoot::Current`]).
+    Current,
+    /// A mark stands that holds no boot's id ([`MarkedBoot::Malformed`]).
+    Malformed,
+    /// A mark of another boot stands and the running boot's id is no boot's id ([`MarkedBoot::Unbooted`]).
+    Unbooted,
+    /// A mark stands and the running boot's id was not read.
+    Unread,
+    /// The boot's id a lay was given is no boot's id, so no later start could tell its mark stale.
+    Unformed,
+    /// The mark's name links an entry at a lay, which stands as it stood.
+    Taken,
+    /// The mark's name links another file than the one the removal names; what stands there stays.
+    Displaced,
+    /// The named step on the mark's entry or on its directory failed.
+    Step(&'static str, io::Error),
+}
+
+impl fmt::Display for BootMarkRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let reboot = "reboot the host before the next start";
+        match self {
+            Self::Current => write!(
+                f,
+                "{BOOT_MARK_NAME} holds this boot's id: a process took this state directory's device in this \
+                 boot and no stop of it was proven; {reboot}"
+            ),
+            Self::Malformed => write!(
+                f,
+                "{BOOT_MARK_NAME} holds no boot's id; {reboot} and remove the file"
+            ),
+            Self::Unbooted => write!(
+                f,
+                "{BOOT_MARK_NAME} stands and the host's boot id is malformed; {reboot}"
+            ),
+            Self::Unread => write!(
+                f,
+                "{BOOT_MARK_NAME} stands and the host's boot id cannot be read; {reboot}"
+            ),
+            Self::Unformed => write!(
+                f,
+                "{BOOT_MARK_NAME} is not laid: the host's boot id is malformed"
+            ),
+            Self::Taken => write!(
+                f,
+                "{BOOT_MARK_NAME} is not laid: an entry stands at its name"
+            ),
+            Self::Displaced => write!(
+                f,
+                "{BOOT_MARK_NAME} is not removed: its name links another file than the one to remove"
+            ),
+            Self::Step(step, error) => write!(f, "{BOOT_MARK_NAME}: {step}: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for BootMarkRefusal {}
+
+/// The mark a process laid, which holds the file the lay wrote open until its lift (REMOVES-ITS-FILE). A
+/// laid mark that is dropped with no lift stands.
+#[derive(Debug)]
+pub struct BootMark(File);
+
+fn name() -> &'static OsStr {
+    OsStr::new(BOOT_MARK_NAME)
+}
+
+/// The name of this process that a removal renames the mark's entry to: the cell's form of it.
+fn aside() -> OsString {
+    format!("{BOOT_MARK_NAME}.{}.aside", std::process::id()).into()
+}
+
+fn at(step: &'static str) -> impl Fn(io::Error) -> BootMarkRefusal {
+    move |error| BootMarkRefusal::Step(step, error)
+}
+
+/// Whether `name` links `file` in `directory`, and `None` where it links nothing.
+fn links(directory: &HeldDirectory, name: &OsStr, file: &File) -> io::Result<Option<bool>> {
+    match step(RecordStep::Probe, || directory.links(name, file)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        looked => looked.map(Some),
+    }
+}
+
+/// Removes the mark's entry of `directory` while it is `file` and syncs the directory (REMOVES-ITS-FILE). A
+/// name that links nothing counts as removed behind the directory's sync.
+fn removed(directory: &HeldDirectory, file: &File) -> Result<(), BootMarkRefusal> {
+    let gone = || Mappings::sync_in(directory).map_err(at("directory sync"));
+    match links(directory, name(), file).map_err(at("look"))? {
+        None => return gone(),
+        Some(false) => return Err(BootMarkRefusal::Displaced),
+        Some(true) => {}
+    }
+    let aside = aside();
+    match step(RecordStep::Rename, || {
+        directory.rename_noreplace(name(), &aside)
+    }) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return gone(),
+        Err(error) => return Err(BootMarkRefusal::Step("rename aside", error)),
+    }
+    let taken = links(directory, &aside, file);
+    if let Ok(Some(true)) = taken {
+        return Mappings::remove_in(directory, &aside).map_err(at("removal"));
+    }
+    step(RecordStep::Rename, || {
+        directory.rename_noreplace(&aside, name())
+    })
+    .map_err(at("return"))?;
+    gone()?;
+    taken
+        .map_err(at("look"))
+        .and(Err(BootMarkRefusal::Displaced))
+}
+
+impl OwnerLock {
+    /// Admits a start in the boot whose id reads `boot`, or `None` where the host's boot id was not read
+    /// (REFUSED-BY-BOOT). A state directory with no mark admits every start. A stale mark is removed, with the
+    /// directory synced, and the start is admitted.
+    ///
+    /// # Errors
+    ///
+    /// With the mark left as it stood: [`BootMarkRefusal::Unread`] for a mark beside no boot id;
+    /// [`BootMarkRefusal::Current`], [`BootMarkRefusal::Malformed`] or [`BootMarkRefusal::Unbooted`] by the
+    /// mark's [`MarkedBoot`]; and [`BootMarkRefusal::Step`] for an entry that is no regular file or does not
+    /// read. For a stale mark, the refusals of its removal: [`BootMarkRefusal::Displaced`] where the name
+    /// links another file than the one read, which stays, and `Step` for a step that failed, behind which
+    /// the stale mark stands at its name, stands at the process's name or is gone.
+    pub fn admit_boot(&self, boot: Option<&str>) -> Result<(), BootMarkRefusal> {
+        let directory = self.directory();
+        let file = match directory.regular(name(), false) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(BootMarkRefusal::Step("read", error)),
+        };
+        let mut held = Vec::new();
+        (&file)
+            .take(READ_BYTES)
+            .read_to_end(&mut held)
+            .map_err(at("read"))?;
+        let boot = boot.ok_or(BootMarkRefusal::Unread)?;
+        match MarkedBoot::of(&held, boot) {
+            MarkedBoot::Current => Err(BootMarkRefusal::Current),
+            MarkedBoot::Malformed => Err(BootMarkRefusal::Malformed),
+            MarkedBoot::Unbooted => Err(BootMarkRefusal::Unbooted),
+            MarkedBoot::Stale => removed(directory, &file),
+        }
+    }
+
+    /// Lays a mark that holds `boot`, the running boot's id, and syncs the directory behind it (CREATE-ONLY).
+    /// The file has mode 0600 less what the process's mask takes.
+    ///
+    /// # Errors
+    ///
+    /// With nothing linked: [`BootMarkRefusal::Unformed`] for a `boot` that is no boot's id, and
+    /// [`BootMarkRefusal::Step`] for a file that could not be created, written, synced or linked.
+    /// [`BootMarkRefusal::Taken`] where the name links an entry, which stands as it stood. `Step` for a
+    /// directory sync that failed behind the link: the lay then removes its own mark, and where that fails
+    /// too the mark stands, which refuses the boot's later starts.
+    pub fn lay_boot_mark(&self, boot: &str) -> Result<BootMark, BootMarkRefusal> {
+        if !formed_boot_id(boot) {
+            return Err(BootMarkRefusal::Unformed);
+        }
+        let directory = self.directory();
+        let file = step(RecordStep::Create, || directory.unnamed()).map_err(at("creation"))?;
+        StepWriter(&file)
+            .write_all(boot.as_bytes())
+            .map_err(at("write"))?;
+        step(RecordStep::FileSync, || file.sync_all()).map_err(at("sync"))?;
+        step(RecordStep::Link, || directory.link(&file, name())).map_err(|error| {
+            match error.kind() {
+                io::ErrorKind::AlreadyExists => BootMarkRefusal::Taken,
+                _ => BootMarkRefusal::Step("link", error),
+            }
+        })?;
+        match Mappings::sync_in(directory) {
+            Ok(()) => Ok(BootMark(file)),
+            Err(error) => {
+                let _ = removed(directory, &file);
+                Err(BootMarkRefusal::Step("directory sync", error))
+            }
+        }
+    }
+
+    /// Lifts the mark `laid`, which this lock's holder laid, and syncs the directory behind the removal
+    /// (REMOVES-ITS-FILE). Its caller lifts behind a proven stop of every device the process took.
+    ///
+    /// # Errors
+    ///
+    /// [`BootMarkRefusal::Displaced`] where the name links another file, which stays;
+    /// [`BootMarkRefusal::Step`] for a step that failed, behind which the mark stands at its name, stands
+    /// at the process's name or is gone.
+    pub fn lift_boot_mark(&self, laid: BootMark) -> Result<(), BootMarkRefusal> {
+        removed(self.directory(), &laid.0)
+    }
+}

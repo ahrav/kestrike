@@ -1,6 +1,7 @@
 //! Tests can script individual filesystem calls in mappings record and
-//! single-reach hold operations, and in the removals and directory syncs of
-//! a lab cycle's reset of the soak store.
+//! single-reach hold operations, in the removals and directory syncs of
+//! a lab cycle's reset of the soak store, and in a lay and a removal of the
+//! mark of the boot.
 //!
 //! A scripted outcome governs one occurrence of its step on the calling
 //! thread: an errno fails the step before the call takes effect, an
@@ -52,6 +53,16 @@ use std::io::{self, Write};
 /// that were retained for the record through the same removal; syncs the
 /// store directory, unlinks its last entry, and syncs the store directory at
 /// its end.
+///
+/// A lay of the mark of the boot (`OwnerLock::lay_boot_mark`) opens an
+/// unnamed file in the state directory (`Create`), writes it, syncs it,
+/// links it at the mark's name, and opens and syncs the directory. A removal
+/// of the mark reads the mark's name as [`RecordStep::Probe`], renames the
+/// entry to a name of its process as [`RecordStep::Rename`], reads that name,
+/// and removes the entry there through
+/// [`Mappings::remove_in`](super::Mappings::remove_in). An entry that is not
+/// the removal's file is renamed back, and the directory is opened and
+/// synced behind it.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {
