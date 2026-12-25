@@ -487,7 +487,7 @@ fn a_signal_recorded_before_the_call_starts_no_child() {
 #[test]
 fn a_signal_recorded_during_the_start_stops_the_group_of_a_leader_that_exits_at_once() {
     let interrupt = Interrupt::new();
-    let script = "sleep 60 & echo $! > pids; exit 0";
+    let script = "sleep 600 & echo $! > pids; exit 0";
     let (written, left) = (Cell::new(None), Cell::new(None));
     let run = ran(
         script,
@@ -519,7 +519,7 @@ fn a_signal_recorded_during_the_wait_stops_the_group() {
     let run = thread::scope(|scope| {
         let interrupt = &interrupt;
         ran(
-            &leader_of("sleep 60"),
+            &leader_of("sleep 600"),
             (LONG, SHORT),
             interrupt,
             &mut |child, directory| {
