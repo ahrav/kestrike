@@ -369,7 +369,7 @@ the most a volume attaches with.
 client  BEGIN -> AUTHORITY -> PREPARE -> READY -> DATA within grant -> ACK base
 owner                       credit once -> submit payload ranges -> header last
 device                                     terminals keyed by (serial, range)
-owner   all ranges written, current authority, no conflict -> publish -> RESULT
+owner   all ranges written, current authority, no conflict, no loss -> publish -> RESULT
 read    admit -> current + read-ahead commands -> chunks in order -> one Done
 ```
 

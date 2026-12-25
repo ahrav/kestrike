@@ -6,8 +6,9 @@
 (* sends fragments within the owner's grant, and reports Published, Failed,  *)
 (* NotStarted or Unknown. The owner credits each fragment once, submits      *)
 (* each write range once with the header range last, publishes only when    *)
-(* every range completed under current authority, and drains an ended fill  *)
-(* until its writes end. Device terminals are keyed by serial and range.    *)
+(* every range completed under current authority on a volume not lost, and   *)
+(* drains an ended fill until its writes end. Device terminals are keyed by  *)
+(* serial and range.                                                         *)
 (* A GET holds its record until every command ends and delivers at most one *)
 (* Done, after which no chunk follows. Source custody, byte geometry and    *)
 (* session replay are lower-layer assumptions this model abstracts as the   *)
@@ -214,7 +215,8 @@ OSubmit(w) ==
 
 Complete == \A w \in Ranges : ws[1][w] = "written"
 
-\* Publication needs every range written, current authority and no conflict.
+\* Publication needs every range written, current authority, no conflict and a
+\* volume that is not lost.
 OPublish ==
     /\ o.stage = "ready" /\ Complete /\ ~o.conflict /\ ~o.revoked /\ ~o.lost
     /\ store' = [s |-> 1, bytes |-> o.data] /\ o' = [o EXCEPT !.stage = "ended"]
