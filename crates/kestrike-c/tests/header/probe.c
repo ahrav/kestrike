@@ -1,0 +1,150 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+/*
+ * The header's probe, valid as C11 and as C++17. It includes kestrike.h
+ * from the directory its compiler is given, and calls the library it is
+ * linked against: the version call, the starts the library refuses ahead of
+ * any native step (no record, a record at another size, one at another
+ * version, one whose only defect is its null credential, one the hosted
+ * client refuses for its empty list of nodes), and each call of a token
+ * that names nothing. Behind the refused calls it reads back the start's
+ * result whole, one member of the submit's record and one of the lend's,
+ * and the two scalars a write and a cancel take: each as it stood. It reads
+ * nothing of the take's record and no other member of those two; the
+ * boundary's own cases hold every out-parameter of every refused call.
+ *
+ * Each line it prints is a name, the number the call or the initializer
+ * gave, and the number the header states for it. The test holds the two
+ * numbers of every line equal, so the probe writes no number of the header
+ * itself. Of the records it holds the size of kestrike_config alone,
+ * through the start: no line here holds the size of another record or the
+ * width of a scalar parameter.
+ */
+
+#include <kestrike.h>
+
+#include <inttypes.h>
+#include <stddef.h>
+#include <stdio.h>
+
+static void line(const char *name, uint64_t got, uint64_t want)
+{
+	printf("%s %" PRIu64 " %" PRIu64 "\n", name, got, want);
+}
+
+/*
+ * Whether a record holds anything but zero behind its two head words: one
+ * for a pointer that is not null or a number that is not zero, else zero.
+ */
+static uint64_t stated(const kestrike_config *config)
+{
+	uint64_t numbers = config->batch | config->recovery_us |
+			   config->teardown_us | config->engine_bytes |
+			   config->idle_sleep_us | config->backoff_ceiling_us |
+			   config->silence_floor_us | config->pools_count |
+			   config->nodes_count | config->peers_count |
+			   config->hugepage_dir_len | config->mappings_len |
+			   config->clients_count | config->slots_count |
+			   config->page | config->reserve | config->descriptors |
+			   config->no_iommu | config->principal |
+			   config->key_epoch | config->entries |
+			   config->metadata_cap | config->body_cap | config->port;
+	int pointers = config->pools != NULL || config->nodes != NULL ||
+		       config->peers != NULL || config->hugepage_dir != NULL ||
+		       config->mappings != NULL || config->key != NULL ||
+		       config->clients != NULL || config->slots != NULL;
+
+	return (uint64_t)(numbers != 0 || pointers);
+}
+
+int main(void)
+{
+	static const uint8_t credential[32] = { 0 };
+	kestrike_config config = KESTRIKE_CONFIG_INIT;
+	kestrike_config resized = KESTRIKE_CONFIG_INIT;
+	kestrike_config reversioned = KESTRIKE_CONFIG_INIT;
+	kestrike_start_result result = { { 7, 7 } };
+	kestrike_runtime_token no_runtime = { 0, 0 };
+	kestrike_handle_token no_handle = { 0, 0 };
+	kestrike_stop_report report;
+	kestrike_counters_record record;
+	kestrike_submit_result submit = { { 7, 7 }, 7, 7, 7 };
+	kestrike_lend_result lending = { { 7, 7 }, 7, 7, 7 };
+	kestrike_loan_token no_loan = { 0, 0 };
+	kestrike_ticket no_ticket = { 0, 0 };
+	kestrike_put put = { NULL, 1, 0, 1, 0, 1, 1 };
+	kestrike_taken taken;
+	uint8_t key[KESTRIKE_OBJECT_KEY_LEN] = { 0 };
+	uint64_t written = 7;
+	uint32_t ended = 7;
+	uint64_t now = 0;
+
+	line("version", kestrike_version(), KESTRIKE_ABI_VERSION);
+	line("initializer-size", config.size, sizeof(kestrike_config));
+	line("initializer-version", config.version, KESTRIKE_ABI_VERSION);
+	line("initializer-rest", stated(&config), 0);
+	line("start-null", (uint64_t)kestrike_start(NULL, &result),
+	     KESTRIKE_REFUSED);
+	resized.size += 1;
+	line("start-resized", (uint64_t)kestrike_start(&resized, &result),
+	     KESTRIKE_START_CONFIG_RECORD);
+	reversioned.version += 1;
+	line("start-reversioned",
+	     (uint64_t)kestrike_start(&reversioned, &result),
+	     KESTRIKE_START_CONFIG_RECORD);
+	config.page = KESTRIKE_PAGE_2M;
+	config.no_iommu = KESTRIKE_NO_IOMMU_REFUSED;
+	line("start-no-credential", (uint64_t)kestrike_start(&config, &result),
+	     KESTRIKE_REFUSED);
+	config.key = credential;
+	line("start-no-nodes", (uint64_t)kestrike_start(&config, &result),
+	     KESTRIKE_START_CONFIG_DATAPLANE_NODES);
+	line("result-slot", result.runtime.slot, 7);
+	line("result-generation", result.runtime.generation, 7);
+	line("stop-nothing", (uint64_t)kestrike_stop(no_runtime, &report),
+	     KESTRIKE_REFUSED);
+	line("handle-nothing",
+	     (uint64_t)kestrike_handle(no_runtime, &no_handle),
+	     KESTRIKE_REFUSED);
+	line("now-nothing", (uint64_t)kestrike_now_us(no_handle, &now),
+	     KESTRIKE_REFUSED);
+	line("counters-nothing",
+	     (uint64_t)kestrike_counters(no_handle, (uint32_t)sizeof(record),
+					 &record),
+	     KESTRIKE_REFUSED);
+	put.key = key;
+	line("get-nothing",
+	     (uint64_t)kestrike_get(no_handle, key, 0, 1, &submit),
+	     KESTRIKE_REFUSED);
+	line("invalidate-nothing",
+	     (uint64_t)kestrike_invalidate(no_handle, key, 1, 2, 0, 1, &submit),
+	     KESTRIKE_REFUSED);
+	line("lend-nothing", (uint64_t)kestrike_lend(no_handle, &lending),
+	     KESTRIKE_REFUSED);
+	line("lent-write-nothing",
+	     (uint64_t)kestrike_lent_write(no_handle, no_loan, key, 1,
+					   &written),
+	     KESTRIKE_REFUSED);
+	line("lent-put-nothing",
+	     (uint64_t)kestrike_lent_put(no_handle, no_loan, &put, &submit),
+	     KESTRIKE_REFUSED);
+	line("lent-release-nothing",
+	     (uint64_t)kestrike_lent_release(no_handle, no_loan),
+	     KESTRIKE_REFUSED);
+	line("take-nothing",
+	     (uint64_t)kestrike_take(no_handle, no_ticket, &taken),
+	     KESTRIKE_REFUSED);
+	line("wait-nothing",
+	     (uint64_t)kestrike_wait(no_handle, no_ticket, &taken),
+	     KESTRIKE_REFUSED);
+	line("cancel-nothing",
+	     (uint64_t)kestrike_cancel(no_handle, no_ticket, &ended),
+	     KESTRIKE_REFUSED);
+	line("completion-release-nothing",
+	     (uint64_t)kestrike_completion_release(no_handle, no_ticket),
+	     KESTRIKE_REFUSED);
+	line("submit-entry", submit.ticket.entry, 7);
+	line("lending-slot", lending.loan.slot, 7);
+	line("written", written, 7);
+	line("ended", ended, 7);
+	return 0;
+}

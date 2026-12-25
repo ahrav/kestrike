@@ -39,6 +39,9 @@ set +m
 # `-f` or `noglob` in an inherited SHELLOPTS leaves a pathname pattern literal, so the lane turns both expansions on.
 set -B +f
 shopt -u failglob nocaseglob nocasematch nullglob
+# Inherited `xtrace` writes the expanded bearer token to standard error, which `step` redirects into a log under
+# `EVIDENCE`.
+set +x
 # A `GLOBIGNORE` that the startup file set drops matches of the lane's pathname patterns.
 # If `GLOBIGNORE` is readonly, `unset` fails and the lane exits with status 2.
 unset GLOBIGNORE || {
@@ -104,17 +107,45 @@ if [ "${1:-}" = tlc ]; then
   rm -rf --one-file-system -- "$EVIDENCE/tlc"
 fi
 while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
+SUMMARY_RECORD=(
+  workspace:report.json
+  long-run:report.json
+  campaigns:report.json
+  search:report.json
+  search-nightly:report.json
+  isa-x86-64:report.json
+  isa-aarch64:report.json
+  loom:report.json
+  miri:report.json
+  sweep:report.json
+  asan:report.json
+  qemu:report.json
+  fuzz:fuzz.json
+  fuzz-smoke:fuzz.json
+  rc11:report.json
+  verus:report.json
+  genmc:report.json
+  kani:report.json
+  tlc:report.json
+  quint:report.json
+)
+for RECORD in "${SUMMARY_RECORD[@]}" ''; do
+  [ "${RECORD%%:*}" != "${1:-}" ] || break
+done
+RECORD=${RECORD#*:}
 # The summary and toolchain steps of a lane's job share the lane's EVIDENCE and its guard against a linked or `..`
 # path. The guard runs before the default summary path and `mkdir -p`. `%q` keeps the refusal on one line.
 guarded=
 case ${1:-} in
-  kani | genmc | miri | sweep | toolchains) guarded=$1 ;;
+  toolchains) guarded=$1 ;;
+  quint) ;;
   summary)
     case ${2:-} in
       '' | *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) guarded=summary ;;
       *) guarded="summary $2" ;;
     esac
     ;;
+  *) [ -z "$RECORD" ] || guarded=$1 ;;
 esac
 if [[ -n $guarded && ( $EVIDENCE/ == */../* || -L $EVIDENCE ) ]]; then
   printf '%s: the evidence path is a symbolic link or holds a `..` step: %q\n' "$guarded" "$EVIDENCE" >&2
@@ -175,19 +206,19 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::init_on_a_host_whose_instance_or_boot_a_mount_covers_fails_ahead_of_the_owner_lock
   lab_tests::init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_nothing
   lab_tests::init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
-  lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock)
+  lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock
+  lab_tests::the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form
+  lab_tests::the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.
 LAB_DOC_CASES=("crates/kestrike/src/soak/store.rs - soak::store::lab_client:3"
   "crates/kestrike/src/net/serving.rs - net::serving::LabStop:1"
   "crates/kestrike/src/host/lab.rs - host::lab:1")
-# With four test threads, the workspace lane caps each process matched by `UNIT_TEST_PROCESSES` at
-# `LIBRARY_PEAK_MIB` MiB of peak resident memory. With every unit test in the
-# library's process, that process peaked at 2.2 to 3.1 GiB on aarch64 and at 2385 MiB in the lane's run on the
-# x86-64 build runner; with the tests of `net` in `net_unit`, the library's peaks at 1.5 GiB and `net_unit`'s at
-# 2.2 GiB on aarch64. The bound fails the lane well below a build runner's memory.
+# With four test threads, the workspace lane fails if any process matched by `UNIT_TEST_PROCESSES` exceeds
+# `LIBRARY_PEAK_MIB` MiB in its own peak resident memory.
 LIBRARY_PEAK_MIB=4096
+LIBRARY_TREE_PEAK_MIB=7168
 # The workspace lane requires a separate receipt row for each matched process to verify its peak resident memory
 # against `LIBRARY_PEAK_MIB`.
 UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+' 'cell_unit-[0-9a-f]+')
@@ -234,7 +265,7 @@ TLC_MEASURED_SECONDS=6300
 # step, which holds the provision's and the listing's deadlines, the total and five minutes.
 KANI_MEASURED_SECONDS=12600
 # The cases of the ordinary suite that mount, one a line and each once. The first hides a process behind a `hidepid`
-# procfs in namespaces of its own, and the six behind it mount a tmpfs, a sysfs or a bind in a user namespace of
+# procfs in namespaces of its own. The remaining eleven tests create tmpfs, ramfs, sysfs, or bind mounts in user namespaces of
 # their own. The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in
 # a user namespace of its own too, so a held test binary's run of each case takes its `not run` path and passes
 # without its body. The workspace lane runs the cases outside the hold in a step of its own, `unheld_case`, and
@@ -248,6 +279,11 @@ MOUNT_CASE=(
   bind::identity_thread_view_tests::a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused
   bind::held_directory_tests::a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode
   soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused
+  soak::receipt::tests::a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_its_bytes
+  soak::receipt::tests::a_store_bound_over_itself_around_the_run_s_first_open_or_behind_the_scan_refuses_the_receipt
+  bind::authority_mounts_tests::both_checks_refuse_a_tmpfs_or_ramfs_state_directory_and_admit_a_disk_directory_outside_run
+  bind::authority_mounts_tests::both_checks_refuse_a_locked_disk_state_directory_that_a_tmpfs_is_mounted_over
+  bind::authority_mounts_tests::a_mount_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_and_no_record
 )
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
 # QUINT_UNCHECKED keeps EVIDENCE read-only for the lane, including its failure and signal handlers.
@@ -278,7 +314,7 @@ CHILD=
 # The launcher by the lane's starting directory: a lane can change directory ahead of a `deadline`.
 LAUNCHER=$PWD/scripts/tool.sh
 # Non-empty while `deadline` starts the tool that runs its command, and `stopped` once a stop arrived meanwhile.
-STARTING=
+STARTING=${QUINT_UNCHECKED:+1}
 # COPY_PID names only the copier that `judge` starts, so the lane clears any inherited value.
 unset COPY_PID
 
@@ -450,10 +486,19 @@ on_error() {
   fail "rust-lane.sh failed at line $1: ${2%%$'\n'*}"
 }
 
-# Clearing prior results before installing the trap keeps exit status 143 specific to the interrupted profiled
-# `kani` run.
-if [[ ${1:-} == kani && -n ${2:-} ]]; then
-  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json")
+# Clear prior results before installing the trap so an interrupted run cannot inherit credit from an earlier run.
+EARLIER=()
+case ${1:-} in
+  quint) ;;
+  rc11 | verus) EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
+  kani | genmc) [ -z "${2:-}" ] || EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
+  loom) [ -z "${2:-}" ] || EARLIER=("$RECORD" failure.txt) ;;
+  *) [ -z "$RECORD" ] || EARLIER=("$RECORD" failure.txt) ;;
+esac
+if [ "${#EARLIER[@]}" -gt 0 ]; then
+  for earlier in "${!EARLIER[@]}"; do EARLIER[earlier]=$EVIDENCE/${EARLIER[earlier]}; done
+  unlinked=$(set +h; command -p rm -f -- "${EARLIER[@]}" 2>&1) \
+    || fail "the lane could not unlink an earlier run's records in the evidence, which its summary reads, and starts no run: ${unlinked//$'\n'/; }"
 fi
 trap on_signal TERM INT
 
@@ -740,12 +785,20 @@ judge() {
 # `runner_variable` as a plain command: in a command substitution its `fail` would end the subshell alone, and the
 # caller's ERR trap would write its own line over the reason.
 runner_variable() {
-  local host
+  local host upper
   host=$(rustc "+$STABLE" -vV | sed -n 's/^host: //p')
   [ -n "$host" ] || fail "rustc +$STABLE -vV names no host target"
+  case $host in
+    *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*)
+      fail "rustc +$STABLE -vV names a host target of another form than lowercase letters, digits, \`_\` and \`-\`: $(printf '%q' "$host")"
+      ;;
+  esac
   BUILT=target/tools/$host/debug/kestrike-tools
-  host=${host^^}
-  RUNNER=CARGO_TARGET_${host//-/_}_RUNNER
+  # Cargo reads the runner from a variable named in ASCII capitals, and `${host^^}` follows the caller's locale,
+  # so the case change runs in the C locale.
+  upper=$(unset LC_ALL && LC_ALL=C && printf '%s' "${host^^}")
+  [ -n "$upper" ] || fail "the host target $host has no upper-case form in the C locale, so Cargo's runner variable has no name"
+  RUNNER=CARGO_TARGET_${upper//-/_}_RUNNER
 }
 
 # Sets HELD to the variable that has the peak runner start each test binary in a Landlock domain where no file under
@@ -873,15 +926,11 @@ unheld_kept() {
     || fail "unheld.txt in the evidence holds other bytes than the log the lane read for the run of the cases that mount outside the hold"
 }
 
-# `peak_bound` requires a matching row in peak-rss.txt for each `UNIT_TEST_PROCESSES` pattern and fails the lane
-# if any matching peak exceeds `LIBRARY_PEAK_MIB`. The workspace
-# receipt binds peak-rss.txt, and credit makes the same checks of the bytes it binds, as `peak_gap` of
-# the tool `verify-receipts` does under the patterns and the bound it reads here, in `UNIT_TEST_PROCESSES` and in
-# `LIBRARY_PEAK_MIB`.
 peak_bound() {
   local process verdict
   for process in "${UNIT_TEST_PROCESSES[@]}"; do
-    verdict=$(bash scripts/tool.sh peak-rss check "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB") || fail "$verdict"
+    verdict=$(bash scripts/tool.sh peak-rss own "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB" \
+      "$LIBRARY_TREE_PEAK_MIB") || fail "$verdict"
     summary "- $verdict"
   done
 }
@@ -1175,12 +1224,19 @@ workspace() {
   # under a deadline of one minute. The tool starts the command with its standard output at the null device, copies
   # the command's standard error to the step's log as it arrives, and exits 0 only where the command ended with the
   # status the lane gives and the first line of its standard error that starts with the prefix the lane gives is
-  # the line the lane gives, whole and by its bytes. The tool reads that line from the command's pipe, so its
+  # the line the lane gives, whole and by its bytes, or, behind the word `pair`, is that line with a pair of
+  # digests behind it. The tool reads that line from the command's pipe, so its
   # verdict rests on no file of the evidence. A probe that fails is a step that fails, with the tool's line last
   # in the step's log, and a probe that its deadline stopped leaves 124 in exit.txt, as every stopped step does.
   # `lab-line` starts the binary with an empty environment and no argument, and the lane requires exit status 2
-  # and the lab line, which names the cfg, as the first line of the program's standard error: the prefix is empty,
-  # which takes the first line. Cargo starts it: `run --quiet` under the step's environment finds the build
+  # and the lab line as the first line of the program's standard error: the prefix is empty,
+  # which takes the first line. The lab line is the words the lane gives, which name the cfg and end with one
+  # space and `patches=`, and behind them two digests of the native patch set, the linked install's and the build's,
+  # as `{"install":H,"commit":H}`. The lane gives the tool the word `pair`: the tool holds the words by their bytes
+  # and the pair to its form, with no space, each `H` 64 lowercase hexadecimal digits in double quotes and the
+  # install's `null` where the build handed no digest of its install on, so the lane states no digest and holds
+  # none to a value.
+  # Cargo starts it: `run --quiet` under the step's environment finds the build
   # `lab-owner` made, links the binary at
   # its name again and hands that file to the target runner the command sets, `env -i nice -n 0`. `env -i` empties
   # the environment; `nice -n 0` changes nothing and stands between `env` and the path, since `env` reads a first
@@ -1202,10 +1258,11 @@ workspace() {
   # place. A build whose first
   # error is another one failed elsewhere. The binary is built first: a refused build leaves the kernel library
   # to build again, in this run and for the `lab-owner` of the next run in the directory.
-  # The lane expects the lab line and the guard's message as the sources hold them. It takes the cfg's name from
+  # The lane expects the lab line's words and the guard's message as the sources hold them. It takes the cfg's name from
   # the word behind `--cfg ` at the head of the step's flags and the marker's name from the marker's assignment,
-  # since the source rule and a case of the tools crate admit this script one occurrence of each name; that case
-  # holds the two texts to the owner binary's lab line and to the message in the gate's file.
+  # since the source rule and a case of the tools crate admit this script one occurrence of each name; another
+  # case of that crate, the one of this lane case, holds the two texts to the words of the owner binary's lab line
+  # and to the message in the gate's file.
   # From an empty lab directory, behind `lab-test`, at two Cargo jobs on four CPUs of an aarch64 host (Neoverse
   # V2, 16 CPUs) with no memory maximum, `lab-owner` took 50 s, the middle of 48 to 51 s in five runs, `lab-line`
   # at most 1 s and each refused build at most 3 s. The deadline of `lab-owner` holds twice its build and at most
@@ -1242,12 +1299,12 @@ workspace() {
   set +o noclobber
   lab_cfg=${lab_flags#--cfg }
   lab_cfg=${lab_cfg%% *}
-  lab_line="kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact"
+  lab_line="kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact patches="
   lab_guard="kestrike lab guard: the cfg $lab_cfg reached this build with no setter named in ${lab_marker%%=*}"
   lab_encoded=${lab_flags// /$'\037'}
   set -o noclobber
   rm -f -- "$EVIDENCE/lab-line.txt" 2> /dev/null || true
-  step lab-line deadline 1m bash scripts/tool.sh lane-probe 2 '' "$lab_line" env "$RUNNER=env -i nice -n 0" "${lab[@]}" run --quiet --locked -p kestrike-aws --bin kestrike-owner
+  step lab-line deadline 1m bash scripts/tool.sh lane-probe pair 2 '' "$lab_line" env "$RUNNER=env -i nice -n 0" "${lab[@]}" run --quiet --locked -p kestrike-aws --bin kestrike-owner
   rm -f -- "$EVIDENCE/lab-refused-flags.txt" 2> /dev/null || true
   step lab-refused-flags deadline 1m bash scripts/tool.sh lane-probe 101 error "error: $lab_guard" env -u "${lab_marker%%=*}" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
   rm -f -- "$EVIDENCE/lab-refused-encoded.txt" 2> /dev/null || true
@@ -1368,6 +1425,10 @@ ASAN_RUN_MINUTES=119
 # installs.
 asan() {
   local sysroot runtime llvm symbolizer version envelope archive sanitized failover storage
+  rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
+    "$EVIDENCE"/{replay.txt,run.txt,report.json,build.txt,build-net.txt,build-failover.txt,build-storage.txt} \
+    "$EVIDENCE"/{pkg-config.txt,measure.txt,native.txt,native-lineage.txt} \
+    "$EVIDENCE"/{native-archives.txt,native-configure.txt,native-archive-rows.txt}
   [ "$(uname -m)" = x86_64 ] || fail "the ASan lane needs a native x86-64 host, not $(uname -m)"
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
@@ -1412,7 +1473,7 @@ asan() {
   envelope=$(bash scripts/tool.sh qualified-envelope asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
     --target "$ASAN_TARGET" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
-    --archives "$NATIVE_ARCHIVES" --lineage "$NATIVE_LINEAGE" --runtime "$runtime" --rustc "$(rustc "+$NIGHTLY" --version)" --llvm "$llvm" \
+    --archives "$NATIVE_ARCHIVES" --archive-rows "$EVIDENCE/native-archive-rows.txt" --archive-rows-sha256 "$SPDK_SYS_ARCHIVES" --lineage "$NATIVE_LINEAGE" --runtime "$runtime" --rustc "$(rustc "+$NIGHTLY" --version)" --llvm "$llvm" \
     --build-minutes "$ASAN_BUILD_MINUTES" --run-minutes "$ASAN_RUN_MINUTES") \
     || fail "the qualified envelope was refused"
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
@@ -1674,7 +1735,8 @@ guest_inputs() {
 # disposable QEMU guest the tool guest-binder (scripts/tool.sh) starts from the provisioned
 # inputs. The lane builds the kestrike library tests at this revision
 # against the portable install the artifact reference names (its install
-# record and archives must be the ones the reference names), with its
+# record and archives must be the ones the reference names, and its archive
+# rows the ones a reference with `archives_sha256` digests), with its
 # rustflags, appends that executable to the provisioned initrd as a newc
 # archive at GUEST_EXECUTABLE, and the guest runs it; the envelope binds the
 # executable's and the combined initrd's digests, and the verifier requires
@@ -1683,26 +1745,34 @@ guest_inputs() {
 # console is the run output the qemu cfg judges, and the harness's
 # guest.json joins the receipt.
 qemu() {
-  local code=0 record install executable overlay initrd envelope size
+  local code=0 record install executable overlay initrd envelope size bound reference refused
   rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
-    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json}
+    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt}
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   guest_inputs
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
-  install=$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" install) \
+  unset -v QEMU_REFERENCE
+  trap '[ -z "${QEMU_REFERENCE-}" ] || rm -rf "$QEMU_REFERENCE"' EXIT
+  QEMU_REFERENCE=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/guest-reference.XXXXXX") \
+    || fail "mktemp could not make the directory for the lane's copy of the artifact reference"
+  reference=$QEMU_REFERENCE/artifact-reference.json
+  cat -- "$GUEST_ARTIFACT" > "$reference" || fail "copying the artifact reference $GUEST_ARTIFACT failed"
+  install=$(bash scripts/tool.sh json-field "$reference" install) \
     || fail "the artifact reference $GUEST_ARTIFACT names no install"
   export SPDK_PKG_CONFIG_PATH=$install/lib/pkgconfig
   pins
   native_identity
-  [ "$(basename "$NATIVE_RECORD")" = "$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" generated)" ] \
+  [ "$(basename "$NATIVE_RECORD")" = "$(bash scripts/tool.sh json-field "$reference" generated)" ] \
     || fail "the artifact's install selects $NATIVE_RECORD, not the install record its reference names"
-  [ "$NATIVE_ARCHIVES" = "$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" archives)" ] \
+  [ "$NATIVE_ARCHIVES" = "$(bash scripts/tool.sh json-field "$reference" archives)" ] \
     || fail "the artifact's install holds archives $NATIVE_ARCHIVES, not the archives its reference names"
+  bound=$(bash scripts/tool.sh lane-read artifact-rows "$reference" "$EVIDENCE/native-archive-rows.txt" "$SPDK_SYS_ARCHIVES") \
+    || fail "the artifact reference's archives_sha256 was refused: ${bound//"$reference"/"$GUEST_ARTIFACT"}"
   target_dir qemu
   unset CARGO_ENCODED_RUSTFLAGS
-  RUSTFLAGS=$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" rustflags)
+  RUSTFLAGS=$(bash scripts/tool.sh json-field "$reference" rustflags)
   export RUSTFLAGS
-  printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS" \
+  printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS" "$bound" \
     "- guest inputs $KESTRIKE_GUEST_INPUTS; accel $GUEST_ACCEL; memory $GUEST_MEMORY_MIB MiB; cpus $GUEST_CPUS; backing $GUEST_BACKING_MIB MiB" \
     > "$EVIDENCE/pins.txt"
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib)
@@ -1722,12 +1792,14 @@ qemu() {
     (cd "$overlay" && find usr | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible -R 0:0); } > "$initrd" \
     || fail "appending the test executable to the guest initrd failed"
   rm -rf "$overlay"
-  envelope=$(bash scripts/tool.sh qualified-envelope qemu --artifact "$GUEST_ARTIFACT" --compilers "$NATIVE_COMPILERS" \
+  envelope=$(bash scripts/tool.sh qualified-envelope qemu --artifact "$reference" --archive-rows "$EVIDENCE/native-archive-rows.txt" --archive-rows-sha256 "$SPDK_SYS_ARCHIVES" --compilers "$NATIVE_COMPILERS" \
     --configure "$NATIVE_CONFIGURE" --lineage "$NATIVE_LINEAGE" --host-kernel "$(uname -r)" --host-machine "$(uname -m)" --runner "${RUNNER_NAME:-local}" \
     --cpus "$GUEST_CPUS" --memory-mib "$GUEST_MEMORY_MIB" --backing-mib "$GUEST_BACKING_MIB" \
     --accel "$GUEST_ACCEL" --inputs "$KESTRIKE_GUEST_INPUTS" --executable "$executable" --initrd "$initrd" \
     --handshake-minutes "$QEMU_HANDSHAKE_MINUTES" --run-minutes "$QEMU_RUN_MINUTES" 2> "$EVIDENCE/envelope.txt") \
-    || fail "the qualified envelope was refused: $(cat "$EVIDENCE/envelope.txt")"
+    || { refused=$(cat "$EVIDENCE/envelope.txt"); fail "the qualified envelope was refused: ${refused//"$reference"/"$GUEST_ARTIFACT"}"; }
+  rm -rf "$QEMU_REFERENCE"
+  trap - EXIT
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
   [[ $GUEST_QEMU == */* ]] || GUEST_QEMU=$(command -v -- "$GUEST_QEMU") \
     || fail "the guest input KESTRIKE_GUEST_QEMU names no program on PATH"
@@ -2188,13 +2260,17 @@ kani() {
   [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)${stopped:+ ($stopped)}"
 }
 
-# Runs the named harnesses once without the declaration's CBMC arguments and once under them, each with every check
-# exported, records both commands and exit codes, and has the judge compare the two runs. The judge reads
-# compare-without.argv and compare-with.argv, so each record and its run share one array. A harness joins the
-# declaration's `compared` list after this lane passes for it. The tool states each arm's end in compare-<arm>.end.
-# When the supervisor returns 137, `lane-read killed` uses the end file to distinguish the command's own exit 137
-# from SIGKILL of the command or supervisor.
-# Exit codes 125, 129, 130, 137 and 143 end the comparison loop.
+# Runs the named harnesses once without the declaration's CBMC arguments and, where the status `deadline` returns for
+# that run is outside 125, 129, 130, 137 and 143, once under them, each with --export-json for every check. It records
+# the command and that status of each run it starts in compare-<arm>.argv and compare-<arm>.exit. The status can come
+# from the supervisor with no command started, as 125 where it cannot create the end file. It then runs the judge,
+# which checks each run's records in order, the run without the arguments first,
+# and compares the two exports only where both records pass.
+# The judge reads compare-without.argv and compare-with.argv, so each record and its run share one array. A harness
+# joins the declaration's `compared` list after this lane passes for it.
+# The supervisor creates compare-<arm>.end ahead of the command's start and writes the command's end to it once it
+# reaps the command. When the supervisor returns 137, `lane-read killed` reports what that file states; an unreadable
+# file leaves unknown which of the command and the supervisor SIGKILL ended.
 kani_compare() {
   local root jobs cbmc arm argv code name log report reason
   local -a stale
@@ -2560,7 +2636,7 @@ quint_judge() {
 # environment names and writes the lane's receipt.
 quint() {
   local prefix workers code=0 shard=$1 names name resolved tracked listed pin above nested refusal= made head
-  local index born branch
+  local index born branch started
   local kind=run lead word found
   local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=() listing=()
   # The lane must read HEAD from the checkout that `judge-quint sources` checks.
@@ -2699,6 +2775,7 @@ quint() {
       done
     fi
   fi
+  [ -z "$refusal" ] || [ "$STARTING" != stopped ] || exit 143
   [ -z "$refusal" ] || fail "$refusal"
   QUINT_UNCHECKED=
   mkdir -p -- "$EVIDENCE" || fail "the Quint lane could not make EVIDENCE at $EVIDENCE"
@@ -2709,12 +2786,16 @@ quint() {
     [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
     for name in "${joined[@]:0:7}"; do old+=("$EVIDENCE/$name"); done
     rm -f -- "${old[@]}"
+    started=$STARTING STARTING=''
+    [ "$started" != stopped ] || on_signal
     quint_judge
     return
   fi
   # `rm` continues with the remaining records after an unlink fails.
   for name in "${records[@]}"; do old+=("$resolved/$name"); done
   rm -f -- "${old[@]}"
+  started=$STARTING STARTING=''
+  [ "$started" != stopped ] || on_signal
   rm -rf --one-file-system "$resolved/quint"
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
@@ -3339,13 +3420,15 @@ case "${1:-}" in
   plants-due) plants_due "${2:-}" ;;
   tag-compare-x86-64 | tag-compare-aarch64) tag_compare "$1" ;;
   summary)
-    case "${2:-}" in
-      workspace | long-run | campaigns | search | search-nightly | isa-x86-64 | isa-aarch64 | fuzz | fuzz-smoke | miri | asan | qemu | sweep | rc11 | verus | quint) report "$2" ;;
-      genmc) report genmc "${3:?usage: rust-lane.sh summary genmc PROFILE}" ;;
-      kani) report kani "${3:?usage: rust-lane.sh summary kani PROFILE}" ;;
-      tlc) report tlc "${3:?usage: rust-lane.sh summary tlc PROFILE}" ;;
+    for RECORD in "${SUMMARY_RECORD[@]}" ''; do
+      [ "${RECORD%%:*}" != "${2:-}" ] || break
+    done
+    RECORD=${RECORD#*:}
+    case "${RECORD:+$2}" in
+      genmc | kani | tlc) report "$2" "${3:?usage: rust-lane.sh summary $2 PROFILE}" ;;
       loom) report loom "${3:?usage: rust-lane.sh summary loom MODULE}" ;;
-      *) echo "usage: rust-lane.sh summary workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|fuzz|fuzz-smoke|miri|asan|qemu|sweep|rc11|verus|quint|genmc PROFILE|kani PROFILE|tlc PROFILE|loom MODULE" >&2; exit 2 ;;
+      '') echo "usage: rust-lane.sh summary workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|fuzz|fuzz-smoke|miri|asan|qemu|sweep|rc11|verus|quint|genmc PROFILE|kani PROFILE|tlc PROFILE|loom MODULE" >&2; exit 2 ;;
+      *) report "$2" ;;
     esac ;;
   *)
     echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2

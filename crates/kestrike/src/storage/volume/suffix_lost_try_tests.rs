@@ -156,6 +156,7 @@ fn step_behind_a_commit(applied: Applied, hold: bool) -> Stepped {
         bounds,
         lost,
     )
+    .0
     .unwrap();
     assert!(opened, "{applied:?}: premise: the log opened");
     match applied {
@@ -304,6 +305,7 @@ fn an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the
         bounds,
         &mut lost,
     )
+    .0
     .unwrap();
     drop(busy);
     let placement = LostTries {
@@ -325,6 +327,7 @@ fn an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the
         bounds,
         &mut lost,
     )
+    .0
     .unwrap();
     drop(held.borrow_mut().take());
     let write = LostTries {
@@ -353,6 +356,7 @@ fn an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the
         bounds,
         &mut lost,
     )
+    .0
     .unwrap();
     assert_eq!(
         (opened, lost, commits() - before),
@@ -388,6 +392,7 @@ fn a_step_and_an_open_count_nothing_over_a_free_or_a_poisoned_capture_mutex() {
         bounds,
         &mut lost,
     )
+    .0
     .unwrap();
     append(&storage, 1);
     let (stepped, due) = suffix_step(
@@ -432,7 +437,8 @@ fn a_step_and_an_open_count_nothing_over_a_free_or_a_poisoned_capture_mutex() {
         (&unplaced, &[]),
         bounds,
         &mut lost,
-    );
+    )
+    .0;
     assert!(matches!(opened, Ok((_, false))), "{opened:?}");
     assert_eq!(
         lost,

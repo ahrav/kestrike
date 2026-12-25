@@ -25,7 +25,7 @@ pub(super) fn named(pair: Pair) -> (String, String) {
 /// One extended Report: its bytes as the device wrote them, with the generation in bytes 0 to 3 and the
 /// persist-through-power-loss state in byte 9, and the registrants they list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Table {
+pub(in super::super) struct Table {
     pub(super) raw: Vec<u8>,
     pub(super) registrants: Vec<Registrant>,
     rtype: ReservationType,
@@ -37,7 +37,7 @@ impl Table {
     /// # Errors
     ///
     /// The refusal of the Report's parse.
-    pub(super) fn parse(
+    pub(in super::super) fn parse(
         raw: &[u8],
         limits: ReservationLimits,
         own: Pair,
@@ -101,7 +101,7 @@ impl Table {
 
     /// The gate value for `own` where the Report shows `own` as the one holder, its host ID on one row and every
     /// other registrant holding nothing: the check that opens a side's medium.
-    pub(super) fn fenced(&self, own: Pair, bounds: &Bounds) -> Option<Fenced> {
+    pub(in super::super) fn fenced(&self, own: Pair, bounds: &Bounds) -> Option<Fenced> {
         Fenced::restarted(&self.report(), own, &self.others(own), bounds).ok()
     }
 
@@ -121,6 +121,23 @@ impl Table {
         crate::storage::LineagePreempt::resolve(&self.report(), &listed, &admitted, own, bounds)
             .map(ReservationCommand::PreemptLineage)
             .map_err(|refusal| format!("the preempt of the holder's key refused: {refusal:?}"))
+    }
+
+    /// The preempt of `own`'s key by `own`, resolved from this Report, which shows `own` as the one holder with
+    /// its host identifier on one row: the Preempt-and-Abort that names the own key as both of its keys, the
+    /// command the host's fencer sends at a same-host restart. The own key's form sends it as its fence.
+    ///
+    /// # Errors
+    ///
+    /// In words, where the Report shows another table.
+    pub(super) fn own_fence(
+        &self,
+        own: Pair,
+        bounds: &Bounds,
+    ) -> Result<ReservationCommand, String> {
+        crate::storage::SelfPreempt::from_report(&self.report(), bounds, own)
+            .map(ReservationCommand::PreemptAndAbort)
+            .ok_or_else(|| "the Report does not admit the preempt of the own key".to_owned())
     }
 }
 
@@ -247,5 +264,25 @@ impl<'p> Steps<'p> {
             Classification::Success => Ok(()),
             _ => Err(format!("{command:?} ended {status:?}")),
         }
+    }
+
+    /// Submits `command` under the side's next ordinal and polls nothing: the table may hold the side's writes,
+    /// and the caller's polls take the command's terminal beside theirs. The own key's form sends its fence
+    /// through this, since [`ended`](Self::ended) runs a command only on a table that holds no other and reads
+    /// another command's terminal as the step's failure.
+    ///
+    /// # Errors
+    ///
+    /// In words, the table's refusal, with nothing submitted.
+    pub(super) fn send<D: Disk>(
+        &mut self,
+        table: &mut CommandTable<'_, D>,
+        command: ReservationCommand,
+    ) -> Result<CommandToken, String> {
+        let ordinal = self.ordinal;
+        self.ordinal += 1;
+        table
+            .submit_reservation(command, ordinal)
+            .map_err(|refusal| format!("{command:?} was refused: {refusal:?}"))
     }
 }

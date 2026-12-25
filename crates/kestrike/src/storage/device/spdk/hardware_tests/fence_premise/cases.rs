@@ -13,6 +13,10 @@
 //! A bring-up that fails starts no trial: an attach that failed and kept its controller parks, a driver that had
 //! attached goes through the shared proven stop, and the side then ends its record with no trial and fails.
 //! `restart_form` holds the restart's form.
+//! `own_key` holds the own key's form.
+//! Both of those attach under the pair of the local record, which each takes at its start through
+//! [`recorded_pair`] and from nowhere else: a record that the owner lock's restart admission does not pair with
+//! the host's present mappings ends the case there, ahead of its side's record and of any attach.
 
 use std::time::{Duration, Instant};
 
@@ -30,13 +34,16 @@ use super::session::{Inputs, Side, holding, limits, pair, settle};
 use super::stamp::Form;
 use crate::bind::{Host, OwnerLock};
 use crate::failover::evidence::Pair;
+use crate::failover::restart::LocalSource;
 use crate::native::{ArenaRegistration, DmaPolicy, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, Disk, EngineBudget, ReservationLimits};
 
+mod own_key;
 mod restart_form;
 
-pub(super) use restart_form::{ended, restart, tapped};
+pub(super) use own_key::own_key;
+pub(super) use restart_form::{ended, last_stop, restart, tapped};
 
 /// The stamped writes a writer keeps in flight, where its region and its attach grant as many.
 const DEPTH: u32 = 64;
@@ -77,6 +84,33 @@ fn open<'p>(
     let lines = standard_output().expect("the side duplicates descriptor 1 ahead of its attach");
     let lines = Box::new(lines);
     Side::open((form, name), inputs(), steps, (&boot, pairs), lines)
+}
+
+/// The pair a case attaches under where it attaches under the recorded pair: the pair of the local record that
+/// a production attach wrote, taken only from the authority that the owner lock's restart admission gives for
+/// that record. The admission holds the record, under the same `lock`, against the instance and boot `host`
+/// shows and against the locked mappings file, and neither connects nor runs a restart. The own key's case and
+/// the restart's case each call this once, at their start, ahead of their side's record and of their bring-up,
+/// and attach under no other pair: the restart's earlier incarnations attach under the pair their side holds.
+///
+/// # Errors
+///
+/// In words, with nothing attached: a local record that does not read; a mappings file that does not read; and
+/// a record the admission refuses, since the host shows no instance and boot, the file names another instance
+/// or boot, the record names another instance, or the file holds no device entry of the record's volume.
+pub(super) fn recorded_pair(lock: &OwnerLock, host: &Host) -> Result<Pair, String> {
+    let record = lock.local().map_err(|unread| {
+        format!("the local record does not read: {unread:?}; nothing is attached")
+    })?;
+    match lock.restart_authority(host, record) {
+        Ok(Ok(authority)) => Ok(authority.pair()),
+        Ok(Err(refused)) => Err(format!(
+            "the host's mappings do not admit the local record: {refused:?}; nothing is attached"
+        )),
+        Err(unread) => Err(format!(
+            "the owner lock's mappings file does not read: {unread:?}; nothing is attached"
+        )),
+    }
 }
 
 /// A writer's driver under `own`, in a table as deep as the attach grants up to [`DEPTH`] writes beside the
@@ -152,6 +186,11 @@ pub(super) fn tabled<'a, 'l, N: Native>(
 /// containment that returned.
 pub(super) fn finish(env: Environment, watchdog: Watchdog, guard: AbortOnUnwind, clean: bool) {
     let finished = env.finish(&watchdog);
+    // A refused finish may have read no clock: the disarm latches a deadline that passed unlatched, so the
+    // drop below waits for its containment.
+    if finished.is_err() {
+        let _ = watchdog.disarm();
+    }
     drop(watchdog);
     finished.unwrap();
     drop(guard);
@@ -289,8 +328,8 @@ pub(super) fn issuer() {
 
 /// Says the line a side's record refused on standard error, behind the case's proven stop or ahead of its park
 /// where the restart form's stop stayed unproven, through the stop's bounded writer: the line is given up
-/// where standard error refuses it too or does not take it within the bound of a line. The holder's and the
-/// issuer's case say it under their stop's watchdog, whose deadline a line with no bound could outlast, and a
+/// where standard error refuses it too or does not take it within the bound of a line. At its end a case says
+/// it under the watchdog its finish runs under, whose deadline a line with no bound could outlast, and a
 /// line with no bound ahead of a park could hold the case from it. Behind an earlier diagnostic of the thread
 /// that standard error did not take, the writer's latch stands and the line is not written at all.
 pub(super) fn say_refused(refused: Option<String>) {

@@ -652,6 +652,12 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.requests.fetch(id).map(|fetch| fetch.wire())
     }
 
+    /// `admitted` returns `Fetch::admitted` when `id` names a live GET, and zero when `id` names a retired request or a PUT.
+    #[cfg(test)]
+    pub(super) fn admitted(&self, id: RequestId) -> u32 {
+        self.requests.fetch(id).map_or(0, |fetch| fetch.admitted())
+    }
+
     /// RESULT frames this client's uploads have accepted.
     #[cfg(test)]
     pub(super) fn put_results(&self) -> u64 {

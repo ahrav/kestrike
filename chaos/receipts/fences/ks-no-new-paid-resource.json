@@ -4,9 +4,9 @@
   "fence": "ks-no-new-paid-resource",
   "identity": {
     "command": "bash scripts/tool.sh chaos-reach-probe identity",
-    "output": "unix user tsw; aws role <role>; github app installation (ahrav/kestrike)"
+    "output": "unix user <user>; aws role <role>; github app installation on one repository, reduced: it may not write workflow files"
   },
-  "output": "aws: [ERROR]: An error occurred (UnauthorizedOperation) when calling the CreateVolume operation: You are not authorized to perform this operation. User: arn:aws:sts::<account>:assumed-role/<role>/<instance> is not authorized to perform: ec2:CreateVolume on resource: arn:aws:ec2:us-west-2:<account>:volume/* because no identity-based policy allows the ec2:CreateVolume action. Go to https://us-west-2.console.aws.amazon.com/iam/home?region=us-west-2#/authorization-details/ekwefcmesbdd1jtdiozyzg4q1 for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: ekwefcmesbdd1jtdiozyzg4q1. Encoded authorization failure message: <cut>\naws exit 254\n",
-  "ran": "2026-12-17T20:51:39Z",
+  "output": "aws: [ERROR]: An error occurred (UnauthorizedOperation) when calling the CreateVolume operation: You are not authorized to perform this operation. User: arn:aws:sts::<account>:assumed-role/<role>/<instance> is not authorized to perform: ec2:CreateVolume on resource: arn:aws:ec2:us-west-2:<account>:volume/* because no identity-based policy allows the ec2:CreateVolume action. Go to https://us-west-2.console.aws.amazon.com/iam/home?region=us-west-2#/authorization-details/7hj417o5w9djzi1pd3rqbpjsx for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: 7hj417o5w9djzi1pd3rqbpjsx. Encoded authorization failure message: <cut>\naws exit 254\n",
+  "ran": "2026-12-25T01:07:04Z",
   "refused": true
 }

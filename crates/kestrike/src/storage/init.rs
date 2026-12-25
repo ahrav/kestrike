@@ -623,6 +623,7 @@ pub(crate) fn initialize<P: Platform>(
         image,
         deadline_bound: std::sync::atomic::AtomicU32::new(u32::MAX),
         warm_hold: std::sync::atomic::AtomicBool::new(false),
+        failed_writes: super::failed_writes::FailedWrites::new(),
     };
     let index = index.zip(index_image).map(|(geometry, image)| IndexOwner {
         mapping: Mapping::empty(Region::Index),

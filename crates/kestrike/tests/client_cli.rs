@@ -32,6 +32,90 @@ mod scratch;
 )]
 mod local_fs;
 
+#[path = "support/file_size_limit.rs"]
+mod file_size_limit;
+
+use file_size_limit::capped;
+
+#[path = "support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
+
+#[test]
+fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_every_step() {
+    use kestrike::failover::rollout::Family;
+    let formats = [
+        version::reads(Family::Mappings),
+        version::both(Family::Frame),
+    ];
+    for words in [
+        &["--version"][..],
+        &["-V"],
+        &["version"],
+        &["version", "--bogus"],
+        &["serve", "--state", "--version"],
+        &["check", "--state", "/nonexistent", "-V"],
+        &["bogus", "--version"],
+        &["stop", "-V", "--", "true"],
+    ] {
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        version::assert_answer("kestrike-client", &formats, &client(&args), &args);
+    }
+    for words in [&["check", "version"][..], &["--Version"], &["-v"]] {
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let refused = client(&args);
+        assert_eq!(refused.status.code(), Some(2), "{words:?}");
+        assert!(refused.stdout.is_empty(), "{words:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("usage: kestrike-client serve|start-fail"),
+            "{words:?}: {stderr}"
+        );
+        assert!(
+            stderr.contains("\n       kestrike-client --version\n"),
+            "{words:?}: {stderr}"
+        );
+        assert!(
+            stderr.ends_with(
+                "; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command\n"
+            ),
+            "{words:?}: {stderr}"
+        );
+    }
+    // `stop` passes `--version` and `-V` after `--` to the child command and evaluates the records after the child exits.
+    let root = scratch("version");
+    let (dir, marker) = (root.join("state"), root.join("ran"));
+    fs::create_dir(&dir).unwrap();
+    mode(&dir, 0o700);
+    for asked in ["--version", "-V"] {
+        let stopped = client(&[
+            "stop".as_ref(),
+            "--state".as_ref(),
+            dir.as_os_str(),
+            "--".as_ref(),
+            "sh".as_ref(),
+            "-c".as_ref(),
+            "echo \"$2\" > \"$1\"".as_ref(),
+            "sh".as_ref(),
+            marker.as_os_str(),
+            asked.as_ref(),
+        ]);
+        let stderr = String::from_utf8_lossy(&stopped.stderr);
+        assert_eq!(stopped.status.code(), Some(1), "{asked}: {stderr}");
+        assert!(stopped.stdout.is_empty(), "{asked}");
+        assert!(
+            stderr.contains("no whole ready record stood ahead"),
+            "{asked}: {stderr}"
+        );
+        assert_eq!(fs::read_to_string(&marker).unwrap(), format!("{asked}\n"));
+        fs::remove_file(&marker).unwrap();
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A fresh 0700 directory under a private parent of this user's home: the
 /// program admits a state directory and a mappings' directory only where
 /// no other user can write them or a directory above them, which a shared
@@ -43,6 +127,10 @@ fn scratch(name: &str) -> PathBuf {
     kestrike::bind::prepare_state_dir(&base, user()).unwrap();
     scratch::own_dir(&base, name, 0o700)
 }
+
+const A: &str = "0f8fad5b-d9cb-469f-a165-70867728950a";
+const B: &str = "0f8fad5b-d9cb-469f-a165-70867728950b";
+const C: &str = "0f8fad5b-d9cb-469f-a165-70867728950c";
 
 /// This process's user.
 fn user() -> u32 {
@@ -160,13 +248,21 @@ fn until(what: &str, met: impl Fn() -> bool) {
     panic!("{what}");
 }
 
-/// The words of `step` for the client `state` addresses, with `mappings` and one routed peer.
+/// The words of `step` for the client `state` addresses, with `mappings`, one routed peer and the client's identity under [`key_file`].
 fn start<'a>(step: &'a str, state: &'a Path, mappings: &'a Path) -> Vec<&'a OsStr> {
     let words = [
         "--peer",
         "10.0.2.7:9000",
         "--shard",
         "7",
+        "--principal",
+        "3089",
+        "--endpoint",
+        "14745601",
+        "--slots",
+        "2",
+        "--idle-sleep-us",
+        "0",
         "--pool",
         "packet-receive:1024x16384",
         "--pool",
@@ -202,10 +298,22 @@ fn start<'a>(step: &'a str, state: &'a Path, mappings: &'a Path) -> Vec<&'a OsSt
         state.as_os_str(),
         "--mappings".as_ref(),
         mappings.as_os_str(),
+        "--key-file".as_ref(),
+        key_file().as_os_str(),
     ];
     head.into_iter()
         .chain(words.into_iter().map(OsStr::new))
         .collect()
+}
+
+/// The key file every start of these cases names: the one line of principal 3089, at mode 0600, in a directory of this target's own.
+fn key_file() -> &'static Path {
+    static KEY_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    KEY_FILE.get_or_init(|| {
+        let path = scratch("credential").join("principal.key");
+        written(&path, &format!("3089={}\n", "6b".repeat(32)));
+        path
+    })
 }
 
 /// The free hugepages of each page size as an end record holds them, read
@@ -317,11 +425,15 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 #[test]
 fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let dir = scratch("refused");
-    fs::write(dir.join("ready"), "format=1\nword=serve\nrun=a\n").unwrap();
+    fs::write(
+        dir.join("ready"),
+        "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\n",
+    )
+    .unwrap();
     let ten = "2048kB:10";
     end_record(
         &dir.join("end"),
-        ("serve", "a"),
+        ("serve", A),
         [ten, "2048kB:6", ten],
         "none",
         true,
@@ -346,6 +458,135 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
             "--fast".as_ref(),
         ],
     ];
+    // A request word without one of its words, with a word of another step, with a value outside its range, with fewer gets than threads or with a state directory that is no absolute path, and a `check requests` without its seed or with a count of threads or of gets the threaded word refuses.
+    let requests: [&[&str]; 14] = [
+        &["fill", "--limit-ms", "1000"],
+        &["fill", "--seed", "7", "--limit-ms", "0"],
+        &["miss", "--seed", "7", "--limit-ms", "1000", "--cycle", "1"],
+        &[
+            "put",
+            "--seed",
+            "7",
+            "--cycle",
+            "1",
+            "--place",
+            "155",
+            "--limit-ms",
+            "1000",
+        ],
+        &[
+            "concurrent-gets",
+            "--seed",
+            "7",
+            "--threads",
+            "9",
+            "--gets",
+            "100",
+            "--limit-ms",
+            "1000",
+        ],
+        &[
+            "loaded-stop",
+            "--seed",
+            "7",
+            "--gets",
+            "8",
+            "--limit-ms",
+            "1000",
+        ],
+        &["status", "--seed", "7"],
+        &[
+            "check",
+            "requests",
+            "--cycle",
+            "1",
+            "--threads",
+            "4",
+            "--gets",
+            "100",
+        ],
+        &[
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "1",
+            "--threads",
+            "4",
+        ],
+        &[
+            "concurrent-gets",
+            "--seed",
+            "7",
+            "--threads",
+            "4",
+            "--gets",
+            "3",
+            "--limit-ms",
+            "1000",
+        ],
+        &[
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "1",
+            "--threads",
+            "0",
+            "--gets",
+            "100",
+        ],
+        &[
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "1",
+            "--threads",
+            "9",
+            "--gets",
+            "100",
+        ],
+        &[
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "1",
+            "--threads",
+            "4",
+            "--gets",
+            "0",
+        ],
+        &[
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "1",
+            "--threads",
+            "4",
+            "--gets",
+            "3",
+        ],
+    ];
+    for words in requests {
+        let step = words.iter().take_while(|word| !word.starts_with("--"));
+        let mut line: Vec<&OsStr> = step.map(OsStr::new).collect();
+        let rest = words[line.len()..].iter().map(OsStr::new);
+        line.extend(["--state".as_ref(), state].into_iter().chain(rest));
+        lines.push(line);
+    }
+    lines.push(vec![
+        "status".as_ref(),
+        "--state".as_ref(),
+        "state".as_ref(),
+    ]);
     let mut without_page = good.clone();
     let at = good.iter().position(|word| *word == "--page").unwrap();
     without_page.drain(at..at + 2);
@@ -442,7 +683,7 @@ fn check_prints_one_result_line_and_exits_zero() {
     // A page size of 1 kB, which no host has, ahead of the host's own.
     let other = format!("1kB:1,{host}");
     let other = other.trim_end_matches(',');
-    let served = ("serve", "a");
+    let served = ("serve", A);
     end_record(&end, served, [other, other, other], "none", false);
     assert_eq!(check(), result(false, "\"check:unequal\""));
     // The child reads the host's count itself, and another process of the
@@ -465,6 +706,216 @@ fn check_prints_one_result_line_and_exits_zero() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn check_names_the_start_it_judges_on_the_error_stream() {
+    let root = scratch("check-cause");
+    let dir = root.join("state");
+    fs::create_dir(&dir).unwrap();
+    mode(&dir, 0o700);
+    let (ready, end) = (dir.join("ready"), dir.join("end"));
+    let check_of = |state: &Path| {
+        let output = client(&["check".as_ref(), "--state".as_ref(), state.as_os_str()]);
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{said}");
+        (String::from_utf8(output.stdout).unwrap(), said)
+    };
+    let none = "no end record and no ready record stand";
+    let Some(host) = host_count() else {
+        let (line, said) = check_of(&dir);
+        assert_eq!(line, result(false, "\"check:count\""));
+        let unread = "the host's free hugepages under /sys/kernel/mm/hugepages could not be read";
+        assert_eq!(
+            said,
+            format!("kestrike-client: check:count: {unread}; {none}\n")
+        );
+        let _ = fs::remove_dir_all(&root);
+        return;
+    };
+    let (line, said) = check_of(&dir);
+    assert_eq!(line, result(false, "\"check:record\""));
+    assert_eq!(said, format!("kestrike-client: check:record: {none}\n"));
+    alone(|| {
+        let _running = kestrike::bind::OwnerLock::acquire(&dir).unwrap();
+        let (line, said) = check_of(&dir);
+        assert_eq!(line, result(false, "\"check:running\""));
+        let holder = "kestrike-client: check:running: --state: another holder has the lock: a start of this client has not exited, or another check runs; no record was read\n";
+        assert_eq!(said, holder);
+    });
+    let came_up = "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\nfirst=2048kB:10\nsecond=2048kB:6\nstart_us=1500\nus.Arena=700\nus.Burst=40\n";
+    written(&ready, came_up);
+    let (line, said) = check_of(&dir);
+    assert_eq!(line, result(false, "\"check:record\""));
+    let killed = "kestrike-client: check:record: no end record stands, and the ready record names run=0f8fad5b-d9cb-469f-a165-70867728950a\n";
+    assert_eq!(said, killed);
+    let other = format!("1kB:1,{host}");
+    let other = other.trim_end_matches(',');
+    end_record(&end, ("serve", A), [other, other, other], "none", false);
+    let (line, said) = check_of(&dir);
+    assert_eq!(line, result(false, "\"check:unequal\""));
+    let judged = "kestrike-client: check:unequal: the end record names run=0f8fad5b-d9cb-469f-a165-70867728950a word=serve ok=false (";
+    let counts = format!(", and the record holds first={other}\n");
+    assert!(
+        said.starts_with(judged) && said.ends_with(&counts),
+        "{said}"
+    );
+    assert!(said.contains("): the host's count reads "), "{said}");
+    // If the host's free hugepage count changes between `host_count()` and the child's read, `check` reports `check:unequal`.
+    let moved = result(false, "\"check:unequal\"");
+    let second = lowered(&host).unwrap_or_else(|| host.clone());
+    end_record(
+        &end,
+        ("serve", B),
+        [&host, &second, &host],
+        "PortStop",
+        false,
+    );
+    let (line, said) = check_of(&dir);
+    let release = "kestrike-client: check:release: the end record names run=0f8fad5b-d9cb-469f-a165-70867728950b word=serve ok=false (the release held): the release held at PortStop\n";
+    match line == result(false, "\"check:release\"") {
+        true => assert_eq!(said, release),
+        false => assert_eq!(line, moved, "{said}"),
+    }
+    // A start refused before it takes its locks preserves the end record, so `check` names `run=0f8fad5b-d9cb-469f-a165-70867728950c` on stderr.
+    let met = second != host;
+    end_record(&end, ("serve", C), [&host, &second, &host], "none", met);
+    let stood = files(&dir);
+    let unbound = root.join("unbound/mappings");
+    let refused = client(&start("serve", &dir, &unbound));
+    let unsaid = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{unsaid}");
+    assert!(
+        refused.stdout.is_empty() && !unsaid.contains("run="),
+        "{unsaid}"
+    );
+    assert_eq!(files(&dir), stood, "the refused start left the records");
+    let (line, said) = check_of(&dir);
+    let earlier = match met {
+        true => format!(
+            "kestrike-client: check: ok: the end record names run=0f8fad5b-d9cb-469f-a165-70867728950c word=serve ok=true: the host's count, {host}, equals its first count\n"
+        ),
+        false => format!(
+            "kestrike-client: check:start: the end record names run=0f8fad5b-d9cb-469f-a165-70867728950c word=serve ok=false (a count is unread): a count is unread, with the host's count, {host}, as its third count\n"
+        ),
+    };
+    let expected = match met {
+        true => result(true, "null"),
+        false => result(false, "\"check:start\""),
+    };
+    match line == expected {
+        true => assert_eq!(said, earlier),
+        false => assert_eq!(line, moved, "{said}"),
+    }
+    assert!(
+        said.contains(
+            ": the end record names run=0f8fad5b-d9cb-469f-a165-70867728950c word=serve "
+        ),
+        "{said}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_line_on_the_error_stream_goes_out_in_one_write() {
+    let root = scratch("one-write");
+    let absent = root.join("absent");
+    let (ours, theirs) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    let mut check = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+    check
+        .env_clear()
+        .args(["check".as_ref(), "--state".as_ref(), absent.as_os_str()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::os::fd::OwnedFd::from(theirs));
+    let output = ran(&mut check);
+    drop(check);
+    assert_eq!(output.status.code(), Some(0));
+    ours.set_nonblocking(true).unwrap();
+    let mut taken = [0_u8; 4096];
+    let first = ours.recv(&mut taken).unwrap();
+    let line = format!(
+        "kestrike-client: check:state: --state: {absent:?} names no entry; no record was read\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&taken[..first]), line);
+    let second = ours.recv(&mut taken);
+    let more = second.as_ref().is_ok_and(|bytes| *bytes > 0);
+    assert!(!more, "a second write: {second:?}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_refused_state_directory_names_the_check_its_path_failed() {
+    let root = scratch("state-slips");
+    let [shared, bound, locked] = ["shared", "bound", "locked"].map(|name| root.join(name));
+    for made in [&shared, &bound, &locked] {
+        fs::create_dir(made).unwrap();
+        mode(made, 0o700);
+    }
+    mode(&shared, 0o707);
+    let (absent, looped) = (root.join("absent"), root.join("looped"));
+    std::os::unix::fs::symlink(&looped, &looped).unwrap();
+    let linked = Path::new("/proc/self/cwd");
+    let mut slips = vec![
+        (absent.clone(), format!("{absent:?} names no entry")),
+        (
+            shared.clone(),
+            format!(
+                "{shared:?} is to be writable by root and this user alone: its mode reads 0707"
+            ),
+        ),
+        (
+            looped.clone(),
+            format!(
+                "{looped:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows"
+            ),
+        ),
+        (
+            linked.to_owned(),
+            format!(
+                "{linked:?} is an entry of a proc file system, which names another directory to another process"
+            ),
+        ),
+    ];
+    let sysfs = Path::new("/sys/kernel");
+    if sysfs.is_dir() {
+        let local = "is to stand on a local file system type: its file system's type reads";
+        slips.push((sysfs.to_owned(), format!("{sysfs:?} {local} 0x62656572")));
+    }
+    for (state, slip) in &slips {
+        let checked = client(&["check".as_ref(), "--state".as_ref(), state.as_os_str()]);
+        let said = String::from_utf8_lossy(&checked.stderr);
+        assert_eq!(checked.status.code(), Some(0), "{said}");
+        let line = String::from_utf8_lossy(&checked.stdout);
+        assert_eq!(line, result(false, "\"check:state\""), "{said}");
+        let unread = format!("kestrike-client: check:state: --state: {slip}; no record was read\n");
+        assert_eq!(said, unread);
+        let stop: [&OsStr; 5] = [
+            "stop".as_ref(),
+            "--state".as_ref(),
+            state.as_os_str(),
+            "--".as_ref(),
+            "true".as_ref(),
+        ];
+        let stopped = client(&stop);
+        let said = String::from_utf8_lossy(&stopped.stderr);
+        assert_eq!(stopped.status.code(), Some(1), "{said}");
+        assert_eq!(said, format!("kestrike-client: --state: {slip}\n"));
+    }
+    let mappings = bound.join("mappings");
+    for (state, slip) in &slips[..3] {
+        refused("serve", state, &mappings, &format!("--state: {slip}\n"));
+    }
+    fs::create_dir(locked.join("bind.lock")).unwrap();
+    let checked = client(&["check".as_ref(), "--state".as_ref(), locked.as_os_str()]);
+    let said = String::from_utf8_lossy(&checked.stderr);
+    assert_eq!(checked.stdout, result(false, "\"check:state\"").as_bytes());
+    let lock = "kestrike-client: check:state: --state: taking the lock `bind.lock`: ";
+    assert!(said.starts_with(lock), "{said}");
+    let lock = "kestrike-client: the state directory: taking the lock `bind.lock`: ";
+    refused("serve", &locked, &mappings, lock);
+    mode(&shared, 0o700);
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A `bind.lock` entry that is a second name of the state directory's `end` record, left at mode 0666, is no
 /// lock file: `check` answers `check:state`, with the refusal on the error stream, and the record keeps its
 /// mode and both its names, so the step sets no record another user could have written to a mode it then
@@ -478,7 +929,7 @@ fn check_refuses_a_lock_file_that_is_a_second_name_of_the_end_record_and_leaves_
     mode(&dir, 0o700);
     let (end, lock) = (dir.join("end"), dir.join("bind.lock"));
     let counts = ["2048kB:10", "2048kB:6", "2048kB:10"];
-    end_record(&end, ("serve", "a"), counts, "none", true);
+    end_record(&end, ("serve", A), counts, "none", true);
     mode(&end, 0o666);
     let check = || {
         let output = client(&["check".as_ref(), "--state".as_ref(), dir.as_os_str()]);
@@ -562,7 +1013,7 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
         )
     };
     let is_ready = |run: &str| written(&ready, &whole(run));
-    plant("a");
+    plant(A);
     // No ready record: the unit is still coming up and its stop reaches it, and the end record the words leave is bound to no start.
     let unbound = |what: &str| {
         let (status, said) = stop(&ended);
@@ -577,24 +1028,35 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     unbound("no ready record");
     // A ready record the program cannot have written names no run either: each row changes the whole record in one place, or stands in its place.
     let other = |from: &str, to: &str| {
-        let changed = whole("a").replacen(from, to, 1);
-        assert_ne!(changed, whole("a"), "{from}");
+        let changed = whole(A).replacen(from, to, 1);
+        assert_ne!(changed, whole(A), "{from}");
         changed
     };
     for unmade in [
         other("format=1", "format=2"),
-        whole("a") + "run=a\n",
-        other("run=a\n", ""),
-        other("run=a\n", "run=\n"),
+        whole(A) + "run=0f8fad5b-d9cb-469f-a165-70867728950a\n",
+        other("run=0f8fad5b-d9cb-469f-a165-70867728950a\n", ""),
+        other("run=0f8fad5b-d9cb-469f-a165-70867728950a\n", "run=\n"),
+        other("run=0f8fad5b-d9cb-469f-a165-70867728950a\n", "run=a\n"),
+        other(
+            "run=0f8fad5b-d9cb-469f-a165-70867728950a",
+            "run=0F8FAD5B-D9CB-469F-A165-70867728950A",
+        ),
         // Cut behind its run.
-        "format=1\nword=serve\nrun=a\n".to_owned(),
+        "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\n".to_owned(),
         // Cut inside the digits of `start_us`, and behind them: each ends without the writer's line feed.
-        format!("format=1\nword=serve\nrun=a\nfirst={ten}\nsecond={six}\nstart_us=15"),
-        format!("format=1\nword=serve\nrun=a\nfirst={ten}\nsecond={six}\nstart_us=1500"),
+        format!(
+            "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\nfirst={ten}\nsecond={six}\nstart_us=15"
+        ),
+        format!(
+            "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\nfirst={ten}\nsecond={six}\nstart_us=1500"
+        ),
         // The whole record without its last line feed.
-        whole("a").strip_suffix('\n').unwrap().to_owned(),
+        whole(A).strip_suffix('\n').unwrap().to_owned(),
         // Cut at the end of a pair ahead of its last: behind `start_us` with its line feed, and behind a stage's time ahead of the last stage's.
-        format!("format=1\nword=serve\nrun=a\nfirst={ten}\nsecond={six}\nstart_us=1500\n"),
+        format!(
+            "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\nfirst={ten}\nsecond={six}\nstart_us=1500\n"
+        ),
         other("us.Burst=40\n", ""),
         other("word=serve", "word=start-fail"),
         other(&format!("first={ten}\n"), ""),
@@ -607,13 +1069,13 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
         written(&ready, &unmade);
         unbound(&unmade);
     }
-    is_ready("a");
+    is_ready(A);
     mode(&ready, 0o602);
     unbound("a ready record another user can write");
     mode(&ready, 0o600);
     assert_eq!(stop(&ended).0, Some(0));
     // An end record stands: the words run all the same, and the step ends at 1.
-    plant("b");
+    plant(B);
     let (status, said) = stop(&ended);
     assert_eq!(status, Some(1), "an end record stood ahead of the words");
     assert!(said.contains("an end record stood ahead"), "{said}");
@@ -623,9 +1085,10 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     // The ready record names run `a`; the words leave the end record of run `b`.
     let (status, said) = stop(&ended);
     assert_eq!(status, Some(1), "another start's end record");
-    assert!(said.contains("another start's"), "{said}");
+    let other = "the end record is another start's than the one that was up: it names run=0f8fad5b-d9cb-469f-a165-70867728950b, and the ready record named run=0f8fad5b-d9cb-469f-a165-70867728950a";
+    assert!(said.contains(other), "{said}");
     fs::remove_file(&end).unwrap();
-    plant("a");
+    plant(A);
     // Words that leave the same end record and end at 1.
     let failing = "cp \"$1\" \"$2\"; exit 1";
     let failed: [&OsStr; 5] = [
@@ -642,23 +1105,93 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     let absent = root.join("no-such-program");
     let cannot = stop(&[absent.as_os_str()]).0;
     assert_eq!(cannot, Some(1), "the words cannot run");
-    let nothing = stop(&["true".as_ref()]).0;
+    let (nothing, said) = stop(&["true".as_ref()]);
     assert_eq!(nothing, Some(1), "no end record behind the words");
-    for (word, counts, held, ok) in [
-        ("start-fail", good, "none", true),
-        ("serve", good, "PortStop", false),
-        ("serve", [ten, six, nine], "none", false),
-        ("serve", [ten, ten, ten], "none", false),
-        ("serve", ["unread", six, ten], "none", false),
-        ("serve", [ten, "unasked", ten], "none", false),
+    let none = "the state directory holds no whole end record: none stands";
+    assert!(said.contains(none), "{said}");
+    let freed = "the end record reads no stop that freed: ";
+    let zero = "2048kB:0,1048576kB:0";
+    let level = "the first less the environment's share";
+    for (word, counts, held, ok, fact) in [
+        (
+            "start-fail",
+            good,
+            "none",
+            true,
+            format!(
+                "{freed}it is the record of a start-fail: END format=1 word=start-fail run=0f8fad5b-d9cb-469f-a165-70867728950a "
+            ),
+        ),
+        (
+            "serve",
+            good,
+            "PortStop",
+            false,
+            format!(
+                "kestrike-client: {freed}the release held: END format=1 word=serve run=0f8fad5b-d9cb-469f-a165-70867728950a ready=true failed=none held=PortStop page=2048kB backing=1 first={ten} arena={nine} environment={nine} share={zero} second={six} third={ten} stayed={zero} ok=false\n"
+            ),
+        ),
+        (
+            "serve",
+            [ten, six, nine],
+            "none",
+            false,
+            format!("{freed}the third count is lower than {level}: END format=1 "),
+        ),
+        (
+            "serve",
+            [ten, ten, ten],
+            "none",
+            false,
+            format!("{freed}the second count is not lower than {level}: END format=1 "),
+        ),
+        (
+            "serve",
+            ["unread", six, ten],
+            "none",
+            false,
+            format!("{freed}a count is unread: END format=1 "),
+        ),
+        (
+            "serve",
+            [ten, "unasked", ten],
+            "none",
+            false,
+            format!("{freed}a count is unread: END format=1 "),
+        ),
         // A verdict the record's own counts do not give.
-        ("serve", [ten, six, nine], "none", true),
+        (
+            "serve",
+            [ten, six, nine],
+            "none",
+            true,
+            format!(
+                "no whole end record: the end record holds ok=true, where its other pairs give: the third count is lower than {level}"
+            ),
+        ),
     ] {
-        end_record(&planted, (word, "a"), counts, held, ok);
-        assert_eq!(stop(&ended).0, Some(1), "{word} {counts:?} {held}");
+        end_record(&planted, (word, A), counts, held, ok);
+        let (status, said) = stop(&ended);
+        assert_eq!(status, Some(1), "{word} {counts:?} {held}");
+        assert!(said.contains(&fact), "{word} {counts:?} {held}: {said}");
+        assert!(!said.contains("End {"), "{word} {counts:?} {held}: {said}");
         fs::remove_file(&end).unwrap();
     }
-    plant("a");
+    let sizes: String = (3..153).map(|size| format!("{size}kB:0,")).collect();
+    let many = [ten, six, ten].map(|count| format!("{sizes}{count}"));
+    let many = [many[0].as_str(), many[1].as_str(), many[2].as_str()];
+    end_record(&planted, ("serve", A), many, "PortStop", false);
+    let (status, said) = stop(&ended);
+    assert_eq!(status, Some(1), "a record of 152 page sizes");
+    let uncut = format!("{freed}the release held: END format=1 word=serve run={A} ");
+    let cut = said.strip_prefix("kestrike-client: ");
+    let cut = cut.and_then(|line| line.strip_suffix("...\n"));
+    assert!(
+        cut.is_some_and(|line| line.len() == 1024 && line.starts_with(&uncut)),
+        "{said}"
+    );
+    fs::remove_file(&end).unwrap();
+    plant(A);
     let unready = fs::read_to_string(&planted)
         .unwrap()
         .replace("ready=true", "ready=false")
@@ -667,7 +1200,7 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     let unreported = stop(&ended).0;
     assert_eq!(unreported, Some(1), "a start that reported no ready");
     fs::remove_file(&end).unwrap();
-    plant("a");
+    plant(A);
     // The end record without its last line feed, and with nothing else lost, is no record the writer ended. The control: the same record whole.
     assert_eq!(stop(&ended).0, Some(0), "the control: the whole end record");
     fs::remove_file(&end).unwrap();
@@ -675,16 +1208,17 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     fs::write(&planted, cut.strip_suffix('\n').unwrap()).unwrap();
     let (status, said) = stop(&ended);
     assert_eq!(status, Some(1), "an end record without its last line feed");
-    assert!(said.contains("no whole end record"), "{said}");
+    let cut_short = "no whole end record: the end record does not end with a line feed: it is cut inside its last pair";
+    assert!(said.contains(cut_short), "{said}");
     fs::remove_file(&end).unwrap();
-    plant("a");
+    plant(A);
     // A backing no arena's configuration holds: 2 to the 33rd pages of 1 GiB are 2 to the 63rd bytes, one byte past the largest extent the arena's validator takes. Each record's counts give its backing, so its verdict agrees with its facts. The control backs the arena with one page fewer.
     let backed = |pages: u64| {
         let first = format!("2048kB:10,1048576kB:{}", pages + 1);
         let held = "2048kB:10,1048576kB:1";
         let none = "2048kB:0,1048576kB:0";
         format!(
-            "format=1\nword=serve\nrun=a\nready=true\nfailed=none\nheld=none\npage=1048576kB\nbacking={pages}\nfirst={first}\narena={held}\nenvironment={held}\nshare={none}\nsecond={held}\nthird={first}\nstayed={none}\nok=true\n"
+            "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\nready=true\nfailed=none\nheld=none\npage=1048576kB\nbacking={pages}\nfirst={first}\narena={held}\nenvironment={held}\nshare={none}\nsecond={held}\nthird={first}\nstayed={none}\nok=true\n"
         )
     };
     let largest = (1_u64 << 33) - 1;
@@ -697,13 +1231,13 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     assert_eq!(status, Some(1), "a backing of 2 to the 63rd bytes");
     assert!(said.contains("no whole end record"), "{said}");
     fs::remove_file(&end).unwrap();
-    plant("a");
+    plant(A);
     // A pair behind the verdict, which the writer puts last: no record the program wrote.
     let behind = fs::read_to_string(&planted).unwrap() + "us.Arena=5\n";
     fs::write(&planted, behind).unwrap();
     assert_eq!(stop(&ended).0, Some(1), "a pair behind the verdict");
     fs::remove_file(&end).unwrap();
-    plant("a");
+    plant(A);
     // A state directory another user can write: the words run, ahead of the step's own line on the error stream, and nothing in the directory is trusted.
     mode(&dir, 0o707);
     let marked = "cp \"$1\" \"$2\"; echo the words ran >&2";
@@ -739,12 +1273,13 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
 
 /// The outcome of one start that cannot run: status 1, nothing on standard
 /// output, and `reason` on the error stream.
-fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) {
+fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) -> String {
     let output = client(&start(step, state, mappings));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{step}: {stderr}");
     assert!(stderr.contains(reason), "{step}: {stderr}");
     assert!(output.stdout.is_empty(), "{step}");
+    stderr.into_owned()
 }
 
 /// A start that cannot run ends at 1 ahead of any stage and prints nothing
@@ -770,40 +1305,74 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
     }
     let counts = ["2048kB:10", "2048kB:6", "2048kB:10"];
     let plant = || {
-        end_record(&state.join("end"), ("serve", "a"), counts, "none", true);
-        fs::write(state.join("ready"), "format=1\nword=serve\nrun=a\n").unwrap();
+        end_record(&state.join("end"), ("serve", A), counts, "none", true);
+        fs::write(
+            state.join("ready"),
+            "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\n",
+        )
+        .unwrap();
         files(&state)
     };
     for step in ["serve", "start-fail"] {
         // The locks are taken and the records removed; the mappings then cannot be read.
+        let record = bound.join("mappings");
+        let absent_file = format!(
+            "kestrike-client: the mappings: {record:?}: the file cannot be read: {}\n",
+            std::io::Error::from_raw_os_error(libc::ENOENT)
+        );
         for planted in [true, false] {
             if planted {
                 plant();
             }
-            refused(step, &state, &bound.join("mappings"), "the mappings: ");
+            let said = refused(step, &state, &record, &absent_file);
+            assert_eq!(said, absent_file, "{step}");
             assert_eq!(entries(&state), ["bind.lock"], "{step}");
         }
         // The state directory is the mappings' own: one lock, which the start does not refuse itself.
-        refused(step, &bound, &bound.join("mappings"), "the mappings: ");
+        let said = refused(step, &bound, &record, &absent_file);
+        assert_eq!(said, absent_file, "{step}");
         assert_eq!(entries(&bound), ["bind.lock"], "{step}");
         // A mappings file another user can write is refused by its mode, ahead of its read; the same file with that bit clear is read, and here refused as no record.
-        let record = bound.join("mappings");
         written(&record, "no record\n");
         mode(&record, 0o606);
-        let rule = "the mappings file is to be a regular file";
-        refused(step, &state, &record, rule);
+        let rule = format!(
+            "kestrike-client: the mappings file {record:?} is to be a regular file that root or this user owns and no other user can write: it is user {}'s, with mode 0606\n",
+            user()
+        );
+        refused(step, &state, &record, &rule);
         mode(&record, 0o644);
-        refused(step, &state, &record, "the mappings: ");
+        let unversioned = format!(
+            "kestrike-client: the mappings: {record:?}: the file holds no line of the format this build reads and writes\n"
+        );
+        refused(step, &state, &record, &unversioned);
+        let unformed = format!(
+            "kestrike-client: the mappings: {record:?}: the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8\n"
+        );
+        fs::write(&record, [b'f', 0xff, b'\n']).unwrap();
+        refused(step, &state, &record, &unformed);
         fs::remove_file(&record).unwrap();
+        fs::create_dir(&record).unwrap();
+        refused(step, &state, &record, &unformed);
+        fs::remove_dir(&record).unwrap();
         let stood = plant();
         let left = |what: &str| assert_eq!(files(&state), stood, "{step}: {what}");
         let absent = dir.join("absent/mappings");
-        refused(step, &state, &absent, "the mappings' directory: ");
+        let unbound = format!(
+            "kestrike-client: the mappings' directory: {:?} names no entry\n",
+            dir.join("absent")
+        );
+        let said = refused(step, &state, &absent, &unbound);
+        assert_eq!(said, unbound, "{step}");
         left("an absent mappings' directory");
         let no_state = dir.join("no-state");
         let mappings = bound.join("mappings");
-        refused(step, &no_state, &mappings, "--state names no directory");
+        let absent_state = format!("--state: {no_state:?} names no entry\n");
+        refused(step, &no_state, &mappings, &absent_state);
         assert!(!no_state.exists(), "{step}");
+        let file = dir.join("file");
+        written(&file, "no directory\n");
+        refused(step, &file, &mappings, "--state names no directory");
+        fs::remove_file(&file).unwrap();
         // Either directory where another user can write it.
         mode(&other, 0o770);
         let shared = other.join("mappings");
@@ -840,28 +1409,6 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Gives the child a file size limit of zero with SIGXFSZ at its default:
-/// a write that would grow a regular file ends a process that keeps that
-/// disposition.
-fn limited(command: &mut Command) -> &mut Command {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: between `fork` and `exec` the closure calls `signal` and, where that succeeds, `setrlimit`, which change the child's disposition of SIGXFSZ and its file size limit and nothing of this process.
-    unsafe {
-        command.pre_exec(|| {
-            let limit = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            };
-            if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
-                || libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        })
-    }
-}
-
 /// Writes at `path` the mappings of an instance no host is, with one
 /// dataplane ENI: a start reads them whole, finds an inventory that is not
 /// this host's and ends ahead of every stage, with its end record.
@@ -881,7 +1428,7 @@ fn foreign_mappings(path: &Path) {
     let net = NetState {
         mtu: std::num::NonZeroU32::new(9001).unwrap(),
         up: true,
-        addresses: Vec::new(),
+        addresses: vec!["10.0.1.5/24".into()],
         routes: Vec::new(),
     };
     let mappings = Mappings {
@@ -929,7 +1476,7 @@ fn a_start_at_the_file_size_limit_ends_by_its_status_and_not_by_the_signal() {
         .args(["-c", "echo line >&2"])
         .env_clear()
         .stderr(taken("shell"));
-    let premise = ran(limited(&mut shell));
+    let premise = ran(capped(&mut shell, 0));
     assert_eq!(
         premise.status.signal(),
         Some(libc::SIGXFSZ),
@@ -953,7 +1500,7 @@ fn a_start_at_the_file_size_limit_ends_by_its_status_and_not_by_the_signal() {
             .stdin(Stdio::null())
             .stdout(taken("out"))
             .stderr(taken("err"));
-        let output = ran(limited(&mut command));
+        let output = ran(capped(&mut command, 0));
         assert_eq!(output.status.signal(), None, "{step}: {output:?}");
         assert_eq!(output.status.code(), Some(1), "{step}: {output:?}");
         // The start removed the control's end record under its locks, and its own met the limit.
@@ -983,7 +1530,7 @@ fn a_check_and_refused_words_at_the_file_size_limit_end_by_their_status_and_not_
         .args(["-c", "echo line >&2"])
         .env_clear()
         .stderr(taken("shell"));
-    let premise = ran(limited(&mut shell));
+    let premise = ran(capped(&mut shell, 0));
     assert_eq!(
         premise.status.signal(),
         Some(libc::SIGXFSZ),
@@ -1004,7 +1551,7 @@ fn a_check_and_refused_words_at_the_file_size_limit_end_by_their_status_and_not_
                 .stdout(taken("out"))
                 .stderr(taken("err"));
             let output = match under_limit {
-                true => ran(limited(&mut command)),
+                true => ran(capped(&mut command, 0)),
                 false => ran(&mut command),
             };
             (
@@ -1048,8 +1595,11 @@ impl Locked {
     fn plant(&self) {
         let counts = ["2048kB:10", "2048kB:6", "2048kB:10"];
         let end = self.state.join("end");
-        end_record(&end, ("serve", "a"), counts, "none", true);
-        written(&self.state.join("ready"), "format=1\nword=serve\nrun=a\n");
+        end_record(&end, ("serve", A), counts, "none", true);
+        written(
+            &self.state.join("ready"),
+            "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\n",
+        );
     }
 
     /// Starts `step` while this process holds the state directory's lock,
@@ -1279,7 +1829,9 @@ fn a_directory_named_through_a_process_relative_link_is_refused() {
     let (status, line, said) = check(&client.state);
     assert_eq!(status, Some(0), "{said}");
     assert!(!line.contains("check:state"), "{line}");
-    assert!(said.is_empty(), "{said}");
+    let judged = format!("the end record names run={A} word=serve ok=true");
+    let coded = said.starts_with("kestrike-client: check:") && said.contains(&judged);
+    assert!(coded && said.lines().count() == 1, "{said}");
     let stood = files(&client.state);
 
     let (status, line, said) = check(&state);
@@ -1331,4 +1883,378 @@ fn a_check_whose_standard_output_takes_no_write_exits_one() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("standard output: "), "{stderr}");
+}
+
+/// The request words of a served start and the checker beside them, each against a scripted service.
+mod words {
+    use super::*;
+
+    /// A scripted service and its caller's hold on [`CHILDREN`], kept from the service's start to its join where the caller did not stand inside [`alone`] already: the caller's words start at once, so the count of the accept's pauses runs only while they are free to.
+    struct Scripted {
+        lines: Option<std::thread::JoinHandle<Vec<String>>>,
+        children: Option<std::sync::MutexGuard<'static, ()>>,
+    }
+
+    impl Scripted {
+        /// The lines the service read, or its thread's panic.
+        fn join(mut self) -> std::thread::Result<Vec<String>> {
+            self.lines.take().expect("a service is joined once").join()
+        }
+    }
+
+    impl Drop for Scripted {
+        fn drop(&mut self) {
+            if self.children.take().is_some() {
+                ALONE.set(false);
+            }
+        }
+    }
+
+    /// A scripted service in the state directory `state`: it binds the socket a served start listens at and, for each of `replies` in order, takes one connection, reads its one line and answers with the reply and a line feed. What is bounded: the accept, by thirty thousand pauses of two milliseconds, and each read and write, by a minute of silence; a whole line is not. A word that reached no service so fails its case and leaves no thread waiting. Joined, it gives the lines it read.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the scripted service stands in for a served start of the built program, whose socket and whose thread are the host's and outside the simulation"
+    )]
+    fn service(state: &Path, replies: &[&str]) -> Scripted {
+        use std::io::{BufRead, Write};
+        use std::os::fd::AsRawFd;
+        let children = (!ALONE.get()).then(|| {
+            CHILDREN
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        ALONE.set(true);
+        // The bind goes through the open directory, so its path fits a socket address whatever the scratch root's length.
+        let held = fs::File::open(state).unwrap();
+        let through = Path::new("/proc/self/fd").join(held.as_raw_fd().to_string());
+        let listener = std::os::unix::net::UnixListener::bind(through.join("requests")).unwrap();
+        drop(held);
+        // As a served start sets it: a word reaches no socket that its group or others can write.
+        mode(&state.join("requests"), 0o600);
+        // A word that connects to nothing fails its case here, behind the accept's pauses, and one that goes silent behind a minute.
+        listener.set_nonblocking(true).unwrap();
+        let accepted = move || {
+            for _ in 0..30_000 {
+                match listener.accept() {
+                    Ok((stream, _)) => return stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        pause(Duration::from_millis(2));
+                    }
+                    Err(error) => panic!("the scripted service's accept: {error}"),
+                }
+            }
+            panic!("no word connected to the scripted service");
+        };
+        let replies: Vec<String> = replies.iter().map(|reply| (*reply).to_owned()).collect();
+        let lines = std::thread::spawn(move || {
+            let mut lines = Vec::new();
+            for reply in replies {
+                let stream = accepted();
+                let minute = Some(Duration::from_secs(60));
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(minute).unwrap();
+                stream.set_write_timeout(minute).unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(&stream)
+                    .read_line(&mut line)
+                    .unwrap();
+                lines.push(line);
+                (&stream)
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .unwrap();
+            }
+            lines
+        });
+        Scripted {
+            lines: Some(lines),
+            children,
+        }
+    }
+
+    /// The program's word with `words` for the service in `state`.
+    fn word(state: &Path, words: &[&str]) -> Output {
+        let step = words.iter().take_while(|word| !word.starts_with("--"));
+        let mut line: Vec<&OsStr> = step.map(OsStr::new).collect();
+        let rest = words[line.len()..].iter().map(OsStr::new);
+        line.extend(
+            ["--state".as_ref(), state.as_os_str()]
+                .into_iter()
+                .chain(rest),
+        );
+        client(&line)
+    }
+
+    /// Record `b-program-words`, the word table: each request word sends one line, its step and its own words as given, to the service that listens in its state directory, prints the reply's line and exits by it, at 0 for a reply that reads `ok` and at 1 for one that reads `failed`, the loaded stop's word among them. A word whose state directory holds no service, or one another user can write, ends at 1 with its reason on the error stream and nothing printed.
+    #[test]
+    fn each_request_word_sends_its_line_and_exits_by_its_reply() {
+        let dir = scratch("words");
+        let table: [(&[&str], &str); 7] = [
+            (
+                &["fill", "--seed", "7", "--limit-ms", "5000"],
+                "fill --seed 7 --limit-ms 5000",
+            ),
+            (
+                &[
+                    "put",
+                    "--seed",
+                    "7",
+                    "--cycle",
+                    "2",
+                    "--place",
+                    "1",
+                    "--limit-ms",
+                    "5000",
+                ],
+                "put --seed 7 --cycle 2 --place 1 --limit-ms 5000",
+            ),
+            (
+                &["get", "--limit-ms", "5000", "--seed", "7"],
+                "get --limit-ms 5000 --seed 7",
+            ),
+            (
+                &["miss", "--seed", "7", "--limit-ms", "5000"],
+                "miss --seed 7 --limit-ms 5000",
+            ),
+            (
+                &[
+                    "concurrent-gets",
+                    "--seed",
+                    "7",
+                    "--threads",
+                    "4",
+                    "--gets",
+                    "100",
+                    "--limit-ms",
+                    "5000",
+                ],
+                "concurrent-gets --seed 7 --threads 4 --gets 100 --limit-ms 5000",
+            ),
+            (
+                &[
+                    "loaded-stop",
+                    "--seed",
+                    "7",
+                    "--gets",
+                    "3",
+                    "--limit-ms",
+                    "5000",
+                ],
+                "loaded-stop --seed 7 --gets 3 --limit-ms 5000",
+            ),
+            (&["status"], "status"),
+        ];
+        let stopped = "prepared=Published put=Stopped:admitted gets=Stopped:admitted first=2048kB:8 second=2048kB:3 third=2048kB:8";
+        let passed = format!("ok {stopped}");
+        // The control of the loaded stop's word: a reply whose put never started ends the word at 1.
+        let unstarted = "failed code=check:put prepared=Published put=NotStarted:unadmitted gets=Stopped:unadmitted first=2048kB:8 second=2048kB:3 third=2048kB:8";
+        for (reply, status) in [
+            (passed.as_str(), 0),
+            (unstarted, 1),
+            ("failed code=check:miss miss=Expired us=0", 1),
+            // A reply's first word is read whole: `ok` alone passes, and a longer word that begins with it does not.
+            ("ok", 0),
+            ("okay", 1),
+        ] {
+            let scripted = service(&dir, &[reply; 7]);
+            for (words, line) in table {
+                let output = word(&dir, words);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(status), "{line}: {stderr}");
+                assert_eq!(output.stdout, format!("{reply}\n").as_bytes(), "{line}");
+            }
+            let sent: Vec<String> = table.iter().map(|(_, line)| format!("{line}\n")).collect();
+            assert_eq!(scripted.join().unwrap(), sent);
+            fs::remove_file(dir.join("requests")).unwrap();
+        }
+        let unserved = word(&dir, &["status"]);
+        assert_eq!(unserved.status.code(), Some(1));
+        assert!(unserved.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&unserved.stderr);
+        assert!(stderr.contains("requests"), "{stderr}");
+        mode(&dir, 0o777);
+        let open = word(&dir, &["status"]);
+        let stderr = String::from_utf8_lossy(&open.stderr);
+        assert_eq!(open.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("--state: ") && open.stdout.is_empty(),
+            "{stderr}"
+        );
+        mode(&dir, 0o700);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The fact of a complete get of the object the content generator gives for `number` and `generation` with `body` bytes of body: its name, `Complete`, and the SHA-256 of its metadata's length, 48, and its bytes behind the key's 32.
+    fn reading(number: u8, generation: u32, body: usize) -> String {
+        use sha2::Digest;
+        let bytes = kestrike::soak::content(number, generation, 32 + 48 + body);
+        let mut hash = sha2::Sha256::new();
+        hash.update(48_u32.to_be_bytes());
+        hash.update(&bytes[32..]);
+        let digits: String = (hash.finalize().iter())
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("{number}.{generation}:Complete:{digits}")
+    }
+
+    /// Record `b-program-words`, the checker over a scripted status: `check requests` asks the service for its status and prints one `RESULT` line, `ok` true where every fact is the one its own seed gives, with every other key null. A wrong digest, a missing put and a short thread count each print `ok` false with the code of their fact, and so does a state directory in which no service answers. The status is formed here, from the content generator and SHA-256, for seed 7, one put of cycle 2 and 100 gets from 4 threads.
+    #[test]
+    fn check_requests_prints_ok_only_for_a_status_its_own_seed_gives() {
+        let dir = scratch("checked");
+        let fill: Vec<String> = [8_192, 15_743, 200_000, 241_011]
+            .iter()
+            .zip(1_u8..)
+            .map(|(body, number)| reading(number, 7, *body))
+            .collect();
+        let put = reading(100, 9, 30_000);
+        let counted: Vec<String> = fill.iter().map(|read| format!("{read}:25")).collect();
+        let status = |get: &str, put: &str, concurrent: &str| {
+            format!(
+                "ok concurrent={concurrent} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={get} miss=255.7:Missing{put}"
+            )
+        };
+        let get = format!("{},{put}", fill.join(","));
+        let published = " put=100.9:Published";
+        let concurrent = format!("4/100;{}", counted.join(","));
+        // The last digit of the first object's digest, changed: another byte was read.
+        let last = if fill[0].ends_with('0') { '1' } else { '0' };
+        let flipped = format!("{}{last}", &fill[0][..fill[0].len() - 1]);
+        let wrong = get.replacen(&fill[0], &flipped, 1);
+        let short = concurrent.replacen("4/100;", "3/100;", 1);
+        // Four statuses the check does not read, each written as a line: a first word that only begins with `ok`, a word that is no pair, a pair with no key, and a key given twice, a wrong value first and the right one last.
+        let good = status(&get, published, &concurrent);
+        let tagged = good.replacen("ok", "okay", 1);
+        let stray = good.replacen(" miss=", " stray miss=", 1);
+        let keyless = good.replacen(" miss=", " =x miss=", 1);
+        let twice = good.replacen(" miss=", " miss=255.7:Expired miss=", 1);
+        let cases = [
+            (status(&get, published, &concurrent), result(true, "null")),
+            (tagged, result(false, "\"check:status\"")),
+            (stray, result(false, "\"check:status\"")),
+            (keyless, result(false, "\"check:status\"")),
+            (twice, result(false, "\"check:status\"")),
+            (
+                status(&wrong, published, &concurrent),
+                result(false, "\"check:get\""),
+            ),
+            (
+                status(&get, "", &concurrent),
+                result(false, "\"check:put\""),
+            ),
+            (
+                status(&get, published, &short),
+                result(false, "\"check:concurrent\""),
+            ),
+        ];
+        let words = [
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "2",
+            "--threads",
+            "4",
+            "--gets",
+            "100",
+        ];
+        for (status, line) in &cases {
+            let scripted = service(&dir, &[status.as_str()]);
+            let output = word(&dir, &words);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(0), "{stderr}");
+            assert_eq!(String::from_utf8_lossy(&output.stdout), *line, "{status}");
+            assert_eq!(scripted.join().unwrap(), ["status\n"]);
+            fs::remove_file(dir.join("requests")).unwrap();
+        }
+        let unserved = word(&dir, &words);
+        assert_eq!(unserved.status.code(), Some(0));
+        assert_eq!(
+            String::from_utf8_lossy(&unserved.stdout),
+            result(false, "\"check:status\"")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A word and `check requests` reach no listener through a link at `requests`: the entry is held to the rule of owner and no link is followed, so the word exits 1 with a line that names the entry, the check prints `check:status`, and the listener behind the link receives the one line of the word that names its own directory.
+    ///
+    /// The case rejects a connect by the entry's name, which hands the word's line, a `loaded-stop` among them, to whatever listens behind the link, and the check's verdict to that listener's reply.
+    #[test]
+    fn a_word_and_a_check_of_requests_reach_no_listener_through_a_link_at_requests() {
+        let (dir, other) = (scratch("linked-words"), scratch("linked-words-other"));
+        let scripted = service(&other, &["ok"]);
+        std::os::unix::fs::symlink(other.join("requests"), dir.join("requests")).unwrap();
+        let linked = word(&dir, &["status"]);
+        let stderr = String::from_utf8_lossy(&linked.stderr);
+        assert_eq!(linked.status.code(), Some(1), "{stderr}");
+        assert!(linked.stdout.is_empty());
+        assert!(
+            stderr.contains("requests") && stderr.contains("no socket"),
+            "{stderr}"
+        );
+        let check = [
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "2",
+            "--threads",
+            "4",
+            "--gets",
+            "100",
+        ];
+        let checked = word(&dir, &check);
+        assert_eq!(checked.status.code(), Some(0));
+        let line = String::from_utf8_lossy(&checked.stdout);
+        assert!(line.contains("\"check:status\""), "{line}");
+        // The listener's one reply goes to the word that names its directory: neither call above reached it.
+        let own = word(&other, &["status"]);
+        assert_eq!(own.status.code(), Some(0));
+        assert_eq!(own.stdout, b"ok\n");
+        assert_eq!(scripted.join().unwrap(), ["status\n"]);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&other);
+    }
+
+    /// A request word and `check requests` whose standard output refuses their line exit 1 and say so on the error stream, as `check` does: descriptor 1 is open for reading alone, and a write to it fails as a write to a bad descriptor. The case rejects a step that takes such a write as done and exits 0 with no line.
+    #[test]
+    fn a_word_and_a_check_of_requests_whose_standard_output_takes_no_write_exit_one() {
+        let dir = scratch("unwritten-words");
+        let check = [
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "2",
+            "--threads",
+            "4",
+            "--gets",
+            "100",
+        ];
+        for words in [&["status"][..], &check[..]] {
+            let scripted = service(&dir, &["ok"]);
+            let step = words.iter().take_while(|word| !word.starts_with("--"));
+            let mut line: Vec<&OsStr> = step.map(OsStr::new).collect();
+            let rest = words[line.len()..].iter().map(OsStr::new);
+            line.extend(
+                ["--state".as_ref(), dir.as_os_str()]
+                    .into_iter()
+                    .chain(rest),
+            );
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+            command
+                .env_clear()
+                .args(&line)
+                .stdin(Stdio::null())
+                .stdout(fs::File::open("/dev/null").unwrap());
+            let output = ran(&mut command);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{words:?}: {stderr}");
+            assert!(stderr.contains("standard output: "), "{words:?}: {stderr}");
+            assert_eq!(scripted.join().unwrap(), ["status\n"]);
+            fs::remove_file(dir.join("requests")).unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

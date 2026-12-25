@@ -156,6 +156,15 @@ pub enum Health {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unproven;
 
+/// What one read of a port's counts gave, each count by itself: a number only where that read gave the number, and absent where the port has no such count, the count's name was not found or the port's driver reported its read as failed. An absent count hides none of its neighbours.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PortCounts {
+    /// The host's five allowance-exceeded counts, in [`ALLOWANCES`](super::ALLOWANCES)' order.
+    pub allowances: [Option<u64>; 5],
+    /// The frames the device missed for want of a receive buffer, where the port reads such a count. The native port reads none and answers this member absent at every read, which is no sign of zero missed frames.
+    pub rx_missed: Option<u64>,
+}
+
 /// Whether the transport carries datagrams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Link {
@@ -232,6 +241,10 @@ pub unsafe trait Port {
     /// The count of outbound packets the host's bandwidth allowance has queued or dropped so far, where the device reports it. Each read may use the device's admin queue.
     fn egress_exceeded(&self) -> Option<u64> {
         None
+    }
+    /// The port's five allowance-exceeded counts and its count of missed frames, each by itself, as one read gives them. A port that reports none of them answers each absent, and the native port answers the count of missed frames absent at every read: it makes no call of the device's basic statistics. Each read may use the device's admin queue, so its caller reads at a period of its own and never in each turn.
+    fn counts(&self) -> PortCounts {
+        PortCounts::default()
     }
     /// `service` runs the device's timers and checks its reset causes. It returns [`Health::Reset`] when the device announces a reset, a checked reset-cause counter rises, or the counters cannot be read, and [`Health::Running`] otherwise. [`EnaPort`](super::EnaPort) runs the timers and checks on the first call after each start, on the first call after a receive burst its driver ended early, during which its receive bursts return nothing, and then every `CAUSE_TURNS` calls.
     fn service(&mut self) -> Health;
@@ -693,6 +706,47 @@ impl<'a, P: Port> Burst<'a, P> {
         }
         self.report.episode = episode;
         self.report.pause_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
+    }
+
+    /// The first half of the reclaim: while the link is up, services the
+    /// device once and runs recovery when a reset is pending or a post was
+    /// uncertain. Returns whether the port stands serviced with no recovery
+    /// run, the state in which the reclaim goes on to its cleanup.
+    ///
+    /// The reclaim runs this service ahead of the cleanup. The hosted shell
+    /// runs the two halves apart inside one turn, in the other order: the
+    /// cleanup, [`tx_returns`](Self::tx_returns), inside the driver's poll,
+    /// and this service behind the turn's publication. The cleanup's own
+    /// tests then read the link and the frame set aside as the last service
+    /// left them, so it can reach a port whose pending reset no service has
+    /// read yet, as a send of the same poll does.
+    pub(crate) fn service(&mut self) -> bool {
+        if self.link != Link::Up {
+            return false;
+        }
+        if self.port.service() == Health::Reset || self.poisoned() {
+            self.recover();
+            return false;
+        }
+        true
+    }
+
+    /// The second half of the reclaim, for a caller that runs it apart from
+    /// the service: the transmit cleanup of a port whose link is up and which
+    /// holds no frame set aside, and nothing on any other port.
+    pub(crate) fn tx_returns(&mut self) {
+        if self.link == Link::Up && !self.poisoned() {
+            self.cleanup();
+        }
+    }
+
+    /// While the device holds a transmit segment, a header buffer or a
+    /// payload descriptor, asks it to return finished transmits within one
+    /// turn's budget, whose returns release their tokens through the ops.
+    fn cleanup(&mut self) {
+        if self.header.outstanding() > 0 || self.payload.outstanding() > 0 {
+            let _advisory = self.port.tx_cleanup(CLEANUP_BUDGET);
+        }
     }
 
     pub fn port(&self) -> &P {
@@ -1294,15 +1348,8 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
     /// it to return finished transmits within one turn's budget, whose returns
     /// release their tokens through the ops.
     fn reclaim(&mut self) {
-        if self.link != Link::Up {
-            return;
-        }
-        if self.port.service() == Health::Reset || self.poisoned() {
-            self.recover();
-            return;
-        }
-        if self.header.outstanding() > 0 || self.payload.outstanding() > 0 {
-            let _advisory = self.port.tx_cleanup(CLEANUP_BUDGET);
+        if self.service() {
+            self.cleanup();
         }
     }
 

@@ -157,7 +157,7 @@ fn a_lost_owner_whose_standby_has_probers_in_one_partition_reads_quorum_unreacha
     assert_eq!(fault.tick.part.hosts.verdicts, [4, 2, 0, 0]);
     assert!(!fault.tick.part.flags.warm_up);
     let steps = &fault.tick.survey.plan().steps;
-    assert!(steps.is_empty(), "{steps:?}");
+    assert_eq!(steps, &[], "no fence of the lost owner with no nomination");
     assert!(!fault.wrote, "the blocker writes no store key");
     let clean = stop(&[2], &[], &[]);
     assert_eq!(row(&clean), (ShardState::Protected, None));
@@ -343,6 +343,7 @@ fn a_lost_owner_s_last_device_hold_yields_to_quorum_unreachable() {
 fn a_live_owner_with_no_entry_for_the_shard_reads_protected_with_no_blocker() {
     for bumped in [false, true] {
         let mut fixture = Fixture::new(6, 1);
+        fixture.waiting = true;
         warm(&mut fixture, 12);
         designate_all(&fixture);
         if bumped {

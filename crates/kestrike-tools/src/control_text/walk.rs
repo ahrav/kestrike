@@ -2,21 +2,23 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::ownership::{self, PathError};
 use crate::paths::pure;
+use crate::rust_text::{Lexeme, lexemes};
 use crate::text::Text;
 
 use super::cfg::word_of;
 use super::declarations::{Declaration, Scan, declarations, disabled, opens_inner};
 #[cfg(doc)]
 use super::generated::spliced;
+use super::generated::too_large;
 use super::roots::{
-    Root, crate_roots, open_source_with, placed_root, source_root, spliced_text, target_root,
+    LIMIT, Root, crate_roots, open_source_with, placed_root, source_root, spliced_text, target_root,
 };
 
 /// Where a lookup starts in the packages it reads.
@@ -203,6 +205,9 @@ pub(crate) enum Input {
 /// enqueues more than 65,536 states, its start among them, returns `InvalidData` with the file
 /// of the scope whose declaration passes the bound; a walk within the bound gives its scopes
 /// in the same order and number as before.
+/// One root's walk counts the text of each module file it reads, once for each declaration that
+/// names the file, and returns `FileTooLarge` with the file whose text takes the count past
+/// 8 MiB.
 /// If a listed entry's joined path exceeds 4,095 bytes, `module_scopes` returns the status
 /// lookup error for that path.
 /// A directory `top` requires `*` or one literal name; other selectors yield `InvalidInput`.
@@ -328,7 +333,7 @@ pub(super) fn scopes_from(
     };
     let mut names: Vec<_> = test.split("::").collect();
     names.pop();
-    let texts = walked(
+    let (texts, _) = walked(
         first,
         &names,
         declared,
@@ -418,6 +423,22 @@ fn unweighed(source: &Path, attributes: &str) -> PathError {
     PathError::new(source, io::Error::new(io::ErrorKind::InvalidData, words))
 }
 
+fn unread(source: &Path, words: String) -> PathError {
+    PathError::new(source, io::Error::new(io::ErrorKind::InvalidData, words))
+}
+
+fn absent(source: &Path, files: &[&Path]) -> PathError {
+    let named: Vec<String> = files
+        .iter()
+        .map(|file| file.display().to_string())
+        .collect();
+    let words = format!(
+        "a module on the way to the test is declared with no file at {}",
+        named.join(" or ")
+    );
+    unread(source, words)
+}
+
 /// Each declaration of one name in one scope text as one walk reads it, with the run of
 /// attributes its header owns and the offset its header starts at.
 type Children = Rc<[(String, usize, Child)]>;
@@ -487,6 +508,36 @@ impl Declared {
     }
 }
 
+/// `total` tracks bytes beyond the walk's root text: module file bytes, inline module bytes and
+/// net growth from inline module splices.
+///
+/// # Errors
+///
+/// `counted` returns `FileTooLarge` with `path` when `total` exceeds [`LIMIT`].
+fn counted(total: &mut u64, bytes: usize, path: &Path) -> Result<(), PathError> {
+    *total = total.saturating_add(bytes as u64);
+    if *total <= LIMIT {
+        return Ok(());
+    }
+    let words = format!(
+        "the walk's module files, inline modules and splices hold more than {LIMIT} bytes in all"
+    );
+    Err(too_large(path, words))
+}
+
+/// Each successful read of `target` counts separately toward `total`, including repeated reads
+/// of the same path.
+fn module_text(
+    file: File,
+    target: &Path,
+    walk: Walk,
+    total: &mut u64,
+) -> Result<String, PathError> {
+    let text = spliced_text(file, target, walk)?;
+    counted(total, text.len(), target)?;
+    Ok(text)
+}
+
 /// The scope texts the module path `names` reaches from `first` over a package's roots, with
 /// no step observed: the walk's own cases.
 #[cfg(test)]
@@ -511,13 +562,15 @@ pub(super) fn listing_walk(
     names: &[&str],
     declared: &mut Declared,
 ) -> Result<Vec<String>, PathError> {
-    walked(first, names, declared, Walk::Listing, &mut |_| {}, None).map(texts)
+    let walked = walked(first, names, declared, Walk::Listing, &mut |_| {}, None);
+    walked.map(|(found, _)| texts(found))
 }
 
 /// The scope texts the module path `names` reaches from `first` by [`Walk::Listing`] in one
 /// build: the walk hands `gate` the run of attributes each
-/// declaration's header owns, ahead of opening the declaration's file, and follows the
-/// declarations that build compiles alone. The scopes it reaches are that build's.
+/// declaration's header owns, ahead of opening the declaration's file, and the inner
+/// attributes at each scope's head, ahead of the scope's splice and of an inline module's
+/// count, and follows only the scopes the build compiles.
 ///
 /// # Errors
 ///
@@ -527,13 +580,14 @@ pub(super) fn listing_walk(
 /// and `mod.rs` both stand. At module depth 128, and for a walk that enqueues more than 65,536
 /// states, it returns `InvalidData` with the scope's file path, and with the file of the
 /// declaring scope for a declaration whose attributes `gate` has no meaning for. A fault
-/// checking or reading a module file reports its path.
+/// checking or reading a module file reports its path. The count of [`counted`] covers this
+/// walk's module files, its inline modules and its splices into inline modules.
 pub(crate) fn gated_listing_walk(
     first: Input,
     names: &[&str],
     declared: &mut Declared,
     gate: &mut Gate<'_>,
-) -> Result<Vec<String>, PathError> {
+) -> Result<(Vec<String>, usize), PathError> {
     walked(
         first,
         names,
@@ -542,7 +596,7 @@ pub(crate) fn gated_listing_walk(
         &mut |_| {},
         Some(gate),
     )
-    .map(texts)
+    .map(|(found, rejected)| (texts(found), rejected))
 }
 
 /// The texts of a walk without the marks of [`Scope::opens_file`].
@@ -569,18 +623,23 @@ fn marked(
     declared: &mut Declared,
     step: &mut dyn FnMut(&Path),
 ) -> Result<Vec<(String, bool)>, PathError> {
-    walked(first, names, declared, Walk::Roots, step, None)
+    walked(first, names, declared, Walk::Roots, step, None).map(|(found, _)| found)
 }
 
 /// `walked` follows `names` from `first` and gives each text it reaches with the mark of
 /// [`Scope::opens_file`]. With a `gate`, the walk reads for one build: it hands
 /// the gate the run of attributes each declaration's header owns and follows the declaration
 /// only where the gate answers that the build compiles it, ahead of opening the declaration's
-/// file, so one build selects each edge of the route. A placed walk hands the gate the inner
-/// attributes at each scope's head as well. An answer of `None` refuses the walk. Below a
+/// file, so one build selects each edge of the route. A strict walk hands the gate the inner
+/// attributes at each scope's head as well, ahead of the scope's splice and of an inline
+/// module's count.
+/// An answer of `None` refuses the walk. Below a
 /// [`Input::Root`], the walk splices the sibling includes of an inline module of the root's
 /// own text once those gates have selected the module, and no sooner: the sibling of a
 /// module the build leaves out, or that the id's way does not enter, is not opened.
+///
+/// Module file bytes, selected inline module bytes, and splice growth share one [`LIMIT`] byte
+/// budget ([`counted`]).
 fn walked(
     first: Input,
     names: &[&str],
@@ -588,19 +647,23 @@ fn walked(
     walk: Walk,
     step: &mut dyn FnMut(&Path),
     mut gate: Option<&mut Gate<'_>>,
-) -> Result<Vec<(String, bool)>, PathError> {
+) -> Result<(Vec<(String, bool)>, usize), PathError> {
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let total = names.len();
+    let listing = walk == Walk::Listing && gate.is_some();
+    let read = if listing { Walk::Placed } else { walk };
     // A state holds whether its text is the root's own: the root, or an inline module of the
     // root's own text, whose sibling includes the walk splices where it selects the module.
     // Behind that it holds the mark of its text: whether the text opens a file.
-    let mut pending = vec![(first, names, false, true)];
+    let mut pending = vec![(first, names, false, true, None)];
     let mut siblings = None;
     // Each state is charged where it is enqueued, the start among them, ahead of the copy of an
     // inline module's text: a parsed text is kept once, and a route to it is read once a state.
     let mut charged = 1_usize;
     let mut found = Vec::new();
-    while let Some((input, names, own, opens_file)) = pending.pop() {
+    let mut rejected = 0_usize;
+    let mut beyond = 0;
+    while let Some((input, names, own, opens_file, declaring)) = pending.pop() {
         let mut inserted = Vec::new();
         let mut rooted = own;
         let (mut body, directory, attr_dir, source) = match input {
@@ -617,9 +680,13 @@ fn walked(
             }
             Input::Override(target) => {
                 let Some(file) = opened(&target)? else {
+                    if listing {
+                        let source = declaring.as_deref().unwrap_or(target.as_path());
+                        return Err(absent(source, &[&target]));
+                    }
                     continue;
                 };
-                let text = spliced_text(file, &target, walk)?;
+                let text = module_text(file, &target, walk, &mut beyond)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, base.clone(), base, target)
             }
@@ -641,9 +708,13 @@ fn walked(
                     }
                     (Some(file), _) => (file, flat),
                     (None, Some(file)) => (file, nested),
+                    (None, None) if listing => {
+                        let source = declaring.as_deref().unwrap_or(flat.as_path());
+                        return Err(absent(source, &[&flat, &nested]));
+                    }
                     (None, None) => continue,
                 };
-                let text = spliced_text(file, &target, walk)?;
+                let text = module_text(file, &target, walk, &mut beyond)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, directory, base, target)
             }
@@ -657,7 +728,14 @@ fn walked(
                 ),
             ));
         }
-        if walk == Walk::Placed
+        if listing && names.is_empty() && body.contains("/*") {
+            let unclosed = |item: &(Lexeme, usize, usize)| item.0 == Lexeme::Unclosed;
+            if lexemes(&body).iter().any(unclosed) {
+                found.push((body, opens_file));
+                continue;
+            }
+        }
+        if walk.strict()
             && let Some(gate) = &mut gate
         {
             let inner = declared.inner(&body);
@@ -667,15 +745,25 @@ fn walked(
                 gate(&inner)
             } {
                 Some(true) => {}
-                Some(false) => continue,
+                Some(false) => {
+                    rejected += usize::from(listing && names.is_empty());
+                    continue;
+                }
                 None => return Err(unweighed(&source, &inner)),
             }
+        }
+        // The walk weighs a module's gates before it counts a selected inline module's text.
+        if !opens_file {
+            counted(&mut beyond, body.len(), &source)?;
         }
         // The module is selected: its gates are weighed, so its sibling includes are read.
         if own
             && let Some(siblings) = &mut siblings
             && let Some(spliced) = siblings.module_spliced(&body, &mut |_| {})?
         {
+            // Each splice copies the sibling's text, so each counts its growth.
+            let added = spliced.len().saturating_sub(body.len());
+            counted(&mut beyond, added, &source)?;
             body = spliced;
         }
         let Some((&name, rest)) = names.split_first() else {
@@ -685,7 +773,7 @@ fn walked(
         // Rust names a module's default file and directory by its identifier without `r#`.
         let place = if walk.strict() { word_of(name) } else { name };
         // Reading each queued file on pop puts its descendants ahead of the next sibling's fault.
-        for (run, at, decl) in declared.children(&body, name, walk).iter().rev() {
+        for (run, at, decl) in declared.children(&body, name, read).iter().rev() {
             // A declaration inside a sibling's text stands in that sibling's file.
             let sibling = Root::sibling(&inserted, *at);
             let file = sibling.unwrap_or(&source);
@@ -706,6 +794,15 @@ fn walked(
             }
             let mut inline = false;
             let child = match decl {
+                Child::Unknown if listing => {
+                    let shown: Vec<&str> = run.split_whitespace().collect();
+                    let words = format!(
+                        "a module on the way to the test is declared with a path attribute \
+                         the reader does not read: {}",
+                        shown.join(" ")
+                    );
+                    return Err(unread(file, words));
+                }
                 Child::Unknown => Input::Unknown,
                 Child::Inline(text, path) => {
                     let dir = path.as_deref().map_or_else(
@@ -728,8 +825,9 @@ fn walked(
                 rest,
                 rooted && inline && sibling.is_none(),
                 !matches!(decl, Child::Inline(..)),
+                Some(file.to_owned()),
             ));
         }
     }
-    Ok(found)
+    Ok((found, rejected))
 }
