@@ -1473,14 +1473,15 @@ fn foreign_mappings(path: &Path) {
 /// The `ok` line of the unit's words holds the nine pages of 2 MiB that
 /// `docs/client-host.md` works out for them, and a debit of the entries
 /// at or above their buffers alone, eight entries of 48 and 262,144 bytes,
-/// and under the budget.
+/// and under twice those bytes.
 ///
 /// The step touches nothing: the records and the lock file a start left
 /// stand byte for byte behind it, it answers while another holder has the
 /// state directory's lock, where a start waits, and it passes words whose
-/// state directory and mappings do not stand, with no entry made. A step
-/// that admitted its directories as a start does would be refused there,
-/// and one that took the locks would wait or leave a lock file.
+/// state directory, mappings and key file do not stand, with no entry
+/// made. A step that admitted its directories or read its key file as a
+/// start does would be refused there, and one that took the locks would
+/// wait or leave a lock file.
 #[test]
 fn check_config_answers_as_a_start_s_own_checks_do_and_touches_nothing() {
     let dir = scratch("config");
@@ -1551,8 +1552,8 @@ fn check_config_answers_as_a_start_s_own_checks_do_and_touches_nothing() {
                 assert!(stdout.is_empty(), "{row}");
             }
             None => {
-                let claimed = "the file was written on another instance";
-                assert!(witness.contains(claimed), "{row}: {witness}");
+                // The witness got past its configuration to the claim of its mappings, which names the host's ID or says that the host shows none.
+                assert!(witness.contains("Config(Mappings("), "{row}: {witness}");
                 assert_eq!(output.status.code(), Some(0), "{row}");
                 assert!(stdout.starts_with("ok page=2048kB backing=9 "), "{row}");
                 assert_eq!(stdout.lines().count(), 1, "{row}");
@@ -1574,14 +1575,7 @@ fn check_config_answers_as_a_start_s_own_checks_do_and_touches_nothing() {
     assert_eq!(files(&state), stood);
     let line = String::from_utf8(output.stdout).unwrap();
     let pairs: Vec<&str> = line.trim_end().split(' ').collect();
-    let [
-        "ok",
-        "page=2048kB",
-        "backing=9",
-        debit,
-        "engine_bytes=67108864",
-    ] = pairs[..]
-    else {
+    let ["ok", "page=2048kB", "backing=9", debit] = pairs[..] else {
         panic!("the line of the unit's words: {line}");
     };
     let debit: u64 = debit
@@ -1589,11 +1583,15 @@ fn check_config_answers_as_a_start_s_own_checks_do_and_touches_nothing() {
         .unwrap()
         .parse()
         .unwrap();
-    assert!((8 * (48 + 262_144)..67_108_864).contains(&debit), "{line}");
+    let buffers = 8 * (48 + 262_144);
+    assert!((buffers..2 * buffers).contains(&debit), "{line}");
 
-    // Words whose state directory and mappings do not stand.
+    // Words whose state directory, mappings and key file do not stand.
     let (absent, unbound) = (dir.join("absent"), dir.join("unbound/mappings"));
-    let nowhere = start("serve", &absent, &unbound);
+    let mut nowhere = start("serve", &absent, &unbound);
+    let keyless = dir.join("absent.key");
+    let at = nowhere.iter().position(|word| *word == "--key-file");
+    nowhere[at.unwrap() + 1] = keyless.as_os_str();
     let judged = [&["check".as_ref(), "config".as_ref()], &nowhere[1..]].concat();
     let stood = entries(&dir);
     let output = client(&judged);
@@ -1664,11 +1662,13 @@ fn a_start_at_the_file_size_limit_ends_by_its_status_and_not_by_the_signal() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// A `check` whose standard output is a regular file, and a command line whose words the program refuses and
+/// A `check` whose standard output is a regular file, a `check config` whose standard output is one, and a
+/// command line whose words the program refuses and
 /// whose error stream is one, end by their status at the process's file size limit, not by SIGXFSZ. The
-/// controls, with no limit: the `check` exits 0 with its `RESULT` line in the file, and `serve` with no
+/// controls, with no limit: the `check` exits 0 with its `RESULT` line in the file, the `check config` of
+/// a start's words exits 0 with its `ok` line in the file, and `serve` with no
 /// further word exits 2 with the usage in the file. Under a limit of zero the line's write and the usage's
-/// write each fail as a write: the `check` exits 1, the refused words exit 2, and each file stays empty.
+/// write each fail as a write: the `check` and the `check config` exit 1, the refused words exit 2, and each file stays empty.
 #[test]
 fn a_check_and_refused_words_at_the_file_size_limit_end_by_their_status_and_not_by_the_signal() {
     let root = scratch("limit-check");
@@ -1689,8 +1689,12 @@ fn a_check_and_refused_words_at_the_file_size_limit_end_by_their_status_and_not_
     );
     let check: [&OsStr; 3] = ["check".as_ref(), "--state".as_ref(), state.as_os_str()];
     let refused: [&OsStr; 1] = ["serve".as_ref()];
+    let mappings = state.join("mappings");
+    let unit = start("serve", &state, &mappings);
+    let judged = [&["check".as_ref(), "config".as_ref()], &unit[1..]].concat();
     for (words, status, stream, said) in [
         (&check[..], [0, 1], "out", "RESULT {"),
+        (&judged[..], [0, 1], "out", "ok page="),
         (&refused[..], [2, 2], "err", "usage: kestrike-client "),
     ] {
         let step = |under_limit: bool| {

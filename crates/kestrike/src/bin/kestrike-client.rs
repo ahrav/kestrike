@@ -1,6 +1,7 @@
 //! One hosted client's dataplane as a unit of the service manager, and the
 //! steps a host exercise runs against it. The first word names the step and
-//! `--state <dir>` addresses the client:
+//! `--state <dir>` addresses the client; `check config` addresses none and
+//! judges the words behind it:
 //!
 //! ```text
 //! kestrike-client serve --state <dir> --mappings <bind dir>/mappings \
@@ -438,11 +439,11 @@
 //! them, removes no record and reads no count, so it judges a unit's words
 //! beside a client that is up, on a host with no bind, and on another host
 //! than the unit's. Words that pass print one line on standard output,
-//! `ok page=<size>kB backing=<pages> entries_bytes=<bytes>
-//! engine_bytes=<bytes>`, and exit 0: the pages of the `--page` size that
+//! `ok page=<size>kB backing=<pages> entries_bytes=<bytes>`, and exit 0:
+//! the pages of the `--page` size that
 //! back the arena, as an `end` record's `page` and `backing` hold them,
-//! and the entries' debit, the start's first charge, beside the budget it
-//! is held against. Words the checks refuse print one line on the error
+//! and the entries' debit, the first charge a start holds against
+//! `--engine-bytes`. Words the checks refuse print one line on the error
 //! stream, `check:config: the configuration's checks refuse the words at
 //! <field>: <refusal>`, the field of the configuration and the refusal as
 //! a start's `the start failed:` line shows it, and exit 1. The checks
@@ -450,9 +451,10 @@
 //! behind each correction. A pass shows the configuration's checks alone.
 //! What a start judges on the host stays the start's: its directories, its
 //! key file, its mappings, the host's hugepages, and every refusal of a
-//! stage, the arena's node, the hugepage mount, the reserve against the
+//! stage, the hugepage mount, the reserve against the
 //! started port's receive ring, the fetch boxes and each charge behind the
-//! entries' debit among them.
+//! entries' debit among them. A `--node` the host does not have passes the
+//! step, as it passes those checks in a start.
 //!
 //! Every step exits 2 for words it refuses, with the usage line, before any
 //! effect. A start, a stop and a check exit 1 where the step could not run

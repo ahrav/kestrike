@@ -50,20 +50,20 @@ the page size. A start refuses any other length ahead of its first stage.
 `kestrike-client check config`, with the words of `serve` behind it, holds
 them to the checks a start runs on its configuration ahead of its first
 stage, and starts nothing. It takes no lock, opens no path its words name
-and removes no
-record, so it runs while the unit is up, ahead of a bind, and on another
-host than the unit's. Run it on a changed line ahead of the unit's restart:
-a start judges the same words only behind its locks and the removal of the
-last start's records, and a unit that is up refuses a second start at its
-lock, ahead of those checks.
+and removes no record, so it runs while the unit is up, ahead of a bind, and
+on another host than the unit's. Run it on a changed line ahead of the
+unit's restart: a start judges the same words only behind its locks and the
+removal of the last start's records, and a unit that is up refuses a second
+start at its lock, ahead of those checks.
 
 ```sh
 kestrike-client check config --state /var/lib/kestrike/client/state --mappings /var/lib/kestrike/client/mappings ... --no-iommu refused
-# ok page=2048kB backing=9 entries_bytes=<bytes> engine_bytes=67108864
+# ok page=2048kB backing=9 entries_bytes=<bytes>
 ```
 
-For the unit above the line reads `page=2048kB backing=9`, the nine pages of
-this section. `entries_bytes` is what a start charges `--engine-bytes`
+For the unit above the line reads `page=2048kB backing=9`, the nine pages
+that "The size words" works out. `entries_bytes` is what a start charges
+`--engine-bytes`
 first, for the entries of its table. Words the checks refuse exit 1 with one
 line, `kestrike-client: check:config: the configuration's checks refuse the
 words at <field>: <refusal>`, which names the first fault alone. Exit 0 shows

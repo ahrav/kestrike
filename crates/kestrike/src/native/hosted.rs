@@ -810,9 +810,10 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
     let mut args = args.into_iter().peekable();
     let step = args.next().ok_or("the first word names the step")?;
     let step = step.to_str().unwrap_or_default();
-    // THE WORDS ARE JUDGED AS A START READS THEM: `check config` takes a start's words through the start's own reader.
+    // WORDS: `check config` takes a start's words through the start's own reader.
     let judged = step == "check" && args.next_if(|word| word == "config").is_some();
-    if judged || Kind::of(step).is_some() {
+    let kind = Kind::of(step);
+    if judged || kind.is_some() {
         let words = Words::read(args, &START_WORDS)?;
         if words.rest.is_some() {
             return Err(format!("{step} takes no words behind --"));
@@ -858,7 +859,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
                 })
                 .map(|allow_no_iommu| DmaPolicy { allow_no_iommu })?,
         };
-        return Ok(match Kind::of(step) {
+        return Ok(match kind {
             Some(kind) => Step::Start(kind, start),
             None => Step::CheckConfig(start),
         });
@@ -1031,6 +1032,13 @@ impl Record {
     fn with(mut self, key: impl Into<String>, value: impl Display) -> Self {
         self.0.push((key.into(), value.to_string()));
         self
+    }
+
+    /// The record with the page size and the pages that back the arena, as `page` and `backing`; [`UNBACKED`] for words that give the arena no valid configuration.
+    fn backed(self, page: HugepageSize, backing: Option<u64>) -> Self {
+        let backing = backing.map_or(UNBACKED.to_owned(), |pages| pages.to_string());
+        self.with("page", format_args!("{}kB", kilobytes(page)))
+            .with("backing", backing)
     }
 
     /// The record with each stage's time in microseconds, in the start's order.
@@ -1356,12 +1364,7 @@ impl End {
             .with("ready", self.ready)
             .with("failed", &self.failed)
             .with("held", &self.held)
-            .with("page", format_args!("{}kB", kilobytes(self.page)))
-            .with(
-                "backing",
-                self.backing
-                    .map_or(UNBACKED.to_owned(), |pages| pages.to_string()),
-            )
+            .backed(self.page, self.backing)
             .with("first", counted(self.first.as_ref()))
             .with("arena", asked(&self.arena))
             .with("environment", asked(&self.environment))
@@ -2643,14 +2646,11 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
 /// checks, which a start of these words runs ahead of every stage, and
 /// nothing else of a start. RECORDS: the step takes no lock, opens no
 /// path its words name, the key file and the mappings among them, and
-/// removes no record, so it judges a unit's words beside a client that is
-/// up and on a host with no bind. The checks read no byte of the key, and
-/// the configuration is formed under a key of zeros at the loader's epoch.
+/// removes no record. The checks read no byte of the key, and the
+/// configuration is formed under a key of zeros at the loader's epoch.
 ///
-/// The line of words that pass holds what the words alone give: the pages
-/// of the words' size that back the arena, as an end record's `page` and
-/// `backing` have them, and the entries' debit, the start's first charge,
-/// beside the budget it is held against.
+/// The line of words that pass holds an end record's `page` and `backing`
+/// and the entries' debit, the start's first charge.
 ///
 /// # Errors
 ///
@@ -2667,13 +2667,9 @@ fn config_checked(words: &Start) -> Result<String, String> {
         let refused = StartError::Config(refused);
         format!("check:config: the configuration's checks refuse the words at {field}: {refused:?}")
     })?;
-    let backing = words.backing();
-    let backing = backing.map_or(UNBACKED.to_owned(), |pages| pages.to_string());
     let passed = Record::default()
-        .with("page", format_args!("{}kB", kilobytes(words.page)))
-        .with("backing", backing)
-        .with("entries_bytes", valid.charged())
-        .with("engine_bytes", words.budget);
+        .backed(words.page, words.backing())
+        .with("entries_bytes", valid.charged());
     Ok(passed.line("ok"))
 }
 
