@@ -3332,10 +3332,14 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     queue.sort_by_key(|&(at, start)| {
         let shard = shards[at].shard;
         let exposure = context.exposure.of(shard, context.now_us);
+        let turn = (context.silent.contains(&shard))
+            .then(|| context.exposure.turn(shard))
+            .flatten();
         let owner = start.records.record.owner;
         let owner = unprotected.get(&owner).copied().unwrap_or_default();
         (
             start.need != Need::Fresh,
+            turn,
             Reverse(exposure),
             Reverse(owner),
             shard,
@@ -3730,6 +3734,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         for &start in &plan.starts {
             memory.starts.entry(start).or_insert(now_us);
+            if silent.contains(&start.0) {
+                memory.exposure.took(start.0, now_us);
+            }
         }
         if let (Err(source), Some(held)) = (observation.zone.as_ref(), self.directory.as_ref()) {
             let unobserved = |entry: &ShardEntry| ShardPlan {

@@ -82,3 +82,13 @@ fn a_zone_whose_standbys_all_stop_keeps_the_whole_window_while_its_successors_wa
     let moved: Vec<u32> = (1..=10).filter(|&shard| succeeded(shard)).collect();
     assert_eq!(moved, [1, 2, 3, 4, 5, 6, 7, 8]);
 }
+
+#[test]
+fn at_a_window_of_one_each_silent_shard_takes_its_turn_ahead_of_a_second_turn() {
+    let mut cell = zone(3, 1);
+    stop_every_wait(&mut cell, 3);
+    let turns: Vec<u32> = (starts(&mut cell, 200).iter())
+        .map(|&(_, shard)| shard)
+        .collect();
+    assert_eq!(turns[..3], [1, 2, 3], "{turns:?}");
+}
