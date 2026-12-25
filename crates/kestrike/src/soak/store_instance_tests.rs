@@ -1,6 +1,7 @@
 //! A read of one store directory written through a client of another. Two state directories each hold the
 //! store's one shard key at one version, and a client refuses the other directory's read as a value of another
-//! store instance, ahead of any request, with its own record file left as it stood.
+//! store instance, with its own record file left as it stood. A later store value over a read's own directory is
+//! the same instance.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -78,5 +79,31 @@ fn negative_control_a_read_written_through_its_own_client_commits_and_changes_it
         through_own, REFUSED,
         "the client on its own read: the bump, the client's alarm behind it, and whether its record file kept \
          every byte"
+    );
+}
+
+/// The instance is the directory's and not the store value's. A read made through one store value is sent
+/// through the client of a later store value over the same directory: the later run moved the record to the next
+/// version, so the store refuses the write on its condition, the client stays admitted and the record file keeps
+/// every byte.
+#[test]
+fn a_read_of_a_directory_is_sent_through_a_later_store_value_of_that_directory() {
+    let (state, mut lock, client, read) = opened("instance-later", "vol-0a");
+    drop(client);
+    let Opened {
+        client: mut later, ..
+    } = volume_open(&mut lock, "vol-0a", Reach::Shared).unwrap();
+    let through_later = bump_seen(&mut later, &read, &state);
+    drop((later, lock));
+    remove(&state);
+    assert_eq!(
+        through_later,
+        (
+            Err(StoreError::Refused(Refusal::Condition)),
+            Alarm::Clear,
+            true
+        ),
+        "the later store value's client on the earlier one's read: the bump, the client's alarm behind it, \
+         and whether the record file kept every byte"
     );
 }

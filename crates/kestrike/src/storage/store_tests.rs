@@ -2840,10 +2840,10 @@ fn shard_writes_refuse_a_store_of_another_namespace() {
 }
 
 /// A volume record names no namespace, so no check of the value tells its store instance. Two stores of two
-/// namespaces hold one volume key at one version. A client of the second store refuses the first store's read
-/// with no request sent and withdraws, whether the first store's client holds the read from its own acknowledged
-/// create or from a read of the store, and the second store commits nothing. The first store's own client then
-/// commits the same read.
+/// namespaces hold one volume key at one version and value, and the reads of the two compare equal. A client of
+/// the second store refuses the first store's read with no request sent and withdraws, whether the first store's
+/// client holds the read from its own acknowledged create or from a read of the store, and the second store
+/// commits nothing. The first store's own client then commits the same read.
 #[test]
 fn a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_instance() {
     let volume = volume_with(Vec::new());
@@ -2856,7 +2856,7 @@ fn a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_i
         ("its own acknowledged create", false),
         ("its read of the store", true),
     ];
-    for (origin, reread) in origins {
+    let seen = origins.map(|(origin, reread)| {
         let (first, second) = (Shared::new(), Shared::new());
         second.0.borrow_mut().namespace = other_namespace();
         let (mut own, mut other) = (client(&first), client(&second));
@@ -2867,33 +2867,54 @@ fn a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_i
             created
         };
         let held = other.create(key, volume.clone()).unwrap();
-        assert_eq!(
-            read.version(),
-            held.version(),
-            "premise: both stores hold the key at one version"
+        assert!(
+            read == held,
+            "premise, {origin}: both stores hold the key at one version and value"
         );
         let asked = second.0.borrow().asked();
         let refused = other.replace(&read, next.clone()).map(drop);
         let sent = second.0.borrow().asked() - asked;
-        assert_eq!(
-            (
-                refused,
-                other.alarm(),
-                sent,
-                second.0.borrow().commit_count(&key)
-            ),
-            (
-                Err(StoreError::Namespace),
-                super::store::Alarm::Namespace,
-                0,
-                1
-            ),
-            "{origin}: the second store's client on the first store's read, its alarm behind it, the requests \
-             it sent and the commits of the key in the second store"
+        let crossed = (
+            refused,
+            other.alarm(),
+            sent,
+            second.0.borrow().commit_count(&key),
         );
-        withdrawn(&mut other);
-        own.replace(&read, next.clone()).unwrap();
-        assert_eq!(first.0.borrow().commit_count(&key), 2, "{origin}");
+        let through_own = own.replace(&read, next.clone()).map(drop);
+        (
+            origin,
+            crossed,
+            (through_own, first.0.borrow().commit_count(&key)),
+        )
+    });
+    let refused = (
+        Err(StoreError::Namespace),
+        super::store::Alarm::Namespace,
+        0,
+        1,
+    );
+    assert_eq!(
+        seen,
+        origins.map(|(origin, _)| (origin, refused, (Ok(()), 2))),
+        "for each origin of the first store's read: the second store's client on it, its alarm behind it, the \
+         requests it sent and the commits of the key in the second store; then the first store's own client on \
+         the same read and the commits of the key in the first store"
+    );
+}
+
+/// A directory's instance holds its device and its inode apart: a directory of the same inode on another device,
+/// one of another inode on the same device and one whose device and inode are exchanged each differ from it.
+#[test]
+fn a_directory_s_instance_tells_its_device_and_its_inode_apart() {
+    use super::store::Instance;
+    let instance = Instance::directory(1, 7);
+    assert_eq!(instance, Instance::directory(1, 7));
+    for other in [
+        Instance::directory(2, 7),
+        Instance::directory(1, 8),
+        Instance::directory(7, 1),
+    ] {
+        assert_ne!(instance, other);
     }
 }
 

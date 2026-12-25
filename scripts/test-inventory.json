@@ -6523,6 +6523,7 @@
             "storage::store_tests::a_confirmed_shard_witness_holds_the_committed_version_and_a_refused_or_lost_write_returns_none",
             "storage::store_tests::a_create_commits_only_a_format_at_or_below_the_create_ceiling",
             "storage::store_tests::a_designation_changes_only_the_standby_and_refuses_a_moved_record_before_any_request",
+            "storage::store_tests::a_directory_s_instance_tells_its_device_and_its_inode_apart",
             "storage::store_tests::a_faulted_store_scopes_each_arm_and_outage_to_its_own_actor",
             "storage::store_tests::a_faulted_write_arm_passes_reads_by_and_takes_its_actors_next_write",
             "storage::store_tests::a_flip_clears_the_named_standby",

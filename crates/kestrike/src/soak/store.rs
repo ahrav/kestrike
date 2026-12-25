@@ -820,15 +820,16 @@ impl Store for LocalStore {
 
     /// One value for the whole class of file stores. It tells a file store's records from a production table's,
     /// whose namespace is the table instance's own, and tells no two store directories apart: [`Store::instance`]
-    /// does that, by the directory, for the reads a client writes on. The watermark, active-volume and owner
-    /// checks of [`session`] refuse a record from another directory below its mark.
+    /// does that, by the directory, for the reads that a client over this store value writes on. The watermark,
+    /// active-volume and owner checks of [`session`] refuse a record from another directory below its mark.
     fn namespace(&self) -> Namespace {
         NAMESPACE
     }
 
     /// The store directory's device and inode, the pair DIRECTORY-LOCK compares: one value for each store value
     /// over the directory, one after another under that lock, and another value for each other directory that
-    /// exists beside it.
+    /// exists beside it. A client over `Shared`, the test and measure builds' handle on one store value, or over a
+    /// wrapper around it keeps the trait's default and is told apart by the namespace alone.
     fn instance(&self) -> Instance {
         self.instance
     }
