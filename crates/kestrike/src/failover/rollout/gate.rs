@@ -1120,6 +1120,8 @@ struct Started {
     release: Release,
     authorization: Authorization,
     lapsed: bool,
+    /// `highest_us` is the highest `until_us` among the authorizations that this release and wave have held.
+    highest_us: u64,
     /// The colors of the release that read done on a tick with whole store reads, no halt and no unreleased action of
     /// the release, in the order they were recorded. A recorded color stays done whatever ownership later reads;
     /// a `Start` or `Rollback` of another release id starts an empty list.
@@ -3195,7 +3197,14 @@ impl Gate {
                 && authorization.until_us <= granted.until_us
         };
         let copied = (self.wave.as_ref()).is_some_and(|started| {
-            (rollback || !started.lapsed) && replaced(&started.release, &started.authorization)
+            let held = match rollback {
+                true => Authorization {
+                    until_us: started.highest_us,
+                    ..started.authorization
+                },
+                false => started.authorization,
+            };
+            (rollback || !started.lapsed) && replaced(&started.release, &held)
         });
         if installed.is_some_and(|at| order < at) || copied {
             return Head::Decided(Decision::Accepted);
@@ -3291,10 +3300,16 @@ impl Gate {
             .filter(|started| started.release.id == release.id)
             .map(|started| started.finished_hosts.clone())
             .unwrap_or_default();
+        let highest_us = (self.wave.as_ref())
+            .filter(|_| renewed)
+            .map_or(authorization.until_us, |started| {
+                started.highest_us.max(authorization.until_us)
+            });
         self.wave = Some(Started {
             release,
             authorization,
             lapsed: false,
+            highest_us,
             done,
             finished_hosts,
             members,

@@ -593,3 +593,91 @@ fn a_refused_format_list_names_the_digest_its_host_the_family_and_the_build_that
     );
     assert_eq!(outcome.details, [None]);
 }
+
+fn successor_of(gate: &Gate, now_us: u64) -> Gate {
+    let bounds = Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0, LIFE_US).unwrap();
+    let mut successor = Gate::new(bounds);
+    successor
+        .rebuild(gate.logged(), [], gate.handover(), now_us)
+        .unwrap();
+    successor
+}
+
+fn end_of(gate: &Gate) -> Option<u64> {
+    gate.installed().map(|(_, granted)| granted.until_us)
+}
+
+#[test]
+fn a_rollback_at_or_below_an_expiry_its_wave_has_held_leaves_a_halt_behind_a_lower_renewal() {
+    let (mut gate, mut world) = (bounded(LIFE_US), World::new());
+    let first = world.now_us + STEP_US + HOUR_US;
+    let replaced = back(release(1, NEW), granted(A, NEW, first));
+    let shown = run(
+        &mut gate,
+        &mut world,
+        vec![replaced.clone()],
+        1,
+        World::complete,
+    );
+    assert_eq!(shown.decisions, [Decision::Accepted]);
+    let canary = shown.actions[0].id;
+    let halted = Some(Reason::StoreRegression);
+    let mut held = first;
+    let mut copy = replaced;
+    for succession in 1..=2 {
+        let mut successor = successor_of(&gate, world.now_us);
+        let lower = world.now_us + STEP_US + HOUR_US / 2;
+        assert!(lower < held, "succession {succession}");
+        let renewal = under(release(1, NEW), granted(A, NEW, lower));
+        let renewed = run(
+            &mut successor,
+            &mut world,
+            vec![renewal],
+            1,
+            World::complete,
+        );
+        assert_eq!(
+            renewed.decisions,
+            [Decision::Accepted],
+            "succession {succession}"
+        );
+        assert_eq!(end_of(&successor), Some(lower), "succession {succession}");
+
+        world.inputs.store_alarm = true;
+        let alarmed = run(&mut successor, &mut world, vec![], 1, World::complete);
+        assert_eq!(
+            alarmed.last(),
+            (State::Halted, halted),
+            "succession {succession}"
+        );
+        world.inputs.store_alarm = false;
+        let copied = run(&mut successor, &mut world, vec![copy], 1, World::complete);
+        assert_eq!(
+            copied.decisions,
+            [Decision::Accepted],
+            "succession {succession}"
+        );
+        assert_eq!(successor.halt(), halted, "succession {succession}");
+        assert_eq!(end_of(&successor), Some(lower), "succession {succession}");
+        let delivery = successor.deliverable(canary, &world.observation());
+        assert_eq!(delivery, Err(Reason::Halted), "succession {succession}");
+
+        held += 1;
+        let above = back(release(1, NEW), granted(A, NEW, held));
+        let installed = run(
+            &mut successor,
+            &mut world,
+            vec![above.clone()],
+            1,
+            World::complete,
+        );
+        assert_eq!(
+            installed.decisions,
+            [Decision::Accepted],
+            "succession {succession}"
+        );
+        assert_eq!(successor.halt(), None, "succession {succession}");
+        assert_eq!(end_of(&successor), Some(held), "succession {succession}");
+        (gate, copy) = (successor, above);
+    }
+}
