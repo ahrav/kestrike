@@ -356,7 +356,7 @@ fn an_admission_holds_the_unreleased_rows_to_the_bound_a_successor_s_rebuild_tak
     let full = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(full.decisions, [Decision::Refused(Reason::HostCap)]);
     assert_eq!(gate.unreleased().count(), MAX_HOSTS);
-    let mut taken = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+    let mut taken = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
     let log = gate.unreleased().copied();
     let rebuilt = taken.rebuild(log, [], gate.handover(), world.now_us);
     assert_eq!(rebuilt, Ok(()), "the successor takes the log it is owed");
@@ -576,7 +576,7 @@ fn an_admission_holds_the_releases_with_a_canary_to_the_count_a_rebuild_takes() 
 
 #[test]
 fn a_restored_replaced_restart_spaces_no_copy_of_its_own_retry() {
-    let spaced = Bounds::new(1, 1, 10, 10_000, 5_000, 100, 20_000).unwrap();
+    let spaced = Bounds::new(1, 1, 10, 10_000, 5_000, 100, 20_000, u64::MAX).unwrap();
     let mut fixture = solo();
     let mut earlier = Gate::new(spaced);
     earlier.rebuild([], [], None, 0).unwrap();
@@ -681,7 +681,7 @@ fn abandoned_rows(world: &mut World, bounds: Bounds, rows: usize) -> Gate {
 #[test]
 fn a_gate_holds_its_abandoned_rows_to_the_bound_of_the_record_it_hands_on() {
     let mut world = World::new();
-    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap();
+    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
     let mut gate = abandoned_rows(&mut world, wide, MAX_HOSTS - 1);
     world.later(1);
     let command = handoff(&world, 4, 7);
@@ -1089,7 +1089,7 @@ fn a_copy_of_the_installed_rollback_installs_nothing_on_a_successor_and_leaves_i
 
 #[test]
 fn a_successor_delivers_a_row_it_took_beside_a_verified_row_of_its_host() {
-    let spaced = Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000).unwrap();
+    let spaced = Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap();
     let mut world = solo();
     let mut earlier = Gate::new(spaced);
     earlier.rebuild([], [], None, world.now_us).unwrap();
@@ -1182,7 +1182,7 @@ fn a_successor_by_the_record_is_the_way_past_the_name_bound() {
         (Some(Reason::Inventory), 0),
         "the names left the reports, and the refusal stands for the gate's life"
     );
-    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
     let rebuilt = gate.rebuild(earlier.logged(), [], earlier.handover(), world.now_us);
     assert_eq!(rebuilt, Ok(()));
     world.later(1);
@@ -1197,7 +1197,7 @@ fn a_successor_by_the_record_is_the_way_past_the_name_bound() {
 
 #[test]
 fn a_successor_renews_its_lapsed_wave_beside_a_handoff_in_flight() {
-    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap();
+    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
     let mut world = World::new();
     world.records.remove(&shard(5));
     let mut earlier = gate_with(2, 2);
@@ -1384,7 +1384,7 @@ fn a_record_in_flight_is_taken_only_under_bounds_it_fits() {
         (Err(RebuildError::Unfit(Reason::HostCap)), false),
         "a restart in flight under a host cap of two, taken under a cap of one"
     );
-    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap();
+    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
     let mut fitting = Gate::new(wide);
     let taken = fitting.rebuild(log(), [], earlier.handover(), world.now_us);
     let held = fitting.unreleased().map(|action| action.id);

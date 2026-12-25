@@ -15,6 +15,7 @@ enum Step {
         rollback: bool,
         later: bool,
         release: u64,
+        near: bool,
     },
     Handoff {
         at: u32,
@@ -77,6 +78,7 @@ fn step(draw: &mut Draw, crowded: bool) -> Step {
             rollback: draw.below(4) == 0,
             later: draw.below(3) == 0,
             release: 1 + draw.below(5) / 4,
+            near: false,
         },
         14..=25 => Step::Handoff {
             at,
@@ -119,6 +121,13 @@ fn opening(seed: u64, crowded: bool) -> (usize, Vec<Timed>) {
         rollback,
         later: false,
         release: 1,
+        near: false,
+    };
+    let renew = |rollback: bool| Step::Start {
+        rollback,
+        later: false,
+        release: 1,
+        near: true,
     };
     let take = |at: u32| Step::Take { at, owner: 4 };
     let silence = |standby: bool| Step::Silence { at: 5, standby };
@@ -197,6 +206,7 @@ fn opening(seed: u64, crowded: bool) -> (usize, Vec<Timed>) {
                 (handoff(5), 20, None),
             ],
         ),
+        0 if seed.is_multiple_of(32) => (0, even(vec![install(false), renew(false), renew(true)])),
         _ => return (seed as usize / 8 % 4, Vec::new()),
     };
     if crowded {
@@ -301,12 +311,14 @@ impl Run {
                 rollback,
                 later,
                 release: id,
+                near,
             } => {
                 let color = if later { B } else { A };
+                let life_us = if near { 60_000 } else { 100_000 };
                 let authorization = Authorization {
                     wave: Wave { zone: ZONE, color },
                     target: NEW,
-                    until_us: world.now_us + 100_000,
+                    until_us: world.now_us + life_us,
                 };
                 let release = release(id, NEW);
                 return vec![match rollback {
@@ -377,7 +389,7 @@ impl Run {
 }
 
 fn run(shape: Shape, steps: &[Timed]) -> Option<String> {
-    let bounds = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 30).unwrap();
+    let bounds = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 30, u64::MAX).unwrap();
     let mut world = World::new();
     world.put(shard_record(6, 2, Some(3)));
     let extra = match shape.crowded {
@@ -478,6 +490,7 @@ fn shrunk(shape: Shape, steps: Vec<Timed>, found: String) -> (Vec<Timed>, String
     }
 }
 
+/// `run` answers `pair.kept` and `pair.successor` from one `observation`, so a gate and its successor share one clock.
 #[test]
 fn a_successor_made_from_a_gate_s_record_behind_any_tick_answers_as_that_gate_from_then_on() {
     for seed in 0..SEEDS {
