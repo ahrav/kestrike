@@ -407,16 +407,20 @@ fn an_ack_names_its_request_only_where_it_moves_neither_base_nor_grant() {
     );
 }
 
-#[test]
-fn a_read_that_resumes_behind_an_answer_waits_a_full_interval_for_each_receipt() {
+fn unretried() -> Core<Chunk> {
     let config = ServeConfig {
         attempts: 0,
         max_wait_us: DEADLINE_US,
         ..CONFIG
     };
     let table = RequestTable::<Request<Chunk>>::new(4, 2, 2);
-    let mut core = Core::new(config, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20))
-        .expect("the core fits its budget");
+    Core::new(config, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20))
+        .expect("the core fits its budget")
+}
+
+#[test]
+fn a_read_that_resumes_behind_an_answer_waits_a_full_interval_for_each_receipt() {
+    let mut core = unretried();
     let request = asked(4);
     let id = admitted(&mut core, &request);
     core.tick(149_000);
@@ -460,5 +464,30 @@ fn a_read_that_resumes_behind_an_answer_waits_a_full_interval_for_each_receipt()
             true
         ),
         "a read that resumes behind an answer starts its receipt's retry interval of 1 ms at the chunk that ends the wait, at START and at the first new fragment, and with no retry allowed the unanswered receipt ends the request one interval later"
+    );
+}
+
+#[test]
+fn a_chunk_behind_the_one_that_ended_the_wait_restarts_no_receipt_interval() {
+    let mut core = unretried();
+    let request = asked(4);
+    let id = admitted(&mut core, &request);
+    core.tick(149_000);
+    let answered = answer(&mut core, id, 150_000);
+    deliver(&mut core, id, 4, 0..2, 150_000);
+    let started = sent(&mut core, 150_000);
+    deliver(&mut core, id, 4, 2..4, 150_500);
+    core.tick(150_999);
+    let before = (core.is_ended(id), core.report().retries);
+    core.tick(151_000);
+    assert_eq!(
+        (answered, started, before, core.is_ended(id)),
+        (
+            Some(Answer::Queued),
+            vec![START, data(0), data(1)],
+            (false, 0),
+            true
+        ),
+        "a chunk that ends the wait in the microsecond of the answer starts START's receipt interval of 1 ms, and the read's next chunk half an interval later leaves it: with no retry allowed the unanswered START ends the request one interval behind the first chunk"
     );
 }

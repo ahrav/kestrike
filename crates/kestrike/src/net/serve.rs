@@ -350,7 +350,7 @@ pub struct Serve<C> {
     complete_due: bool,
     error_due: Option<Status>,
     progress_us: u64,
-    /// `answered_us` records when the serve core last queued a PARKED answer for this request's read.
+    /// `answered_us` holds the time of the last PARKED answer the serve core queued for the request's present wait on its read, and zero outside such a wait.
     answered_us: u64,
     attempts: u32,
     ended: bool,
@@ -1708,6 +1708,7 @@ impl ServeCore {
         if serve.answered_us >= serve.progress_us {
             serve.progress_us = now_us;
         }
+        serve.answered_us = 0;
     }
 
     /// Sets or clears table slot `slot`'s holding bit.

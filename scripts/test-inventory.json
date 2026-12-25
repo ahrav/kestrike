@@ -4399,6 +4399,7 @@
             "net::put_tests::two_peers_that_ask_for_one_entry_each_keep_their_own_refused_invalidated",
             "net::put_tests::typed_refusals_precede_admission_and_a_wrong_serial_conflicts",
             "net::put_tests::upload_statuses_map_to_the_failures_followers_report",
+            "net::read_answer_tests::a_chunk_behind_the_one_that_ended_the_wait_restarts_no_receipt_interval",
             "net::read_answer_tests::a_chunk_that_ends_the_wait_and_the_reads_end_empty_the_queued_answer",
             "net::read_answer_tests::a_chunk_that_leaves_the_next_fragment_short_keeps_the_queued_answer",
             "net::read_answer_tests::a_dropped_answer_leaves_the_span_open_and_a_queued_one_answers_later_frames",
