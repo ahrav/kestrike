@@ -10,8 +10,9 @@
 //! read requires each situation its scenario names. Where one count line stands and its totals prefix
 //! reads, it counts the legal and the hostile run lines, and each hostile scenario of the table runs once
 //! on each root number of its range. Where one situations line stands, it names each situation once with
-//! the count of the runs that require it, and no other; an item it cannot read gives one reason for the
-//! line. Where one digests line stands, the lane's own process and each of the two fresh processes
+//! the count of the runs that require it, and no other; a situation that a scenario's list holds twice
+//! counts twice for each of the scenario's runs, and an item the judge cannot read gives one reason for
+//! the line. Where one digests line stands, the lane's own process and each of the two fresh processes
 //! report one digest row for each scenario the row's members name and one for the drawn cycles, on the
 //! root the line names, and each fresh process's row holds the value of the lane's own; the digests
 //! line credits nothing without those rows.
@@ -27,6 +28,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::Error;
+use super::inventory::scenario_of;
 use crate::classes::{NONSPACE, compiled};
 use crate::json::{Object, Value};
 use crate::python::{self, equal, repr};
@@ -117,7 +119,8 @@ fn items_of<'a>(line: &'a Text, prefix: &str) -> Option<Vec<(&'a str, u32)>> {
         .collect()
 }
 
-/// `counts_of` returns the count of each item [`items_of`] reads, and `None` where it reads none.
+/// `counts_of` returns the count of each item [`items_of`] reads, and `None` where [`items_of`] returns
+/// `None`.
 pub(super) fn counts_of(line: &Text, prefix: &str) -> Option<Vec<u32>> {
     let items = items_of(line, prefix)?;
     Some(items.into_iter().map(|(_, count)| count).collect())
@@ -297,9 +300,7 @@ fn digest_reasons(row: &Value, lines: &[Text], reasons: &mut Vec<Text>) -> Resul
         let Value::String(member) = member else {
             return Err(unreadable("a member of the row", Some(member)));
         };
-        let (bytes, mark) = (member.as_bytes(), b" root ");
-        let cut = bytes.windows(mark.len()).rposition(|window| window == mark);
-        let scenario = &bytes[..cut.unwrap_or(bytes.len())];
+        let scenario = scenario_of(member);
         if seen.insert(scenario) {
             wanted.push(scenario);
         }
@@ -309,6 +310,7 @@ fn digest_reasons(row: &Value, lines: &[Text], reasons: &mut Vec<Text>) -> Resul
     }
     let mut held: BTreeMap<(Option<u32>, &[u8]), Vec<&str>> = BTreeMap::new();
     let mut strays: BTreeMap<Option<u32>, usize> = BTreeMap::new();
+    let mut others: BTreeMap<u32, usize> = BTreeMap::new();
     let mut outside = 0usize;
     for line in lines.iter().map(scalar) {
         if !line.starts_with(FLEET_DIGEST_ROW) && !line.starts_with(FLEET_PROCESS_ROW) {
@@ -324,11 +326,14 @@ fn digest_reasons(row: &Value, lines: &[Text], reasons: &mut Vec<Text>) -> Resul
             found.get(4).expect("group 4"),
         );
         let name = name.as_str().as_bytes();
-        let known = label.is_none_or(|label| FLEET_PROCESSES.contains(&label));
-        if known && digits(&found[3]) == root && seen.contains(name) {
-            held.entry((label, name)).or_default().push(value.as_str());
-        } else {
-            *strays.entry(label).or_default() += 1;
+        match label {
+            Some(label) if !FLEET_PROCESSES.contains(&label) => {
+                *others.entry(label).or_default() += 1;
+            }
+            _ if digits(&found[3]) == root && seen.contains(name) => {
+                held.entry((label, name)).or_default().push(value.as_str());
+            }
+            _ => *strays.entry(label).or_default() += 1,
         }
     }
     if outside > 0 {
@@ -340,12 +345,10 @@ fn digest_reasons(row: &Value, lines: &[Text], reasons: &mut Vec<Text>) -> Resul
         None => "the lane's process".to_owned(),
         Some(label) => format!("process {label}"),
     };
-    for (label, rows) in &strays {
-        if let Some(label) = label.filter(|label| !FLEET_PROCESSES.contains(label)) {
-            reasons.push(Text::from(format!(
-                "process {label} reports {rows} digest rows, where the lane starts processes 1 and 2"
-            )));
-        }
+    for (label, rows) in &others {
+        reasons.push(Text::from(format!(
+            "process {label} reports {rows} digest rows, where the lane starts processes 1 and 2"
+        )));
     }
     if count as usize != wanted.len() {
         reasons.push(Text::from(format!(
@@ -432,7 +435,7 @@ fn situation_reasons(
             (None, Err(_)) => unreachable!("an item of the line holds scalar values"),
         };
         match counted.get(name) {
-            Some((count, 1)) if u64::from(*count) == runs => {}
+            Some((count, 1)) if required.is_some() && u64::from(*count) == runs => {}
             Some((count, 1)) => reasons.push(reason(
                 &format!("the situations line counts {count} of "),
                 format!(", {runs} runs require it"),

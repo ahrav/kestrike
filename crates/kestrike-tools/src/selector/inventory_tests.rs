@@ -13,7 +13,7 @@
 //! and `completed` gives each one the other members of the catalog's shape rule.
 //!
 //! The recording predates the situation names of the `fleet-scenarios` row, so a case reads an
-//! inventory fixture, with its edits, as [`named`] writes it, and a declaration is the script's with
+//! inventory fixture, with its edits, as `head_inventory` writes it, and a declaration is the script's with
 //! that row in the same form.
 
 use std::fs::DirBuilder;
@@ -29,7 +29,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
 use crate::red_green::tree::blob_id;
-use crate::selector::fleet_scenarios::tests::head_form;
+use crate::selector::fleet_scenarios::tests::head_inventory;
 use crate::selector::{Error, Registry, TOOL_FAILURE, load_registry};
 use crate::text::Text;
 
@@ -161,43 +161,6 @@ fn parsed(text: &Text) -> Value {
     json::parse(text.to_str().expect("scalar values")).expect("a fixture is JSON")
 }
 
-/// `named` is `inventory` with each `fleet-scenarios` row of its qualified lanes as the head's rules read
-/// it: the recording predates the situation names, and [`head_form`] writes them. An inventory, a
-/// qualified entry, a lane or a rows member of another type stays as it is.
-fn named(inventory: Value) -> Value {
-    let mut top = match inventory {
-        Value::Object(top) => top,
-        other => return other,
-    };
-    let Some(Value::Object(lanes)) = top.get("qualified") else {
-        return Value::Object(top);
-    };
-    let scenarios = Value::String(Text::from("fleet-scenarios"));
-    let mut named = Object::new();
-    for (name, lane) in lanes.iter() {
-        let lane = match lane {
-            Value::Object(lane) => match lane.get("rows") {
-                Some(Value::Array(rows)) => {
-                    let rows = rows.iter().map(|row| match row {
-                        Value::Object(held) if held.get("id") == Some(&scenarios) => {
-                            head_form(row, &[]).0
-                        }
-                        _ => row.clone(),
-                    });
-                    let mut lane = lane.clone();
-                    lane.insert("rows", Value::Array(rows.collect()));
-                    Value::Object(lane)
-                }
-                _ => Value::Object(lane.clone()),
-            },
-            other => other.clone(),
-        };
-        named.insert(name.clone(), lane);
-    }
-    top.insert("qualified", Value::Object(named));
-    Value::Object(top)
-}
-
 /// `base` resolves `"committed"` for `inventory`, `registry`, and `catalog`. For `"small"`, it looks
 /// up `small {kind}`. Other names panic.
 fn base(kind: &str, name: &str) -> &'static Value {
@@ -326,11 +289,11 @@ fn recorded_input(kind: &str, given: &Value) -> Value {
 }
 
 /// `input` is a row's input of `kind` as a case reads it: an inventory with its `fleet-scenarios`
-/// rows as the head's rules read them ([`named`]), and every other input as recorded.
+/// rows as the head's rules read them ([`head_inventory`]), and every other input as recorded.
 fn input(kind: &str, given: &Value) -> Value {
     let recorded = recorded_input(kind, given);
     if kind == "inventory" {
-        named(recorded)
+        head_inventory(recorded)
     } else {
         recorded
     }
@@ -472,7 +435,7 @@ fn relocated(form: &Value, paths: &[PathBuf]) -> Value {
 }
 
 /// `declared_agrees` asserts that `found` is the script's declaration with its `fleet-scenarios` rows
-/// as the head's rules read them ([`named`]), and that the JSON line of the script's declaration has
+/// as the head's rules read them ([`head_inventory`]), and that the JSON line of the script's declaration has
 /// the recorded length and digest. The script's declaration is `recorded`, the inventory in the
 /// recording's form, with the edits of `declared`, over the edits of the fixture `declared` names
 /// where it names one.
@@ -483,7 +446,7 @@ fn declared_agrees(name: &str, declared: &Value, recorded: &Value, found: &Value
     };
     let script = applied(&over, at(declared, "edits"));
     let recorded = json::line(&script);
-    let (ours, theirs) = (json::line(found), json::line(&named(script)));
+    let (ours, theirs) = (json::line(found), json::line(&head_inventory(script)));
     let differs = ours.bytes().zip(theirs.bytes()).position(|(a, b)| a != b);
     let differs = differs.or((ours.len() != theirs.len()).then(|| ours.len().min(theirs.len())));
     if let Some(differs) = differs {
@@ -595,7 +558,7 @@ fn check_agrees(row: &Value) {
 fn declare_agrees(row: &Value) {
     let scratch = Scratch::new("selector-inventory");
     let recorded = recorded_input("inventory", at(row, "inventory"));
-    let inventory = named(recorded.clone());
+    let inventory = head_inventory(recorded.clone());
     let registry = registry_of(at(row, "registry"), &scratch);
     let catalog = input("catalog", at(row, "catalog"));
     let declared = declare(&inventory, &registry, &catalog);

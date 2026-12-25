@@ -208,6 +208,13 @@ fn a_name_the_row_declares_for_no_scenario_is_refused_on_the_situations_line() {
         reasons(&row, &twice),
         ["the situations line names veto 2 times"]
     );
+    let unreached = recounted(&lines, |items| {
+        items.push(("zone-unheard-of".to_owned(), 0))
+    });
+    assert_eq!(
+        reasons(&row, &unreached),
+        ["the situations line counts 0 of zone-unheard-of, 0 runs require it"]
+    );
 }
 
 #[test]
@@ -303,6 +310,73 @@ fn sampled(change: impl FnOnce(&mut Vec<Text>)) -> Vec<String> {
     reasons(&row, &lines)
 }
 
+/// `fault` is the sentence of the fault the judge returns for the sample run's lines against the
+/// checkout's row as `change` leaves it.
+fn fault(change: impl FnOnce(&mut crate::json::Object)) -> String {
+    let (mut row, lines) = fleet_sample();
+    let Value::Object(object) = &mut row else {
+        panic!("the row is an object");
+    };
+    change(object);
+    match crate::selector::judge_fleet_scenarios(&row, &lines) {
+        Err(crate::selector::Error::Fault(sentence)) => sentence.to_string(),
+        other => panic!("a fault, not {other:?}"),
+    }
+}
+
+#[test]
+fn members_and_situations_the_judge_cannot_read_are_faults_that_name_them() {
+    let number = || Value::Integer(crate::json::Integer::from(7u64));
+    let member = Value::String(Text::from("restarts-six root 1"));
+    let without_members = fault(|row| {
+        let mut kept = crate::json::Object::new();
+        for (key, value) in row.iter().filter(|(key, _)| *key != "members") {
+            kept.insert(key.clone(), value.clone());
+        }
+        *row = kept;
+    });
+    assert_eq!(
+        without_members,
+        "the judge cannot read `members` of the row: it is absent"
+    );
+    assert_eq!(
+        fault(|row| row.insert("members", number())),
+        "the judge cannot read the row's `members`: it is of type int"
+    );
+    assert_eq!(
+        fault(|row| row.insert("members", Value::Array(vec![member, number()]))),
+        "the judge cannot read a member of the row: it is of type int"
+    );
+    let named = |names: Vec<Value>| Value::Array(names);
+    let entry = fault(|row| {
+        let Some(Value::Object(hostile)) = row.get_mut("hostile") else {
+            panic!("the hostile table");
+        };
+        let Some(Value::Object(foreign)) = hostile.get_mut("foreign") else {
+            panic!("the foreign entry");
+        };
+        foreign.insert("situations", named(vec![number()]));
+    });
+    assert_eq!(
+        entry,
+        "the judge cannot read `situations` of the hostile entry foreign: it is of type list"
+    );
+    let group = fault(|row| {
+        let Some(Value::Array(judged)) = row.get_mut("judged") else {
+            panic!("the judged table");
+        };
+        let Value::Object(first) = &mut judged[0] else {
+            panic!("a group");
+        };
+        let veto = Value::String(Text::from("veto"));
+        first.insert("situations", named(vec![veto, number()]));
+    });
+    assert_eq!(
+        group,
+        "the judge cannot read `situations` of a group of `judged`: it is of type list"
+    );
+}
+
 #[test]
 fn the_sample_run_holds_each_process_s_digest_rows_and_the_digests_line_credits_nothing_alone() {
     assert_eq!(sampled(|_| ()), Vec::<String>::new());
@@ -338,6 +412,18 @@ fn a_changed_value_a_missing_cycles_row_and_a_third_label_are_each_refused() {
         found,
         [format!(
             "process 1 reports {changed} for stall root 1, the lane's process {value}"
+        )]
+    );
+    let racing = digest_row("process 2 ", "racing");
+    let found = sampled(|lines| {
+        let at = lines.iter().position(|line| *line == racing);
+        let at = at.expect("the row of racing under process 2");
+        lines[at] = lines[at].replace(&Text::from("5a"), &Text::from("5b"));
+    });
+    assert_eq!(
+        found,
+        [format!(
+            "process 2 reports {changed} for racing root 1, the lane's process {value}"
         )]
     );
     let cycles = digest_row("process 2 ", "cycles");

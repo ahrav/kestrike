@@ -157,6 +157,43 @@ pub(crate) fn head_form(row: &Value, lines: &[Text]) -> (Value, Vec<Text>) {
     (Value::Object(head), written)
 }
 
+/// `head_inventory` is `inventory` with each `fleet-scenarios` row of its qualified lanes as
+/// [`head_form`] writes it. An inventory, a qualified entry, a lane or a rows member of another type
+/// stays as it is.
+pub(crate) fn head_inventory(inventory: Value) -> Value {
+    let mut top = match inventory {
+        Value::Object(top) => top,
+        other => return other,
+    };
+    let Some(Value::Object(lanes)) = top.get("qualified") else {
+        return Value::Object(top);
+    };
+    let scenarios = Value::String(Text::from("fleet-scenarios"));
+    let mut named = Object::new();
+    for (name, lane) in lanes.iter() {
+        let lane = match lane {
+            Value::Object(lane) => match lane.get("rows") {
+                Some(Value::Array(rows)) => {
+                    let rows = rows.iter().map(|row| match row {
+                        Value::Object(held) if held.get("id") == Some(&scenarios) => {
+                            head_form(row, &[]).0
+                        }
+                        _ => row.clone(),
+                    });
+                    let mut lane = lane.clone();
+                    lane.insert("rows", Value::Array(rows.collect()));
+                    Value::Object(lane)
+                }
+                _ => Value::Object(lane.clone()),
+            },
+            other => other.clone(),
+        };
+        named.insert(name.clone(), lane);
+    }
+    top.insert("qualified", Value::Object(named));
+    Value::Object(top)
+}
+
 fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
     let Value::Object(object) = value else {
         panic!("an object, not {value:?}");

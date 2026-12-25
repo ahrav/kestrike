@@ -6517,7 +6517,8 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 .collect();
             if !run.status.success() || reported != expected {
                 return Err(format!(
-                    "process {process} exited {}, reported {reported:?}, expected {expected:?}: {stdout}{}",
+                    "process {} exited {}, reported {reported:?}, expected {expected:?}: {stdout}{}",
+                    process + 1,
                     run.status,
                     String::from_utf8_lossy(&run.stderr)
                 ));

@@ -313,7 +313,9 @@ fn fleet_table_holds(row: &Object, members: &[&Text]) -> bool {
     listed == named && hostile.iter().all(|(_, outcome)| hostile_outcome(outcome))
 }
 
-fn scenario_of(member: &Text) -> &[u8] {
+/// `scenario_of` is the scenario a member of the `fleet-scenarios` row names: the member's bytes ahead
+/// of its last ` root `, or the whole member without one.
+pub(super) fn scenario_of(member: &Text) -> &[u8] {
     let (bytes, root) = (member.as_bytes(), b" root ");
     let cut = bytes.windows(root.len()).rposition(|window| window == root);
     &bytes[..cut.unwrap_or(bytes.len())]
