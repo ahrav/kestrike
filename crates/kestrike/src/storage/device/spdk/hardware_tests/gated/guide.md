@@ -1162,14 +1162,21 @@ same names and bytes.
   end of A's attach, a second listing whose reading lies ahead of B's own reading of Unix time or more than
   900 seconds behind it. Beyond those checks the case hands the readings and the rows to the product
   unjudged. It exits 2 ahead of its launch for a word it cannot take, and for `KESTRIKE_CELL_EVENT`, as the
-  gated `start` does. Behind a launch that opened, it reads `cell-successor.<ordinal>` beside the open
+  gated `start` does. It reads the state directory's last start ahead of its launch and judges the start
+  with the next ordinal, the one its launch made: behind a launch that opened, it exits 1 where the
+  directory's last start is another ordinal. It then reads `cell-successor.<ordinal>` beside the open
   record and exits 1 where the record does not read, is a restart's, states another tenure or open than the
   open record, or the open is not `warm`. The unit stays active behind that exit until `stop` ends it.
 - **`successor_owner`** admits the carried store, plays the zone loop's acts and takes the volume over.
+  Ahead of its first store call it reads every entry of the carried `soak-store` and keeps each file's name
+  and SHA-256, which the record states as `carried`: the store's own reads write record slots back, so the
+  digests are those of the files as the caller copied them, and the caller compares them with the digests
+  it took on A. A directory with more than 4,096 entries, an entry that is no regular file and a file above
+  1 MiB are refused there.
   Ahead of every store write and device step it refuses, with the code `carried`, a state directory with no
   `soak-store`, a store with no shard record, no record of the bound volume or a missing coverage page, a
   shard record of another owner or tenure than `KESTRIKE_CELL_FORMER_SESSION` or with no checkpoint of that
-  tenure, an owner's entry bound to
+  tenure, a coverage page whose fence is another session than that tenure's, an owner's entry bound to
   another instance than `KESTRIKE_CELL_FORMER_INSTANCE`, and a volume record that holds an entry of B. It
   then calls the product's wait twice. In the first call, B is named in no role. The first view period
   records B's attach (`attach`), the wait's own role read enrolls B's pair, which the harness reads back as
@@ -1183,9 +1190,16 @@ same names and bytes.
 - **`successor_restart`** and **`successor_restart_owner`** start B again in its own state directory, behind
   its takeover, with no carried store, no act and no wait: the product's same-host restart under B's pair.
   The owner refuses, with the code `carried` and ahead of every device step, a store whose shard record
-  names no tenure of B on the bound volume, and a state directory with no store.
+  names no tenure of B on the bound volume, and a state directory with no store. It refuses the same way a
+  restart whose start before is no accepted takeover: `cell-successor.<ordinal - 1>` and
+  `cell-open.<ordinal - 1>` must read as a takeover of this run and cycle that its reader accepts beside an
+  accepted open, and the start records of both ordinals must state their boot. So a restart follows the
+  takeover's start directly, and a restart behind a refused start or behind another restart is refused.
+  `successor_restart` judges the start its launch made as `successor_start` does, and exits 1 as well where
+  the record's `behind` and `boot_id` differ from what the state directory's records hold.
 
-Both owners publish `cell-successor.<ordinal>` ahead of the open record of their start, accepted or refused.
+Both owners publish `cell-successor.<ordinal>` ahead of the open record of a start that reached the gated
+tenure, accepted or refused.
 It is one line of JSON with `form` 1, `run`, `cycle`, `ordinal`, `start` (`takeover` or `restart`), `store`
 (`carried` or `own`), `open` and `reason_code` as the open record states them, `successor` and `reports`.
 `successor` holds B's `instance`, `host`, `pair` (`host_id` as 32 hexadecimal digits, and `key`), and the
@@ -1194,10 +1208,22 @@ two Reports the start's driver read, the sequence's own: `at_us`, `bytes` (the R
 hexadecimal) and `rows` (each registrant's `cntlid`, `holder`, `key` and `host_id`). A takeover's record
 also holds `former` (A's side in the same members, as the carried records state it), `detached_us`,
 `settle_us`, `listings`, `acts` (each act that ran, in order, with `at_us` and `outcome`: `ok` or the
-product's error) and three sentences: `zone_loop`, `waits` and `writers`. Each `at_us` is a reading of the
-host's Unix time in microseconds. The record's reader refuses a member that is missing or unknown, an act
-out of order, and, beside an accepted open, a missing act, no Report, or another session than the open
-record's.
+product's error), `carried` and three sentences: `zone_loop`, `waits` and `writers`. `carried` is an array
+with one object for each file of the carried store, `{"name": <file name>, "sha256": <64 lowercase
+hexadecimal digits>}`, in the byte order of the names, or null where the store directory was not read
+whole. A restart's record also holds `behind`, `{"boot_id", "ordinal", "session"}` of the takeover's start
+as its start record and its `cell-successor` state them, and `boot_id`, the boot its own start record
+states; both are null where the restart was refused ahead of them. Each `at_us` is a reading of the
+host's Unix time in microseconds. The three sentences are fixed text that every takeover's record holds, a
+refused one among them. The record's reader refuses a member that is missing or unknown in the record, in
+`successor`, `former` and `behind`, and in each Report, listing, act and carried file; it reads no member
+of a `pair` beyond `host_id` and `key` and no member of a row beyond what the Report's bytes give. It
+refuses an act out of order, a reading of an act or a Report that is no number or that stands below the
+reading before it, and a refused takeover's record that holds a Report with one of the six acts not
+played. Beside an accepted open it also refuses a missing act, no Report, another session than the open
+record's, a takeover's record whose detach and two listings stand nearer than the settle time or that
+holds no digest of a carried file, and a restart's record that names no takeover at the ordinal before
+its own.
 
 A pass of the two starts on a device shows that B's driver read A's registration holding, registered B's
 pair, preempted A's key and read B's pair as the one holder, that the product's takeover and warm load

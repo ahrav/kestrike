@@ -13,10 +13,10 @@ use super::super::cell::exercise::{in_host_time, last_start};
 use super::super::cell::inputs::Reader;
 use super::super::cell::inputs::{Placed, placed};
 use super::super::cell::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured, clock_us};
-use super::super::cell::owner::{Cpus, Refused};
+use super::super::cell::owner::{Cpus, Opened, Refused};
 use super::super::cell::rules::Opening;
 use super::super::cell::state;
-use super::super::cell::tools::Printed;
+use super::super::cell::tools::{Printed, sha256_of};
 use super::super::cell::units::Systemd;
 use super::commands::{self, Records, usage};
 use super::relay::Tap;
@@ -55,6 +55,7 @@ const FORM: u64 = 1;
 const ZONE: Zone = Zone(1);
 const REPORTS: usize = 2;
 pub(crate) const FRESH_US: u64 = 900_000_000;
+const STORE_FILES: usize = 4096;
 
 pub(crate) const PLAYED: &str = "the harness established the mark this takeover starts from: it played the \
                                  zone loop's record writes through the product's reconciler behind the \
@@ -177,12 +178,22 @@ type Refusal = (&'static str, String);
 type Played = (&'static str, Option<u64>, String);
 type Reported = (Option<u64>, Vec<u8>);
 type Registered = (String, u64);
+type Digests = Vec<(String, String)>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Behind {
+    pub(crate) ordinal: u64,
+    pub(crate) session: u64,
+    pub(crate) boots: [String; 2],
+}
 
 pub(crate) struct Taking {
     pub(crate) words: Option<Words>,
     wall_us: Rc<dyn Fn() -> Option<u64>>,
     acts: RefCell<Vec<Played>>,
     reports: Rc<RefCell<Vec<Reported>>>,
+    carried: RefCell<Option<Digests>>,
+    behind: RefCell<Option<Behind>>,
     former: Cell<Option<Former>>,
     target: Cell<Option<Target>>,
     barrier: Cell<Option<crate::storage::store::Version>>,
@@ -198,6 +209,75 @@ fn session_named(record: &ShardRecord) -> Option<u64> {
     Some(session_of(generation, record.attempts.checked_mul(2)?))
 }
 
+fn text_of(dir: &Path, name: &str) -> Result<String, String> {
+    match state::read(dir, name) {
+        Ok(Some(text)) => Ok(text),
+        Ok(None) => Err(format!("{name} is absent")),
+        Err(error) => Err(format!("{name}: {:?}", error.kind())),
+    }
+}
+
+fn digests(lock: &crate::bind::OwnerLock) -> Result<Digests, String> {
+    let dir = lock.directory().anchored().join(crate::soak::STORE_DIR);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err("soak store: the state directory holds no store directory".to_owned());
+        }
+        Err(error) => return Err(format!("the store directory: {:?}", error.kind())),
+    };
+    let mut files = Digests::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("the store directory: {:?}", error.kind()))?;
+        let name = entry.file_name().into_string();
+        let name = name.map_err(|_| "the store directory holds a name that is no text")?;
+        if files.len() == STORE_FILES {
+            return Err(format!(
+                "the store directory holds more than {STORE_FILES} files"
+            ));
+        }
+        let bytes = match state::read_bounded(&dir, &name, state::TEXT_LIMIT) {
+            Ok(Some(bytes)) if bytes.len() <= state::TEXT_LIMIT => bytes,
+            Ok(Some(_)) => return Err(format!("the store's {name} passes a record file's size")),
+            Ok(None) => return Err(format!("the store's {name} went behind its listing")),
+            Err(error) => return Err(format!("the store's {name}: {error}")),
+        };
+        files.push((name, sha256_of(&bytes)));
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn followed(dir: &Path, (run, cycle, ordinal): (&str, u64, u64)) -> Result<Behind, String> {
+    let before = ordinal.checked_sub(1).filter(|before| *before > 0);
+    let before = before.ok_or("no start stands ahead of this one")?;
+    let record = Record::parse(&text_of(dir, &record_name(before))?)?;
+    let open = Opening::parse(&text_of(dir, &format!("cell-open.{before}"))?);
+    let open = open.ok_or("the open record does not parse")?;
+    let named = (record.run.as_str(), record.cycle, record.ordinal) == (run, cycle, before);
+    if !record.takeover || !named || open.open == Opened::Refused {
+        return Err(format!(
+            "start {before} is no accepted takeover of this run and cycle"
+        ));
+    }
+    record.held_to(&open)?;
+    let session = record.session.ok_or("the takeover names no tenure")?;
+    let boot = |ordinal: u64| {
+        let name = format!("cell-start.{ordinal}");
+        let value: Value = serde_json::from_str(&text_of(dir, &name)?)
+            .map_err(|_| format!("{name} is no JSON text"))?;
+        let named = value["run"] == run && value["cycle"] == cycle && value["ordinal"] == ordinal;
+        let boot = value["boot_id"].as_str().filter(|boot| !boot.is_empty());
+        (boot.filter(|_| named).map(str::to_owned))
+            .ok_or_else(|| format!("{name} states no boot of this start"))
+    };
+    Ok(Behind {
+        ordinal: before,
+        session,
+        boots: [boot(before)?, boot(ordinal)?],
+    })
+}
+
 impl Taking {
     pub(crate) fn new(words: Option<Words>, wall_us: Rc<dyn Fn() -> Option<u64>>) -> Self {
         Self {
@@ -205,6 +285,8 @@ impl Taking {
             wall_us,
             acts: RefCell::new(Vec::with_capacity(ACTS.len())),
             reports: Rc::new(RefCell::new(Vec::with_capacity(REPORTS))),
+            carried: RefCell::new(None),
+            behind: RefCell::new(None),
             former: Cell::new(None),
             target: Cell::new(None),
             barrier: Cell::new(None),
@@ -226,7 +308,11 @@ impl Taking {
         &self,
         lock: &crate::bind::OwnerLock,
         binding: &crate::failover::record::Binding,
+        (dir, start): (&Path, (&str, u64, u64)),
     ) -> Result<(), String> {
+        if self.words.is_some() {
+            *self.carried.borrow_mut() = Some(digests(lock)?);
+        }
         let bound = (crate::failover::records::VolumeId::new(&binding.volume))
             .zip(InstanceId::new(&binding.instance));
         let (volume, instance) =
@@ -244,14 +330,17 @@ impl Taking {
         };
         let Some(words) = &self.words else {
             let own = record.owner == holder.host && record.active == holder.volume;
-            return match own && record.attempts > 0 {
-                true => Ok(()),
-                false => Err(
+            if !own || record.attempts == 0 {
+                return Err(
                     "the shard record names no tenure of this host on the bound volume: a restart \
                      follows this host's own takeover"
                         .to_owned(),
-                ),
-            };
+                );
+            }
+            let behind = followed(dir, start)
+                .map_err(|why| format!("a restart follows an accepted takeover: {why}"))?;
+            *self.behind.borrow_mut() = Some(behind);
+            return Ok(());
         };
         if record.owner == holder.host || session_named(&record) != Some(words.session) {
             let named = Reader::name(FORMER_SESSION);
@@ -301,7 +390,13 @@ impl Taking {
         }
         for page in 0..record.pages.get() {
             match client.read::<CoveragePage>(Key::Page(shard, page)) {
-                Ok(_) => {}
+                Ok(read) if read.value().fence == words.session => {}
+                Ok(_) => {
+                    let named = Reader::name(FORMER_SESSION);
+                    return Err(format!(
+                        "coverage page {page} is fenced at another session than {named} states"
+                    ));
+                }
                 Err(StoreError::Absent) => return Err(format!("coverage page {page} is absent")),
                 Err(error) => return Err(format!("coverage page {page}: {error:?}")),
             }
@@ -620,8 +715,13 @@ impl Taking {
             "reason_code": stated.code,
         });
         let Some(words) = &self.words else {
+            let behind = self.behind.borrow();
             value["start"] = "restart".into();
             value["store"] = "own".into();
+            value["behind"] = (behind.as_ref())
+                .map(|behind| json!({"ordinal": behind.ordinal, "session": behind.session, "boot_id": behind.boots[0]}))
+                .into();
+            value["boot_id"] = behind.as_ref().map(|behind| behind.boots[1].clone()).into();
             return format!("{value}\n");
         };
         let former = self.former.get().map(|former| {
@@ -643,8 +743,13 @@ impl Taking {
         let acts: Vec<Value> = (self.acts.borrow().iter())
             .map(|(act, at_us, outcome)| json!({"act": act, "at_us": at_us, "outcome": outcome}))
             .collect();
+        let carried = self.carried.borrow().as_ref().map(|files| {
+            let file = |(name, sha256): &(String, String)| json!({"name": name, "sha256": sha256});
+            files.iter().map(file).collect::<Vec<Value>>()
+        });
         value["start"] = "takeover".into();
         value["store"] = CARRIED.into();
+        value["carried"] = carried.into();
         value["former"] = former.into();
         value["detached_us"] = words.detached_us.into();
         value["settle_us"] = SETTLE_US.into();
@@ -671,9 +776,12 @@ pub(crate) struct Record {
     pub(crate) session: Option<u64>,
     pub(crate) acts: Vec<(String, Option<u64>, String)>,
     pub(crate) listings: Vec<u64>,
+    pub(crate) detached_us: u64,
     pub(crate) reports: Vec<Option<u64>>,
     pub(crate) holders: Vec<(usize, Vec<Registered>)>,
     pub(crate) hosts: (Option<Registered>, Option<Registered>),
+    pub(crate) carried: Option<usize>,
+    pub(crate) behind: Option<Behind>,
     pub(crate) open: String,
     pub(crate) reason_code: String,
 }
@@ -690,8 +798,10 @@ const RESTART: [&str; 10] = [
     "store",
     "successor",
 ];
-const TAKEOVER: [&str; 8] = [
+const RESTARTED: [&str; 2] = ["behind", "boot_id"];
+const TAKEOVER: [&str; 9] = [
     "acts",
+    "carried",
     "detached_us",
     "former",
     "listings",
@@ -746,9 +856,10 @@ impl Record {
             _ => return Err("the record states no start".to_owned()),
         };
         let mut names = RESTART.to_vec();
-        if takeover {
-            names.extend(TAKEOVER);
-        }
+        names.extend(match takeover {
+            true => &TAKEOVER[..],
+            false => &RESTARTED[..],
+        });
         let object = members(&value, &names, "the record")?;
         let number =
             |name: &str| (object[name].as_u64()).ok_or_else(|| format!("{name} is no number"));
@@ -807,14 +918,59 @@ impl Record {
             session,
             acts: Vec::new(),
             listings: Vec::new(),
+            detached_us: 0,
             reports: stamped,
             holders: held,
             hosts: (None, host_id(&object["successor"])),
+            carried: None,
+            behind: None,
             open: word("open")?,
             reason_code: word("reason_code")?,
         };
         if !takeover {
+            let own = match &object["boot_id"] {
+                Value::Null => None,
+                boot => Some(boot.as_str().ok_or("boot_id is no text")?.to_owned()),
+            };
+            let behind = match &object["behind"] {
+                Value::Null => None,
+                behind => {
+                    let behind = members(behind, &["boot_id", "ordinal", "session"], "behind")?;
+                    let whole = (behind["ordinal"].as_u64())
+                        .zip(behind["session"].as_u64())
+                        .zip(behind["boot_id"].as_str());
+                    Some(whole.ok_or("behind states no ordinal, session and boot")?)
+                }
+            };
+            record.behind = match (behind, own) {
+                (Some(((ordinal, session), boot)), Some(own)) => Some(Behind {
+                    ordinal,
+                    session,
+                    boots: [boot.to_owned(), own],
+                }),
+                (None, None) => None,
+                _ => return Err("behind and boot_id stand one without the other".to_owned()),
+            };
             return Ok(record);
+        }
+        if !object["carried"].is_null() {
+            let files = object["carried"].as_array().ok_or("carried is no array")?;
+            let mut last = "";
+            for file in files {
+                let file = members(file, &["name", "sha256"], "a carried file")?;
+                let name = file["name"].as_str().filter(|name| *name > last);
+                last = name.ok_or("the carried files' names do not rise")?;
+                let sha256 = file["sha256"].as_str().unwrap_or_default();
+                let digits = sha256
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+                if !digits || sha256.len() != 64 {
+                    return Err(
+                        "a carried file's sha256 is no 64 lowercase hexadecimal digits".to_owned(),
+                    );
+                }
+            }
+            record.carried = Some(files.len());
         }
         for (name, sentence) in [
             ("zone_loop", PLAYED),
@@ -828,7 +984,7 @@ impl Record {
         if number("settle_us")? != SETTLE_US {
             return Err("settle_us is not the product's settle time".to_owned());
         }
-        number("detached_us")?;
+        record.detached_us = number("detached_us")?;
         if !object["former"].is_null() {
             let former = members(&object["former"], &TENURE, "former")?;
             record.former = optional(&former["session"], "the former's session")?;
@@ -840,6 +996,11 @@ impl Record {
             let at_us = listing["at_us"]
                 .as_u64()
                 .ok_or("a listing's at_us is no number")?;
+            let rows = listing["instances"].as_array();
+            let texts = rows.is_some_and(|rows| rows.iter().all(Value::is_string));
+            if !texts || !listing["volume"].is_string() {
+                return Err("a listing's volume or instances are no text".to_owned());
+            }
             record.listings.push(at_us);
         }
         let acts = object["acts"].as_array().ok_or("acts is no array")?;
@@ -870,9 +1031,25 @@ impl Record {
         if (self.open.as_str(), &self.reason_code) != (open.open.word(), &open.reason_code) {
             return Err("the record states another open than the open record".to_owned());
         }
+        let acts = self.acts.iter().map(|(_, at_us, _)| *at_us);
+        let read: Option<Vec<u64>> = acts.chain(self.reports.iter().copied()).collect();
+        if !read.is_some_and(|read| read.windows(2).all(|pair| pair[0] <= pair[1])) {
+            return Err(
+                "an act or a Report states no reading, or one below the reading before it"
+                    .to_owned(),
+            );
+        }
         let accepted = open.open != super::super::cell::owner::Opened::Refused;
         if !accepted {
-            return Ok(());
+            let played = (self.acts.iter())
+                .filter(|(_, _, outcome)| matches!(outcome.as_str(), "ok" | "seen"));
+            return match self.takeover && played.count() != ACTS.len() && !self.reports.is_empty() {
+                true => Err(
+                    "the record holds a Report with an act of the mark's sequence not played"
+                        .to_owned(),
+                ),
+                false => Ok(()),
+            };
         }
         if self.session.is_none() || self.session != open.session {
             return Err("the record names another tenure than the open record's".to_owned());
@@ -898,7 +1075,17 @@ impl Record {
                         .to_owned(),
                 );
             }
+            let before = self.ordinal.checked_sub(1);
+            if self.behind.as_ref().map(|behind| behind.ordinal) != before {
+                return Err("the restart names no takeover at the start before its own".to_owned());
+            }
             return Ok(());
+        }
+        if !self.carried.is_some_and(|files| files > 0) {
+            return Err(
+                "the record of an accepted takeover holds no digest of the carried store"
+                    .to_owned(),
+            );
         }
         let outcomes = (self.acts.iter()).map(|(_, _, outcome)| outcome.as_str());
         let named = self.acts.iter().map(|(act, _, _)| act.as_str());
@@ -913,6 +1100,21 @@ impl Record {
         }
         let marked = self.acts.last().and_then(|(_, at_us, _)| *at_us);
         let second = self.listings.get(1).copied();
+        let readings = [
+            Some(self.detached_us),
+            self.listings.first().copied(),
+            second,
+        ];
+        let settled = readings.windows(2).all(|pair| {
+            let gap =
+                (pair[0].zip(pair[1])).and_then(|(earlier, later)| later.checked_sub(earlier));
+            gap.is_some_and(|gap| gap >= SETTLE_US)
+        });
+        if !settled {
+            return Err(
+                "the detach and the two listings stand nearer than the settle time".to_owned(),
+            );
+        }
         let behind = marked
             .zip(second)
             .and_then(|(marked, second)| marked.checked_sub(second));
@@ -1110,16 +1312,10 @@ pub(super) fn restart_owner_command(var: Var<'_>) -> i32 {
     owner_of(var, false)
 }
 
-pub(crate) fn recorded(dir: &Path, takes: bool) -> i32 {
-    let read = |name: String| match state::read(dir, &name) {
-        Ok(Some(text)) => Ok(text),
-        Ok(None) => Err(format!("{name} is absent")),
-        Err(error) => Err(format!("{name}: {:?}", error.kind())),
-    };
-    let history = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()));
-    let checked = history.and_then(|ordinal| {
-        let record = Record::parse(&read(record_name(ordinal))?)?;
-        let open = Opening::parse(&read(format!("cell-open.{ordinal}"))?);
+pub(crate) fn recorded(dir: &Path, takes: bool, before: u64) -> i32 {
+    let checked = commands::launched_start(dir, before).and_then(|ordinal| {
+        let record = Record::parse(&text_of(dir, &record_name(ordinal))?)?;
+        let open = Opening::parse(&text_of(dir, &format!("cell-open.{ordinal}"))?);
         let open = open.ok_or("the open record does not parse")?;
         if record.takeover != takes {
             return Err("the record is of another start than this command's".to_owned());
@@ -1127,7 +1323,18 @@ pub(crate) fn recorded(dir: &Path, takes: bool) -> i32 {
         if record.ordinal != ordinal {
             return Err("the record states another start".to_owned());
         }
-        record.held_to(&open)
+        record.held_to(&open)?;
+        if takes || open.open == Opened::Refused {
+            return Ok(());
+        }
+        let stands = followed(dir, (&open.run, open.cycle, ordinal))?;
+        match record.behind == Some(stands) {
+            true => Ok(()),
+            false => Err(
+                "the record states another takeover or other boots than the state directory holds"
+                    .to_owned(),
+            ),
+        }
     });
     match checked {
         Ok(()) => 0,
@@ -1170,6 +1377,12 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
                 case,
                 passed: passed.clone(),
             };
+            let before = match last_start(&pinned(held)) {
+                Ok(before) => before,
+                Err(error) => {
+                    return usage(&format!("the start history: {:?}", error.kind()));
+                }
+            };
             let launched = cell::launched(
                 var,
                 held,
@@ -1180,7 +1393,7 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
                 (0, &host),
             );
             match launched {
-                0 => recorded(&pinned(held), takes),
+                0 => recorded(&pinned(held), takes, before),
                 exit => exit,
             }
         },

@@ -6,7 +6,9 @@ use super::super::cell::measure::Stopped;
 use super::super::cell::owner::Opened;
 use super::super::cell::rules::{Arm, Event, OPENED_WARM};
 use super::super::cell::sim::Sim;
-use super::commands_tests::{FIRST_BOOT, Judged, Raised, acts, judge, killed, opening, remote};
+use super::commands_tests::{
+    FIRST_BOOT, Judged, Raised, SECOND_BOOT, acts, judge, killed, opening, remote,
+};
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Run, record, rig, shape, shard_record, tenured_by};
 use super::successor::{self, ACTS, Listed, Record, SETTLE_US, Taking, Words};
@@ -147,6 +149,7 @@ fn succeeded_in<'a>(
 ) -> Succeeded {
     let (mut rig, drivers): (Sim<'a>, _) = rig(arena);
     rig.media = Rc::clone(&former.media);
+    started(&setup, ordinal, BOOTS[usize::from(ordinal > 1)]);
     if judges {
         super::super::cell::commands::taken(&setup.state, ordinal, FIRST_BOOT, true).unwrap();
     }
@@ -184,6 +187,19 @@ fn succeeded_in<'a>(
         judged,
         drivers: drivers.get(),
     }
+}
+
+const BOOTS: [&str; 2] = [FIRST_BOOT, SECOND_BOOT];
+
+fn started(setup: &Setup, ordinal: u64, boot: &str) {
+    let start = serde_json::json!({
+        "run": super::super::cell::sim::RUN,
+        "cycle": super::super::cell::sim::CYCLE,
+        "ordinal": ordinal,
+        "boot_id": boot,
+    });
+    let name = setup.state.join(format!("cell-start.{ordinal}"));
+    std::fs::write(name, format!("{start}\n")).unwrap();
 }
 
 fn issued_by(doubled: &Doubled, pair: Pair) -> Vec<ReservationCommand> {
@@ -265,9 +281,9 @@ fn a_successor_takes_the_carried_store_s_volume_warm_and_serves_what_the_former_
         Some(former.session + 2),
         "the successor's session is the former's generation at the next attempt: {open}"
     );
-    let stored = shard_record(&took.setup);
+    let shard = shard_record(&took.setup);
     assert_eq!(
-        (stored.owner, stored.standby),
+        (shard.owner, shard.standby),
         (successor::host(), None),
         "the takeover's write names the successor owner and clears the standby"
     );
@@ -286,6 +302,26 @@ fn a_successor_takes_the_carried_store_s_volume_warm_and_serves_what_the_former_
     );
     assert_eq!(value["settle_us"], 300_000_000_u64, "{value}");
     assert_eq!(value["detached_us"], DETACHED_US, "{value}");
+    let taken_on_the_former: Vec<serde_json::Value> = (stored(&former.setup).iter())
+        .map(|(name, bytes)| {
+            use sha2::Digest;
+            let digest = sha2::Sha256::digest(bytes);
+            let sha256: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            serde_json::json!({"name": name, "sha256": sha256})
+        })
+        .collect();
+    assert!(taken_on_the_former.len() >= 3, "{taken_on_the_former:?}");
+    assert_eq!(
+        value["carried"].as_array(),
+        Some(&taken_on_the_former),
+        "the record's digests are those of the former owner's files, taken ahead of the \
+         successor's first store call: {value}"
+    );
+    assert_ne!(
+        stored(&took.setup),
+        stored(&former.setup),
+        "premise: the successor's tenure wrote the store it carried"
+    );
     assert_eq!(
         value["former"]["instance"],
         former_binding().instance,
@@ -362,24 +398,33 @@ struct Refused {
 
 fn refused_by(
     plant: impl FnOnce(&mut Words, &Taking),
-    (pair, record_pair): (Pair, Pair),
+    pairs: (Pair, Pair),
     spoil: impl FnOnce(&Setup),
 ) -> Refused {
     let mut doubled = Doubled::new();
     let former = former(&mut doubled, false);
-    let before = doubled.registry().borrow().log.len();
-    let arena = shape().arena(TestPlatform::heap(4096));
     let mut stated = words(former.session);
     let planted = taking(None);
     plant(&mut stated, &planted);
     let taking = taking(Some(stated));
     taking.unmarked.set(planted.unmarked.get());
+    refused_over((former, doubled), &taking, pairs, spoil)
+}
+
+fn refused_over(
+    (former, mut doubled): (Former, Doubled),
+    taking: &Taking,
+    (pair, record_pair): (Pair, Pair),
+    spoil: impl FnOnce(&Setup),
+) -> Refused {
+    let before = doubled.registry().borrow().log.len();
+    let arena = shape().arena(TestPlatform::heap(4096));
     let mut setup = owner_setup();
     let record = laid(&mut setup, record_pair);
     carried(&former.setup, &setup);
     spoil(&setup);
     let stood = (setup.state.join(crate::soak::STORE_DIR).exists()).then(|| stored(&setup));
-    let by = (&taking, pair);
+    let by = (taking, pair);
     let took = succeeded_in(
         setup,
         &record,
@@ -455,9 +500,20 @@ fn listings_nearer_than_the_settle_time_or_naming_the_former_owner_end_at_the_ma
             (&"refused".into(), &"mark".into()),
             "{what}: {open}"
         );
-        parsed
-            .held_to(&opening(&refused.took.setup.state, 1))
-            .unwrap();
+        let open = opening(&refused.took.setup.state, 1);
+        parsed.held_to(&open).unwrap();
+        let mut reported = value.clone();
+        let behind = value["acts"][5]["at_us"].as_u64().unwrap() + 1;
+        reported["reports"] = serde_json::json!([{"at_us": behind, "bytes": "", "rows": null}]);
+        let reported = Record::parse(&format!("{reported}\n")).unwrap();
+        assert_eq!(
+            reported.held_to(&open),
+            Err(
+                "the record holds a Report with an act of the mark's sequence not played"
+                    .to_owned()
+            ),
+            "{what}: a refused mark's record holds no Report"
+        );
         let stored = shard_record(&refused.took.setup);
         assert_ne!(stored.owner, successor::host(), "{what}: no takeover write");
         assert_eq!(
@@ -548,6 +604,30 @@ fn a_carried_store_that_lacks_a_page_or_is_of_another_tenure_is_refused_with_not
             assert!(!store(&refused.took.setup).exists(), "no store is made");
         }
     }
+    let fenced_later = |setup: &Setup| {
+        use crate::failover::records::CoveragePage;
+        use crate::storage::store::Key;
+        let (mut client, (shard, _, _)) = crate::soak::gated_client(&setup.lock).unwrap();
+        let read = client.read::<CoveragePage>(Key::Page(shard, 0)).unwrap();
+        let raised = CoveragePage {
+            fence: read.value().fence + 2,
+            ..read.value().clone()
+        };
+        client.replace(&read, raised).unwrap();
+    };
+    let refused = refused_by(unplanted, own(), fenced_later);
+    let tenured = &refused.took.tenured;
+    assert_eq!(
+        (tenured.code.as_str(), tenured.reason.as_deref()),
+        (
+            "carried",
+            Some(
+                "coverage page 0 is fenced at another session than \
+                 KESTRIKE_CELL_FORMER_SESSION states"
+            )
+        ),
+        "a page of another tenure's fence in the copy: {tenured:?}"
+    );
     let later = |words: &mut Words, _: &Taking| words.session += 2;
     let elsewhere = |words: &mut Words, _: &Taking| {
         words.former = InstanceId::new("i-0cccccccccccccccc").unwrap();
@@ -752,17 +832,30 @@ fn the_successor_restarts_on_the_store_it_wrote_and_its_record_keeps_its_first_r
     );
     parsed.held_to(&opening(&again.setup.state, 2)).unwrap();
     assert_eq!(again.drivers, 1);
-    let dir = &again.setup.state;
-    for ordinal in [1, 2] {
-        std::fs::write(dir.join(format!("cell-start.{ordinal}")), "{}\n").unwrap();
-    }
     assert_eq!(
-        successor::recorded(dir, false),
+        (&value["behind"], &value["boot_id"]),
+        (
+            &serde_json::json!({"boot_id": FIRST_BOOT, "ordinal": 1, "session": session}),
+            &SECOND_BOOT.into()
+        ),
+        "the takeover's start with its boot and tenure, and the restart's own boot: {value}"
+    );
+    let dir = &again.setup.state;
+    assert_eq!(
+        (
+            successor::recorded(dir, false, 0),
+            successor::recorded(dir, false, 2)
+        ),
+        (1, 1),
+        "a start judges the start its launch made: neither a later one's records nor none"
+    );
+    assert_eq!(
+        successor::recorded(dir, false, 1),
         0,
         "a warm restart passes the start's verdict"
     );
     assert_eq!(
-        successor::recorded(dir, true),
+        successor::recorded(dir, true, 1),
         1,
         "a restart's record behind a takeover's start"
     );
@@ -847,8 +940,7 @@ fn a_restart_in_the_state_directory_of_a_host_that_never_took_over_is_refused_ah
 }
 
 #[test]
-fn a_successor_that_opens_cold_though_the_former_owner_s_device_holds_the_checkpoint_fails_the_ask_for_warm()
- {
+fn a_restart_behind_a_takeover_that_fell_back_is_refused_and_a_cold_open_fails_the_ask_for_warm() {
     let mut doubled = Doubled::new();
     let mut former = former(&mut doubled, false);
     assert!(shard_record(&former.setup).checkpoint.is_some());
@@ -871,31 +963,56 @@ fn a_successor_that_opens_cold_though_the_former_owner_s_device_holds_the_checkp
     assert_eq!(took.tenured.open, Opened::Refused, "{:?}", took.tenured);
     let first = super::owner_tests::record(&took.setup, "cell-open.1");
     assert_eq!(first["fallback"], "dropped", "{first}");
+    let before = doubled.registry().borrow().log.len();
     let again = restarted((&former, &mut doubled, took, &record));
     let tenured = &again.tenured;
     assert_eq!(
-        (tenured.open, tenured.code.as_str()),
-        (Opened::Cold, "opened cold"),
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (
+            Opened::Refused,
+            "carried",
+            Some(
+                "a restart follows an accepted takeover: start 1 is no accepted takeover of this \
+                 run and cycle"
+            )
+        ),
         "{tenured:?}"
     );
+    assert_eq!(doubled.registry().borrow().log.len(), before);
+    assert_eq!(again.drivers, 0, "the refused restart starts no driver");
+
+    let (_former, _doubled, took, _) = taken_over();
+    let dir = &took.setup.state;
+    let cold = |name: &str| {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value["open"] = "cold".into();
+        value["reason_code"] = "opened cold".into();
+        if value.get("warm_reads_peak").is_some() {
+            value["warm_reads_peak"] = serde_json::Value::Null;
+        }
+        std::fs::write(dir.join(name), format!("{value}\n")).unwrap();
+    };
+    cold("cell-open.1");
+    cold("cell-successor.1");
     assert_eq!(
-        warm(&again.setup, 2),
+        warm(&took.setup, 1),
         Err("the open record says cold".to_owned())
     );
-    let dir = &again.setup.state;
-    let text = super::super::cell::state::read(dir, "cell-successor.2").unwrap();
+    let text = super::super::cell::state::read(dir, "cell-successor.1").unwrap();
     let held = Record::parse(&text.unwrap())
         .unwrap()
-        .held_to(&opening(dir, 2));
+        .held_to(&opening(dir, 1));
     assert_eq!(
         held,
         Err("the open record says cold: a successor's start opens warm".to_owned())
     );
-    for ordinal in [1, 2] {
-        std::fs::write(dir.join(format!("cell-start.{ordinal}")), "{}\n").unwrap();
-    }
     assert_eq!(
-        successor::recorded(dir, false),
+        successor::recorded(dir, true, 0),
         1,
         "a cold open fails the start"
     );
@@ -993,10 +1110,9 @@ fn the_takeover_s_words_read_as_stated_and_a_word_out_of_its_rule_is_refused_by_
 fn the_start_s_read_of_the_record_exits_1_where_the_reader_refuses_it_behind_an_accepted_open() {
     let (_former, _doubled, took, _) = taken_over();
     let dir = &took.setup.state;
-    std::fs::write(dir.join("cell-start.1"), "{}\n").unwrap();
-    assert_eq!(successor::recorded(dir, true), 0);
+    assert_eq!(successor::recorded(dir, true, 0), 0);
     assert_eq!(
-        successor::recorded(dir, false),
+        successor::recorded(dir, false, 0),
         1,
         "a takeover's record behind a restart"
     );
@@ -1006,12 +1122,12 @@ fn the_start_s_read_of_the_record_exits_1_where_the_reader_refuses_it_behind_an_
     drop(value["acts"].as_array_mut().unwrap().pop());
     std::fs::write(&name, format!("{value}\n")).unwrap();
     assert_eq!(
-        successor::recorded(dir, true),
+        successor::recorded(dir, true, 0),
         1,
         "a record with no mark act"
     );
     std::fs::remove_file(&name).unwrap();
-    assert_eq!(successor::recorded(dir, true), 1, "no record");
+    assert_eq!(successor::recorded(dir, true, 0), 1, "no record");
 }
 
 #[test]
@@ -1118,7 +1234,7 @@ fn the_reader_holds_each_member_of_the_record_to_its_form() {
     let open = opening(dir, 1);
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     type Alter = fn(&mut serde_json::Value);
-    let unparsed: [(&str, Alter); 10] = [
+    let unparsed: [(&str, Alter); 17] = [
         ("rows", |value| {
             value["reports"][0]["rows"] = serde_json::json!([])
         }),
@@ -1138,13 +1254,31 @@ fn the_reader_holds_each_member_of_the_record_to_its_form() {
             let third = value["reports"][0].clone();
             value["reports"].as_array_mut().unwrap().push(third);
         }),
+        ("carried order", |value| {
+            value["carried"].as_array_mut().unwrap().swap(0, 1)
+        }),
+        ("carried twice", |value| {
+            let first = value["carried"][0].clone();
+            value["carried"].as_array_mut().unwrap().insert(0, first);
+        }),
+        ("sha256", |value| {
+            value["carried"][0]["sha256"] = "A".repeat(64).into()
+        }),
+        ("carried member", |value| {
+            value["carried"][0]["bytes"] = 1.into()
+        }),
+        ("read", |value| value["acts"][0]["act"] = "read".into()),
+        ("instances", |value| {
+            value["listings"][0]["instances"] = serde_json::json!([1])
+        }),
+        ("volume", |value| value["listings"][1]["volume"] = 1.into()),
     ];
     for (what, alter) in unparsed {
         let mut altered = value.clone();
         alter(&mut altered);
         assert!(Record::parse(&format!("{altered}\n")).is_err(), "{what}");
     }
-    let unheld: [(&str, Alter); 12] = [
+    let unheld: [(&str, Alter); 20] = [
         ("enroll", |value| value["acts"][1]["outcome"] = "ok".into()),
         ("mark ahead", |value| value["acts"][5]["at_us"] = 1.into()),
         ("mark stale", |value| {
@@ -1170,6 +1304,34 @@ fn the_reader_holds_each_member_of_the_record_to_its_form() {
             value["reason_code"] = "opened cold".into()
         }),
         ("reports", |value| value["reports"] = serde_json::json!([])),
+        ("act unread", |value| {
+            value["acts"][0]["at_us"] = serde_json::Value::Null
+        }),
+        ("act falls", |value| {
+            let before = value["acts"][1]["at_us"].as_u64().unwrap();
+            value["acts"][2]["at_us"] = (before - 1).into();
+        }),
+        ("report unread", |value| {
+            value["reports"][1]["at_us"] = serde_json::Value::Null
+        }),
+        ("report falls", |value| {
+            let before = value["reports"][0]["at_us"].as_u64().unwrap();
+            value["reports"][1]["at_us"] = (before - 1).into();
+        }),
+        ("detach near", |value| {
+            let detached = value["detached_us"].as_u64().unwrap();
+            value["detached_us"] = (detached + 1).into();
+        }),
+        ("listings near", |value| {
+            let first = value["listings"][0]["at_us"].as_u64().unwrap();
+            value["listings"][0]["at_us"] = (first + 1).into();
+        }),
+        ("no digest", |value| {
+            value["carried"] = serde_json::json!([])
+        }),
+        ("digests unread", |value| {
+            value["carried"] = serde_json::Value::Null
+        }),
     ];
     for (what, alter) in unheld {
         let mut altered = value.clone();
@@ -1177,12 +1339,11 @@ fn the_reader_holds_each_member_of_the_record_to_its_form() {
         let parsed = Record::parse(&format!("{altered}\n")).unwrap();
         assert!(parsed.held_to(&open).is_err(), "{what}");
     }
-    std::fs::write(dir.join("cell-start.1"), "{}\n").unwrap();
     let mut other = value.clone();
     other["ordinal"] = 2.into();
     std::fs::write(dir.join("cell-successor.1"), format!("{other}\n")).unwrap();
     assert_eq!(
-        successor::recorded(dir, true),
+        successor::recorded(dir, true, 0),
         1,
         "a record of another start"
     );
@@ -1261,5 +1422,199 @@ fn listings_of_the_future_in_nanoseconds_or_long_past_are_refused_ahead_of_the_e
         assert_eq!(outcomes(&parsed), played(4), "{what}: {value}");
         let stored = shard_record(&refused.took.setup);
         assert_ne!(stored.owner, successor::host(), "{what}: no takeover write");
+    }
+}
+
+#[test]
+fn a_carried_store_whose_shard_record_names_no_checkpoint_of_the_former_tenure_is_refused() {
+    let mut doubled = Doubled::new();
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let run = Run {
+        stopped: true,
+        ..Run::of(1)
+    };
+    let stopped = tenured_by(&mut rig, &mut doubled, &setup, run);
+    assert_eq!(stopped.open, Opened::Refused, "{stopped:?}");
+    let held = shard_record(&setup);
+    assert_eq!(
+        held.checkpoint, None,
+        "premise: no checkpoint is named ahead of the first publish"
+    );
+    let generation = u32::try_from(held.generation.get()).unwrap();
+    let session = crate::net::ownership::session_of(generation, held.attempts * 2);
+    let former = Former {
+        media: Rc::clone(&rig.media),
+        setup,
+        session,
+    };
+    let taking = taking(Some(words(session)));
+    let refused = refused_over((former, doubled), &taking, own(), unspoiled);
+    let tenured = &refused.took.tenured;
+    assert_eq!(
+        (tenured.code.as_str(), tenured.reason.as_deref()),
+        (
+            "carried",
+            Some(
+                "the shard record names no checkpoint of the tenure \
+                 KESTRIKE_CELL_FORMER_SESSION states"
+            )
+        ),
+        "{tenured:?}"
+    );
+}
+
+#[test]
+fn a_store_read_that_fails_ahead_of_an_act_is_recorded_as_read_and_ends_the_case_under_it() {
+    // The store client's refusal of a record that it read and that then reads absent.
+    const GONE: &str = "Store(Regression(Value(Shard(Shard(1)))))";
+    let mut doubled = Doubled::new();
+    let former = former(&mut doubled, false);
+    let store = Rc::new(std::cell::RefCell::new(None::<std::path::PathBuf>));
+    let (seen, calls) = (Rc::clone(&store), Cell::new(0_u64));
+    let wall = move || {
+        let call = calls.replace(calls.get() + 1);
+        if let (0, Some(store)) = (call, seen.borrow().as_ref()) {
+            std::fs::remove_file(store.join("shard-1")).unwrap();
+        }
+        Some(DETACHED_US + 3 * SETTLE_US + call)
+    };
+    let taking = Taking::new(Some(words(former.session)), Rc::new(wall));
+    let located = |setup: &Setup| {
+        *store.borrow_mut() = Some(setup.state.join(crate::soak::STORE_DIR));
+    };
+    let refused = refused_over((former, doubled), &taking, own(), located);
+    let tenured = &refused.took.tenured;
+    assert_eq!(
+        (tenured.code.as_str(), tenured.reason.as_deref()),
+        ("read", Some(GONE)),
+        "the shard record went behind the attach's write: {tenured:?}"
+    );
+    let (value, parsed) = successor_record(&refused.took.setup, 1);
+    assert_eq!(
+        outcomes(&parsed),
+        [("attach", "ok"), ("read", GONE)],
+        "the failed read stands as the record's last entry, under its own name: {value}"
+    );
+    parsed
+        .held_to(&opening(&refused.took.setup.state, 1))
+        .unwrap();
+}
+
+#[test]
+fn a_restart_wants_the_accepted_takeover_s_record_of_the_start_before_and_its_verdict_both_boots() {
+    let (former, mut doubled, took, record) = taken_over();
+    std::fs::remove_file(took.setup.state.join("cell-successor.1")).unwrap();
+    let before = doubled.registry().borrow().log.len();
+    let again = restarted((&former, &mut doubled, took, &record));
+    let tenured = &again.tenured;
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (
+            Opened::Refused,
+            "carried",
+            Some("a restart follows an accepted takeover: cell-successor.1 is absent")
+        ),
+        "{tenured:?}"
+    );
+    assert_eq!(doubled.registry().borrow().log.len(), before);
+    assert_eq!(again.drivers, 0);
+    let (value, parsed) = successor_record(&again.setup, 2);
+    assert_eq!(
+        (&value["behind"], &value["boot_id"], &parsed.behind),
+        (&serde_json::Value::Null, &serde_json::Value::Null, &None),
+        "{value}"
+    );
+
+    let (former, mut doubled, took, record) = taken_over();
+    let again = restarted((&former, &mut doubled, took, &record));
+    assert_eq!(again.tenured.open, Opened::Warm, "{:?}", again.tenured);
+    let dir = &again.setup.state;
+    assert_eq!(successor::recorded(dir, false, 1), 0);
+    started(&again.setup, 2, FIRST_BOOT);
+    assert_eq!(
+        successor::recorded(dir, false, 1),
+        1,
+        "the restart's start record states another boot than its record"
+    );
+    started(&again.setup, 2, SECOND_BOOT);
+    started(&again.setup, 1, SECOND_BOOT);
+    assert_eq!(
+        successor::recorded(dir, false, 1),
+        1,
+        "the takeover's start record states another boot than the restart's record"
+    );
+    started(&again.setup, 1, FIRST_BOOT);
+    assert_eq!(successor::recorded(dir, false, 1), 0);
+    let elsewhere = serde_json::json!({
+        "run": super::super::cell::sim::RUN,
+        "cycle": super::super::cell::sim::CYCLE + 1,
+        "ordinal": 1,
+        "boot_id": FIRST_BOOT,
+    });
+    std::fs::write(dir.join("cell-start.1"), format!("{elsewhere}\n")).unwrap();
+    assert_eq!(
+        successor::recorded(dir, false, 1),
+        1,
+        "the takeover's start record is of another cycle"
+    );
+    started(&again.setup, 1, FIRST_BOOT);
+    let name = dir.join("cell-successor.1");
+    let text = std::fs::read_to_string(&name).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    drop(value["acts"].as_array_mut().unwrap().pop());
+    std::fs::write(&name, format!("{value}\n")).unwrap();
+    assert_eq!(
+        successor::recorded(dir, false, 1),
+        1,
+        "the takeover's record behind the restart no longer holds"
+    );
+}
+
+#[test]
+fn a_carried_store_with_a_link_a_file_past_a_record_s_size_or_too_many_files_is_refused() {
+    let unplanted = |_: &mut Words, _: &Taking| {};
+    let store = |setup: &Setup| setup.state.join(crate::soak::STORE_DIR);
+    let linked = |setup: &Setup| {
+        std::os::unix::fs::symlink("shard-1", store(setup).join("beside")).unwrap();
+    };
+    let long = |setup: &Setup| {
+        std::fs::write(store(setup).join("beside"), vec![0_u8; (1 << 20) + 1]).unwrap();
+    };
+    let many = |setup: &Setup| {
+        for file in 0..4096 {
+            std::fs::write(store(setup).join(format!("beside-{file}")), "").unwrap();
+        }
+    };
+    let spoils: [(&str, Spoil<'_>, &str); 3] = [
+        ("link", &linked, "the store's beside: "),
+        (
+            "long",
+            &long,
+            "the store's beside passes a record file's size",
+        ),
+        (
+            "many",
+            &many,
+            "the store directory holds more than 4096 files",
+        ),
+    ];
+    for (what, spoil, why) in spoils {
+        let refused = refused_by(unplanted, own(), spoil);
+        let tenured = &refused.took.tenured;
+        assert_eq!(tenured.code, "carried", "{what}: {tenured:?}");
+        let reason = tenured.reason.as_deref().unwrap();
+        assert!(reason.starts_with(why), "{what}: {reason}");
+        let (value, _) = successor_record(&refused.took.setup, 1);
+        assert_eq!(
+            value["carried"],
+            serde_json::Value::Null,
+            "{what}: a store that was not read whole states no digest: {value}"
+        );
     }
 }

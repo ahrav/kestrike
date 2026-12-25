@@ -1008,7 +1008,8 @@ fn prepared(
         Err(cut) => return Err(Ending::named("store")(cut.what)),
     }
     if let Some(taking) = gated.successor {
-        let admitted = taking.admitted(lock, &gated.local.binding);
+        let start = (scope.run.as_str(), scope.cycle, scope.ordinal);
+        let admitted = taking.admitted(lock, &gated.local.binding, (&scope.dir, start));
         admitted.map_err(Ending::named(super::successor::CARRIED))?;
     }
     let (mut client, (shard, host, namespace)) =
