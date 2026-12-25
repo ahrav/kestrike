@@ -5312,8 +5312,8 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
         "        &Host::system(),",
         "        (state, boot),",
         "        binding,",
-        "        marked,",
-        "        started(cpus),",
+        "        |held, boot| quiet(&Host::system(), binding, held, boot),",
+        "        pooled(&Host::system(), no_iommu_allowed(), started(cpus)),",
         "    )",
     ];
     let body = bound.split_once(" {\n").map(|(_, body)| body);

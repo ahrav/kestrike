@@ -111,6 +111,20 @@ pub(crate) struct Certificate {
     command: u16,
 }
 
+impl fmt::Display for Certificate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            configuration,
+            status,
+            command,
+        } = self;
+        write!(
+            f,
+            "configuration {configuration:#010x}, status {status:#010x}, command {command:#06x}"
+        )
+    }
+}
+
 /// The volume's controller as the proof reaches it: its function's configuration space by `config` alone, and its registers by the function's device file.
 pub(crate) trait Controller {
     type Config: Config;
@@ -345,4 +359,4 @@ impl Registers for DeviceFile {
 
 #[cfg(test)]
 #[path = "quiet_tests.rs"]
-mod tests;
+pub(crate) mod tests;

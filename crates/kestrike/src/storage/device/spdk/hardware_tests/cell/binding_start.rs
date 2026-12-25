@@ -40,6 +40,11 @@ pub(crate) fn kinds_subcommand(_: super::subcommands::Kinds) -> ! {
     std::process::exit(super::subcommands::LISTED)
 }
 
+/// `quiet` is the read of the stop mark ahead of an environment. The start commit holds no proof of a quiet controller, so the start form's read is [`marked`]'s whole, and a mark of this boot refuses the start.
+pub(crate) fn quiet(_: &Host, _: &Recorded, state: &Path, boot: &str) -> Result<(), String> {
+    marked(state, boot)
+}
+
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
@@ -1507,6 +1512,12 @@ impl Host {
         fs::create_dir_all(proc.join("self")).unwrap();
         fs::write(identity.join("board_asset_tag"), instance).unwrap();
         fs::write(random.join("boot_id"), boot).unwrap();
+        let size = sys.join("kernel/mm/hugepages/hugepages-2048kB");
+        fs::create_dir_all(&size).unwrap();
+        fs::create_dir_all(proc.join("sys/vm")).unwrap();
+        fs::write(proc.join("sys/vm/nr_overcommit_hugepages"), "0\n").unwrap();
+        fs::write(size.join("nr_overcommit_hugepages"), "0\n").unwrap();
+        fs::write(size.join("surplus_hugepages"), "0\n").unwrap();
         let host = Self(bind::Host {
             root: root.to_owned(),
             sys,
@@ -1523,7 +1534,6 @@ impl Host {
         fs::write(self.0.proc.join("self/mounts"), table).unwrap();
     }
 
-    #[cfg(test)]
     pub(crate) fn proc(&self) -> &Path {
         &self.0.proc
     }

@@ -19,7 +19,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::super::commands::{Owner, owner_of, start_of, stop_of};
-use super::super::device::started;
+use super::super::device::{no_iommu_allowed, pooled, started};
 use super::super::exercise::{USAGE, identity_serial};
 use super::super::inputs::Reader;
 use super::super::measure::{
@@ -30,7 +30,7 @@ use super::super::subcommands::Kinds;
 use super::super::tools::{children_awaited, limits_as_errors};
 use super::{
     Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, Unshown,
-    discarded, handed, handoff_cleared, held_state, past, shown_by, state_held,
+    discarded, handed, handoff_cleared, held_state, past, quiet, shown_by, state_held,
 };
 #[cfg(test)]
 use super::{Handing, handing};
@@ -535,8 +535,9 @@ impl Steps for Local {
         let serial = binding.serial();
         let nvme = self.admitted(&lock, (&instance, &now), serial, Some(binding));
         let nvme = nvme.map_err(refused)?;
-        marked(&held_state(&lock), boot).map_err(Untenured::marked)?;
-        let env = started(cpus)(&nvme).map_err(refused)?;
+        quiet(self.host(), &nvme, &held_state(&lock), boot).map_err(Untenured::marked)?;
+        let start = pooled(self.host(), no_iommu_allowed(), started(cpus));
+        let env = start(&nvme).map_err(refused)?;
         Ok((lock, env))
     }
 

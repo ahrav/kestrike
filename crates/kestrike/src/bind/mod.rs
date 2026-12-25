@@ -464,7 +464,7 @@ pub use binder::{
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use group::{GroupError, vfio_request};
 pub use held_directory::reaches_held;
 #[cfg(any(test, kestrike_lab))]

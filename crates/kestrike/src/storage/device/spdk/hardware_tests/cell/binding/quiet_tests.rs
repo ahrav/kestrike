@@ -1,0 +1,386 @@
+//! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, and the host's hugepage counts.
+//!
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold five obligations:
+//!
+//! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
+//! - REFUSED-WITH-THE-MARK: each refusal, of a step of the proof, of a competing lock or of a hugepage count, leaves the mark with its bytes and starts no environment, in a line that names what refused and ends with the standing words on the reboot.
+//! - COMPETING-LOCK: a second incarnation, which holds the owner lock, and a bind, which holds the lock of the controller's address, each keep the proof from its first call of the controller.
+//! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark.
+//! - STANDING-READS: every other reading of the mark is as it was: no mark and another boot's mark pass with the mark untouched, a malformed mark refuses, and nothing but the proof's certificate reaches the removal of a mark of this boot.
+
+use std::cell::Cell;
+use std::fs;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+
+use super::super::super::super::quiet::tests::{DISABLED, Double, LEFT, ORDER, Scene};
+use super::super::device::{pooled, unmarked};
+use super::super::measure::{UNSTOPPED, Untenured};
+use super::super::measure_steps_tests::{freed, made_host};
+use super::super::owner::Refused;
+use super::super::owner_tests::Scratch;
+use super::proof::proved;
+use super::{Check, Host, OwnerLock, Record, Recorded, quiet, spawn_quiet};
+use crate::bind;
+use crate::native::Unopened;
+
+/// The line of a refused start under a mark of this boot, around what refused.
+fn line(why: &str) -> String {
+    format!(
+        "a driver's stop was unproven in this boot, and no proof of a quiet controller lifts its mark: {why}: reboot the host before the next bind"
+    )
+}
+
+/// One start's place: a state directory with its record, a host rooted in the scratch with every hugepage count at 0, and the directory of the address locks.
+struct Place {
+    _scratch: Scratch,
+    state: PathBuf,
+    host: Host,
+    held: Recorded,
+    boot: String,
+    locks: PathBuf,
+}
+
+impl Place {
+    fn new() -> Self {
+        let scratch = Scratch::new();
+        let state = scratch.path().join("state");
+        fs::create_dir(&state).unwrap();
+        let mappings = Record::sample();
+        scratch.with_state(|dir| mappings.write(dir)).unwrap();
+        let (instance, boot) = mappings.pair();
+        let host = made_host(&scratch.path().join("now"), instance, boot);
+        let (held, _) = mappings.standing(Check::Current).unwrap();
+        let locks = host.0.under_root(Path::new(bind::DEVICE_LOCKS));
+        let mut private = fs::DirBuilder::new();
+        private.recursive(true).mode(0o700).create(&locks).unwrap();
+        Self {
+            _scratch: scratch,
+            state,
+            host,
+            held,
+            boot: boot.to_owned(),
+            locks,
+        }
+    }
+
+    fn marker(&self) -> PathBuf {
+        self.state.join(UNSTOPPED)
+    }
+
+    /// Plants the mark of this boot, as a killed owner leaves it.
+    fn killed(&self) {
+        fs::write(self.marker(), &self.boot).unwrap();
+    }
+
+    fn marked(&self) -> bool {
+        fs::read(self.marker()).is_ok_and(|held| held == self.boot.as_bytes())
+    }
+
+    /// The lock of the controller's address, as a bind and the driver's attach take it.
+    fn address(&self) -> Result<bind::DeviceLock, String> {
+        let taken = bind::DeviceLock::acquire(&self.locks, self.held.bdf());
+        taken.map_err(|error| format!("{:?}", error.kind()))
+    }
+
+    /// A start over `double`, by [`Place::begin_by`] with the proof as its read of the mark.
+    fn begin(&self, double: &Double, early: bool) -> (Result<(), Untenured>, u32, Option<usize>) {
+        self.begin_by(double, early, proof)
+    }
+
+    /// A start over `double`: the start path's `unmarked` with `read` as its read of the mark, on the scripted clock, and an environment's start behind the hugepage counts as `early` has them read, which counts its calls and reads what the proof had done by then. It returns the start's result, the count of environments started, and the calls of the controller ahead of the first.
+    fn begin_by(
+        &self,
+        double: &Double,
+        early: bool,
+        read: Read,
+    ) -> (Result<(), Untenured>, u32, Option<usize>) {
+        let (starts, ahead) = (Cell::new(0u32), Cell::new(None));
+        let start = |nvme: &Recorded| {
+            starts.set(starts.get() + 1);
+            ahead.set(Some(double.log().len()));
+            Ok(nvme.clone())
+        };
+        let read = |held: &Path, boot: &str| read(&self.host, double, self.held.bdf(), held, boot);
+        let began = freed(|| {
+            match unmarked(
+                &self.host,
+                (&self.state, &self.boot),
+                &self.held,
+                read,
+                pooled(&self.host, early, start),
+            ) {
+                Err(refused) if refused.why() == "lock" => Err("the owner lock".to_owned()),
+                began => Ok(began.map(drop)),
+            }
+        });
+        (began.unwrap(), starts.get(), ahead.get())
+    }
+}
+
+/// A start's read of the mark over the scripted controller: the host, the controller, its address, the directory the owner lock holds, and the boot.
+type Read = fn(&Host, &Double, &str, &Path, &str) -> Result<(), String>;
+
+/// The start's read: [`proved`] on the scripted clock.
+fn proof(host: &Host, double: &Double, bdf: &str, state: &Path, boot: &str) -> Result<(), String> {
+    proved(
+        host,
+        double,
+        bdf,
+        |interval| double.paused(interval),
+        state,
+        boot,
+    )
+}
+
+/// The planted read of the control: it removes the mark on its own word, with no call of the controller.
+fn worded(_: &Host, _: &Double, _: &str, state: &Path, _: &str) -> Result<(), String> {
+    fs::remove_file(state.join(UNSTOPPED)).map_err(|error| error.to_string())
+}
+
+/// What a case changes of a killed owner's scene.
+type Plant = fn(&mut Scene);
+
+/// What a start under a killed owner's mark left over the scene that `plant` changes, with `read` as its read of the mark: the start's result, the count of environments started, and whether the mark stands with its bytes.
+fn left_by(read: Read, plant: Plant) -> (Result<(), Untenured>, u32, bool) {
+    let place = Place::new();
+    place.killed();
+    let mut scene = Scene::killed();
+    plant(&mut scene);
+    let double = Double::over(scene);
+    let (began, starts, _) = place.begin_by(&double, true, read);
+    (began, starts, place.marked())
+}
+
+/// The check of a refused start: the mark stands, no environment started, and the start ended as marked with the line of `why`.
+fn kept((began, starts, marked): (Result<(), Untenured>, u32, bool), why: &str) {
+    assert!(marked, "the mark was lifted behind {why}");
+    assert_eq!(starts, 0, "an environment started behind {why}");
+    assert_eq!(began, Err(Untenured::marked(line(why))));
+}
+
+/// The refusal at the command register: the device file's open left bus mastering set.
+const MASTERING: &str = "step 4 (the command register): bus mastering reads set";
+
+/// ADMITTED-BEHIND-THE-PROOF: under a killed owner's mark the start walks the proof's whole order, the proof's last step removes the mark, and only then the environment starts, once. The lock of the controller's address is free again for the driver's attach.
+#[test]
+fn a_start_under_a_mark_of_this_boot_starts_its_environment_behind_the_proof_that_lifts_the_mark() {
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    place.killed();
+    let double = Double::over(Scene::killed());
+    let (began, starts, ahead) = place.begin(&double, true);
+    let (log, writes) = (double.log(), double.writes());
+    let address = freed(|| place.address()).map(drop);
+    let marker = place.marker().exists();
+    drop((double, place));
+    assert_eq!(began, Ok(()));
+    assert_eq!(log, ORDER[..16], "the proof's calls, in the table's order");
+    assert_eq!(writes, [DISABLED], "the one write");
+    assert!(!marker, "the proof's last step removed the mark");
+    let whole = Some(16);
+    assert_eq!(
+        (starts, ahead),
+        (1, whole),
+        "one environment, behind every call"
+    );
+    assert_eq!(address, Ok(()), "the lock of the controller's address");
+}
+
+/// REFUSED-WITH-THE-MARK: a start whose proof is refused, at the command register, at the disable's wait or at the device file, ends as marked with the proof's line, the mark stands with its bytes, and no environment starts.
+#[test]
+fn a_start_whose_proof_is_refused_keeps_the_mark_and_starts_no_environment() {
+    let _quiet = spawn_quiet();
+    let plants: [(Plant, &str); 3] = [
+        (|scene| scene.behind_open = LEFT, MASTERING),
+        (
+            |scene| scene.drops_ready = None,
+            "step 6 (the controller's disable): ready stayed set through 1000 reads of the status",
+        ),
+        (
+            |scene| scene.unopened = Some(|| Unopened::Busy),
+            "step 3 (the function's device file): the group has another holder",
+        ),
+    ];
+    for (plant, why) in plants {
+        kept(left_by(proof, plant), why);
+    }
+}
+
+/// The control of the refusal cases: a read of the mark that removes it on its own word, with no proof, starts an environment over a controller whose bus mastering reads set, and the check of that refusal fails at its first assertion.
+#[test]
+#[should_panic(
+    expected = "the mark was lifted behind step 4 (the command register): bus mastering reads set"
+)]
+fn negative_control_a_read_that_lifts_the_mark_on_a_word_fails_the_check_of_a_refused_start() {
+    let quiet = spawn_quiet();
+    let left = left_by(worded, |scene| scene.behind_open = LEFT);
+    drop(quiet);
+    kept(left, MASTERING);
+}
+
+/// COMPETING-LOCK: a second incarnation holds the owner lock, so the start is refused at the lock with the mark unread; a bind holds the lock of the controller's address, so the proof is refused ahead of its first call of the controller. Each leaves the mark and starts no environment, and the same start is admitted once the bind's lock is given back.
+#[test]
+fn a_second_incarnation_and_a_bind_each_keep_the_proof_from_the_controller() {
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    place.killed();
+    let double = Double::over(Scene::killed());
+    let unreached = |_: &Path, _: &str| -> Result<(), String> { panic!("the mark was read") };
+    let unstarted = |_: &Recorded| -> Result<(), Refused> { panic!("an environment started") };
+    let other = freed(|| OwnerLock::acquire(&place.state).map_err(|_| "the owner lock".to_owned()));
+    let other = other.unwrap();
+    let second = unmarked(
+        &place.host,
+        (&place.state, &place.boot),
+        &place.held,
+        unreached,
+        unstarted,
+    );
+    drop(other);
+    let bind = freed(|| place.address()).unwrap();
+    let (held, starts, _) = place.begin(&double, true);
+    let (calls, marked) = (double.log().len(), place.marked());
+    drop(bind);
+    let (behind, started, _) = place.begin(&double, true);
+    let lifted = !place.marker().exists();
+    drop((double, place));
+    assert_eq!(second.map(drop), Err(Untenured::refused("lock".to_owned())));
+    let why = "the lock of the controller's address: WouldBlock";
+    assert_eq!(held, Err(Untenured::marked(line(why))));
+    assert_eq!(
+        (calls, starts, marked),
+        (0, 0, true),
+        "under the bind's lock"
+    );
+    assert_eq!((behind, started, lifted), (Ok(()), 1, true), "behind it");
+}
+
+/// HUGEPAGE-COUNTS: the counts refuse at both of their reads. With the host's overcommit setting, a size's overcommit count or a size's surplus count above 0, or a count that reads as no number: a start with no mark is refused ahead of its environment on a host with no IOMMU, by the count's line and with no mark written, and starts its environment where an IOMMU stands; and a start under a mark of this boot is refused ahead of the proof's first call of the controller, with the mark kept and no environment. With every count at 0 both starts are admitted.
+#[test]
+fn a_hugepage_count_above_0_refuses_the_environment_on_a_host_with_no_iommu_and_refuses_the_proof()
+{
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    let size = "kernel/mm/hugepages/hugepages-2048kB";
+    let setting = place.host.proc().join("sys/vm/nr_overcommit_hugepages");
+    let overcommit = place.host.sys().join(size).join("nr_overcommit_hugepages");
+    let surplus = place.host.sys().join(size).join("surplus_hugepages");
+    let rows = [
+        (
+            &setting,
+            "2\n",
+            "hugepages: sys/vm/nr_overcommit_hugepages reads 2, above 0",
+        ),
+        (
+            &overcommit,
+            "3\n",
+            "hugepages: hugepages-2048kB/nr_overcommit_hugepages reads 3, above 0",
+        ),
+        (
+            &surplus,
+            "1\n",
+            "hugepages: hugepages-2048kB/surplus_hugepages reads 1, above 0",
+        ),
+        (
+            &surplus,
+            "many\n",
+            "hugepages: hugepages-2048kB/surplus_hugepages cannot be read as a count",
+        ),
+    ];
+    let mut seen = Vec::new();
+    for (count, text, why) in rows {
+        fs::write(count, text).unwrap();
+        let double = Double::over(Scene::killed());
+        let early = place.begin(&double, true);
+        let clear = !place.marker().exists();
+        let late = place.begin(&double, false);
+        place.killed();
+        let proof = place.begin(&double, true);
+        let left = (double.log().len(), place.marked());
+        seen.push((why, early, clear, late, proof, left));
+        fs::remove_file(place.marker()).unwrap();
+        fs::write(count, "0\n").unwrap();
+    }
+    let double = Double::over(Scene::killed());
+    let clean = place.begin(&double, true);
+    place.killed();
+    let behind = place.begin(&double, true);
+    drop((double, place));
+    for (why, early, clear, late, proof, left) in seen {
+        let refused = Err(Untenured::refused(why.to_owned()));
+        assert_eq!(early, (refused, 0, None), "with no IOMMU");
+        assert!(clear, "a mark behind {why}");
+        assert_eq!(late, (Ok(()), 1, Some(0)), "with an IOMMU: {why}");
+        let marked = Err(Untenured::marked(line(why)));
+        assert_eq!(proof, (marked, 0, None), "the proof");
+        assert_eq!(left, (0, true), "the controller and the mark behind {why}");
+    }
+    assert_eq!(clean, (Ok(()), 1, Some(0)), "with every count at 0");
+    assert_eq!(behind, (Ok(()), 1, Some(16)), "and behind the proof");
+}
+
+/// STANDING-READS: the read of the mark ahead of an environment is the standing read for every mark but this boot's. No mark and another boot's mark pass and leave the directory as it stood, and a malformed mark refuses with its standing words, each with no call of the controller. A mark of this boot goes to the proof, and the start's own read, [`quiet`], makes it over the host's own function, which the rooted host does not have: the proof is refused at its first step and the mark stands.
+#[test]
+fn the_start_s_read_of_the_mark_takes_the_proof_for_a_mark_of_this_boot_alone() {
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    let double = Double::over(Scene::killed());
+    let read = || {
+        let pause = |interval| double.paused(interval);
+        let bdf = place.held.bdf();
+        proved(&place.host, &double, bdf, pause, &place.state, &place.boot)
+    };
+    let none = (read(), place.marker().exists());
+    let earlier = "6f2a9a1c-0000-4000-8000-000000000009";
+    fs::write(place.marker(), earlier).unwrap();
+    let stale = (read(), fs::read(place.marker()).ok());
+    fs::write(place.marker(), "a mark of no boot").unwrap();
+    let malformed = read().unwrap_err();
+    let calls = double.log().len();
+    place.killed();
+    let own = quiet(&place.host, &place.held, &place.state, &place.boot);
+    let this_boot = (own.unwrap_err(), place.marked());
+    drop((double, place));
+    assert_eq!(none, (Ok(()), false));
+    assert_eq!(stale, (Ok(()), Some(earlier.as_bytes().to_vec())));
+    assert!(malformed.contains("holds no boot's id"), "{malformed}");
+    assert_eq!(
+        calls, 0,
+        "calls of the controller with no mark of this boot"
+    );
+    let (refused, marked) = this_boot;
+    let step = line("step 1 (the function's open by its config)");
+    let step = step.split_once(": reboot").map(|(head, _)| head).unwrap();
+    assert!(refused.starts_with(step), "{refused}");
+    assert!(
+        refused.ends_with(": reboot the host before the next bind"),
+        "{refused}"
+    );
+    assert!(
+        marked,
+        "the mark of this boot stands behind the refused proof"
+    );
+}
+
+/// Nothing but the proof's certificate reaches the removal of a mark of this boot: the removal takes a `Certificate` by value, its one caller is the proof's last step, and the volume's read of the mark ahead of an environment is [`quiet`]. The texts are the source of `proof.rs` and of `device.rs`; the other kinds' read is held by their own case of a start under a mark of this boot.
+#[test]
+fn the_removal_of_a_mark_of_this_boot_takes_the_certificate_by_value_from_the_proof_alone() {
+    let source = include_str!("proof.rs");
+    let removal = "\nfn lifted(state: &Path, boot: &str, proof: Certificate) -> io::Result<()> {\n";
+    assert_eq!(
+        source.matches(removal).count(),
+        1,
+        "the removal's signature"
+    );
+    assert_eq!(
+        source.matches("lifted(").count(),
+        2,
+        "its definition and one call"
+    );
+    let call = "admitted(controller, pause, |proof| lifted(state, boot, proof))";
+    assert_eq!(source.matches(call).count(), 1, "the proof's last step");
+    let device = include_str!("../device.rs");
+    let first = "|held, boot| quiet(&Host::system(), binding, held, boot),";
+    assert_eq!(device.matches(first).count(), 1, "the volume's read");
+}

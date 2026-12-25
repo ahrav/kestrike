@@ -8,9 +8,11 @@ use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
-use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir};
+use super::binding::{
+    Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir, quiet,
+};
 use super::cap::Capped;
-use super::measure::{Untenured, marked};
+use super::measure::Untenured;
 use super::owner::{
     CellRig, Cpus, Cut, ENGINE_BUDGET, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape,
     condemned_at_draw, condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero,
@@ -274,11 +276,12 @@ pub(crate) fn bound(
         &Host::system(),
         (state, boot),
         binding,
-        marked,
-        started(cpus),
+        |held, boot| quiet(&Host::system(), binding, held, boot),
+        pooled(&Host::system(), no_iommu_allowed(), started(cpus)),
     )
 }
 
+/// `unmarked` takes the owner lock of `state`, admits the volume, and makes `read`, the read of the stop mark, under that lock and ahead of `start`, the environment's start: `read` is given the directory the lock holds and the boot. The admitted record equals `binding`, so a `read` that needs the volume takes it from there. A refused `read` ends the tenure as marked, with no environment started.
 pub(crate) fn unmarked<E>(
     host: &Host,
     (state, boot): (&Path, &str),
@@ -297,6 +300,15 @@ pub(crate) fn started(
     cpus: Option<Cpus>,
 ) -> impl FnOnce(&Recorded) -> Result<Environment, Refused> {
     initialized(cpus, Environment::initialize)
+}
+
+/// `pooled` is where an environment's start is held behind the host's hugepage counts. Here it reads no count and is `start`.
+pub(crate) fn pooled<E>(
+    _: &Host,
+    _: bool,
+    start: impl FnOnce(&Recorded) -> Result<E, Refused>,
+) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
+    start
 }
 
 pub(crate) fn initialized<E, F>(
