@@ -6943,7 +6943,7 @@ fn a_keeper_of_cell_unit_s_trees_that_hands_elsewhere_or_leaves_its_list_is_a_pr
     assert_eq!(
         found[0],
         format!(
-            "the modules of {CELL_MODULE} that define their own unit_test! are ['binding/kinds.rs', 'commands.rs', 'measure.rs', 'merge.rs', 'state_tests.rs'], not ['binding/kinds.rs', 'commands.rs', 'measure.rs', 'merge.rs']"
+            "the modules of {CELL_MODULE} that define their own unit_test! are ['binding/kinds.rs', 'commands.rs', 'measure.rs', 'merge.rs', 'plan_tests/composed/measure.rs', 'state_tests.rs'], not ['binding/kinds.rs', 'commands.rs', 'measure.rs', 'merge.rs', 'plan_tests/composed/measure.rs']"
         )
     );
     assert_eq!(

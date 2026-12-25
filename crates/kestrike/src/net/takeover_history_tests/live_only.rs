@@ -307,6 +307,29 @@ fn a_takeover_under_a_refused_clock_holds_a_checkpoint_that_stores_present_pairs
     );
 }
 
+fn refills_on_the_media(world: &World, serving: &Serving<'_>) -> Vec<bool> {
+    use crate::storage::store::Key;
+    use crate::storage::warm_sim::{SuffixRecord, range_records};
+    let mut reads = store_client(&world.records);
+    let record = reads.read::<ShardRecord>(Key::Shard(world.shard));
+    let record = record.expect("the shard record");
+    let (cut, ancestry) = (record.value().cut, record.value().ancestry.as_slice());
+    let last = *ancestry
+        .last()
+        .expect("premise: the record holds C's suffix");
+    let durable = serving.storage.with_suffix(|log| log.durable());
+    let durable = durable.expect("premise: C's log is open");
+    let from = last.start.max(cut).min(durable);
+    let records = range_records(&world.a.media.borrow(), last.session, from..durable);
+    let pairs = records.iter().filter_map(|record| match record {
+        SuffixRecord::Insert(entry) if entry.key == object_key(FILLED) => {
+            Some((entry.deadline_ns, entry.lifetime_ms) != (0, 0))
+        }
+        _ => None,
+    });
+    pairs.collect()
+}
+
 fn reused(present: bool, trusted: bool) -> (MetadataOutcome, Clocked, u64, Vec<(u8, Vec<u8>)>) {
     use crate::storage::portable::scripted::TEST_EARLIEST;
     let mut world = unpaired_world();
@@ -337,6 +360,11 @@ fn reused(present: bool, trusted: bool) -> (MetadataOutcome, Clocked, u64, Vec<(
         );
         serving.capture_pass();
         serving.run_until_quiet();
+        assert_eq!(
+            refills_on_the_media(world, serving),
+            [present],
+            "C's suffix on the media holds one INSERT of the fill, with the pair the fill stored"
+        );
     });
     world.untrusted = !trusted;
     world.designate_fresh();

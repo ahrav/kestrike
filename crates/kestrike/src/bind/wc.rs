@@ -329,7 +329,6 @@ impl WcManifest {
 }
 
 /// The hex SHA-256 of `bytes`.
-#[cfg(test)]
 pub(crate) fn sha256(bytes: &[u8]) -> String {
     hex(Sha256::digest(bytes))
 }
