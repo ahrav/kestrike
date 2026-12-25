@@ -45,7 +45,9 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   status adds no silence to the health bit at any age, but for one. The parked status of a restart refused for want of a holder reads silent once the agent
   received it more than `RESTART_GRACE_US` (60 s) ago (`healthy` and `unheld_park` in `host/agent.rs`), and the
   bit then reads false where the shard record names this host owner and a standby on another host. A park that
-  publishes no parked status leaves its `Starting` status with the agent, which reads silent on the same terms.
+  publishes no parked status leaves its `Starting` status with the agent, which reads silent on the same terms
+  while it stays the last status the agent received for the volume, and reads held at once where it carries the
+  exit label `held` of the incarnation before it.
   Such a park takes a parked status with no entry where the one role read it judges, its first, finds another
   shard's name on the volume that the shard record still names active with this host as owner; a park that
   follows a role read of such a name holds that status from its start, and a name that lands behind the judged
@@ -347,15 +349,16 @@ under ended keys. The restart issues no Register or Acquire, so every rerun refu
 host's takeover refuses `Holder(Unresolved)`. The host exit parks the
 process (`Exit::Refused`, `host/recover.rs`).
 
-The park offers a parked status to the host's link as it begins and again ahead of each wait of at most one
-status period, one try each time (`parked` in
+The park offers a parked status to the host's link as it begins and again before each call that asks its caller
+for a wait of at most one status period, one try each time (`parked` in
 `host/incarnation.rs`; `unheld_status` in `host/recover.rs` builds the status). A report of the host seals one
 entry of the shard from that status only while the agent's last receipt of it is at most `STALE_US` (3 s) old:
 `entries.phase` `parked`, `entries.ended` `refused`, `entries.role` `owner`, a null tenure, a null serving state,
 `entries.flip` false, and a recovery part of kind `restart` that reads outcome `refused`, check `unheld` and next
 `hold`. That receipt is a necessary condition of the entry. Two more causes leave the entry out of a report: a
-later status of the volume, as a successor incarnation's `Starting` status, replaces the parked status at the
-agent, and a report holds at most 128 entries (`MAX_ENTRIES` in `failover/report.rs`; `Agent::seal` in
+later status of the volume that the agent accepts and that carries no such entry, as a successor incarnation's
+`Starting` status, replaces the parked status at the agent, and a report holds at most 128 entries, which enough
+eligible entries ahead of this one fill (`MAX_ENTRIES` in `failover/report.rs`; `Agent::seal` in
 `host/agent.rs`). `hold-no-holder` pages on the first report of a run of reports that carry that entry. The page shows that a
 restart of this host read nobody holding the reservation and parked with no device, and that the agent received
 the park's status at most 3 s before the report. It names no holder to wait for and requests nothing: no flip,
@@ -372,7 +375,7 @@ where the shard record names this host owner and a standby on another host (`hea
 bit is the host's, so it reads false for every shard of the host. That standby can then be nominated. A takeover
 that reaches its first Report while nobody holds refuses `Holder(Unresolved)` behind its shard-record write: the
 record then names the standby owner with no standby. The page moves to that host only where its restart reaches
-its Report and refuses `unheld`: that restart parks, and the page fires for that host. Where that host's restart
+its Report and refuses `unheld`: that restart can park behind a proven stop, and the page then fires for that host. Where that host's restart
 ends another way, read that host's exit and the shard record. Read the shard record again before step U1.
 
 The entry carries a null tenure, so it joins no shard of the zone and adds no class and no blocker to the shard's
@@ -435,7 +438,8 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
   as well as behind a report that lacks it: the park stays through a role read that returns a retired role, so a
   standing entry does not show what the record names. A later report with no such entry has one of three
   causes: the agent's last receipt of the park's status is older than 3 s, as where its process stopped or a park
-  call and the role read behind it together outlasted that bound; a later status of the volume replaced the parked
+  call and the role read behind it together outlasted that bound; a later status of the volume that the agent
+  accepted, and that carries no such entry, replaced the parked
   status, as a successor incarnation's does; or the report held 128 entries without it. Keep the report that carried the entry.
   Where the record's owner changed, return to step 2. Where its active volume is no longer the entry's, the entry
   states the earlier hold on that volume: keep it and return to step 1 for the active volume. Otherwise escalate
