@@ -12,6 +12,7 @@ mod fence_waits;
 mod first_binding;
 mod fresh_first;
 mod held;
+mod last_mark;
 mod long_tick;
 mod loss;
 mod named_elsewhere;

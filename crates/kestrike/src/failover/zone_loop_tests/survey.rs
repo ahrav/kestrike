@@ -339,6 +339,7 @@ fn plan_holding(
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -385,6 +386,7 @@ fn plan_at(
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -423,6 +425,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[u32]) -> Plan {
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -455,6 +458,7 @@ fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan 
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -745,6 +749,7 @@ fn plan_owing(scene: &Scene, bounds: &ZoneBounds, debts: &Debts) -> Plan {
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(&observation, &context)
 }
@@ -1340,6 +1345,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
+            fenced: &BTreeSet::new(),
         };
         let plan = plan(&observation, &context);
         for start in plan.starts {
@@ -1638,6 +1644,18 @@ fn a_predecessor_s_device_hold_behind_the_fence_s_mark_keeps_the_guard_while_the
         !reserves(&fenced(false)).is_empty(),
         "a deposed predecessor with no device hold leaves the guard off"
     );
+}
+
+/// DEVICE-HOLD-GUARD reads a predecessor's hold from an entry of its report: beside a held successor, a former
+/// owner whose report lists no entry of the shard is reserved as the shard's standby, as one whose report reads
+/// `Standby` is. The scene with the former owner's held entry plans no standby, and the same scene with that
+/// host's entries cleared reserves it.
+#[test]
+fn a_former_owner_with_no_entry_is_reserved_beside_a_held_successor() {
+    let mut scene = guard_scene(true, true);
+    assert!(guarded(&scene.plan()));
+    scene.reports.get_mut(&12).unwrap().entries.clear();
+    assert_eq!(reserves(&scene.plan()), [(1, 12)]);
 }
 
 /// With a serving owner, a slot host that reports the device-failure hold on the shard's active volume retains its
@@ -2271,6 +2289,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     let plan = plan(&scene.observation(), &context);
     let order: Vec<u32> = reserves(&plan).iter().map(|(shard, _)| *shard).collect();
@@ -2961,6 +2980,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
+            fenced: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -4437,6 +4457,7 @@ fn a_full_volume_ends_a_third_attach_for_the_slot_host_that_displaces_a_silent_s
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
+            fenced: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -4702,6 +4723,7 @@ fn plan_exposed(scene: &Scene, bounds: &ZoneBounds, exposure: &Exposure) -> Plan
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -6946,6 +6968,7 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -7172,6 +7195,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
+            fenced: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -9473,6 +9497,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     let plan = plan(&scene.observation(), &context);
     assert_eq!(reserves(&plan), [(1, 13)], "{:?}", plan.shards);
@@ -9936,6 +9961,7 @@ fn plan_stuck_of(
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(observation, &context)
 }

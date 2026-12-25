@@ -690,9 +690,10 @@ fn designating(survey: &Survey, needed: u32) -> bool {
         let Some(records) = records(view, shard) else {
             return false;
         };
+        let kept = survey.plan().kept.contains(&shard) && records.judgement.complete;
         let waits = pending(records).is_some_and(|receipt| {
             !next_generation(&records.record, receipt)
-                || !complete_loss(&records.judgement, needed)
+                || !(complete_loss(&records.judgement, needed) || kept)
                 || admits(view, &records.record, host).is_some()
         });
         let made = pending(records).and_then(|receipt| receipt.phase.volume());

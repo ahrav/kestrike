@@ -189,7 +189,7 @@ fn a_later_detach_of_the_released_instance_restarts_the_release_settle() {
         returned_us: None,
     };
     cell.zone.detached.insert(pair, sent);
-    cell.zone.clean.retain(|(held, _), _| *held != volume(1));
+    cell.zone.clean.retain(|(_, held, _), _| *held != volume(1));
     let seen = run(&mut cell, 200, |cell| gone(cell, 1, lost));
     let reclaims = reclaims_of(&seen, lost);
     let released = reclaims.last().map(|(at, _)| *at);
@@ -803,7 +803,9 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
         requested: 0,
         settle,
     };
-    let early = planted.release_attach(&gate, &cell.shard(1), &witness, &one, timing, &[]);
+    let early = planted.release_attach(&gate, &cell.shard(1), &witness, &one, timing, &[], || {
+        Err(crate::failover::attachments::Unlisted)
+    });
     assert_eq!(
         early,
         Err(crate::failover::reconcile::ReconcileError::Conflict)
@@ -817,7 +819,9 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
         },
     ];
     planted
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[])
+        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
+            Err(crate::failover::attachments::Unlisted)
+        })
         .unwrap();
     assert!(gone(&cell, 1, lost));
 }
@@ -2599,6 +2603,15 @@ fn a_stuck_peer_whose_row_names_the_owner_s_listed_instance_is_refused_its_end()
 
 #[test]
 fn an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_without_a_volume_listing() {
+    unbound_end_waits_unlisted(false);
+}
+
+#[test]
+fn an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_whose_volume_listing_comes_late() {
+    unbound_end_waits_unlisted(true);
+}
+
+fn unbound_end_waits_unlisted(late: bool) {
     let (mut cell, candidate, entry, sighted_us) =
         unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
     let stuck_us = cell.bounds.config().attach_stuck_us;
@@ -2611,12 +2624,13 @@ fn an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_without_a_volume_listin
         fenced: false,
     };
     let before = cell.volume(1);
-    cell.fixture.world.faults.volumes = true;
+    let faults = &mut cell.fixture.world.faults;
+    (faults.volumes, faults.late.1) = (!late, late);
     for _ in 0..3 {
         let at = cell.now_us;
         let (survey, outcomes) = cell.tick();
         let view = survey.observation().zone.as_ref().unwrap();
-        assert!(view.listing(volume(1)).is_none());
+        assert_eq!(view.listing(volume(1)).is_some(), late);
         assert!(survey.plan().steps.contains(&end), "{at}");
         let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
         let waits = Some((Verdict::Wait(Reason::Unlisted), None));
@@ -2624,7 +2638,8 @@ fn an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_without_a_volume_listin
     }
     assert_eq!(cell.volume(1), before);
 
-    cell.fixture.world.faults.volumes = false;
+    let faults = &mut cell.fixture.world.faults;
+    (faults.volumes, faults.late.1) = (false, false);
     let at = cell.now_us;
     let (_, outcomes) = cell.tick();
     let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
@@ -3258,6 +3273,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     let planned = plan(&observation, &context);
     let end = |number: u32, host: Host| Step::End {
@@ -4291,7 +4307,9 @@ fn release_through_others(cell: &mut Cell, host: Host) {
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[])
+        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
+            Err(crate::failover::attachments::Unlisted)
+        })
         .unwrap();
     assert!(gone(cell, 1, host));
 }
@@ -4419,13 +4437,19 @@ fn a_fresh_listing_that_shows_an_ended_instance_restarts_its_release_pair() {
                 false => matches!(step, Step::Attach { .. }),
             });
             if fresh {
-                assert!(cell.zone.clean.contains_key(&(volume(1), seq)), "{detach}");
+                assert!(
+                    cell.zone.clean.contains_key(&(shard(1), volume(1), seq)),
+                    "{detach}"
+                );
                 cell.fixture.world.attach(volume(1), shown);
             }
             cell.actuate(&survey);
             if fresh {
                 cell.fixture.world.detach(volume(1), shown);
-                assert!(!cell.zone.clean.contains_key(&(volume(1), seq)), "{detach}");
+                assert!(
+                    !cell.zone.clean.contains_key(&(shard(1), volume(1), seq)),
+                    "{detach}"
+                );
                 cleared = Some(cell.now_us);
             }
             cell.enroll_listed();
@@ -5183,7 +5207,15 @@ pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(number), &witness, &two, timing, &[])
+        .release_attach(
+            &gate,
+            &cell.shard(number),
+            &witness,
+            &two,
+            timing,
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert!(gone(cell, number, standby));
 }
@@ -5906,7 +5938,9 @@ fn a_named_standby_without_a_census_entry_is_reserved_after_a_refusal_that_outla
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[])
+        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
+            Err(crate::failover::attachments::Unlisted)
+        })
         .unwrap();
     assert!(gone(&cell, 1, standby));
 
@@ -6449,7 +6483,9 @@ fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[])
+        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
+            Err(crate::failover::attachments::Unlisted)
+        })
         .unwrap();
     assert!(gone(&cell, 1, standby));
 
@@ -6643,7 +6679,15 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
                     };
                     let two = [clean(settle), clean(2 * settle)];
                     releaser
-                        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &peers)
+                        .release_attach(
+                            &gate,
+                            &cell.shard(1),
+                            &witness,
+                            &two,
+                            timing,
+                            &peers,
+                            || Err(crate::failover::attachments::Unlisted),
+                        )
                         .unwrap();
                     seen.gone += 1;
                 }
