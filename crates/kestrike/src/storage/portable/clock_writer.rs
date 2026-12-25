@@ -151,20 +151,18 @@ impl WriterRecord {
     }
 }
 
-/// `fmt` writes the record through the final `sha256` byte. Callers must append `\n` for [`WriterRecord::parse`]. Invalid UTF-8 in `boot` or `sha256` causes `fmt::Error`.
 impl fmt::Display for WriterRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = |bytes| std::str::from_utf8(bytes).map_err(|_| fmt::Error);
         write!(
             f,
             "clock-writer boot={} pid={} euid={} start={} dev={} ino={} sha256={}",
-            text(&self.boot)?,
+            self.boot.escape_ascii(),
             self.pid,
             self.euid,
             self.start,
             self.dev,
             self.ino,
-            text(&self.sha256)?,
+            self.sha256.escape_ascii(),
         )
     }
 }

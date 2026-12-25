@@ -34,6 +34,25 @@ fn a_record_line_parses_to_its_members_and_prints_back() {
 }
 
 #[test]
+fn a_record_whose_digest_or_boot_id_is_no_text_prints_a_line_that_parse_refuses() {
+    let digest = WriterRecord {
+        sha256: [0xFF; 64],
+        ..record()
+    };
+    let line = format!("{digest}\n");
+    assert_eq!(line, LINE.replace(DIGEST, &"\\xff".repeat(64)));
+    assert_eq!(WriterRecord::parse(line.as_bytes()), None);
+
+    let boot = WriterRecord {
+        boot: [0xFF; 36],
+        ..record()
+    };
+    let line = format!("{boot}\n");
+    assert_eq!(line, LINE.replace(BOOT, &"\\xff".repeat(36)));
+    assert_eq!(WriterRecord::parse(line.as_bytes()), None);
+}
+
+#[test]
 fn parse_rejects_each_departure_from_the_line() {
     let departures = [
         ("no line feed", LINE.trim_end().to_owned()),
