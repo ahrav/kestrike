@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use super::super::boundary::{INSTANCE, Last, Record, Silent, boundary, read};
+use super::super::boundary::{Excluded, INSTANCE, Last, Record, Silent, boundary, read};
 use super::super::commands::{ledgered, peer};
 use super::super::exercise::{
     composed, composing, open_record, opening, record_name, start_record, successor_pattern,
@@ -74,17 +74,19 @@ fn marked_at(cell: &Cell, at: usize, replies: &[(Op, Outcome)]) -> Record {
             .filter(|line| line.op == Op::Invalidate)
             .map(|line| (line.key, line.version))
             .collect(),
-        detached: "2026-12-24T10:00:00Z".to_owned(),
-        at: [
-            "2026-12-24T10:05:00Z".to_owned(),
-            "2026-12-24T10:10:00Z".to_owned(),
-        ],
+        excluded: Excluded::Listing {
+            detached: "2026-12-24T10:00:00Z".to_owned(),
+            at: [
+                "2026-12-24T10:05:00Z".to_owned(),
+                "2026-12-24T10:10:00Z".to_owned(),
+            ],
+        },
         replies: replies.to_vec(),
         silent: None,
     }
 }
 
-fn given(cell: &mut Cell, record: &Record) -> PathBuf {
+pub(super) fn given(cell: &mut Cell, record: &Record) -> PathBuf {
     let dir = cell
         .exercise
         .workload
@@ -100,7 +102,7 @@ fn given(cell: &mut Cell, record: &Record) -> PathBuf {
     path
 }
 
-fn judged(cell: &Cell, mem: &mut Mem) -> (i32, Option<(bool, String)>, Vec<Value>) {
+pub(super) fn judged(cell: &Cell, mem: &mut Mem) -> (i32, Option<(bool, String)>, Vec<Value>) {
     let (exit, out) = cell.check(&seen("b1", true), Some(mem));
     let result = super::tagged(&out, "RESULT").map(|result| {
         let reason = result["reason_code"].as_str().unwrap().to_owned();
@@ -113,7 +115,7 @@ fn judged(cell: &Cell, mem: &mut Mem) -> (i32, Option<(bool, String)>, Vec<Value
     (exit, result, invalidated)
 }
 
-fn failed(rule: &str) -> Option<(bool, String)> {
+pub(super) fn failed(rule: &str) -> Option<(bool, String)> {
     Some((false, format!("check:{rule}")))
 }
 

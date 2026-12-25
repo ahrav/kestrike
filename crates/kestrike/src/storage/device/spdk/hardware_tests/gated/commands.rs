@@ -1468,3 +1468,9 @@ fn mark() {
 fn probe() {
     commands::run(super::boundary::probe_command);
 }
+
+#[test]
+#[ignore = "needs a cell: root, the state directory of a start on a volume one host alone reaches whose owner serves, the KESTRIKE_CELL_* variables of the usage text and the three words of the gated guide's refused successor section; the exercise's step refused runs it on the owner's host behind the provider's refusal of the second host's attach"]
+fn refused() {
+    commands::run(super::boundary::refused_command);
+}

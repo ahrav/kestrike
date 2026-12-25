@@ -3329,7 +3329,8 @@ pub(crate) fn checked<'p, C: Call>(
         let peer = peer(exercise)?;
         let marked = super::boundary::read(exercise)?;
         // Behind a takeover the peer's ledger states the seed and the key count, so `check` judges a successor ahead of its own fill.
-        if !stands && opening.open != Opened::Refused && marked.is_none() {
+        let inherits = marked.as_ref().is_some_and(|record| record.taken_over());
+        if !stands && opening.open != Opened::Refused && !inherits {
             return Err(format!(
                 "the owner of start {last} opened and no pattern record stands"
             ));

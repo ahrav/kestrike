@@ -1225,3 +1225,72 @@ record names, and rule 3 reads it as a cell's own restart. Behind `CLOCK`, `chec
 A pass shows the former's two replies, its ledger and the successor's answers on this pair of hosts. The
 instants stand in the record for a reader: no rule compares them, since two hosts' clocks and the caller's
 state them. The check does not tell by which sequence the successor's open took the volume.
+
+### refused: a successor on a volume one host alone reaches
+
+On a volume that attaches to one host at a time, as a throughput HDD volume of the kind `hdd` does, the
+exercise `takeover` runs on the owner's host alone. The second host exists and opens nothing: the provider
+refuses the attach of the volume to it, and the product takes no standby on a shard record of `Attached` or
+`Instance` reach. One case here, `refused` in
+`storage::device::spdk::hardware_tests::gated::commands`, records both refusals and the owner's service behind
+them. In order the steps are: the owner's `start` and `fill`; the caller's attach request for the second host,
+whose refusal the caller reads; `refused` on the owner's host while the owner's unit runs; the copy of
+`cell-boundary.<ordinal>` out of the state directory; `check` with that copy; `stop`. The owner is the cell's
+own owner of the volume's kind, which the cases of `cell::binding::kinds` start; the case reads the open record
+and the ledger as `mark` does, and takes no event.
+
+| Variable | Value |
+| --- | --- |
+| `KESTRIKE_CELL_SUCCESSOR` | the second host's instance ID, another one than this host's, which the case reads from the host |
+| `KESTRIKE_CELL_ATTACH_ASKED` | the instant at which the attach of the volume to the second host was asked |
+| `KESTRIKE_CELL_ATTACH_CODE` | the provider's error code in its answer, which must read `VolumeInUse` |
+
+The case takes the lifecycle lock and the ledger's lock as `mark` does. It copies each file of the state
+directory's store, `soak-store`, into `soak-store` under a new directory `cell-refused-store.<pid>` of the state
+directory, which it creates at mode 0700 and removes when it ends. It reads each file of the owner's store
+through one descriptor opened for reading with no link followed, and opens no file of that store for writing
+and no lock of the owner's. Over the copy it takes an owner lock of the copy's directory, opens a second store
+client and reads the shard record. Where the copy holds no record of the active volume, as the store of an
+owner of the kind `hdd` holds none, it lays one by the reconciler's two writes ahead of an owner's attach,
+`provision` and `record_attach` for the record's owner, since `record_standby` reads the volume record ahead
+of the shard record. It then asks the reconciler for `record_standby` of the second host's instance, and for
+nothing else. The case goes on only where the answer is `ReconcileError::SingleReach`.
+
+It then creates `cell-boundary.<ordinal>` as a new entry, asks the owner for one fill and one get of the first
+key whose last ledger line is a fill, the fill at that line's version, appends the acknowledged fill to the
+ledger under the open's session, and publishes the record again with the two replies. A hit counts as `hit`
+only where its bytes are the pattern's at that version; other bytes read `mismatched`. It prints the record as
+one line `BOUNDARY`. The record's members, in the order of their names:
+
+| Member | Value |
+| --- | --- |
+| `run`, `cycle`, `former`, `last_seq`, `last_acknowledged`, `invalidated` | as `mark` states them, with this host as the former |
+| `successor` | `cell`, the second host's instance ID, and `session`, always null |
+| `refusals` | `provider`, the `code` `VolumeInUse` and `at`, the instant the attach was asked; `product`, `SingleReach` |
+| `replies`, `silent` | as `probe` states them |
+| `excluded_by`, `store` | `refused` and `one-host` |
+| `limits` | `store-copied`, `provider-answer-stated` and `volume-record-laid`: the product answered over a copy of the owner's store, the provider's answer is the caller's statement, and the copy got a volume record the owner's store does not hold |
+
+The case exits 0 where the record stands with its two replies or with `silent`, whatever the replies are. It
+exits 2, with no record and no copy, for a word outside its form, a code other than `VolumeInUse`, an empty
+or unset one included, a successor that is this host, a held lock, a record that already stands and a ledger
+with no fill to ask for. It exits 1, with no record, where the last start's open was refused, where the copy
+fails, a taken directory name included, which it leaves as it stands, where the product takes the standby,
+as over a store of shared reach, which it names, and where the product refuses for another cause, which it
+names. It exits 1 with the record as first created, with no reply, where the connection or a reply fails
+otherwise and where the owner acknowledges under another session than its open's.
+
+`check` takes the record's copy as `KESTRIKE_CELL_BOUNDARY` with `KESTRIKE_CELL_EVENT=successor` and no peer:
+
+| The record | `check` |
+| --- | --- |
+| stands beside a peer, names another run, cycle or former cell, a successor session, another code or variant, or holds no reply and no `silent` | exit 2 |
+| is judged over a mappings record of shared reach, or over none, or behind a gated open | exit 2 |
+| holds another reply than an `acked` fill and a `hit` get, or states `silent` | `check:6` |
+| names a former session other than the judged open's, as behind a later start of the owner | `check:6` |
+| marks a `last_seq` behind which the ledger's first line is no fill under the former's session | `check:6` |
+
+Rules 1 to 3 judge the owner as a check with no event does. A pass shows, on this host, that the product
+refused the standby over a copy of this owner's shard record and that the owner acknowledged a fill and
+served it behind that answer under the same open. It does not show the provider's refusal, which is the
+caller's word, nor the product's answer over the owner's live store.

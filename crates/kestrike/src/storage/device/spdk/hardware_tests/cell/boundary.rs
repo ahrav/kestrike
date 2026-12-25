@@ -14,8 +14,17 @@ pub(crate) const BOUNDARY: &str = "BOUNDARY";
 pub(crate) const INVALIDATED: &str = "INVALIDATED";
 /// `LIMITS` are the record's limit words: the successor opened a copy of the former's store, the harness detached the former and read the listings, and each store had one writer at a time.
 pub(crate) const LIMITS: [&str; 3] = ["store-carried", "zone-loop-played", "one-store-writer"];
+/// In a refused record, `store-copied` identifies the copied store, `provider-answer-stated` marks the provider response as caller-reported, and `volume-record-laid` records placement of the volume record.
+pub(crate) const REFUSED_LIMITS: [&str; 3] = [
+    "store-copied",
+    "provider-answer-stated",
+    "volume-record-laid",
+];
+pub(crate) const PROVIDER_CODE: &str = "VolumeInUse";
+pub(crate) const PRODUCT_REFUSAL: &str = "SingleReach";
 pub(crate) const UNMARKED: &str = "KESTRIKE_CELL_BOUNDARY: unset: a successor under the gated owner is judged by its takeover boundary";
 const MEMBERS: usize = 13;
+const REFUSED_MEMBERS: usize = MEMBERS - 1;
 const ASKS: [Op; 2] = [Op::Fill, Op::Get];
 
 /// `Last` identifies the former ledger's last line at the boundary. `at` is the ledger file's modification time when `mark` read it.
@@ -52,10 +61,15 @@ pub(crate) struct Record {
     pub(crate) successor: (String, Option<u64>),
     pub(crate) last_acknowledged: Option<Last>,
     pub(crate) invalidated: Vec<(u64, u64)>,
-    pub(crate) detached: String,
-    pub(crate) at: [String; 2],
+    pub(crate) excluded: Excluded,
     pub(crate) replies: Vec<(Op, Outcome)>,
     pub(crate) silent: Option<Silent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Excluded {
+    Listing { detached: String, at: [String; 2] },
+    Refused { asked: String },
 }
 
 pub(crate) fn celled(cell: &str) -> bool {
@@ -131,6 +145,45 @@ fn replied(entries: Vec<(Value, Value)>) -> Option<Vec<(Op, Outcome)>> {
     replies.filter(|replies| replies.len() == entries.len())
 }
 
+fn listed(object: &serde_json::Map<String, Value>) -> Result<Excluded, String> {
+    let detached = timed(object.get("detached"), "detached")?;
+    let at = match object
+        .get("at")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    {
+        Some([first, second]) => [timed(Some(first), "at")?, timed(Some(second), "at")?],
+        _ => return Err(refused("at")),
+    };
+    if !(detached < at[0] && at[0] < at[1]) {
+        return Err(refused(
+            "instants: the detach, the first listing and the second rise",
+        ));
+    }
+    Ok(Excluded::Listing { detached, at })
+}
+
+fn kept_out(object: &serde_json::Map<String, Value>) -> Result<Excluded, String> {
+    let stated = || {
+        refused(
+            "refusals: the provider's code VolumeInUse with its instant, and the product's variant SingleReach",
+        )
+    };
+    let refusals = (object.get("refusals").and_then(Value::as_object))
+        .filter(|refusals| refusals.len() == 2)
+        .ok_or_else(stated)?;
+    let provider = (refusals.get("provider").and_then(Value::as_object))
+        .filter(|provider| provider.len() == 2)
+        .ok_or_else(stated)?;
+    let word = |value: Option<&Value>, fixed: &str| value.and_then(Value::as_str) == Some(fixed);
+    if !word(provider.get("code"), PROVIDER_CODE) || !word(refusals.get("product"), PRODUCT_REFUSAL)
+    {
+        return Err(stated());
+    }
+    let asked = timed(provider.get("at"), "refusals")?;
+    Ok(Excluded::Refused { asked })
+}
+
 impl Record {
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
         let value: Value = (text.strip_suffix('\n'))
@@ -144,16 +197,21 @@ impl Record {
             Some(Some("unanswered")) => Some(Silent::Unanswered),
             Some(_) => return Err(refused("silent")),
         };
-        if object.len() != MEMBERS + usize::from(silent.is_some()) {
-            return Err(refused("members"));
-        }
         let word = |key: &str| object.get(key).and_then(Value::as_str);
-        let limits: Vec<Value> = LIMITS.iter().map(|limit| Value::from(*limit)).collect();
-        let fixed = word("excluded_by") == Some("listing")
-            && word("store") == Some("carried")
-            && object.get("limits") == Some(&Value::from(limits));
-        if !fixed {
+        let form = match (word("excluded_by"), word("store")) {
+            (Some("listing"), Some("carried")) => Some((MEMBERS, &LIMITS)),
+            (Some("refused"), Some("one-host")) => Some((REFUSED_MEMBERS, &REFUSED_LIMITS)),
+            _ => None,
+        };
+        let limited = |limits: &[&str; 3]| {
+            let limits: Vec<Value> = limits.iter().map(|limit| Value::from(*limit)).collect();
+            object.get("limits") == Some(&Value::from(limits))
+        };
+        let Some((members, _)) = form.filter(|(_, limits)| limited(limits)) else {
             return Err(refused("excluded_by, store or limits"));
+        };
+        if object.len() != members + usize::from(silent.is_some()) {
+            return Err(refused("members"));
         }
         let run = word("run").filter(|run| super::ledger::named(run));
         let cycle = object.get("cycle").and_then(Value::as_u64);
@@ -165,18 +223,14 @@ impl Record {
         let former = (former.1.map(|session| (former.0, session)))
             .filter(|former| former.0 != successor.0)
             .ok_or_else(|| refused("former"))?;
-        let detached = timed(object.get("detached"), "detached")?;
-        let at = match object
-            .get("at")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-        {
-            Some([first, second]) => [timed(Some(first), "at")?, timed(Some(second), "at")?],
-            _ => return Err(refused("at")),
+        let excluded = match members {
+            MEMBERS => listed(object)?,
+            _ => kept_out(object)?,
         };
-        if !(detached < at[0] && at[0] < at[1]) {
+        let taken = matches!(excluded, Excluded::Listing { .. });
+        if !taken && successor.1.is_some() {
             return Err(refused(
-                "instants: the detach, the first listing and the second rise",
+                "successor: a refused successor opened under no session",
             ));
         }
         let last_seq = match object.get("last_seq") {
@@ -210,10 +264,11 @@ impl Record {
             refused("replies: a reply of the fill, then a reply of the get, and no other")
         })?;
         let whole = replies.len() == ASKS.len();
-        let probed = successor.1.is_some();
-        let worded = match (probed, whole) {
-            (false, _) => replies.is_empty() && silent.is_none(),
-            (true, whole) => whole != silent.is_some(),
+        let unasked = replies.is_empty() && silent.is_none();
+        let worded = match (taken, successor.1.is_some()) {
+            (true, false) => unasked,
+            (true, true) => whole != silent.is_some(),
+            (false, _) => unasked || whole != silent.is_some(),
         };
         if !worded {
             return Err(refused(
@@ -227,8 +282,7 @@ impl Record {
             successor,
             last_acknowledged,
             invalidated,
-            detached,
-            at,
+            excluded,
             replies,
             silent,
         })
@@ -249,17 +303,69 @@ impl Record {
             "last_seq": last.map(|last| last.seq),
             "last_acknowledged": last.map(|last| serde_json::json!({"seq": last.seq, "key": last.key, "at": last.at})),
             "invalidated": self.invalidated,
-            "detached": self.detached,
-            "at": self.at,
             "replies": replies,
-            "excluded_by": "listing",
-            "store": "carried",
-            "limits": LIMITS,
         });
+        match &self.excluded {
+            Excluded::Listing { detached, at } => {
+                value["detached"] = detached.as_str().into();
+                value["at"] = serde_json::json!(at);
+                value["excluded_by"] = "listing".into();
+                value["store"] = "carried".into();
+                value["limits"] = serde_json::json!(LIMITS);
+            }
+            Excluded::Refused { asked } => {
+                value["refusals"] = serde_json::json!({
+                    "provider": {"code": PROVIDER_CODE, "at": asked},
+                    "product": PRODUCT_REFUSAL,
+                });
+                value["excluded_by"] = "refused".into();
+                value["store"] = "one-host".into();
+                value["limits"] = serde_json::json!(REFUSED_LIMITS);
+            }
+        }
         if let Some(silent) = self.silent {
             value["silent"] = silent.word().into();
         }
         format!("{value}\n")
+    }
+
+    /// `taken_over` is true for a listing record, whose successor opened the former owner's store.
+    pub(crate) fn taken_over(&self) -> bool {
+        matches!(self.excluded, Excluded::Listing { .. })
+    }
+
+    /// `alone` builds the refused successor's boundary on the former owner's `cell`, using `state` as the state directory.
+    ///
+    /// # Errors
+    ///
+    /// `alone` returns `Err` if `cell` is not the record's former cell, if the record holds no reply and no `silent`, or if `single_reach` fails or returns `false` for `state`.
+    fn alone(&self, cell: &str, state: &std::path::Path) -> Result<Boundary<'_>, String> {
+        if cell != self.former.0 {
+            return Err(
+                "the boundary record of a refused successor names another former cell than this host"
+                    .to_owned(),
+            );
+        }
+        if self.replies.is_empty() && self.silent.is_none() {
+            return Err(
+                "the boundary record holds no reply of the former owner: its probe has not run"
+                    .to_owned(),
+            );
+        }
+        if !super::binding::single_reach(state)? {
+            return Err(
+                "the boundary record states a refused successor over a volume of shared reach"
+                    .to_owned(),
+            );
+        }
+        let last_seq = self.last_acknowledged.as_ref().map(|last| last.seq);
+        let silent = self.silent.is_some();
+        Ok(Boundary::refused(
+            self.former.1,
+            last_seq,
+            &self.replies,
+            silent,
+        ))
     }
 
     fn takeover(&self, store: Store) -> Result<Takeover<'_>, String> {
@@ -344,7 +450,15 @@ pub(crate) fn read(exercise: &Exercise) -> Result<Option<Record>, String> {
             "{name}: the boundary record names another run or cycle than this cell's"
         ));
     }
-    Ok(Some(record))
+    match (record.taken_over(), exercise.peer.is_some()) {
+        (true, true) | (false, false) => Ok(Some(record)),
+        (true, false) => Err(format!(
+            "{name}: a takeover's record is judged beside the peer's open record and ledger"
+        )),
+        (false, true) => Err(format!(
+            "{name}: a refused successor left no open record and no ledger, so its record takes no peer"
+        )),
+    }
 }
 
 fn reopened(base: &Base, last: u64, taken: u64) -> Result<bool, String> {
@@ -374,6 +488,9 @@ pub(crate) fn boundary<'r>(
     let name = Reader::name(BOUNDARY);
     let named = |why: String| format!("{name}: {why}");
     let cell = instance().ok_or_else(|| named("this host's instance ID is unread".to_owned()))?;
+    if !record.taken_over() {
+        return record.alone(&cell, &base.state).map_err(named);
+    }
     let succeeding = cell == record.successor.0;
     let taken = (record.successor.1)
         .filter(|taken| succeeding && open.open != Opened::Refused && open.session != Some(*taken));
