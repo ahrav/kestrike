@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry-the-held-ring-runs-through-the-driver",
+  "kind": "contract-change",
+  "changed": "The clause on the limits of the fleet's scenario in the invariant of zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry. It read: \"LIMITS of the fleet's scenario: the successors' waits run through host::stand_by in the fleet's stand-in for the caller of an unnamed role (Fleet::unnamed_waits), and the product's driver runs that wait for a named standby alone (host::incarnation::begin returns that an unnamed role waits), so no product process runs it; and the two hosts read unhealthy by a held restart\" It reads: \"the successors' waits run through the driver's branch (host::incarnation::standby), which host::incarnation::begin reaches for a role read that names the host standby or in no role; LIMITS of the fleet's scenario: the fleet's one thread steps each wait one view period a call and starts a successor's process at a view period, with no begin and no Starting status; and the two hosts read unhealthy by a held restart\"  The fleet's view period of an attached host that no role names called host::stand_by itself, in the place of the caller of a role that host::incarnation::begin returned as waiting. begin now runs that wait, and the period enters host::incarnation::standby, as a named standby's does (fleet::owners::stand_by); the direct call and its entry are gone. The transition of fleet-reconciler-keeps-the-census-under-its-cap-and-converges-on-one-designation states the branch and loses its sentence on the stand-in. The scenario's cases, its rounds and its alarm set are as they were, and no case is dropped: on an aarch64 host the fleet's cases read 963 passed with the branch, one run, as they read with the direct call.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry"
+  }
+}

@@ -3009,7 +3009,7 @@ struct Cell {
     /// `host::recover::standing` built from that period's role read. A named standby's wait and an unnamed host's
     /// wait of one cell each keep their own.
     published: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
-    /// Whether the last view period of a wait of the cell (`owners::stand_by`, `owners::unnamed`) published a
+    /// Whether the last view period of a wait of the cell (`owners::stand_by`) published a
     /// status to its period's status cell.
     period_published: std::cell::Cell<bool>,
     /// What the cell's supervisors and the incarnations of its owner processes did, in order
