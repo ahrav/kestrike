@@ -36,8 +36,8 @@
 //!   end.
 //! - The process sets no action of `SIGCHLD` and starts no child but through the shell: the binary's entry
 //!   sets the three write signals, this word the stop guard's `SIGTERM`, and no code of the binary another.
-//!   A starter that hands the process `SIGCHLD` ignored breaks the duty from outside; the unit hands it the
-//!   default action.
+//!   A starter that hands the process `SIGCHLD` ignored breaks the duty from outside: the word does not read
+//!   the action it inherits.
 //! - The shell's lines go to a handoff in front of standard error (`kestrike::native::Handoff`), which
 //!   takes a line whole or refuses it without a wait: a reader that stops reading standard error holds no
 //!   turn of the shell. A line the handoff refuses is dropped and changes no status.

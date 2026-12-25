@@ -44,7 +44,7 @@ that compiles for tests and under the lab cfg alone, and `reset` empties a volum
 store records, their watermark and its local records, empties in place the supervisor's record and the open
 file of the state directory where they stand, and seeds nothing. `supervise` opens no device and starts `run`
 as its child: it is the owner's supervisor on this tree, a parent process that starts the next incarnation
-behind each end of its child (step 1 states its policy and its unit's settings). `status` reads the
+behind an end of its child (step 1 states its policy, the two ends no start follows and its unit's settings). `status` reads the
 supervisor's record and opens no device. `reset` runs at the start of a lab
 cycle alone: a restart and a takeover run no `reset`. It neither wipes nor reads the volume, and the store's
 sessions start again behind it. The wipe of a volume ahead of a lab cycle is its operator's precondition, and
