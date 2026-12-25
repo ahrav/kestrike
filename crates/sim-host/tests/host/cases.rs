@@ -35,8 +35,8 @@ pub const CASES: &[(&str, fn())] = &[
         a_second_runner_of_one_instance_exits_and_names_the_instance,
     ),
     (
-        "a_second_runner_under_another_spelling_of_the_metadata_address_exits_and_names_the_instance",
-        a_second_runner_under_another_spelling_of_the_metadata_address_exits_and_names_the_instance,
+        "a_second_runner_under_another_text_for_the_same_metadata_service_exits_and_names_the_instance",
+        a_second_runner_under_another_text_for_the_same_metadata_service_exits_and_names_the_instance,
     ),
     (
         "run_refuses_a_relative_state_as_a_usage_error",
@@ -1485,9 +1485,9 @@ fn a_second_runner_of_one_instance_exits_and_names_the_instance() {
     });
 }
 
-fn a_second_runner_under_another_spelling_of_the_metadata_address_exits_and_names_the_instance() {
+fn a_second_runner_under_another_text_for_the_same_metadata_service_exits_and_names_the_instance() {
     const REFUSAL: &str = "another runner serves instance i-0000000a";
-    let case = Case::new("second-spelling");
+    let case = Case::new("second-text");
     let build = case.build("one");
     case.assign(&build, &["a"], 30);
     let first = case.start();
@@ -1500,22 +1500,25 @@ fn a_second_runner_under_another_spelling_of_the_metadata_address_exits_and_name
         .address
         .strip_prefix("127.0.0.1:")
         .expect("the service's loopback address");
-    let respelled = Metadata {
-        address: format!("127.1:{port}"),
-        id: Arc::clone(&case.metadata.id),
-    };
-    let other = case.dir.join("state-b");
-    let cgroup = case.dir.join("cgroup-b");
-    make_cgroup(&cgroup);
-    let second = case.start_at(&other, &cgroup, &respelled);
-    let (output, _) = exited(second);
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr),
-        format!("sim-host run: {REFUSAL}\n")
-    );
-    let local = read_json(&other.join("health.json"));
-    assert_eq!(local["reason"], REFUSAL, "{local:#}");
+    for (name, text) in [("b", "127.1"), ("c", "0.0.0.0")] {
+        let other_text = Metadata {
+            address: format!("{text}:{port}"),
+            id: Arc::clone(&case.metadata.id),
+        };
+        let other = case.dir.join(format!("state-{name}"));
+        let cgroup = case.dir.join(format!("cgroup-{name}"));
+        make_cgroup(&cgroup);
+        let second = case.start_at(&other, &cgroup, &other_text);
+        let (output, _) = exited(second);
+        assert_eq!(output.status.code(), Some(2), "{text}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("sim-host run: {REFUSAL}\n"),
+            "{text}"
+        );
+        let local = read_json(&other.join("health.json"));
+        assert_eq!(local["reason"], REFUSAL, "{text}: {local:#}");
+    }
     stop(first);
 }
 
