@@ -837,7 +837,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   and shows no suspension: where the reading is not had by then, as behind a command whose decision stays
   unread or a renewal that installed, the block stands and the escalation stays open.
 - **Deviation:** the command's decision reads `Refused` with `digest` or `incompatible`: the release is refused
-  before any restart; stop. `Refused` with `busy`: an unreleased action is not a restart of this release. It is a
+  before any restart; stop. The tick's outcome names the cause beside that decision (`Detail::Digest` and `Detail::Incompatible` in `failover/rollout/gate.rs`): the digest, the host whose fresh report names it and, for `incompatible`, the first family that fails the comparison with the side, the reported build or the target, that reads less than the other writes (`FormatRefusal` in `failover/rollout/formats.rs`). A `digest` detail with no host names the release's own target, for which the list holds no one set. `Refused` with `busy`: an unreleased action is not a restart of this release. It is a
   restart of another release or a handoff, which belongs to no release (`Action::release` in
   `failover/rollout/gate.rs`); release it on its evidence or by step 7, then send again behind the action's read of
   the two lists and its other pre-send checks. Example: the `Start` reads `Refused` with `busy`, and before it goes out again a build that

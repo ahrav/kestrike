@@ -512,3 +512,84 @@ fn a_color_no_zone_host_holds_reads_done_on_the_tick_of_its_start_with_no_restar
     assert_eq!(skipped.decisions, [Decision::Accepted]);
     assert_eq!(skipped.restarts(), [(1, 1)]);
 }
+
+#[test]
+fn a_refused_format_list_names_the_digest_its_host_the_family_and_the_build_that_reads_less() {
+    let current = FormatSet::current();
+    let frame = current.versions(Family::Frame);
+    let above = frame.writes.1 + 1;
+    let writes_above = Versions {
+        reads: (frame.reads.0, above),
+        writes: (above, above),
+    };
+    let listed_with = |third: FormatSet| vec![(OLD, current), (NEW, current), (THIRD, third)];
+    let digest = |host: Option<Host>, digest: [u8; 32]| Detail::Digest { host, digest };
+    let apart = |refusal: FormatRefusal| Detail::Incompatible {
+        host: host(3),
+        digest: THIRD,
+        refusal,
+    };
+    let rows = [
+        (
+            "no set for the target",
+            vec![(OLD, current)],
+            Reason::Digest,
+            digest(None, NEW),
+        ),
+        (
+            "no set for a reported digest",
+            vec![(OLD, current), (NEW, current)],
+            Reason::Digest,
+            digest(Some(host(3)), THIRD),
+        ),
+        (
+            "two unequal sets for a reported digest",
+            vec![
+                (OLD, current),
+                (NEW, current),
+                (THIRD, current),
+                (THIRD, set_with(Family::Frame, writes_above)),
+            ],
+            Reason::Digest,
+            digest(Some(host(3)), THIRD),
+        ),
+        (
+            "the reported build reads less than the target writes",
+            listed_with(set_with(Family::Frame, Versions::one(above))),
+            Reason::Incompatible,
+            apart(FormatRefusal::PresentReads(Family::Frame)),
+        ),
+        (
+            "the target reads less than the reported build writes",
+            listed_with(set_with(Family::Frame, writes_above)),
+            Reason::Incompatible,
+            apart(FormatRefusal::TargetReads(Family::Frame)),
+        ),
+    ];
+    for (row, formats, reason, detail) in rows {
+        for send in [under, back] {
+            let mut world = World::new();
+            world.hosts.get_mut(&host(3)).unwrap().digest = Some(THIRD);
+            let command = send(listed(1, NEW, formats.clone()), granted(A, NEW, 1_000_000));
+            let outcome = tick(&mut gate(), &mut world, vec![command.clone()]);
+            assert_eq!(outcome.decisions, [Decision::Refused(reason)], "{row}");
+            assert_eq!(outcome.details, [Some(detail)], "{row}");
+            if detail == digest(None, NEW) {
+                continue;
+            }
+            world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+            let unread = tick(&mut gate(), &mut world, vec![command]);
+            assert_eq!(unread.decisions, [Decision::Accepted], "{row}");
+            assert_eq!(unread.details, [None], "{row}");
+        }
+    }
+    let mut world = World::new();
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(THIRD);
+    let ended = under(release(1, NEW), granted(A, NEW, world.now_us));
+    let outcome = tick(&mut gate(), &mut world, vec![ended]);
+    assert_eq!(
+        outcome.decisions,
+        [Decision::Refused(Reason::Authorization)]
+    );
+    assert_eq!(outcome.details, [None]);
+}

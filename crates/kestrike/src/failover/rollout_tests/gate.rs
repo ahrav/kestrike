@@ -331,6 +331,21 @@ fn the_build_check_answers_for_the_first_failing_host_under_every_assignment_of_
         let outcome = tick(&mut gate(), &mut world, vec![start(A, listed())]);
         let decision = declared.map_or(Decision::Accepted, Decision::Refused);
         assert_eq!(outcome.decisions, [decision], "{assigned:x?}");
+        let first = (1..)
+            .zip(assigned)
+            .find(|&(_, build)| refusal(build).is_some());
+        let detail = first.map(|(number, digest)| match digest {
+            AHEAD => Detail::Incompatible {
+                host: host(number),
+                digest,
+                refusal: FormatRefusal::TargetReads(Family::VolumeRecord),
+            },
+            _ => Detail::Digest {
+                host: Some(host(number)),
+                digest,
+            },
+        });
+        assert_eq!(outcome.details, [detail], "{assigned:x?}");
         let mut world = World::new();
         let mut gate = gate();
         let outcome = tick(&mut gate, &mut world, vec![start(A, listed())]);

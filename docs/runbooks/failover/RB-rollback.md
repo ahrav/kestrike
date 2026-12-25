@@ -700,7 +700,7 @@ free of a `0x8005` root.
   through them. Do not send it again to move the state: a rollback sent again can clear whatever halt is
   latched (`Gate::start`) before step 5 has read its cause.
   `Refused` with `digest` or `incompatible`: **the procedure ends**. The rollback restarts no host; do not
-  restart hosts by hand. No refusal of this step stops a wave that was installed before the command: where the
+  restart hosts by hand. The tick's outcome names the cause beside that decision as it does for a `Start` ([RB-wave](RB-wave.md) step 2's Deviation): the digest, the host whose fresh report names it and, for `incompatible`, the family and the side that reads less. No refusal of this step stops a wave that was installed before the command: where the
   return was decided during a wave in flight, that wave goes on and can admit its next restart in the tick of the
   refusal (`Gate::tick`). Stop it by [RB-emergency-stop](RB-emergency-stop.md) where it must not go on, and
   otherwise follow it by [RB-wave](RB-wave.md).

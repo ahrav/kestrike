@@ -164,7 +164,7 @@ use crate::failover::report::status::positions;
 use crate::failover::report::{
     Exit, ExitOperation, ExitStatus, Gauge, HostReport, Restart, VolumeEntry,
 };
-use crate::failover::rollout::formats::{Family, FormatSet, compatible};
+use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
     Grade, active, admitted_entries, entry_of, exiting, exiting_entry, grade, graded, owner_entry,
     standby_of, target,
@@ -349,6 +349,7 @@ pub enum Decision {
 /// the handoff's owner host, or for `Unreleased` the owner host or the target. The gate refuses a `Handoff` whose
 /// target stands under a move [`Reason::HostMove`] ahead of those checks, so a `Move` names the owner host. Every
 /// other refusal, a `Busy` of another command included, stands with `None` beside it.
+/// A `Start` or `Rollback` carries its first format fault when the format-list checks return `Digest` or `Incompatible`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detail {
     /// `host` stands under the move `id` outside the gate, until that move's `HostMoved`.
@@ -377,6 +378,19 @@ pub enum Detail {
     /// to the tick's admissions. The rebuild sets each restored row's `action.admitted_us` to `now_us` and
     /// preserves the logged admission time in `logged_us`. The tick pairs each new admission with `None`.
     Receipt,
+    /// `Digest` identifies the digest whose lookup in the release's format list failed.
+    /// `Some(host)` identifies the host whose fresh report supplied that digest, and `None` marks the release's target.
+    Digest {
+        host: Option<Host>,
+        digest: [u8; 32],
+    },
+    /// `Incompatible` names the `host` whose fresh report names `digest`, and the `refusal` that [`compatible`] gave.
+    /// `refusal` identifies the first incompatible family and which build's read range the other build exceeds.
+    Incompatible {
+        host: Host,
+        digest: [u8; 32],
+        refusal: FormatRefusal,
+    },
 }
 
 /// The zone's gate state.
@@ -1220,9 +1234,10 @@ fn repeats(known: &Admitted, logged: &Action, logged_us: u64) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TickOutcome {
     pub decisions: Vec<Decision>,
-    /// What the gate read beside each decision, in the decisions' order and of their number: a [`Detail`] beside a
-    /// handoff that the admission checks refused `Busy` or that the gate answered from its receipt, and `None`
-    /// beside every other decision.
+    /// `details` contains one entry per decision, in decision order.
+    /// A `Handoff` has a [`Detail`] when admission checks return `Busy` or a receipt answers the command.
+    /// A `Start` or `Rollback` has a [`Detail`] when the format-list checks return `Digest` or `Incompatible`.
+    /// Every other decision has `None`.
     pub details: Vec<Option<Detail>>,
     pub admitted: Vec<Action>,
     pub state: State,
@@ -2817,6 +2832,7 @@ impl Gate {
         if let Some(decision) = self.replayed(&command, observation) {
             return (decision, receipt(&command, decision));
         }
+        let fault = format_fault(&command, observation);
         let decision = match command {
             Command::Start {
                 release,
@@ -2867,7 +2883,11 @@ impl Gate {
             Command::HostMoved { host, id } => self.host_moved(host, id),
             Command::Removed { shard, directory } => self.removed(shard, directory, observation),
         };
-        (decision, None)
+        let listed = matches!(
+            decision,
+            Decision::Refused(Reason::Digest | Reason::Incompatible)
+        );
+        (decision, fault.filter(|_| listed))
     }
 
     fn removed(&mut self, shard: Shard, directory: u64, observation: &Observation<'_>) -> Decision {
@@ -4460,6 +4480,37 @@ fn formats(release: &Release, digest: &[u8; 32]) -> Result<(), Reason> {
     let target = release.formats(&release.target).ok_or(Reason::Digest)?;
     let present = release.formats(digest).ok_or(Reason::Digest)?;
     compatible(present, target).map_err(|_| Reason::Incompatible)
+}
+
+/// `format_fault` returns the first format fault for `Start` or `Rollback`.
+/// `format_fault` reads the target's set first and then the digest of each fresh report in host order.
+fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Detail> {
+    let (Command::Start { release, .. } | Command::Rollback { release, .. }) = command else {
+        return None;
+    };
+    let Some(target) = release.formats(&release.target) else {
+        let digest = release.target;
+        return Some(Detail::Digest { host: None, digest });
+    };
+    let mut passed = Passed::default();
+    (observation.hosts.iter()).find_map(|fact| {
+        let host = fact.host;
+        let digest = observation.report(host)?.host.build.digest?;
+        passed.check(release, &digest).err()?;
+        let refusal =
+            (release.formats(&digest)).and_then(|present| compatible(present, target).err());
+        Some(match refusal {
+            Some(refusal) => Detail::Incompatible {
+                host,
+                digest,
+                refusal,
+            },
+            None => Detail::Digest {
+                host: Some(host),
+                digest,
+            },
+        })
+    })
 }
 
 /// The build digests whose [`formats`] check passed in one pass over the zone's hosts. The check reads the release
