@@ -1868,3 +1868,124 @@ pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
 }
 
 pub(crate) use crate::storage::recovery::session_at;
+
+#[cfg(test)]
+type Stepped = Result<(super::replace::Held, super::replace::Held), super::replace::Unsuperseded>;
+
+#[cfg(test)]
+fn shard_stepped(
+    lock: &bind::OwnerLock,
+    step: Option<(&str, super::replace::Admit<'_>)>,
+) -> Stepped {
+    use super::replace::Unsuperseded;
+    let given = (lock, step);
+    let lacking = match given.1 {
+        Some((volume, _)) => format!("this tree's store holds no successor step for {volume}"),
+        None => "this tree's store holds no single-reach record".to_owned(),
+    };
+    let stepped: Cell<Stepped> = Cell::new(Err(Unsuperseded::Refused(lacking)));
+    head_form! {
+        fn stepped_over(
+            lock: &bind::OwnerLock,
+            step: Option<(&str, super::replace::Admit<'_>)>,
+        ) -> Stepped {
+            use super::replace::Held;
+            use crate::failover::loss::Evidence;
+            use crate::failover::reconcile::{Reconciler, Successor, Supersession};
+            use crate::failover::records::{LabelState, Layout, MIN_ERA, ShardRecord, VolumeId};
+            use crate::failover::retire::Target;
+            use crate::net::ownership::ShardGeneration;
+            use crate::storage::MetadataOutcome;
+            use crate::storage::store::Key;
+            let refused = Unsuperseded::Refused;
+            let (mut client, (shard, host, _)) = crate::soak::gated_client(lock).map_err(refused)?;
+            let held = |record: &ShardRecord| Held {
+                generation: record.generation.get(),
+                owner: record.owner.get(),
+                attempts: record.attempts,
+                active: record.active.as_str().to_owned(),
+                own: record.owner == host,
+                single: record.reach != Reach::Shared,
+                committed: (record.label).is_some_and(|label| label.state == LabelState::Committed),
+            };
+            let read = client
+                .read::<ShardRecord>(Key::Shard(shard))
+                .map_err(|error| refused(format!("soak store: {error:?}")))?;
+            let record = *read.value();
+            let before = held(&record);
+            let Some((volume, admit)) = step else {
+                return Ok((before.clone(), before));
+            };
+            let (generation, attempts, code) = admit(&before).map_err(refused)?;
+            let blank = MetadataOutcome::BlankDevice;
+            let outcome = (super::owner::label(&blank) == code).then_some(blank);
+            let reported = ShardGeneration::new(generation).map(|generation| Target {
+                generation,
+                owner: record.owner,
+                attempts,
+            });
+            let evidence = outcome
+                .zip(reported)
+                .and_then(|(outcome, tenure)| Evidence::opened(outcome, record.label, tenure))
+                .ok_or_else(|| refused(format!("the report {code} of generation {generation} is no loss")))?;
+            let next = record.generation.get().checked_add(1);
+            let successor = (next.and_then(ShardGeneration::new))
+                .zip(VolumeId::new(volume))
+                .map(|(generation, volume)| Successor {
+                    generation,
+                    volume,
+                    host: record.owner,
+                    layout: Layout {
+                        units: 16,
+                        slots: 3,
+                        slot_units: 2,
+                        entries: 1,
+                    },
+                    era: MIN_ERA,
+                })
+                .ok_or_else(|| refused("the successor's generation or volume name".to_owned()))?;
+            let mut step = Reconciler::new(client);
+            match step.supersede(shard, evidence, successor) {
+                Ok(Supersession::Started(_)) => {}
+                Ok(Supersession::Retained) => {
+                    let retained = "the store's step retains the tenure its shard record names (Retained)";
+                    return Err(refused(retained.to_owned()));
+                }
+                Err(error) => {
+                    let failed = format!("the store's step: {error:?}; its writes may stand");
+                    return Err(Unsuperseded::Failed(failed));
+                }
+            }
+            let after = step
+                .read::<ShardRecord>(Key::Shard(shard))
+                .map(|read| held(read.value()))
+                .map_err(|error| Unsuperseded::Failed(format!("soak store: {error:?}")))?;
+            match after.active == volume && Some(after.generation) == next && after.attempts == 0 {
+                true => Ok((before, after)),
+                false => Err(Unsuperseded::Failed(format!(
+                    "the shard record behind the store's step does not name the successor: {after:?}"
+                ))),
+            }
+        }
+        stepped.set(stepped_over(given.0, given.1));
+    }
+    stepped.into_inner()
+}
+
+#[cfg(test)]
+pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held, String> {
+    use super::replace::Unsuperseded;
+    match shard_stepped(lock, None) {
+        Ok((held, _)) => Ok(held),
+        Err(Unsuperseded::Refused(why) | Unsuperseded::Failed(why)) => Err(why),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn superseded(
+    lock: &bind::OwnerLock,
+    volume: &str,
+    admit: super::replace::Admit<'_>,
+) -> Stepped {
+    shard_stepped(lock, Some((volume, admit)))
+}
