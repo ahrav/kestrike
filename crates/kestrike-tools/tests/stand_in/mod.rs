@@ -134,16 +134,7 @@ pub(crate) fn install_with(
         .stdin(input)
         .stdout(Stdio::null())
         .stderr(log.try_clone()?);
-    #[cfg(target_os = "linux")]
-    command.current_dir(stage.anchor());
-    #[cfg(not(target_os = "linux"))]
-    {
-        let dir = stage.directory().try_clone()?;
-        // SAFETY: the child inherits the directory fd and fchdir is async-signal-safe.
-        unsafe {
-            command.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into));
-        }
-    }
+    work_in(&mut command, &stage)?;
     let mut child = Writer(Some(command.spawn()?));
     drop(command);
     started(child.running())?;
@@ -159,6 +150,24 @@ pub(crate) fn install_with(
         )));
     }
     stage.publish(leaf, mode)
+}
+
+/// `work_in` gives the child of `command` the directory that `stage` holds open as its working
+/// directory, in the target's form that [`install_with`] states: by that directory's descriptor
+/// and by no name of the directory, so the child works there whatever stands at the directory's
+/// name when it starts. `stage` must live until the child has started.
+fn work_in(command: &mut Command, stage: &Stage) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    command.current_dir(stage.anchor());
+    #[cfg(not(target_os = "linux"))]
+    {
+        let dir = stage.directory().try_clone()?;
+        // SAFETY: the child inherits the directory fd and fchdir is async-signal-safe.
+        unsafe {
+            command.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into));
+        }
+    }
+    Ok(())
 }
 
 struct Writer(Option<Child>);
