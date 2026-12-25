@@ -1236,6 +1236,8 @@ pub use mapping::{Region, RetainedMapping};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use os::serialize_after_sample;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use os::serialize_before_sample;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use os::{HugepageSize, LinuxPlatform, OsCode, Platform};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use owner::{PlacementReport, PoolReport, Storage};
