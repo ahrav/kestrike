@@ -38,14 +38,19 @@ receipt still reads `held: true`, the step ends in `Step(HoldLost)`, and `zones.
 counts it once. No row fires on that count. Step 2 reads such a receipt as an earlier replacement's and releases
 nothing.
 
-While a held receipt at `Created` records the volume that the shard record names its spare, the fence of a takeover
-stands down (`flip_awaits` in `failover/zone_loop/plan.rs`): a standby that nominates a takeover waits. The release
+While a held receipt at `Created` records the volume that the shard record names its spare, and the active volume's
+record holds no standing mark of the owner, the fence of a takeover stands down for every displaced host of that
+record (`flip_awaits` in `failover/zone_loop/plan.rs`): a standby that nominates a takeover waits. The release
 ends that wait, by the flip or by the abandon of the attempt behind it. So does the loss fence's own bound, where the
 running loop holds a fence of that attempt that sent no detach and the receipt holds no fence mark
 (`ZoneLoop::lapse`). A build that writes no fence mark has no lapse, and no build outside the tests writes one: there
-the release alone ends the wait. Until then `replacement-held` stands, and `fence-overdue`
-pages for the owner's held end from three settle times behind the first survey that held the nomination
-([RB-retirement step F1](RB-retirement.md#step-f1-find-what-stops-the-fence)).
+the release alone ends the wait. Until then `replacement-held` stands, and `fence-overdue` pages for each displaced
+host: for a held end from three settle times behind the first survey that held the nomination, and for a held mark
+from three settle times behind the first detach request of the ended entry, or behind the first survey that showed
+that entry where no request was sent
+([RB-retirement step F1](RB-retirement.md#step-f1-find-what-stops-the-fence)). A standing mark of the owner closes the
+loss path until the takeover commits: the fence then ends and marks every other displaced host under the hold as well,
+and the takeover waits for no release.
 
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is retained by the decision for
 every evidence, given no standby need, and refused by the flip and by `Reconciler::replacement` with

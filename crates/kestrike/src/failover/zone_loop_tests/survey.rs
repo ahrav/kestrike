@@ -1745,6 +1745,14 @@ fn host_side_labels_give_their_shard_its_blocker() {
         protected(held_refused),
         at(Some(Blocker::RecordedHolderHold))
     );
+    let held_unfenced = |entry: &mut VolumeEntry| {
+        entry.phase = Some(OwnerPhase::Held);
+        entry.recovery = refusal(RecoveryCheck::Unfenced);
+    };
+    assert_eq!(
+        protected(held_unfenced),
+        at(Some(Blocker::RecordedHolderHold))
+    );
     let device = protected(|entry| entry.phase = Some(OwnerPhase::Held));
     assert_eq!(device, at(Some(Blocker::DeviceFailureHold)));
     let unheld = protected(|entry| {
@@ -3293,6 +3301,7 @@ fn a_current_slot_of_a_lost_host_is_reserved_for_another_candidate() {
     let end = Step::End {
         shard: shard(1),
         host: host(16),
+        fenced: false,
     };
     assert_eq!(plan.steps.len(), 2, "{:?}", plan.steps);
     assert_eq!(plan.steps[0], end);
@@ -4150,6 +4159,7 @@ fn a_slot_or_volume_that_admits_no_reservation_reads_closed() {
     let end = Step::End {
         shard: shard(1),
         host: c_host(),
+        fenced: false,
     };
     assert_eq!(plan.steps, [end]);
     assert_eq!(plan.inflight, 1);
@@ -4353,6 +4363,7 @@ fn a_full_volume_ends_a_third_attach_only_when_its_end_admits_the_candidate() {
     let end = Step::End {
         shard: shard(1),
         host: c_host(),
+        fenced: false,
     };
     let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
     let open = full().plan();
@@ -4390,6 +4401,7 @@ fn a_full_volume_ends_a_third_attach_only_when_its_end_admits_the_candidate() {
     let later = Step::End {
         shard: shard(1),
         host: host(222),
+        fenced: false,
     };
     assert_eq!(unbound(&[222]).steps, [later]);
     let mut slotted = full();
@@ -4440,6 +4452,7 @@ fn a_full_volume_ends_a_third_attach_for_the_slot_host_that_displaces_a_silent_s
     let end = Step::End {
         shard: shard(1),
         host: c_host(),
+        fenced: false,
     };
     let waiting = plan_of(&scene, &BTreeSet::new());
     let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
@@ -4470,6 +4483,7 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_move() {
     let end = Step::End {
         shard: shard(1),
         host: c_host(),
+        fenced: false,
     };
     let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
     for outside in [&[][..], &[13]] {
@@ -4498,6 +4512,7 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_device_failure_h
     let end = Step::End {
         shard: shard(1),
         host: c_host(),
+        fenced: false,
     };
     let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
     let open = slotted.plan();
@@ -4537,6 +4552,7 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_whose_report_shows_a_sta
     let end = Step::End {
         shard: shard(1),
         host: c_host(),
+        fenced: false,
     };
     let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
     let reads = |state: Option<State>| owner_entry(1, |entry| entry.serving = state).1;
@@ -4793,6 +4809,7 @@ fn a_full_volume_keeps_the_attach_of_a_live_deposed_owner_that_waits_and_ends_th
     let end = |number: u64| Step::End {
         shard: shard(1),
         host: host(number),
+        fenced: false,
     };
     let stands = owner_entry(1, |entry| entry.serving = Some(State::Serving)).1;
     scene.reports.get_mut(&12).unwrap().entries.push(stands);
@@ -4890,6 +4907,7 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_that_waits_for_an_in_flight_u
     let end = Step::End {
         shard: shard(1),
         host: c_host(),
+        fenced: false,
     };
     let unit = |plan: &Plan| (plan.shards[0].unit, plan.shards[1].unit);
     let two = bounds_with(|config| config.enroll_inflight_max = 2);
@@ -4918,6 +4936,7 @@ fn a_full_volume_ends_a_live_third_host_without_headroom_for_a_candidate_with_ro
     let end = Step::End {
         shard: shard(1),
         host: host(12),
+        fenced: false,
     };
     assert_eq!(
         state_of(&plan, 1),
@@ -5038,6 +5057,7 @@ fn a_slot_host_ended_or_ending_holds_no_in_flight_unit() {
     let end = Step::End {
         shard: shard(1),
         host: host(16),
+        fenced: false,
     };
     assert_eq!(ending.steps[0], end);
     let moved = reserves(&ending);
@@ -6312,6 +6332,7 @@ fn a_slot_host_that_cannot_progress_gives_its_shard_the_blocker_and_keeps_the_na
     let end = Step::End {
         shard: shard(1),
         host: host(14),
+        fenced: false,
     };
     assert_eq!(plan.steps, [end]);
     // With no recovery room on host 12, `choose` refuses the freed volume, so host 14 keeps its attach.
@@ -7525,6 +7546,7 @@ fn the_reclaim_steps_follow_the_in_flight_steps_and_precede_the_reservations() {
     let end = Step::End {
         shard: shard(2),
         host: host(13),
+        fenced: false,
     };
     assert_eq!(plan.steps[..2], [designate, end], "{:?}", plan.steps);
     assert!(
@@ -9662,6 +9684,7 @@ fn a_slotless_named_standbys_stuck_attach_ends_only_once_the_record_names_anothe
         let end = Step::End {
             shard: shard(1),
             host: host(13),
+            fenced: false,
         };
         assert_eq!(plan.steps, [end], "{verdict:?}");
         assert_eq!(state_of(&plan, 1), (ShardState::Protected, None));
@@ -9885,6 +9908,7 @@ fn a_full_volume_ends_no_attach_for_a_live_unenrolled_attach_at_the_pair_cap() {
     let end = Step::End {
         shard: shard(1),
         host: host(13),
+        fenced: false,
     };
     assert_eq!(plan.steps, [end]);
 }
@@ -9961,6 +9985,7 @@ fn the_plans_refused_ends_keep_their_order_across_a_shard_whose_records_it_does_
     let end = |number: u32, third: u64| Step::End {
         shard: shard(number),
         host: host(third),
+        fenced: false,
     };
     let failed = Source::Store(StoreError::Unavailable);
     let absent = Source::Store(StoreError::Absent);
@@ -10007,6 +10032,7 @@ fn the_plans_refused_ends_leave_out_a_stuck_entry_whose_end_has_an_instance_to_b
     let refused = Step::End {
         shard: shard(1),
         host: host(14),
+        fenced: false,
     };
     assert_eq!(plan.refused, [refused]);
 }

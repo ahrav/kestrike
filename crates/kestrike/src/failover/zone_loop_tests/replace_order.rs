@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::failover::reconcile::ReconcileError;
-use crate::failover::records::{ERA, Host};
+use crate::failover::records::{ERA, EventKind, Host};
 use crate::failover::report::alarm_tests::controls::slot as at;
 use crate::failover::report::status::{STEP_ERRORS, StepError};
 use crate::failover::retire::Target;
@@ -11,11 +11,14 @@ use crate::failover::zone_loop::plan::Step;
 use crate::storage::store::sim::Arm;
 use crate::storage::store::{Key, Outcome as Written, StoreError};
 
-use super::super::super::actuate::{Cell, shard};
+use super::super::super::actuate::{Cell, plant_volume, shard};
 use super::super::super::directory::instance;
 use super::super::super::observe::{in_use, volume};
-use super::super::super::takeover_fence::{FRESH_US, marked, nominated_tick};
-use super::super::super::world::ListingHook;
+use super::super::super::takeover_fence::{
+    FRESH_US, detach_calls, free_host, marked, nominated_tick,
+};
+use super::super::super::takeover_set::attach;
+use super::super::super::world::{DetachFault, ListingHook};
 use super::super::{flipped, lost_zone, named, peer, receipt, warning};
 use super::{
     Ahead, SETTLE_US, TICK_US, before_nth_read, flip_tick, latch_hold, parked_peer_flip,
@@ -379,28 +382,31 @@ fn a_hold_over_the_named_spare_keeps_the_owner_s_end_deferred_under_the_fence_al
     crate::failover::loss::MARK_WRITER.set(false);
     for detached in [false, true] {
         let (mut cell, lost) = lost_zone();
-        named(&mut cell);
         let (owner, standby) = (lost.owner, lost.standby.unwrap());
+        let third = free_host(&cell, &[]);
+        attach(&mut cell, third);
+        named(&mut cell);
         if detached {
-            assert_eq!(turn(&mut cell).detaches.len(), 2);
+            assert_eq!(turn(&mut cell).detaches.len(), 3);
         }
         latch_hold(cell.store().clone())();
         let bound = cell.now_us + 3 * SETTLE_US;
-        let end = Step::End {
+        let end = |host| Step::End {
             shard: shard(1),
-            host: owner,
+            host,
+            fenced: true,
         };
         let mut alarms = 0;
         while cell.now_us < bound + 4 * TICK_US {
             let at = cell.now_us;
             let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
-            let expected: &[(Step, Verdict)] = match at >= bound {
-                true => &[(end, Verdict::Alarm(Reason::Fence))],
-                false => &[],
-            };
-            assert_eq!(fence_lines(&outcomes, owner), expected, "{detached} {at}");
-            alarms += expected.len();
-            assert!(cell.volume(1).live(owner).is_some(), "{detached} {at}");
+            for host in [owner, third] {
+                let line = (end(host), Verdict::Alarm(Reason::Fence));
+                let expected = Vec::from_iter((at >= bound).then_some(line));
+                assert_eq!(fence_lines(&outcomes, host), expected, "{detached} {at}");
+                assert!(cell.volume(1).live(host).is_some(), "{detached} {at}");
+            }
+            alarms += usize::from(at >= bound);
         }
         assert_eq!(alarms, 4, "{detached}");
         let request = receipt(&cell, 1).unwrap().request;
@@ -542,7 +548,6 @@ fn a_held_mark_writer_admits_a_mark_only_over_the_same_attempt_s_same_mark() {
 
 #[test]
 fn a_spare_whose_first_event_is_no_attach_of_its_host_is_no_lost_host_s_spare() {
-    use crate::failover::records::EventKind;
     let (mut cell, lost) = lost_zone();
     let spare = named(&mut cell);
     let attempt = receipt(&cell, 1).unwrap().attempt;
@@ -682,6 +687,48 @@ fn a_due_hold_latches_behind_a_step_of_its_shard_that_stops_on_every_tick() {
 }
 
 #[test]
+fn a_due_hold_latches_behind_a_displaced_host_s_detach_that_alarms_fence_on_every_tick() {
+    let (mut cell, lost) = lost_zone();
+    let standby = lost.standby.unwrap();
+    let third = free_host(&cell, &[]);
+    attach(&mut cell, third);
+    cell.drops = false;
+    let lingers = vec![DetachFault::Lingers; 64];
+    cell.fixture.world.faults.detach.extend(lingers);
+    let detach = Step::Detach {
+        shard: shard(1),
+        host: third,
+    };
+    let overdue = |outcomes: &[Outcome]| {
+        let fence = Verdict::Alarm(Reason::Fence);
+        let mut lines = outcomes.iter();
+        lines.any(|line| line.step == detach && line.verdict == fence)
+    };
+    let tick = |cell: &mut Cell| {
+        if let Some(made) = receipt(cell, 1).and_then(|held| held.phase.volume()) {
+            cell.fixture.world.volume(made, warning());
+        }
+        if detach_calls(cell, lost.owner) > 0 {
+            let own = instance(lost.owner.get());
+            cell.fixture.world.detach(lost.active, own);
+        }
+        nominated_tick(cell, standby, FRESH_US).1
+    };
+    let mut ticks = 0;
+    while !overdue(&tick(&mut cell)) {
+        ticks += 1;
+        assert!(ticks < 200, "no overdue detach of the second host");
+    }
+    assert!(!receipt(&cell, 1).unwrap().held);
+    cell.fixture.world.volume(volume(2), warning());
+    let outcomes = tick(&mut cell);
+    assert!(overdue(&outcomes), "{outcomes:?}");
+    let step = super::replace_of(&outcomes, 1).map(|step| step.verdict);
+    assert_eq!(step, Some(Verdict::Wait(Reason::Held)));
+    assert!(receipt(&cell, 1).unwrap().held, "the hold latches");
+}
+
+#[test]
 fn a_wait_ahead_of_the_fence_behind_its_own_detach_alarms_and_a_settling_fence_stays_quiet() {
     for detached in [false, true] {
         let (mut cell, lost) = lost_zone();
@@ -730,14 +777,16 @@ fn the_loss_stage_counts_from_the_first_survey_that_shows_it_and_not_from_its_ac
     assert!(!flipped(&cell, &lost));
 }
 
-fn ended_and_gone(cell: &mut Cell, lost: &super::super::Lost) {
-    use crate::failover::records::EventKind;
-    super::super::super::actuate::plant_volume(cell, 1, |held| {
-        let seq = held.live(lost.owner).unwrap();
+fn ended_and_gone(cell: &mut Cell, host: Host) {
+    let active = cell.shard(1).active;
+    plant_volume(cell, 1, |held| {
+        let seq = held.live(host).unwrap();
         let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
-        entry.unwrap().kind = EventKind::Ended;
+        let entry = entry.unwrap();
+        entry.kind = EventKind::Ended;
+        entry.instance.get_or_insert(instance(host.get()));
     });
-    (cell.fixture.world).detach(lost.active, instance(lost.owner.get()));
+    (cell.fixture.world).detach(active, instance(host.get()));
 }
 
 #[test]
@@ -752,9 +801,15 @@ fn a_deferred_release_alarms_fence_past_the_bound_wherever_no_replace_step_stand
         ("a held receipt beside the loop's fence", true, true),
     ] {
         let (mut cell, lost) = lost_zone();
+        let third = free_host(&cell, &[]);
+        attach(&mut cell, third);
+        cell.drops = false;
         named(&mut cell);
         crate::failover::loss::MARK_WRITER.set(false);
-        ended_and_gone(&mut cell, &lost);
+        let displaced = [lost.owner, third];
+        for host in displaced {
+            ended_and_gone(&mut cell, host);
+        }
         if fenced {
             turn(&mut cell);
             assert!(cell.zone.fence_witness(shard(1), None).is_some(), "{case}");
@@ -763,9 +818,9 @@ fn a_deferred_release_alarms_fence_past_the_bound_wherever_no_replace_step_stand
             true => latch_hold(cell.store().clone())(),
             false => super::operator_holds(&mut cell),
         }
-        let release = Step::ReleaseAttach {
+        let release = |host| Step::ReleaseAttach {
             shard: shard(1),
-            host: lost.owner,
+            host,
         };
         let from = match held {
             true => cell.now_us,
@@ -776,15 +831,14 @@ fn a_deferred_release_alarms_fence_past_the_bound_wherever_no_replace_step_stand
             let at = cell.now_us;
             let (_, outcomes) = cell.tick();
             assert_eq!(super::replace_of(&outcomes, 1), None, "{case} {at}");
-            match fence_lines(&outcomes, lost.owner)[..] {
-                [] => assert!(alarmed.is_empty(), "{case}: the alarm stands"),
-                [line] => {
-                    assert_eq!(line, (release, Verdict::Alarm(Reason::Fence)), "{case}");
-                    alarmed.push(at);
-                }
-                ref lines => panic!("{case} {at}: {lines:?}"),
+            let lines = displaced.map(|host| fence_lines(&outcomes, host));
+            let told = displaced.map(|host| vec![(release(host), Verdict::Alarm(Reason::Fence))]);
+            match lines == told {
+                true => alarmed.push(at),
+                false => assert_eq!((&lines, &alarmed[..]), (&Default::default(), &[][..])),
             }
-            assert!(!marked(&cell.volume(1), lost.owner), "{case} {at}");
+            let marks = displaced.map(|host| marked(&cell.volume(1), host));
+            assert_eq!(marks, [false; 2], "{case} {at}");
         }
         crate::failover::loss::MARK_WRITER.set(true);
         let first = *alarmed
@@ -801,6 +855,8 @@ fn a_deferred_release_alarms_fence_past_the_bound_wherever_no_replace_step_stand
 #[test]
 fn one_deferred_end_past_both_bounds_is_told_once_a_tick() {
     let (mut cell, lost) = lost_zone();
+    let third = free_host(&cell, &[]);
+    attach(&mut cell, third);
     named(&mut cell);
     super::operator_holds(&mut cell);
     let standby = lost.standby.unwrap();
@@ -817,13 +873,103 @@ fn one_deferred_end_past_both_bounds_is_told_once_a_tick() {
         };
         let before = fences(&cell);
         let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
-        let lines = fence_lines(&outcomes, lost.owner).len();
-        assert_eq!(fences(&cell) - before, lines as u32);
-        assert!(lines <= 1, "{lines} lines for one End");
-        told += usize::from(past && lines == 1);
-        assert!(!past || lines == 1);
+        let lines = [lost.owner, third].map(|host| fence_lines(&outcomes, host).len());
+        assert_eq!(fences(&cell) - before, lines.iter().sum::<usize>() as u32);
+        assert!(lines.iter().all(|&of| of <= 1), "{lines:?}: one End a host");
+        told += usize::from(past);
+        assert!(!past || lines == [1; 2], "{lines:?}");
     }
     assert!(told > 0);
+}
+
+#[test]
+fn a_second_displaced_host_waits_under_a_hold_for_the_owner_s_mark_and_is_marked_behind_it() {
+    use crate::failover::reconcile::OperatorRelease;
+    crate::failover::loss::MARK_WRITER.set(false);
+    let (mut cell, lost) = lost_zone();
+    let (owner, standby) = (lost.owner, lost.standby.unwrap());
+    let third = free_host(&cell, &[]);
+    attach(&mut cell, third);
+    cell.drops = false;
+    named(&mut cell);
+    let fence = Verdict::Alarm(Reason::Fence);
+    let end = |host| Step::End {
+        shard: shard(1),
+        host,
+        fenced: true,
+    };
+    let survey = nominated_survey(&mut cell, standby);
+    assert!(cell.zone.stage_from(shard(1)).is_some(), "the loss stage");
+    let planned = |host| survey.plan().steps.contains(&end(host));
+    assert_eq!([owner, third].map(planned), [false; 2]);
+    latch_hold(cell.store().clone())();
+    let bound = cell.now_us + 3 * SETTLE_US;
+    while cell.now_us < bound + 2 * TICK_US {
+        let at = cell.now_us;
+        let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+        for host in [owner, third] {
+            let expected = Vec::from_iter((at >= bound).then_some((end(host), fence)));
+            assert_eq!(fence_lines(&outcomes, host), expected, "{at}");
+            assert!(cell.volume(1).live(host).is_some(), "{at}");
+        }
+    }
+    cell.fixture
+        .world
+        .detach(lost.active, instance(owner.get()));
+    takeover_marks(&cell, &lost);
+    let mut lines = Vec::new();
+    while !marked(&cell.volume(1), third) && cell.now_us < bound + 4 * SETTLE_US {
+        let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+        assert_eq!(fence_lines(&outcomes, owner), []);
+        lines.extend(fence_lines(&outcomes, third));
+        assert!(receipt(&cell, 1).unwrap().held, "the hold stands");
+    }
+    let release = Step::ReleaseAttach {
+        shard: shard(1),
+        host: third,
+    };
+    assert_eq!(lines.first(), Some(&(end(third), Verdict::Advance)));
+    assert_eq!(lines.last(), Some(&(release, Verdict::Advance)));
+    assert!(lines.iter().all(|line| line.1 != fence), "{lines:?}");
+    assert_eq!(cell.volume(1).fenced_beside(standby), Ok(()));
+    let request = receipt(&cell, 1).unwrap().request;
+    let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), request);
+    assert!(released.unwrap().value().released);
+    for _ in 0..4 {
+        let closed = turn(&mut cell);
+        assert_eq!(verdict(&closed), Some(fence), "{}", closed.at);
+        assert_eq!(closed.detaches, [], "{}", closed.at);
+        assert!(!flipped(&cell, &lost), "{}", closed.at);
+    }
+    crate::failover::loss::MARK_WRITER.set(true);
+}
+
+#[test]
+fn an_entry_that_takes_no_mark_alarms_fence_beside_the_loss_fence_of_a_planned_replacement() {
+    let (mut cell, lost) = lost_zone();
+    let standby = lost.standby.unwrap();
+    let third = free_host(&cell, &[]);
+    attach(&mut cell, third);
+    named(&mut cell);
+    ended_and_gone(&mut cell, third);
+    plant_volume(&cell, 1, |held| {
+        let entry = held.events.iter_mut().rfind(|entry| entry.host == third);
+        entry.unwrap().instance = None;
+    });
+    let release = Step::ReleaseAttach {
+        shard: shard(1),
+        host: third,
+    };
+    turn(&mut cell);
+    for _ in 0..3 {
+        assert!(cell.zone.fence_witness(shard(1), None).is_some());
+        let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+        assert!(super::replace_of(&outcomes, 1).is_some(), "{outcomes:?}");
+        assert_eq!(
+            fence_lines(&outcomes, third),
+            [(release, Verdict::Alarm(Reason::Fence))]
+        );
+    }
 }
 
 #[test]

@@ -168,11 +168,12 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   the replacement, the receipt still reads held at the shard record's own generation, and the reconciler reports
   the loss by name (`ReconcileError::HoldLost`).
   At most one of the takeover's fence and the loss flip's fence runs on a shard. While the shard record names
-  the spare that the replacement receipt of the next generation records as created, held or not, the takeover's
-  fence neither ends the owner's attach nor marks it, and its two writers read both records again ahead of their
-  write (`reconcile::flip_pends`). One window stays open: a naming of the spare that commits between that read and
-  the write of the mark stands beside the mark, and the loss path then stays closed under `Alarm(Fence)` until the
-  takeover commits.
+  the spare that the replacement receipt of the next generation records as created, held or not, and the displaced
+  volume's record holds no mark of the owner, the takeover's fence neither ends nor marks the attach of any
+  displaced host, and its two writers read both records again ahead of their write (`reconcile::flip_pends`). The
+  owner's mark closes the loss path until the takeover commits, and behind it the fence ends and marks every other
+  displaced host. One window stays open: a naming of the spare that commits between that read and the write of the
+  mark stands beside the mark, and the loss path then stays closed under `Alarm(Fence)` until the takeover commits.
 - **A planned handoff.** The planned transfer of a serving tenure to its named standby: the owner drains,
   withdraws and writes the transfer (`crates/kestrike/src/failover/planned/machine.rs`, the module's
   documentation: "THE CUT RULE: the machine withdraws only on the acknowledgment of the certify it requested last, when the"

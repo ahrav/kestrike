@@ -221,10 +221,7 @@ fn with_two_hosts_a_fence_end_inside_the_transfer_leaves_the_shard_down_under_ti
         });
         let mut handed = Handed::fenced_inside(cell);
         let refused = handed.restart().unwrap_err();
-        assert_eq!(
-            (&refused.check, refused.flip),
-            (&Check::RecordedHolder, None)
-        );
+        assert_eq!((&refused.check, refused.flip), (&Check::Unfenced, None));
         let target = refused.recovery.unwrap();
         let mut recovery = RecoveryStatus::NO_ATTEMPT;
         recovery.start(RecoveryKind::Restart, handed.cell.now_us);
@@ -294,10 +291,7 @@ fn a_fence_end_inside_the_transfer_is_ended_by_a_third_host_s_takeover_behind_th
     let mut handed = Handed::fenced_inside(cell);
     let (former, target) = (handed.former, handed.target);
     let refused = handed.restart().unwrap_err();
-    assert_eq!(
-        (&refused.check, refused.flip),
-        (&Check::RecordedHolder, None)
-    );
+    assert_eq!((&refused.check, refused.flip), (&Check::Unfenced, None));
     let started = handed.cell.now_us;
     let named = |cell: &Cell| {
         let standby = cell.shard(1).standby;

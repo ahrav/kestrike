@@ -3845,7 +3845,7 @@ where
         planted,
     } = short;
     let deposed = serving.deposed();
-    let fenced = deposed && serving.scripts_conflict;
+    let fenced = serving.fenced(deposed);
     let shard = serving.shard;
     let Serving {
         owner,
@@ -5167,7 +5167,7 @@ impl<'c> Fleet<'c> {
             let Some(serving) = serving else {
                 continue;
             };
-            if serving.deposed() && serving.scripts_conflict {
+            if serving.fenced(serving.deposed()) {
                 continue;
             }
             let ready = serving.control.ready(Stage::Execute);
