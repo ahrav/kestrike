@@ -667,13 +667,16 @@ fn no_following_read_goes_while_a_read_waits_for_room() {
     assert_eq!(
         (
             scene.end_of(short).status,
-            scene.volume.report().reads_refused,
-            scene.control.outstanding()
+            scene.volume.report().reads_refused
         ),
-        (ReadStatus::Complete, 2, 0),
+        (ReadStatus::Complete, 2),
         "premise: the short read ended in the tick that left the long read waiting for the device queue"
     );
-    assert_eq!(scene.sent(), 0);
+    assert_eq!(
+        (scene.sent(), scene.control.outstanding()),
+        (0, 0),
+        "no following read went, and the long read's command still waits"
+    );
     scene.grants = true;
     scene.run_to(2_100);
     scene.settle();
@@ -910,6 +913,61 @@ fn a_cancelled_short_get_whose_command_ends_later_is_not_followed() {
         ),
         (0, 1, 0),
         "the command's terminal applied and no later work step sent a following read"
+    );
+}
+
+#[test]
+fn a_cancelled_command_still_at_the_device_holds_the_send_back() {
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, MEMORY, FOLLOWING);
+    let stream = Stream::placed(&scene);
+    let long = scene.get(&stream.large);
+    let short = scene.get(&stream.small);
+    scene.volume.cancel_read(long).expect("a live read");
+    scene.run_to(550);
+    let table = scene.volume.table_report();
+    assert_eq!(
+        (scene.end_of(short).status, table.pending, table.abandoned),
+        (ReadStatus::Complete, 0, 1),
+        "premise: the short GET ended beside the cancelled command alone"
+    );
+    assert_eq!(scene.sent(), 0);
+    scene.settle();
+    assert_eq!(
+        (scene.sent(), scene.control.accepted(Operation::Read)),
+        (0, 2),
+        "the cancelled large command's terminal arms nothing"
+    );
+}
+
+#[test]
+fn a_short_get_whose_command_fails_is_followed_and_the_following_reads_go_on() {
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
+    let small = scene.place(0, SMALL, 1);
+    let failed = scene.get(&small);
+    let held = scene.control.held();
+    let failure = Fault::Status(DeviceStatus::Kernel(-libc::EIO));
+    scene.control.fault(held[0].token, failure);
+    scene.settle();
+    let report = scene.volume.report();
+    assert_eq!(
+        (
+            scene.end_of(failed).status,
+            report.reads_failed,
+            report.following_sent,
+            report.following_failed
+        ),
+        (ReadStatus::DeviceError, 1, 1, 0)
+    );
+    scene.run_to(PACE);
+    let op = scene.get(&small);
+    scene.settle();
+    assert_eq!(
+        (scene.end_of(op).status, scene.sent()),
+        (ReadStatus::Complete, 2)
     );
 }
 
