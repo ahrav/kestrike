@@ -6868,7 +6868,12 @@ records with `"outcome": "timeout"`, without a class:
   site's linked function extent. Where a site's declaration states a count
   as `least`, the scan requires that many sufficient DMB words in the extent;
   for every other site it counts no barriers. It checks no barrier's
-  placement. A barrier mutant outside the declared sites is a `gap`. The
+  placement: the scan reads an extent's words in address order and the set of
+  its call targets, and follows no branch. A count therefore passes where one
+  arm of the compiled code holds that many barriers and another arm holds
+  fewer, and it does not show that a barrier stands between two reads of the
+  extent on each path; that order rests on review of the source and of the
+  emitted code. A barrier mutant outside the declared sites is a `gap`. The
   `barriers` job scans only the unmutated head when it runs, so an author who
   classes a barrier survivor `covered` runs `scripts/rust-lane.sh barriers`
   twice on the aarch64 host, one run after the other since both build into

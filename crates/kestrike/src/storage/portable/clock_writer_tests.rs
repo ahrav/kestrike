@@ -155,6 +155,8 @@ struct Scripted {
     open: Option<u32>,
     record_reads: usize,
     named: Option<FileId>,
+    reopens: usize,
+    made: Option<SegmentFile>,
 }
 
 const RECORD_FILE: FileId = FileId { dev: 24, ino: 77 };
@@ -182,6 +184,8 @@ impl Scripted {
             open: None,
             record_reads: 0,
             named: Some(RECORD_FILE),
+            reopens: 0,
+            made: None,
         }
     }
 }
@@ -195,6 +199,13 @@ fn filled(bytes: &mut [u8], text: &[u8]) -> usize {
 impl Facts for Scripted {
     fn monotonic(&mut self) -> Option<u64> {
         Some(self.now)
+    }
+
+    fn reopen(&mut self) {
+        self.reopens += 1;
+        if let Some(made) = self.made.take() {
+            self.segment = Some(made);
+        }
     }
 
     fn record(
@@ -496,7 +507,9 @@ fn a_held_stat_descriptor_reads_its_own_process_and_fails_once_that_process_is_r
         .expect("the child starts");
     let mut process = None;
     let mut facts = LinuxFacts {
-        segment: None,
+        segment: &mut None,
+        marker: &mut None,
+        paths: None,
         record: std::path::Path::new("/nonexistent"),
         process: &mut process,
     };
@@ -535,4 +548,145 @@ fn a_held_stat_descriptor_reads_its_own_process_and_fails_once_that_process_is_r
         !facts.open(child.id()),
         "no process answers under the number"
     );
+}
+
+#[test]
+fn the_inputs_are_opened_again_ahead_of_each_admission_and_at_no_call_under_an_admitted_process() {
+    const MS: u64 = 1_000_000;
+    let anew = SegmentFile {
+        dev: 26,
+        ino: 2000,
+        owner: owned(DAEMON, 0o100_644),
+    };
+    let renamed = LINE.replace("ino=1061", "ino=2000").into_bytes();
+    let mut facts = Scripted::passing();
+    facts.record.as_mut().unwrap().1 = Some(renamed);
+    let start = facts.now;
+    let mut writer = judge();
+    assert!(!writer.ordered(&mut facts));
+    assert_eq!(
+        (facts.reopens, writer.standing()),
+        (1, ClockWriter::RecordRefused(RecordRefusal::Segment)),
+        "a record that names another file than the one the host holds behind its reopening"
+    );
+    facts.made = Some(anew);
+    facts.now = start + 99 * MS;
+    assert!(!writer.ordered(&mut facts));
+    assert_eq!(facts.reopens, 1, "inside the spacing");
+    facts.now = start + 100 * MS;
+    assert!(
+        writer.ordered(&mut facts),
+        "the file opened in this admission is judged against the record read in it"
+    );
+    assert_eq!((facts.reopens, facts.segment), (2, Some(anew)));
+
+    facts.made = Some(Scripted::passing().segment.unwrap());
+    facts.now = start + 500 * MS;
+    assert!(writer.ordered(&mut facts));
+    assert_eq!(
+        (facts.reopens, facts.segment),
+        (2, Some(anew)),
+        "under an admitted process the host keeps its file"
+    );
+    facts.processes.clear();
+    assert!(!writer.ordered(&mut facts));
+    assert_eq!(
+        (facts.reopens, writer.standing()),
+        (2, ClockWriter::Gone),
+        "the call that ends an admission opens nothing"
+    );
+    facts.now = start + 600 * MS;
+    assert!(!writer.ordered(&mut facts));
+    assert_eq!(facts.reopens, 3);
+}
+
+#[test]
+fn a_host_with_paths_takes_the_file_its_segment_path_names_and_opens_an_absent_marker() {
+    use super::clock_writer::LinuxFacts;
+    use std::os::unix::fs::MetadataExt;
+
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "clock-writer", 0o700);
+    let paths = (dir.join("shm0"), dir.join("vmclock0"));
+    let record = dir.join("record");
+    let (mut segment, mut marker, mut process) = (None, None, None);
+    let mut reopened = |paths: Option<&(std::path::PathBuf, std::path::PathBuf)>| {
+        let mut facts = LinuxFacts {
+            segment: &mut segment,
+            marker: &mut marker,
+            paths,
+            record: &record,
+            process: &mut process,
+        };
+        facts.reopen();
+        let held = facts.segment().map(|file| file.ino);
+        (held, facts.marker.is_some())
+    };
+    let make = |content: &[u8]| {
+        let next = dir.join("next");
+        std::fs::write(&next, content).unwrap();
+        std::fs::rename(&next, &paths.0).unwrap();
+        std::fs::metadata(&paths.0).unwrap().ino()
+    };
+    assert_eq!(
+        reopened(Some(&paths)),
+        (None, false),
+        "no file at either path"
+    );
+    let first = make(b"first");
+    assert_eq!(reopened(None), (None, false), "a host without paths");
+    assert_eq!(reopened(Some(&paths)), (Some(first), false));
+    std::fs::write(&paths.1, b"marker").unwrap();
+    assert_eq!(reopened(Some(&paths)), (Some(first), true));
+    let second = make(b"second");
+    assert_ne!(first, second, "premise: the path names another file");
+    assert_eq!(reopened(None), (Some(first), true), "a host without paths");
+    assert_eq!(reopened(Some(&paths)), (Some(second), true));
+    std::fs::remove_file(&paths.0).unwrap();
+    std::fs::remove_file(&paths.1).unwrap();
+    assert_eq!(
+        reopened(Some(&paths)),
+        (Some(second), true),
+        "paths that open no file keep the held descriptors"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_fifo_at_either_path_does_not_hold_a_reopen() {
+    use super::clock_writer::LinuxFacts;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileTypeExt;
+
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "clock-writer-fifo", 0o700);
+    let paths = (dir.join("shm0"), dir.join("vmclock0"));
+    for path in [&paths.0, &paths.1] {
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a NUL-terminated path that lives across the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(std::fs::metadata(path).unwrap().file_type().is_fifo());
+    }
+    let (done, waited) = std::sync::mpsc::channel();
+    let opener = paths.clone();
+    std::thread::spawn(move || {
+        let (mut segment, mut marker, mut process) = (None, None, None);
+        let mut facts = LinuxFacts {
+            segment: &mut segment,
+            marker: &mut marker,
+            paths: Some(&opener),
+            record: std::path::Path::new("/nonexistent"),
+            process: &mut process,
+        };
+        facts.reopen();
+        let regular = facts.segment().map(|file| file.owner.regular);
+        let _ = done.send((regular, facts.marker.is_some()));
+    });
+    let opened = waited.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(
+        opened,
+        Ok((Some(false), true)),
+        "each open returns with no writer at the FIFO, and the segment's descriptor reads as no regular file"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }

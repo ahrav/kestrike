@@ -735,7 +735,9 @@ Each escalation goes to the runbook's escalation owner, and the step takes nothi
 
 The probe of check 12.2 of [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) is the word `clock-probe` of the image inspector, `kestrike-inspect clock-probe`,
 which makes the three reads of that check in one run on one host and prints its own reader's reading with its bounds. Its
-words are `--segment` and `--marker`, the two paths, which default to `DEFAULT_SEGMENT` and `DEFAULT_MARKER`;
+words are `--segment` and `--marker`, the two paths, which default to `DEFAULT_SEGMENT` and `DEFAULT_MARKER`
+(`DEFAULT_SEGMENT` is `/run/kestrike-clock/shm0` on AArch64, the path the daemon's audited build writes, and
+`/var/run/clockbound/shm0` on x86-64);
 `--scale` (`utc-smeared` or `utc-stepped`), `--read-attempts` and `--bracket-limit-ns`, the scale, the read
 attempts and the suspend-bracket limit the owner passes to `SegmentV2::open`; `--max-uncertainty-ns`, the maximum
 uncertainty of the owner's clock contract; and `--wait-ms`, the bound that step's Timeout names, or, for a change that
@@ -744,7 +746,9 @@ beside `--wait-ms`; the scale, the two counts and the width have no default, and
 last two words. The word runs as the user the owner's process runs under: it opens the segment and the marker device
 for reading, each without waiting for another process, reads beside them the `ns` directory of its own process
 alone, constructs its own reader over the two opened files by `SegmentV2::from_files`, takes its `read` and writes
-no file; the access under which an operator starts it as that user is the Required access row's of that runbook. It runs in
+no file; its reader keeps those two files for the run, where an owner's reader on AArch64 opens its two paths
+again ahead of each admission of a writer, so a run started behind a segment file made anew reads the file an
+owner takes; the access under which an operator starts it as that user is the Required access row's of that runbook. It runs in
 the time namespace of the clock daemon and of the owner's process, since the reader compares the daemon's
 monotonic stamps with its own clock. The probe reads the link `ns/time` of its own process, the one that
 reads the clocks, once ahead of its first reading, and prints it as the word `time-ns` of its first line: the

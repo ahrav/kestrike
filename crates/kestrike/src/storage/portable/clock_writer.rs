@@ -9,16 +9,16 @@
 //! - `/proc/<pid>/stat` opens, its state field is neither `Z` nor `X`, and its start time equals the record's;
 //! - the record's digest matches the `sha256` field of an entry in [`AUDITED_WRITERS`].
 //!
-//! The digest is checked last, so [`ClockWriter::Unaudited`] names a living process whose record passes every other clause. Admission keeps the descriptor of the process's `stat` file open. The kernel binds that descriptor to the process: a read through it fails once the process is reaped, whichever process holds the number afterwards, and returns state `Z` or `X` between the process's exit and its reaping. Each later call of [`Writer::ordered`] reads the state and the start time through that descriptor and the segment file's owner and mode through the segment's descriptor, and compares the device and inode numbers of the file at the record's path with those of the record it admitted. A call whose check fails closes the `stat` descriptor. While no process is admitted, [`Writer::ordered`] reads the record at most once in [`RECORD_SPACING_NS`] of the monotonic clock.
+//! The digest is checked last, so [`ClockWriter::Unaudited`] names a living process whose record passes every other clause. Admission keeps the descriptor of the process's `stat` file open. The kernel binds that descriptor to the process: a read through it fails once the process is reaped, whichever process holds the number afterwards, and returns state `Z` or `X` between the process's exit and its reaping. Each later call of [`Writer::ordered`] reads the state and the start time through that descriptor and the segment file's owner and mode through the segment's descriptor, and compares the device and inode numbers of the file at the record's path with those of the record it admitted. A call whose check fails closes the `stat` descriptor. While no process is admitted, [`Writer::ordered`] reads the record at most once in [`RECORD_SPACING_NS`] of the monotonic clock and calls [`Facts::reopen`] before each such read.
 //!
 //! The kernel prints the start time of a `stat` line in the time namespace of the reading process. The start-time clause therefore requires the inspector that writes a record and the reader that checks it to run in the daemon's time namespace. A process that replaces its executable keeps its process id and its start time, so an import of a call that replaces the executable disqualifies it in the audit.
 //!
-//! [`Writer`] requires the admitted process to be the segment's only writer. The inspector prints a record only when the recorded process alone maps the file writable or holds a writable descriptor of it, and [`Writer::ordered`] checks at each call that the file's mode grants write access to the daemon's user alone. A second writer that the daemon's user or root starts after the record is written violates this requirement undetected.
+//! [`Writer`] requires the admitted process to be the segment's only writer.
 
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::super::os::{clock_ticks, read_at};
 
@@ -254,6 +254,8 @@ pub(crate) struct FileId {
 
 pub(crate) trait Facts {
     fn monotonic(&mut self) -> Option<u64>;
+    /// Before each admission, a host with input paths refreshes the segment descriptor by device and inode and retries any missing marker descriptor.
+    fn reopen(&mut self);
     fn record(
         &mut self,
         bytes: &mut [u8; RECORD_MAX],
@@ -334,6 +336,7 @@ impl Writer {
             return false;
         }
         self.read_at = Some(now);
+        facts.reopen();
         match self.admit(facts) {
             Ok(admitted) => {
                 self.admitted = Some(admitted);
@@ -414,14 +417,50 @@ fn owner_of(meta: &std::fs::Metadata) -> FileOwner {
 }
 
 pub(crate) struct LinuxFacts<'h> {
-    pub(crate) segment: Option<&'h File>,
+    pub(crate) segment: &'h mut Option<File>,
+    pub(crate) marker: &'h mut Option<File>,
+    /// `reopen` uses the paths in `(segment, marker)` order.
+    pub(crate) paths: Option<&'h (PathBuf, PathBuf)>,
     pub(crate) record: &'h Path,
     pub(crate) process: &'h mut Option<File>,
+}
+
+fn file_id(file: &File) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().ok()?;
+    Some(FileId {
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
 }
 
 impl Facts for LinuxFacts<'_> {
     fn monotonic(&mut self) -> Option<u64> {
         clock_ticks(libc::CLOCK_MONOTONIC)
+    }
+
+    fn reopen(&mut self) {
+        let Some((segment, marker)) = self.paths else {
+            return;
+        };
+        // `O_NONBLOCK` lets a read-only FIFO open complete without waiting for a writer.
+        let open = |path: &Path, flags: i32| {
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(flags | libc::O_NONBLOCK)
+                .open(path)
+                .ok()
+        };
+        // `reopen` retains the held segment descriptor if both opens fail or `file_id(&opened)` returns `None`.
+        if let Some(opened) = open(segment, libc::O_NOATIME).or_else(|| open(segment, 0))
+            && let Some(named) = file_id(&opened)
+            && self.segment.as_ref().and_then(file_id) != Some(named)
+        {
+            *self.segment = Some(opened);
+        }
+        if self.marker.is_none() {
+            *self.marker = open(marker, 0);
+        }
     }
 
     fn record(
@@ -460,7 +499,7 @@ impl Facts for LinuxFacts<'_> {
 
     fn segment(&mut self) -> Option<SegmentFile> {
         use std::os::unix::fs::MetadataExt;
-        let meta = self.segment?.metadata().ok()?;
+        let meta = self.segment.as_ref()?.metadata().ok()?;
         Some(SegmentFile {
             dev: meta.dev(),
             ino: meta.ino(),

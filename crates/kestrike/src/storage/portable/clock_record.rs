@@ -1,8 +1,10 @@
 //! `inspect_writer` produces the [`WriterRecord`] of one running clock daemon for `kestrike-inspect clock-writer`.
 //!
-//! `inspect_writer` reads `maps`, `stat`, `status` and `exe` through one process directory descriptor, so PID reuse cannot redirect those reads. It requires a shared writable mapping of the segment and rejects the record if the scan finds another writer.
+//! `inspect_writer` reads `maps`, `fdinfo`, `stat`, `status` and `exe` through one process directory descriptor, keeping those reads bound to the original process across PID reuse. A record requires both a shared writable mapping of the segment file and an exclusive `flock` lock on the same device and inode through one of the process's descriptors.
 //!
-//! `inspect_writer` waits up to [`MAPPING_WAIT`] for a shared writable mapping. After reading the effective user and executable digest, it rejects the record if the start time differs from the initial reading or the mapping is missing.
+//! The kernel reports locks for each open file description in the corresponding descriptor's `fdinfo`. `inspect_writer` checks those entries for an exclusive lock on the mapped segment.
+//!
+//! `inspect_writer` waits up to [`MAPPING_WAIT`] for the mapping and the lock. After reading the effective user and executable digest, it rejects the record if the start time differs from the initial reading or the mapping is missing.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -27,9 +29,15 @@ fn number(field: &[u8], radix: u32) -> Option<u64> {
     u64::from_str_radix(std::str::from_utf8(field).ok()?, radix).ok()
 }
 
-pub(crate) fn maps_writable(maps: &[u8], dev: u64, ino: u64) -> bool {
+/// `maps` and a lock line print a device as its major and minor numbers in hexadecimal.
+fn device(dev: u64) -> (u64, u64) {
     let major = ((dev >> 32) & 0xffff_f000) | ((dev >> 8) & 0xfff);
     let minor = ((dev >> 12) & 0xffff_ff00) | (dev & 0xff);
+    (major, minor)
+}
+
+pub(crate) fn maps_writable(maps: &[u8], dev: u64, ino: u64) -> bool {
+    let (major, minor) = device(dev);
     maps.split(|byte| *byte == b'\n').any(|line| {
         let mut fields = fields(line);
         let (Some(perms), Some(device), Some(inode)) =
@@ -54,82 +62,45 @@ fn gone(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
-fn stated(fdinfo: &[u8], name: &[u8], radix: u32) -> Option<u64> {
-    let mut stated = fdinfo
+/// A `FLOCK` entry marked `WRITE` identifies an exclusive `flock`; its device and inode identify the locked file.
+pub(crate) fn holds_lock(fdinfo: &[u8], dev: u64, ino: u64) -> bool {
+    let (major, minor) = device(dev);
+    fdinfo
         .split(|byte| *byte == b'\n')
-        .filter_map(|line| line.strip_prefix(name));
-    let value = stated.next()?;
-    if stated.next().is_some() {
-        return None;
-    }
-    let mut value = fields(value);
-    let number = number(value.next()?, radix)?;
-    value.next().is_none().then_some(number)
+        .filter_map(|line| line.strip_prefix(b"lock:\t"))
+        .any(|lock| {
+            let stated: Vec<&[u8]> = fields(lock).collect();
+            let [_, b"FLOCK", _, b"WRITE", _, file, _, _] = stated[..] else {
+                return false;
+            };
+            let mut numbers = file.split(|byte| *byte == b':');
+            let file = (
+                numbers.next().and_then(|major| number(major, 16)),
+                numbers.next().and_then(|minor| number(minor, 16)),
+                numbers.next().and_then(|inode| number(inode, 10)),
+                numbers.next(),
+            );
+            file == (Some(major), Some(minor), Some(ino), None)
+        })
 }
 
-pub(crate) fn other_writer(
-    proc: &Path,
-    pid: u32,
-    dev: u64,
-    ino: u64,
-) -> Result<Option<u32>, String> {
+/// `locked` skips `fdinfo` entries that disappear between listing and reading. A matching lock yields `Ok(true)` even after an earlier entry read fails. If the scan finishes without a match, `locked` reports the path and I/O error from the first read failure other than disappearance, or returns `Ok(false)` if none occurred.
+fn locked(process: &File, dev: u64, ino: u64) -> Result<bool, String> {
     let unread = |what: &Path, error: io::Error| format!("{} is not read: {error}", what.display());
-    let entries = std::fs::read_dir(proc).map_err(|error| unread(proc, error))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| unread(proc, error))?;
-        let name = entry.file_name();
-        let Some(other) = name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
-            continue;
-        };
-        if other == pid {
-            continue;
-        }
-        let process = entry.path();
-        let maps = process.join("maps");
-        match std::fs::read(&maps) {
-            Ok(maps) if maps_writable(&maps, dev, ino) => return Ok(Some(other)),
+    let descriptors = within(process, "fdinfo");
+    let listed = std::fs::read_dir(&descriptors).map_err(|error| unread(&descriptors, error))?;
+    let mut failed = None;
+    for descriptor in listed {
+        let descriptor = descriptor.map_err(|error| unread(&descriptors, error))?;
+        let fdinfo = descriptor.path();
+        match std::fs::read(&fdinfo) {
+            Ok(text) if holds_lock(&text, dev, ino) => return Ok(true),
             Ok(_) => {}
-            Err(error) if gone(&error) => continue,
-            Err(error) => return Err(unread(&maps, error)),
-        }
-        let descriptors = process.join("fdinfo");
-        let listed = match std::fs::read_dir(&descriptors) {
-            Ok(listed) => listed,
-            Err(error) if gone(&error) => continue,
-            Err(error) => return Err(unread(&descriptors, error)),
-        };
-        for descriptor in listed {
-            let descriptor = match descriptor {
-                Ok(descriptor) => descriptor,
-                Err(error) if gone(&error) => break,
-                Err(error) => return Err(unread(&descriptors, error)),
-            };
-            let fdinfo = descriptor.path();
-            let text = match std::fs::read(&fdinfo) {
-                Ok(text) => text,
-                Err(error) if gone(&error) => continue,
-                Err(error) => return Err(unread(&fdinfo, error)),
-            };
-            let stated_ino = stated(&text, b"ino:", 10)
-                .ok_or_else(|| format!("{} states no inode", fdinfo.display()))?;
-            if stated_ino != ino {
-                continue;
-            }
-            let open = process.join("fd").join(descriptor.file_name());
-            match std::fs::metadata(&open) {
-                Ok(meta) if meta.dev() == dev && meta.ino() == ino => {}
-                Ok(_) => continue,
-                Err(error) if gone(&error) => continue,
-                Err(error) => return Err(unread(&open, error)),
-            }
-            let flags = stated(&text, b"flags:", 8)
-                .ok_or_else(|| format!("{} states no flags", fdinfo.display()))?;
-            if flags & libc::O_ACCMODE as u64 != libc::O_RDONLY as u64 {
-                return Ok(Some(other));
-            }
+            Err(error) if gone(&error) => {}
+            Err(error) => failed = failed.or(Some(unread(&fdinfo, error))),
         }
     }
-    Ok(None)
+    failed.map_or(Ok(false), Err)
 }
 
 fn within(process: &File, name: &str) -> PathBuf {
@@ -201,6 +172,11 @@ fn look(proc: &Path, process: &File, pid: u32, segment: &Path) -> Result<WriterR
     };
     let start = start_of(process)?;
     let (dev, ino) = mapped(process)?;
+    if !locked(process, dev, ino).map_err(retry)? {
+        return Err(retry(format!(
+            "process {pid} holds no exclusive lock on the segment file it maps"
+        )));
+    }
     let status = std::fs::read(within(process, "status"))
         .map_err(|error| retry(format!("the process's status is not read: {error}")))?;
     let euid = effective_user(&status)
@@ -211,11 +187,6 @@ fn look(proc: &Path, process: &File, pid: u32, segment: &Path) -> Result<WriterR
         return Err(retry(
             "the process or the segment changed while the executable was read".to_owned(),
         ));
-    }
-    if let Some(other) = other_writer(proc, pid, dev, ino).map_err(retry)? {
-        return Err(retry(format!(
-            "process {other} maps the segment writable or holds a writable descriptor of it"
-        )));
     }
     let boot = std::fs::read(proc.join("sys/kernel/random/boot_id"))
         .map_err(|error| retry(format!("the boot id is not read: {error}")))?;
