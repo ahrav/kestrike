@@ -318,7 +318,10 @@ fn release_state(steps: &str) -> State {
 /// the file as it reads it. A case that runs on the record the lane read credits. A record
 /// replaced behind the lane's read and ahead of the case's, a record replaced between the case's
 /// read and its release, and a case that prints no line each leave the same null and earn no
-/// credit. A judge that takes the null alone credits all four.
+/// credit. A judge that takes the null alone credits all four. Each run keeps its observer's log
+/// in `observer` under the artifacts directory, where a sweep puts it by default: the log then
+/// stands at `observer/<episode>.jsonl` in the directory that holds the receipt's own directory,
+/// where a judge that holds a credited case to its exit event in that log finds it.
 #[test]
 fn a_release_case_credits_only_with_the_two_events_of_the_record_the_lane_read() {
     let credited = format!("{RELEASE}: credited on platform row {ROW}\n");
@@ -354,7 +357,7 @@ fn a_release_case_credits_only_with_the_two_events_of_the_record_the_lane_read()
         ("", Vec::new(), 1, &refused),
     ] {
         let mut state = release_state(steps);
-        let observer = state.at("observer");
+        let observer = state.at("artifacts/observer");
         let observer = observer.to_str().expect("UTF-8").to_owned();
         let ran = state.lane(RELEASE, &["--observer", &observer]);
         if code == 0 {
