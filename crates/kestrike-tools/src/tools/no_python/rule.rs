@@ -407,11 +407,16 @@ pub fn matched(
 ///
 /// The pieces are read once, from the last to the first, and a piece that opens a group
 /// takes the entry of the piece behind its group, so no group is walked for a second
-/// constant. `kind` is called once for each piece and, for a `{` and for a `(` that a `)`
-/// closes, for up to two pieces ahead of it as well, and for such a `(` behind a word and a
-/// `!` for up to two pieces of its group: five times the count of the pieces at the most.
-/// The list,
-/// and the `]`, `}` and `)` marks that wait for the piece that opens their group, are
+/// constant. A `=` read while a `)` waits for the `(` of its group is kept where the piece
+/// behind it is a literal for which `named` holds and a `;` follows that, and the `(` of
+/// a call finds the end of the search inside its group among the `=` kept. So `named` is
+/// called once at the most for a piece, whatever groups stand around a value or between
+/// it and the `(` of a call. `kind` is called once for each piece and, for a `{` and for
+/// a `(` that a `)` closes, for up to two pieces ahead of it as well, and for the second
+/// piece behind a `=` whose literal `named` holds for: three times the count of the
+/// pieces at the most.
+/// The list, the `=` kept
+/// and the `]`, `}` and `)` marks that wait for the piece that opens their group are
 /// charged to `room` through [`kept`]: a spent room or a refused reserve gives `None`.
 pub fn valued(
     count: usize,
@@ -424,6 +429,9 @@ pub fn valued(
         kept(&mut stops, count, room)?;
     }
     let (mut squares, mut braces, mut rounds) = (Vec::new(), Vec::new(), Vec::new());
+    // The `=` that stand ahead of a literal which names the interpreter and of a `;`, among
+    // those read while a `)` waited for its `(`. The indexes descend, as the pieces are read.
+    let mut values = Vec::new();
     // `next` holds the entry of the piece behind `index`, which every piece but a mark of
     // the search takes. The loop counts down by hand and reads the list only where a group
     // ends: the build script compiles this file with no optimization, and every build runs
@@ -440,7 +448,15 @@ pub fn valued(
         // that opens the group of a macro's call does.
         let mut called = || index >= 2 && kind(index - 1) == b'!' && kind(index - 2) == b'a';
         next = match piece {
-            b'=' | b';' => index,
+            // A `)` that waits stands behind this `=`, and behind a literal that follows the
+            // `=`, so both pieces asked about are pieces of the source.
+            b'=' => {
+                if !rounds.is_empty() && named(index + 1) && kind(index + 2) == b';' {
+                    kept(&mut values, index, room)?;
+                }
+                index
+            }
+            b';' => index,
             b']' => {
                 kept(&mut squares, index, room)?;
                 next
@@ -466,14 +482,12 @@ pub fn valued(
                 next
             }
             // The group of a macro's call is passed, unless the search inside it ends there
-            // at a value that names the interpreter. A literal stands behind that `=` and
-            // inside the group, so the `;` asked for stands at the group's end at the most.
+            // at a value that names the interpreter: at a `=` kept, which was read while
+            // the group's `)` waited.
             b'(' => match rounds.pop() {
                 Some(close) if called() => {
-                    let inside = next < close
-                        && kind(next) == b'='
-                        && named(next + 1)
-                        && kind(next + 2) == b';';
+                    let inside =
+                        next < close && values.binary_search_by(|value| next.cmp(value)).is_ok();
                     match inside {
                         // For a reader that takes the value behind the group as well, the
                         // entry of that `;` is where the search behind the group ends. A
@@ -1147,9 +1161,12 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                     true => Some(ends[value + 1] + 1).filter(|outer| mark(outer - 1, b'=')),
                     false => None,
                 };
-                for value in [Some(value), outer].into_iter().flatten() {
+                // `python` holds for the inner literal, so the outer one alone is judged here.
+                let judged =
+                    |outer: &usize| mark(outer + 1, b';') && text(*outer).is_some_and(program);
+                for value in [Some(value), outer.filter(judged)].into_iter().flatten() {
                     let path = text(value).filter(|_| mark(value + 1, b';'));
-                    if python && path.is_some_and(|path| program(path) && path.starts_with(b"/")) {
+                    if python && path.is_some_and(|path| path.starts_with(b"/")) {
                         kept(&mut named, pieces[value].0, &mut room)?;
                     }
                 }

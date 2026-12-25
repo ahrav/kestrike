@@ -2515,15 +2515,28 @@ fn the_matching_of_brackets_asks_for_each_piece_a_bounded_number_of_times() {
 ///
 /// The last list is 32 declarations whose square bracket never closes, each two words, a
 /// `:` and a `[`: 128 pieces and no end of a search. `valued` asks for a piece once, for up
-/// to two pieces ahead of a `{` and of a `(` that a `)` closes, and for up to two pieces of
-/// the group of such a `(` behind a word and a `!`: three times the pieces at the most
-/// where no such group stands, 384 calls here, and five times in any source. A reader that
+/// to two pieces ahead of a `{` and of a `(` that a `)` closes, and for the second piece
+/// behind a `=`: three times the pieces at the most, 384 calls here. A reader that
 /// walks the search anew from each piece asks for the 128 pieces behind
 /// the first, the 127 behind the second and so on, more than 8,000 calls.
+///
+/// Whether a literal names the interpreter is asked once at the most for each piece, in
+/// every list. Three more lists are worked by hand for it. In the first 32 calls stand
+/// around one value, one inside the other: a reader that asks at the `(` of each call asks
+/// 32 times. In the second a call stands around the value twice, each with a group in
+/// square brackets ahead that holds a call around a value of its own, so the search from
+/// each outer `(` ends at the inner value behind a question about another: a reader that
+/// remembers its last answer alone asks three times for the inner value. In the third the
+/// literal names no interpreter and two calls reach its `=`, the inner one over a `]` of
+/// the outer group. The `=` are kept in a list that the room pays for: a call around one
+/// value takes the room of three lists of 32 indexes and has no result with a byte less,
+/// which a reader that keeps the `=` in a list it charges to nothing passes. And a `=`
+/// that no `)` stands behind asks nothing: a reader that asks at every `=` asks once.
 #[test]
 fn the_search_for_a_constant_s_value_asks_for_each_piece_a_bounded_number_of_times() {
-    let valuing = |kinds: &[u8]| {
+    let within = |kinds: &[u8], mut room: usize| {
         let mut calls = 0;
+        let mut judged = vec![0; kinds.len()];
         let kind = |index: usize| {
             calls += 1;
             match kinds[index] {
@@ -2531,32 +2544,59 @@ fn the_search_for_a_constant_s_value_asks_for_each_piece_a_bounded_number_of_tim
                 byte => byte,
             }
         };
-        let named = |index: usize| kinds[index] == b'p';
-        let stops =
-            valued(kinds.len(), kind, named, &mut { usize::MAX }).expect("the room holds it");
-        (stops, calls)
+        let named = |index: usize| {
+            judged[index] += 1;
+            kinds[index] == b'p'
+        };
+        let stops = valued(kinds.len(), kind, named, &mut room)?;
+        assert!(judged.iter().all(|&times| times <= 1), "{judged:?}");
+        Some((stops, calls, judged.iter().sum::<usize>()))
     };
-    let (stops, _) = valuing(b"a:[a;a]=\0;");
+    let valuing = |kinds: &[u8]| within(kinds, usize::MAX).expect("the room holds it");
+    let (stops, ..) = valuing(b"a:[a;a]=\0;");
     assert_eq!(stops, [7, 7, 7, 4, 4, 7, 7, 7, 9, 9]);
-    let (stops, _) = valuing(b"a:a!{=}=\0;a{=}");
+    let (stops, ..) = valuing(b"a:a!{=}=\0;a{=}");
     assert_eq!(stops, [7, 7, 7, 7, 7, 5, 7, 7, 9, 9, 11, 11, 12, 14]);
-    let (stops, _) = valuing(b"a:a!(=)=\0;a(=)");
+    let (stops, ..) = valuing(b"a:a!(=)=\0;a(=)");
     assert_eq!(stops, [7, 7, 7, 7, 7, 5, 7, 7, 9, 9, 12, 12, 12, 14]);
-    let (stops, _) = valuing(b"a:a!(=p;)=\0;");
+    let (stops, ..) = valuing(b"a:a!(=p;)=\0;");
     assert_eq!(stops, [5, 5, 5, 5, 5, 5, 7, 9, 9, 9, 11, 11]);
-    let (stops, _) = valuing(b"a:a!(=p;a)=\0;");
+    let (stops, ..) = valuing(b"a:a!(=p;a)=\0;");
     assert_eq!(stops, [5, 5, 5, 5, 5, 5, 7, 10, 10, 10, 10, 12, 12]);
-    let (stops, _) = valuing(b"a!(a:a!(=p;)=\0;)");
+    let (stops, ..) = valuing(b"a!(a:a!(=p;)=\0;)");
     let nested = [8, 8, 8, 8, 8, 8, 8, 8, 8, 10, 12, 12, 12, 14, 14, 16];
     assert_eq!(stops, nested);
-    let (stops, _) = valuing(b"a!((=)");
+    let (stops, ..) = valuing(b"a!((=)");
     assert_eq!(stops, [4, 4, 4, 4, 4, 6]);
-    let (stops, _) = valuing(b"[a[=]");
+    let (stops, ..) = valuing(b"[a[=]");
     assert_eq!(stops, [5, 5, 5, 3, 5]);
     let declared = b"aa:[".repeat(32);
-    let (stops, calls) = valuing(&declared);
+    let (stops, calls, _) = valuing(&declared);
     assert_eq!(stops, [128; 128]);
     assert!(calls <= 3 * 128, "{calls} calls for 128 pieces");
+    let around = [b"a!(".repeat(32), b"=p;".to_vec(), b")".repeat(32)].concat();
+    let (stops, _, judged) = valuing(&around);
+    assert_eq!(stops, [vec![96; 97], vec![98, 131], vec![131; 32]].concat());
+    assert_eq!(judged, 1);
+    let (stops, _, judged) = valuing(b"a!([a!(=p;)]a!([a!(=p;)]a!(=p;)))");
+    let turned = [
+        [27, 27, 27, 27, 7, 7, 7, 7, 9, 27, 27, 27].as_slice(),
+        &[27, 27, 27, 27, 19, 19, 19, 19, 21, 27, 27, 27],
+        &[27, 27, 27, 27, 29, 33, 33, 33, 33],
+    ];
+    assert_eq!(stops, turned.concat());
+    assert_eq!(judged, 3);
+    let (stops, _, judged) = valuing(b"a!([a!([]]=\0;))");
+    assert_eq!(
+        stops,
+        [15, 15, 15, 10, 15, 15, 15, 10, 10, 10, 10, 12, 12, 15, 15]
+    );
+    assert_eq!(judged, 1);
+    let room = 3 * 32 * size_of::<usize>();
+    let (stops, ..) = within(b"a!(=p;)", room).expect("three lists of 32 indexes hold it");
+    assert_eq!(stops, [3, 3, 3, 3, 5, 7, 7]);
+    assert_eq!(within(b"a!(=p;)", room - 1), None);
+    assert_eq!(valuing(b"a:=p"), (vec![2, 2, 2, 4], 4, 0));
 }
 
 /// A source of declarations whose square bracket never closes has its verdict. The source
