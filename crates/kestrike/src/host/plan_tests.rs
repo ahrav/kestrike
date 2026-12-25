@@ -273,16 +273,21 @@ fn the_delta_region_holds_four_blocks_a_key_between_its_floor_and_its_ceiling() 
     assert_eq!(sized, [259, 263, 403, 1_023, 1_027]);
 }
 
-/// The refusal of `config`'s plan: its keys and its words.
+/// The refusal of `config`'s plan: its keys and its words. Its printed form names the keys, or says that no key
+/// of the configuration refuses where the refusal carries none.
 #[track_caller]
 fn refusal(config: &Config) -> (Vec<&'static str>, String) {
     let refused = planned(config).expect_err("the plan is refused");
     let shown = refused.to_string();
     let keys = refused.keys.join(", ");
-    assert_eq!(
-        shown,
-        format!("the values of {keys} are refused: {}", refused.refusal)
-    );
+    let printed = match refused.keys {
+        [] => format!(
+            "refused, by no key of the configuration: {}",
+            refused.refusal
+        ),
+        _ => format!("the values of {keys} are refused: {}", refused.refusal),
+    };
+    assert_eq!(shown, printed);
     (refused.keys.to_vec(), refused.refusal)
 }
 
@@ -398,10 +403,11 @@ fn a_report_above_the_drivers_largest_command_is_refused_with_the_registrant_key
 /// reservation shares of the command table stay under its depth, so a write keeps a slot. The attach shape holds
 /// eight read commands and one metadata command over a depth of 16. Two reservation commands, the loader's
 /// count, and six are planned, six leaving a write the last slot, and the reservation pool holds a buffer for
-/// each. Seven reach the depth and are refused in the plan's words, with the key the reservation pool is sized
-/// from, and so are eight, a sum above the depth, and the widest count of the limits' type, whose sum with the
-/// other shares passes that type. The limits' own constructor admits each, so a plan that judged the report's
-/// length alone would stand, and its volume would be refused at the attach.
+/// each. Seven reach the depth and are refused in the plan's words, and so are eight, a sum above the depth,
+/// and the widest count of the limits' type, whose sum with the other shares passes that type. The refusal
+/// carries no key, since no key of the configuration sets the count, and reads the same under another
+/// registrant bound; its printed form says that no key refuses. The limits' own constructor admits each count,
+/// so a plan that judged the report's length alone would stand, and its volume would be refused at the attach.
 #[test]
 fn a_reservation_command_count_that_leaves_a_write_no_slot_is_refused_ahead_of_the_arena() {
     let limits = |commands| ReservationLimits::new(8, commands, 100_000, 200_000).unwrap();
@@ -417,9 +423,10 @@ fn a_reservation_command_count_that_leaves_a_write_no_slot_is_refused_ahead_of_t
             .pool(PoolKind::Reservation);
         assert_eq!(reports.count, commands);
     }
-    for commands in [7, 8, u32::MAX] {
+    for (registrants, commands) in [(8, 7), (16, 7), (8, 8), (8, u32::MAX)] {
+        let limits = ReservationLimits::new(registrants, commands, 100_000, 200_000).unwrap();
         let past = Config {
-            limits: limits(commands),
+            limits,
             ..configured()
         };
         let words = format!(
@@ -427,7 +434,12 @@ fn a_reservation_command_count_that_leaves_a_write_no_slot_is_refused_ahead_of_t
              its 8 read and 1 metadata commands; the count is the command reserve, which no key of the \
              configuration sets"
         );
-        assert_eq!(refusal(&past), (vec!["registrant_max"], words));
+        assert_eq!(refusal(&past), (Vec::new(), words.clone()));
+        let shown = planned(&past).expect_err("refused").to_string();
+        assert_eq!(
+            shown,
+            format!("refused, by no key of the configuration: {words}")
+        );
     }
 }
 

@@ -25,10 +25,11 @@
 //!   that puts its host on the no-IOMMU allowlist; a value that passes its type, under the largest object's
 //!   key, the entry cap's two keys, the key count's or the volume's; a warm load's guard above the plan's own
 //!   limit and a sizing that keeps no object at rest, under the three sizing keys; and, under the reservation
-//!   pool's key, a reservation command count that leaves a write no slot and a reservation report above the
-//!   storage driver's largest command. The plan holds two ceilings that no key sets, the engine budget and the
-//!   guard's limit, and the refusal at each says which key lowers the charge and that a sizing past the
-//!   ceiling needs more than one owner.
+//!   pool's key, a reservation report above the storage driver's largest command. A reservation command count
+//!   that leaves a write no slot is refused with no key: the count is the command reserve, which no key of the
+//!   configuration sets, and the refusal's printed form says so. The plan holds two ceilings that no key sets,
+//!   the engine budget and the guard's limit, and the refusal at each says which key lowers the charge and
+//!   that a sizing past the ceiling needs more than one owner.
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
 //!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`], [`CapturePolicy::new`] and, for
 //!   the layout, the records' rule for a volume the control plane creates ([`Layout::check_created_on`]). The
@@ -222,8 +223,8 @@ const OBJECT: [&str; 1] = ["object_bytes"];
 /// The two keys the layout's entry cap is counted from, a key's entries times the keys.
 const ENTRIES: [&str; 2] = ["keys_max", "object_bytes"];
 /// The key the reservation pool is sized from: its buffers hold a report with a row for each registrant. Its
-/// count is the command reserve, which no key of the configuration states, and a refusal of that count names
-/// this key with words that say so.
+/// count is the command reserve, which no key of the configuration states, so a refusal of that count names no
+/// key.
 const RESERVATIONS: [&str; 1] = ["registrant_max"];
 /// The keys the wire's addressing is built from; `client` stands for each `client.<n>`.
 const WIRE: [&str; 2] = ["port", "client"];
@@ -340,7 +341,8 @@ const FEED: FeedContract = FeedContract {
 
 /// A refusal of the plan: the configuration keys it names and its words (KEYS-NAMED). Where a constructor
 /// refused, the keys are those whose values the plan handed it and the words are that constructor's; where the
-/// plan itself refused, the words are the plan's.
+/// plan itself refused, the words are the plan's. A refusal of a value that no key sets names no key, and
+/// prints as refused by no key of the configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
     pub keys: &'static [&'static str],
@@ -350,6 +352,9 @@ pub struct Refused {
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (keys, refusal) = (self.keys.join(", "), &self.refusal);
+        if self.keys.is_empty() {
+            return write!(f, "refused, by no key of the configuration: {refusal}");
+        }
         write!(f, "the values of {keys} are refused: {refusal}")
     }
 }
@@ -635,9 +640,10 @@ impl Plan {
     ///   for an index, an engine charge or a capture policy its constructor refuses. The refusals at the
     ///   guard's limit and at the engine budget say which key lowers the charge and that a sizing past the
     ///   ceiling needs more than one owner.
-    /// - The reservation pool's key for a reservation command count that leaves a write no slot of the command
-    ///   table and for a report above the storage driver's largest command, both in the plan's words, and for
-    ///   arena pools [`BufferConfig::validate`] refuses, which no value of that key reaches behind those two.
+    /// - No key for a reservation command count that leaves a write no slot of the command table, in the plan's
+    ///   words; then the reservation pool's key for a report above the storage driver's largest command, in the
+    ///   plan's words, and for arena pools [`BufferConfig::validate`] refuses, which no value of that key
+    ///   reaches behind the report's check.
     /// - The clients' key for an endpoint shape [`EndpointConfig::validate`] refuses.
     /// - The wire's keys for a port or a client address [`Wire::new`] refuses.
     pub fn of(config: &Config, recovery: CpuSet) -> Result<Self, Refused> {
@@ -727,7 +733,7 @@ impl Plan {
         // ahead of the arena.
         let (reads, metadata) = (SHAPE.read_commands, SHAPE.metadata_commands);
         if !VolumeConfig::leaves_writes_a_slot(reads, metadata, commands, DEPTH) {
-            return Err(reservations(format!(
+            return Err(refused(&[])(format!(
                 "{commands} reservation commands leave a write no slot of the command table of {DEPTH} slots \
                  beside its {reads} read and {metadata} metadata commands; the count is the command reserve, \
                  which no key of the configuration sets"
