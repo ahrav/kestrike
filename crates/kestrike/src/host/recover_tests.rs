@@ -3,7 +3,8 @@ use super::fencer_tests::{commands, connected, fencer_of, shared_table, stop};
 use super::inputs::peers;
 use super::inputs_tests::inputs_of;
 use super::recover::{
-    Reached, Recovery, Role, Sources, Tenure, fresh_exit, recover, restart_exit, role,
+    Reached, Recovery, Role, Sources, Tenure, fresh_exit, fresh_rerun_status, held_status, recover,
+    restart_exit, role,
 };
 use super::{Exit, HostGate, Inputs, Refusal, Rerun};
 use crate::failover::admission::AdmissionError;
@@ -381,9 +382,9 @@ pub(super) fn recovered_on<'a>(
     arena: &'a BufferArena<TestPlatform>,
     clock: &'a dyn crate::storage::ServingClock,
     serving: Box<dyn crate::storage::ServingClock>,
-    marks: (&mut RecoveryStatus, u64),
+    (attempts, now_us): (&mut RecoveryStatus, u64),
 ) -> Recovery<'a, TestPlatform, Reserving> {
-    let device = (disk, arena, clock);
+    let (device, marks) = ((disk, arena, clock), (attempts, now_us));
     recovered_through(role, (store, &mut client(store)), device, serving, marks)
 }
 
@@ -2214,11 +2215,24 @@ enum Ending {
 fn marked(
     role: Role,
     store: &Shared,
-    device: (Reserving, SimControl),
+    (disk, control): (Reserving, SimControl),
     clock: &dyn crate::storage::ServingClock,
     status: &mut RecoveryStatus,
 ) -> (Ending, crate::failover::report::Recovery) {
-    marked_through(role, (store, &mut client(store)), device, clock, status)
+    let stores = (store, &mut client(store));
+    marked_through(role, stores, (disk, control), clock, status)
+}
+
+type Labels = (
+    Option<RecoveryKind>,
+    Option<crate::failover::report::RecoveryOutcome>,
+    Option<RecoveryCheck>,
+    Option<RecoveryNext>,
+    Option<crate::failover::report::StoreClass>,
+);
+
+fn recovery_labels(part: &crate::failover::report::Recovery) -> Labels {
+    (part.kind, part.outcome, part.check, part.next, part.store)
 }
 
 /// Recovery sends store requests through the client of `stores`.
@@ -2553,7 +2567,7 @@ fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_ref
     use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
     use crate::failover::report::{Ended, Phase, RecordedRole, Recovery as Part, VolumeEntry};
     use crate::failover::report::{RecoveryOutcome, StoreClass};
-    let labels = |part: &Part| (part.kind, part.outcome, part.check, part.next, part.store);
+    let labels = recovery_labels;
     let plain = || fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
     let clock = Ticking::default();
     let mut status = RecoveryStatus::NO_ATTEMPT;
@@ -2730,27 +2744,32 @@ impl crate::storage::store::Store for Unconfirmed {
 }
 
 #[test]
-fn a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_row_and_the_restart_s_refused_bump_reads_hold_store()
+fn a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_row_and_a_restart_held_on_that_refusal_hands_over_a_status_for_an_unsent_bump_alone()
  {
-    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries};
-    use crate::failover::report::{Ended, Phase, RecordedRole, Recovery as Part, VolumeEntry};
+    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries, report_rows_firing};
     use crate::failover::report::{RecoveryOutcome, StoreClass};
     use crate::storage::store::Refusal as Refused;
-    let labels = |part: &Part| (part.kind, part.outcome, part.check, part.next, part.store);
-    let entry = |recovery: Part, phase: Phase, exit: &Exit| VolumeEntry {
-        role: Some(RecordedRole::Owner),
-        recovery,
-        phase: Some(phase),
-        ended: Some(Ended::from(exit)),
-        ..VolumeEntry::unobserved(fresh_tests::holder().volume, shard())
-    };
+    let fixed = inputs();
+    let key = (
+        fixed.holder(),
+        fixed.shard(),
+        crate::host::link::tests::run(2),
+    );
+    let read_us = STARTED_US + AGE_US;
+    let (counted, _) = entry_rows();
+    assert!(counted.iter().any(|id| id == "fresh-refused"));
     let rows = [
         (Some(Refused::Denied), StoreClass::Refused),
         (Some(Refused::Rejected), StoreClass::Refused),
+        (Some(Refused::Unsent), StoreClass::Refused),
         (None, StoreClass::Log),
     ];
     for (refusal, class) in rows {
-        let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+        let created = ShardRecord {
+            spare: None,
+            ..fresh_tests::shard_record(0)
+        };
+        let store = fresh_tests::store(created, fresh_tests::volume_record());
         let registry = shared_table(Vec::new());
         let incarnation = |role: Role, at: usize| {
             let log = MemLog::default();
@@ -2766,13 +2785,14 @@ fn a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_r
             let driving = super::fencer_tests::Driving::new(&control, []);
             let mut status = RecoveryStatus::NO_ATTEMPT;
             let stores = (&store, &mut client);
-            marked_through(role, stores, (disk, control), &driving, &mut status)
+            let (ending, _) = marked_through(role, stores, (disk, control), &driving, &mut status);
+            (ending, status)
         };
-        let (ending, confirm) = incarnation(Role::Fresh, 2);
+        let (ending, status) = incarnation(Role::Fresh, 2);
         let rerun = Exit::Rerun(Rerun::Unactivated);
         assert_eq!(ending, Ending::Exit(rerun.clone()), "{refusal:?}");
         assert_eq!(
-            labels(&confirm),
+            recovery_labels(&status.recovery(read_us)),
             (
                 Some(RecoveryKind::Fresh),
                 Some(RecoveryOutcome::Refused),
@@ -2783,22 +2803,27 @@ fn a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_r
             "{refusal:?}"
         );
         assert_eq!(shard_now(&store).attempts, 1, "{refusal:?}");
-        let reports = vec![entry(confirm, Phase::Starting, &rerun); 6];
-        let (counted, _) = entry_rows();
-        assert!(counted.iter().any(|id| id == "fresh-refused"));
-        for id in counted {
-            assert_eq!(fired_on_entries(&id, &reports), 0, "{refusal:?}: {id}");
-        }
+        let handed = fresh_rerun_status(key, &rerun, &status, read_us);
+        let entry = handed.and_then(|status| status.entry);
+        let entry = entry.unwrap_or_else(|| panic!("{refusal:?}: the rerun's final status"));
+        let (firing, _) = report_rows_firing(entry);
+        let fired: Vec<_> = (firing.iter())
+            .filter(|(id, _)| counted.contains(id))
+            .collect();
+        assert!(
+            fired.is_empty(),
+            "{refusal:?}: the rows that fire on the final status's entry: {fired:?}"
+        );
         let Some(refusal) = refusal else {
             continue;
         };
-        let (ending, bump) = incarnation(Role::Restart, 1);
+        let (ending, status) = incarnation(Role::Restart, 1);
         let held = Exit::Held {
             recovery: Target::of(&fresh_tests::shard_record(1)),
         };
         assert_eq!(ending, Ending::Exit(held.clone()), "{refusal:?}");
         assert_eq!(
-            labels(&bump),
+            recovery_labels(&status.recovery(read_us)),
             (
                 Some(RecoveryKind::Restart),
                 Some(RecoveryOutcome::Refused),
@@ -2808,8 +2833,18 @@ fn a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_r
             ),
             "{refusal:?}"
         );
-        let held = [entry(bump, Phase::Held, &held)];
-        assert_eq!(fired_on_entries("hold-store", &held), 1, "{refusal:?}");
+        let handed = held_status(key, &held, &status, read_us);
+        let entry = handed.and_then(|status| status.entry);
+        match refusal {
+            Refused::Unsent => {
+                let entry = entry.expect("the final status of a restart held on an unsent bump");
+                assert_eq!(fired_on_entries("hold-store", &[entry]), 1);
+            }
+            _ => assert_eq!(
+                entry, None,
+                "{refusal:?}: a restart held on a denied or rejected bump hands over no final status"
+            ),
+        }
     }
 }
 

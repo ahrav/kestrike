@@ -11012,7 +11012,7 @@
         "bind::refusal_marker_tests::a_confirm_that_landed_unseen_is_followed_by_one_owner_under_a_bump_of_its_own",
         "bind::refusal_marker_tests::a_confirm_that_lands_late_commits_ahead_of_the_next_bump_or_loses_its_condition_behind_it",
         "bind::refusal_marker_tests::a_confirm_the_production_watermark_log_fails_to_record_restarts_behind_a_reopen_and_opens_no_client_while_the_log_stays_broken",
-        "host::recover_tests::a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_row_and_the_restart_s_refused_bump_reads_hold_store",
+        "host::recover_tests::a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_row_and_a_restart_held_on_that_refusal_hands_over_a_status_for_an_unsent_bump_alone",
         "bind::refusal_marker_tests::a_process_exit_between_a_late_flip_and_its_marker_leaves_no_refusal_and_the_restart_runs",
         "bind::refusal_marker_tests::a_process_exit_behind_the_durable_marker_reads_retained_on_the_next_start",
         "bind::refusal_marker_tests::a_process_exit_inside_the_marker_s_write_retains_the_refusal_only_behind_the_rename",
