@@ -563,7 +563,6 @@ fn a_bring_up_enrolls_no_read_of_another_tenure_and_holds_before_any_device_writ
     );
 }
 
-/// What a start that returned short of its attach left behind.
 #[derive(Debug, PartialEq, Eq)]
 struct Unstarted {
     held: bool,
