@@ -9,7 +9,7 @@
 //! - An ended operation keeps its engine request until the engine retires it, and its entry is released only once the terminal was taken and the request retired.
 //! - SHOWN TO THE POLICY BY THE REQUEST: what the session policy learns of a request comes from that request's own admission and ending, never from a count over the client's life or over a turn. An admission keeps the turn it happened in: its time, its session generation and the driver's count of the peer's datagrams, which are the datagrams the client's polls accepted, the poll report's `accepted`. The engine request's ending is read behind the terminal as well, which the deadline may write first, until the request retires, the turn's second read behind an unsent INVALIDATE among its reads, and counts only under the generation of its admission, never at the generation's last value, where sessions no longer differ by it. That generation is read for a get or a put alone: no invalidate's terminal reads one. A put the engine ended `Unknown` is a candidate for silence only together with no datagram accepted since its admission, so an `Unknown` that the owner's own reply brought shows none, and a datagram the client dropped since the admission, whoever sent it, changes nothing: a healthy owner all of whose datagrams since the admission the client dropped reads as silent. A terminal's absent endpoint is never read as silence: under the generation of the request's admission, the engine's outcome and decider, whether the transport took the first GET frame of a get its wait ended, and that count decide, and the terminal's endpoint never does. A session that a spent send sequence ended shows as the `NoSession` refusal of the next admission, or first as the ending of a get it held in flight. An invalidate that waits unoffered behind a sent one of its key and interval meets no engine call, so it shows no refusal until the turn that offers it.
 
-use crate::net::client::{Client, GetRefused, Invalidated, PutRefused};
+use crate::net::client::{AdmissionRefusals, Client, GetRefused, Invalidated, PutRefused};
 use crate::net::datagram::Datagrams;
 use crate::net::fetch::{self, Decider};
 use crate::net::frame::Status;
@@ -20,6 +20,7 @@ use crate::net::upload::UploadOutcome;
 use crate::storage::CacheVersion;
 
 use super::policy::Signal;
+use super::stops::Room;
 #[cfg(test)]
 use crate::net::driver_tests::{Plant, planted};
 
@@ -358,6 +359,8 @@ pub(super) struct Operation {
     attempted_us: u64,
     admission: Option<Turn>,
     cancelled: bool,
+    /// The causes an engine has refused this get for at an admission offer, one bit a [`GetRefused`] cause. A new operation starts with none, whatever its entry held and whatever its key was refused for before.
+    refused: u8,
     engine: Engine,
     /// Held until the terminal is written, which takes it.
     buffer: Option<Box<[u8]>>,
@@ -377,6 +380,7 @@ impl Operation {
             attempted_us: submit.attempted_us,
             admission: None,
             cancelled: false,
+            refused: 0,
             engine: Engine::Idle,
             buffer: Some(submit.buffer),
             terminal: None,
@@ -412,6 +416,15 @@ impl Operation {
     pub(super) fn stand_at(&mut self, place: u32, endpoint: usize) {
         debug_assert!(self.waiting() && (place >= self.place || self.revisits()));
         (self.place, self.endpoint) = (place, endpoint as u32);
+    }
+
+    /// The rooms of an engine client the operation's offer asks for: receive boxes and a request slot for a get, a request slot for a put, and neither for an invalidate. A stop for one of them holds the operation's offer back.
+    pub(super) fn rooms(&self) -> &'static [Room] {
+        match self.request {
+            Request::Get => &[Room::Receive, Room::Request],
+            Request::Put { .. } => &[Room::Request],
+            Request::Invalidate { .. } => &[],
+        }
     }
 
     /// Ends a waiting operation `OwnerUnavailable` at `now_us`: no endpoint of its slot is left to offer it to, or its key names no slot. No send call reported a frame of it taken.
@@ -770,23 +783,26 @@ impl Operation {
         shown
     }
 
-    /// Offers a waiting operation to `client`, the engine client of the endpoint it stands at, at `turn`, with the engine's wait ending at the operation's deadline. An admitted operation keeps `turn` as its admission; the engine's pressure leaves it waiting at this endpoint; and a refusal for no session or no route, with no send call that reported a frame of it taken, leaves it waiting for the router to stand it at a later endpoint of its slot, at an earlier one that holds the slot's route where it [`revisits`](Self::revisits), or to end it, and carries what the session policy is shown.
+    /// Offers a waiting operation to `client`, the engine client of the endpoint it stands at, at `turn`, with the engine's wait ending at the operation's deadline. An admitted operation keeps `turn` as its admission; the engine's pressure leaves it waiting at this endpoint, and the wait carries the room a get or a put was refused for; and a refusal for no session or no route, with no send call that reported a frame of it taken, leaves it waiting for the router to stand it at a later endpoint of its slot, at an earlier one that holds the slot's route where it [`revisits`](Self::revisits), or to end it, and carries what the session policy is shown.
+    ///
+    /// A GET COUNTS ONCE A CAUSE: a get the engine refuses adds one to `counted` under the refusal's cause where no engine refused this get for that cause before, at this endpoint or at another, and nothing where one did. One get can count under more than one cause, and an offer that is not made counts nothing.
     pub(super) fn offer<'m, D: Datagrams<'m>>(
         &mut self,
         client: &mut Client<'m, D>,
         limits: Limits,
         turn: Turn,
+        counted: &mut AdmissionRefusals,
     ) -> Offered {
         debug_assert!(self.waiting());
         let now_us = turn.now_us;
         // The turn's deadline step ran first, so the wait is above zero; the engine bounds what its frames carry of it.
         let wait_us = self.deadline_us.saturating_sub(now_us);
-        let refused = |refused| match refused {
-            PutRefused::NoSession => Some(Signal::Lost),
-            PutRefused::Unrouted => Some(Signal::Unrouted),
-            PutRefused::RequestPressure | PutRefused::Interval => None,
+        // A put's or an invalidate's refusal: what the policy is shown where the owner is unavailable at this endpoint, else the wait, with `room` where the engine has no room yet.
+        let refused = |refused, room| match refused {
+            PutRefused::NoSession => Offered::Refused(Signal::Lost),
+            PutRefused::Unrouted => Offered::Refused(Signal::Unrouted),
+            PutRefused::RequestPressure | PutRefused::Interval => Offered::Waits(room),
         };
-        // An error carries what the policy is shown where the owner is unavailable at this endpoint, and nothing where the engine has no room yet.
         let offered = match self.request {
             Request::Get => client
                 .get_intended(
@@ -798,19 +814,39 @@ impl Operation {
                     wait_us,
                 )
                 .map(|id| Engine::Get { id, manifest: None })
-                .map_err(|refused| match refused {
-                    GetRefused::NoSession => Some(Signal::Lost),
-                    GetRefused::Unrouted => Some(Signal::Unrouted),
-                    GetRefused::ReceivePressure | GetRefused::RequestPressure => None,
+                .map_err(|refused| {
+                    let (count, offered) = match refused {
+                        GetRefused::NoSession => {
+                            (&mut counted.no_session, Offered::Refused(Signal::Lost))
+                        }
+                        GetRefused::Unrouted => {
+                            (&mut counted.unrouted, Offered::Refused(Signal::Unrouted))
+                        }
+                        GetRefused::ReceivePressure => (
+                            &mut counted.receive_pressure,
+                            Offered::Waits(Some(Room::Receive)),
+                        ),
+                        GetRefused::RequestPressure => (
+                            &mut counted.request_pressure,
+                            Offered::Waits(Some(Room::Request)),
+                        ),
+                    };
+                    let mark = 1 << refused as u8;
+                    if self.refused & mark == 0 {
+                        self.refused |= mark;
+                        *count += 1;
+                    }
+                    offered
                 }),
             Request::Put { version, .. } => client
                 .put(self.key, version, now_us, wait_us)
                 .map(|id| Engine::Put { id, supplied: 0 })
-                .map_err(refused),
+                .map_err(|cause| refused(cause, Some(Room::Request))),
+            // An invalidate takes no request slot and reserves no receive box, so its wait names no room.
             Request::Invalidate { low, high } => client
                 .invalidate(self.key, low, high)
                 .map(|request| Engine::Invalidate { request })
-                .map_err(refused),
+                .map_err(|cause| refused(cause, None)),
         };
         match offered {
             Ok(engine) => {
@@ -818,8 +854,7 @@ impl Operation {
                 self.admission = Some(turn);
                 Offered::Admitted
             }
-            Err(Some(shown)) => Offered::Refused(shown),
-            Err(None) => Offered::Waits,
+            Err(refused) => refused,
         }
     }
 }
@@ -829,8 +864,8 @@ impl Operation {
 pub(super) enum Offered {
     /// The engine admitted it.
     Admitted,
-    /// The engine has no room for it yet; it waits at this endpoint.
-    Waits,
+    /// The engine has no room for it yet; it waits at this endpoint. A get or a put carries the room the engine refused it for, and an invalidate none.
+    Waits(Option<Room>),
     /// The engine refused it unsent, for no session or no route, which the session policy is shown.
     Refused(Signal),
 }
