@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 50 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1093,8 +1093,9 @@ nothing: step F1 reads every shard of the zone.
     [step F2](#step-f2-force-the-detach-of-a-fenced-instance); for another displaced host's escalate to
     `{escalation_provider}` with the row and the volume record.
   - The fenced instance gone and no mark: where the record has room for a mark of each displaced host that still owes
-    one, as an end held back asks above, the mark follows two settle periods behind the detach; read the record again
-    then. A record below `MAX_EVENTS` entries has that room only with as many free or removable entries as marks owed.
+    one, as an end held back asks above, the mark follows two settle periods and two ticks behind the detach; read the
+    record again then. A record below `MAX_EVENTS` entries has that room only with as many free or removable entries
+    as marks owed.
     A record short of it: as for a full record under an end held back, above.
   - An entry that can take no mark, an owner's entry with no pair, or an ended owner with no standby: no step of this
     procedure changes a record, so escalate to `{escalation_owner}` with the shard record and the volume record, and
