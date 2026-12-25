@@ -220,7 +220,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,786 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,787 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -248,7 +248,7 @@ The trace writers `binder_fixtures`, `burst_fixtures`, `capture_fixtures`,
 `grace_fixtures`, `keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`,
 `pool_fixtures`, `put_fixtures`, `read_fixtures`, `reclaim_fixtures`,
 `register_fixtures`, `settle_fixtures`, `starting_fixtures`,
-`visit_fixtures` and `watchdog_fixtures` share the
+`suffix_fixtures`, `visit_fixtures` and `watchdog_fixtures` share the
 sequential writer of `crates/kestrike-tools/src/fixtures/write.rs`. For each
 trace it makes the work directory `DIR/<name>/`, which must be new, writes
 the model and `case.qnt` there, removes `DIR/<name>.itf.json` and runs Quint
@@ -3670,7 +3670,7 @@ blocks it read whole.
 | `TransferAtCertifiedHead` | The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in the open block (failover-completion FP-HAND-06). `transfer-at-durable-head`, whose transfer needs only the durable end at the head, breaks it at the transfer while X's durable REMOVE is uncertified, a state whose recovery still replays the REMOVE, and `transfer-with-open-block` breaks it at the transfer with X's REMOVE in the open block. |
 | `TransferFollowsPublish` | At the planned transfer the exit has published its checkpoint after fills stopped (the ghost `drainPublished`), and every block on the medium from the cut on holds REMOVE records alone: the drain's checkpoint holds every entry the recovery loads, and the suffix past it only removes (failover-completion FP-HAND-06). `transfer-before-publish`, whose mutations stop before the drain's publish, and `fill-after-stop`, whose fill is admitted after that publish, each leave X's INSERT above the cut and break it at the transfer. `transfer-on-earlier-publish`, whose mutations stop before the drain's publish under a checkpoint published before fills stopped, leaves X's REMOVE alone above that cut and breaks it at the transfer. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 120 cases. `UNCERTIFIED` is 4,
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 121 cases. `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
 where it is 2. `suffix-safety` checks
@@ -3806,6 +3806,75 @@ recorded suffix follows below its certified end and no further, so the two
 apply the same records only where a tenure's blocks land in LSN order, no
 block lands behind a recovery, the load that raised the end installed over
 no damage, and no block that load took for a hole reads whole later.
+
+### Replay against the suffix log
+
+`crates/kestrike/src/storage/suffix_replay_fixtures` holds thirty directed
+traces of the unchanged model, 369 steps together: the recipe of each
+run of the two tables above, the four planned-exit runs among them. Each
+carries its recipe, its step count, the uncertified limit its case binds
+(2 for `uncertifiedCap`, 4 for every other) and the model's SHA-256.
+`suffix_fixtures` writes them under the one seed `0x5f00`. Five recipes
+pick one of two pending blocks at a `complete`; at seven more seeds, each
+`0x10000` above the one before, those five recipes gave the same states.
+
+`crates/kestrike/src/storage/suffix_replay_tests.rs` replays the opening steps
+of each: it drives a `SuffixLog` through each trace up to its first step other
+than a `fill`, `evict`, `replace`, `seal`, `land` or `complete`, and compares
+130 of the 369 steps, in twenty-nine traces. Of `handoffResumeAdmitsFill`,
+which opens with `stopFills`, the initial state alone is compared. No trace
+is driven to its last state, and 104 later steps of those six actions
+stand behind a stop. An append is `frame` and `record` with an INSERT,
+a REMOVE or a REPLACE, `seal` is `seal_cut`, `land` is `take_within` with
+the block copied to the unit the log maps it to, and `complete` is that and
+`written`. The log opens at the model's start, session 2 from LSN 0 to the
+reserved end 3, which it excludes, over a layout of four delta blocks, under
+limits that put the queue bound and the stall bound, which the model lacks,
+out of reach. The region is a byte image, a double of the device.
+
+At the initial state and after each step the replay compares the head,
+the durable prefix, the capacity, the recorded suffix (its session, start,
+certified end and reserved end), whether the open block holds a record,
+the count of pending blocks and the front one's content, each unit of the
+region as `delta::open` reads it, and the payload units held for a removal,
+as `reusable` answers for the removal's position. A record is compared as the
+bytes its codec writes, which must decode to it as well, from its block's
+`seal` on. The replay compares each append's answer too: the block of a
+taken record's position, and for a refused one that the log is unchanged
+and that the cause is `Uncertified` exactly where the record fits below the
+reserved end. A record split across two blocks moves the model's head at
+`seal`, where `record` queues its first block and raises `head()` at the
+append: behind such an append (`splitCut` state 1, `splitTombFirstDamaged`
+and `splitTombLastDamaged` state 4) the log's head and queued blocks are
+the model's and that one block. Behind a `land`, which one trace reaches
+(`splitCut` state 3), the log holds the landed block as its outstanding
+write, so its queued blocks are the model's pending ones and that block,
+and the front one is not read. Every other variable of the model is compared
+nowhere; the record `suffix-trace-correspondence` lists them. No step of
+the 130 disagrees.
+
+The steps take `fill` 39 times, `evict` 4, `replace` 2, `seal` 43, `land`
+once and `complete` 41 times. Two appends are refused: the last `fill`
+of `logFull` at the reserved end and the `evict` of `uncertifiedCap`
+at the uncertified limit. No driven step moves the session, the start,
+the certified end, the reserved end or the capacity, so each is compared
+at its opening value, and no block takes an LSN above 2, so none wraps the
+region. Not reached are an append while a block is pending, a `complete`
+behind a `land`, a refusal at the capacity or past both bounds, and every
+action of the store, the pass, the loss, the planned exit and the recovery.
+
+A driver that never tells the log of a completed block fails `tombLost`
+at state 3 on the durable prefix, one that hands the log another version
+of an entry fails it at state 2 on the front block, and a log under an
+uncertified limit of 4 takes the REMOVE that `uncertifiedCap` refuses at
+step 7. Each of twenty-seven edits to a recorded state, one or more for each
+compared variable, fails its trace at that state. A trace of another model
+text or step count, and one that records another action than its recipe's,
+is refused by name. The `suffix-replay` case makes the traces again with
+`suffix_fixtures`, requires each to equal its committed fixture byte for byte
+and replays them; the runner holds its report to the 130 steps the family
+declares as driven. The replay is a simulation result: it shows agreement on
+these schedules and is exhaustive over no bound of the model or of the code.
 
 ## Saturation model
 

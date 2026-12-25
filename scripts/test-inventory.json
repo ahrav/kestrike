@@ -3846,7 +3846,8 @@
             "sim::cut_tests",
             "sim::ledger_tests",
             "storage::capture_replay_tests",
-            "storage::keyops_replay_tests"
+            "storage::keyops_replay_tests",
+            "storage::suffix_replay_tests"
           ],
           "tests": [
             "bind::eni_tests::a_listing_past_32_interfaces_resolves_with_bounded_requests_in_flight",

@@ -195,12 +195,14 @@ fn checked_rows(document: &Object) -> Result<&[Value], String> {
     let loaded = DISPATCH
         .load_cases(&top().join("quint"))
         .map_err(|e| e.to_string())?;
+    let added = crate::quint_cases::added();
     let names: Vec<_> = loaded
         .cases()
         .iter()
         .map(|c| c.fields())
         .filter(|f| f.family == "suffix")
         .map(|f| f.name.as_str())
+        .filter(|name| !added.iter().any(|case| case == name))
         .collect();
     if names.len() != ROSTER_LEN || !probe_names(object(&rows[0])).eq(names.iter().copied()) {
         return Err("suffix lane case roster differs".into());
