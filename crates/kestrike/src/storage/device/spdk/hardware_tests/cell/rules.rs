@@ -470,7 +470,6 @@ fn refills(ledger: &Ledger, written: usize) -> bool {
         .all(|line| line.op == Op::Fill && last.get(&line.key) == Some(&(Op::Fill, line.version)))
 }
 
-#[cfg(test)]
 pub(crate) fn follows(pattern: &Pattern, ledger: &Ledger) -> bool {
     refills(ledger, matched(pattern, ledger).0)
 }

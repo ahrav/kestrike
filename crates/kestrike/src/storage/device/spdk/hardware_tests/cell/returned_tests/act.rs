@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use super::*;
-use super::super::owner::{Refused, Storages, open};
+use super::super::owner::{Storages, open};
 use super::super::owner_tests::shape;
 use super::super::replace::{Store, admitted_now, changed, observed_by, succeeded_by};
 use super::super::replace_tests::act::{
@@ -87,7 +87,7 @@ fn returning(base: &Base) -> Exercise {
         workload: "/etc/kestrike/workload.json".into(),
         seed: SEED,
         keys: KEYS,
-        event: Event::Return,
+        event: Event::Plain,
         arm: Arm::Event,
         peer: None,
     }
@@ -119,15 +119,18 @@ fn the_returned_disk_takes_no_driver_and_no_write_and_its_refusal_reads_the_stor
         rig.watch = Some(Box::new(move |control| {
             counted.set(counted.get() + u32::from(control.is_some()));
         }));
-        rig.drawn = Some(VecDeque::from([Err(Refused::new("store"))]));
+        rig.drawn = Some(VecDeque::from([Err(super::super::device::untaken(&said))]));
         let storages = Storages::default();
         let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || Ok(()));
         assert!(tenure.is_none(), "{reach:?}: no tenure answers a key");
         assert_eq!((record.open, record.reason_code.as_str(), record.session), (Opened::Refused, "store", None));
 
         let held = || super::super::binding::shard_held(&setup.lock);
-        let stated = (reached.a.0, Some(reached.a.1.to_owned()));
-        let record = refused(&returning(&base), stated, held, record);
+        let stated = || (reached.a.0, Some(reached.a.1.to_owned()));
+        let unsaid = OpenRecord { reason: None, ..record.clone() };
+        let kept = refused(&returning(&base), stated(), held, unsaid.clone());
+        assert_eq!(kept, unsaid, "{reach:?}: a refusal with no text of the store keeps its code");
+        let record = refused(&returning(&base), stated(), held, record);
         let read = (record.reason_code.as_str(), record.generation, record.session);
         let tenure = session(former.0, former.1);
         assert_eq!(read, ("store-superseded", Some(1), Some(tenure)), "{reach:?}");

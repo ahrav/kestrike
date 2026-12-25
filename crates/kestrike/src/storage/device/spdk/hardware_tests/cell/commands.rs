@@ -3385,10 +3385,11 @@ pub(crate) fn checked<'p, C: Call>(
         }
         let peer = peer(exercise)?;
         let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
-        let pattern = super::returned::patterned(exercise, pattern)?;
-        Ok((pattern, opening, start, clean, peer, last))
+        let (pattern, changed) = super::returned::patterned(exercise, pattern)?;
+        let returned = super::returned::recorded(exercise, last, &opening, changed.as_ref());
+        Ok((pattern, opening, start, clean, peer, last, returned))
     });
-    let (pattern, opening, start, clean, peer, last) = match taken {
+    let (pattern, opening, start, clean, peer, last, returned) = match taken {
         Ok(taken) => taken,
         Err(reason) => return usage(&reason),
     };
@@ -3411,10 +3412,6 @@ pub(crate) fn checked<'p, C: Call>(
         Ok(read) => read,
         Err((2, reason)) => return usage(&reason),
         Err((_, reason)) => return failed(&reason),
-    };
-    let returned = match super::returned::recorded(exercise, &opening, &ledger) {
-        Ok(returned) => returned,
-        Err(reason) => return usage(&reason),
     };
     if let Some(why) = strayed {
         return failed(&why);

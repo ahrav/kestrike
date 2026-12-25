@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::channel::{Call, Replied, Reply};
-use super::commands::{Seen, checked, filled, readied};
+use super::commands::{Seen, checked, filled, readied, unit_env};
 use super::exercise::{Ended, Exercise, end_record, open_record, record_name};
 use super::exercise_tests::base;
 use super::inputs::Base;
@@ -18,7 +18,9 @@ use super::pattern::{Act, Fate, Pattern};
 use super::record::{Binding, IDENTITY, identity};
 use super::replace::{Change, GENERATION, Held, Report, Side, change_record};
 use super::replace_tests::{BOOT, device, listed, open_of, publish, session, started};
-use super::returned::{Former, SUPERSEDED, patterned, readmitted, recorded, refused, ruled};
+use super::returned::{
+    Changed, SUPERSEDED, listed as listed_change, patterned, readmitted, recorded, refused, ruled,
+};
 use super::rules::{Arm, Event, Opening};
 use super::rules_tests::{KEYS, SEED, pattern};
 use super::state;
@@ -267,20 +269,32 @@ impl Cycle {
 }
 
 impl Cycle {
-    fn fill(&self, owner: &mut Owner<'_>) -> i32 {
-        let connect = |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(owner);
-        filled(&self.exercise, connect)
-    }
-
-    fn returning(&self, arm: Arm) -> Exercise {
+    fn judging(&self, event: Event, arm: Arm) -> Exercise {
         Exercise {
-            event: Event::Return,
+            event,
             arm,
             ..self.exercise.clone()
         }
     }
 
-    fn check(&self, arm: Arm, owner: Option<&mut Owner<'_>>) -> (i32, Option<Value>) {
+    fn returning(&self, arm: Arm) -> Exercise {
+        self.judging(Event::Return, arm)
+    }
+
+    fn fill_under(&self, event: Event, owner: &mut Owner<'_>) -> i32 {
+        let connect = |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(owner);
+        filled(&self.judging(event, Arm::Event), connect)
+    }
+
+    fn fill(&self, owner: &mut Owner<'_>) -> i32 {
+        self.fill_under(Event::Replace, owner)
+    }
+
+    fn check_under(
+        &self,
+        (event, arm): (Event, Arm),
+        owner: Option<&mut Owner<'_>>,
+    ) -> (i32, Option<Value>) {
         let answers = owner.is_some();
         let listening = |_: &Path| -> Result<bool, String> { Ok(answers) };
         let connect = |_: &Exercise, _: &Pattern, _: &Opening| {
@@ -292,7 +306,7 @@ impl Cycle {
         };
         let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
         let exit = checked(
-            &self.returning(arm),
+            &self.judging(event, arm),
             &seen,
             (listening, connect),
             &mut clock,
@@ -302,6 +316,10 @@ impl Cycle {
         let out = String::from_utf8(out).unwrap();
         let result = out.lines().find_map(|line| line.strip_prefix("RESULT "));
         (exit, result.map(|line| serde_json::from_str(line).unwrap()))
+    }
+
+    fn check(&self, arm: Arm, owner: Option<&mut Owner<'_>>) -> (i32, Option<Value>) {
+        self.check_under((Event::Return, arm), owner)
     }
 
     fn ledger(&self) -> Ledger {
@@ -319,6 +337,19 @@ impl Cycle {
             let at = session(tenure.0, tenure.1);
             book.append(act.op, act.key, act.version, at).unwrap();
         }
+    }
+
+    fn patterned(&self) {
+        let digest = super::tools::sha256_of(include_bytes!("fixtures/workload.json"));
+        let value = serde_json::json!({
+            "form": super::owner::FORM,
+            "run": self.base().run,
+            "cycle": self.base().cycle,
+            "seed": SEED,
+            "keys": KEYS,
+            "workload_sha256": digest,
+        });
+        publish(&self.held(), "cell-pattern", &format!("{value}\n"));
     }
 }
 
@@ -359,10 +390,12 @@ fn verdict(result: &Option<Value>) -> (bool, &str, Option<&str>) {
     )
 }
 
-fn saved(pattern: &Pattern) -> HashMap<u64, u64> {
+const FAILED: (bool, &str, Option<&str>) = (false, "check:5", None);
+
+fn kept(pattern: &Pattern, base: u64) -> HashMap<u64, u64> {
     let versions = (0..KEYS).filter_map(|key| match pattern.fate(key) {
-        Fate::Once => Some((key, 1)),
-        Fate::Twice => Some((key, 2)),
+        Fate::Once => Some((key, base)),
+        Fate::Twice => Some((key, base + 1)),
         Fate::Invalidated => None,
     });
     versions.collect()
@@ -378,6 +411,14 @@ fn a_second_fill_behind_a_generation_change_writes_a_pattern_above_the_first_und
         let highest = first.lines.iter().map(|line| line.version).max();
         assert_eq!(highest, Some(2), "the first pattern's versions are 1 and 2");
 
+        let (standing, mut plain) = (listed(&cycle.held()), owner(&pattern, (2, 1)));
+        for event in [Event::Plain, Event::Cut, Event::Successor] {
+            let unread = cycle.fill_under(event, &mut plain);
+            assert_eq!(unread, 2, "{event:?} reads no generation record");
+        }
+        assert_eq!(plain.asked, 0);
+        assert_eq!(listed(&cycle.held()), standing);
+
         let mut b = owner(&pattern, (2, 1));
         assert_eq!(cycle.fill(&mut b), 0, "{reach:?}");
         let ledger = cycle.ledger();
@@ -390,14 +431,7 @@ fn a_second_fill_behind_a_generation_change_writes_a_pattern_above_the_first_und
             let above = (act.op, act.key, act.version + 2, session(2, 1));
             assert_eq!(row, above, "versions 3 and 4 under generation 2");
         }
-        for key in 0..KEYS {
-            let held = match pattern.fate(key) {
-                Fate::Once => Some(&3),
-                Fate::Twice => Some(&4),
-                Fate::Invalidated => None,
-            };
-            assert_eq!(b.held.get(&key), held, "key {key} on the successor");
-        }
+        assert_eq!(b.held, kept(&pattern, 3), "{reach:?}");
 
         let (standing, mut again) = (listed(&cycle.held()), owner(&pattern, (2, 1)));
         assert_eq!(
@@ -410,19 +444,31 @@ fn a_second_fill_behind_a_generation_change_writes_a_pattern_above_the_first_und
     }
 }
 
+fn level(reach: Reach) -> Change {
+    let mut change = reach.change();
+    (change.former.generation, change.successor.generation) = (2, 2);
+    change
+}
+
 #[test]
 fn a_second_fill_with_no_generation_record_of_the_cycle_exits_2_and_writes_nothing() {
     let _quiet = super::binding::spawn_quiet();
     let pattern = pattern();
     let unrecorded = |cycle: &Cycle| cycle.unrecorded();
     let elsewhere = |cycle: &Cycle| drop(cycle.recorded_elsewhere());
+    let twice = |cycle: &Cycle| drop(cycle.recorded_twice());
     let another_generation = |cycle: &Cycle| {
         let mut change = cycle.reach.change();
         change.successor.generation = 3;
         cycle.change(&change);
     };
-    let twice = |cycle: &Cycle| drop(cycle.recorded_twice());
-    let plants: [(&str, Plant); 4] = [
+    let unstepped = |cycle: &Cycle| cycle.change(&level(cycle.reach));
+    let attempted = |cycle: &Cycle| {
+        let mut change = cycle.reach.change();
+        change.successor.attempts = 1;
+        cycle.change(&change);
+    };
+    let plants: [(&str, Plant); 6] = [
         ("no generation record", unrecorded),
         ("a record of another cycle", elsewhere),
         ("two generation records", twice),
@@ -430,6 +476,8 @@ fn a_second_fill_with_no_generation_record_of_the_cycle_exits_2_and_writes_nothi
             "a successor generation the open is not under",
             another_generation,
         ),
+        ("a successor generation that is not the next", unstepped),
+        ("a successor side with an attempt", attempted),
     ];
     for (reach, (plant, planted)) in REACHES
         .iter()
@@ -447,13 +495,19 @@ fn a_second_fill_with_no_generation_record_of_the_cycle_exits_2_and_writes_nothi
 #[test]
 fn a_second_fill_behind_a_cut_first_fill_starts_above_the_act_the_former_may_hold_unacknowledged() {
     let _quiet = super::binding::spawn_quiet();
-    for reach in REACHES {
-        let (cycle, pattern) = (Cycle::new(reach), pattern());
-        let acts = pattern.acts();
-        let cut = (acts.iter())
-            .position(|act| act.op == Op::Fill && act.version == 2)
-            .expect("a key filled twice");
-        assert!(acts[..cut].iter().all(|act| act.version == 1));
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let late = (acts.iter())
+        .position(|act| act.op == Op::Fill && act.version == 2)
+        .expect("a key filled twice");
+    assert!(acts[..late].iter().all(|act| act.version == 1));
+    assert_eq!(acts[1].version, 1, "the act behind an early cut");
+    for (reach, (cut, base)) in REACHES
+        .iter()
+        .flat_map(|reach| [(1, 2), (late, 3)].map(|cut| (*reach, cut)))
+    {
+        let cycle = Cycle::new(reach);
+        cycle.patterned();
         cycle.rows(&acts[..cut], (1, 1));
         cycle.succeed();
 
@@ -463,17 +517,17 @@ fn a_second_fill_behind_a_cut_first_fill_starts_above_the_act_the_former_may_hol
         let second = &ledger.lines[cut..];
         assert_eq!(second.len(), acts.len());
         let lowest = second.iter().map(|line| line.version).min();
-        assert_eq!(
-            lowest,
-            Some(3),
-            "above the version 2 fill that was sent last"
-        );
+        assert_eq!(lowest, Some(base), "above the act that was sent last");
         assert!(second.iter().all(|line| line.session == session(2, 1)));
 
         cycle.give_back(&reach.superseded(), Some(Ended::Failed));
         let (exit, result) = cycle.check(Arm::Event, None);
         assert_eq!(exit, 0, "{reach:?}");
-        assert_eq!(verdict(&result), (true, SUPERSEDED, Some("shown")));
+        assert_eq!(
+            verdict(&result),
+            FAILED,
+            "a cut first pattern shows no order"
+        );
     }
 }
 
@@ -497,11 +551,8 @@ fn a_first_pattern_followed_by_refills_or_a_refused_open_takes_no_second_fill() 
     let returned = replaced(reach);
     returned.give_back(&reach.superseded(), None);
     let (standing, mut a) = (listed(&returned.held()), owner(&pattern, (1, 2)));
-    assert_eq!(
-        returned.fill(&mut a),
-        1,
-        "the returned disk's open was refused"
-    );
+    let refused = returned.fill(&mut a);
+    assert_eq!(refused, 1, "the returned disk's open was refused");
     assert_eq!(a.asked, 0);
     assert_eq!(listed(&returned.held()), standing);
 }
@@ -542,16 +593,9 @@ fn the_successor_s_first_fill_is_the_first_pattern_and_its_own_cut_fill_takes_no
 }
 
 #[test]
-fn a_return_refused_by_the_store_passes_with_its_order_shown_behind_the_successor_s_fill() {
+fn a_return_refused_by_the_store_passes_shown_where_both_patterns_stand_whole() {
     let _quiet = super::binding::spawn_quiet();
     for reach in REACHES {
-        let unfilled = replaced(reach);
-        unfilled.give_back(&reach.superseded(), Some(Ended::Failed));
-        let (exit, result) = unfilled.check(Arm::Event, None);
-        assert_eq!(exit, 0, "{reach:?}");
-        let unshown = (true, SUPERSEDED, Some("unshown"));
-        assert_eq!(verdict(&result), unshown, "no line of generation 2");
-
         let cycle = returned(reach);
         let (exit, result) = cycle.check(Arm::Event, None);
         assert_eq!(exit, 0, "{reach:?}");
@@ -567,7 +611,9 @@ fn a_return_refused_by_the_store_passes_with_its_order_shown_behind_the_successo
 fn each_other_open_of_the_former_disk_behind_the_change_reads_check_5() {
     let _quiet = super::binding::spawn_quiet();
     let pattern = pattern();
-    let (none, served) = (HashMap::new(), saved(&pattern));
+    let (none, saved, latest) = (HashMap::new(), kept(&pattern, 1), kept(&pattern, 3));
+    let once = (0..KEYS).find(|&key| pattern.fate(key) == Fate::Once);
+    let hit: HashMap<u64, u64> = once.map(|key| (key, latest[&key])).into_iter().collect();
     type Row<'r> = (
         &'r str,
         OpenRecord,
@@ -576,8 +622,9 @@ fn each_other_open_of_the_former_disk_behind_the_change_reads_check_5() {
     );
     for reach in REACHES {
         let later = (1, reach.former().1 + 1);
-        let earlier = (1, reach.former().1 - 1);
-        let rows: [Row<'_>; 9] = [
+        let earlier = Some((1, reach.former().1 - 1)).filter(|tenure| tenure.1 > 0);
+        let warm = open_of(Opened::Warm, Some(later));
+        let rows: [Row<'_>; 10] = [
             (
                 "cold under a store set back",
                 cold(later),
@@ -590,12 +637,7 @@ fn each_other_open_of_the_former_disk_behind_the_change_reads_check_5() {
                 Some((2, 2)),
                 &none,
             ),
-            (
-                "warm with its saved state",
-                open_of(Opened::Warm, Some(later)),
-                Some(later),
-                &served,
-            ),
+            ("warm with its saved state", warm, Some(later), &saved),
             (
                 "a store that gave no session",
                 refusal("store", None),
@@ -615,22 +657,28 @@ fn each_other_open_of_the_former_disk_behind_the_change_reads_check_5() {
                 &none,
             ),
             (
-                "a later tenure than the record's former",
+                "a stale session",
+                refusal("StaleSession", Some((1, 1))),
+                None,
+                &none,
+            ),
+            (
+                "a later tenure than the record's",
                 refusal(SUPERSEDED, Some(later)),
                 None,
                 &none,
             ),
             (
-                "an earlier tenure than the record's former",
-                refusal(SUPERSEDED, Some(earlier).filter(|tenure| tenure.1 > 0)),
+                "an earlier tenure than the record's",
+                refusal(SUPERSEDED, earlier),
                 None,
                 &none,
             ),
             (
-                "a hit beside the store's refusal",
+                "a hit at the successor's version",
                 reach.superseded(),
                 Some(reach.former()),
-                &served,
+                &hit,
             ),
         ];
         for (row, open, answering, held) in rows {
@@ -643,8 +691,7 @@ fn each_other_open_of_the_former_disk_behind_the_change_reads_check_5() {
             });
             let (exit, result) = cycle.check(Arm::Event, owner.as_mut());
             assert_eq!(exit, 0, "{row}, {reach:?}");
-            let failed = (false, "check:5", None);
-            assert_eq!(verdict(&result), failed, "{row}, {reach:?}");
+            assert_eq!(verdict(&result), FAILED, "{row}, {reach:?}");
         }
     }
 }
@@ -652,55 +699,80 @@ fn each_other_open_of_the_former_disk_behind_the_change_reads_check_5() {
 #[test]
 fn a_store_s_refusal_that_the_records_of_the_cycle_do_not_hold_reads_check_5() {
     let _quiet = super::binding::spawn_quiet();
-    let (pattern, failed) = (pattern(), (false, "check:5", None));
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let second = pattern.clone().starting_at(3).unwrap().acts();
+    let checked = |cycle: &Cycle, row: &str| {
+        let (exit, result) = cycle.check(Arm::Event, None);
+        assert_eq!(exit, 0, "{row}, {:?}", cycle.reach);
+        assert_eq!(verdict(&result), FAILED, "{row}, {:?}", cycle.reach);
+    };
     for reach in REACHES {
+        let given = reach.superseded();
         let unchanged = Cycle::new(reach);
         assert_eq!(unchanged.fill(&mut owner(&pattern, (1, 1))), 0);
         unchanged.end(1, Ended::Clean);
         let claimed = refusal(SUPERSEDED, Some((1, 1)));
         unchanged.start(2, &claimed, Some(Ended::Failed));
-        let (exit, result) = unchanged.check(Arm::Event, None);
-        assert_eq!(exit, 0, "{reach:?}");
-        assert_eq!(verdict(&result), failed, "no generation record");
+        checked(&unchanged, "no generation record");
 
         let successor = returned(reach);
         successor.identify(reach.b.0);
-        let (exit, result) = successor.check(Arm::Event, None);
-        assert_eq!(exit, 0, "{reach:?}");
-        assert_eq!(verdict(&result), failed, "the identity names the successor");
+        checked(&successor, "the identity names the successor");
 
-        let later = Cycle::new(reach);
-        let above = (1, reach.former().1 + 1);
-        later.rows(&pattern.acts(), above);
-        later.succeed();
-        assert_eq!(later.fill(&mut owner(&pattern, (2, 1))), 0);
-        later.give_back(&reach.superseded(), Some(Ended::Failed));
-        let (exit, result) = later.check(Arm::Event, None);
-        assert_eq!(exit, 0, "{reach:?}");
-        let unheld = "a first-pattern row above the former tenure's session";
-        assert_eq!(verdict(&result), failed, "{unheld}");
+        let unfilled = replaced(reach);
+        unfilled.give_back(&given, Some(Ended::Failed));
+        checked(&unfilled, "no row of the successor");
 
-        let earlier = Cycle::new(reach);
-        assert_eq!(earlier.fill(&mut owner(&pattern, (1, 1))), 0);
+        let cut = replaced(reach);
+        cut.rows(&second[..second.len() - 1], (2, 1));
+        cut.give_back(&given, Some(Ended::Failed));
+        checked(&cut, "a cut second pattern");
+
+        let restarted = replaced(reach);
+        restarted.rows(&second, (2, 2));
+        restarted.give_back(&given, Some(Ended::Failed));
+        checked(
+            &restarted,
+            "second rows under another session than the successor's open",
+        );
+
+        let other = Cycle::new(reach);
+        other.patterned();
+        other.rows(&acts, (1, reach.former().1 + 1));
+        other.succeed();
+        assert_eq!(other.fill(&mut owner(&pattern, (2, 1))), 0);
+        other.give_back(&given, Some(Ended::Failed));
+        checked(
+            &other,
+            "first rows under another session than the former's open",
+        );
+
+        let skipped = Cycle::new(reach);
+        assert_eq!(skipped.fill(&mut owner(&pattern, (1, 1))), 0);
         let mut change = reach.change();
-        (change.former.generation, change.successor.generation) = (2, 3);
-        earlier.succeed_under(&change);
-        assert_eq!(earlier.fill(&mut owner(&pattern, (3, 1))), 0);
-        let claimed = refusal(SUPERSEDED, Some((2, change.former.attempts)));
-        earlier.give_back(&claimed, Some(Ended::Failed));
-        let (exit, result) = earlier.check(Arm::Event, None);
-        assert_eq!(exit, 0, "{reach:?}");
-        let unheld = "a first-pattern row under an earlier generation than the former's";
-        assert_eq!(verdict(&result), failed, "{unheld}");
+        change.successor.generation = 3;
+        skipped.succeed_under(&change);
+        skipped.rows(&second, (3, 1));
+        skipped.give_back(&given, Some(Ended::Failed));
+        checked(&skipped, "a successor generation that is not the next");
+
+        let hidden = refilled(reach);
+        let again = reach.recorded() + 2;
+        hidden.give_back(&cold((1, reach.former().1 + 1)), Some(Ended::Clean));
+        hidden.start(again, &given, Some(Ended::Failed));
+        checked(
+            &hidden,
+            "an accepted open of the former disk ahead of the refusal",
+        );
     }
 }
 
 #[test]
-fn a_stale_session_return_reads_unshown_with_no_generation_change_and_beside_one() {
+fn a_stale_session_return_keeps_its_reading_with_no_change_and_fails_beside_one() {
     let _quiet = super::binding::spawn_quiet();
     let pattern = pattern();
     let stale = refusal("StaleSession", Some((1, 1)));
-    let unshown = (true, "StaleSession", Some("unshown"));
     for reach in REACHES {
         let unchanged = Cycle::new(reach);
         assert_eq!(unchanged.fill(&mut owner(&pattern, (1, 1))), 0);
@@ -708,6 +780,7 @@ fn a_stale_session_return_reads_unshown_with_no_generation_change_and_beside_one
         unchanged.start(2, &stale, Some(Ended::Failed));
         let (exit, result) = unchanged.check(Arm::Event, None);
         assert_eq!(exit, 0, "{reach:?}");
+        let unshown = (true, "StaleSession", Some("unshown"));
         assert_eq!(verdict(&result), unshown, "no generation change");
 
         let cycle = refilled(reach);
@@ -719,7 +792,7 @@ fn a_stale_session_return_reads_unshown_with_no_generation_change_and_beside_one
         );
         let (exit, result) = cycle.check(Arm::Event, None);
         assert_eq!(exit, 0, "{reach:?}");
-        assert_eq!(verdict(&result), unshown, "a session of another store");
+        assert_eq!(verdict(&result), FAILED, "a session of another store");
     }
 }
 
@@ -733,10 +806,44 @@ fn a_second_pattern_at_or_below_a_version_of_the_first_is_a_ledger_check_refuses
         cycle.give_back(&reach.superseded(), Some(Ended::Failed));
         let refused = patterned(&cycle.returning(Arm::Event), pattern.clone());
         let low = "the ledger: the second pattern starts at version 2, at or below version 2 of the first";
-        assert_eq!(refused, Err(low.to_owned()));
+        assert_eq!(refused.map(drop), Err(low.to_owned()));
         for arm in [Arm::Event, Arm::Control] {
             assert_eq!(cycle.check(arm, None), (2, None), "{arm:?}, {reach:?}");
         }
+    }
+}
+
+#[test]
+fn a_check_or_a_fill_of_another_event_reads_no_generation_record_and_refills_are_no_pattern() {
+    let _quiet = super::binding::spawn_quiet();
+    let pattern = pattern();
+    for reach in REACHES {
+        let stray = Cycle::new(reach);
+        assert_eq!(stray.fill(&mut owner(&pattern, (1, 1))), 0);
+        drop(stray.recorded_elsewhere());
+        let mut a = Owner {
+            held: kept(&pattern, 1),
+            ..owner(&pattern, (1, 1))
+        };
+        let (exit, result) = stray.check_under((Event::Plain, Arm::Event), Some(&mut a));
+        assert_eq!(exit, 0, "a plain check beside a stray record, {reach:?}");
+        assert_eq!(verdict(&result), (true, "Open", None));
+        let refused = stray.check_under((Event::Return, Arm::Event), Some(&mut a));
+        assert_eq!(refused, (2, None), "a return reads the record, {reach:?}");
+
+        let cycle = replaced(reach);
+        let mut b = owner(&pattern, (2, 1));
+        for check in ["the first check refills", "the second reads its refills"] {
+            let (exit, result) = cycle.check_under((Event::Replace, Arm::Event), Some(&mut b));
+            assert_eq!(exit, 0, "{check}, {reach:?}");
+            assert_eq!(verdict(&result), (true, "Open", None), "{check}, {reach:?}");
+        }
+        assert_eq!(b.held, kept(&pattern, 1), "the refilled keys, {reach:?}");
+        let refilled = cycle.ledger().lines.len();
+        assert!(
+            refilled > pattern.acts().len(),
+            "refill rows stand behind the pattern"
+        );
     }
 }
 
@@ -762,12 +869,19 @@ fn another() -> Result<(), Unclaimed> {
     Err(Unclaimed::Refused(ANOTHER.to_owned()))
 }
 
+fn sized(cycle: &Cycle, serial: &str) -> Device {
+    Device {
+        size: cycle.base().bytes + 4096,
+        ..device(cycle.base(), serial)
+    }
+}
+
 #[test]
 fn the_former_disk_under_return_takes_the_identity_record_and_no_other_entry_changes() {
     let _quiet = super::binding::spawn_quiet();
     for reach in REACHES {
         let cycle = stopped(reach);
-        let a = device(cycle.base(), reach.a.0);
+        let a = sized(&cycle, reach.a.0);
         let standing = listed(&cycle.held());
         assert_eq!(admitted(&cycle, reach.a.0), another(), "{reach:?}");
 
@@ -788,15 +902,12 @@ fn the_former_disk_under_return_takes_the_identity_record_and_no_other_entry_cha
 }
 
 #[test]
-fn any_other_disk_event_or_directory_leaves_the_identity_record_and_start_refuses_as_it_did() {
+fn any_other_disk_event_size_or_directory_leaves_the_identity_record_as_it_stands() {
     let _quiet = super::binding::spawn_quiet();
     for reach in REACHES {
         let cycle = stopped(reach);
-        let (a, b) = (
-            device(cycle.base(), reach.a.0),
-            device(cycle.base(), reach.b.0),
-        );
-        let third = device(cycle.base(), THIRD);
+        let (a, b) = (sized(&cycle, reach.a.0), sized(&cycle, reach.b.0));
+        let third = sized(&cycle, THIRD);
         let standing = listed(&cycle.held());
         let untouched = |event: Event, device: &Device, row: &str| {
             let passed = (Ok(device.clone()), None);
@@ -808,6 +919,15 @@ fn any_other_disk_event_or_directory_leaves_the_identity_record_and_start_refuse
         for event in [Event::Plain, Event::Replace, Event::Successor, Event::Cut] {
             untouched(event, &a, "another event");
         }
+        let short = Device {
+            size: cycle.base().bytes + 4095,
+            ..a.clone()
+        };
+        untouched(
+            Event::Return,
+            &short,
+            "a former disk below the cycle's bytes",
+        );
         assert_eq!(admitted(&cycle, reach.a.0), another(), "{reach:?}");
         untouched(Event::Return, &b, "the successor itself");
         assert_eq!(admitted(&cycle, reach.b.0), Ok(()), "{reach:?}");
@@ -820,7 +940,7 @@ fn any_other_disk_event_or_directory_leaves_the_identity_record_and_start_refuse
         let unchanged = stopped(reach);
         unchanged.unrecorded();
         let standing = listed(&unchanged.held());
-        let a = device(unchanged.base(), reach.a.0);
+        let a = sized(&unchanged, reach.a.0);
         assert_eq!(presented(&unchanged, Event::Return, &a), (Ok(a), None));
         assert_eq!(listed(&unchanged.held()), standing, "no generation record");
         assert_eq!(admitted(&unchanged, reach.a.0), another(), "{reach:?}");
@@ -829,6 +949,7 @@ fn any_other_disk_event_or_directory_leaves_the_identity_record_and_start_refuse
 
 #[test]
 fn a_return_start_exits_2_with_nothing_written_where_its_directory_does_not_admit_the_bind() {
+    let recorded = super::binding_tests::Bound::on("nvme").recorded.clone();
     let _quiet = super::binding::spawn_quiet();
     let staged = |cycle: &Cycle| {
         let name = format!("{IDENTITY}.tmp");
@@ -840,25 +961,34 @@ fn a_return_start_exits_2_with_nothing_written_where_its_directory_does_not_admi
         "a driver's stop was unproven in this boot: reboot the host before the next bind".to_owned()
     };
     let elsewhere = |cycle: &Cycle| cycle.recorded_elsewhere();
+    let twice = |cycle: &Cycle| cycle.recorded_twice();
+    let unstepped = |cycle: &Cycle| {
+        let mut change = cycle.reach.change();
+        change.successor.generation = 3;
+        cycle.change(&change);
+        "the generation record's successor is not the generation behind its former".to_owned()
+    };
     let bound = |_: &Cycle| {
         "a mappings record stands, so the successor's device was not released".to_owned()
     };
-    let twice = |cycle: &Cycle| cycle.recorded_twice();
-    let plants: [(Refusing, Binding); 5] = [
-        (staged, Binding::Bind),
-        (bound, Binding::RemoveThenBind),
-        (marked, Binding::Bind),
-        (elsewhere, Binding::Bind),
-        (twice, Binding::Bind),
+    let plants: [(Refusing, Binding, bool); 7] = [
+        (staged, Binding::Bind, false),
+        (bound, Binding::RemoveThenBind, false),
+        (bound, Binding::Bind, true),
+        (marked, Binding::Bind, false),
+        (elsewhere, Binding::Bind, false),
+        (twice, Binding::Bind, false),
+        (unstepped, Binding::Bind, false),
     ];
-    for (reach, (planted, step)) in
+    for (reach, (planted, step, held)) in
         (REACHES.iter()).flat_map(|reach| plants.iter().map(move |plant| (*reach, plant)))
     {
         let cycle = stopped(reach);
         let why = planted(&cycle);
         let a = Device {
             step: *step,
-            ..device(cycle.base(), reach.a.0)
+            bound: held.then(|| recorded.clone()),
+            ..sized(&cycle, reach.a.0)
         };
         let standing = listed(&cycle.held());
         let (answered, cut) = presented(&cycle, Event::Return, &a);
@@ -881,178 +1011,205 @@ fn stored(generation: u64, attempts: u32, active: &str) -> Held {
     }
 }
 
+fn said(active: &str, stated: &str) -> String {
+    format!(
+        "soak store: shard 1 names {active}, not {stated}; restore the soak store that last attached this volume, or bind a replacement volume into a new state directory"
+    )
+}
+
+fn stated(reason: Option<String>) -> OpenRecord {
+    OpenRecord {
+        reason,
+        ..refusal("store", None)
+    }
+}
+
 #[test]
-fn the_store_s_refusal_reads_superseded_with_the_last_tenure_of_the_former_generation() {
+fn the_store_s_own_refusal_reads_superseded_with_the_last_tenure_of_the_former_generation() {
     let _quiet = super::binding::spawn_quiet();
     let sessions = [4_294_967_300, 4_294_967_298];
     for (reach, session) in REACHES.into_iter().zip(sessions) {
         let cycle = returned(reach);
-        let exercise = cycle.returning(Arm::Event);
-        let unsessioned = refusal("store", None);
+        let starter = cycle.returning(Arm::Event);
         let (a, b) = (reach.a, reach.b);
         let named = || (a.0, Some(a.1.to_owned()));
         let successor = || Ok(stored(2, 1, b.1));
-        let record = refused(&exercise, named(), successor, unsessioned.clone());
+        let own = stated(Some(said(b.1, a.1)));
+
+        let starter_s = |name: &str| match name {
+            "KESTRIKE_CELL_EVENT" => Some("return".into()),
+            "KESTRIKE_CELL_RUN" => Some(starter.base.run.clone().into()),
+            "KESTRIKE_CELL_CYCLE" => Some(starter.base.cycle.to_string().into()),
+            "KESTRIKE_CELL_DEVICE" => Some(starter.base.device.clone().into()),
+            "KESTRIKE_CELL_BYTES" => Some(starter.base.bytes.to_string().into()),
+            "KESTRIKE_CELL_STATE" => Some(starter.base.state.clone().into()),
+            "KESTRIKE_CELL_LIMIT_S" => Some("160".into()),
+            "KESTRIKE_CELL_WC_MANIFEST" => Some(starter.base.wc_manifest.clone().into()),
+            "KESTRIKE_CELL_WORKLOAD" => Some(starter.workload.clone().into()),
+            "KESTRIKE_CELL_SEED" => Some(SEED.to_string().into()),
+            "KESTRIKE_CELL_KEYS" => Some(KEYS.to_string().into()),
+            _ => None,
+        };
+        let handed: HashMap<String, String> = unit_env(&starter_s, 4, "").into_iter().collect();
+        let unit = |name: &str| handed.get(name).map(std::ffi::OsString::from);
+        let exercise = Exercise::read(&unit).expect("the owner's variables");
+        assert_eq!(exercise.event, Event::Plain, "start withholds its event");
+        let exercise = Exercise {
+            base: starter.base.clone(),
+            ..exercise
+        };
+
+        let record = refused(&exercise, named(), successor, own.clone());
         let superseded = OpenRecord {
             reason_code: "store-superseded".to_owned(),
             generation: Some(1),
             session: Some(session),
-            ..unsessioned.clone()
+            ..own.clone()
         };
         assert_eq!(record, superseded, "{reach:?}");
         let line = open_record(cycle.base(), reach.recorded() + 1, &record);
-        let open = Opening::parse(&line).expect("an open record of the form");
-        let tenured = recorded(&exercise, &open, &cycle.ledger());
-        assert_eq!(tenured, Ok(Some(Former::Tenured)));
+        assert!(
+            Opening::parse(&line).is_some(),
+            "an open record of the form"
+        );
 
         type Read<'r> = &'r dyn Fn() -> Result<Held, String>;
         let unread: Read<'_> = &|| Err("soak store: shard 1 does not decode".to_owned());
-        let set_back: Read<'_> = &|| Ok(stored(1, 3, a.1));
         let renamed: Read<'_> = &|| Ok(stored(2, 1, a.1));
         let later: Read<'_> = &|| Ok(stored(3, 0, b.1));
         let named_b: Read<'_> = &|| Ok(stored(2, 1, b.1));
-        let unasked: Read<'_> = &|| panic!("the store is read for a return's `store` alone");
-        let own = Some(a.1.to_owned());
-        let other = refusal("OtherDevice", Some((1, 1)));
-        type Row<'r> = (
-            &'r str,
-            Event,
-            (&'r str, Option<String>),
-            Read<'r>,
-            &'r OpenRecord,
-        );
-        let rows: [Row<'_>; 9] = [
+        let unasked: Read<'_> = &|| panic!("the store is read behind its own refusal alone");
+        let volume = Some(a.1.to_owned());
+        let marked = stated(Some(super::owner::MARKED.to_owned()));
+        let third = stated(Some(said(b.1, "vol-0c")));
+        let sessioned = OpenRecord {
+            session: Some(session),
+            generation: Some(1),
+            ..own.clone()
+        };
+        let shaped = OpenRecord {
+            reason_code: "shape".to_owned(),
+            ..own.clone()
+        };
+        type Row<'r> = (&'r str, (&'r str, Option<String>), Read<'r>, &'r OpenRecord);
+        let rows: [Row<'_>; 11] = [
             (
-                "an unread shard record",
-                Event::Return,
-                (a.0, own.clone()),
-                unread,
-                &unsessioned,
-            ),
-            (
-                "a store set back",
-                Event::Return,
-                (a.0, own.clone()),
-                set_back,
-                &unsessioned,
-            ),
-            (
-                "this disk's own volume",
-                Event::Return,
-                (a.0, own.clone()),
-                renamed,
-                &unsessioned,
-            ),
-            (
-                "another generation",
-                Event::Return,
-                (a.0, own.clone()),
-                later,
-                &unsessioned,
-            ),
-            (
-                "the successor's disk",
-                Event::Return,
-                (b.0, own.clone()),
-                named_b,
-                &unsessioned,
-            ),
-            (
-                "a kind with no stated volume",
-                Event::Return,
-                (a.0, None),
-                named_b,
-                &unsessioned,
-            ),
-            (
-                "a start with no event",
-                Event::Plain,
-                (a.0, own.clone()),
+                "a refusal with no text of the store",
+                (a.0, volume.clone()),
                 unasked,
-                &unsessioned,
+                &stated(None),
+            ),
+            ("a retirement mark", (a.0, volume.clone()), unasked, &marked),
+            ("a third cache name", (a.0, volume.clone()), unasked, &third),
+            ("a kind with no stated volume", (a.0, None), unasked, &own),
+            ("the successor's disk", (b.0, volume.clone()), unasked, &own),
+            (
+                "a store refusal under a session",
+                (a.0, volume.clone()),
+                unasked,
+                &sessioned,
             ),
             (
-                "a refusal under a session",
-                Event::Return,
-                (a.0, own.clone()),
+                "another code with no session",
+                (a.0, volume.clone()),
                 unasked,
-                &other,
+                &shaped,
             ),
             (
                 "an accepted open",
-                Event::Return,
-                (a.0, own.clone()),
+                (a.0, volume.clone()),
                 unasked,
                 &cold((1, 3)),
             ),
+            (
+                "an unread shard record",
+                (a.0, volume.clone()),
+                unread,
+                &own,
+            ),
+            (
+                "another volume than the text's",
+                (a.0, volume.clone()),
+                renamed,
+                &own,
+            ),
+            ("another generation", (a.0, volume.clone()), later, &own),
         ];
-        for (row, event, named, held, record) in rows {
-            let exercise = Exercise {
-                event,
-                ..exercise.clone()
-            };
+        for (row, named, held, record) in rows {
             let kept = refused(&exercise, named, held, record.clone());
             assert_eq!(kept, *record, "{row}, {reach:?}");
         }
+        assert_eq!(
+            refused(&exercise, named(), named_b, own.clone()),
+            superseded
+        );
 
         let mut unactivated = reach.change();
         unactivated.former.attempts = 0;
         cycle.change(&unactivated);
-        let kept = refused(&exercise, named(), successor, unsessioned.clone());
-        assert_eq!(kept, unsessioned, "a former tenure of no activated session");
-        let mut level = reach.change();
-        level.former.generation = 2;
-        cycle.change(&level);
-        let kept = refused(&exercise, named(), successor, unsessioned.clone());
-        assert_eq!(
-            kept, unsessioned,
-            "a successor generation that is no later one"
-        );
+        let kept = refused(&exercise, named(), successor, own.clone());
+        assert_eq!(kept, own, "a former tenure of no activated session");
+        cycle.change(&level(reach));
+        let kept = refused(&exercise, named(), successor, own.clone());
+        assert_eq!(kept, own, "a successor generation that is not the next");
         cycle.unrecorded();
-        let kept = refused(&exercise, named(), successor, unsessioned.clone());
-        assert_eq!(kept, unsessioned, "no generation record");
+        let kept = refused(&exercise, named(), unasked, own.clone());
+        assert_eq!(kept, own, "no generation record");
     }
 }
 
 #[test]
-fn a_return_s_check_reads_the_generation_record_in_both_arms_and_rules_in_the_event_arm() {
+fn a_generation_record_that_left_its_listing_is_refused_and_a_return_s_ruling_asks_for_shown() {
     let _quiet = super::binding::spawn_quiet();
-    for reach in REACHES {
-        let cycle = returned(reach);
-        let line = open_record(cycle.base(), reach.recorded() + 1, &reach.superseded());
-        let open = Opening::parse(&line).unwrap();
-        let ledger = cycle.ledger();
-        let control = recorded(&cycle.returning(Arm::Control), &open, &ledger);
-        assert_eq!(control, Ok(None));
-        for event in [Event::Plain, Event::Replace, Event::Successor, Event::Cut] {
-            let other = Exercise {
-                event,
-                ..cycle.returning(Arm::Event)
-            };
-            assert_eq!(recorded(&other, &open, &ledger), Ok(None), "{event:?}");
-        }
-        let unread = cycle.recorded_elsewhere();
-        for arm in [Arm::Event, Arm::Control] {
-            let refused = recorded(&cycle.returning(arm), &open, &ledger);
-            assert_eq!(refused, Err(unread.clone()), "{arm:?}");
-            assert_eq!(cycle.check(arm, None), (2, None), "{arm:?}, {reach:?}");
-        }
+    let cycle = returned(REACHES[0]);
+    let (dir, base) = (cycle.held(), cycle.base());
+    let standing = listed_change(&dir, base, &[3])
+        .unwrap()
+        .expect("the record");
+    assert_eq!(standing.change, REACHES[0].change());
+    assert_eq!(listed_change(&dir, base, &[]), Ok(None::<Changed>));
+    let gone = "cell-generation.7 stood in the listing and stands no longer";
+    assert_eq!(listed_change(&dir, base, &[7]), Err(gone.to_owned()));
+
+    let open = Opening::parse(&open_record(base, 4, &REACHES[0].superseded())).unwrap();
+    let ruling = |event: Event, arm: Arm| {
+        let (_, changed) = patterned(&cycle.judging(event, arm), pattern()).unwrap();
+        recorded(&cycle.judging(event, arm), 4, &open, changed.as_ref())
+    };
+    assert_eq!(ruling(Event::Return, Arm::Event), Some(true));
+    assert_eq!(ruling(Event::Return, Arm::Control), None);
+    for event in [Event::Plain, Event::Replace, Event::Successor, Event::Cut] {
+        assert_eq!(ruling(event, Arm::Event), None, "{event:?}");
     }
 
-    let passed = serde_json::json!({"ok": true, "reason_code": "StaleSession", "order": "shown"});
+    let shown = serde_json::json!({"ok": true, "reason_code": SUPERSEDED, "order": "shown"});
+    let unshown = serde_json::json!({"ok": true, "reason_code": SUPERSEDED, "order": "unshown"});
     let failed = serde_json::json!({"ok": false, "reason_code": "check:1"});
     let five = serde_json::json!({"ok": false, "reason_code": "check:5"});
-    let unshown =
-        serde_json::json!({"ok": true, "reason_code": "StaleSession", "order": "unshown"});
-    for unruled in [None, Some(Former::Unchanged)] {
-        assert_eq!(ruled(passed.clone(), unruled), passed);
-        assert_eq!(ruled(failed.clone(), unruled), failed);
+    for result in [&shown, &unshown, &failed] {
+        assert_eq!(ruled(result.clone(), None), *result);
+        assert_eq!(ruled(result.clone(), Some(false)), five);
     }
-    assert_eq!(ruled(passed.clone(), Some(Former::Changed)), unshown);
-    assert_eq!(ruled(passed.clone(), Some(Former::Tenured)), passed);
-    assert_eq!(ruled(passed.clone(), Some(Former::Untenured)), five);
-    for former in [Former::Changed, Former::Tenured, Former::Untenured] {
-        assert_eq!(ruled(failed.clone(), Some(former)), five, "{former:?}");
-    }
+    assert_eq!(ruled(shown.clone(), Some(true)), shown);
+    assert_eq!(ruled(unshown, Some(true)), five);
+    assert_eq!(ruled(failed, Some(true)), five);
 }
+
+#[test]
+fn the_owner_s_tenure_hands_its_open_record_to_the_refusal_s_reading_ahead_of_its_row() {
+    let source: String = include_str!("commands.rs").split_whitespace().collect();
+    let hook = concat!(
+        "let(record,tenure)=open(&mutrig,dir,shape,&storages,&mut||Ok(()));",
+        "#[cfg(test)]letrecord={",
+        "letheld=||super::binding::shard_held(&lock.0);",
+        "super::returned::refused(exercise,(serial,binder.stated_volume()),held,record)};",
+        "reported(&mutrig.started);",
+        "letrow=record.row(warm_reads_peak(&record,tenure.as_ref()));",
+    );
+    assert_eq!(source.matches(hook).count(), 1);
+    let take = "lettaken=queued.take(lock).map_err(|error|untaken(&error))?;";
+    let device: String = include_str!("device.rs").split_whitespace().collect();
+    assert_eq!(device.matches(take).count(), 1);
+}
+
 mod act;

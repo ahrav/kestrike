@@ -92,21 +92,25 @@ cell-generation.<ordinal> under its own ordinal with report harness, observed fa
 replaces the identity record with the device's; a failure of either write is exit 1. Where that start ends
 between the step and the identity record's replacement, each later start on the new device exits 2 and the
 store refuses the former device's owner.
-Behind a generation change, fill writes the cycle's second pattern once: where cell-generation.<ordinal>
-stands, the last start's open is accepted under its successor generation, and the ledger holds a prefix of the
-first pattern's acts, all under earlier generations. The second pattern starts one version above the highest
-among those rows and the first pattern's next act, and its rows go to the same ledger under the open's
-session. Every other ledger that holds an act is exit 2, a ledger that a check refilled among them. check
-reads a ledger of both as the first pattern's written acts followed by the second pattern, whose first
-version is that of the first row under the successor generation, and exits 2 where that version stands at or
-below a version of the first pattern.
+Behind a generation change, a fill whose event is replace or return writes the cycle's second pattern once:
+where cell-generation.<ordinal> stands with a successor generation one above its former's and no successor
+attempt, the last start's open is accepted under that successor generation, and the ledger holds a prefix of
+the first pattern's acts, all under earlier generations. The second pattern starts one version above the
+highest among those rows and the first pattern's next act, and its rows go to the same ledger under the open's
+session. Every other ledger that holds an act is exit 2, a ledger that a check refilled among them. A check
+whose event is replace or return reads a ledger of both as the first pattern's written acts followed by the
+second pattern, whose first version is that of the first row behind them, and exits 2 where that version
+stands at or below a version of the first pattern; rows that refill the first pattern are no second pattern.
+Such a fill and such a check exit 2 where cell-generation.<ordinal> stands and is refused or two such records
+stand. A fill and a check of another event read no generation record.
 Under the event return, a start in the test build takes the former disk of the cycle's generation change
 again: where the identity record is of this run, cycle and size and names another serial than the device's,
-and the cycle's one cell-generation record names the device's serial former and the identity record's serial
-successor. Ahead of its bind, under both locks, that start exits 2, changing no record's bytes, where the
-generation record is refused, an entry stands at the identity record's staging name, or a mappings record or
-a custody mark of this boot stands. It then replaces the identity record with the device's and goes on as
-any start; a failed replacement is exit 1. It writes no generation record and no record of the store:
+the cycle's one cell-generation record names the device's serial former and the identity record's serial
+successor, and the device holds KESTRIKE_CELL_BYTES and 4096 more. Ahead of its bind, under both locks, that
+start exits 2, changing no record's bytes, where the generation record is refused or its successor generation
+is not one above its former's, an entry stands at the identity record's staging name, or a mappings record or
+a custody mark of this boot stands. It then replaces the identity record with the device's and goes on as any
+start; a failed replacement is exit 1. It writes no generation record and no record of the store:
 cell-generation.<ordinal> keeps naming the former disk and its successor, the identity record names the
 former disk from then on, and a later start on the successor in that directory is refused.
 Under another event and in the measure binary, start refuses a device of another serial as a state directory
@@ -157,22 +161,29 @@ with nothing outside the directory, and the next start opens where the copy's re
 meets no refusal that marks the return, and a cold open is held to the roots on the medium as a new store's
 is. A takeover, a flip and a foreign holder need a writer of the store or of the device's reservation
 that a gated cell has not got.
-Behind a generation change the store refuses the former disk's open ahead of a session and of the attach: its
+Behind a generation change the store refuses the former disk's draw ahead of a session and of the attach: its
 shard record names the successor's volume active, and the owner's stream carries the store's text,
-`soak store: shard <n> names <volume>, not <volume>`. The fixture owner in the test build, under the event
-return, records that refusal as store-superseded with the generation g and the session g * 2^32 + 2 * attempts
-that cell-generation.<ordinal> states for its former side, the last tenure of generation g, where that record
-names the owner's disk former and the store's shard record reads whole, stands at that record's successor
-generation above g and names another active volume than the kind's stated one. Every other refused draw
-reads store with no session, as where the shard record or the watermark does not read or the record names the
-disk's own volume. Rule 5 takes store-superseded as the fixture owner's second code of a return, and the
-event arm holds it to cell-generation.<ordinal>: that record stands, the identity record names its former
-serial, the open record's generation and session are its former side's, and each ledger row under an earlier
-generation than its successor's stands under generation g at or below that session; else RESULT reads
-check:5. Where a generation record stands, the event arm reads check:5 for every rule that fails, an accepted
-open of the former disk and a hit beside its refusal among them, and order unshown beside a pass under
-StaleSession, whose session another store gave. A check of a return exits 2, in both arms, where
-cell-generation.<ordinal> stands and is refused.
+`soak store: shard <n> names <volume>, not <volume>`. The fixture owner in the test build records that refusal
+as store-superseded, whatever event its start named, where the refused draw's own text names the kind's stated
+volume as the one it refused, cell-generation.<ordinal> names the owner's disk former with a successor
+generation one above and no successor attempt, and the store's shard record reads whole at that successor
+generation with the active volume the text names. The record states the generation g and the session
+g * 2^32 + 2 * attempts of the generation record's former side, the last tenure of generation g: on a disk
+with a serial of its own that is the successor's blank first open under the former's name, and on a network
+volume the former's own. Every other refused draw reads store with no session: a retirement mark, a later
+draw, a shard record or a watermark that does not read and a text that names another volume among them.
+Rule 5 takes store-superseded as the fixture owner's second code of a return. Behind a generation change the
+event arm of a check of a return passes one history alone: the judged open reads store-superseded with that
+generation and session, the identity record names the generation record's former serial, each start behind
+the record's own ordinal left a refused open, the first pattern stands whole in the ledger under the session
+of the last accepted open ahead of that ordinal, at generation g, and the second pattern stands whole behind
+it under the session of that ordinal's accepted open, at the successor generation. RESULT then reads order
+shown. Every other check of a return behind a generation change reads check:5, whatever rule fails: an accepted
+open of the former disk, a hit beside its refusal and a pass under StaleSession among them. A store-superseded
+open with no generation record reads check:5 as well. On a disk that holds a label, a store that lost its
+records answers OtherDevice ahead of any session, so StaleSession is no code of a return there. The premise of
+these readings: the cell runs one command at a time in a state directory of root's alone, so no other hand
+changes the store or a record between two reads of one command.
 The control arm drops the event's rule and keeps the event's inputs. A control pass of a successor shows
 rules 1 to 3 over the successor's own answers. Rule 1 holds a hit to the successor's last fill of the key, or to
 the former's last fill where the successor has none, and it credits the former's fills only where the former's
