@@ -1109,10 +1109,11 @@ mod runs {
     /// READ-FAULT: each tick names each source whose reads failed in it on one line of standard error, and no other
     /// source. Under a store that refuses every read with a code the line holds the census key, the first read of
     /// a tick, and the code behind its namespace; under one whose shard reads end before a request byte it holds
-    /// the first shard's key, the fault and the count of both shards' reads; and under zone listings that fail it
+    /// the first shard's key, the fault and the count of both shards' sends; and under zone listings that fail it
     /// holds what each listing names. The expected keys and counts are the reads of a zone of two shards: one
-    /// census read, then one record read a shard, which tick `n` starts at the shard of index `(n - 1) % 2`
-    /// (READ-ROTATION), so the first failed shard read alternates between the two shards.
+    /// census read, then one record read per shard. The tick retries each lost record read once. Tick `n`
+    /// starts at the shard of index `(n - 1) % 2` (READ-ROTATION), so the first failed shard read alternates
+    /// between the two shards.
     ///
     /// The last document's rows that read `Unavailable` name the fault where every failed store read of the tick
     /// returned one, and read `Unavailable` alone where the two shards' reads returned two faults; failed
@@ -1125,7 +1126,7 @@ mod runs {
             [1, 2].map(|shard| {
                 let fault = faults[shard - 1];
                 format!(
-                    "store: GetItem of shard#{shard} returned {fault}; 2 reads of this source failed in the tick"
+                    "store: GetItem of shard#{shard} returned {fault}; 4 reads of this source failed in the tick"
                 )
             })
         };
@@ -2344,8 +2345,8 @@ mod long_ticks {
     const LAST_TICK: usize = 4;
 
     /// What the child's loop clock counts: `read_us` a store read, `publish_us` a publish, `line_us` each line
-    /// on a slow publish, `pause_us` once at the third store read, and a first read of shard 2's record that
-    /// fails at `DEADLINE_US` where `fail` is set.
+    /// on a slow publish, `pause_us` once at the third store read, and the first `fails` reads of shard 2's
+    /// record, each of which fails at `DEADLINE_US`.
     #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
     struct Shape {
         read_us: u64,
@@ -2354,7 +2355,7 @@ mod long_ticks {
         pause_us: u64,
         listing_us: u64,
         wait_us: u64,
-        fail: bool,
+        fails: u8,
     }
 
     fn volume_record(volume: &str, shard: u32) -> VolumeRecord {
@@ -2393,8 +2394,8 @@ mod long_ticks {
             if self.reads.get() == 3 {
                 self.extra.set(self.extra.get() + self.shape.pause_us);
             }
-            if self.shape.fail && key == "shard#2" {
-                self.shape.fail = false;
+            if self.shape.fails > 0 && key == "shard#2" {
+                self.shape.fails -= 1;
                 let waited = DEADLINE_US - self.shape.read_us;
                 self.extra.set(self.extra.get() + waited);
                 return Err(Fault::Transport);
@@ -2642,12 +2643,14 @@ mod long_ticks {
         };
         let bound_us = 2 * DEADLINE_US + TICK_US - READ_US;
         let stood = |pause_us| Shape { pause_us, ..base };
+        let lost = |fails| Shape { fails, ..base };
         let failed = ["VolumeImpaired", UNDECIDED, "Replacing", "Replacing"];
         let shapes = [
             ("still-hour", stood(3_600_000_000), Err(3_600_400_000_u64)),
             ("still-past", stood(bound_us + 1), Err(21_000_001)),
             ("still-bound", stood(bound_us), Ok(CONTINUED)),
-            ("still-deadline", Shape { fail: true, ..base }, Ok(failed)),
+            ("still-deadline", lost(2), Ok(failed)),
+            ("still-deadline-once", lost(1), Ok(CONTINUED)),
         ];
         for (name, shape, read) in shapes {
             let (code, log, states) = run(name, 2, TICK_US, shape);
@@ -2658,6 +2661,24 @@ mod long_ticks {
                     assert_eq!(states, continued, "{name}: {log}");
                     assert!(!log.contains("made no progress"), "{name}: {log}");
                     assert!(!log.contains("tick started"), "{name}: {log}");
+                    let seconds = log.matches("second sends").count();
+                    let (sends, failures) = match shape.fails {
+                        0 => {
+                            assert_eq!(seconds, 0, "{name}: {log}");
+                            continue;
+                        }
+                        1 => (8, ""),
+                        _ => (6, "; 2 reads of this source failed in the tick"),
+                    };
+                    let took = sends * READ_US + u64::from(shape.fails) * (DEADLINE_US - READ_US);
+                    let overrun = format!(
+                        "tick 1 took {took} us, longer than tick_us ({TICK_US} us), second sends: 1\n"
+                    );
+                    assert!(log.contains(&overrun), "{name}: {log}");
+                    assert_eq!(seconds, 1, "{name}: {log}");
+                    let fault =
+                        format!("tick 1: store: GetItem of shard#2 returned Transport{failures}\n");
+                    assert!(log.contains(&fault), "{name}: {log}");
                     continue;
                 }
             };

@@ -97,10 +97,11 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         volume: VolumeId,
     ) -> Result<Read<VolumeRecord>, StoreError> {
         let mut memo = std::mem::take(&mut self.volumes);
-        let read = self.fetch(Key::Volume(volume), |bytes| match memo.kept() {
+        let decode = |bytes: Vec<u8>| match memo.kept() {
             Some((kept, value)) if kept.len() == bytes.len() => Ok(value.clone()),
             _ => memo.decoded(bytes),
-        });
+        };
+        let read = self.fetch(Key::Volume(volume), decode, &mut 0);
         self.volumes = memo;
         self.settle_one(read)
     }

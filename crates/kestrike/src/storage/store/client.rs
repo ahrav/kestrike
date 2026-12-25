@@ -32,6 +32,10 @@
 //! - VOLUME-MEMO: [`Client::read_volume`] returns what [`Client::read`] returns for the same stored bytes, version
 //!   and key, and decodes the bytes only where they differ from the bytes its last decode kept (`volume_memo`). The
 //!   memo changes in `read_volume` alone.
+//! - RESEND: [`Client::read_resent`] and [`Client::read_census_resent`] use the caller's `resends` budget. If the
+//!   first send returns [`ReadFailure::Lost`] and `*resends > 0`, the client decrements `*resends` and sends the
+//!   read once more. The client uses the second result to complete the read. Each failed send counts in the
+//!   [`Tally`].
 
 use std::collections::BTreeSet;
 use std::io;
@@ -39,7 +43,7 @@ use std::panic::{self, AssertUnwindSafe};
 
 use self::volume_memo::VolumeMemo;
 use super::watermark::{Regression, Watermark, WatermarkLog};
-use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
+use super::{Item, Key, Outcome, ReadFailure, Refusal, Store, Version, Write};
 use crate::failover::flip::{
     FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
     label_pending, superseded, taken_over, transferred,
@@ -886,6 +890,21 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(read)
     }
 
+    /// Reads `key` as [`Client::read`] does. If the first send returns [`ReadFailure::Lost`] and `*resends > 0`,
+    /// the client decrements `*resends` and sends the read once more (RESEND).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Client::read`].
+    pub(crate) fn read_resent<R: Tracked>(
+        &mut self,
+        key: Key,
+        resends: &mut u32,
+    ) -> Result<Read<R>, StoreError> {
+        let read = self.fetch(key, R::decoded, resends);
+        self.settle_one(read)
+    }
+
     /// Reads `key` as [`Client::read`] does. The result carries `sent_at`, a serving-clock sample the caller took
     /// before the call. Only a read made here builds a [`Naming`].
     ///
@@ -963,7 +982,16 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         key: Key,
         memo: &Option<Census>,
     ) -> Result<Read<Census>, StoreError> {
-        let read = self.fetch(key, |bytes| Census::decode_like(bytes, memo));
+        self.read_census_resent(key, memo, &mut 0)
+    }
+
+    pub(crate) fn read_census_resent(
+        &mut self,
+        key: Key,
+        memo: &Option<Census>,
+        resends: &mut u32,
+    ) -> Result<Read<Census>, StoreError> {
+        let read = self.fetch(key, |bytes| Census::decode_like(bytes, memo), resends);
         self.settle_one(read)
     }
 
@@ -977,7 +1005,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// The errors of [`Client::read`].
     pub fn read_volume(&mut self, volume: VolumeId) -> Result<Read<VolumeRecord>, StoreError> {
         let mut memo = std::mem::take(&mut self.volumes);
-        let read = self.fetch(Key::Volume(volume), |bytes| memo.decoded(bytes));
+        let read = self.fetch(Key::Volume(volume), |bytes| memo.decoded(bytes), &mut 0);
         self.volumes = memo;
         self.settle_one(read)
     }
@@ -989,7 +1017,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     fn read_one<R: Tracked>(&mut self, key: Key) -> Result<(Read<R>, bool), StoreError> {
-        self.fetch(key, R::decoded)
+        self.fetch(key, R::decoded, &mut 0)
     }
 
     /// Reads `key` as [`Client::read`] does, decoding the store's bytes with `decode`, and returns the read and
@@ -998,9 +1026,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         key: Key,
         decode: impl FnOnce(Vec<u8>) -> Result<R, CodecError>,
+        resends: &mut u32,
     ) -> Result<(Read<R>, bool), StoreError> {
         self.admit()?;
-        let Some(Item { version, value }) = self.read_store(&key)? else {
+        let Some(Item { version, value }) = self.read_store(&key, resends)? else {
             self.mark
                 .absent(key)
                 .map_err(|regression| self.regress(regression))?;
@@ -1099,7 +1128,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// checked as a read checks it, an absent page regresses under any mark, and a page that does not decode
     /// regresses at or below the mark's version, since every mark was raised over bytes that decoded.
     fn unwritten(&mut self, key: Key) -> Result<bool, StoreError> {
-        let held = self.read_store(&key)?;
+        let held = self.read_store(&key, &mut 0)?;
         let Some(Item { version, value }) = held else {
             self.mark
                 .absent(key)
@@ -1495,9 +1524,17 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     /// Reads `key` from the store for every client read; a store read error counts as unavailable under the key's
-    /// record class.
-    fn read_store(&mut self, key: &Key) -> Result<Option<Item>, StoreError> {
-        self.store.read(key).map_err(|_| {
+    /// record class. `resends` is the caller's count of second sends (RESEND).
+    fn read_store(&mut self, key: &Key, resends: &mut u32) -> Result<Option<Item>, StoreError> {
+        let mut read = self.store.read_cause(key);
+        if read == Err(ReadFailure::Lost)
+            && let Some(left) = resends.checked_sub(1)
+        {
+            *resends = left;
+            self.tally.add(key, Tallied::Unavailable);
+            read = self.store.read_cause(key);
+        }
+        read.map_err(|_| {
             self.tally.add(key, Tallied::Unavailable);
             StoreError::Unavailable
         })
