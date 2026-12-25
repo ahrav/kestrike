@@ -846,6 +846,18 @@ pub(super) fn busy(refusal: Refusal) -> bool {
     )
 }
 
+pub(super) fn for_good(refusal: Refusal) -> bool {
+    matches!(
+        refusal,
+        Refusal::Device(SubmitRefusal {
+            reason: RefusalReason::NotVerified
+                | RefusalReason::InvalidRange
+                | RefusalReason::Unsupported,
+            ..
+        })
+    )
+}
+
 /// Whether `refusal` is the device queue's own: the device holds as many outstanding commands as it can.
 pub(super) fn queue_full(refusal: Refusal) -> bool {
     matches!(

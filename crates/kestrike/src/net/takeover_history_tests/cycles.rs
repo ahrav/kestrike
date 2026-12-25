@@ -721,7 +721,7 @@ fn designate(world: &World, host: Host) {
 
 /// ATTACH-AFTER-GONE: `readmit` records the fenced entry of `host` gone before it records and enrolls a new attach
 /// for `host`. The replacement local record carries the EXHID of the host's previous record.
-fn readmit(world: &mut World, host: Host) {
+pub(super) fn readmit(world: &mut World, host: Host) {
     use crate::failover::attachments::Peer;
     use crate::failover::reconcile::{Binding, Listing, Settle, StandbyGate, enroll_standby};
     use crate::failover::records::ERA;
@@ -729,6 +729,9 @@ fn readmit(world: &mut World, host: Host) {
     let (_, local) = world.host(host);
     let local = local.0.expect("the returning host's local record");
     let exhid = local.pair().exhid.bytes()[0];
+    // The owner's ENDED-PREEMPT removes an ended attach's non-holding registration before it drops the pair.
+    let ended = local.pair();
+    (world.reservation.borrow_mut().entries).retain(|entry| entry.holder || entry.pair != ended);
     rewrite_volume(world, |record| {
         record.pairs.retain(|recorded| recorded.host != host);
     });
@@ -2328,7 +2331,8 @@ fn tenure(
         fail(&mut run.safety, rule, at(&entry));
     }
     let restored = resident.len() as u64;
-    let suffix = serving.open_suffix(&world.records);
+    let ends = serving.owner.certified().unwrap_or_default();
+    let suffix = serving.open_certifying(&world.records, &ends);
     let chain = record_now(world).ancestry.as_slice().len();
     if suffix {
         run.suffixes += 1;
@@ -3056,6 +3060,11 @@ impl Run<'_> {
     }
 }
 
+/// `run` reserves one `suffix_bounds().step` of delta-region capacity per chain slot.
+pub(crate) fn delta_blocks() -> u64 {
+    MAX_CHAIN as u64 * super::suffix_bounds().step
+}
+
 /// Runs `config`'s cycles over a fresh shard and judges them.
 ///
 /// # Panics
@@ -3063,6 +3072,7 @@ impl Run<'_> {
 /// When `config` asks for more than [`MAX_CYCLES`] cycles, captures no object or 100 or more, or its fill numbers
 /// reach the leak control's keys or overlap its captured objects, before any cycle runs.
 pub(crate) fn run(config: &Config) -> Report {
+    let _region = crate::storage::warm_sim::regioned(delta_blocks());
     assert!(
         config.cycles <= MAX_CYCLES,
         "a run of {} cycles is past the {MAX_CYCLES} cycles whose boot nonces and leak keys stay distinct",

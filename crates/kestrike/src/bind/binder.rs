@@ -40,7 +40,7 @@ use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
 use super::local_fs;
-use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
+use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock, RouteStepLock, RouteStepRefusal};
 use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding};
 use super::metadata::Metadata;
 use super::wc::{WcError, WcManifest};
@@ -166,6 +166,8 @@ pub enum EarlierBoot {
 #[derive(Debug)]
 pub enum BindError {
     /// An [`OwnerLock::acquire`] error, which is `WouldBlock` while a bind, release, or state-directory owner holds the owner lock, and carries [`LockOwnerRefusal`](super::LockOwnerRefusal) where the owner lock's file has another owner than the state directory; another bind, release, or driver holds a requested device's lock; or the device lock directory is a link, grants group or other users access, or has an owner other than the caller's effective user, read as the owner of `/proc/thread-self`; or another [`DeviceLock::acquire`] error, such as a failed read of `/proc/thread-self` or `AlreadyExists` for an existing non-directory entry at the lock directory path.
+    /// The host's route-step lock (`RouteStepLock` in `lock.rs`) never answers as `Lock`: it waits for its holder,
+    /// and an acquisition of it that fails is a [`Step`](Self::Step) of `network`.
     Lock(io::Error),
     /// Another owner's state directory records the device at this address.
     OtherOwner {
@@ -236,6 +238,10 @@ pub enum BindError {
     /// the group's status.
     VfioGroup(&'static str),
     /// A driver step or the record's `mappings` step failed; `state` is the device's actual state afterwards.
+    /// The `network` step also fails where a replay cannot take the host's
+    /// route-step lock (`RouteStepLock` in `lock.rs`), or has waited 180
+    /// seconds for it, behind the addresses and ahead of the route read:
+    /// its error names the lock and its directory.
     Step {
         step: &'static str,
         error: Option<io::Error>,
@@ -1038,6 +1044,12 @@ impl<K: Kernel> Binder<K> {
     /// driver write blocks every later bind until `release` removes it, so
     /// its removal error outranks the refusal, which the next run
     /// reproduces. `Unrestored` keeps the record for `--release`.
+    ///
+    /// Each replay of a rollback that restores the ENI waits up to 180
+    /// seconds for the host's `RouteStepLock` when another owner's release
+    /// or rollback holds the lock. If a replay fails to acquire
+    /// `RouteStepLock`, including on timeout, `Unrestored` records the
+    /// `network` step's error regardless of the ENI's device name.
     pub fn bind(&self, request: &BindRequest<'_>) -> Result<Mappings, BindError> {
         self.bind_kept(request).0
     }
@@ -1487,7 +1499,10 @@ impl<K: Kernel> Binder<K> {
     /// route left under its key is replaced, and the kernel refuses both. A
     /// failure under an unchanged name, or after [`NETDEV_RETURN`] reruns,
     /// fails the step with that replay's error; a lookup that finds no
-    /// device fails it as `Network`.
+    /// device fails it as `Network`. A failed acquisition of the route-step
+    /// lock ([`RouteStepRefusal`]) fails the step at once, under any name:
+    /// the lock is the host's, and a rerun would replay the addresses and
+    /// then try to acquire the same host lock again.
     fn restore_net(&self, binding: &EniBinding) -> Result<(), BindError> {
         let mut netdev = self.returned_netdev(binding)?;
         let mut renames = 0;
@@ -1496,6 +1511,13 @@ impl<K: Kernel> Binder<K> {
                 Ok(()) => return Ok(()),
                 Err(error) => error,
             };
+            if let BindError::Step {
+                error: Some(cause), ..
+            } = &error
+                && RouteStepRefusal::of(cause)
+            {
+                return Err(error);
+            }
             let mut now = self.returned_netdev(binding)?;
             if now == netdev {
                 self.kernel.settle(NETDEV_INTERVAL);
@@ -1629,6 +1651,22 @@ impl<K: Kernel> Binder<K> {
     /// The check compares the recorded MAC with the hardware address
     /// following `link/ether` in the link-type field. A `link/ipip` or
     /// `link/none` line fails the MAC check, whatever its alias reads.
+    ///
+    /// ROUTE-STEP: behind the addresses the replay takes the host's
+    /// route-step lock ([`RouteStepLock`]) in the device lock directory and
+    /// holds it from ahead of the route read to its return, behind its last
+    /// route command, and starts each route batch holding the lock's open
+    /// file, which that `ip` keeps to its exit. So no replay of another
+    /// owner on the host makes its route read or runs a route command until
+    /// this replay has returned and each `ip` that writes its routes has
+    /// exited. The
+    /// caller holds its owner lock and the ENI's device lock by then, and
+    /// the replay acquires no lock under this one. The lock waits for its
+    /// holder, for 180 seconds at the most. An acquisition that fails, as
+    /// on a lock directory that no longer passes its checks or behind a
+    /// wait that reached its bound, fails the step behind the addresses and
+    /// ahead of the route read, with an error that names the lock and its
+    /// directory and carries a [`RouteStepRefusal`].
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
         let failed = |error| BindError::Step {
             step: "network",
@@ -1700,6 +1738,13 @@ impl<K: Kernel> Binder<K> {
                 .map_err(failed)
         };
         ahead.iter().try_for_each(run)?;
+        // ROUTE-STEP: held to this function's return. A release or a rollback of another owner waits here
+        // until this replay has returned and each `ip` that writes its routes has exited, and then reads
+        // the routes this replay wrote. Its addresses stand by then: the address batch above runs ahead of
+        // the lock.
+        let locks = self.host.under_root(Path::new(DEVICE_LOCKS));
+        let route_step = RouteStepLock::acquire(&locks)
+            .map_err(|error| failed(RouteStepRefusal::error(&locks, error)))?;
         // The read prints every link line beside the routes, so its run captures up to twice one run's bound.
         let shown = self
             .kernel
@@ -1727,10 +1772,19 @@ impl<K: Kernel> Binder<K> {
             words.extend(["dev", netdev]);
             Some(words)
         });
+        // ROUTE-STEP: each route batch is started holding the lock's open file, which its `ip` keeps to its
+        // exit: the lock outlasts this replay's return, and its process, for as long as that `ip` lives.
+        let held = route_step.as_fd();
+        let hold = |input: &String| {
+            self.kernel
+                .run_holding("ip", &["-batch", "-"], input, held)
+                .map(drop)
+                .map_err(failed)
+        };
         inputs(routes)
             .ok_or_else(unpassable)?
             .iter()
-            .try_for_each(run)
+            .try_for_each(hold)
     }
 
     /// Returns `bdf` to its recorded driver and override.
@@ -1877,6 +1931,11 @@ impl<K: Kernel> Binder<K> {
     /// nothing is restored by hand on the record's word: a record that
     /// does not read can name a PCI address that another device holds
     /// now.
+    ///
+    /// Each replay of a release that restores an ENI waits up to 180
+    /// seconds for the host's `RouteStepLock` when another owner's release
+    /// or rollback holds the lock. If a replay fails to acquire the lock,
+    /// the release keeps the mappings file and fails its `network` step.
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
         self.release_kept(others).0.map(drop)
     }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-relisting-window",
+  "kind": "contract-change",
+  "changed": "The limit on an owner relisted across a flip names its end: the next write of the shard record known to have committed behind the listing that shows the owner, whichever writer commits it. No request of the reclaim steps changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in \"as a limit, a flip that lands between a listing that shows that owner\". failover::zone_loop::tests::replace::barrier::a_peer_s_flip_parked_at_the_version_that_refused_a_loop_s_barrier_is_refused_behind_that_loop_s_step holds the write behind a refused barrier that ends the window."
+  }
+}
