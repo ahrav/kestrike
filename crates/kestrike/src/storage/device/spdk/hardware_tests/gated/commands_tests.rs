@@ -328,10 +328,9 @@ fn judge_behind(
         clean,
         event,
         peer: None,
-        boundary: None,
         start_us: None,
     };
-    judged_under(&scene, (ledger, &mut book), call, &mut clock_us, arm)
+    judged_under(&scene, None, (ledger, &mut book), call, &mut clock_us, arm)
         .map(|(result, missed, _)| (result, missed))
 }
 

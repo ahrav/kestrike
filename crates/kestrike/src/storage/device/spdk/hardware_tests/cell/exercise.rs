@@ -1470,7 +1470,6 @@ pub(crate) struct Scene<'c> {
     pub(crate) clean: bool,
     pub(crate) event: Event,
     pub(crate) peer: Option<Peer<'c>>,
-    pub(crate) boundary: Option<Boundary<'c>>,
     pub(crate) start_us: Option<u64>,
 }
 
@@ -1550,7 +1549,8 @@ pub(crate) fn judged(
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Result<(Value, u64), String> {
-    judged_under(scene, held, call, clock, Arm::Event).map(|(result, missed, _)| (result, missed))
+    judged_under(scene, None, held, call, clock, Arm::Event)
+        .map(|(result, missed, _)| (result, missed))
 }
 
 pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
@@ -1559,13 +1559,14 @@ pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
 /// of `Composition::Cache` whose checkpoint note is unread.
 pub(crate) fn judged_under(
     scene: &Scene<'_>,
+    boundary: Option<Boundary<'_>>,
     (mut ledger, book): (Ledger, &mut Book),
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
     arm: Arm,
 ) -> Result<Judgment, String> {
     let (pattern, open) = (scene.pattern, scene.open);
-    let given = (scene.peer.is_some(), scene.boundary.is_some());
+    let given = (scene.peer.is_some(), boundary.is_some());
     super::boundary::given(open.composition, scene.event, given)?;
     if open.unread() {
         return Err(UNREAD.to_owned());
@@ -1578,7 +1579,7 @@ pub(crate) fn judged_under(
         answers: &[],
         event: scene.event,
         peer: scene.peer,
-        boundary: scene.boundary,
+        boundary,
     };
     history.history_under(arm)?;
     let admitted = history.admitted();
@@ -1680,7 +1681,7 @@ pub(crate) fn judged_under(
         answers: &answers,
         event: scene.event,
         peer: scene.peer,
-        boundary: scene.boundary,
+        boundary,
     };
     let failed = case.verdict_under(arm)?;
     let timed = open.open == Opened::Warm || admitted;
