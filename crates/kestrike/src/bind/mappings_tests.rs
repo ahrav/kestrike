@@ -2073,7 +2073,7 @@ fn a_create_only_write_takes_an_absent_name_and_leaves_a_standing_entry_as_it_st
 /// file at its creation: the form sets the staging file's mode through a descriptor of it and reads it back
 /// ahead of its rename. Under a mask that takes the owner's write bit, and under one that takes the owner's
 /// read bit, each form's published file reads 0600 with the written bytes and no staging file stays, while
-/// the replacing write beside them, whose steps are the shared body's alone, publishes the mode the mask
+/// a plain create at mode 0600 beside them, with no change of mode behind it, reads the mode the mask
 /// left, which shows that the mask took the bit. Under a mask that removes both owner read and write
 /// permissions, each form publishes a file with mode 0600. The body runs in a child of its own,
 /// since the mask is the whole process's.
@@ -2084,7 +2084,7 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
         std::time::Duration::from_secs(60),
         || {
             use super::held_directory::HeldDirectory;
-            use std::os::unix::fs::MetadataExt;
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
             const WRITTEN: &[u8] = b"the written record";
             let names = |dir: &std::path::Path| -> Vec<std::ffi::OsString> {
                 let listed = fs::read_dir(dir).unwrap();
@@ -2102,19 +2102,23 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
                     Mappings::create_bytes(&dir.join("by-path"), WRITTEN),
                     Mappings::create_bytes_in(&held, "in-held".as_ref(), WRITTEN),
                 ];
-                let replaced = Mappings::write_bytes(&dir.join("replaced"), WRITTEN);
+                let plain = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(dir.join("plain"));
                 // SAFETY: as above.
                 unsafe { libc::umask(earlier) };
                 let mode = |name: &str| {
                     let found = fs::metadata(dir.join(name)).ok();
                     found.map(|found| format!("{:o}", found.mode() & 0o7777))
                 };
-                replaced.expect("the replacing write");
+                plain.expect("the plain create");
                 let left = format!("{:o}", 0o600 & !mask);
                 assert_eq!(
-                    mode("replaced"),
+                    mode("plain"),
                     Some(left),
-                    "mask {mask:o}: the mask takes its bits at the staging file's creation"
+                    "mask {mask:o}: the mask takes its bits at a file's creation"
                 );
                 for (name, created) in ["by-path", "in-held"].into_iter().zip(created) {
                     created.unwrap_or_else(|refused| panic!("mask {mask:o}, {name}: {refused}"));
