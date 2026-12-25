@@ -2483,19 +2483,24 @@ fn a_fresh_acquisition_s_refusal_on_a_replacement_volume_is_no_refused_restart()
 /// An untenured entry of a fresh refusal is exempt in the phase `starting` alone. As in the case above, a restart of
 /// host 1 on shard 1 stands unreleased and the shard flips to its spare on the same host. Host 1's report holds the
 /// final entry of a fresh first acquisition of the replacement volume that refused and reruns: the role `owner`, no
-/// tenure, the phase `starting`, the label `rerun`, the kind `fresh`, the outcome `refused` and the next step
-/// `stop`. The action grades `Inconclusive` on it. The same entry with its phase alone changed grades
-/// `RestartRefused` in each other phase a report names, `recovering`, `held`, `standby`, `serving`, `withdrawn`,
-/// `closing` and `parked`, which states the gate's rule and no entry that a host builds. Two more entries with no
-/// tenure, the kind `fresh` and the outcome `refused` grade `RestartRefused`: the same entry in the phase `parked`
-/// with the label `retire` and the next step `flip`, the form the alarm catalog's control `retirement_parked_fresh`
-/// gives a fresh acquisition that refused with a request for the flip and parked, and the rerun's entry with its
-/// phase alone taken out.
+/// tenure, the phase `starting`, the label `rerun` and the recovery part of an acquisition whose record read the store
+/// failed, as the alarm catalog's control `fresh_refused` states it: the kind `fresh`, the outcome `refused`, the
+/// check `records`, the next step `stop`, a store class, one attempt and an age. The action grades `Inconclusive` on
+/// it. The same entry with its phase alone changed grades `RestartRefused` in each other phase a report names,
+/// `recovering`, `held`, `standby`, `serving`, `withdrawn`, `closing` and `parked`, which states the gate's rule and
+/// no entry that a host builds. Two more entries with no tenure, the kind `fresh` and the outcome `refused` grade
+/// `RestartRefused`: the entry in the phase `parked` with the label `retire` and the recovery part of the catalog's
+/// control `retirement_parked_fresh`, the form that control gives a fresh acquisition that refused with a request for
+/// the flip and parked, and the rerun's entry with its phase alone taken out. Last, the record stands one attempt up,
+/// as behind the acquisition's acknowledged bump, and the report holds the rerun's final entry for a Confirm read that
+/// the store failed there: the check `confirm` and the next step `restart`. It is the same exempt entry in the other
+/// form its builder gives it, and it grades `Inconclusive`: the next step is no part of the exemption.
 #[test]
 fn a_fresh_refusal_on_an_untenured_entry_in_another_phase_or_none_is_a_refused_restart() {
     use crate::failover::flip::flipped;
     use crate::failover::records::VolumeId;
-    use crate::failover::report::{Ended, Phase, RecoveryKind, RecoveryNext};
+    use crate::failover::report::alarm_tests::controls;
+    use crate::failover::report::{Ended, Phase, RecoveryCheck, RecoveryNext};
     let mut world = solo();
     let mut gate = super::gate();
     let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
@@ -2509,12 +2514,7 @@ fn a_fresh_refusal_on_an_untenured_entry_in_another_phase_or_none_is_a_refused_r
     let rerun = VolumeEntry {
         volume: spare,
         shard: shard(1),
-        recovery: Recovery {
-            kind: Some(RecoveryKind::Fresh),
-            outcome: Some(RecoveryOutcome::Refused),
-            next: Some(RecoveryNext::Stop),
-            ..Recovery::UNAVAILABLE
-        },
+        recovery: controls::fresh_refused().fault,
         phase: Some(Phase::Starting),
         ended: Some(Ended::Rerun),
         ..bare("vol-0b", RecordedRole::Owner)
@@ -2548,10 +2548,7 @@ fn a_fresh_refusal_on_an_untenured_entry_in_another_phase_or_none_is_a_refused_r
         );
     }
     let parked = VolumeEntry {
-        recovery: Recovery {
-            next: Some(RecoveryNext::Flip),
-            ..rerun.recovery
-        },
+        recovery: controls::retirement_parked_fresh().fault,
         phase: Some(Phase::Parked),
         ended: Some(Ended::Retire),
         ..rerun
@@ -2568,6 +2565,21 @@ fn a_fresh_refusal_on_an_untenured_entry_in_another_phase_or_none_is_a_refused_r
         grades,
         [Grade::Unhealthy(Reason::RestartRefused); 2],
         "the parked entry that asks to retire, then the rerun's entry with no phase"
+    );
+    world.records.get_mut(&shard(1)).unwrap().attempts = 1;
+    let bumped = VolumeEntry {
+        recovery: Recovery {
+            check: Some(RecoveryCheck::Confirm),
+            next: Some(RecoveryNext::Restart),
+            ..rerun.recovery
+        },
+        ..rerun
+    };
+    world.entries.insert(shard(1), bumped);
+    assert_eq!(
+        grade(&restart, &world.observation(), &bounds()),
+        Grade::Inconclusive,
+        "the rerun's final entry behind its bump, whose next step is a restart"
     );
 }
 
