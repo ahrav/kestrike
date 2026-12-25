@@ -751,7 +751,8 @@ fn a_direct_end_of_an_attach_refuses_a_single_reach_shard_behind_its_shard_read(
             Err(ReconcileError::SingleReach),
             "{reach:?}"
         );
-        assert_eq!(requests, [Request::Read(Key::Shard(sid()))], "{reach:?}");
+        let reads = [Key::Volume(active), Key::Shard(sid())].map(Request::Read);
+        assert_eq!(requests, reads, "{reach:?}");
         assert_eq!(all_commits(&store), before, "{reach:?}");
         assert_eq!(stored_volume(&store, active), held, "{reach:?}");
     }
@@ -781,6 +782,7 @@ fn an_end_that_binds_refuses_a_single_reach_shard_behind_its_shard_read() {
                 seq,
                 &row(host(SPARE), lookup),
                 &[],
+                crate::failover::reconcile::Judged::Exempt,
             );
             let requests = recorder.take();
             let context = format!("{reach:?} {lookup:?}");
@@ -799,7 +801,8 @@ fn an_end_that_binds_refuses_a_single_reach_shard_behind_its_shard_read() {
                 Err(ReconcileError::SingleReach),
                 "{context}"
             );
-            assert_eq!(requests, [Request::Read(Key::Shard(sid()))], "{context}");
+            let reads = [Key::Volume(active), Key::Shard(sid())].map(Request::Read);
+            assert_eq!(requests, reads, "{context}");
             assert_eq!(all_commits(&store), before, "{context}");
             assert_eq!(stored_volume(&store, active), held, "{context}");
         }
@@ -830,7 +833,7 @@ fn an_end_beside_a_single_reach_shard_refuses_ahead_of_the_volume_and_attempt_co
             assert_eq!(answer.map(drop), Err(refusal), "{context}");
             assert_eq!(
                 recorder.take(),
-                [Request::Read(Key::Shard(sid()))],
+                [Key::Volume(volume), Key::Shard(sid())].map(Request::Read),
                 "{context}"
             );
             assert_eq!(all_commits(&store), before, "{context}");
@@ -974,6 +977,7 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
                 &listings,
                 SETTLE,
                 &[],
+                || Err(crate::failover::attachments::Unlisted),
             );
             let requests = recorder.take();
             if single {

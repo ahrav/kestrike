@@ -457,9 +457,14 @@ pub struct LinuxPlatform;
 /// waits until the stores complete in the full system domain and `isb`
 /// starts the call after it. Under Miri and on other targets the body is
 /// empty. The assembly reads and writes memory as far as the compiler
-/// knows, so no access moves across it either.
+/// knows, so no access moves across it either. The hosted client calls it
+/// behind three stores with no clock call behind them: the lock's store of
+/// its word in a close and in a stop, inside the section, and the handle's
+/// store of the counters' note. The instructions behind it there, the
+/// section's release and the call's snapshot among them, stand where the
+/// clock call stands in this text, so the store completes before they start.
 #[inline(always)]
-fn serialize_before_sample() {
+pub(crate) fn serialize_before_sample() {
     // SAFETY: the instructions take no operands, touch no register and only
     // order memory and execution.
     #[cfg(all(target_arch = "x86_64", not(miri)))]
@@ -484,7 +489,7 @@ fn serialize_before_sample() {
 /// there rather than proved by the `isb`. Under Miri and on other targets
 /// the body is empty.
 #[inline(always)]
-fn serialize_after_sample() {
+pub(crate) fn serialize_after_sample() {
     // SAFETY: as for `serialize_before_sample`.
     #[cfg(all(target_arch = "x86_64", not(miri)))]
     unsafe {

@@ -304,6 +304,7 @@ pub(crate) struct Stepped {
     pub(crate) actor: u32,
     pub(crate) step: Step,
     pub(crate) verdict: Verdict,
+    pub(crate) sent: bool,
 }
 
 impl Stepped {
@@ -1921,7 +1922,7 @@ impl Fleet<'_> {
         );
         let rows = &self.recon.outcomes[rows..planned];
         let deadlines = &mut self.reconcilers[r].deadlines;
-        logged.overdue(&deadlines.overdue(&survey, rows, loop_now(self.round), periods));
+        logged.overdue = deadlines.overdue(&survey, rows, loop_now(self.round), periods);
         self.check_census(r);
         self.ticked(r, before, Some(&logged));
     }
@@ -2843,6 +2844,7 @@ impl Fleet<'_> {
                 actor,
                 step: outcome.step,
                 verdict: outcome.verdict,
+                sent: super::degraded::sent(outcome),
             });
             let Some(at) = self.cell_of(shard) else {
                 continue;
