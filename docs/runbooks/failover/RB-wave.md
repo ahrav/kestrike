@@ -852,7 +852,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   gate installs clears it as well (step 7's Deviation). Where the installed release's fault stands, a `Resume` latches
   again in its own tick: repair the cause first (step 5) or roll back ([RB-rollback](RB-rollback.md)).
   `authorization` (the release's
-  color order lacks the wave's color or repeats one, or the release id is bound to another target or descriptor, as well as an expired authorization), `rebuilding`, `store` or `order`: correct the named input and send again
+  color order lacks the wave's color or repeats one, or the release id is bound to another target or descriptor, as well as an expired authorization and one whose `until_us` lies more than `{wave_authorization_us}` above the gate's clock), `rebuilding`, `store` or `order`: correct the named input and send again
   behind the Action's pre-send checks.
   The state does not move: read the command's decision before a resend.
   The state reads `Done` and a host of the zone that owns a shard reports another build than the target: the release's color order lacks that host's color, or the wave's color is the color of no shard-owning host of the zone (the Target proof's two checks against `{directory_file}`). The installed release id takes no other color order (`authorization`), and the way on that restarts no finished host again is a `Start` of another release id whose color order starts at the missing color, sent for that color: an id whose order lists a finished color first restarts each shard of that color a second time, as [RB-rollback](RB-rollback.md) step 2 states for a release that changed in a field.
