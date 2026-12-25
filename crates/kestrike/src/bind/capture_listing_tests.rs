@@ -36,6 +36,17 @@ fn an_alias_with_a_newline_leaves_the_capture_its_state() {
     );
 }
 
+/// Whether a capture of the fixture's ENI, whose link is `link`, gives its
+/// state on a host whose IPv4 rule listing prints `rules`.
+fn captured_beside(link: &Link, rules: &str) -> Result<(), EniError> {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    fake_links::script_addresses(&kernel, link, &[fake_links::ens6_address()]);
+    let rules = Some(rules.to_owned());
+    kernel.outputs.borrow_mut().insert(RULES.into(), rules);
+    fixture.host.net_state(&kernel, "ens6").map(drop)
+}
+
 /// The capture takes the ENI's alternative names from the member
 /// `altnames` alone. An alias that holds the words `altname eth9` names no
 /// alternative name: beside a rule that selects by a device `eth9` the
@@ -44,14 +55,7 @@ fn an_alias_with_a_newline_leaves_the_capture_its_state() {
 /// `rules`.
 #[test]
 fn the_words_altname_eth9_in_an_alias_give_the_eni_no_alternative_name() {
-    let read = |link: Link| {
-        let fixture = Fixture::new(512);
-        let kernel = FakeKernel::new(&fixture.host);
-        fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
-        let rules = Some(RULES_NAMING_ETH9.to_owned());
-        kernel.outputs.borrow_mut().insert(RULES.into(), rules);
-        fixture.host.net_state(&kernel, "ens6").map(drop)
-    };
+    let read = |link: Link| captured_beside(&link, RULES_NAMING_ETH9);
     assert_eq!(
         read(fake_links::ens6()),
         Ok(()),
@@ -62,6 +66,23 @@ fn the_words_altname_eth9_in_an_alias_give_the_eni_no_alternative_name() {
         read(fake_links::ens6().altname("eth9")),
         Err(EniError::Unverifiable("rules")),
         "the control: `eth9` among the link's alternative names"
+    );
+}
+
+/// The kernel takes an alternative name that holds a space, and `ip`
+/// prints the name a rule selects by as it stands in the rule's line,
+/// which the capture reads word by word. A rule that selects by the ENI's
+/// alternative name `up link` refuses the capture with `rules`. The
+/// control: beside a link with no such name the same rules name no name
+/// of the ENI, and the capture gives its state.
+#[test]
+fn a_rule_that_selects_by_an_alternative_name_with_a_space_refuses_the_capture() {
+    let rules = "0:\tfrom all lookup local\n32765:\tfrom all iif up link lookup 100\n\
+                 32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
+    assert_eq!(captured_beside(&fake_links::ens6(), rules), Ok(()));
+    assert_eq!(
+        captured_beside(&fake_links::ens6().altname("up link"), rules),
+        Err(EniError::Unverifiable("rules"))
     );
 }
 
