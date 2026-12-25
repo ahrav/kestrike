@@ -1,16 +1,18 @@
 //! Each case plants a barrier lane's evidence beside a scratch checkout that holds the
 //! committed declaration, and reads the receipt and the refusals the judgment gives it.
 
+#[cfg(target_os = "linux")]
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{barrier_judgment, barrier_receipt};
 use crate::json::{self, Object, Text, Value};
+#[cfg(target_os = "linux")]
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::domains::BARRIERS;
 use crate::verify_receipts::shared::{Crash, READ_LIMIT};
-#[cfg(target_os = "linux")]
-use crate::verify_receipts::test_support::Opens;
 use crate::verify_receipts::test_support::{fifo_at, unwaited};
 
 const SHA: &str = "abababababababababababababababababababababababababababababababab";
@@ -510,18 +512,17 @@ fn the_receipt_opens_each_file_it_binds_for_reading_once() {
     let lane = Lane::new();
     fs::write(lane.evidence().join("pins.txt"), "pin\n").unwrap();
     let declared = lane.scratch.0.join(BARRIERS);
-    let mut opens = Opens::of(&[&lane.evidence(), declared.parent().unwrap()]);
+    let mut records = Opens::own(&lane.evidence());
+    let mut declaration = Opens::own(declared.parent().unwrap());
     barrier_receipt(&lane.scratch.0, &lane.evidence(), &no_gap).unwrap();
+    let once = |names: &[&str]| -> BTreeMap<String, usize> {
+        names.iter().map(|name| ((*name).to_owned(), 1)).collect()
+    };
     assert_eq!(
-        opens.names(),
-        [
-            "expected.json",
-            "extents.json",
-            "identity.json",
-            "pins.txt",
-            "report.json"
-        ]
+        records.counted(),
+        once(&["extents.json", "identity.json", "pins.txt", "report.json"])
     );
+    assert_eq!(declaration.counted(), once(&["expected.json"]));
 }
 
 #[test]
