@@ -2,7 +2,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE BUILD: [`build`] is the one place that forms a hosted [`Config`], by a literal that names every field of it and of the values it holds, so a later field of the handle's configuration stops the build here until the record holds its member.
+//! - ONE BUILD: [`build`] is the one place that forms a hosted [`Config`], by a literal that names every field of it and of the values it holds, so a later field of the handle's configuration stops the build here until the record holds its member or the literal names the one value every start through the boundary takes for it, as it does for the key function.
 //! - CALLED, NOT COPIED: the build refuses only what it cannot form, a pointer, a count, a length, a node or an enumerator the record's own types rule out, and judges no value of the configuration: the handle's checks refuse those, each by its field.
 //! - BOUNDED AHEAD OF THE COPIES: each list and each path is read under its cap, and the slots' lists of endpoints, which the build copies, are held together under the lists' cap ahead of the first read through a slot's pointer, so the bytes one start copies are bounded by the caps and not by their product.
 
@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::super::{Config, Dataplane, PrincipalKey, Slot};
+use super::super::{Config, Dataplane, KeyFunction, PrincipalKey, Slot};
 use super::abi::{self, LIST_CAP, PATH_CAP};
 use super::reads::{key, list};
 use crate::native::dma::DmaPolicy;
@@ -120,6 +120,8 @@ pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
         key_epoch: record.key_epoch,
         clients: clients.iter().map(client).collect(),
         slots: slots.iter().map(slot).collect::<Option<_>>()?,
+        // The record has no member for the key function: every start through the boundary names the closed set's one member.
+        key_function: KeyFunction::KeyNumber,
         entries: record.entries,
         metadata_cap: record.metadata_cap,
         body_cap: record.body_cap,

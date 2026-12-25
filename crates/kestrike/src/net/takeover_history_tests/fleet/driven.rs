@@ -3,11 +3,10 @@ use super::*;
 use crate::failover::evidence::NotSole;
 use crate::failover::fresh::tests::registrant;
 use crate::failover::restart::Check;
-use crate::failover::route::{FrameKind, HolderFrame};
+use crate::failover::route::FrameKind;
 use crate::failover::takeover::tests::Card;
 use crate::net::link::{Faults, network};
 use crate::net::owner_tests::{client_config, configured_client};
-use crate::net::ownership::ActivatedEpoch;
 use crate::storage::RefusalReason;
 
 /// A fleet a case steps itself, with its live tenures: `driven` boots it, and a sibling module's case reads the
@@ -45,25 +44,7 @@ impl Driven<'_, '_> {
     }
 
     fn raise_route(&self, at: usize, kind: FrameKind) {
-        let cell = &self.fleet.cells[at];
-        let shard = cell.placement.shard;
-        let Some(HighWater::Bound(bound)) = cell.world.routes.route(shard) else {
-            panic!("cell {at} serves on a bound route");
-        };
-        let later = crate::net::ownership::Tenure {
-            epoch: ActivatedEpoch::new(bound.epoch.get() + 2).expect("a later epoch"),
-            ..bound
-        };
-        let frame = HolderFrame {
-            tenure: later,
-            kind,
-        };
-        let raised = cell.world.routes.observe(shard, frame);
-        let expected = match kind {
-            FrameKind::Ready => HighWater::Bound(later),
-            _ => HighWater::Candidate(later),
-        };
-        assert_eq!(raised, Some(expected));
+        self.fleet.cells[at].world.raise_route(kind);
     }
 
     fn record_later_attempt(&self, at: usize) {

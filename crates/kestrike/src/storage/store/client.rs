@@ -741,7 +741,8 @@ impl Tracked for Receipt {
     }
 
     fn admits(&self, prior: &Self) -> Result<(), SuccessorRule> {
-        let introduced = prior.fence.is_none() && self.fence.is_some();
+        let attempt = |receipt: &Self| (receipt.request, receipt.attempt, receipt.fence);
+        let introduced = self.fence.is_some() && attempt(prior) != attempt(self);
         match introduced && !crate::failover::loss::marks_written() {
             true => Err(SuccessorRule::State),
             false => Ok(()),
@@ -846,7 +847,11 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     fn creation<R: Tracked>(&self, key: &Key, value: &R) -> Result<Vec<u8>, CodecError> {
         match value.creation(key) {
             #[cfg(any(test, feature = "measure"))]
-            Err(CodecError::Version) if self.single_reach_creates => value.encoded(key),
+            Err(CodecError::Version)
+                if self.single_reach_creates && matches!(key, Key::Shard(_)) =>
+            {
+                value.encoded(key)
+            }
             created => created,
         }
     }
