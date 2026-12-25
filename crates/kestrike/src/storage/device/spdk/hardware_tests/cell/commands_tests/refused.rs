@@ -2,16 +2,18 @@
 
 use super::super::binding::Record as Mappings;
 use super::super::boundary::{Excluded, INSTANCE, Last, Record, Silent};
-use super::super::exercise::GATED_SUCCESSOR;
+use super::super::exercise::{GATED_SUCCESSOR, open_record};
 use super::super::ledger::{Book, LEDGER};
 use super::super::ops::{Op, Outcome};
-use super::super::owner::Opened;
+use super::super::owner::{OpenRecord, Opened};
 use super::super::pattern::Fate;
 use super::super::rules::{Arm, Event};
 use super::super::rules_tests::{KEYS, pattern};
 use super::super::state;
 use super::takeover::{failed, given, judged};
-use super::{Cell, FORMER, Mem, OWN, gated_cell, gated_former, gated_noted, gated_start, tree};
+use super::{
+    Cell, FORMER, Mem, OWN, gated_cell, gated_former, gated_noted, gated_start, opened, tree,
+};
 
 const A: &str = "i-0123456789abcdef0";
 const B: &str = "i-0fedcba9876543210";
@@ -256,7 +258,25 @@ fn a_refused_successor_s_record_is_refused_beside_a_peer_on_shared_reach_and_und
     let record = recorded(&cell, &SERVED);
     let mut cell = successor(cell, &record);
     gated_former(&mut cell);
-    refused(&cell, &mut mem, "a peer beside the record");
+    refused(
+        &cell,
+        &mut mem,
+        "a former owner's records beside the record",
+    );
+    let (open, _) = cell.exercise.peer.clone().unwrap();
+    let later = OpenRecord {
+        generation: Some((OWN >> 32) + 1),
+        session: Some(OWN + (1 << 32)),
+        ..opened(Opened::Warm)
+    };
+    let line = open_record(&cell.exercise.base, 1, &later);
+    state::publish(
+        &cell.held_at(open.parent().unwrap()),
+        "open",
+        line.as_bytes(),
+    )
+    .unwrap();
+    refused(&cell, &mut mem, "a later owner's records beside the record");
     cell.exercise.peer = None;
 
     INSTANCE.set(Some(B.to_owned()));
