@@ -1996,7 +1996,10 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   `entries.tenure`, and where the two bounding `sealed_at_us` lie no less than `{stall_window}` apart. A late
   report of an earlier `writer.boot` at the same tenure counts as one of the row's six records and adds no
   report period to the span, so neither the row's firing, a count of seven reports nor two bounding stamps
-  that agree with their writer sequences shows the window by itself. The reports' `sealed_at_us` are
+  that agree with their writer sequences shows the window by itself. The length of the span rests on that count
+  and not on the distance of two stamps: the writer seals no report ahead of the `next_due` it set one full
+  period behind the turn it last sealed on, so a baseline and six reports of one `writer.boot` span no less
+  than six report periods of the times its turns sampled on the writer's own elapsed clock. The reports' `sealed_at_us` are
   best-effort wall-clock readings of the writer host (`failover/report/contract.json`), and no report places a
   client's read on that clock. So at the first take and at each repeat, record one time
   basis for the reports' stamps, the client-side read and the owner-side read, with its error bound, and hold
