@@ -477,7 +477,7 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     // The warm restart is the recovery of the taker's tenure on the taker's host: with that recovery read as no
     // restart, a later whole recovery of another tenure behind a crash does not stand in for it.
     let later = altered(&taken, |r| {
-        let boot = r.shards[FAULTED].activated[0].0;
+        let boot = r.activated_at(FAULTED)[0].0;
         let recoveries = &mut r.shards[FAULTED].recoveries;
         let taker = recoveries.last_mut().unwrap();
         taker.after_crash = false;
@@ -623,7 +623,7 @@ fn a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_on
     let successor = owners::tenure_at(Target::of(bump));
     let served = owners::tenure_at(Target::of(taken));
     let row = &report.shards[FAULTED];
-    let activated: Vec<_> = (row.activated.iter())
+    let activated: Vec<_> = (report.activated(row.placement.shard).iter())
         .map(|&(tenure, host)| (tenure, host.get()))
         .collect();
     assert_eq!(activated[1..], [(successor, H3), (served, H0)]);
@@ -2610,7 +2610,7 @@ fn the_spare_s_fresh_start_is_witnessed_by_its_cold_start_and_the_standby_s_reco
         [(true, retired), (true, served)]
     );
     let standby = report.shards[FAULTED].standby;
-    let activated = &report.shards[FAULTED].activated;
+    let activated = report.activated_at(FAULTED);
     assert!(activated.iter().any(|&(_, host)| host == standby));
     let uncold = |r: &mut Report| r.volumes.cold.clear();
     let unrecovered = |r: &mut Report| r.shards[FAULTED].recoveries.clear();
@@ -2648,7 +2648,7 @@ fn the_spare_s_fresh_start_is_witnessed_by_its_cold_start_and_the_standby_s_reco
     for (name, edit) in edits {
         let mut altered = report.clone();
         edit(&mut altered);
-        assert_eq!(altered.shards[FAULTED].activated, *activated, "{name}");
+        assert_eq!(altered.activated_at(FAULTED), activated, "{name}");
         let situations = hosts::situations(&altered);
         assert_eq!(situations, [(true, retired), (false, served)], "{name}");
         assert_eq!(hosts::expected(&altered), Verdict::Unrun(served), "{name}");
@@ -2656,9 +2656,11 @@ fn the_spare_s_fresh_start_is_witnessed_by_its_cold_start_and_the_standby_s_reco
     // The recovering tenure's activation logged on another host: the recovery on the standby's host is of a tenure
     // that activated elsewhere.
     let mut moved = report.clone();
-    let entries = moved.shards[FAULTED].activated.iter_mut();
-    (entries.filter(|(tenure, _)| *tenure == first.tenure)).for_each(|entry| entry.1 = seeded);
-    assert_ne!(moved.shards[FAULTED].activated, *activated);
+    let entries = moved.evidence.activations.iter_mut();
+    entries
+        .filter(|(of, tenure, ..)| (of.get(), *tenure) == (S3, first.tenure))
+        .for_each(|entry| entry.2 = seeded);
+    assert_ne!(moved.activated_at(FAULTED), activated);
     let situations = hosts::situations(&moved);
     assert_eq!(situations, [(true, retired), (false, served)]);
     assert_eq!(hosts::expected(&moved), Verdict::Unrun(served));

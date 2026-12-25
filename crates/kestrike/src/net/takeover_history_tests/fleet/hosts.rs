@@ -2439,8 +2439,7 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
     for (shard, versions) in histories.iter() {
         let split = (histories.iter()).any(|(of, other)| of == shard && other != versions);
         let mixed = (versions.windows(2)).any(|pair| pair[0].shard != pair[1].shard);
-        let row = report.shards.get(shard.get() as usize - 1);
-        let activated = row.map_or(&[][..], |row| &row.activated[..]);
+        let activated = report.activated(*shard);
         let capturing = !report.duties.plain.contains(&shard.get());
         let own = |record: &ShardRecord| {
             (record.generation.get() << 32) | (u64::from(record.attempts) * 2)
@@ -2540,8 +2539,12 @@ fn spare_served(report: &super::Report, host: Option<Host>) -> Vec<(bool, &'stat
         .any(|&(of, requests, retired)| of == shard && requests >= 1 && retired);
     let cold = volumes.cold.contains(&shard);
     let recovered = report.shards.get(FAULTED).is_some_and(|row| {
-        (row.recoveries.first())
-            .is_some_and(|r| Some(r.host) == host && row.activated.contains(&(r.tenure, r.host)))
+        (row.recoveries.first()).is_some_and(|r| {
+            Some(r.host) == host
+                && report
+                    .activated(row.placement.shard)
+                    .contains(&(r.tenure, r.host))
+        })
     });
     vec![
         (served, RETIREMENT),
@@ -3733,6 +3736,7 @@ fn admitted_drops<'r>(
     versions: &'r [ShardRecord],
 ) -> impl Iterator<Item = (usize, &'r super::Dropped)> {
     let row = row_of(report, shard.get());
+    let activated = report.activated(shard);
     let stored = paired(report, shard.get()).map(|(_, stored)| stored);
     (1..versions.len()).filter_map(move |clear| {
         let pair = (
@@ -3741,17 +3745,18 @@ fn admitted_drops<'r>(
             &versions[clear],
         );
         let version = stored.and_then(|stored| stored.get(clear).copied());
-        let drop = drop_of((row, &report.evidence.drops), pair, version)?;
+        let drop = drop_of((row, &activated), &report.evidence.drops, pair, version)?;
         Some((clear, drop))
     })
 }
 
 /// `drop_of` requires the checkpoint's session value to encode an earlier activated epoch in `cleared`'s generation.
 /// `drop_of` also requires each record of `ahead`, the versions committed before `named` in the same history row,
-/// to carry `cleared`'s generation or a lower one. `drop_of` requires `row.activated` to hold exactly one entry
+/// to carry `cleared`'s generation or a lower one. `drop_of` requires `activated` to hold exactly one entry
 /// with `cleared`'s tenure, and that entry's host to equal `cleared.owner`.
 fn drop_of<'d>(
-    (row, drops): (Option<&super::ShardReport>, &'d [super::Dropped]),
+    (row, activated): (Option<&super::ShardReport>, &[(Tenure, Host)]),
+    drops: &'d [super::Dropped],
     (ahead, named, cleared): (&[ShardRecord], &ShardRecord, &ShardRecord),
     version: Option<u64>,
 ) -> Option<&'d super::Dropped> {
@@ -3766,7 +3771,7 @@ fn drop_of<'d>(
         return None;
     }
     let refused = row.is_some_and(|row| {
-        let mut held = (row.activated.iter()).filter(|(of, _)| *of == tenure);
+        let mut held = (activated.iter()).filter(|(of, _)| *of == tenure);
         matches!((held.next(), held.next()), (Some((_, host)), None) if *host == cleared.owner)
             && row
                 .recoveries
@@ -6890,7 +6895,8 @@ fn taken_behind_bump(
     let committed = periods.iter().all(|attempt| attempt.host == taker);
     let successor = super::owners::tenure_at(target);
     let served = super::owners::tenure_at(Target::of(taken));
-    let place = |tenure, host| (shard.activated.iter()).position(|&row| row == (tenure, host));
+    let activated = report.activated(shard.placement.shard);
+    let place = |tenure, host| (activated.iter()).position(|&row| row == (tenure, host));
     let ahead = (place(successor, bump.owner).zip(place(served, taken.owner)))
         .is_some_and(|(successor, taker)| successor < taker);
     let fenced = (report.evidence.activations.iter()).any(|(of, tenure, _, ended)| {

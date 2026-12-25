@@ -1608,8 +1608,6 @@ pub(crate) struct ShardReport {
     /// The objects whose INVALIDATE a tenure of the shard acknowledged.
     pub(crate) invalidated: BTreeSet<u8>,
     pub(crate) unserved: Vec<(Tenure, u8)>,
-    /// Each tenure of the shard that activated, with the host that restarted it, in activation order.
-    pub(crate) activated: Vec<(Tenure, Host)>,
     /// The Reservation Reports logged on the shard's reservation table while each of its tenures served, counted once
     /// per tenure from its start: a fencer's or an overlapping tenure's Report on the same table in that interval
     /// counts too.
@@ -1902,6 +1900,17 @@ pub(crate) struct Dropped {
 }
 
 impl Report {
+    pub(crate) fn activated(&self, shard: crate::net::ownership::Shard) -> Vec<(Tenure, Host)> {
+        let entries = self.evidence.activations.iter();
+        let own = entries.filter(|(of, ..)| *of == shard);
+        own.map(|&(_, tenure, host, _)| (tenure, host)).collect()
+    }
+
+    #[cfg(test)]
+    fn activated_at(&self, at: usize) -> Vec<(Tenure, Host)> {
+        self.activated(self.shards[at].placement.shard)
+    }
+
     /// Judges this report's evidence and logs with [`judge`]. For a repairing scenario's copy with empty
     /// `recon.incarnations`, [`judge`] applies the withdrawn rule to determine the settle verdict and returns
     /// `None` for the census verdict.
@@ -2265,7 +2274,7 @@ impl Report {
                 shard.requested,
                 shard.reports,
                 shard.blockers,
-                shard.activated,
+                self.activated(shard.placement.shard),
                 shard.recoveries,
                 shard.waits,
                 shard.wait_exits,
@@ -6633,10 +6642,6 @@ impl<'c> Fleet<'c> {
                     requested: cell.requested.clone(),
                     invalidated: cell.invalidated.clone(),
                     unserved: cell.unserved.clone(),
-                    activated: (self.activations.iter())
-                        .filter(|(of, ..)| *of == at)
-                        .map(|&(_, tenure, host, _)| (tenure, host))
-                        .collect(),
                     reports: cell.reports,
                     waits: cell.waits.clone(),
                     wait_exits: cell.wait_exits.clone(),

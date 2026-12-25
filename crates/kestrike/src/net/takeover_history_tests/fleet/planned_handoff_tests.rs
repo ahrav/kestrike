@@ -246,7 +246,11 @@ fn moved_to_its_named_standby(report: &Report) {
     assert!(handed <= wait.round, "{wait:?}");
     assert_eq!(report.hosts.role_changes, [(wait.round, S3, H5)]);
     assert!((report.volumes.arm.iter()).any(|&(of, host, _)| of == S3 && host == H5));
-    let hosts: Vec<u64> = shard.activated.iter().map(|(_, host)| host.get()).collect();
+    let hosts: Vec<u64> = report
+        .activated(shard.placement.shard)
+        .iter()
+        .map(|(_, host)| host.get())
+        .collect();
     assert_eq!(hosts, [H0, H5]);
     let target = shard.recoveries.last().expect("H5's load");
     assert_eq!(target.host.get(), H5);
@@ -1413,7 +1417,7 @@ fn control_a_planned_run_whose_record_drops_or_misnames_its_checkpoint_fails_the
     // The version that first names the outgoing tenure's checkpoint, renamed to the target's later tenure, which
     // activated after that version was written.
     let mut early = report.clone();
-    let later = report.shards[HANDED].activated.last().unwrap().0;
+    let later = report.activated_at(HANDED).last().unwrap().0;
     let versions = &mut early.evidence.histories[HANDED].1;
     let seed = versions[0].checkpoint;
     let published = (versions.iter_mut())

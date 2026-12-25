@@ -4010,9 +4010,10 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
         let shard = shards.find(|shard| shard.placement.shard.get() == id);
         shard.unwrap_or_else(|| panic!("shard {id}")).clone()
     };
-    let tenures = |shard: &ShardReport| -> Vec<(u64, u64)> {
-        let activated = shard.activated.iter();
+    let tenures = |report: &Report, shard: &ShardReport| -> Vec<(u64, u64)> {
+        let activated = report.activated(shard.placement.shard);
         activated
+            .iter()
             .map(|(tenure, host)| (tenure.a, host.get()))
             .collect()
     };
@@ -4047,7 +4048,7 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
     );
     assert_eq!(shard.standby.get(), 1006);
     // The boot tenure at attempt 5 on H1003, then H1006's takeover from the bumped attempt 6 to attempt 7.
-    assert_eq!(tenures(&shard), [(10, 1003), (14, 1006)]);
+    assert_eq!(tenures(&report, &shard), [(10, 1003), (14, 1006)]);
     assert_eq!(shard.attempts, 7);
 
     let planted = run(&config.hostile(Plant::UnreadBump, 0)).expect("a run inside the limits");
@@ -4078,7 +4079,7 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
     );
     let shard = shard_of(&planted, 6);
     assert_eq!(shard.blockers, ["Bump"]);
-    assert_eq!(tenures(&shard), [(10, 1003)]);
+    assert_eq!(tenures(&planted, &shard), [(10, 1003)]);
     assert_eq!(shard.attempts, 6);
     // The draw's second such restart is H1001's, member 0, in round 13. H1001's report starts one held entry of shard
     // 3, in that round's span, with the recovery of a restart whose bump refused as a hold under the store class of an
@@ -4103,7 +4104,7 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
     // attempt 5, reads the bumped record and ends `Stopped` with no write and no command.
     let shard = shard_of(&planted, 3);
     assert_eq!(shard.blockers, ["Bump"]);
-    assert_eq!(tenures(&shard), [(10, 1001)]);
+    assert_eq!(tenures(&planted, &shard), [(10, 1001)]);
     assert_eq!(shard.attempts, 6);
     assert_eq!(shard.standby.get(), 1004);
     let periods: BTreeSet<_> = (planted.hosts.takeovers.iter())

@@ -9,6 +9,18 @@ fn versions(report: &Report) -> &[ShardRecord] {
     &report.evidence.histories[FAULTED].1
 }
 
+fn activations_of(report: &mut Report, at: usize) -> Vec<&mut Activation> {
+    let id = report.shards[at].placement.shard;
+    let entries = report.evidence.activations.iter_mut();
+    entries.filter(|(of, ..)| *of == id).collect()
+}
+
+fn activate(report: &mut Report, at: usize, (tenure, host): (Tenure, Host)) {
+    let id = report.shards[at].placement.shard;
+    let entry = (id, tenure, host, BringUp::Refused);
+    report.evidence.activations.push(entry);
+}
+
 fn tenure_of(record: &ShardRecord) -> Tenure {
     owners::tenure_at(crate::failover::retire::Target::of(record))
 }
@@ -72,7 +84,7 @@ fn a_damaged_certified_suffix_block_drops_the_checkpoint_and_the_next_incarnatio
         assert_eq!(report.evidence.drops, [recorded], "root {root}");
         let owner = shard.owner;
         assert_eq!(
-            shard.activated,
+            report.activated(shard.placement.shard),
             [(refusing, owner), (serving, owner)],
             "root {root}"
         );
@@ -155,14 +167,14 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
     assert_eq!(legal.verdicts.retained, Verdict::Pass);
     assert_eq!(legal.credit(), Verdict::Pass);
     let faulted = &legal.evidence.retention[FAULTED];
-    assert_eq!(legal.shards[FAULTED].activated.len(), 2);
+    assert_eq!(legal.activated_at(FAULTED).len(), 2);
     assert_eq!((faulted.activations, faulted.sweeps.len()), (1, 1));
     let [recorded] = legal.evidence.drops[..] else {
         panic!("one recorded drop: {:?}", legal.evidence.drops);
     };
     for (at, shard) in legal.shards.iter().enumerate() {
         let owed = legal.evidence.retention[at].activations;
-        let logged = shard.activated.len();
+        let logged = legal.activated(shard.placement.shard).len();
         assert_eq!(
             owed,
             logged - usize::from(at == FAULTED),
@@ -171,7 +183,7 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
         );
     }
     let other = (FAULTED + 1) % legal.shards.len();
-    let neighbours = &legal.shards[other].activated;
+    let neighbours = legal.activated_at(other);
     assert!(
         neighbours
             .iter()
@@ -592,21 +604,25 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         report.shards[FAULTED].recoveries.insert(0, refusing);
     };
     let elsewhere_activated: Edit<'_> = &|report| {
-        report.shards[FAULTED].activated[0].1 = report.shards[FAULTED].standby;
+        let standby = report.shards[FAULTED].standby;
+        activations_of(report, FAULTED)[0].2 = standby;
     };
     let unactivated: Edit<'_> = &|report| {
-        report.shards[FAULTED].activated.remove(0);
+        let id = report.shards[FAULTED].placement.shard;
+        let entries = &mut report.evidence.activations;
+        let first = entries.iter().position(|(of, ..)| *of == id);
+        entries.remove(first.expect("an activation"));
     };
-    let (refusing, _) = legal.shards[FAULTED].activated[0];
+    let (refusing, _) = legal.activated_at(FAULTED)[0];
     assert_eq!(refusing, legal.evidence.drops[0].tenure);
     let standby = legal.shards[FAULTED].standby;
     assert_ne!(standby, legal.shards[FAULTED].owner);
     let twice_activated: Edit<'_> = &|report| {
-        report.shards[FAULTED].activated.push((refusing, standby));
+        activate(report, FAULTED, (refusing, standby));
     };
     let reactivated: Edit<'_> = &|report| {
         let owner = report.shards[FAULTED].owner;
-        report.shards[FAULTED].activated.push((refusing, owner));
+        activate(report, FAULTED, (refusing, owner));
     };
     let checkpoint = "a shard record dropped or replaced its named checkpoint";
     assert_eq!(checkpoint, hosts::CHECKPOINT);
@@ -638,7 +654,7 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     assert!(later.session > seed.session);
     let shard = FAULTED as u32 + 1;
     assert_eq!(legal.duties.plain, [shard]);
-    let activated = &legal.shards[FAULTED].activated;
+    let activated = legal.activated_at(FAULTED);
     assert!(
         activated
             .iter()
@@ -675,10 +691,10 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     };
     assert!(republished.session > seed.session);
     assert!(!legal.duties.plain.contains(&neighbour.get()));
-    let serving = legal.shards[beside].activated.iter();
+    let serving = legal.activated_at(beside);
     assert!(
         serving
-            .into_iter()
+            .iter()
             .any(|(tenure, _)| *tenure == tenure_of(&kept))
     );
     let landed = legal.evidence.shard_versions[beside].1[at] - 1;
@@ -1012,11 +1028,6 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
             *host = standby;
         }
     }
-    for (tenure, host) in &mut elsewhere_bumped.shards[FAULTED].activated {
-        if *tenure == warm_recovery.tenure {
-            *host = standby;
-        }
-    }
     elsewhere_bumped.verdicts = elsewhere_bumped.judged();
     assert_eq!(
         hosts::expected(&elsewhere_bumped),
@@ -1056,11 +1067,6 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         }
         for (shard, tenure, host, _) in &mut report.evidence.activations {
             if (*shard, *tenure) == (id, cold) {
-                *host = moved_to;
-            }
-        }
-        for (tenure, host) in &mut report.shards[FAULTED].activated {
-            if *tenure == cold {
                 *host = moved_to;
             }
         }
@@ -1297,8 +1303,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         };
         let before = append(report, &[publisher, named]);
         report.evidence.captures[FAULTED].push((published, 0, Some(before + 1)));
-        let activated = &mut report.shards[FAULTED].activated;
-        activated.push((tenure_of(&named), named.owner));
+        activate(report, FAULTED, (tenure_of(&named), named.owner));
         named
     };
     let drop_behind = |report: &mut Report, last: ShardRecord, cause: crate::oracle::LoadCause| {
@@ -1310,8 +1315,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         let cleared = hosts::emptied(&bumped);
         let before = append(report, &[bumped, cleared]);
         let clearing = tenure_of(&cleared);
-        let activated = &mut report.shards[FAULTED].activated;
-        activated.push((clearing, cleared.owner));
+        activate(report, FAULTED, (clearing, cleared.owner));
         report.evidence.drops.push(Dropped {
             shard: cleared.shard,
             tenure: clearing,
@@ -1545,8 +1549,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         let cleared = hosts::emptied(&bumped);
         let before = append(report, &[named, bumped, cleared]);
         let clearing = tenure_of(&cleared);
-        let activated = &mut report.shards[FAULTED].activated;
-        activated.push((clearing, cleared.owner));
+        activate(report, FAULTED, (clearing, cleared.owner));
         report.evidence.drops.push(Dropped {
             shard: cleared.shard,
             tenure: clearing,
@@ -1577,9 +1580,9 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         let before = append(report, &[named, bumped, emptied]);
         report.evidence.captures[FAULTED].push((again, 0, Some(before)));
         let clearing = tenure_of(&emptied);
-        let activated = &mut report.shards[FAULTED].activated;
+        let activated = report.activated_at(FAULTED);
         assert!(activated.contains(&(tenure_of(&named), named.owner)));
-        activated.push((clearing, emptied.owner));
+        activate(report, FAULTED, (clearing, emptied.owner));
         report.evidence.drops.push(Dropped {
             shard: emptied.shard,
             tenure: clearing,
@@ -1667,8 +1670,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
             let before = *stored.last().expect("a stored version");
             if session == own {
                 report.evidence.captures[FAULTED].push((named, 0, Some(before)));
-                let activated = &mut report.shards[FAULTED].activated;
-                activated.push((tenure_of(&back), back.owner));
+                activate(report, FAULTED, (tenure_of(&back), back.owner));
             }
             named
         });
@@ -1839,9 +1841,10 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         let before = append(report, &[renamed, bumped, emptied]);
         report.evidence.captures[FAULTED].push((later, 0, Some(before)));
         let clearing = tenure_of(&emptied);
-        let activations = report.shards[FAULTED].activated.iter();
+        let activations = report.activated_at(FAULTED);
         assert_eq!(
             activations
+                .iter()
                 .filter(|(tenure, _)| *tenure == clearing)
                 .count(),
             1
@@ -2161,9 +2164,7 @@ fn an_incomplete_or_interleaved_store_history_earns_no_fallback_witness() {
         let version = *stored.last().expect("a stored version") + 2;
         stored.extend([version - 1, version]);
         let tenure = tenure_of(&emptied);
-        report.shards[FAULTED]
-            .activated
-            .push((tenure, emptied.owner));
+        activate(report, FAULTED, (tenure, emptied.owner));
         report.evidence.drops.push(Dropped {
             shard: emptied.shard,
             tenure,
@@ -3259,8 +3260,16 @@ fn clock_cleared() -> Cleared {
         (serving, shard.owner, Some((0, 0)))
     );
     let owner = shard.owner;
-    assert!(shard.activated.contains(&(refusing, owner)));
-    assert!(shard.activated.contains(&(serving, owner)));
+    assert!(
+        report
+            .activated(shard.placement.shard)
+            .contains(&(refusing, owner))
+    );
+    assert!(
+        report
+            .activated(shard.placement.shard)
+            .contains(&(serving, owner))
+    );
     assert!(
         records[at..]
             .iter()
@@ -3503,7 +3512,11 @@ fn the_agent_receives_a_starting_status_and_a_short_bring_up_s_held_final_status
     let (held_at, held) = first(rerun, Phase::Held);
     let target = held.target.expect("a held final status names its target");
     let refusing = owners::tenure_at(target);
-    assert!(shard.activated.contains(&(refusing, shard.owner)));
+    assert!(
+        report
+            .activated(shard.placement.shard)
+            .contains(&(refusing, shard.owner))
+    );
     assert_eq!(
         rising.tenure.map(|(_, epoch)| u64::from(epoch.get())),
         Some(refusing.a)

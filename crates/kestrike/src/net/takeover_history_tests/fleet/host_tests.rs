@@ -445,9 +445,11 @@ fn a_published_checkpoint_passes_the_checkpoint_rule_where_the_duties_hold_a_cap
     // decides.
     let unlisted = |report: &mut Report| {
         let named = last(report).checkpoint.expect("a named checkpoint");
-        let activated = &mut report.shards[CAPTURING].activated;
+        let id = report.shards[CAPTURING].placement.shard;
+        let publisher = tenure_of(named.session);
+        let activated = &mut report.evidence.activations;
         let listed = activated.len();
-        activated.retain(|(tenure, _)| *tenure != tenure_of(named.session));
+        activated.retain(|(of, tenure, ..)| (*of, *tenure) != (id, publisher));
         assert_eq!(
             activated.len() + 1,
             listed,
@@ -6835,7 +6837,7 @@ fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_t
         (H1, 2, None)
     );
     let (dropped, restart) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
-    let activated: Vec<(Tenure, u64)> = (report.shards[hosts::FAULTED].activated.iter())
+    let activated: Vec<(Tenure, u64)> = (report.activated_at(hosts::FAULTED).iter())
         .filter(|(tenure, _)| tenure.g == 4)
         .map(|&(tenure, host)| (tenure, host.get()))
         .collect();
@@ -6856,7 +6858,7 @@ fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_t
     }
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     let s3 = &report.evidence.retention[hosts::FAULTED];
-    let logged = report.shards[hosts::FAULTED].activated.len();
+    let logged = report.activated_at(hosts::FAULTED).len();
     assert_eq!((logged, s3.activations, s3.sweeps.len()), (3, 2, 2));
     let unswept = Verdict::Unrun(oracles::UNSWEPT);
     let mut counted = report.clone();
@@ -8400,14 +8402,18 @@ fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
     // that served after H3's return. The dropped one reached no recovery.
     let dropped = Tenure { g: 3, a: 12 };
     let s0 = &report.shards[0];
-    let activated: Vec<Tenure> = s0.activated.iter().map(|&(tenure, _)| tenure).collect();
+    let activated: Vec<Tenure> = report
+        .activated(s0.placement.shard)
+        .iter()
+        .map(|&(tenure, _)| tenure)
+        .collect();
     assert_eq!(activated[1], dropped, "{activated:?}");
     let recovered: Vec<Tenure> = s0.recoveries.iter().map(|r| r.tenure).collect();
     assert_eq!(recovered, [activated[0], activated[2]]);
     let retention = &report.evidence.retention;
     let owed: Vec<usize> = retention.iter().map(|shard| shard.activations).collect();
     let mut logged: Vec<usize> = (report.shards.iter())
-        .map(|shard| shard.activated.len())
+        .map(|shard| report.activated(shard.placement.shard).len())
         .collect();
     assert_eq!(logged, [3, 2, 2, 2, 1, 1]);
     logged[0] -= 1;
@@ -8416,7 +8422,7 @@ fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
     counted.evidence.retention[0].activations += 1;
     assert_eq!(counted.judged().retained, Verdict::Unrun(oracles::UNSWEPT));
     assert_eq!(
-        s0.activated[1..],
+        report.activated(s0.placement.shard)[1..],
         [(dropped, H3), (recovered[1], H3)].map(|(t, h)| (t, Host::new(h).unwrap()))
     );
     let mut refiled = report.clone();
@@ -8461,13 +8467,17 @@ fn a_crash_that_drops_a_tenure_whose_session_opened_leaves_its_sweep_due() {
         report.hosts.fired
     );
     let s0 = &report.shards[0];
-    let activated: Vec<Tenure> = s0.activated.iter().map(|&(tenure, _)| tenure).collect();
+    let activated: Vec<Tenure> = report
+        .activated(s0.placement.shard)
+        .iter()
+        .map(|&(tenure, _)| tenure)
+        .collect();
     let recovered: Vec<Tenure> = s0.recoveries.iter().map(|r| r.tenure).collect();
     assert_eq!(recovered, [activated[0], activated[2]], "{activated:?}");
     let retention = &report.evidence.retention;
     let owed: Vec<usize> = retention.iter().map(|shard| shard.activations).collect();
     let logged: Vec<usize> = (report.shards.iter())
-        .map(|shard| shard.activated.len())
+        .map(|shard| report.activated(shard.placement.shard).len())
         .collect();
     assert_eq!(logged, [3, 3, 2, 2, 1, 1]);
     assert_eq!(owed, logged);

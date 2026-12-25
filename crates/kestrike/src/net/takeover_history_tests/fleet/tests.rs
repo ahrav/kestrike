@@ -20,7 +20,11 @@ fn assert_two_swept_recoveries(report: &Report, objects: u32) {
         let recovered: Vec<(Tenure, Host)> = (shard.recoveries.iter())
             .map(|recovered| (recovered.tenure, shard.owner))
             .collect();
-        assert_eq!(shard.activated, recovered, "each recovery activated once");
+        assert_eq!(
+            report.activated(shard.placement.shard),
+            recovered,
+            "each recovery activated once"
+        );
         for recovered in &shard.recoveries {
             assert!(recovered.peak_bytes > 0);
             assert_eq!(recovered.sweep, Some((objects, objects)));
@@ -208,7 +212,7 @@ fn the_digest_changes_with_every_part_of_a_report() {
             r.shards[5].blockers.push("Unheld".into());
         }),
         ("a shard's activations", |r| {
-            r.shards[5].activated.pop();
+            r.evidence.activations.pop();
         }),
         ("a recovery's sweep", |r| {
             r.shards[5].recoveries[1].sweep = Some((8, 7));
@@ -1094,7 +1098,8 @@ fn a_second_recovery_on_the_tenure_and_host_of_the_first_backs_no_retention_row(
         };
         let recovered = [(first.tenure, first.host), (second.tenure, second.host)];
         assert_eq!(
-            row.activated, recovered,
+            legal.activated(row.placement.shard),
+            recovered,
             "{name}: each activated tenure recovered once"
         );
         assert_ne!(first.tenure, second.tenure, "{name}");
@@ -1305,7 +1310,10 @@ fn misread_of_a_damaged_cold_fallback() -> Vec<(String, Judgment)> {
     };
     assert_eq!((own.tenure, own.sweep), (next.tenure, next.sweep));
     assert_ne!(own.host, next.host);
-    assert_eq!(fifth.activated, [(own.tenure, own.host)]);
+    assert_eq!(
+        cold.activated(fifth.placement.shard),
+        [(own.tenure, own.host)]
+    );
     assert_eq!(fifth.unserved, []);
     let never = Tenure {
         a: own.tenure.a + 2,
@@ -1694,10 +1702,7 @@ fn misread_of_a_host_loss() -> Vec<(String, Judgment)> {
     let hosted = passing(&Config::host_loss(1));
     let taken = &hosted.evidence.retention[0];
     assert_eq!(taken.sweeps, [Some((8, 8)), Some((7, 7))]);
-    assert_eq!(
-        (taken.activations, hosted.shards[0].activated.len()),
-        (2, 2)
-    );
+    assert_eq!((taken.activations, hosted.activated_at(0).len()), (2, 2));
     let boot = hosted.shards[0].recoveries[0].tenure;
     assert_eq!(hosted.shards[0].placement.shard.get(), 1);
     assert!(hosted.duties.lines.contains(&(1, boot)));
