@@ -1134,7 +1134,8 @@ pub(super) fn pidfd(child: &Child) -> io::Result<OwnedFd> {
 }
 
 /// `signal` sends `SIGKILL` to the process that `descriptor` names, through
-/// [`descriptor::signal`]. Success means the kernel accepted the signal.
+/// [`descriptor::signal`], whose rule on the calling thread's descriptor
+/// table holds here. Success means the kernel accepted the signal.
 /// [`wait`] observes the process's exit and reaps it. The send by PID is
 /// [`kill_by_pid`]. `pidfd_send_signal` needs Linux 5.1 or later, below the
 /// 5.3 that `pidfd_open` needs.

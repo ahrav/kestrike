@@ -6,8 +6,13 @@
 //!
 //! - DESCRIPTOR-NAMES-THE-PROCESS: [`signal`] and [`wait`] take the process as a descriptor their caller holds
 //!   open across the call, so each reaches the process the descriptor was opened for, whatever a process ID
-//!   names by then. [`waited`] is the one wait both forms share; the wait by process ID is the tool runner's
-//!   alone, and this module sends no signal by process ID.
+//!   names by then. The kernel resolves a descriptor's number in the descriptor table of the calling thread.
+//!   The caller makes each call of this module, [`poll`] among them, and closes the descriptor on a thread
+//!   that uses the table the descriptor was opened in; threads that share that table may share the handle. A
+//!   thread with a table of its own, as after `unshare(CLONE_FILES)`, can hold another open file at the
+//!   number: a signal or a wait then goes to that file's process, and a poll reads that file. A borrow keeps
+//!   the owner alive and enforces none of this. [`waited`] is the one wait both forms share; the wait by
+//!   process ID is the tool runner's alone, and this module sends no signal by process ID.
 //! - THE-CALLER-NAMES-THE-SIGNAL: [`signal`] sends the signal it is given and chooses none.
 
 use std::io;
@@ -17,7 +22,8 @@ use std::time::Duration;
 
 use super::tool::{Word, raw};
 
-/// Sends `signal` to the process that `descriptor` names. Success means the kernel accepted the signal;
+/// Sends `signal` to the process that `descriptor` names in the calling thread's descriptor table
+/// (DESCRIPTOR-NAMES-THE-PROCESS). Success means the kernel accepted the signal;
 /// [`wait`] observes the process's exit and reaps it. `pidfd_send_signal` needs Linux 5.1 or later.
 ///
 /// # Errors
@@ -28,6 +34,8 @@ pub(super) fn signal(descriptor: &OwnedFd, signal: libc::c_int) -> io::Result<()
     // descriptor, the signal, a null `info` pointer, which it reads as
     // absent, and zero flags. The borrow keeps `descriptor` open across the
     // call, and the signal goes to the process `descriptor` names.
+    // The kernel reads the number in the calling thread's descriptor table,
+    // which the caller holds to be the table `descriptor` was opened in.
     kept_threads::descriptor::wrapped("pidfd_send_signal", || unsafe {
         raw(
             libc::SYS_pidfd_send_signal,
@@ -43,7 +51,8 @@ pub(super) fn signal(descriptor: &OwnedFd, signal: libc::c_int) -> io::Result<()
     })
 }
 
-/// One wait, through `descriptor`, for the exit of the process it names: the exit status once the process
+/// One wait, through `descriptor`, for the exit of the process it names in the calling thread's descriptor
+/// table (DESCRIPTOR-NAMES-THE-PROCESS): the exit status once the process
 /// has ended, which reaps it, and `None` while it runs. With `block` the call returns only with a status or
 /// an error. A wait through a process descriptor needs Linux 5.4 or later.
 ///
@@ -57,7 +66,8 @@ pub(super) fn wait(descriptor: &OwnedFd, block: bool) -> io::Result<Option<ExitS
 }
 
 /// One `waitid` for the exit of the process that `kind` and `id` name: a process descriptor the caller
-/// holds open across the call, or a process ID. A stop, trace or continue report is no exit: a wait that
+/// holds open across the call, in the descriptor table the calling thread uses, or a process ID. A stop,
+/// trace or continue report is no exit: a wait that
 /// blocks waits on behind one, and a wait that does not returns `None`.
 ///
 /// # Errors
@@ -84,6 +94,9 @@ pub(super) fn waited(
         // `waitid` writes only to it. A descriptor in `id` is one the caller
         // owns across the call. The fifth word is a null usage record, which
         // `waitid` reads as absent.
+        // The kernel reads a descriptor's number in the calling thread's
+        // descriptor table, which the caller holds to be the table the
+        // descriptor was opened in.
         let waited = kept_threads::descriptor::wrapped("waitid", || unsafe {
             raw(
                 libc::SYS_waitid,
@@ -149,7 +162,8 @@ const SLICE: libc::c_int = 1000;
 
 /// Waits up to `left`, and no longer than [`SLICE`], for any of `fds` to be ready for its event, and returns
 /// which are ready; a closed or failed descriptor counts as ready, so its next read or write reports it, and
-/// an absent one never is. A process descriptor reads ready for `POLLIN` once its process has ended.
+/// an absent one never is. A process descriptor reads ready for `POLLIN` once its process has ended. The
+/// kernel reads each number in the calling thread's descriptor table (DESCRIPTOR-NAMES-THE-PROCESS).
 ///
 /// # Errors
 ///
@@ -179,6 +193,8 @@ pub(super) fn poll<const N: usize>(
     // one. `timeout` is a `timespec` that outlives the call, which reads it
     // and writes the time left to it. The fourth word is a null signal
     // mask, which `ppoll` reads as absent.
+    // The kernel reads each number in the calling thread's descriptor table,
+    // which the caller holds to be the table the descriptors were opened in.
     // `ppoll` returns a count of ready entries, and `wrapped` takes 0 as
     // success: `min(0)` maps each count to 0 and keeps a negative result.
     let decoded = kept_threads::descriptor::wrapped("ppoll", || unsafe {
