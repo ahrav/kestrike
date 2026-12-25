@@ -441,12 +441,9 @@ impl Listings {
         let routes6 = routes6.into_iter();
         whole &= self.routes(&mut classes, routes6, plain6, None, witness6);
         whole &= self.output6.is_some();
-        let mut names = vec![netdev];
-        names.extend(
-            device
-                .iter()
-                .flat_map(|device| &device.altnames)
-                .map(String::as_str),
+        let names = rule_names(
+            netdev,
+            device.as_ref().map_or(&[], |device| &device.altnames),
         );
         selected.sort_unstable();
         let own = |address: &str| selected.binary_search(&address).is_ok();
@@ -550,6 +547,18 @@ fn cut(output: &str) -> (bool, Vec<&str>, usize) {
         .position(|line| first_word(line, plain).is_some_and(priority))
         .unwrap_or(all.len());
     (plain, all, routes_end)
+}
+
+/// The names a rule's line is held against: the device's name and each
+/// word of each of its alternative names. `ip` prints the name a rule
+/// selects by as it stands in the rule's line, whose words
+/// [`names_device`] compares one by one, and the kernel takes an
+/// alternative name that holds whitespace: a rule that selects by such a
+/// name holds each of its words.
+fn rule_names<'n>(netdev: &'n str, altnames: &'n [String]) -> Vec<&'n str> {
+    let mut names = vec![netdev];
+    names.extend(altnames.iter().flat_map(|name| name.split_whitespace()));
+    names
 }
 
 fn names_device(rule: &str, names: &[&str], holds: impl Fn(&str) -> bool) -> bool {
@@ -1416,8 +1425,7 @@ impl Host {
             altnames,
             addresses,
         } = addressed(device, netdev)?;
-        let mut names = vec![netdev];
-        names.extend(altnames.iter().map(String::as_str));
+        let names = rule_names(netdev, &altnames);
         let mut rules = Vec::new();
         // What the kernel derives each address's local-table entries from.
         let assigned: Vec<Assigned> = (addresses.iter())

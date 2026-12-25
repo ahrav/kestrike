@@ -32,9 +32,9 @@ fn labeled() -> Address {
     fake_links::ens6_address().label("ens6:1")
 }
 
-fn label_with_a_newline() -> Address {
-    fake_links::ens6_address().label("ens6\nwords behind a newline")
-}
+/// A rule that selects by a device whose name holds a newline, as `ip`
+/// prints it: the words behind the newline stand on a line no index leads.
+const RULE_WITH_A_NEWLINE: &str = "100:\tfrom all iif x\nwords behind a newline\n";
 
 fn listed(entries: &[&str]) -> EniClass {
     EniClass {
@@ -50,6 +50,7 @@ fn unread(class: &EniClass) -> bool {
 #[test]
 fn the_capture_returns_its_first_refusal_over_the_listings_of_a_configured_second_interface() {
     let both = format!("{HOST_RULES}{POLICY_RULE}");
+    let stray = format!("{both}{RULE_WITH_A_NEWLINE}");
     let every = || Some(format!("{MAIN}{POLICY}{LOCAL}"));
     let refused = |what| Err(EniError::Unverifiable(what));
     let plain = fake_links::ens6_address;
@@ -99,11 +100,11 @@ fn the_capture_returns_its_first_refusal_over_the_listings_of_a_configured_secon
             refused("label"),
         ),
         (
-            "a label with a newline",
+            "a line behind a rule's newline",
             every(),
-            label_with_a_newline(),
-            &both,
-            refused("label"),
+            plain(),
+            &stray,
+            refused("text"),
         ),
     ];
     for (name, routes, address, rules, expected) in rows {
@@ -270,14 +271,21 @@ fn a_class_reads_none_only_where_the_capture_read_its_listings_whole() {
             "an address listing of another device gives no address and no name: {classes:?}"
         );
     }
-    for (name, address, refusal) in [
-        ("a labeled address", labeled(), "label"),
-        ("a label with a newline", label_with_a_newline(), "label"),
+    let stray = format!("{HOST_RULES}{RULE_WITH_A_NEWLINE}");
+    for (name, address, rules, refusal) in [
+        ("a labeled address", labeled(), HOST_RULES, "label"),
+        (
+            "a line behind a rule's newline",
+            fake_links::ens6_address(),
+            stray.as_str(),
+            "text",
+        ),
     ] {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
         set(&kernel, ROUTES, Some(format!("{MAIN}{POLICY}{LOCAL}")));
         set_addresses(&kernel, &[address]);
+        set(&kernel, RULES, Some(rules.into()));
         let (state, classes) = read(&fixture, &kernel);
         assert_eq!(state, Err(EniError::Unverifiable(refusal)), "{name}");
         assert_eq!(classes, EniClasses::default(), "{name}");
@@ -695,24 +703,18 @@ fn a_rule_is_listed_for_each_word_the_capture_refuses_it_for() {
 #[test]
 fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
     let policy6 = "2001:db8::/64 table 10001 proto static metric 1024 pref medium";
-    let aliased = |alias: &str| {
-        fake_links::addressed(
-            &fake_links::ens6().alias(alias),
-            &[fake_links::ens6_address()],
-        )
-    };
     let one = fake_links::addressed(&fake_links::ens6(), &[fake_links::ens6_address()]);
     let object = one
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix("]\n"))
         .expect("one array and a newline");
-    type Row<'a> = (&'a str, &'a str, String, Option<&'a str>, bool, bool);
-    let rows: [Row<'_>; 7] = [
+    type Row<'a> = (&'a str, &'a str, String, &'a str, bool, bool);
+    let rows: [Row<'_>; 6] = [
         (
             "a route with no value behind via",
             ROUTES6,
             format!("{DERIVED6}2001:db8::/64 via\n"),
-            Some("routes"),
+            "routes",
             false,
             true,
         ),
@@ -720,7 +722,7 @@ fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
             "whitespace outside ASCII",
             ROUTES6,
             format!("{DERIVED6}2001:db8::/64 proto a\u{a0}b metric 5\n"),
-            Some("routes"),
+            "routes",
             false,
             true,
         ),
@@ -728,25 +730,17 @@ fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
             "the device's object twice in the address listing",
             DEVICE,
             format!("[{object},{object}]\n"),
-            Some("ip"),
+            "ip",
             false,
             false,
         ),
         (
-            "words behind a newline of the alias",
-            DEVICE,
-            aliased("x\nwords of an alias"),
-            None,
+            "a line behind a rule's newline",
+            RULES6,
+            format!("0:\tfrom all lookup local\n{RULE_WITH_A_NEWLINE}"),
+            "text",
             true,
-            true,
-        ),
-        (
-            "a rule's text that names the device behind a newline of the alias",
-            DEVICE,
-            aliased("x\n7: from all lookup ens6"),
-            None,
-            true,
-            true,
+            false,
         ),
         (
             "a policy route in both listings",
@@ -754,7 +748,7 @@ fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
             format!(
                 "local ::1 dev lo table local proto kernel metric 0 pref medium\n{policy6} dev ens6\n"
             ),
-            Some("routes"),
+            "routes",
             true,
             true,
         ),
@@ -764,7 +758,7 @@ fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
             String::from(
                 "local ::1 dev lo table local proto kernel metric 0 pref medium\ndefault proto static metric 5\\\tnexthop via fe80::1 dev ens6 weight 1\n",
             ),
-            Some("routes"),
+            "routes",
             false,
             true,
         ),
@@ -777,8 +771,7 @@ fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
         }
         set(&kernel, command, Some(output));
         let (state, classes) = read(&fixture, &kernel);
-        let expected = refusal.map_or(Ok(()), |word| Err(EniError::Unverifiable(word)));
-        assert_eq!(state, expected, "{name}");
+        assert_eq!(state, Err(EniError::Unverifiable(refusal)), "{name}");
         assert_eq!(
             (
                 classes.defaults.whole,

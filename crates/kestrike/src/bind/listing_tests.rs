@@ -447,18 +447,33 @@ fn a_bridge_s_timers_and_a_link_netnsid_of_minus_one_leave_the_listing_its_devic
     );
 }
 
+/// The IPv4 addresses the reader records for `ens6` where the `addr_info`
+/// of its address listing holds `objects`.
 fn addresses_of(objects: &str) -> Result<Vec<String>, Refusal> {
     let output = format!("[{{\"ifindex\":6,\"ifname\":\"ens6\",\"addr_info\":[{objects}]}}]\n");
     let [device] = arrays(&output)?;
     addressed(&device, "ens6").map(|device| device.addresses)
 }
 
+/// An object of the family `inet` with `members`, each led by its comma.
 fn inet(members: &str) -> String {
     format!("{{\"family\":\"inet\"{members}}}")
 }
 
+/// The members of the smallest address the row takes: the local address,
+/// the prefix length, the global scope as `-N` prints it and the device's
+/// label.
 const PLAIN: &str = ",\"local\":\"10.0.1.5\",\"prefixlen\":24,\"scope\":\"0\",\"label\":\"ens6\"";
 
+/// An IPv4 address of `addr_info` is recorded as the words a release
+/// replays: the local address and the prefix length, then `brd`, `metric`
+/// and `noprefixroute` where the object holds them. `secondary`, `dynamic`
+/// and the two lifetimes are read and recorded as no word, a lifetime as
+/// any JSON number. An `inet6` object is passed over with every member it
+/// holds, between two IPv4 addresses and alone, and an empty `addr_info`
+/// is a device with no address. The first object is what iproute2 prints
+/// for an address a DHCP client leased, and the second for a secondary
+/// address with no end of its lifetime.
 #[test]
 fn an_address_of_addr_info_is_taken_member_by_member_with_its_recorded_words() {
     let leased = inet(
@@ -504,6 +519,17 @@ fn an_address_of_addr_info_is_taken_member_by_member_with_its_recorded_words() {
     );
 }
 
+/// An address outside its row refuses under one word, the word of its
+/// first fault in this order: an element that is no object of a family the
+/// reader knows (`addresses`); the label (`label`); a local address that
+/// is missing or no IPv4 address (`addresses`) or stands
+/// inside 127.0.0.0/8 (`scope`); each member as printed, a peer's address
+/// as `peer`, `deprecated` as `deprecated`, a scope other than `0` as
+/// `scope` and every other member outside the row, or of another type or
+/// range than the row's, as `addresses`; a missing scope (`scope`); a
+/// missing prefix length (`addresses`). The rows with
+/// two faults hold the order. Behind them, the listing's own object: one
+/// object, of the device's name, with `addr_info` an array.
 #[test]
 fn an_address_outside_its_row_refuses_under_the_word_of_its_first_fault() {
     let with = |members: &str| inet(&format!("{PLAIN}{members}"));
@@ -590,6 +616,10 @@ fn an_address_outside_its_row_refuses_under_the_word_of_its_first_fault() {
             "peer",
         ),
         (with(",\"tentative\":true,\"deprecated\":true"), "addresses"),
+        (
+            inet(",\"local\":\"10.0.1.5\",\"prefixlen\":24,\"label\":\"ens6\",\"tentative\":true"),
+            "addresses",
+        ),
         (inet(",\"local\":\"10.0.1.5\",\"label\":\"ens6\""), "scope"),
         (less("local"), "addresses"),
         (less("prefixlen"), "addresses"),

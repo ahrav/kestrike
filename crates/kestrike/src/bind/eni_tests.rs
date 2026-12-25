@@ -4118,7 +4118,8 @@ fn the_capture_refuses_route_listings_in_which_no_route_lists_a_table() {
 /// the address listing: one with a newline is another label than the
 /// device's name and refuses with `label`. The device name a rule selects
 /// by prints as it stands in the rule's line, and the line its second part
-/// opens, which no index leads, refuses with `text`. A link's alias is one
+/// opens, which no index leads, refuses with `text`, in the IPv4 program's
+/// listings and in the IPv6 program's. A link's alias is one
 /// string of a member the capture does not read: with one the capture ends
 /// as the control with no such text does, with `tables` beside the one
 /// route of the table a host names `all` and with its routes beside a
@@ -4197,6 +4198,26 @@ fn the_capture_reads_no_route_and_no_table_witness_behind_a_label_s_or_an_alias_
          second line an index leads, beside the named table's route alone and beside a route that lists \
          its table"
     );
+    // The IPv6 program prints its rules as the IPv4 one does: a local-table
+    // entry's words behind the newline of a rule's device name are no route
+    // and no witness of the tables.
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    fixture.file(
+        "proc/thread-self/net/if_inet6",
+        "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
+    );
+    assert!(fixture.host.net_state(&kernel, "ens6").is_ok());
+    kernel.outputs.borrow_mut().insert(
+        "ip -6 -o rule show".into(),
+        Some(
+            "0:\tfrom all lookup local\n100:\tfrom all iif x\n\
+             local ::1 dev lo table local proto kernel metric 0 pref medium\n"
+                .into(),
+        ),
+    );
+    let behind_a_rule = fixture.host.net_state(&kernel, "ens6");
+    assert_eq!(behind_a_rule.map(|state| state.routes), text());
 }
 
 /// The IPv6 program of a capture looks the word `all` up on its own, in

@@ -194,15 +194,17 @@ impl Address {
 
     fn object(&self) -> String {
         let mut address = format!("{{\"family\":{}", quoted(&self.family));
+        // The tool prints the peer, the prefix length and the metric where
+        // the address holds a local address.
         if let Some(local) = &self.local {
             let _ = write!(address, ",\"local\":{}", quoted(local));
-        }
-        if let Some(peer) = &self.peer {
-            let _ = write!(address, ",\"address\":{}", quoted(peer));
-        }
-        let _ = write!(address, ",\"prefixlen\":{}", self.prefix);
-        if let Some(metric) = self.metric {
-            let _ = write!(address, ",\"metric\":{metric}");
+            if let Some(peer) = &self.peer {
+                let _ = write!(address, ",\"address\":{}", quoted(peer));
+            }
+            let _ = write!(address, ",\"prefixlen\":{}", self.prefix);
+            if let Some(metric) = self.metric {
+                let _ = write!(address, ",\"metric\":{metric}");
+            }
         }
         if let Some(broadcast) = &self.broadcast {
             let _ = write!(address, ",\"broadcast\":{}", quoted(broadcast));

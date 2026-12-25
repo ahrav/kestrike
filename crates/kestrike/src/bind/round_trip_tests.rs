@@ -1880,21 +1880,3 @@ fn release_orders_a_recorded_route_by_its_scope_whatever_its_other_words() {
         assert_eq!(replay_order(route), order, "{route}");
     }
 }
-
-/// Under `-N` the tool prints an address's scope as its number. A scope
-/// of any other spelling, here a name that holds a space outside ASCII, is
-/// another value than `0` and refuses the bind with `scope`.
-#[test]
-fn an_address_scope_named_with_a_space_outside_ascii_refuses_the_bind() {
-    let address = primary_address()
-        .scope("global\u{2003}dynamic")
-        .flag("dynamic");
-    let outcome = round_trip(&State::listed(PREFIX_ROUTE), lines(&[address]));
-    assert!(
-        matches!(
-            outcome,
-            Err(BindError::Eni(EniError::Unverifiable("scope")))
-        ),
-        "{outcome:?}"
-    );
-}

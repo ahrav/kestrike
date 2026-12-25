@@ -86,6 +86,21 @@ fn a_rule_that_selects_by_an_alternative_name_with_a_space_refuses_the_capture()
     );
 }
 
+/// An alias whose second line spells a rule that names the ENI is one
+/// string of a member the capture does not read: the capture gives its
+/// state, and its classes list no rule.
+#[test]
+fn a_rule_spelled_behind_an_alias_s_newline_is_no_rule_of_the_host() {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    let link = fake_links::ens6().alias("x\n7: from all lookup ens6");
+    fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
+    let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6");
+    assert_eq!(state.map(drop), Ok(()));
+    let rules = kept.classes().rules;
+    assert!(rules.whole && rules.listed.is_empty(), "{rules:?}");
+}
+
 /// The command lines of the capture's two IPv4 route listings.
 const OWN_ROUTES: &str = "ip -4 -o route show table all dev ens6";
 const EVERY_ROUTE: &str = "ip -4 -o route show table all";

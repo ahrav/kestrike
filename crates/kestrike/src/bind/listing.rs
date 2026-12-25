@@ -631,7 +631,7 @@ pub(crate) fn addressed(listing: &[Value], device: &str) -> Result<Addressed, Re
 /// other than `0` (`scope`), a peer's `address` (`peer`), `deprecated`
 /// (`deprecated`) and every member outside the row or of another type
 /// (`addresses`) refuse at their place; then a missing scope (`scope`) and
-/// a missing local address or prefix length (`addresses`).
+/// a missing prefix length (`addresses`).
 fn address(object: &Value, device: &str) -> Result<Option<String>, Refusal> {
     const OUTSIDE: Refusal = Refusal::Address("addresses");
     let Value::Object(members) = object else {
@@ -645,12 +645,11 @@ fn address(object: &Value, device: &str) -> Result<Option<String>, Refusal> {
     if !matches!(member(members, "label"), Some(Value::String(label)) if label == device) {
         return Err(Refusal::Address("label"));
     }
-    let local = match member(members, "local") {
-        None => None,
-        Some(Value::String(local)) => Some(local.parse::<Ipv4Addr>().map_err(|_| OUTSIDE)?),
-        Some(_) => return Err(OUTSIDE),
+    let Some(Value::String(local)) = member(members, "local") else {
+        return Err(OUTSIDE);
     };
-    if local.is_some_and(|local| local.is_loopback()) {
+    let local: Ipv4Addr = local.parse().map_err(|_| OUTSIDE)?;
+    if local.is_loopback() {
         return Err(Refusal::Address("scope"));
     }
     let (mut prefix, mut metric, mut broadcast) = (None, None, None);
@@ -678,7 +677,7 @@ fn address(object: &Value, device: &str) -> Result<Option<String>, Refusal> {
     if !global {
         return Err(Refusal::Address("scope"));
     }
-    let (Some(local), Some(prefix)) = (local, prefix) else {
+    let Some(prefix) = prefix else {
         return Err(OUTSIDE);
     };
     let mut address = format!("{local}/{prefix}");
