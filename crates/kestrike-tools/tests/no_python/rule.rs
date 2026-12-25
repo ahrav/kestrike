@@ -714,7 +714,8 @@ fn a_start_names_the_interpreter_by_a_literal_or_by_a_constant_of_its_source() {
 /// that group. The first source starts the interpreter by such a constant, and the second
 /// holds one whose value is the interpreter's absolute path, behind a group that holds a `=`
 /// and a `;` of its own: each line is written by hand, and with `git` as the first value the
-/// start draws none. A reader that ends the search for a constant's value at the first brace
+/// start draws none, in a source that the reader cuts for the name another constant spells.
+/// A reader that ends the search for a constant's value at the first brace
 /// passes both. The last two sources start nothing that they show: the brace behind a
 /// function's never type, and the one behind a generic parameter of a constant's kind, open a
 /// body and no type, so the static behind the body gives the parameter `N` no value. A reader
@@ -724,7 +725,10 @@ fn a_start_names_the_interpreter_by_a_literal_or_by_a_constant_of_its_source() {
 fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_braces_spells() {
     let start = "    Command::new(P);";
     let typed = |value: &str| {
-        format!("const P: ty! {{ &str }} = \"{value}\";\n\nfn run() {{\n{start}\n}}\n")
+        format!(
+            "const NOTE: &str = \"python3 -V\";\nconst P: ty! {{ &str }} = \"{value}\";\n\nfn \
+             run() {{\n{start}\n}}\n"
+        )
     };
     assert_eq!(launched(&typed("python3")), [start]);
     assert_eq!(launched(&typed("git")), [] as [&str; 0]);
@@ -747,19 +751,31 @@ fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_braces_spells
 /// constant's value stands behind the whole group. Each of the three calls here spells the
 /// type of a constant around a `=` and a `;` of its own, the third around a round group
 /// inside its own: a start by the constant draws its line, written by hand, where the value
-/// behind the group names the interpreter, and none where it is `git`. A reader that reads
-/// on inside the round group of a macro's call takes the `git` inside the first for the
-/// constant's value and passes its start, and one that ends that group at the first `)`
-/// passes the third. The search passes every group in square brackets, a macro's call or
-/// not, which the second call pins. The call of the last source never closes: the search
-/// reads on inside it, and the start draws its line, where a reader that finds no value
-/// behind such a call passes it.
+/// behind the group names the interpreter, and none where it is `git`, in a source that the
+/// reader cuts for the name another constant spells. A reader that reads on inside the
+/// round group of a macro's call takes the `git` inside the first for the constant's value
+/// and passes its start, and one that ends that group at the first `)` passes the third.
+/// The search passes every group in square brackets, a macro's call or not, which the
+/// second call pins.
+///
+/// A value inside a call's round group that names the interpreter stands as the constant's
+/// own: the reader expands no macro, and the search behind the group may end short of the
+/// value. In the next three sources the call holds such a value: beside `git` behind the
+/// group; ahead of a binding of an associated type, at which the search behind the group
+/// ends; and ahead of the brace of a const argument, which ends it as well. Each start
+/// draws its line, where a reader that passes every such group reads `git` for the first
+/// constant and no value for the other two, and passes all three. The call of the last
+/// source never closes: the search reads on inside it, and the start draws its line, where
+/// a reader that finds no value behind such a call passes it.
 #[test]
 fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_round_or_square_brackets_spells()
 {
     let start = "    Command::new(P);";
-    let typed = |call: &str, value: &str| {
-        format!("const P: {call} = \"{value}\";\n\nfn run() {{\n{start}\n}}\n")
+    let typed = |kind: &str, value: &str| {
+        format!(
+            "const NOTE: &str = \"python3 -V\";\nconst P: {kind} = \"{value}\";\n\nfn run() \
+             {{\n{start}\n}}\n"
+        )
     };
     for call in [
         "ty!(= \"git\";)",
@@ -768,6 +784,16 @@ fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_round_or_squa
     ] {
         assert_eq!(launched(&typed(call, "python3")), [start], "{call}");
         assert_eq!(launched(&typed(call, "git")), [] as [&str; 0], "{call}");
+    }
+    for (kind, value) in [
+        ("ty!(= \"python3\";)", "git"),
+        (
+            "<Result<ty!(= \"python3\";), Box<dyn Iterator<Item = u8>>> as IntoIterator>::Item",
+            "python3",
+        ),
+        ("Name<ty!(= \"python3\";), { N }>", "python3"),
+    ] {
+        assert_eq!(launched(&typed(kind, value)), [start], "{kind}");
     }
     let open = format!("const P: ty!( = \"python3\";\n\nfn run() {{\n{start}\n}}\n");
     assert_eq!(launched(&open), [start]);
@@ -1657,7 +1683,7 @@ fn started(constant: &str, values: [&str; 2], text: &str, name: &str) -> (String
 /// The forms of a macro's repetition that the reader does not read as one, each of which
 /// hides the start it stands in: the repetition in the generic list behind `new` and in a
 /// generic list of the argument's path, with the separator `>`, `<` or `=>`, and the
-/// repetition in the start itself, in the argument's path, in the receiver and around the
+/// repetition in the start itself, in the argument's path and around the
 /// list behind `new`. The constant and the literal name the interpreter, and no row draws a
 /// line. The case pins a limit and no goal: a reader that reads one of these forms draws
 /// its line, as one that reads a repetition which opens the argument by its first turn
@@ -1675,10 +1701,6 @@ fn a_repetition_that_the_reader_does_not_read_as_one_hides_the_start_it_stands_i
         ("Command::new(Runner::<$($t)<*>::P);", false),
         ("Command::new(Runner::<$($t)=>*>::P);", false),
         ("Command::new($($module::P)::+);", false),
-        (
-            "<$($module::)+Command>::new::<fn() -> u8>(\"python3\");",
-            false,
-        ),
         ("Command::new$(::<$t>)?(\"python3\");", false),
         ("Command::new::<$($t),*>(\"python3\");", true),
     ] {
@@ -1728,7 +1750,10 @@ fn a_star_in_a_repetition_of_a_use_leaves_no_word_to_rename() {
 /// renames nothing: the import here brings `P` under no other name, so the start by `TOOL`
 /// draws no line. A reader that takes the word for the keyword whatever spells it refuses
 /// the source. With the keyword in the name's place the import renames `P`, and the start
-/// draws its line, written by hand.
+/// draws its line, written by hand. Between two words the name is a word as well: in the
+/// last import a name `r#as` stands behind a parameter `$use`, and the second reading of
+/// the import brings the constant `r#use` under no name by it, so the start draws no line,
+/// where a reader that takes the word for the keyword there refuses it.
 #[test]
 fn a_name_spelled_as_renames_nothing_where_it_opens_a_repetition_of_a_use() {
     let values = ["python3", "git"];
@@ -1736,6 +1761,9 @@ fn a_name_spelled_as_renames_nothing_where_it_opens_a_repetition_of_a_use() {
     assert_eq!(launched(&source), [] as [&str; 0]);
     let (source, start) = started("P", values, "use crate::P$(as TOOL)?;", "TOOL");
     assert_eq!(launched(&source), [start]);
+    let second = "use crate::{$(m $use r#as as TOOL),+};";
+    let (source, _) = started("r#use", values, second, "TOOL");
+    assert_eq!(launched(&source), [] as [&str; 0]);
 }
 
 /// A static named `r#mut` is a declaration as any other, and the start by its name draws its
@@ -1760,7 +1788,10 @@ fn a_static_that_a_raw_name_names_mut_is_a_declaration() {
 /// an `as` the words ahead of its repetition alone passes both starts. The last two imports
 /// bring `P` under no other name: the turns of the one stand apart behind a comma, and the
 /// other stands once at the most. A reader that gives the first piece of every repetition
-/// the words that its pieces leave refuses them.
+/// the words that its pieces leave refuses them. In the last three a char literal, of which
+/// the reader makes no piece, stands for the separator or for the repetition's first piece,
+/// so no turn puts an `as` behind `P`: a reader that takes two pieces with such a literal
+/// between them for one behind the other refuses them.
 #[test]
 fn an_as_that_opens_a_repetition_renames_the_last_words_of_the_turn_before_it() {
     for import in [
@@ -1775,6 +1806,9 @@ fn an_as_that_opens_a_repetition_renames_the_last_words_of_the_turn_before_it() 
     for import in [
         "use crate::{G $($(as TOOL, $x)?, P),+};",
         "use crate::{G $($(as TOOL, $x)?, P)?};",
+        "use crate::{G $(as TOOL, $x, P)'a'+};",
+        "use crate::{G $('a' as TOOL, $x, P)+};",
+        "use crate::{G $($('a' as TOOL, $x)?, P)+};",
     ] {
         let (source, _) = started("P", ["python3", "git"], import, "TOOL");
         assert_eq!(launched(&source), [] as [&str; 0], "{import}");
@@ -1839,16 +1873,26 @@ fn a_parameter_ahead_of_as_brings_its_word_behind_a_word_use_that_is_no_keyword(
     }
 }
 
-/// The keyword `use` opens an import, and a name `r#use` and a parameter `$use` open none.
-/// The first four texts hold no import where the word stands: a cast by the name, a cast by
-/// the parameter, a cast of a path through the name, and a qualified path behind an import
-/// that its `;` ended. None draws a line, though the constant names the interpreter: a
-/// reader that reads a rename behind every word `use` refuses all four. In the last four
+/// The keyword `use` opens an import, and so does a parameter `$use`, which a call can fill
+/// with the keyword, unless `as` or one `:` stands directly behind it, as in a cast and in
+/// the matcher that names it. A name `r#use` opens none.
+/// The first five texts hold no import where the word stands: a cast by the name, a cast by
+/// the parameter, a cast of a path through the name, a qualified path behind an import
+/// that its `;` ended, and a cast of a parameter behind the name under a matcher that names
+/// a parameter `$use`. None draws a line, though the constant names the interpreter: a
+/// reader that reads a rename behind every word `use` refuses all five, and one that opens
+/// a walk at the matcher, where one `:` stands behind the parameter, refuses the second and
+/// the fifth. In the next four
 /// the word stands inside an import whose walk ended ahead of it, at a repetition whose
 /// separator is two pieces or at a group with no mark, and the rename behind it counts: each
 /// start draws its line, written by hand. In the last of them the rename stands behind a
 /// repetition of its own, which the walk taken up at the name reads: a reader that opens a
-/// walk at the keyword alone passes that start. Each source's macro has a matcher that names
+/// walk at the keyword alone passes that start. In the last three texts a call can make an
+/// import that the keyword does not spell or that a `;` of the text does not end: the
+/// parameter `$use` ahead of a path, a `;` in a group that may stand no time, and a `;`
+/// that separates the turns of a repetition inside the import's braces. Each start draws
+/// its line: a reader that opens no walk at a parameter passes the first, and one that ends
+/// an import at every `;` passes the other two. Each source's macro has a matcher that names
 /// the parameters of its text, and none where the text names no parameter.
 #[test]
 fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
@@ -1863,6 +1907,7 @@ fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
             "use a::b;\n        let _ = <r#use::P as T>::run();",
             "T",
         ),
+        ("$use:ident, $P:ident", "P", "let _ = r#use::$P as T;", "T"),
     ] {
         let (source, _) = started_under(matcher, constant, values, text, name);
         assert_eq!(launched(&source), [] as [&str; 0], "{text}");
@@ -1879,6 +1924,17 @@ fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
             "$($m:ident),+; $($n:ident)?",
             "P",
             "use crate::{$($m)=>+, r#use::P$(::$n)? as T};",
+        ),
+        ("$use:tt", "P", "$use crate::P as T;"),
+        (
+            "$($first:ident; $kw:ident)?",
+            "P",
+            "use $($first; $kw)? crate::r#use::P as T;",
+        ),
+        (
+            "$($m:ident),*; $($n:ident)=>+",
+            "r#use",
+            "use crate::{$($m,);* $($n)=>+, r#use as T};",
         ),
     ] {
         let (source, start) = started_under(matcher, constant, values, text, "T");
@@ -1964,8 +2020,8 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
         [counted]
     );
     // The second reading is taken where `Command` is the receiver, whatever path names it
-    // inside its brackets, a group or two parameters among its parts, and not where it is a
-    // type argument of another receiver, whose
+    // inside its brackets, a group, two parameters or a repetition among its parts, and not
+    // where it is a type argument of another receiver, whose
     // constructor starts nothing. Each list holds an arrow, so the count of `<` and `>` alone
     // finds no call behind it. That count refuses the last call, which holds no list behind
     // `new`.
@@ -1978,6 +2034,9 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
         ("<Holder::<u8>::Command>", true),
         ("<$root::$module::Command>", true),
         ("<Wrapper<u8>::Command>", true),
+        ("<$($module::)+Command>", true),
+        ("<$($module)::+::Command>", true),
+        ("<$root$(::$module)*::Command>", true),
         ("Factory::<std::process::Command>", false),
         ("Pair::<u8, Command>", false),
         ("<&Command>", false),
@@ -2002,7 +2061,9 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
     // type behind `dyn` and a function pointer that returns the type name another type, whose
     // `new` starts nothing. A reader that takes any type in angle brackets that ends in the
     // word for the receiver refuses them, and one that tells such a type by its first piece
-    // refuses the two function pointers.
+    // refuses the two function pointers. The three receivers ahead of the first control hold
+    // a repetition of a macro's text, through which a call can spell the path: a reader that
+    // asks each piece between the bracket and the word for a part of a path passes them.
     // With no list behind `new`, the count of `<` and `>` alone refuses such a call, and a
     // reader that reads no start behind a reference loses that line.
     let borrowed = "    <&Command>::new(\"python3\");";
@@ -2392,20 +2453,24 @@ fn the_matching_of_brackets_asks_for_each_piece_a_bounded_number_of_times() {
 
 /// The search for a constant's value is recorded for every piece in one reading of the
 /// pieces: the index of the first `=`, `;` or `{` outside square brackets from there, and
-/// the count of the pieces where none follows. The five lists are worked by hand. In the
+/// the count of the pieces where none follows. The six lists are worked by hand. In the
 /// first a `;` inside square brackets ends the search from inside them and none from ahead
 /// of them, and a `]` that closes nothing is passed. In the second a `{` behind a word and a
 /// `!` is passed with its group, and a `{` behind a word alone ends the search. In the third
 /// a `(` behind a word and a `!` is passed with its group, and a `(` behind a word alone is
-/// no mark of the search, which ends at the `=` inside it. In the fourth the `(` of a
+/// no mark of the search, which ends at the `=` inside it. In the fourth the group of such
+/// a `(` holds a `=`, a literal that names the interpreter, written `p`, and a `;`, and the
+/// search from ahead of the group ends at that `=`. In the fifth the `(` of a
 /// macro's call never closes, since the inner `(` takes the one `)`, and the search reads on
-/// inside the call. In the fifth the outer `[` never closes, so the search from it and from
+/// inside the call. In the sixth the outer `[` never closes, so the search from it and from
 /// ahead of it meets nothing.
 ///
 /// The last list is 32 declarations whose square bracket never closes, each two words, a
-/// `:` and a `[`: 128 pieces and no end of a search. `valued` asks for a piece once, and for
-/// the two pieces ahead of a `{` or a `(`: three times the pieces at the most, 384 calls
-/// here. A reader that walks the search anew from each piece asks for the 128 pieces behind
+/// `:` and a `[`: 128 pieces and no end of a search. `valued` asks for a piece once, for up
+/// to two pieces ahead of a `{` and of a `(` that a `)` closes, and for up to two pieces of
+/// the group of such a `(` behind a word and a `!`: three times the pieces at the most
+/// where no such group stands, 384 calls here, and five times in any source. A reader that
+/// walks the search anew from each piece asks for the 128 pieces behind
 /// the first, the 127 behind the second and so on, more than 8,000 calls.
 #[test]
 fn the_search_for_a_constant_s_value_asks_for_each_piece_a_bounded_number_of_times() {
@@ -2413,9 +2478,14 @@ fn the_search_for_a_constant_s_value_asks_for_each_piece_a_bounded_number_of_tim
         let mut calls = 0;
         let kind = |index: usize| {
             calls += 1;
-            kinds[index]
+            match kinds[index] {
+                b'p' => 0,
+                byte => byte,
+            }
         };
-        let stops = valued(kinds.len(), kind, &mut { usize::MAX }).expect("the room holds it");
+        let named = |index: usize| kinds[index] == b'p';
+        let stops =
+            valued(kinds.len(), kind, named, &mut { usize::MAX }).expect("the room holds it");
         (stops, calls)
     };
     let (stops, _) = valuing(b"a:[a;a]=\0;");
@@ -2424,6 +2494,8 @@ fn the_search_for_a_constant_s_value_asks_for_each_piece_a_bounded_number_of_tim
     assert_eq!(stops, [7, 7, 7, 7, 7, 5, 7, 7, 9, 9, 11, 11, 12, 14]);
     let (stops, _) = valuing(b"a:a!(=)=\0;a(=)");
     assert_eq!(stops, [7, 7, 7, 7, 7, 5, 7, 7, 9, 9, 12, 12, 12, 14]);
+    let (stops, _) = valuing(b"a:a!(=p;)=\0;");
+    assert_eq!(stops, [5, 5, 5, 5, 5, 5, 7, 7, 9, 9, 11, 11]);
     let (stops, _) = valuing(b"a!((=)");
     assert_eq!(stops, [4, 4, 4, 4, 4, 6]);
     let (stops, _) = valuing(b"[a[=]");
