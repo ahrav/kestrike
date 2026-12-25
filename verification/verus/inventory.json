@@ -8,7 +8,7 @@
     "crates/kestrike/src/bind/authority.rs": "67090eaa976eee15f328a4f94809bb27f660812baab1ca70760f48ffb29cb814",
 
     "crates/kestrike/src/storage/device/reservation.rs": "4f5cefd41205e3a1e1137c59dc7de260c48501e632b82c6693abda2a453f892a",
-    "crates/kestrike/src/storage/device/spdk/reservation_tests.rs": "4913fcbc0e632a9c53d64dc3a7a4e9d0227a1084cfcc9cd2e6a879f30bd6f998",
+    "crates/kestrike/src/storage/device/spdk/reservation_tests.rs": "7af0ee282d588c11fa5fdbb28ddf3a5c6f7490bd7e8be7023b85a860e6d55986",
 
     "crates/kestrike/src/failover/route_merge.rs": "158868d36bdac932352541765f5f60ae02118f53cc68ec85ec2e581f5ba4084c",
     "crates/kestrike/src/storage/block_order.rs": "2fbaaea1fd488b1a67b42b37004a1915c7d608588bcbb4d7af0c10642eca4e2b",

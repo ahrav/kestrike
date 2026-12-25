@@ -609,7 +609,7 @@ fn report_custody(
     )
 }
 
-/// The table's count of abandoned commands and its count of attached reservation commands.
+/// The table's count of abandoned commands and its count of reservation commands, less the timed-out Reports.
 fn report_counts(table: &CommandTable<'_, SpdkDisk<'_, Scripted>>) -> (u32, u32) {
     let report = table.report();
     (report.abandoned, report.reservations)
@@ -775,9 +775,11 @@ fn the_stopped_drain_ends_a_timed_out_report_in_every_count_of_the_table() {
 /// the table's report counts both among its reservation commands. The later one times out, and the report counts
 /// the earlier alone. The earlier Report's terminal comes in time: it leaves no reservation command counted and
 /// the timed-out Report abandoned. An Acquire stands attached beside the timed-out Report and counts alone, and
-/// the Report's late terminal leaves the Acquire counted. Two further Reports time out, and each late terminal,
-/// one a poll, ends one abandoned Report. The table then accepts two reservation commands, its whole share, so no
-/// ended command keeps a place of the share.
+/// the Report's late terminal leaves the Acquire counted. A second Acquire stands attached beside a further
+/// timed-out Report: the Acquire's terminal comes first and leaves the Report's mark standing, and the Report's
+/// late terminal ends it. Two further Reports time out, and each late terminal, one a poll, ends one abandoned
+/// Report. The table then accepts two reservation commands, its whole share, so no ended command keeps a place
+/// of the share.
 #[test]
 fn each_timed_out_report_leaves_the_table_s_reservation_count_by_its_own_record() {
     let arena = arena();
@@ -791,7 +793,7 @@ fn each_timed_out_report_leaves_the_table_s_reservation_count_by_its_own_record(
     assert_eq!(report_counts(&table), (0, 2), "two Reports attached");
     assert!(table.timeout_report(first));
     assert_eq!(report_counts(&table), (1, 1), "the earlier Report attached");
-    let mut out = Vec::with_capacity(8);
+    let mut out = Vec::with_capacity(16);
     SCRIPT.with_borrow_mut(|s| s.finished.push_back(1));
     assert_eq!(table.poll(&mut out).delivered, 1);
     assert_eq!(
@@ -808,7 +810,28 @@ fn each_timed_out_report_leaves_the_table_s_reservation_count_by_its_own_record(
     assert_eq!(report_counts(&table), (0, 1), "the first late terminal");
     assert_eq!(table.poll(&mut out).delivered, 1);
     assert_eq!(report_counts(&table), (0, 0), "the Acquire's terminal");
-    for ordinal in [3, 4] {
+    table
+        .submit_reservation(ReservationCommand::Acquire { current: key(1) }, 3)
+        .unwrap();
+    let beside = table
+        .submit_reservation(ReservationCommand::Report { not_before: 4 }, 4)
+        .unwrap();
+    assert!(table.timeout_report(beside));
+    assert_eq!(
+        report_counts(&table),
+        (1, 1),
+        "an Acquire beside a timed-out Report"
+    );
+    SCRIPT.with_borrow_mut(|s| s.finished.push_back(1));
+    assert_eq!(table.poll(&mut out).delivered, 1);
+    assert_eq!(
+        report_counts(&table),
+        (1, 0),
+        "the Acquire's terminal leaves the Report's mark"
+    );
+    assert_eq!(table.poll(&mut out).delivered, 1);
+    assert_eq!(report_counts(&table), (0, 0), "the second late terminal");
+    for ordinal in [5, 6] {
         let report = ReservationCommand::Report {
             not_before: ordinal,
         };
@@ -818,10 +841,10 @@ fn each_timed_out_report_leaves_the_table_s_reservation_count_by_its_own_record(
     assert_eq!(report_counts(&table), (2, 0), "two timed-out Reports");
     SCRIPT.with_borrow_mut(|s| s.finished.push_back(1));
     assert_eq!(table.poll(&mut out).delivered, 1);
-    assert_eq!(report_counts(&table), (1, 0), "the second late terminal");
+    assert_eq!(report_counts(&table), (1, 0), "the third late terminal");
     assert_eq!(table.poll(&mut out).delivered, 1);
-    assert_eq!(report_counts(&table), (0, 0), "the third late terminal");
-    for ordinal in [5, 6] {
+    assert_eq!(report_counts(&table), (0, 0), "the fourth late terminal");
+    for ordinal in [7, 8] {
         let report = ReservationCommand::Report {
             not_before: ordinal,
         };
