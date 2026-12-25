@@ -52,7 +52,8 @@ wait for the clear, which follows step 1's rules: a hold whose reason is unresol
 stays set. A hold set
 while the gate holds an unreleased action withholds each copy that the gate has yet to send, and past the gate's
 progress bound from that action's admission the gate halts, with no way out by a procedure while the action's
-owner runs ([RB-wave](RB-wave.md) step 4): a hold is best set while the gate holds no unreleased action. The hold
+owner runs ([RB-wave](RB-wave.md) step 4): a hold is best set while the gate holds no unreleased action. A clear
+ends no latched halt and lets an installed wave or rollback go on with no further command. The hold
 takes back
 no copy that left before it: a shard that such a handoff leaves with an owner and no standby waits for its
 standby as step 2 reads the rows that the hold stops, and an enrollment that the hold stops in phase `Recorded`
@@ -62,8 +63,7 @@ stays `Enrolling` in that phase until the hold clears.
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** `{approver}` agrees, with `gate` in the zone's document read ahead of a set and ahead of a
-  clear: a set withholds each copy that the gate has yet to send for an unreleased action (What the code does),
-  and a clear lets an installed wave or rollback go on with no further command and ends no latched halt.
+  clear, for what each does to the gate (What the code does).
 - **Target proof:** the directory file's `zone` is `{zone_name}`'s number, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** under the directory lock that the edit holds, and ahead of the write, read `zone_hold` in the
