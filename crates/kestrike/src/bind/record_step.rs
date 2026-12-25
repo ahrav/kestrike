@@ -67,13 +67,19 @@ use std::io::{self, Write};
 ///
 /// A lay of the mark of the boot (`OwnerLock::lay_boot_mark`) opens an
 /// unnamed file in the state directory (`Create`), writes it, syncs it,
-/// links it at the mark's name, and opens and syncs the directory. A removal
+/// links it at the mark's name, opens and syncs the directory, and reads
+/// the mark's name behind that sync as [`RecordStep::Probe`]. A removal
 /// of the mark reads the mark's name as [`RecordStep::Probe`], renames the
 /// entry to a name of its process as [`RecordStep::Rename`], reads that name,
 /// and removes the entry there through
-/// [`Mappings::remove_in`](super::Mappings::remove_in). An entry that is not
-/// the removal's file is renamed back, and the directory is opened and
-/// synced behind it.
+/// [`Mappings::remove_in`](super::Mappings::remove_in). Where the mark's name
+/// links another file than the removal's at its first read, the removal ends
+/// there. An entry is renamed back by a second [`RecordStep::Rename`], which
+/// replaces no entry, where the entry at the process's name is not the
+/// removal's file or the read of that name failed. An admission's removal
+/// reads its file a second time behind that read, which is no record step,
+/// and renames the entry back as well where the mark is stale no longer.
+/// Behind a return that succeeds the directory is opened and synced.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {
