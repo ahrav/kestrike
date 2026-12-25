@@ -2010,10 +2010,11 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   work, and not on another request, on the client or on the path. The process's own status counts are supporting
   evidence beside that link and do not stand in for it: `pending` above zero while its `io` and `completions`
   stay flat over the span. `pending` counts the payload and metadata commands the owner's volume still owns,
-  each Report past its deadline and every live request of the owner, a PUT that waits for its client's data among
-  them, and `io` counts the payload and metadata commands that ended, a capture pass's among them
-  (`host/duties_status.rs`), so a count above zero does not show that this owner received the unanswered read,
-  and a rise of `io` does not show that a read was answered. Neither the link nor those
+  each Report that the volume timed out at its deadline and still holds, and every live GET and PUT of the owner,
+  a PUT that waits for its client's data among them, and `io` counts the payload and metadata commands that
+  ended, a capture pass's among them (`host/duties_status.rs`), so a `pending` above zero does not show that this
+  owner received the unanswered read, and a rise of `io` does not show that a read was answered. Neither the
+  link nor those
   counts are in the host report, and the heartbeat header (`detect::beat::Header`) carries `io`, `completions`
   and `pending` summed over the host's owner processes and names no request; the tool that shows the link and
   the counts: `TBD - BLOCKS EXECUTION`. A repeat of this step is a take behind an idle
