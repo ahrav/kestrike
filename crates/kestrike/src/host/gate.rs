@@ -140,13 +140,6 @@ impl HostGate {
         AttachShape::admit_granted(storage, arena, disk, depth).map(|_| ())
     }
 
-    pub(super) fn resumes(&self) -> bool {
-        #[cfg(test)]
-        return matches!(self.0, Held::Fixture);
-        #[cfg(not(test))]
-        false
-    }
-
     /// The gate of a lab build. The constructor requires a qualification as its evidence and keeps nothing of it:
     /// the gate names no host and no volume. Public visibility makes `#[cfg(kestrike_lab)]` the access boundary:
     /// the `compile_fail` doctest in the module documentation names this constructor and passes only while no

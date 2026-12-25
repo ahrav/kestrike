@@ -3,7 +3,7 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{NotSole, Pair, Registrant, Report, ReservationType};
 use crate::failover::evidence_tests::{bounds, entry, pair, report};
 use crate::failover::flip::flipped;
-use crate::failover::poll::{Holder, Reads, Verdict, fresh, owner_listing, poll, spare};
+use crate::failover::poll::{Holder, Reads, Verdict, fresh, owner_listing, poll, resumed, spare};
 use crate::failover::records::{
     AttachmentEvent, CreationSource, ERA, EventKind, Host, Layout, LayoutRefusal, Lineage,
     Modification, Record, RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -867,6 +867,56 @@ fn a_check_outside_its_role_or_tenure_requests_nothing() {
             "{shard:?}"
         );
     }
+}
+
+#[test]
+fn resumed_continues_only_past_attempt_zero_for_the_named_owner_of_the_active_volume() {
+    let holder = owner();
+    let clean = volume(VolumeState::Active, holder.host);
+    let own = listed(&[holder.instance.as_str()]);
+    let bumped = ShardRecord {
+        attempts: 1,
+        ..record()
+    };
+    let judged = |shard: &ShardRecord, listed: Option<&[String]>| {
+        let reads = Reads {
+            shard: Some(shard),
+            volume: Some(&clean),
+            listed,
+            peers: &[],
+        };
+        resumed(&holder, &reads)
+    };
+    assert_eq!(judged(&bumped, Some(&own)), Verdict::Continue);
+    let deposing = [
+        ("E = 0", record()),
+        (
+            "another owner",
+            ShardRecord {
+                owner: Host::new(crate::storage::store_tests::SPARE).unwrap(),
+                ..bumped
+            },
+        ),
+        (
+            "another active volume",
+            ShardRecord {
+                active: record().spare.unwrap().0,
+                spare: None,
+                ..bumped
+            },
+        ),
+    ];
+    for (name, shard) in deposing {
+        assert_eq!(judged(&shard, Some(&own)), Verdict::Deposed, "{name}");
+    }
+    assert_eq!(judged(&bumped, None), Verdict::Unobserved);
+    let unread = Reads {
+        shard: None,
+        volume: Some(&clean),
+        listed: Some(&own),
+        peers: &[],
+    };
+    assert_eq!(resumed(&holder, &unread), Verdict::Unobserved);
 }
 
 #[test]

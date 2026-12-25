@@ -202,6 +202,31 @@ pub struct Limits {
     pub page_bytes: usize,
 }
 
+pub(crate) fn well_formed(
+    value: &CoveragePage,
+    page: u16,
+    pages: NonZeroU16,
+    limits: Limits,
+) -> bool {
+    // The length compare stands ahead of the pass over the page's keys, so the check allocates for no page above
+    // the bound.
+    if value.encoded_len() > limits.page_bytes {
+        return false;
+    }
+    // A page holding more intervals of one key than this tenure's bound would adopt as their hull, covering gaps.
+    // A writer with an interval bound of 0 retains one hull interval per key, so fencing uses a minimum bound of 1.
+    let mut keys: Vec<_> = (value.entries.as_chunks().0.iter())
+        .map(entry_key)
+        .collect();
+    keys.sort_unstable();
+    let bound = limits.intervals.max(1);
+    // A saturated page excludes every version of every key on it and holds no entry. A page that reads saturated
+    // beside entries is damaged, so its flag is no evidence for the versions it would exclude.
+    entries_on(&value.entries, page, pages)
+        && !keys.chunk_by(|a, b| a == b).any(|run| run.len() > bound)
+        && !(value.saturated && !value.entries.is_empty())
+}
+
 /// The value a coverage write of `entry` puts over `page`: `page` itself when it is saturated or already blocks
 /// `entry`; otherwise `page` with `entry` added in place of the key's intervals it contains, the key's intervals
 /// replaced by their hull past `limits.intervals`, and the whole page saturated when its encoding would exceed
@@ -1819,24 +1844,12 @@ impl Fencing {
         if fence > self.own {
             return Err(Withdraw::NewerFence { page, fence });
         }
-        // The length compare stands ahead of the pass over the page's keys, so the check allocates for no page above
-        // the bound.
-        if read.value().encoded_len() > self.coverage.limits.page_bytes {
-            return Err(Withdraw::Malformed { page });
-        }
-        // A page holding more intervals of one key than this tenure's bound would adopt as their hull, covering gaps.
-        // A writer with an interval bound of 0 retains one hull interval per key, so fencing uses a minimum bound of 1.
-        let mut keys: Vec<_> = (read.value().entries.as_chunks().0.iter())
-            .map(entry_key)
-            .collect();
-        keys.sort_unstable();
-        let bound = self.coverage.limits.intervals.max(1);
-        // A saturated page excludes every version of every key on it and holds no entry. A page that reads saturated
-        // beside entries is damaged, so its flag is no evidence for the versions it would exclude.
-        if !entries_on(&read.value().entries, page, self.coverage.pages)
-            || keys.chunk_by(|a, b| a == b).any(|run| run.len() > bound)
-            || (read.value().saturated && !read.value().entries.is_empty())
-        {
+        if !well_formed(
+            read.value(),
+            page,
+            self.coverage.pages,
+            self.coverage.limits,
+        ) {
             return Err(Withdraw::Malformed { page });
         }
         Ok(Some(read))

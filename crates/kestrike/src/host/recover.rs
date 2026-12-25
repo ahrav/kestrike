@@ -470,7 +470,7 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// [`Restart::run`]: crate::failover::restart::Restart::run
 /// [`Fresh::run`]: crate::failover::fresh::Fresh::run
 pub fn recover<'a, P, D, C, S, L, R, K>(
-    gate: &HostGate,
+    _gate: &HostGate,
     (role, reached): (Role, Reached),
     (inputs, peers): (&Inputs, &[Peer]),
     sources: Sources<'_, S, L, R, K>,
@@ -552,19 +552,17 @@ where
                 Ok(restarted) => return Ok(serving(inputs, serving_clock(), restarted)),
                 Err(refused) => refused,
             };
-            let class = RecoveryRefusal::from(&refused);
-            if refused.check == Check::Unheld && gate.resumes() {
+            if refused.check == Check::Unheld && resumes() {
                 let fresh = inputs::fresh(inputs);
                 let resumed = fresh.resume(client, plane, local, &mut fencer, refusals);
                 if let Ok(result) = resumed {
-                    recovery.refuse(class);
                     recovery.start(RecoveryKind::Fresh, now_us);
-                    bumped = true;
                     return result
                         .map(|activated| activated_by(inputs, serving_clock(), activated))
                         .map_err(|refused| fresh_end(&refused, inputs.holder().volume));
                 }
             }
+            let class = RecoveryRefusal::from(&refused);
             let cause = Cause::Restart(refused.check.clone());
             Err((restart_exit(&refused), Some((class, cause))))
         }),
@@ -1776,6 +1774,36 @@ pub(crate) fn single_exit(
     };
     let refusal = RecoveryRefusal::of_single_reach(refused, next);
     (exit, Some(refusal))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static RESUMES: Cell<bool> = const { Cell::new(false) };
+}
+
+fn resumes() -> bool {
+    #[cfg(test)]
+    return RESUMES.with(Cell::get);
+    #[cfg(not(test))]
+    false
+}
+
+#[cfg(test)]
+pub(crate) struct Resuming;
+
+#[cfg(test)]
+impl Resuming {
+    pub(crate) fn set() -> Self {
+        RESUMES.with(|resumes| resumes.set(true));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for Resuming {
+    fn drop(&mut self) {
+        RESUMES.with(|resumes| resumes.set(false));
+    }
 }
 
 #[cfg(test)]

@@ -470,6 +470,7 @@ struct Start {
     bump: Option<Refusal>,
     confirm: Option<Answer>,
     marker: Marker,
+    resumes: bool,
 }
 
 impl Start {
@@ -573,7 +574,7 @@ impl World {
                         Ok(_) => return End::Restarted,
                         Err(refused) => refused,
                     };
-                    if refused.check != restart::Check::Unheld {
+                    if refused.check != restart::Check::Unheld || !start.resumes {
                         return End::Restart(refused);
                     }
                     let resumed = fresh_of(shard(), holder()).resume(
@@ -752,18 +753,19 @@ fn a_first_acquisition_whose_process_exits_leaves_no_marker_and_the_second_start
                     assert_eq!(world.attempts(), 1, "{name}");
                 }
                 "store shard" | "device host id" | "device register" if behind <= 5 => {
-                    assert!(
-                        matches!(second.end, End::Resumed),
-                        "{name}: {:?}",
-                        second.end
+                    let End::Restart(refused) = &second.end else {
+                        panic!("{name}: {:?}", second.end);
+                    };
+                    assert_eq!(
+                        (
+                            refused.check.clone(),
+                            refused.flip,
+                            refused.recovery.map(|target| target.attempts)
+                        ),
+                        (restart::Check::Unheld, None, Some(1)),
+                        "{name}"
                     );
-                    let registers = usize::from(EFFECTS[behind - 1] != "device register");
-                    let mut resumed = vec!["device start", "device ready", "device host id"];
-                    resumed.extend(["device report", "device report", "store shard"]);
-                    resumed.extend(&["device register"][..registers]);
-                    resumed.extend(&EFFECTS[5..]);
-                    assert_eq!(second.trace, resumed, "{name}");
-                    assert_eq!(world.attempts(), 2, "{name}");
+                    assert_eq!(world.attempts(), 1, "{name}");
                 }
                 _ => {
                     assert!(

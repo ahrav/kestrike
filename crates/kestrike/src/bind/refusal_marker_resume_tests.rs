@@ -74,6 +74,119 @@ const UNHELD: [&str; 4] = [
     "device report",
 ];
 
+fn resuming() -> Start {
+    Start {
+        resumes: true,
+        ..Start::default()
+    }
+}
+
+const RESUMED: [&str; 6] = [
+    "device start",
+    "device ready",
+    "device host id",
+    "device report",
+    "device report",
+    "store shard",
+];
+
+#[test]
+fn an_exit_between_the_bump_and_the_acquire_is_resumed_at_the_second_start() {
+    for (kind, shard_of) in ORIGINS {
+        for behind in 3..=5 {
+            let name = format!("{kind}, exit behind {}", EFFECTS[behind - 1]);
+            let mut world = World::over(shard_of());
+            let exits = Start {
+                exits: Some(behind),
+                ..Start::default()
+            };
+            exited(&mut world, exits, &name);
+            let second = world.start(resuming());
+            assert!(
+                matches!(second.end, End::Resumed),
+                "{name}: {:?}",
+                second.end
+            );
+            let registers = usize::from(EFFECTS[behind - 1] != "device register");
+            let mut resumed = RESUMED.to_vec();
+            resumed.extend(&["device register"][..registers]);
+            resumed.extend(&EFFECTS[5..]);
+            assert_eq!(second.trace, resumed, "{name}");
+            assert_eq!((world.attempts(), second.late), (2, 0), "{name}");
+            assert!(!world.marked(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn an_exit_inside_the_resume_leaves_an_owner_at_the_third_start_unless_page_0_is_fenced() {
+    let mut whole = RESUMED.to_vec();
+    whole.push("device register");
+    whole.extend(&EFFECTS[5..]);
+    for cleared in [false, true] {
+        for inside in 1..=whole.len() {
+            let name = format!(
+                "exit behind {} of the second start, table cleared {cleared}",
+                whole[inside - 1]
+            );
+            let mut world = World::over(new_shard());
+            let behind_bump = Start {
+                exits: Some(3),
+                ..Start::default()
+            };
+            exited(&mut world, behind_bump, &name);
+            let second = world.start(Start {
+                exits: Some(inside),
+                ..resuming()
+            });
+            assert!(
+                matches!(second.end, End::Exited),
+                "{name}: {:?}",
+                second.end
+            );
+            assert_eq!(second.trace, whole[..inside], "{name}");
+            let (bumped, held, fenced) = (inside >= 6, inside >= 8, inside >= 13);
+            assert_eq!(world.attempts(), 1 + u32::from(bumped), "{name}");
+            if cleared {
+                world.boot();
+            }
+            let writes = world.writes();
+            let third = world.start(resuming());
+            let generation = shard_now(&world.store).generation.get();
+            match (cleared, held, fenced) {
+                (true, _, true) => {
+                    let End::Restart(refused) = &third.end else {
+                        panic!("{name}: {:?}", third.end);
+                    };
+                    assert_eq!(refused.check, restart::Check::Unheld, "{name}");
+                    assert_eq!(third.hold, Some(Hold::Fenced(world.fence(0))), "{name}");
+                    assert_eq!((world.attempts(), world.writes()), (2, writes), "{name}");
+                }
+                (false, true, _) => {
+                    assert!(
+                        matches!(third.end, End::Restarted),
+                        "{name}: {:?}",
+                        third.end
+                    );
+                    assert_eq!(world.attempts(), 3, "{name}");
+                }
+                _ => {
+                    assert!(matches!(third.end, End::Resumed), "{name}: {:?}", third.end);
+                    let attempts = 2 + u32::from(bumped);
+                    assert_eq!(world.attempts(), attempts, "{name}");
+                    let session = (generation << 32) | u64::from(2 * attempts);
+                    assert_eq!(
+                        (world.fence(0), world.fence(1)),
+                        (session, session),
+                        "{name}"
+                    );
+                }
+            }
+            assert!(!world.marked(), "{name}");
+        }
+    }
+}
+
 fn exited(world: &mut World, start: Start, name: &str) {
     let first = world.start(start);
     assert!(matches!(first.end, End::Exited), "{name}: {:?}", first.end);
@@ -98,7 +211,7 @@ fn a_boot_behind_an_exit_of_a_first_acquisition_leaves_an_owner_unless_page_0_is
             let fenced = world.fence(0) >> 32 == generation;
             assert_eq!(fenced, behind >= 11, "{name}");
             let writes = world.writes();
-            let second = world.start(Start::default());
+            let second = world.start(resuming());
             if fenced {
                 let End::Restart(refused) = &second.end else {
                     panic!("{name}: {:?}", second.end);

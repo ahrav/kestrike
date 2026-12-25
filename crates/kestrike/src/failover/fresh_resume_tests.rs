@@ -6,9 +6,12 @@ use super::*;
 use crate::failover::fresh::resume::Hold;
 use crate::failover::poll::Verdict;
 use crate::failover::records::{
-    ATTEMPTS_MAX, Ancestry, Lineage, NamedCheckpoint, Reach, Record, Suffix,
+    ATTEMPTS_MAX, Ancestry, CreationSource, Lineage, Modification, NamedCheckpoint, Reach, Record,
+    Suffix,
 };
+use crate::net::ownership::ShardGeneration;
 use crate::storage::LSN_LIMIT;
+use crate::storage::SessionRefusal;
 use crate::storage::store::{Outcome, Write};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +48,7 @@ struct Ended {
     log: Log,
     local: Records,
     card: Card,
+    refusals: Refusals,
 }
 
 /// `ended` stops the first acquisition after `FULL[stop_at]`.
@@ -67,6 +71,7 @@ fn ended(stop_at: usize) -> Ended {
         log,
         local,
         card,
+        refusals: Refusals::default(),
     }
 }
 
@@ -77,13 +82,12 @@ impl Ended {
 
     fn resume_listed(&mut self, plane: &mut Plane) -> Resumed {
         let mut client = client(&self.store);
-        let mut refusals = Refusals::default();
         fresh().resume(
             &mut client,
             plane,
             &mut self.local,
             &mut self.card,
-            &mut refusals,
+            &mut self.refusals,
         )
     }
 
@@ -100,6 +104,10 @@ impl Ended {
 
     fn commits(&self, key: Key) -> usize {
         self.store.0.borrow().commit_count(&key)
+    }
+
+    fn received(&self) -> u64 {
+        self.store.0.borrow().received()
     }
 
     fn writes(&self) -> Vec<usize> {
@@ -144,6 +152,26 @@ fn fence_page(store: &Shared, page: u16, fence: u64) {
 fn fence_of(store: &Shared, page: u16) -> u64 {
     let read = client(store).read::<CoveragePage>(Key::Page(shard(), page));
     read.unwrap().value().fence
+}
+
+fn entries_of_key_zero(count: u64) -> Vec<u8> {
+    use crate::storage::CacheVersion;
+    use crate::storage::page_coverage::{Interval, encode_entries};
+    let entries: Vec<_> = (0..count)
+        .map(|at| {
+            let (low, high) = (CacheVersion(10 * at + 1), CacheVersion(10 * at + 2));
+            ([0; 32], Interval::new(low, high).unwrap())
+        })
+        .collect();
+    encode_entries(&entries)
+}
+
+fn malform(store: &Shared, edit: impl FnOnce(&mut CoveragePage)) {
+    edited(store, Key::Page(shard(), 0), |mut page: CoveragePage| {
+        page.fence = session(generation() - 1, 4);
+        edit(&mut page);
+        page
+    });
 }
 
 fn session(generation: u64, epoch: u64) -> u64 {
@@ -295,7 +323,34 @@ fn record_rows() -> Vec<(&'static str, Arrange, Judged, usize)> {
                     ..record
                 });
             },
-            |hold| matches!(hold, Hold::Exhausted(_)),
+            |hold| *hold == Hold::Exhausted(SessionRefusal::AttemptsExhausted),
+            0,
+        ),
+        row(
+            "an exhausted generation",
+            |ended, _| {
+                shard_edit(&ended.store, |record| ShardRecord {
+                    generation: ShardGeneration::new(u64::from(u32::MAX)).unwrap(),
+                    ..record
+                });
+            },
+            |hold| *hold == Hold::Exhausted(SessionRefusal::GenerationExhausted),
+            0,
+        ),
+        row(
+            "a volume read that returns no value",
+            |ended, _| ended.store.schedule(Arm::Unavailable),
+            |hold| *hold == Hold::Records(StoreError::Unavailable),
+            0,
+        ),
+        row(
+            "a shard read that returns no value",
+            |ended, _| {
+                for arm in [Arm::Pass, Arm::Unavailable] {
+                    ended.store.schedule(arm);
+                }
+            },
+            |hold| *hold == Hold::Records(StoreError::Unavailable),
             0,
         ),
         row(
@@ -366,6 +421,36 @@ fn volume_rows() -> Vec<(&'static str, Arrange, Judged, usize)> {
             0,
         ),
         row(
+            "a volume another path created",
+            |ended, _| {
+                volume_edit(&ended.store, |held| VolumeRecord {
+                    source: CreationSource::Foreign,
+                    ..held
+                });
+            },
+            |hold| *hold == Hold::Origin,
+            0,
+        ),
+        row(
+            "a local record of another instance",
+            |ended, _| {
+                ended.local.record = Some(crate::failover::assignment_tests::other_record());
+            },
+            |hold| *hold == Hold::Local(Local::Binding),
+            0,
+        ),
+        row(
+            "no enrolled pair",
+            |ended, _| {
+                volume_edit(&ended.store, |mut held| {
+                    held.pairs.clear();
+                    held
+                });
+            },
+            |hold| *hold == Hold::Local(Local::Unenrolled),
+            0,
+        ),
+        row(
             "a missing local record",
             |ended, _| ended.local.record = None,
             |hold| *hold == Hold::Local(Local::Absent),
@@ -405,6 +490,39 @@ fn device_rows() -> Vec<(&'static str, Arrange, Judged, usize)> {
             0,
         ),
         row(
+            "a page 0 read that returns no value",
+            |ended, _| {
+                for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
+                    ended.store.schedule(arm);
+                }
+            },
+            |hold| *hold == Hold::Page(StoreError::Unavailable),
+            0,
+        ),
+        row(
+            "a page 0 whose entry bytes are no entries",
+            |ended, _| malform(&ended.store, |page| page.entries = vec![0; 7]),
+            |hold| *hold == Hold::Malformed,
+            0,
+        ),
+        row(
+            "a page 0 that reads saturated beside an entry",
+            |ended, _| {
+                malform(&ended.store, |page| {
+                    page.saturated = true;
+                    page.entries = entries_of_key_zero(1);
+                });
+            },
+            |hold| *hold == Hold::Malformed,
+            0,
+        ),
+        row(
+            "a page 0 with more intervals of one key than the bound",
+            |ended, _| malform(&ended.store, |page| page.entries = entries_of_key_zero(5)),
+            |hold| *hold == Hold::Malformed,
+            0,
+        ),
+        row(
             "a Report that fails",
             |ended, _| ended.card.fail = Some("report"),
             |hold| *hold == Hold::Report(Failed(None)),
@@ -429,6 +547,23 @@ fn device_rows() -> Vec<(&'static str, Arrange, Judged, usize)> {
             1,
         ),
         row(
+            "a Report of type 0 whose own row carries the holder flag",
+            |ended, _| {
+                ended.card.entries = vec![registrant(own(), 1, true)];
+                ended.card.rtype = 0;
+            },
+            |hold| *hold == Hold::Registrants,
+            1,
+        ),
+        row(
+            "two registrations of the own pair",
+            |ended, _| {
+                ended.card.entries = vec![registrant(own(), 1, false), registrant(own(), 2, false)];
+            },
+            |hold| *hold == Hold::Registrants,
+            1,
+        ),
+        row(
             "another pair registered",
             |ended, _| ended.card.entries.push(registrant(foreign(), 9, false)),
             |hold| *hold == Hold::Registrants,
@@ -448,7 +583,7 @@ fn each_admission_term_holds_the_resume_with_no_write_and_no_register_or_acquire
             let mut ended = ended(stop_at);
             let mut plane = plane();
             arrange(&mut ended, &mut plane);
-            let (record, held, writes) = (
+            let (record, held, writes, received) = (
                 shard_now_raw(&ended.store),
                 ended
                     .store
@@ -457,6 +592,7 @@ fn each_admission_term_holds_the_resume_with_no_write_and_no_register_or_acquire
                     .current(&Key::Volume(volume_id()))
                     .cloned(),
                 ended.writes(),
+                ended.received(),
             );
             let Err(hold) = ended.resume_listed(&mut plane) else {
                 panic!("{name}, stop at {stop_at}: the resume ran");
@@ -476,10 +612,16 @@ fn each_admission_term_holds_the_resume_with_no_write_and_no_register_or_acquire
                         .borrow()
                         .current(&Key::Volume(volume_id()))
                         .cloned(),
-                    ended.writes()
+                    ended.writes(),
+                    ended.received()
                 ),
-                (record, held, writes),
-                "{name}, stop at {stop_at}: no record and no page takes a write"
+                (record, held, writes, received),
+                "{name}, stop at {stop_at}: the store receives no write"
+            );
+            assert_eq!(
+                ended.refusals,
+                Refusals::default(),
+                "{name}, stop at {stop_at}: a hold is no refusal of the fresh path"
             );
         }
     }
@@ -504,9 +646,18 @@ fn fences() -> [(&'static str, u64); 4] {
 fn fenced_page_holds(fence: u64) -> Result<(), String> {
     let mut ended = ended(2);
     fence_page(&ended.store, 0, fence);
-    let (record, writes) = (shard_now_raw(&ended.store), ended.writes());
+    let before = (
+        shard_now_raw(&ended.store),
+        ended.writes(),
+        ended.received(),
+    );
     let resumed = ended.resume();
-    let untouched = (shard_now_raw(&ended.store), ended.writes()) == (record, writes);
+    let after = (
+        shard_now_raw(&ended.store),
+        ended.writes(),
+        ended.received(),
+    );
+    let untouched = after == before;
     let log = ended.log.borrow();
     match resumed {
         Err(Hold::Fenced(held)) if held == fence && untouched && log.is_empty() => Ok(()),
@@ -690,7 +841,7 @@ fn a_device_step_that_fails_behind_the_resume_s_bump_requests_the_flip_of_the_bu
 }
 
 #[test]
-fn a_volume_record_that_moves_behind_the_fresh_report_refuses_ahead_of_every_medium_command_and_page_fence()
+fn a_volume_record_that_moves_at_the_fresh_report_refuses_ahead_of_every_medium_command_and_page_fence()
  {
     let another = Shard::new(shard().get() + 1).unwrap();
     type Moved = (
@@ -698,7 +849,7 @@ fn a_volume_record_that_moves_behind_the_fresh_report_refuses_ahead_of_every_med
         Box<dyn Fn(VolumeRecord) -> VolumeRecord>,
         Check,
     );
-    let rows: [Moved; 3] = [
+    let rows: [Moved; 5] = [
         (
             "another shard's name",
             Box::new(move |held| VolumeRecord {
@@ -723,12 +874,38 @@ fn a_volume_record_that_moves_behind_the_fresh_report_refuses_ahead_of_every_med
             }),
             Check::Local(Local::Altered),
         ),
+        (
+            "a retired volume",
+            Box::new(|held| VolumeRecord {
+                state: VolumeState::Retired,
+                ..held
+            }),
+            Check::Volume(Trigger::VolumeState),
+        ),
+        (
+            "a modification",
+            Box::new(|held| VolumeRecord {
+                modification: Some(Modification::InProgress),
+                ..held
+            }),
+            Check::Volume(Trigger::Modification),
+        ),
     ];
     for (name, edit, check) in rows {
         let mut ended = ended(2);
         let store = ended.store.clone();
-        ended.card.on = Some(("acquire", Box::new(move || volume_edit(&store, edit))));
+        let fired = Rc::new(std::cell::Cell::new(false));
+        let hook = Rc::clone(&fired);
+        ended.card.skip = 1;
+        ended.card.on = Some((
+            "report",
+            Box::new(move || {
+                volume_edit(&store, edit);
+                hook.set(true);
+            }),
+        ));
         let moved = refused(ended.resume());
+        assert!(fired.get(), "{name}: the record moved at the fresh Report");
         assert_eq!((moved.check, moved.flip), (check, None), "{name}");
         assert_eq!(
             *ended.log.borrow(),
@@ -746,6 +923,58 @@ fn a_volume_record_that_moves_behind_the_fresh_report_refuses_ahead_of_every_med
 }
 
 #[test]
+fn a_fresh_report_that_fails_behind_the_resume_s_acquire_requests_no_flip_and_the_restart_opens() {
+    let mut ended = ended(2);
+    ended.card.stop_at = Some(3);
+    let failed = refused(ended.resume());
+    assert_eq!(
+        (failed.check, failed.flip),
+        (Check::Report(Failed(None)), None)
+    );
+    assert_eq!(
+        *ended.log.borrow(),
+        ["report", "register", "acquire", "report"]
+    );
+    assert!(!ended.local.refused);
+    assert_eq!(
+        (shard_now(&ended.store), fence_of(&ended.store, 0)),
+        (shard_record(2), 0)
+    );
+    assert_eq!(
+        (
+            ended.refusals.before_fb,
+            ended.refusals.flip_requests,
+            ended.refusals.last.clone()
+        ),
+        (1, 0, Some(Check::Report(Failed(None))))
+    );
+    ended.card.stop_at = None;
+    ended.log.borrow_mut().clear();
+    let restarted = restart_run(&ended.store, &ended.local, &mut ended.card).unwrap();
+    assert_eq!(
+        *ended.log.borrow(),
+        ["start", "ready", "host", "report", "preempt", "report"]
+    );
+    assert_eq!(restarted.session().target(), Target::of(&shard_record(3)));
+}
+
+#[test]
+fn a_page_other_than_page_0_fenced_at_the_generation_is_fenced_over_by_the_resume() {
+    let mut ended = ended(2);
+    let earlier = session(generation(), 2);
+    fence_page(&ended.store, 1, earlier);
+    let Ok(Ok(activated)) = ended.resume() else {
+        panic!("the resume did not activate");
+    };
+    let own_session = activated.session().get();
+    assert!(own_session > earlier);
+    assert_eq!(
+        (fence_of(&ended.store, 0), fence_of(&ended.store, 1)),
+        (own_session, own_session)
+    );
+}
+
+#[test]
 fn a_refusal_from_the_activation_write_on_that_requests_a_flip_is_retained_as_the_resume_returns() {
     let mut ended = ended(2);
     let failing = DeviceStatus::Nvme(0x02 << 1);
@@ -756,6 +985,14 @@ fn a_refusal_from_the_activation_write_on_that_requests_a_flip_is_retained_as_th
         (Check::Write(Failed(Some(failing))), Some(bumped_target()))
     );
     assert!(ended.local.refused, "the refusal is retained");
+    assert_eq!(
+        (
+            ended.refusals.after_fb,
+            ended.refusals.flip_requests,
+            ended.refusals.last.clone()
+        ),
+        (1, 1, Some(Check::Write(Failed(Some(failing)))))
+    );
     ended.log.borrow_mut().clear();
     let again = restart_run(&ended.store, &ended.local, &mut ended.card).unwrap_err();
     assert_eq!(
@@ -826,6 +1063,7 @@ fn a_page_0_the_store_never_held_holds_the_resume() {
     let log = Log::default();
     let mut local = holding(&log, local_record());
     let mut card = Card::new(&log);
+    let received = store.0.borrow().received();
     let resumed = fresh().resume(
         &mut client(&store),
         &mut plane(),
@@ -841,37 +1079,43 @@ fn a_page_0_the_store_never_held_holds_the_resume() {
     assert_eq!(shard_now(&store), record);
     let commits = |key| store.0.borrow().commit_count(&key);
     assert_eq!(
-        (commits(Key::Shard(shard())), commits(Key::Page(shard(), 0))),
-        (1, 0)
+        (
+            commits(Key::Shard(shard())),
+            commits(Key::Page(shard(), 0)),
+            store.0.borrow().received()
+        ),
+        (1, 0, received),
+        "the store receives no write"
     );
 }
 
 #[test]
 fn a_late_acquire_of_the_ended_process_leaves_the_own_pair_the_one_holder_wherever_it_lands() {
-    let rows: [(&str, &str, bool); 4] = [
+    let rows: [(&str, &str, bool); 3] = [
         ("ahead of the admission's Report", "report", false),
         (
             "between that Report and the resume's Acquire",
-            "register",
+            "acquire",
             true,
         ),
-        ("at the resume's Acquire", "acquire", true),
         ("behind the fresh Report", "write", true),
     ];
     for (name, at, activates) in rows {
-        let mut ended = ended(2);
+        let mut ended = ended(4);
+        assert_eq!(ended.card.entries, [registrant(own(), 1, false)], "{name}");
         ended.card.landing = Some((at, own()));
         let resumed = ended.resume();
-        let holders: Vec<Pair> = (ended.card.entries.iter())
-            .filter(|entry| entry.holder)
-            .map(|entry| entry.pair)
-            .collect();
-        assert_eq!(holders, [own()], "{name}");
-        assert_eq!(ended.card.entries.len(), 1, "{name}: one registrant");
+        assert_eq!(
+            (ended.card.delivered, ended.card.landing),
+            (Some(true), None),
+            "{name}: the late Acquire was delivered to a registered pair"
+        );
+        assert_eq!(ended.card.entries, [registrant(own(), 1, true)], "{name}");
         match (activates, resumed) {
             (true, Ok(Ok(activated))) => {
                 assert_eq!(activated.session().target(), bumped_target(), "{name}");
                 assert_eq!(shard_now(&ended.store), shard_record(2), "{name}");
+                assert!(!ended.log.borrow().contains(&"register"), "{name}");
             }
             (false, Err(hold)) => {
                 assert_eq!(hold, Hold::Registrants, "{name}");
@@ -885,6 +1129,22 @@ fn a_late_acquire_of_the_ended_process_leaves_the_own_pair_the_one_holder_wherev
             (_, other) => panic!("{name}: {other:?}"),
         }
     }
+}
+
+#[test]
+fn a_late_acquire_for_an_unregistered_pair_is_refused_and_creates_no_registration() {
+    let mut ended = ended(2);
+    assert!(ended.card.entries.is_empty());
+    ended.card.landing = Some(("report", own()));
+    let Ok(Ok(activated)) = ended.resume() else {
+        panic!("the resume did not activate");
+    };
+    assert_eq!(ended.card.delivered, Some(false));
+    assert_eq!(activated.session().target(), bumped_target());
+    assert_eq!(
+        *ended.log.borrow(),
+        ["report", "register", "acquire", "report", "write", "read"]
+    );
 }
 
 #[test]
@@ -933,7 +1193,13 @@ fn a_late_confirm_of_the_ended_process_meets_the_exact_version_of_the_shard_reco
         park(&ended.store, Key::Shard(shard()), shard_record(1).encode());
         if ahead_of_the_bump {
             let store = ended.store.clone();
-            ended.card.on = Some(("report", Box::new(move || drop(store.release()))));
+            ended.card.on = Some((
+                "report",
+                Box::new(move || {
+                    let landed = store.release();
+                    assert!(matches!(landed[..], [Outcome::Committed(_)]), "{landed:?}");
+                }),
+            ));
             let lost = refused(ended.resume());
             assert_eq!(
                 (lost.check, lost.flip),
@@ -948,11 +1214,11 @@ fn a_late_confirm_of_the_ended_process_meets_the_exact_version_of_the_shard_reco
         };
         assert_eq!(activated.session().target(), bumped_target());
         let late = ended.store.release();
-        assert!(
-            late.iter()
-                .all(|outcome| !matches!(outcome, Outcome::Committed(_))),
-            "ahead of the bump {ahead_of_the_bump}: {late:?}"
-        );
+        let expected: &[Outcome] = match ahead_of_the_bump {
+            true => &[],
+            false => &[Outcome::NotCommitted(Refusal::Condition)],
+        };
+        assert_eq!(late, expected, "ahead of the bump {ahead_of_the_bump}");
         assert_eq!(shard_now(&ended.store), shard_record(2));
     }
 }
@@ -987,11 +1253,11 @@ fn a_late_page_fence_of_the_ended_process_is_fenced_over_or_meets_the_page_s_exa
         let own_session = activated.session().get();
         assert!(own_session > earlier);
         let late = ended.store.release();
-        assert!(
-            late.iter()
-                .all(|outcome| !matches!(outcome, Outcome::Committed(_))),
-            "ahead of the fence {ahead_of_the_fence}: {late:?}"
-        );
+        let expected: &[Outcome] = match ahead_of_the_fence {
+            true => &[],
+            false => &[Outcome::NotCommitted(Refusal::Condition)],
+        };
+        assert_eq!(late, expected, "ahead of the fence {ahead_of_the_fence}");
         assert_eq!(
             (fence_of(&ended.store, 0), fence_of(&ended.store, 1)),
             (own_session, own_session),

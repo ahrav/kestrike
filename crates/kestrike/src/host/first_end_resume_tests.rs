@@ -2,7 +2,7 @@ use std::num::NonZeroU16;
 
 use super::super::exit::Refusal;
 use super::super::incarnation::Opening;
-use super::super::recover::Recovery;
+use super::super::recover::{Recovery, Resuming};
 use super::*;
 use crate::failover::records::{CoveragePage, ShardRecord};
 use crate::failover::report::{RecoveryKind, RecoveryOutcome};
@@ -145,6 +145,7 @@ fn resumed_start<R>(
         (|| storage(1), 0, TRUSTED),
         move |disk, arena, fencing_clock, serving| {
             let mut attempts = RecoveryStatus::NO_ATTEMPT;
+            let _resuming = Resuming::set();
             let recovery = recover(
                 &HostGate::qualified(),
                 (Role::Restart, reached_over(&store)),
@@ -247,10 +248,19 @@ fn requests(volume: &Volume) -> Vec<u64> {
 }
 
 #[test]
-fn a_serving_gate_parks_unheld_with_the_refusal_the_status_and_the_store_requests_of_a_bare_restart()
+fn with_the_switch_off_each_gate_parks_unheld_with_the_refusal_the_status_and_the_requests_of_a_bare_restart()
  {
     use crate::failover::report::{RecoveryCheck, RecoveryNext};
-    for behind in SPANS {
+    type Gate = (&'static str, fn() -> HostGate);
+    let gates: [Gate; 2] = [
+        ("the fixture gate", HostGate::qualified),
+        ("the serving gate", HostGate::serving),
+    ];
+    for ((gate, gate_of), behind) in gates
+        .into_iter()
+        .flat_map(|gate| SPANS.map(|at| (gate, at)))
+    {
+        let name = format!("{gate}, {behind:?}");
         let twin = first_start_ending(behind, 2);
         let (disk, control) = host_over(&twin.registry, &twin.media, fresh_tests::own());
         let arena = arena_with(16, 9);
@@ -262,7 +272,7 @@ fn a_serving_gate_parks_unheld_with_the_refusal_the_status_and_the_store_request
                 &mut fencer_of(disk, fresh_tests::own(), &arena, &clock),
             )
             .unwrap_err();
-        assert_eq!(bare.check, Check::Unheld, "{behind:?}");
+        assert_eq!(bare.check, Check::Unheld, "{name}");
 
         let volume = first_start_ending(behind, 2);
         let own = fresh_tests::own();
@@ -270,34 +280,35 @@ fn a_serving_gate_parks_unheld_with_the_refusal_the_status_and_the_store_request
         let arena = arena_with(16, 9);
         let clock = Driving::new(&control, []);
         let mut attempts = RecoveryStatus::NO_ATTEMPT;
+        let mut refusals = Refusals::default();
         let recovery = recover(
-            &HostGate::serving(),
+            &gate_of(),
             (Role::Restart, reached_over(&volume.store)),
             (&inputs(), &[]),
             Sources {
                 client: &mut client(&volume.store),
                 local: &mut owner_records(&volume.setup),
                 plane: &mut fresh_tests::plane(),
-                refusals: &mut Refusals::default(),
+                refusals: &mut refusals,
             },
             fencer_of(disk, own, &arena, &clock),
             Box::new(crate::storage::gate_fixture::ZeroClock),
             (&mut attempts, 0),
         );
         let Recovery::Ended(ended) = recovery else {
-            panic!("{behind:?}: a serving gate resumed");
+            panic!("{name}: the recovery resumed");
         };
         let parked = Exit::Refused(Refusal::Restart(Check::Unheld));
-        assert_eq!(ended.exit, parked, "{behind:?}");
+        assert_eq!(ended.exit, parked, "{name}");
         assert_eq!(
             ended.cause,
             Some(super::super::cause::Cause::Restart(Check::Unheld)),
-            "{behind:?}"
+            "{name}"
         );
         assert_eq!(
             super::super::recover_tests::class_of(ended.refusal),
             Some((RecoveryCheck::Unheld, RecoveryNext::Hold)),
-            "{behind:?}"
+            "{name}"
         );
         let part = attempts.recovery(0);
         assert_eq!(
@@ -307,48 +318,89 @@ fn a_serving_gate_parks_unheld_with_the_refusal_the_status_and_the_store_request
                 Some(RecoveryOutcome::Refused),
                 Some(RecoveryCheck::Unheld)
             ),
-            "{behind:?}"
+            "{name}"
         );
         let run = (7, super::super::link::Incarnation::new(1).unwrap());
         let key = (&fresh_tests::holder(), shard(), run);
         let status = super::super::recover::unheld_status(key, &ended.exit, &attempts);
         assert!(
             status.is_some(),
-            "{behind:?}: the park publishes its parked status"
+            "{name}: the park's parked status is built"
         );
         assert_eq!(
             (commands(&volume.registry), requests(&volume)),
             (commands(&twin.registry), requests(&twin)),
-            "{behind:?}: the device commands and the store requests are the bare restart's"
+            "{name}: the device commands and the store requests are the bare restart's"
         );
-        assert_eq!(
-            fresh_tests::shard_now(&volume.store).attempts,
-            1,
-            "{behind:?}"
-        );
-        assert_eq!(fence_of(&volume, 0), 0, "{behind:?}");
+        assert_eq!(refusals, Refusals::default(), "{name}");
+        assert_eq!(fresh_tests::shard_now(&volume.store).attempts, 1, "{name}");
+        assert_eq!(fence_of(&volume, 0), 0, "{name}");
         drop(ended);
     }
 }
 
 #[test]
-fn bytes_another_attachment_left_while_nobody_held_reach_no_read_of_the_resumed_tenure() {
-    let volume = first_start_ending(Behind::Register, 2);
-    let unit = IO_UNIT as u64;
-    let laid = (FILL_UNIT * unit) as usize..((FILL_UNIT + 8) * unit) as usize;
-    volume.media.borrow_mut()[laid.clone()].fill(0xa5);
-    let served = resumed_start(&volume, Behind::Register, |staged| {
-        let stage = staged.unwrap_or_else(|short| panic!("{short:?}"));
-        serve_one_fill(stage, None)
-    });
-    assert_eq!(
-        served,
-        Served {
-            exit: Exit::Stopped,
-            fill: (Ok(()), 0),
-            filled: Some(Fetched::Complete),
-            bytes: content(1, 0x5c),
-            unfilled: Some(Fetched::Missing),
-        }
+fn a_resume_whose_activation_write_fails_ends_the_recovery_with_the_fresh_refusal_and_its_flip() {
+    use crate::failover::report::{RecoveryCheck, RecoveryNext};
+    let volume = first_start_ending(Behind::Bump, 2);
+    let own = fresh_tests::own();
+    let (disk, control) = host_over(&volume.registry, &volume.media, own);
+    let arena = arena_with(16, 9);
+    let clock = Driving::new(&control, [Some(Fault::Status(FAILING))]);
+    let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    let mut refusals = Refusals::default();
+    let _resuming = Resuming::set();
+    let recovery = recover(
+        &HostGate::qualified(),
+        (Role::Restart, reached_over(&volume.store)),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client(&volume.store),
+            local: &mut owner_records(&volume.setup),
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut refusals,
+        },
+        fencer_of(disk, own, &arena, &clock),
+        Box::new(crate::storage::gate_fixture::ZeroClock),
+        (&mut attempts, 0),
     );
+    let Recovery::Ended(ended) = recovery else {
+        panic!("the resume activated over a failed activation write");
+    };
+    let record = fresh_tests::shard_now(&volume.store);
+    assert_eq!(
+        record.attempts, 2,
+        "the admission passed and the bump committed"
+    );
+    let write = fresh::Check::Write(Failed(Some(FAILING)));
+    assert_eq!(ended.exit, Exit::Retire(Target::of(&record)));
+    assert_eq!(
+        ended.cause,
+        Some(super::super::cause::Cause::Fresh(write.clone()))
+    );
+    assert!(
+        !ended.bumped,
+        "a restart role's end reads no fresh bump hint"
+    );
+    let part = attempts.recovery(0);
+    assert_eq!(
+        (part.kind, part.outcome, part.check, part.next),
+        (
+            Some(RecoveryKind::Fresh),
+            Some(RecoveryOutcome::Refused),
+            Some(RecoveryCheck::Write),
+            Some(RecoveryNext::Flip)
+        )
+    );
+    assert_eq!(
+        (refusals.after_fb, refusals.flip_requests, refusals.last),
+        (1, 1, Some(write))
+    );
+    let local = fresh_tests::local_record();
+    assert!(
+        marker_path(&volume.setup, &local).exists(),
+        "the refusal is retained as the resume returns"
+    );
+    assert_eq!(fence_of(&volume, 0), 0);
+    drop(ended);
 }

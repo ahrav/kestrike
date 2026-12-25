@@ -21,13 +21,11 @@
 //! - ENDED-GRANTS-NOTHING, INSTANCE-BOUND: the resume rereads the volume record after the fresh Report and before
 //!   the activation write, the Confirm and every page fence. A record that names another shard, ends this host's
 //!   entry, binds another instance or enrolls another pair refuses with `flip` `None`.
-//! - RetainedRefusal: after its bump the resume refuses as [`Fresh::run`] does, and a refusal from the activation
-//!   write onward that requests a flip calls [`LocalRecords::retain_refusal`].
 
 use super::{Activated, Check, Device, Fresh, LocalRecords, Refusals, Refused};
 use crate::failover::attachments::ControlPlane;
 use crate::failover::evidence::{NotSole, Registrant};
-use crate::failover::poll::{self, Reads, Verdict};
+use crate::failover::poll::{self, Contradiction, Reads, Verdict, contradiction};
 use crate::failover::reconcile::foreign;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
@@ -36,8 +34,8 @@ use crate::failover::records::{
 use crate::failover::restart::{
     Failed, Local, LocalSource, bound_record, enrolled, exhausted, parse,
 };
-use crate::failover::retire::{Target, Trigger};
-use crate::storage::page_coverage::Fencing;
+use crate::failover::retire::{Role, Trigger};
+use crate::storage::page_coverage::{Fencing, Limits, well_formed};
 use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Session, SessionRefusal, unheld_among_recorded};
 
@@ -59,6 +57,7 @@ pub(crate) enum Hold {
     Origin,
     Local(Local),
     Page(StoreError),
+    Malformed,
     /// Page 0 holds this fence, whose generation is the shard record's or a later one.
     Fenced(u64),
     Report(Failed),
@@ -74,8 +73,8 @@ struct Admitted {
 }
 
 impl Fresh {
-    /// Precondition: `device` is started and ready and carries the host ID of this host's local record, as a
-    /// restart leaves it when it refuses `Unheld` at its Report #1.
+    /// Precondition: `device` is started and ready and carries the host ID of this host's local record. When the
+    /// restart sequence refuses `Unheld`, `device` satisfies the precondition.
     pub(crate) fn resume<S, L, R>(
         &self,
         client: &mut Client<S, L>,
@@ -122,9 +121,7 @@ impl Fresh {
             return Err(Hold::Served);
         }
         exhausted(record).map_err(Hold::Exhausted)?;
-        if Fencing::page_bytes(record).is_err() {
-            return Err(Hold::PageCap);
-        }
+        let page_bytes = Fencing::page_bytes(record).map_err(|_| Hold::PageCap)?;
         let held = volume.value();
         if foreign(held, self.shard) {
             return Err(Hold::Foreign);
@@ -144,7 +141,7 @@ impl Fresh {
             return Err(Hold::Origin);
         }
         let stored = bound_record(&self.holder, local, held).map_err(Hold::Local)?;
-        self.unfenced(client, record)?;
+        self.unfenced(client, record, page_bytes)?;
         let registered = self.unheld(device, &stored)?;
         Ok(Admitted {
             shard,
@@ -157,6 +154,7 @@ impl Fresh {
         &self,
         client: &mut Client<S, L>,
         record: &ShardRecord,
+        page_bytes: usize,
     ) -> Result<(), Hold> {
         #[cfg(test)]
         if super::tests::resume::planted(super::tests::resume::Plant::NoPageCheck) {
@@ -168,6 +166,13 @@ impl Fresh {
         let fence = page.value().fence;
         if fence >> 32 >= record.generation.get() {
             return Err(Hold::Fenced(fence));
+        }
+        let limits = Limits {
+            intervals: self.intervals,
+            page_bytes,
+        };
+        if !well_formed(page.value(), 0, record.pages, limits) {
+            return Err(Hold::Malformed);
         }
         Ok(())
     }
@@ -185,7 +190,8 @@ impl Fresh {
         ];
         let report = parse(self.limits, &bytes, &mut entries).map_err(Hold::Unparsed)?;
         let census = report.census(own, |_| false);
-        if !unheld_among_recorded(&report, &census, own, &self.bounds) {
+        let flagged = report.entries.iter().any(|entry| entry.holder);
+        if flagged || !unheld_among_recorded(&report, &census, own, &self.bounds) {
             return Err(Hold::Registrants);
         }
         Ok(report.entries.iter().any(|entry| entry.pair == own))
@@ -203,27 +209,35 @@ impl Fresh {
             record,
             registered,
         } = admitted;
-        let read = Target::of(shard.value());
         let own = record.pair();
         let bumped = client.bump(&shard).map_err(|error| Refused {
             check: Check::Bump(error),
             flip: None,
         })?;
-        let own_target = Target {
-            attempts: read.attempts + 1,
-            ..read
-        };
         let committed = bumped.committed().clone();
         let session =
             Session::activate(bumped).expect("the admission refused an exhausted generation");
+        let own_target = session.target();
         if !registered {
             device.register(own).map_err(|failed| Refused {
                 check: Check::Register(failed),
                 flip: Some(own_target),
             })?;
         }
-        let fenced = self.boundary(device, own, own_target)?;
-        let volume = self.rebound(client, &record)?;
+        let fenced =
+            self.boundary(device, own, own_target)
+                .map_err(|refused| match &refused.check {
+                    Check::Report(_) => Refused {
+                        flip: None,
+                        ..refused
+                    },
+                    Check::NotSole(refusal) if !refusal.observed() => Refused {
+                        flip: None,
+                        ..refused
+                    },
+                    _ => refused,
+                })?;
+        let volume = self.rebound(client, &record, committed.value())?;
         let tenure = (&session, own_target, &committed);
         let fencing = self.served(client, local, device, &fenced, tenure, &record)?;
         Ok(Activated::of(
@@ -239,6 +253,7 @@ impl Fresh {
         &self,
         client: &mut Client<S, L>,
         record: &LocalRecord,
+        shard: &ShardRecord,
     ) -> Result<VolumeRecord, Refused> {
         let quiet = |check| Refused { check, flip: None };
         let volume = client
@@ -250,6 +265,11 @@ impl Fresh {
         }
         if volume.ended(self.holder.host) {
             return Err(quiet(Check::Local(Local::Ended)));
+        }
+        match contradiction(Role::Active, None, None, &self.holder, shard, &volume) {
+            None => {}
+            Some(Contradiction::Retire(trigger)) => return Err(quiet(Check::Volume(trigger))),
+            Some(Contradiction::Ended) => return Err(quiet(Check::Local(Local::Ended))),
         }
         enrolled(&self.holder, &volume, record.pair())
             .map_err(|local| quiet(Check::Local(local)))?;
