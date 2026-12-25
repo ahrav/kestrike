@@ -50,8 +50,9 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   or cause a nomination. Neither park supplies an owner entry for this volume. For either retirement request, make
   [the target check](RB-retirement.md#step-1-confirm-the-request) without waiting for that entry.
   A restart parked on a shard record that no host can complete on publishes a parked status with the entry of
-  its refusal every status period, which adds no silence to its host's health bit, so the host stays nameable for
-  its other shards; that park also leaves when its record passes both of the restart's last record checks again
+  its refusal every status period, which adds no silence to its host's health bit while the agent that received
+  it runs; that park also leaves at a read of the restart role over a record that passes both of the restart's
+  last record checks
   ([A record that no host can complete on](#a-record-that-no-host-can-complete-on)).
 - A **stop** (`next = stop`) carries no recovery hint: `Records`, `Deposed`, `Fresh`, `SuffixOnly` and the
   host-local refusals but `Retained`.
@@ -2512,6 +2513,11 @@ report arrives: escalate to `{escalation_owner}` with the entries and the shard 
 
 ## A coverage fencing refusal
 
+An entry that reads this check with `entries.phase` parked and `entries.recovery.kind` `restart` is the park of a
+restart that refused a `page_cap` below the encoded empty page: take it to
+[the next section](#a-record-that-no-host-can-complete-on) ahead of this section's act. That section states its
+rows, its reads and what ends that park.
+
 `Check::Coverage` holds. A malformed page, or a page below the encoded empty page, is shard-record state every
 replacement volume reads unchanged; the shard stays unavailable until an operator rewrites the page or the record
 (`failover/restart.rs`). The host exit parks a refusal of class `Malformed`, `Store(Codec|Absent)`,
@@ -2525,23 +2531,30 @@ remedy is the host's setting, and the page stays as it is; name the bound in the
 saturated and also holds entries refuses as `Malformed` whatever the host's bound: it is a damaged page, and its
 remedy is the rewrite of the page that this section states, under the same escalation. A coverage refusal that
 carries a store error pages `hold-store` only where its entry reaches a report: a hold that ended `Exit::Held`
-leaves the host's reports none ([the store hold](#a-restart-held-on-a-store-error)). A restart that refused a
-`page_cap` below the encoded empty page parks on a published entry, which reads this check with `entries.phase`
-parked: [the next section](#a-record-that-no-host-can-complete-on) states its rows and what ends that park.
+leaves the host's reports none ([the store hold](#a-restart-held-on-a-store-error)).
 
 ## A record that no host can complete on
 
-Alarm `record-uncompletable` (page, this slug). A shared-reach restart refuses, ahead of its bump and its first
-device command, a shard record on which no host can complete the sequence (`completable` in
-`failover/restart.rs`). It has two grounds. The record names a checkpoint that the volume record's layout cannot
-hold (`Check::Named`): a slot at or past the layout's `slots`, a unit count outside one slot's `slot_units`, or a
-byte range the layout cannot address. Or the record's `page_cap` lies below the encoded empty coverage page
-(`Check::Coverage` with `Fencing(PageCap)`). Every restart of the record refuses the same way, and the named
-standby's takeover refuses it in its first step with no write, so the owner and the standby stay named as they
-are and the shard stays unavailable until the record is rewritten.
+Alarm `record-uncompletable` (page, this slug). A shared-reach restart refuses a shard record on which no host
+can complete the sequence (`completable` in `failover/restart.rs`), ahead of its bump and its first device
+command where the defect stands at the restart's first read of the record. It has two grounds. The record names
+a checkpoint that the volume record's layout cannot hold (`Check::Named`): a slot at or past the layout's
+`slots`, a unit count outside one slot's `slot_units`, or a byte range the layout cannot address. Or the
+record's `page_cap` lies below the encoded empty coverage page (`Check::Coverage` with `Fencing(PageCap)`). A
+restart that reaches these two checks refuses again while the defect stands, and the named standby's takeover
+refuses the record in its first step with no write, so the shard stays unavailable until the record is
+rewritten. A check that stands ahead of the two keeps its own exit and its own section: the restart reads its
+host-local record first, and a retained refusal there requests the retirement over the same record. The
+refusing attempts write no assignment, and the reconciler can still name another standby meanwhile, so reread
+the current records ahead of each act. One more road gives the same entry: a `page_cap` that falls below the
+empty page between a restart's first read and the reread of its lineage arm is refused behind that restart's
+bump, so a parked `coverage` entry alone does not show that `E` stands as the restart first read it.
 
-The host parks that refusal and publishes it every status period (`uncompletable_status` in `host/recover.rs`).
-The owner's entry reads `entries.phase` parked, `entries.ended` `refused`, role `owner` and no `entries.tenure`,
+The host parks that refusal and publishes it as the park begins and again ahead of each status period
+(`uncompletable_status` in `host/recover.rs`). A report of the host seals the owner's entry from that status
+only while the agent's last receipt of it is at most `STALE_US` (3 s) old, no later status of the volume has
+replaced it, and the report's 128 entries hold it (`Agent::seal` in `host/agent.rs`). The entry reads
+`entries.phase` parked, `entries.ended` `refused`, role `owner` and no `entries.tenure`,
 with `entries.recovery.kind` `restart`, `entries.recovery.outcome` `refused`, and check `named` with next `stop`
 for the checkpoint, or check `coverage` with next `hold` for the page cap. The parked status exempts the process
 from the agent's silence rule past `RESTART_GRACE_US` (`healthy` in `host/agent.rs`), so it adds no silence to the
@@ -2549,55 +2562,96 @@ host's health bit, which another process of the host can still turn false. While
 other shards stay with it, and its agent still nominates it for a shard it stands by for. What an operator sees
 for this park:
 
-- `record-uncompletable` pages on the first report that carries the entry, once for the entry's series.
-- `producer-missing` does not fire for the parked owner's role: an entry of phase `parked` counts its role as
-  produced.
-- During a rollout, where the deploy gate holds an admitted restart of that host, the gate grades the entry as a
-  refused restart and halts the wave: `wave-halted` pages with `gate.reason` `restart-refused`, and
-  [RB-wave](RB-wave.md#step-5-a-halted-wave) step 5 opens this runbook for the host.
+- `record-uncompletable` pages on the first report that carries the entry, once for each run of consecutive
+  reports that carry it: a report that omits the entry ends the run, and the next that carries it pages again
+  for the same park.
+- A sealed entry of phase `parked` counts the owner's role as produced, so `producer-missing` counts that role
+  only over reports that omit the entry.
+- The entry carries no tenure, so the zone loop joins it to no shard: the reconciler's status counts the shard
+  `silent`, `shard-silent` tickets it on the telemetry route, and `shard-blocked` does not count it.
+- During a rollout, where the deploy gate watches an admitted restart of this shard on that host, the gate grades
+  the entry of the shard's active volume as a refused restart and halts the wave: `wave-halted` pages with
+  `gate.reason` `restart-refused`, and [RB-wave](RB-wave.md#step-5-a-halted-wave) step 5 opens this runbook for
+  the host. An admitted restart of another shard of the host does not halt on it.
 - `standby-silent` can fire for the shard where its named standby's host reports no wait entry: the owner's host
   reads healthy, so the reconciler counts the silent standby.
 
-The supervisor that hands such a status to a host agent ships on no tree
-([production reach](README.md#production-reach-on-this-tree)), so `record-uncompletable` fires in no deployment
-until a build seals the entry.
+The supervisor that hands such a status to a host agent ships on no tree: the callers of `incarnate` are test
+code and the gated hardware test
+([RB-activation step 1](RB-activation.md#step-1-the-supervisor-backs-off-and-keeps-retrying)), so
+`record-uncompletable` fires in no deployment until a build seals the entry.
 
-The record to repair is the shard record. Read it beside the volume record
-([reading a store record](README.md#reading-a-store-record)): the checkpoint's slot and unit count against the
-layout's `slots` and `slot_units`, and `page_cap`. Read both whichever check the entry names: the restart judges
-the checkpoint first, the entry keeps the check that restart refused for the park's life, and a repair ends the
-park only when both pass, so a record with both defects reads `named` until the park ends. The act is the rewrite of
-the named checkpoint or of `page_cap` in the shard record: `TBD - BLOCKS EXECUTION`; escalate to
-`{escalation_owner}` with the entry, the shard record and the volume record's layout. The host's store client
-refuses a record that names the checkpoint it last read, by session and capture, under another slot or unit count
-(`Regression::Checkpoint` in `storage/store/watermark.rs`), and a role read that fails so ends the park
-`Rerun::Records` and repairs nothing: a repair of the name names a later capture, one that the medium holds, at
-the slot that holds it. The restart that follows the repair bumps `E` and opens over the checkpoint the record
-names.
+Read the two records ahead of any act ([reading a store record](README.md#reading-a-store-record)):
 
-The repair ends the park, at the record's owner and `E` as they stand. The park rereads its role once a view
-period. Its first read that returns the restart role, with this host still the record's owner past `E = 0` and
-the volume active, over a shard record that passes both checks ends the park `Rerun::RoleChanged`
-(`host/exit.rs`), and the next incarnation runs the restart over the repaired record. Verify on a report issued
-more than one view period and `STALE_US` after the rewrite, since the agent seals the park's entry until its last
-parked status is `STALE_US` old (`seal` in `host/agent.rs`): the owner's entry no longer reads phase parked with
-that check, and reads `serving` once the restart's bring-up is live. An entry that still reads parked with that
-check shows that the record still fails a check, that the park's role reads fail on a usable client, or that they
-return a retired role, as over a volume record that names another shard. No
-entry of the owner, with `producer-missing` for its role, shows that no fresh entry credits the role: the parked
-process hangs or is suspended, it ended, or the next incarnation has published no entry
-yet. The parked status adds no silence to the host's health bit while the park stands, while its process hangs or
-is suspended, and after it ended, so no standby is nominated for the shard on that process's silence. A process
-that hangs or is suspended reads no repair, and nothing reruns a process that has not ended, so behind a repaired
-record the shard stays unavailable until that process ends; escalate to `{escalation_owner}` where the
-entry stays
-parked or the role stays missing. A role read that fails on a withdrawn client, as behind a repair that keeps the
-capture, ends the park: the parked entry leaves the reports, and the health bit follows the agent's silence rule
-on the statuses of the reruns. A record repaired while the volume record names another shard does not end the
-park: that pair reads as a retired role, which keeps the park and the entry of its refusal, and the park ends at
-its first role read behind the name's leaving. While the name stands the park still publishes that entry, to its
-stop where the name never leaves, so each report carries what `record-uncompletable` paged on, and repairing the
-shard record alone does not end the park: read the volume record's shard beside the shard record.
+- The volume record's shard and state, and the shard record's owner and active volume. Where the shard record
+  no longer names the entry's volume active, the entry is a displaced process's: its volume reads retired, a
+  retired role keeps a park, and the park publishes its entry to its stop. Where the record names another
+  owner, the park ends at its next role read and the entry is its last. In both, keep the entry as evidence,
+  repair nothing on its word and take the shard through step 1 at its current owner and active volume. Where
+  the volume record names another shard, the park reads a retired role as well, and a repair of the shard record
+  does not end it while that name stands.
+- The checkpoint's slot and unit count against the layout's `slots` and `slot_units`, and `page_cap`. Read both
+  whichever check the entry names: the restart judges the checkpoint first, the entry keeps the check that
+  restart refused for the park's life, and a repair ends the park only when both pass, so a record with both
+  defects reads `named` until the park ends.
+- Whether the layout itself can be addressed. `named` also refuses every checkpoint where the layout fails its
+  own floor check or its end cannot be addressed (`addressable` in `failover/restart.rs`). No rewrite of the
+  checkpoint repairs that record: escalate with the volume record and name the layout.
+
+The act is the rewrite of the named checkpoint or of `page_cap` in the shard record: `TBD - BLOCKS EXECUTION`;
+escalate to `{escalation_owner}` with the entry, the shard record, and the volume record's shard, state and
+layout. A rewrite of the name that keeps its session and capture under another slot or unit count is refused by
+the parked process's own store client, which holds the checkpoint it last read (`Regression::Checkpoint` in
+`storage/store/watermark.rs`): that role read fails, the client withdraws, and the park ends `Rerun::Records`
+and not `Rerun::RoleChanged`. The next incarnation opens its client from the host's durable watermark, which
+holds no last-read checkpoint, so its restart reads the rewritten record. Only where that watermark adopted the
+same session and capture under the other slot or unit count, by a write of this host's own, does every read
+refuse the rewrite; the repair then names a later capture, one that the medium holds, at the slot that holds
+it. A rewrite that names a later capture, or that changes `page_cap` alone, is read by the parked client and
+ends the park `Rerun::RoleChanged`.
+
+The repair ends the park, at the record's owner and `E` as they stand; the park compares no attempt count, so a
+rewrite that also raises `E` under the same owner ends it as well. The park rereads its role once a view period,
+whose length its caller sets and this runbook states no value for. Its first read that returns the restart
+role, with this host still the record's owner past `E = 0` and the volume active, over a shard record that
+passes both checks ends the park `Rerun::RoleChanged` (`host/exit.rs`), and the next incarnation runs the
+restart over the repaired record. Passing the two checks admits that restart and promises no more: it can
+refuse a later check, as `unheld` where nobody holds the reservation, and its entry then takes step 3's row for
+that check.
+
+Verify on the owner's entry for the shard record's current active volume, on reports of the host:
+
+- It reads `serving`: the restart's bring-up is live.
+- It still reads parked with that check. The first report to judge is one issued more than one view period and
+  `STALE_US` (3 s) after the rewrite. That report can still carry a status from before the park read the repair,
+  where the link side delivered it late or a role read outlasted the wait, so read the next report before
+  acting. Past `{recovery_wait}` the entry shows that the record still fails a check, that the park's role reads
+  fail on a usable client, or that they return a retired role, as over a volume record that names another
+  shard.
+- It reads another check or another phase: return to step 2 with that entry.
+- The report holds no entry of the owner for the volume. A live park leaves a report without its entry where
+  the agent's last receipt of its status is older than `STALE_US`, as behind a role read that outlasts that
+  bound, where a later status of the volume replaced it, or where other entries took the report's 128; and
+  `producer-missing` counts a host's missing roles and names none. Past `{recovery_wait}` with no entry, the
+  parked process hangs or is suspended, it ended, or the next incarnation has published no entry.
+
+The parked status adds no silence to the host's health bit while the agent that received it runs: while the
+park stands, while its process hangs or is suspended, and after it ended. So no standby is nominated for the
+shard on that process's silence alone. A process that hangs or is suspended reads no repair, and nothing reruns
+a process that has not ended. The bit can still turn false and the standby be nominated: another process of the
+host holds or falls silent, or the agent restarts, after which it holds no status of the role and reads it
+unreported past `RESTART_GRACE_US`. Over a repaired record that standby's takeover can then complete while the
+old process still exists, so read the shard record's owner before waiting on the old process. Escalate to
+`{escalation_owner}` where the entry stays parked or the role stays missing past `{recovery_wait}`, with the
+reports read, the two records and the state of the owner's process on its host.
+
+A role read that fails on a withdrawn client, as behind a rewrite that keeps the capture, ends the park: the
+parked entry leaves the reports, and the health bit follows the agent's silence rule on the statuses of the
+reruns. A record repaired while the volume record names another shard does not end the park: that pair reads as
+a retired role, which keeps the park and the entry of its refusal. The park ends at its first read of the
+restart role behind the name's leaving; a volume that the shard record no longer names active reads retired
+with the name gone as well. While the name stands the park still publishes that entry, to its stop where the
+name never leaves, so the reports that seal it carry what `record-uncompletable` paged on.
 
 ## A recovery attempt that runs too long
 

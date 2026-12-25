@@ -1380,10 +1380,11 @@ pub(super) fn fresh_rerun_status(
 /// Whether `exit` parks a restart on a shard record that no host can complete on: the restart refused the record's
 /// named checkpoint, which the volume's layout cannot hold ([`Check::Named`]), or its page cap, which lies below
 /// the encoded empty coverage page (the `PageCap` of [`Check::Coverage`]). Both are the checks of
-/// [`restart::completable`], which every restart and every takeover of the record refuses the same way until the
-/// record is rewritten. The host knows such a refusal as a fact of the record, so the park behind it publishes
-/// ([`uncompletable_status`]) and ends once a read of the restart role returns a record that passes both checks
-/// (ONE-EXIT in `incarnation`).
+/// [`restart::completable`], which a restart that reaches them and a takeover's first step refuse until the
+/// record is rewritten; the restart's last step refuses the page cap the same way where the lineage arm's reread
+/// brings it. The host knows such a refusal as a fact of the record, so the park behind the end that holds its
+/// status publishes ([`uncompletable_status`]) and ends once a read of the restart role returns a record that
+/// passes both checks (ONE-EXIT in `incarnation`).
 pub(super) fn uncompletable(exit: &Exit) -> bool {
     use FenceRefused::Fencing as Fenced;
     let Exit::Refused(Refusal::Restart(check)) = exit else {
