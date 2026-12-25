@@ -34,7 +34,8 @@ pub struct RecoveryStatus {
     dropped: Option<Target>,
 }
 
-/// The refusal and cause of a warm load whose checkpoint the cold fallback dropped.
+/// The refusal and cause of a warm load whose checkpoint the cold fallback dropped. The cause is one the fallback
+/// drops behind ([`LoadCause::droppable`]), so a record names no clock class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FellBack {
     pub refusal: LoadRefusal,
@@ -46,6 +47,9 @@ struct Attempt {
     kind: RecoveryKind,
     started_us: u64,
     outcome: Outcome,
+    /// [`RecoveryStatus::start_takeover`] records the nominated `(g, owner, E)` here, and [`RecoveryStatus::start`] records
+    /// `None` for every kind.
+    target: Option<Target>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +70,15 @@ impl RecoveryStatus {
     /// A start while an attempt runs replaces that attempt, which stays counted. A start clears the cold-fallback
     /// record once [`RecoveryStatus::acknowledge`] took an entry that reports the record.
     pub fn start(&mut self, kind: RecoveryKind, now_us: u64) {
+        self.begin(kind, None, now_us);
+    }
+
+    /// `start_takeover` starts a takeover attempt and records `target`, the nominated `(g, owner, E)`.
+    pub fn start_takeover(&mut self, target: Target, now_us: u64) {
+        self.begin(RecoveryKind::Takeover, Some(target), now_us);
+    }
+
+    fn begin(&mut self, kind: RecoveryKind, target: Option<Target>, now_us: u64) {
         if self.fell_back.is_some_and(|(_, reached)| reached) {
             self.fell_back = None;
             self.dropped = None;
@@ -75,7 +88,18 @@ impl RecoveryStatus {
             kind,
             started_us: now_us,
             outcome: Outcome::Running,
+            target,
         });
+    }
+
+    /// `takeover` returns the `Recovery` value for `now_us` and the recorded target while the last attempt is a
+    /// takeover that [`RecoveryStatus::start_takeover`] started, and `None` otherwise.
+    pub fn takeover(&self, now_us: u64) -> Option<(Recovery, Target)> {
+        let attempt = self.last?;
+        let target = attempt
+            .target
+            .filter(|_| attempt.kind == RecoveryKind::Takeover)?;
+        Some((self.recovery(now_us), target))
     }
 
     /// `lineage` marks a running restart attempt as the lineage arm's, keeping its count and start: the host
@@ -137,8 +161,10 @@ impl RecoveryStatus {
     /// The cold-fallback record persists until the first start after [`RecoveryStatus::acknowledge`] takes an entry
     /// that reports the record.
     pub fn fell_back(&mut self, refusal: LoadRefusal, cause: LoadCause, dropped: Target) {
-        self.fell_back = Some((FellBack { refusal, cause }, false));
-        self.dropped = Some(dropped);
+        if cause.droppable() {
+            self.fell_back = Some((FellBack { refusal, cause }, false));
+            self.dropped = Some(dropped);
+        }
     }
 
     pub fn fallen_back(&self) -> Option<FellBack> {
@@ -281,7 +307,7 @@ fn single_reach_check(
     match check {
         C::Records(error) => (R::Records, Some(error)),
         C::Deposed => (R::Deposed, None),
-        C::Reach(_) => (R::Records, None),
+        C::Reach(_) | C::PastLimit(_) => (R::Records, None),
         C::Fresh => (R::Fresh, None),
         C::Restart => (R::Restart, None),
         C::Volume(_) | C::AttachPending => (R::Volume, None),
@@ -353,8 +379,9 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::Lineage(restart::Lineage::Confirm(check)) => (R::RecordedHolder, restart_check(check).1),
         C::RecordedHolder | C::Lineage(_) => (R::RecordedHolder, None),
         C::Unheld => (R::Unheld, None),
+        C::Unfenced => (R::Unfenced, None),
         C::Fresh => (R::Fresh, None),
-        C::Reach(_) => (R::Records, None),
+        C::Reach(_) | C::PastLimit(_) => (R::Records, None),
         C::Volume(_) => (R::Volume, None),
         C::Exhausted(_) => (R::Exhausted, None),
         C::SuffixOnly => (R::SuffixOnly, None),
@@ -381,9 +408,11 @@ fn takeover_check(check: &takeover::Check) -> (RecoveryCheck, Option<&StoreError
         C::Records(error) => (R::Records, Some(error)),
         C::Stale => (R::Stale, None),
         C::Restart => (R::Restart, None),
+        C::PastLimit(_) => (R::Records, None),
         C::Exhausted(_) => (R::Exhausted, None),
         C::Volume(_) => (R::Volume, None),
         C::Predecessor => (R::Predecessor, None),
+        C::Unfenced => (R::Unfenced, None),
         C::Local(_) => (R::Local, None),
         C::TakeOver(error) => (R::TakeOver, Some(error)),
         C::Driver(_) => (R::Driver, None),
@@ -412,7 +441,7 @@ fn fresh_check(check: &fresh::Check) -> (RecoveryCheck, Option<&StoreError>) {
         C::Unobserved => (R::Unobserved, None),
         C::Deposed => (R::Deposed, None),
         C::Restart => (R::Restart, None),
-        C::Reach(_) => (R::Records, None),
+        C::Reach(_) | C::PastLimit(_) => (R::Records, None),
         C::Volume(_) => (R::Volume, None),
         C::Origin => (R::Origin, None),
         C::Exhausted(_) => (R::Exhausted, None),
@@ -426,7 +455,6 @@ fn fresh_check(check: &fresh::Check) -> (RecoveryCheck, Option<&StoreError>) {
         C::Acquire(_) => (R::Acquire, None),
         C::Report(_) => (R::Report, None),
         C::NotSole(_) => (R::NotSole, None),
-        C::Hold(_) => (R::Hold, None),
         C::Write(_) => (R::Write, None),
         C::Read(_) => (R::Read, None),
         C::Activation(_) => (R::Activation, None),
@@ -437,7 +465,6 @@ fn fresh_check(check: &fresh::Check) -> (RecoveryCheck, Option<&StoreError>) {
         C::PageCap | C::Fencing(_) => (R::Fencing, None),
         C::Fence(withdraw) => (R::Fence, withdraw_store(withdraw)),
         C::UnresolvedPage { .. } => (R::UnresolvedPage, None),
-        C::Release(_) => (R::Release, None),
         C::Retention { original, .. } => (R::Retention, fresh_check(original).1),
     }
 }

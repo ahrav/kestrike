@@ -17,6 +17,7 @@
 //! caller; [`read_stream`] reads one stream; [`custom_harnesses`], [`libtest_lane`] and
 //! [`judge_rows`] read a crate's manifest under the supplied root. Each other function computes its
 //! result from its arguments alone.
+//! `check` uses the local date to evaluate policy gaps.
 
 mod catalog_form;
 mod check;
@@ -79,6 +80,8 @@ pub use summaries::{
 };
 pub(crate) use summaries::{Line, STARTED};
 
+#[cfg(test)]
+pub(crate) use fleet_scenarios::tests::head_inventory;
 #[cfg(test)]
 #[path = "lane_build_tests.rs"]
 mod lane_build_tests;

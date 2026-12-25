@@ -26,8 +26,14 @@
 //! that took one such place and ends at exit 2 leaves no file there, nor does a run that a
 //! signal ends as incomplete where its closing comparison of the checkout did not pass. A place that the run
 //! refuses is left as it stood. Words that the tool's argument reader refuses stand ahead of
-//! the run: no place is known then and no file is touched, so a receipt of an earlier run
-//! stays.
+//! the run, and the words that [`asked`] refuses, by their form, by the job's fit to a module
+//! and by a value that names an absolute path, stand ahead of the command's reading of the
+//! place: no place is known then and no file is touched, so a receipt of an earlier run
+//! stays. A refusal behind that reading finds the place cleared,
+//! also where the words alone decide it: words other than the row's own judge, a job no arm
+//! serves, exact tests for an arm that judges records alone, and a ledger or a project file
+//! whose path the tree's reader refuses. A receipt's `key` is equal across two runs of one build of the verifier that each
+//! wrote a receipt of one row at one commit in one mode with one outcome and one detail.
 //!
 //! An [`Arm`] is the interface a lane fills. A further lane is added as one arm in a file of
 //! its own and one item of [`ARMS`], with no change of a standing arm.
@@ -48,13 +54,16 @@ use super::fault::Fault;
 use super::pointer_frozen::frozen_paths;
 use super::pointer_ledgers::{Kind, beside, entry, held};
 use super::pointer_links::{
-    JUDGE_FORM, Judge, Selection, VALUED, assumed, judge, record, sampled, text, texts, valued,
+    JUDGE_FORM, Judge, Selection, VALUED, assumed, judge, record, rooted, sampled, text, texts,
+    valued,
 };
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
+use super::row_loom::Loom;
 use super::row_quint::Quint;
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
+use super::row_tlc::Tlc;
 use super::row_workspace::{STARTUP_FILES, Workspace};
 use super::unheld::LANE_SCRIPT;
 use super::values::{members, said};
@@ -159,9 +168,10 @@ impl Verdict {
     /// detail `<record>: <job> <code>: <reason>`, a selection of exact tests named by its
     /// package and target. The detail of an incomplete outcome and of a tool failure ends at
     /// the code, and the reason,
-    /// which a lane or a child words by its own run, is what the run says beside it: two
-    /// incomplete runs of one row then hold equal keys, and no path or host of a run stands
-    /// in one or in the detail of a report.
+    /// which a lane or a child words by its own run, is what the run says beside it: the
+    /// receipts of two incomplete runs of one row that each wrote one, in one mode and with
+    /// one code, then hold equal keys, and no path or host of a run stands in one or in the
+    /// detail of a report. A run whose receipt is withheld has no key.
     pub(super) fn ended(judge: &Judge<'_>, outcome: Outcome, code: &str, reason: &str) -> Self {
         let named = format!("{}: {} {code}", judge.subject(), judge.job);
         let (detail, said) = match outcome {
@@ -225,6 +235,22 @@ pub(super) trait Arm {
         Ok(())
     }
 
+    /// `search` supplies the search description for `Credited` and `Mismatch` details, read
+    /// from the lane run's `evidence` and `receipt`. `Ok(None)` preserves the verdict and its
+    /// detail. If `search` returns a `Fault`, the caller propagates it.
+    fn search(
+        &self,
+        _evidence: &Path,
+        _receipt: &Value,
+        _clean_tree: bool,
+    ) -> Result<Option<String>, Fault> {
+        Ok(None)
+    }
+
+    fn closing(&self, _run: &Run<'_>) -> Result<(), Fault> {
+        Ok(())
+    }
+
     /// `entry` is the entry of the test or case `name` of a credited selection in the detail
     /// line.
     fn entry(&self, checkout: &Checkout<'_>, name: &str) -> Result<String, Fault>;
@@ -256,7 +282,7 @@ pub(super) trait Arm {
 }
 
 /// The arms, one a lane.
-const ARMS: [&dyn Arm; 2] = [&Workspace, &Quint];
+const ARMS: [&dyn Arm; 4] = [&Workspace, &Quint, &Loom, &Tlc];
 
 /// `word` reads the value of one of the command's options as text.
 fn word(value: &OsStr) -> Result<&str, Fault> {
@@ -275,7 +301,8 @@ fn one_line(text: &str) -> String {
 ///
 /// The words lack a ledger, a row or a job, give one of the judge's single words twice, the
 /// module among them, name no one selection, name a module that misfits the job, by
-/// [`Judge::unfit`], are none of [`JUDGE_FORM`], or hold an absolute path, which no key holds.
+/// [`Judge::unfit`], are none of [`JUDGE_FORM`], or hold a value that names an absolute path,
+/// by the one reading of a judge's value ([`rooted`]), which no key holds.
 fn asked(values: &Values) -> Result<Judge<'_>, Fault> {
     let once = |name: &str| match values.all(name) {
         [] => Ok(None),
@@ -314,7 +341,7 @@ fn asked(values: &Values) -> Result<Judge<'_>, Fault> {
     if !asked.whole() {
         return Err(refusal(format!("the command's words are not {JUDGE_FORM}")));
     }
-    match asked.words().into_iter().find(|word| absolute(word)) {
+    match asked.words().into_iter().find(|word| rooted(word)) {
         Some(word) => Err(refusal(format!(
             "the command's words hold an absolute path, {word}, which no receipt's key holds"
         ))),
@@ -703,6 +730,27 @@ pub(super) fn verdict(
     })
 }
 
+fn searched(
+    mut judged: Verdict,
+    assumed: &[&str],
+    search: impl FnOnce() -> Result<Option<String>, Fault>,
+) -> Result<Verdict, Fault> {
+    let credited = judged.outcome == Outcome::Credited;
+    if !(credited || judged.outcome == Outcome::Mismatch) {
+        return Ok(judged);
+    }
+    let Some(search) = search()? else {
+        return Ok(judged);
+    };
+    let assumes: String = assumed.iter().map(|id| format!("; assumes {id}")).collect();
+    let head = judged.detail.strip_suffix(&assumes).filter(|_| credited);
+    judged.detail = match head {
+        Some(head) => format!("{head}; {search}{assumes}"),
+        None => format!("{}; {search}", judged.detail),
+    };
+    Ok(judged)
+}
+
 /// `live` judges the row on one lane run, through the read-only path of `credit` with the
 /// receipt the lane's receipt step saved in the run's evidence: the stored run whose evidence
 /// `stored` names, where the arm binds it to a commit by [`Arm::bound`], or a run of the lane's
@@ -719,24 +767,27 @@ fn live(
     assumed: &[&str],
     mutated: bool,
 ) -> Result<Verdict, Fault> {
-    let judged_from = |evidence: &Path| {
+    let judged_from = |evidence: &Path, clean_tree: bool| {
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
         let module = run.judge.module.map(Text::from);
         let saved = named(evidence, "receipt.json");
         let (saved, read_only) = (Some(saved.as_os_str()), true);
         let lane = ("credit", &job, module.as_ref(), evidence, saved, read_only);
         let lane = judged(run.checkout, lane, Vec::new(), &revision, run.environ)?;
-        verdict(run, arm, &lane, assumed, mutated)
+        let judged = verdict(run, arm, &lane, assumed, mutated)?;
+        searched(judged, assumed, || {
+            arm.search(evidence, &lane.receipt, clean_tree)
+        })
     };
     if let Some(evidence) = stored {
         arm.bound(evidence)?;
-        return judged_from(evidence);
+        return judged_from(evidence, false);
     }
     arm.unstored()?;
     Scratch::within(run.top, run.environ, run.commit, |copy| {
         let evidence = copy.beside("evidence");
         match arm.recipe(run, copy, &evidence)? {
-            None => judged_from(&evidence),
+            None => judged_from(&evidence, true),
             Some(reason) => {
                 let stopped = Outcome::Incomplete;
                 Ok(Verdict::ended(run.judge, stopped, "interrupted", &reason))
@@ -936,17 +987,20 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
     }
 }
 
-/// `ran` runs the steps of one row's judgment in this order: Git's trace variables, the receipt's place, the command's
-/// words, the one commit, the row of the named ledger, the digests of the row's two files, the
+/// `ran` runs the steps of one row's judgment in this order: Git's trace variables, the command's
+/// words, the receipt's place, the one commit, the row of the named ledger, the digests of the row's two files, the
 /// files that the judged commit holds as regular files and the entries among a package's
 /// sources that Git does not track, the
 /// run's one temporary directory, by [`temporary`], the catalog's admission, the project file, the arm's plan, which reads the target of exact
 /// tests of the judged commit and under `--mutant` refuses a mutant run ahead of
-/// any run, the live judgment, the mutant, and the receipt. The place comes first, so a run
-/// that ends at a later step, the refusal of its words by [`asked`] among them, leaves no file
+/// any run, the live judgment, the mutant, and the receipt. The place is taken behind the
+/// command's words: words that [`asked`] refuses reach no place, so no file is touched and a
+/// receipt of an earlier run stays where it stood, as for the words that the tool's argument
+/// reader refuses. A run that takes the place and ends at a later step leaves no file
 /// there; a place that [`placed`] refuses is left as it stood. The tool's argument reader
 /// stands ahead of this function: words that it refuses, an option of another command, an
-/// unknown option and an ambiguous prefix among them, reach no step here, so no place is
+/// unknown option, an ambiguous prefix and an option with no operand among them, reach no step
+/// here, so no place is
 /// known and no file is touched, and a receipt of an earlier run stays where it stood. Every
 /// run installs the signal handlers behind its reading of the project file and ahead of the
 /// arm's plan, which may read the commit in a copy: so ahead of each scratch copy, and ahead
@@ -976,7 +1030,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// # Errors
 ///
 /// A request the command refuses: a trace variable of Git's that names a file, ahead of every
-/// other step, so that a file at the receipt's place stays as it stood; the refusals of [`asked`]; a receipt named twice or at no
+/// other step, and the refusals of [`asked`], ahead of the receipt's place, so that a file at
+/// that place stays as it stood; a receipt named twice or at no
 /// path, at a place inside the tree, its Git directories or the evidence, or in or below a
 /// directory that another user owns or can write; an `EVIDENCE`
 /// that is set and empty; a head that names no one commit; a ledger that is no
@@ -1044,6 +1099,9 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         environ::remove(&mut environ, name);
     }
     let environ = &environ;
+    // The words come ahead of the place: a run whose words are refused has asked for no
+    // judgment, and removes no receipt of an earlier run.
+    let asked = asked(values)?;
     let evidence = environ::get(environ, "EVIDENCE");
     let stored = evidence.filter(|named| !named.is_empty());
     let stored = stored.map(PathBuf::from);
@@ -1057,7 +1115,6 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         [path] if !path.is_empty() => Some(placed(Path::new(path), &closed)?),
         _ => return Err(refusal("row takes --receipt once, with the path of a file")),
     };
-    let asked = asked(values)?;
     let (ledger, id, job) = (asked.ledger, asked.row, asked.job);
     if evidence.is_some() && stored.is_none() {
         let unset = "EVIDENCE is set and names no directory; unset it to run the lane's recipe";
@@ -1233,6 +1290,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     if judged.outcome != Outcome::Failure {
         keyed(id, &one_line(&judged.detail))?;
         let closing = unmoved(top, environ, &commit).and_then(|()| unnamed(top, environ));
+        let closing = closing.and_then(|()| arm.closing(&run));
         judged = match (closing, INTERRUPT.recorded()) {
             (Ok(()), _) => {
                 compared = true;

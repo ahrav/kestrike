@@ -14,9 +14,10 @@ use crate::host::duties::tests::TEST_VIEW_US as VIEW_US;
 use crate::host::lane::tests::{Locked, bounds, landed, locked_client};
 use crate::host::lane::{Lane, Plane};
 use crate::host::recover_tests::own_holds;
+use crate::host::serve::Custody;
 use crate::host::serve::loop_tests::{
-    Rounds, Stage, TRUSTED, TestOwner, staged_fresh, staged_fresh_on, staged_over, staged_over_on,
-    staged_reading_on,
+    REFUSED, Rounds, Stage, TRUSTED, TestOwner, staged_fresh, staged_fresh_on,
+    staged_fresh_reading, staged_over, staged_over_on, staged_reading_on,
 };
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::serve::tests::{content, restart_short_of_live};
@@ -34,7 +35,7 @@ use crate::storage::owner_fixture::{Commit, Holders, held_pair, held_units, pair
 use crate::storage::owner_fixture::{residents, units_free};
 use crate::storage::page_coverage::Interval;
 use crate::storage::portable::recovery::Withheld;
-use crate::storage::portable::{Reading, Trust, Untrusted};
+use crate::storage::portable::{ClockReason, Reading, Trust, Untrusted};
 use crate::storage::store::sim::Arm;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key, StoreError};
@@ -44,8 +45,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::layout;
 use crate::storage::warm_sim::object_key;
 use crate::storage::warm_sim::{
-    REFUSE_ABSENT, REPLAY_PLANT, RETAIN_ABSENT, ReplayPlant, sequence_storage, storage,
-    wide_storage,
+    KEPT_PAIRS_ALONE, REFUSE_ABSENT, REPLAY_PLANT, RETAIN_ABSENT, ReplayPlant, sequence_storage,
+    storage, wide_storage,
 };
 use crate::storage::warm_sim::{
     SuffixRecord, block_records_at, checkpoint_entries, expiry_of, range_records,
@@ -57,8 +58,8 @@ use crate::storage::warm_sim::{
 use crate::storage::{
     AllocationId, CacheVersion, CaptureConfig, CapturePolicy, Decision, EXTENT_PAYLOAD,
     EngineBudget, ExtentLocator, FillPublishError, FillReserveError, IO_UNIT, LayoutError,
-    LoadRefusal, LookupError, MetadataOutcome, Readiness, ServiceReport, SlotIndex, SlotState,
-    Storage,
+    LoadCause, LoadRefusal, LookupError, MetadataOutcome, Readiness, ServiceReport, SlotIndex,
+    SlotState, Storage,
 };
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
@@ -172,7 +173,7 @@ fn served_after_restart(volume: (Shared, Media), keys: &[u8]) -> Vec<(u8, Fetche
 }
 
 /// [`served_after_restart`] over the reservation table `registry` and the storage `make` builds.
-fn served_after_restart_on(
+pub(crate) fn served_after_restart_on(
     volume: (Shared, Media),
     registry: Control,
     make: fn() -> Storage<TestPlatform>,
@@ -846,6 +847,465 @@ fn units_an_omitted_live_only_entry_freed_stay_free_when_a_crash_loses_the_later
         if retain {
             assert_eq!(held, (true, false, 5));
         }
+    }
+}
+
+const UNTRUSTED: Reading = Reading::untrusted(Untrusted::UnorderedWriter);
+
+type Left = ((Shared, Media), Control);
+
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Fill(u8),
+    Refill(u8),
+    Expiring(u8),
+    Invalidate(u8),
+    Cut,
+    Seal,
+    Reads(Reading),
+    Get(u8),
+}
+
+type Fill = (u8, (u64, u32), (u64, u32));
+
+#[derive(Debug, Default)]
+struct Ran {
+    filled: Vec<Fill>,
+    served: Vec<(u8, Fetched, Vec<u8>)>,
+    durable: u64,
+}
+
+fn run_steps(stage: &mut Stage<'_>, steps: &[Step]) -> Ran {
+    let mut duties = capture_duties_under(stage, policy_every(20_000_000));
+    let storage = stage.storage;
+    let script = stage.clock.clone();
+    let at = Cell::new(0);
+    let mut filling: Filling<'_> = None;
+    let (mut id, mut seen, mut mark) = (None, usize::MAX, 0);
+    let (mut filled, mut served) = (Vec::new(), Vec::new());
+    let mut get: Option<GetRun<'_>> = None;
+    let ended = Cell::new(false);
+    let (ending, _) = stage.serve_until(
+        |rounds, _, stop| {
+            if ended.get() {
+                stop.store(true, Ordering::Release);
+            }
+            if let Some(Step::Get(n)) = steps.get(at.get()) {
+                let run = get.get_or_insert_with(|| GetRun::new(std::slice::from_ref(n)));
+                if run.turn(rounds) {
+                    served.extend(get.take().into_iter().flat_map(|run| run.done));
+                    at.set(at.get() + 1);
+                }
+            }
+        },
+        |owner, now| {
+            let exit = duties.turn(owner, now);
+            if seen != at.get() {
+                (seen, mark) = (at.get(), published(&duties));
+            }
+            let idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
+            let sealed = || {
+                let _ = storage.with_suffix(|log| log.flush_due(u64::MAX));
+                storage.with_suffix(|log| log.idle()).unwrap_or(false)
+            };
+            let step = steps.get(at.get()).filter(|_| duties.open == Open::Opened);
+            let done = match step.copied() {
+                Some(Step::Fill(n) | Step::Refill(n) | Step::Expiring(n)) => {
+                    let (body, until) = match step {
+                        Some(Step::Refill(_)) => (0x99, u64::MAX),
+                        Some(Step::Expiring(_)) => (n, LIVE_NS),
+                        _ => (n, u64::MAX),
+                    };
+                    id = filling.as_ref().map(|(fill, _)| fill.id()).or(id);
+                    let payload = (n, &content(n, body)[..]);
+                    let outcome = fill_bytes_until(owner, storage, &mut filling, payload, until);
+                    if let Some(outcome) = outcome {
+                        assert_eq!(outcome, Ok(()), "the FILL of object {n}");
+                        let id = id.take().expect("the FILL reserved");
+                        let pair = held_pair(storage, id.slot_index());
+                        filled.push((n, held_units(storage, id), pair));
+                    }
+                    outcome.is_some()
+                }
+                Some(Step::Invalidate(n)) => {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let removed = owner.invalidate(&object_key(n), 4, &mut budget);
+                    assert!(removed.is_ok(), "the INVALIDATE of object {n}");
+                    true
+                }
+                Some(Step::Cut) => published(&duties) - mark >= 2 && idle,
+                Some(Step::Seal) => sealed(),
+                Some(Step::Reads(reading)) => {
+                    script.queue(&[reading]);
+                    true
+                }
+                Some(Step::Get(_)) | None => false,
+            };
+            at.set(at.get() + usize::from(done));
+            ended.set(at.get() == steps.len() && sealed());
+            exit
+        },
+    );
+    assert_eq!(ending.exit, Exit::Stopped);
+    let durable = storage.with_suffix(|log| log.durable()).unwrap_or(0);
+    Ran {
+        filled,
+        served,
+        durable,
+    }
+}
+
+fn left_by(stage: &Stage<'_>) -> Left {
+    let volume = (stage.store.clone(), stage.media.clone());
+    (volume, stage.registry.clone())
+}
+
+fn fresh(reading: Reading, steps: &[Step]) -> (Left, Ran) {
+    staged_fresh_reading(fresh_store(), (|| storage(1), reading), |mut stage| {
+        let ran = run_steps(&mut stage, steps);
+        (left_by(&stage), ran)
+    })
+}
+
+struct Opened {
+    left: Left,
+    named: Option<NamedCheckpoint>,
+    counts: (u64, u64, u64),
+    resident: usize,
+    ran: Ran,
+}
+
+type Held = (MetadataOutcome, (Option<LoadCause>, Option<ClockReason>));
+
+fn restart(left: &Left, reading: Reading, steps: &[Step]) -> Result<Opened, Held> {
+    struct Unobserved;
+    impl Drop for Unobserved {
+        fn drop(&mut self) {
+            REFUSED.with(|observer| observer.replace(None));
+        }
+    }
+    let _unobserved = Unobserved;
+    let caused = Rc::new(Cell::new((None, None)));
+    let seen = Rc::clone(&caused);
+    REFUSED.with(|observer| {
+        observer.replace(Some(Box::new(move |unbrought, _| {
+            if let Custody::Owner(owner) = &unbrought.custody {
+                let warm = owner.recovery_report().warm;
+                seen.set((warm.cause, warm.reason));
+            }
+        })));
+    });
+    let ((store, media), registry) = left;
+    let volume = (store.clone(), media.clone());
+    staged_reading_on(volume, registry.clone(), reading, |staged| match staged {
+        Ok(mut stage) => {
+            let named = shard_record(&stage.store).checkpoint;
+            let (counts, resident) = (load_counts(&stage), residents(stage.storage));
+            let ran = run_steps(&mut stage, steps);
+            Ok(Opened {
+                left: left_by(&stage),
+                named,
+                counts,
+                resident,
+                ran,
+            })
+        }
+        Err((exit, outcome)) => {
+            assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
+            Err((outcome.expect("the volume's outcome"), caused.get()))
+        }
+    })
+}
+
+fn opened(left: &Left, reading: Reading, steps: &[Step]) -> Opened {
+    restart(left, reading, steps).unwrap_or_else(|held| panic!("the restart held: {held:?}"))
+}
+
+fn clocked() -> Held {
+    let cause = (Some(LoadCause::Clock), Some(ClockReason::WriterOrder));
+    (UNRESTORABLE, cause)
+}
+
+fn saved(((store, media), _): &Left, durable: u64) -> [Vec<(u8, bool)>; 2] {
+    let record = shard_record(store);
+    let named = record.checkpoint.expect("the record names a checkpoint");
+    let pair = |entry: &crate::storage::CaptureEntry| {
+        let n = (1..=32).find(|&n| object_key(n) == entry.key);
+        let present = (entry.deadline_ns, entry.lifetime_ms) != (0, 0);
+        (n.expect("an object of these cases"), present)
+    };
+    let rows = checkpoint_entries(&storage(1), media, (shard(), named));
+    let last = *record.ancestry.as_slice().last().expect("a suffix");
+    let from = last.start.max(record.cut).min(durable);
+    let records = range_records(&media.borrow(), last.session, from..durable);
+    let inserts = records.iter().filter_map(|record| match record {
+        SuffixRecord::Insert(entry) => Some(pair(entry)),
+        SuffixRecord::Replace { new, .. } => Some(pair(new)),
+        SuffixRecord::Remove { .. } => None,
+    });
+    [rows.iter().map(pair).collect(), inserts.collect()]
+}
+
+fn absent_volume() -> (Left, Ran) {
+    let (left, ran) = fresh(UNTRUSTED, &[Step::Fill(9), Step::Cut, Step::Fill(10)]);
+    assert_eq!(
+        saved(&left, ran.durable),
+        [vec![(9, false)], vec![(10, false)]]
+    );
+    (left, ran)
+}
+
+fn missing(n: u8) -> (u8, Fetched, Vec<u8>) {
+    (n, Fetched::Missing, Vec::new())
+}
+
+/// When every saved pair is `(0, 0)`, a restart under a refused clock reaches `Live`, answers misses for objects 9
+/// and 10, and serves a new FILL.
+#[test]
+fn a_restart_under_a_refused_clock_opens_a_volume_whose_saved_pairs_are_all_absent() {
+    let (left, _) = absent_volume();
+    let named = shard_record(&left.0.0).checkpoint;
+    let steps = [Step::Get(9), Step::Get(10), Step::Fill(11), Step::Get(11)];
+    let opened = opened(&left, UNTRUSTED, &steps);
+    assert_eq!((opened.counts, opened.resident), ((0, 2, 0), 0));
+    assert_eq!(opened.named, named, "the record keeps its checkpoint");
+    let hit = (11, Fetched::Complete, content(11, 11));
+    assert_eq!(opened.ran.served, [missing(9), missing(10), hit]);
+}
+
+#[test]
+fn a_restart_under_a_refused_clock_opens_a_checkpoint_of_no_entry() {
+    let steps = [Step::Fill(9), Step::Invalidate(9), Step::Cut];
+    let (left, ran) = fresh(UNTRUSTED, &steps);
+    assert_eq!(saved(&left, ran.durable), [vec![], vec![]]);
+    let steps = [Step::Get(9), Step::Fill(11), Step::Get(11)];
+    let opened = opened(&left, UNTRUSTED, &steps);
+    assert_eq!((opened.counts, opened.resident), ((0, 0, 0), 0));
+    let hit = (11, Fetched::Complete, content(11, 11));
+    assert_eq!(opened.ran.served, [missing(9), hit]);
+}
+
+fn kept_in_the_cut() -> Left {
+    let (left, ran) = fresh(TRUSTED, &[Step::Fill(9), Step::Cut]);
+    assert_eq!(saved(&left, ran.durable), [vec![(9, true)], vec![]]);
+    left
+}
+
+fn absent_cut() -> Left {
+    let (left, ran) = fresh(UNTRUSTED, &[Step::Fill(9), Step::Cut]);
+    assert_eq!(saved(&left, ran.durable), [vec![(9, false)], vec![]]);
+    left
+}
+
+fn kept_in_the_suffix() -> Left {
+    let second = opened(&absent_cut(), TRUSTED, &[Step::Fill(10)]);
+    let pairs = saved(&second.left, second.ran.durable);
+    assert_eq!(pairs, [vec![(9, false)], vec![(10, true)]]);
+    second.left
+}
+
+fn removed_from_the_cut() -> Left {
+    let second = opened(&kept_in_the_cut(), TRUSTED, &[Step::Invalidate(9)]);
+    let pairs = saved(&second.left, second.ran.durable);
+    assert_eq!(pairs, [vec![(9, true)], vec![]]);
+    second.left
+}
+
+fn superseded_in_the_cut() -> Left {
+    let (left, first) = fresh(TRUSTED, &[Step::Expiring(9), Step::Cut]);
+    assert_eq!(saved(&left, first.durable), [vec![(9, true)], vec![]]);
+    let second = opened(&left, LATER, &[Step::Reads(UNTRUSTED), Step::Fill(10)]);
+    assert_eq!(
+        second.counts,
+        (0, 1, 0),
+        "the load omits object 9 as expired"
+    );
+    assert_eq!(
+        second.ran.filled[0].1, first.filled[0].1,
+        "the run of object 9"
+    );
+    let pairs = saved(&second.left, second.ran.durable);
+    assert_eq!(pairs, [vec![(9, true)], vec![(10, false)]]);
+    second.left
+}
+
+fn removed_from_the_suffix() -> Left {
+    let steps = [Step::Fill(10), Step::Invalidate(10)];
+    let second = opened(&absent_cut(), TRUSTED, &steps);
+    let pairs = saved(&second.left, second.ran.durable);
+    assert_eq!(pairs, [vec![(9, false)], vec![(10, true)]]);
+    second.left
+}
+
+/// One present saved pair holds the restart `Unrestorable` with cause `Clock` and reason `WriterOrder`, whether the
+/// replay kept its entry, a record removed it, or an insert superseded it.
+#[test]
+fn one_present_pair_keeps_the_clock_s_refusal_wherever_the_replay_leaves_it() {
+    type Build = fn() -> Left;
+    let places: [(&str, Build, bool); 5] = [
+        ("a checkpoint entry that stays", kept_in_the_cut, false),
+        ("a suffix insert that stays", kept_in_the_suffix, false),
+        (
+            "a checkpoint entry a record removed",
+            removed_from_the_cut,
+            true,
+        ),
+        (
+            "a checkpoint entry an absent insert superseded",
+            superseded_in_the_cut,
+            true,
+        ),
+        (
+            "a suffix insert a later record removed",
+            removed_from_the_suffix,
+            true,
+        ),
+    ];
+    for (place, build, hidden) in places {
+        for plant in [false, true] {
+            let left = build();
+            KEPT_PAIRS_ALONE.with(|armed| armed.set(plant));
+            let risen = restart(&left, UNTRUSTED, &[]);
+            KEPT_PAIRS_ALONE.with(|armed| armed.set(false));
+            let held = risen.map(|opened| opened.counts).err();
+            let opened = "a load under a refused clock opened over a saved pair that is present";
+            let expected = (!(plant && hidden)).then(clocked);
+            assert_eq!(held, expected, "{place}, planted {plant}: {opened}");
+        }
+    }
+}
+
+#[test]
+fn a_present_insert_behind_a_hole_refuses_the_load_as_damage_ahead_of_the_clock() {
+    for (cut, nine) in [(absent_cut as fn() -> Left, false), (kept_in_the_cut, true)] {
+        let steps = [Step::Fill(10), Step::Seal, Step::Fill(11)];
+        let second = opened(&cut(), TRUSTED, &steps);
+        let pairs = saved(&second.left, second.ran.durable);
+        assert_eq!(pairs, [vec![(9, nine)], vec![(10, true), (11, true)]]);
+        let ((store, media), _) = &second.left;
+        let last = *shard_record(store).ancestry.as_slice().last().unwrap();
+        let block_of = |n: u8| {
+            let holds = |lsn: &u64| {
+                let unit = block_unit(*lsn) as usize;
+                let records = block_records_at(&media.borrow(), unit, last.session, *lsn);
+                let inserts = |record: &SuffixRecord| matches!(record, SuffixRecord::Insert(entry) if entry.key == object_key(n));
+                records.iter().any(inserts)
+            };
+            (last.start..second.ran.durable).find(holds)
+        };
+        assert_eq!(
+            shard_record(store).cut,
+            0,
+            "the second tenure published no cut"
+        );
+        let (ten, eleven) = (block_of(10).unwrap(), block_of(11).unwrap());
+        assert!(
+            ten < eleven,
+            "object 11's INSERT lies behind object 10's block"
+        );
+        media.borrow_mut()[block_unit(ten) as usize * IO_UNIT + IO_UNIT / 2] ^= 0xff;
+        let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+        for reading in [UNTRUSTED, TRUSTED] {
+            let held = restart(&second.left, reading, &[]).map(|opened| opened.counts);
+            assert_eq!(held, Err((stale, (Some(LoadCause::Saved), None))));
+        }
+    }
+}
+
+#[test]
+fn a_present_pair_in_an_unflushed_tail_opens_under_a_refused_clock_and_stays_lost() {
+    let second = opened(&absent_cut(), TRUSTED, &[Step::Fill(10)]);
+    let pairs = saved(&second.left, second.ran.durable);
+    assert_eq!(pairs, [vec![(9, false)], vec![(10, true)]]);
+    let ((store, media), _) = &second.left;
+    let last = *shard_record(store).ancestry.as_slice().last().unwrap();
+    let tail = second.ran.durable - 1;
+    assert!(
+        tail >= last.certified && tail >= last.start,
+        "object 10's block is the suffix's last and lies at or above its certified end: {last:?}"
+    );
+    let at = block_unit(tail) as usize * IO_UNIT + IO_UNIT / 2;
+    media.borrow_mut()[at] ^= 0xff;
+    let steps = [Step::Reads(TRUSTED), Step::Fill(11)];
+    let third = opened(&second.left, UNTRUSTED, &steps);
+    assert_eq!(
+        third.counts,
+        (0, 1, 0),
+        "the load reads object 9's entry alone"
+    );
+    assert_eq!(
+        third.ran.filled[0].1, second.ran.filled[0].1,
+        "object 10's units"
+    );
+    let record = shard_record(&third.left.0.0);
+    let closed = record.ancestry.as_slice().iter();
+    let closed = closed.filter(|suffix| suffix.session == last.session);
+    let ends: Vec<u64> = closed.map(|suffix| suffix.certified).collect();
+    assert_eq!(ends, [tail], "the open certified that suffix to the hole");
+    media.borrow_mut()[at] ^= 0xff;
+    let fourth = opened(&third.left, TRUSTED, &[Step::Get(10), Step::Get(11)]);
+    let hit = (11, Fetched::Complete, content(11, 11));
+    assert_eq!(fourth.ran.served, [missing(10), hit]);
+    assert_eq!(fourth.counts.0, 1, "the refill alone installs");
+}
+
+#[test]
+fn units_an_open_under_a_refused_clock_left_free_carry_a_fill_judged_by_its_own_pair() {
+    for (present, trusted) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (left, first) = absent_volume();
+        let later = if present { TRUSTED } else { UNTRUSTED };
+        let second = opened(&left, UNTRUSTED, &[Step::Reads(later), Step::Fill(11)]);
+        let (_, units, pair) = second.ran.filled[0];
+        let freed = first.filled.iter().any(|fill| fill.1 == units);
+        assert!(freed, "object 11 took units the open left free: {units:?}");
+        assert_eq!(pair != (0, 0), present, "object 11's pair");
+        let durable = saved(&second.left, second.ran.durable);
+        assert_eq!(durable, [vec![(9, false)], vec![(11, present)]]);
+        let reading = if trusted { TRUSTED } else { UNTRUSTED };
+        let steps = [Step::Get(9), Step::Get(10), Step::Get(11)];
+        let third = restart(&second.left, reading, &steps);
+        let name = format!("object 11's pair present {present}, the third clock trusted {trusted}");
+        let seen = third.map(|opened| (opened.counts.0, opened.resident, opened.ran.served));
+        let eleven = match present {
+            true => (11, Fetched::Complete, content(11, 11)),
+            false => missing(11),
+        };
+        let expected = match present && !trusted {
+            true => Err(clocked()),
+            false => Ok((
+                u64::from(present),
+                usize::from(present),
+                vec![missing(9), missing(10), eleven],
+            )),
+        };
+        assert_eq!(seen, expected, "{name}");
+    }
+}
+
+#[test]
+fn an_invalidate_s_removal_holds_through_an_open_under_a_refused_clock_and_a_refill() {
+    for (present, trusted) in [(false, false), (false, true), (true, true)] {
+        let (left, ran) = fresh(UNTRUSTED, &[Step::Fill(9), Step::Cut, Step::Invalidate(9)]);
+        assert_eq!(saved(&left, ran.durable), [vec![(9, false)], vec![]]);
+        let later = if present { TRUSTED } else { UNTRUSTED };
+        let steps = [
+            Step::Get(9),
+            Step::Reads(later),
+            Step::Refill(9),
+            Step::Get(9),
+        ];
+        let second = opened(&left, UNTRUSTED, &steps);
+        let refilled = (9, Fetched::Complete, content(9, 0x99));
+        assert_eq!(second.counts, (0, 0, 0));
+        assert_eq!(second.ran.served, [missing(9), refilled.clone()]);
+        let durable = saved(&second.left, second.ran.durable);
+        assert_eq!(durable, [vec![(9, false)], vec![(9, present)]]);
+        let reading = if trusted { TRUSTED } else { UNTRUSTED };
+        let third = opened(&second.left, reading, &[Step::Get(9)]);
+        let name =
+            format!("the refill's pair present {present}, the third clock trusted {trusted}");
+        let expected = if present { refilled } else { missing(9) };
+        assert_eq!(third.ran.served, [expected], "{name}");
     }
 }
 
@@ -2903,7 +3363,7 @@ fn a_walk_counts_the_kept_units_against_the_capture_budget() {
                 match walk_turn(storage, held, counter, cut) {
                     Walked::More(more) => cut = more,
                     Walked::Done(done, input) => break Ok((done.len(), input)),
-                    Walked::Abandoned(..) => break Err(()),
+                    Walked::Abandoned { .. } => break Err(()),
                 }
             };
             storage.finish_capture(&mut policy, counter).unwrap();

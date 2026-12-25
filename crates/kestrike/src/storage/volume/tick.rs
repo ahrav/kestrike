@@ -37,6 +37,7 @@ use super::read::{
     ChunkTables, Place, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage, VerifiedReadInfo,
     Verifying,
 };
+use super::write::Ending;
 
 const ARRIVAL_HINTS: usize = 2;
 
@@ -73,6 +74,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// `now` also drains the recovery I/O share's bucket and opens its report windows, both of which `HostShare::interval` counts in its ticks, so every volume on a host polls with one nondecreasing clock of the same unit and rate.
     pub fn poll_storage(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
         self.poll_storage_turn(now, out, true)
+    }
+
+    pub(crate) fn holds_terminals(&self) -> bool {
+        !self.scratch.is_empty()
     }
 
     /// Applies deadlines and certified terminals before network receives while
@@ -156,7 +161,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// A call with no room for a poll asks the driver here (`CommandTable::lost`), so a call of a turn asks an open table's driver whether or not its output has room.
     #[inline]
     fn lost_at_turn(&self, out: &Vec<ReadEvent<'a>>) -> bool {
-        self.table.recorded_loss() || (spare(out) < 2 && self.table.lost())
+        self.table.recorded_loss()
+            || (((spare(out) < 2) | (spare(&self.scratch) == 0)) && self.table.lost())
     }
 
     /// When `observe_recorded_loss` first observes a recorded loss, it sets `self.lost` and calls `halt_metadata`. Later calls return `true` immediately.
@@ -229,15 +235,21 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
     }
 
+    /// `pick` returns `true` when a poll with a positive limit finds zero completions and the driver reports its queue drained.
+    #[inline(always)]
+    pub(super) fn pick(&mut self) -> bool {
+        let picked = self.table.poll(&mut self.scratch);
+        self.report.stale += picked.stale as u64;
+        picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained
+    }
+
     fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
         let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
         let mut drained = false;
         if room {
-            let picked = self.table.poll(&mut self.scratch);
-            self.report.stale += picked.stale as u64;
-            drained = picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained;
+            drained = self.pick();
             self.observe_recorded_loss();
         }
         self.pick_drained.set(drained);
@@ -691,13 +703,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         };
         match mapped.owner {
             Owner::Read(slot) => self.apply_read(slot, terminal, now),
-            Owner::Write(slot) => {
-                let written = matches!(terminal, Terminal::Written { .. });
-                self.apply_write(slot, written, mapped.units);
-            }
-            Owner::Run(index) => {
-                self.apply_run(index, matches!(terminal, Terminal::Written { .. }));
-            }
+            Owner::Write { slot, span } => self.apply_write(slot, Ending::of(&terminal), span),
+            Owner::Run(index) => self.apply_run(index, Ending::of(&terminal)),
             Owner::Metadata(cell) => self.apply_metadata(cell, terminal),
         }
     }
@@ -843,6 +850,18 @@ pub(super) fn busy(refusal: Refusal) -> bool {
                 reason: RefusalReason::QueueFull,
                 ..
             })
+    )
+}
+
+pub(super) fn for_good(refusal: Refusal) -> bool {
+    matches!(
+        refusal,
+        Refusal::Device(SubmitRefusal {
+            reason: RefusalReason::NotVerified
+                | RefusalReason::InvalidRange
+                | RefusalReason::Unsupported,
+            ..
+        })
     )
 }
 

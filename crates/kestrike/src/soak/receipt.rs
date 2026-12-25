@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use super::inputs::InForce;
 use super::output::{Descriptor, Threaded};
-use super::store::{Hold, Locked, STORE_DIR};
+use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OPEN_RETRIES,
     OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
@@ -281,6 +281,15 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             };
             format!("receipt: {}: {why}", path.display())
         })?;
+        if !staged && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())? {
+            return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
+        }
+        room(&file, staged).map_err(|error| {
+            format!(
+                "{} has no room for a first line: {error}",
+                path.to_string_lossy()
+            )
+        })?;
     }
     if staged {
         entry.still_parent()?;
@@ -308,10 +317,6 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
                 Err(look) => return Err(may_stand(&look)),
             }
         }
-    } else if own.is_file()
-        && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())?
-    {
-        return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
     }
     Ok(file)
 }
@@ -458,6 +463,70 @@ fn unstaged(path: &Path, error: &io::Error) -> String {
             path.display()
         ),
         _ => format!("{} cannot be created: {error}", path.to_string_lossy()),
+    }
+}
+
+const ROOM: u64 = 4096;
+
+/// For a staged file, `room` attempts to write [`ROOM`] zero bytes at offset 0, then attempts to truncate the file
+/// to length 0, whether or not the write succeeded. For a standing file, `room` requests a reservation of
+/// [`ROOM`] bytes starting at the file's end with `FALLOC_FL_KEEP_SIZE`, which preserves the file's contents and
+/// length. After every reservation attempt, `room` tries to restore the file's saved access and modification
+/// times.
+///
+/// # Errors
+///
+/// For a staged file, `room` returns the write's error, or the truncation's error when the write succeeded. For
+/// a standing file, `room` returns `EFBIG` when the file's end plus [`ROOM`] exceeds the soft file size limit,
+/// the error of reading the file's times, and the reservation's error except `EOPNOTSUPP`, which it reports as
+/// success.
+fn room(file: &File, staged: bool) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    if staged {
+        use std::os::unix::fs::FileExt;
+        let written = file.write_all_at(&[0; ROOM as usize], 0);
+        let reset = file.set_len(0);
+        return written.and(reset);
+    }
+    let end = file.metadata()?.len();
+    #[cfg(test)]
+    if let Some(pause) = BEHIND_END.take() {
+        pause();
+    }
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is an initialized `rlimit` that `getrlimit` writes during the call.
+    if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let past = io::Error::from_raw_os_error(libc::EFBIG);
+    if end.saturating_add(ROOM) > limit.rlim_cur {
+        return Err(past);
+    }
+    let Ok(offset) = libc::off_t::try_from(end) else {
+        return Err(past);
+    };
+    let keep = libc::FALLOC_FL_KEEP_SIZE;
+    let stood = file.metadata()?;
+    let times = std::fs::FileTimes::new()
+        .set_accessed(stood.accessed()?)
+        .set_modified(stood.modified()?);
+    // SAFETY: `file` keeps its descriptor open throughout the `fallocate` call.
+    let reserved = unsafe { libc::fallocate(file.as_raw_fd(), keep, offset, ROOM.cast_signed()) };
+    let error = io::Error::last_os_error();
+    #[cfg(test)]
+    let (reserved, error) = match BEHIND_RESERVATION.take() {
+        Some(refused) => (-1, refused(file)),
+        None => (reserved, error),
+    };
+    // A file system can set the modification time before its allocation fails. `futimens` requires file
+    // ownership or appropriate privilege to set explicit timestamps.
+    let _ = file.set_times(times);
+    match (reserved, error.raw_os_error()) {
+        (0, _) | (_, Some(libc::EOPNOTSUPP)) => Ok(()),
+        _ => Err(error),
     }
 }
 
@@ -819,7 +888,7 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
                 shown.join(spelling).display()
             ));
         }
-        let names = (directory.names()).map_err(|error| spelled_lookup(spelling, error))?;
+        let names = (directory.names()).map_err(|error| unlisted(directory, spelling, error))?;
         #[cfg(test)]
         if let Some(pause) = BEHIND_STORE_LISTING.take() {
             pause();
@@ -938,10 +1007,37 @@ fn store_lookup(error: io::Error) -> String {
 }
 
 fn spelled_lookup(spelling: &OsStr, error: io::Error) -> String {
-    format!(
+    let line = format!(
         "receipt: the {} directory: {error}",
         spelling.to_string_lossy()
+    );
+    match error.kind() {
+        io::ErrorKind::NotADirectory => format!("{line}; {}", store_act(spelling)),
+        _ => line,
+    }
+}
+
+fn store_act(spelling: &OsStr) -> String {
+    if spelling == STORE_DIR {
+        return PRIVATE_STORE.to_owned();
+    }
+    format!(
+        "{STORE_DIR} names no entry here: where this volume was soaked before, {RESTORE}; where this is its first run, move {} out of the state directory and run again",
+        spelling.to_string_lossy()
     )
+}
+
+fn unlisted(directory: &HeldDirectory, spelling: &OsStr, error: io::Error) -> String {
+    let denied = error.kind() == io::ErrorKind::PermissionDenied;
+    let open = |own: Metadata| {
+        let user = std::fs::metadata("/proc/self").map(|user| user.uid());
+        own.mode() & 0o777 != 0o700 || user.is_ok_and(|user| user != own.uid())
+    };
+    let line = spelled_lookup(spelling, error);
+    match denied && directory.metadata().is_ok_and(open) {
+        true => format!("{line}; {}", store_act(spelling)),
+        false => line,
+    }
 }
 
 const FIXED: [&str; 4] = [
@@ -1004,7 +1100,14 @@ thread_local! {
     static BEHIND_STORE_LISTING: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_ALIAS: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_STILL_STORE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEHIND_END: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// After the calling thread's next `fallocate`, `room` uses the stored callback's error as the reservation
+    /// failure and treats `EOPNOTSUPP` as success.
+    static BEHIND_RESERVATION: std::cell::Cell<Option<Refused>> = const { std::cell::Cell::new(None) };
 }
+
+#[cfg(test)]
+type Refused = Box<dyn FnOnce(&File) -> io::Error>;
 
 #[cfg(test)]
 type Linked = Box<dyn FnOnce(io::Result<()>) -> io::Result<()>>;
