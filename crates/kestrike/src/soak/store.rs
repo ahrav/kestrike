@@ -1909,13 +1909,16 @@ fn unguarded(
     ///
     /// The sweep removes the entry under the log's exact staging name that is a file of the sweep's user with
     /// one link, no longer than the longest log file, and that is empty, a watermark with no mark, or a
-    /// watermark with marks beside a log that loads and whose file then syncs. It keeps every other entry
+    /// watermark with marks that the adjacent log accounts for. The sweep keeps every other entry
     /// whose name reads as a staging name of the log's, another spelling of it among them. The look holds the
     /// entry's user to the user of the store's records and counts an entry it cannot read as kept. It syncs
-    /// nothing: it counts an entry with marks beside a log that loads as removed, where the sweep keeps that
+    /// nothing: the look counts a marked entry that the adjacent log accounts for as removed, and the sweep keeps the
     /// entry behind a failed sync of the log. A failed sync is reported once and is no state of an entry, so,
     /// like an error of the log's load other than `InvalidData`, it keeps no plan. In every other difference
     /// from the sweep the look refuses a plan.
+    /// [`FileLog::judged`] tells the sweep and the look whether the adjacent log accounts for the marks of an entry.
+    /// Before the sweep removes a marked entry, the sweep writes the log's bytes back and syncs the log.
+    /// The look counts a marked entry as removed only where `loads` is true.
     fn staging_kept(store: &LocalStore, name: &str, loads: bool) -> io::Result<bool> {
         let log = |record: &[u8]| record.eq_ignore_ascii_case(b"watermark");
         if !staged_record(name.as_bytes()).is_some_and(log) {
