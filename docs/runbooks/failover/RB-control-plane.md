@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 29 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -625,7 +625,10 @@
   among them. Make that one repair or that one start under the lock and release the lock behind it. Where a
   hold stands at that read, or the lock is not taken, start
   nothing and repair nothing, whatever the exit status reads: a repair that this step made earlier stays as it
-  was made, and no start follows it. Where the file stands as a hold because it cannot be read, also record
+  was made, and no start follows it. A hold that stands can be a takeover's: the zone's reconciler then runs
+  on another host, a start here would put a second loop on the zone, and no step of this runbook ends that
+  hold, which [the reconciler guide](../../agents/reconciler.md#deployment) gives to the takeover that
+  brings the zone back. Where the file stands as a hold because it cannot be read, also record
   that step R1's disposition of the unit is
   unknown, and never that none was recorded, with the unit's exit status and what was
   read, and escalate to `{escalation_owner}`. For every

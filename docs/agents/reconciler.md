@@ -1749,13 +1749,38 @@ the install. First stop and disable the unit on that host, or show that host
 gone: the state directory's lock holds one process to one directory, and it
 keeps no second host's loop off the zone. Make the disable and the stop as
 [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
-makes them, under that unit's lock, with the sync of the removal, the
-read-backs and the reads of the unit's other start paths,
-and take nothing over where those reads list a unit that can
-start it or were not made. Take nothing over either while a hold of that
-step stands for the unit, since the step's rollback enables and starts it:
-the hold has ended where its record carries the rollback's result for the
-unit, and until then the takeover waits. The stop of the unit ends the
+makes them, under that unit's lock, with that step's `hold` line ahead of
+the disable and its `held` line behind the stop, the sync of the removal,
+the read-backs and the reads of the unit's other start paths,
+and take nothing over where a line is not shown written, where those reads
+list a unit that can start it or where they were not made. The takeover
+writes no `end` line. Its hold stands on that host from then on, in the
+file that a restore's hold stands in, so each start that reads the unit's
+holds there starts nothing, the starts of
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+and the rollback of step R1 among them. The file's lines do not tell a
+takeover's hold from a restore's, so keep the run's word with the
+takeover's record. One act ends the hold: a takeover that brings the zone
+back to that host, with every act of this paragraph. Whoever makes
+that takeover writes the `end` line of the
+run with `left` and both values read, under the unit's lock, behind the
+stop and the hold on the host the zone comes from, the last listing there
+that passes and the copy of the watermark, and immediately ahead of the
+enable below. The `end` line stands ahead of that enable, where the
+rollback of step R1 writes its line last, because this line returns
+nothing: it reads `left`, the enable is this deployment's own last act,
+and a cut between the two leaves that host as a cut ahead of a first
+enable leaves any host, its unit `disabled` and inactive over the copied
+watermark. A takeover that is given up ahead of the new host's first
+start is undone by the same act, so the new host keeps a hold over the
+copy it received. Nobody else ends the hold, and a host that leaves the
+fleet keeps it. The hold stops the starts that read it. A boot of an
+enabled unit and a start by a person read no hold, which is why the
+disable and its sync stand beside it. Take nothing over either while a
+hold of another run stands for the unit: a restore keeps every reconciler
+of its table stopped, and a start on the new host is one. That hold has
+ended where the file carries the `end` line of its run, and until then the
+takeover waits. The stop of the unit ends the
 unit's process alone, and a `run` that a person or another unit started
 there over a configuration of the zone surveys the zone as well. Behind
 the stop, list that host's processes with their units, start times and
@@ -1766,7 +1791,11 @@ process's working directory where the path is relative
 (`readlink /proc/<pid>/cwd`), shows the run's zone only where it is shown
 unchanged since the process's listed start, by the comparison of
 [step 2 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-with that start in the place of the unit's. Where such a file states the
+with that start in the place of the unit's. These reads take each listed
+process's root directory to be the host's: a run under a root directory of
+its own, as a service with `RootDirectory=` or a container has, names its
+file in a tree that these paths do not reach, and this paragraph holds no
+read for it. Where such a file states the
 zone's number in `zone`, the run is the zone's; where it states another
 number, the run is another zone's and stays. Every other listed run, one
 whose file changed, was replaced, is reached through a link or cannot be
@@ -1776,26 +1805,42 @@ service's manager, since a signal to its PID leaves the unit's restart
 policy in force: `run` exits 0 on `SIGTERM`, and a unit with
 `Restart=always` starts it again after its `RestartSec`, a time in which a
 listing shows no process. The owning service is the `uunit` column's unit
-where that ends in `.service`, a unit of the row's user's own manager, and
+where that ends in `.service`, a unit of a user's manager, and
 else the `unit` column's where that ends in `.service` and is no user's
-manager (`user@<uid>.service`). A row whose unit is a scope, a login
+manager (`user@<uid>.service`). The manager of a `uunit` is the one that
+the row's `unit` column names, `user@<uid>.service`, which `ps` takes from
+the process's cgroup as `cat /proc/<pid>/cgroup` prints it, and the
+manager's user is the user of that ID. The row's `user` names the
+process's user, and a unit can run its process under another user than
+its manager's. A row whose unit is a scope, a login
 session's `session-<n>.scope` among them, has no owning service, and a row
 that shows neither holds the takeover. Disable and stop the owning service
 (`sudo systemctl disable <unit>`, then `sudo systemctl stop <unit>`; for a
-`uunit`, as the row's user, both with `systemctl --user`), make for it the
-reads of the other start paths that step R1 makes for the reconciler's
-unit, and read it back under the manager that owns it, with `--user` as
-the row's user for a `uunit`, since the system manager answers
+`uunit`, as its manager's user, both with `systemctl --user`), make for it
+the reads of the other start paths that step R1 makes for the reconciler's
+unit, under the manager that owns it: for a `uunit` each `systemctl`
+command of those reads takes `--user` as its manager's user, and `UnitPath`
+then prints that manager's directories, where without `--user` the system
+manager answers for a unit it does not hold. Read the service back under
+the same manager, with `--user` as
+its manager's user for a `uunit`, since the system manager answers
 `LoadState=not-found` for a unit of a user's manager whatever its state:
 `systemctl show -p LoadState -p ActiveState -p UnitFileState <unit>` prints
 `ActiveState=inactive` or `ActiveState=failed` beside
 `UnitFileState=disabled`, or beside `LoadState=not-found` and an empty
 `UnitFileState` for a transient unit, which its stop removes. Any other
-reply holds the takeover. A service that waits out a restart delay has no
-process to list, so read those too:
-`systemctl list-units --type=service --state=auto-restart` under the system
-manager and, with `--user`, as each user whose manager the listing shows
-(`user@<uid>.service`). For each service it prints that can start the
+reply holds the takeover. The hold file is the unit
+`kestrike-reconciler`'s alone: a service of another name takes no hold,
+and no runbook step starts one, so name each service disabled here in the
+takeover's record with its manager. A service can be about to start the
+program with no process to list: one that waits out a restart delay, one
+whose start is in progress and one whose start job is queued. So read the
+services too, under the system manager and, with `--user`, as each user
+whose manager that listing shows (`user@<uid>.service`):
+`systemctl list-units --type=service --all --no-legend --plain`, each row
+whose third column reads neither `inactive` nor `failed`, and
+`systemctl list-jobs --no-legend`, each unit with a job, which reads
+`inactive` while its start waits. For each service they print that can start the
 program, read its zone as a listed run's is read, from the configuration
 file its `ExecStart=` names (`systemctl show -p ExecStart <unit>`): disable
 and stop in the same way a service of the zone, leave a service of another
@@ -1807,8 +1852,10 @@ start time, its units and its arguments equal the listed ones send
 it `SIGTERM` (`kill -TERM <pid>`), which `run` takes as a stop behind its
 tick in progress. Then, behind the last stop and the last signal, list the
 processes again and sort each listed run by
-the same rule: take nothing over while a run of the zone or a run with no
-zone shown remains, or while the listing cannot be read. The copy of the
+the same rule, and beside that listing make the two reads of the services
+once more under each manager: take nothing over while a run of the zone or a run with no
+zone shown remains, while those reads print a service of the zone or one
+whose zone is not shown, or while the listing or a read cannot be made. The copy of the
 watermark waits for a listing that passes. These reads show the processes
 of their moment and the services of the managers read: a starter outside
 them, a scheduled job or a loop in a shell among them, is shown by none,
@@ -1817,7 +1864,10 @@ that host's `watermark`, as its
 last run left it, into the new host's state directory, owned by the
 service's user with mode 0600 in a directory of mode 0700, and run no
 `init`: `init` records an empty watermark, and a run over an empty watermark
-accepts a store that has gone back to any version. Where that host is gone,
+accepts a store that has gone back to any version. A `run` over a state
+directory that holds no watermark exits 4, and its line says the same:
+``no watermark is recorded; run `init` only for the first reconciler the zone has had, and bring the recorded watermark into a directory whose zone has run before, on this host or another``.
+Where that host is gone,
 or no copy is shown to hold every mark its runs raised, start nothing and
 take step W1 of `docs/runbooks/failover/RB-store-degraded.md`, which keeps
 the service stopped until a copy is proved and two persons agree.
@@ -1858,7 +1908,8 @@ section of the unit file states, so the service starts at each boot, and
 `--now` starts it at once. Run neither command on a host whose unit a hold
 of
 [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
-holds: read the unit's holds first, as that step states. A boot starts an
+holds, a restore's or the standing hold of a takeover from that host: read
+the unit's holds first, as that step states. A boot starts an
 enabled unit also where a runbook step stopped it, so that step disables
 the unit it holds. What the service manager keeps of a stopped unit's last
 run is stated under [Exit codes](#exit-codes): enablement at a later read
