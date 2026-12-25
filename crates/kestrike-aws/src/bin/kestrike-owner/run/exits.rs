@@ -41,7 +41,8 @@ pub(crate) enum End {
     /// The records name this host standby or in no role: this build runs no standby's wait, and no recovery
     /// ran.
     Waits = 7,
-    /// A line of the incarnation was not written whole; the last line on standard error names the end.
+    /// A line of the run was not written whole: the last line on standard error names the two handoffs'
+    /// tallies, and the line ahead of it the end.
     Unwritten = 8,
     /// A store request ended unknown or failed as unavailable, or no proof stands that none did (the
     /// incarnation returned no store client, or an exit of it unwound): the cycle ended, and the next start
@@ -104,7 +105,8 @@ pub(crate) const ENDS: [(End, u8, &str); 11] = [
     (
         End::Unwritten,
         End::Unwritten.status(),
-        "a line of the incarnation was not written whole; the last line on standard error names the end",
+        "a line of the run was not written whole; the last line on standard error names the tallies of \
+         the two streams, and the line ahead of it the end",
     ),
     (
         End::Cycle,
