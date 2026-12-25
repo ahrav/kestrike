@@ -157,9 +157,10 @@ pub enum InvalidateError {
     BudgetExhausted,
     /// Every paid gate attempt found the shard busy or poisoned, the attempt
     /// allowance was zero, or no shard is enabled; the owner's
-    /// `invalidate_interval` also refuses `Contended` while its held pairs are
-    /// full, or while readiness reads `Detached` or `Loading` and a bootstrap
-    /// may still restore the key.
+    /// `invalidate_interval` also refuses `Contended` while its held pairs and
+    /// the INVALIDATED answers it keeps for a full reply ring together fill
+    /// their bound, or while readiness reads `Detached` or `Loading` and a
+    /// bootstrap may still restore the key.
     Contended,
     /// The shard's tables are malformed; the gate is poisoned.
     Corrupt,
