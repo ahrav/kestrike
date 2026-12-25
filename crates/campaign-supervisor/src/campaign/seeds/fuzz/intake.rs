@@ -102,7 +102,7 @@ fn unopened(name: &OsStr, error: io::Error) -> Error {
 
 /// The directory at the entry `name` of `dir`; `None` when `dir` has no
 /// such entry.
-fn directory(dir: &HeldDir, name: &OsStr) -> Result<Option<HeldDir>, Error> {
+pub(super) fn directory(dir: &HeldDir, name: &OsStr) -> Result<Option<HeldDir>, Error> {
     dir.subdirectory(name)
         .map_err(|error| unopened(name, error))
 }
@@ -113,7 +113,7 @@ fn entered(dir: &HeldDir, name: &OsStr) -> Result<HeldDir, Error> {
 
 /// `still` returns `Ok` if the entry `name` of `dir` gives the directory
 /// `kept` at the time of the check and returns [`Error::Held`] otherwise.
-fn still(
+pub(super) fn still(
     dir: &HeldDir,
     name: &OsStr,
     kept: &HeldDir,
@@ -151,7 +151,7 @@ pub(super) fn standing_under(base: &HeldDir, path: &[&str], dir: &HeldDir) -> Re
 
 /// When a concurrent caller creates `name` first, `made` opens that
 /// directory.
-fn made(base: &HeldDir, name: &str) -> Result<HeldDir, Error> {
+pub(super) fn made(base: &HeldDir, name: &str) -> Result<HeldDir, Error> {
     let spelled = OsStr::new(name);
     if let Some(dir) = directory(base, spelled)? {
         return Ok(dir);

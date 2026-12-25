@@ -59,7 +59,7 @@ use super::{Error, archived, claim, end, fit, gated, held, invalid, outside_arch
 use crate::archive::Program;
 use crate::record::{Digest, Provenance, Text};
 use crate::store::cgroup::Root;
-use crate::store::{present_host, regular_files, remove_tree};
+use crate::store::{Found, HeldDir, present_host, regular_files, remove_tree};
 
 mod intake;
 
@@ -1031,29 +1031,46 @@ fn discarded(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     ))
 }
 
-/// `numbered` returns the numbers of the run directories under `runs` in
-/// ascending order. A run directory is a subdirectory whose name equals
-/// the decimal text `u64::to_string` writes for the number it parses to.
-fn numbered(runs: &Path) -> io::Result<Vec<u64>> {
+/// `numbered` returns the canonical decimal `u64` names among `names` as
+/// numbers in ascending order.
+fn numbered(names: Vec<OsString>) -> Vec<u64> {
     let mut numbers = Vec::new();
-    for name in crate::store::subdirectories(runs)? {
+    for name in names {
         let name = name.to_str().unwrap_or("");
         if let Some(number) = name.parse::<u64>().ok().filter(|n| n.to_string() == name) {
             numbers.push(number);
         }
     }
     numbers.sort_unstable();
-    Ok(numbers)
+    numbers
 }
 
-/// `pruned` keeps the [`RUNS_KEPT`] run directories under `runs` with the
+/// `pruned` keeps the [`RUNS_KEPT`] run directories in `runs` with the
 /// highest numbers and removes the other run directories.
-fn pruned(runs: &Path) -> io::Result<()> {
-    let numbers = numbered(runs)?;
-    let kept = numbers.len().saturating_sub(RUNS_KEPT);
-    numbers[..kept]
-        .iter()
-        .try_for_each(|number| remove_tree(&runs.join(number.to_string())))
+///
+/// # Errors
+///
+/// `pruned` removes nothing when `runs` holds more than
+/// [`crate::scan_bound`] entries or `runs.found` returns an error during
+/// the initial scan.
+fn pruned(runs: &HeldDir) -> io::Result<()> {
+    let found = |number: u64| {
+        let name = entry(&number.to_string());
+        runs.found(&name).map(|found| (name, found))
+    };
+    let mut directories = Vec::new();
+    for number in numbered(runs.names_within(crate::scan_bound())?) {
+        if let (_, Found::Directory(_)) = found(number)? {
+            directories.push(number);
+        }
+    }
+    let kept = directories.len().saturating_sub(RUNS_KEPT);
+    for number in &directories[..kept] {
+        if let (name, Found::Directory(run)) = found(*number)? {
+            runs.remove_dir(&name, &run)?;
+        }
+    }
+    Ok(())
 }
 
 /// `Closed` holds the members of a run's `run.json` that [`summary`]
@@ -1437,19 +1454,31 @@ impl Session<'_> {
     /// the run directories and writes its seeds. The intake precedes the
     /// pruning, and the number is stored before its directory exists, so
     /// a run killed after this point keeps its number to itself.
+    ///
+    /// # Errors
+    ///
+    /// `advance` checks `runs/` before storing the number and checks
+    /// `runs/N` before pruning and again after creating `seeds`. It
+    /// records the run number as refused if either checked path resolves
+    /// to a directory different from the corresponding held directory.
     fn advance(&self, pen: Option<(&Arc<Pen>, &Slot)>) -> Result<(), Error> {
         self.leftover(pen)?;
         let corpus = regular_files(&self.plan.root.join("corpus")).map_err(held)?;
         self.before.store(corpus, Ordering::Relaxed);
-        let standing = match self.run_dir(self.number) {
-            Ok(None) => None,
-            Ok(Some(_)) => Some(Error::Held(format!(
-                "an entry stands at runs/{}, which this start stored as refused",
-                self.number
-            ))),
-            Err(unread) => Some(unread),
-        };
-        let refused = Vec::from_iter(standing.iter().map(|_| self.number.to_string()));
+        let number = self.number.to_string();
+        let looked = intake::made(self.root, "runs").and_then(|runs| {
+            let root = HeldDir::open(&self.plan.root).map_err(held)?;
+            intake::still(&root, OsStr::new("runs"), &runs, || {
+                "the root's path gives another runs than the directory the start opened".into()
+            })?;
+            match intake::directory(&runs, OsStr::new(&number))? {
+                None => Ok(runs),
+                Some(_) => Err(Error::Held(format!(
+                    "an entry stands at runs/{number}, which this start stored as refused"
+                ))),
+            }
+        });
+        let refused = Vec::from_iter(looked.as_ref().err().map(|_| number.clone()));
         let mut filing = self.filing.lock().expect("no thread panics holding it");
         let record = &mut filing.record;
         record.next = self
@@ -1463,19 +1492,24 @@ impl Session<'_> {
         });
         store(self.root, record).map_err(held)?;
         drop(filing);
-        if let Some(standing) = standing {
-            return Err(standing);
-        }
-        let runs = self.plan.root.join("runs");
-        let seeds = self.directory.join("seeds");
-        let run = crate::store::create_dirs(&runs)
-            .and_then(|()| crate::store::create_dir(&self.directory))
-            .map_err(|error| self.refusing(self.number.to_string(), held(error)))?;
+        let runs = looked?;
+        let refusing = |refusal| self.refusing(number.clone(), refusal);
+        let run = runs.new_dir(&entry(&number));
+        let run = run.map_err(|error| refusing(held(error)))?;
         if self.run.set(run).is_err() {
             return Err(Error::Held("the run already has its directory".into()));
         }
+        let standing = || {
+            let run = HeldDir::open(&self.directory)
+                .map_err(|error| Error::Held(format!("runs/{number} by the root's path: {error}")));
+            run.and_then(|run| self.standing_run(&run))
+                .map_err(refusing)
+        };
+        standing()?;
         pruned(&runs).map_err(held)?;
         self.made("seeds")?;
+        standing()?;
+        let seeds = self.directory.join("seeds");
         let mut command = archived(&self.worker.program, &self.worker.environment);
         command.arg("--seeds").arg("campaign").arg(&seeds);
         crate::archive::output(command, Some(&self.directory), SEEDS_WAIT)
@@ -2204,8 +2238,8 @@ pub(in crate::campaign) fn status(root: &Path) -> Result<Option<Value>, Error> {
         return Ok(None);
     };
     let runs = root.join("runs");
-    let numbers = match numbered(&runs) {
-        Ok(numbers) => numbers,
+    let numbers = match crate::store::subdirectories(&runs) {
+        Ok(names) => numbered(names),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(held(error)),
     };

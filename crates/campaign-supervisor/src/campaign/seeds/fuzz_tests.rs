@@ -863,11 +863,199 @@ fn the_last_sixteen_run_directories_stay() {
     std::fs::create_dir(runs.join("07")).unwrap();
     std::fs::write(runs.join("30"), "file").unwrap();
     std::os::unix::fs::symlink(runs.join("notes"), runs.join("31")).unwrap();
-    pruned(&runs).unwrap();
+    pruned(&HeldDir::open(&runs).unwrap()).unwrap();
     let mut kept: Vec<String> = (5..=20).map(|number: u64| number.to_string()).collect();
     kept.extend(["07", "30", "31", "notes"].map(str::to_owned));
     kept.sort();
     assert_eq!(names(&runs), kept);
+}
+
+fn twenty_runs(root: &Path, text: &str) {
+    for number in 0..20 {
+        let run = root.join("runs").join(number.to_string());
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("kept"), text).unwrap();
+    }
+    std::fs::create_dir_all(root.join("corpus")).unwrap();
+}
+
+fn twentieth(refused: bool) -> Record {
+    let last = Last {
+        run: 19,
+        build: build(),
+        refused: vec!["19".to_owned()],
+    };
+    Record {
+        next: 20,
+        last: refused.then_some(last),
+        ..Record::default()
+    }
+}
+
+#[test]
+fn a_pruning_removes_no_entry_that_took_a_run_directory_s_name() {
+    for (step, at, link) in [(Step::Check, 21, true), (Step::Unlink, 1, false)] {
+        let case = Case::new();
+        let (runs, aside) = (case.root.join("runs"), case.root.join("aside"));
+        twenty_runs(&case.root, "ours");
+        let held = HeldDir::open(&runs).unwrap();
+        let (name, mut reached) = (runs.join("0"), 0);
+        let observe = move |now| {
+            reached += usize::from(now == step);
+            if now == step && reached == at {
+                std::fs::rename(&name, &aside).unwrap();
+                match link {
+                    true => std::os::unix::fs::symlink("19", &name).unwrap(),
+                    false => {
+                        std::fs::create_dir(&name).unwrap();
+                        std::fs::write(name.join("theirs"), "theirs").unwrap();
+                    }
+                }
+            }
+        };
+        let removal = crate::store::fixture::observed(observe, || pruned(&held));
+        assert_eq!(removal.is_ok(), link, "{removal:?}");
+        let taken = runs.join("0").symlink_metadata().unwrap();
+        assert_eq!(taken.is_symlink(), link);
+        assert!(link || runs.join("0/theirs").exists());
+        assert_eq!(std::fs::read(runs.join("19/kept")).unwrap(), b"ours");
+    }
+}
+
+#[test]
+fn a_pruning_removes_nothing_from_a_listing_past_the_scan_bound() {
+    let case = Case::new();
+    twenty_runs(&case.root, "ours");
+    let before = snapshot(&case.root);
+    let held = HeldDir::open(&case.root.join("runs")).unwrap();
+    let (unlisted, _) = bounded(19, || pruned(&held));
+    assert!(unlisted.is_err());
+    assert_eq!(snapshot(&case.root), before);
+    bounded(20, || pruned(&held)).0.unwrap();
+    assert_eq!(names(&case.root.join("runs")).len(), 16);
+}
+
+#[test]
+fn a_start_makes_and_removes_no_run_directory_in_a_root_that_took_the_root_s_path() {
+    let moments = [
+        "ahead of the start's look",
+        "at the number's store",
+        "behind the creation",
+        "at the first removal",
+    ];
+    for (moment, refused) in moments.into_iter().flat_map(|at| [(at, false), (at, true)]) {
+        let _processes = processes();
+        let case = Case::new();
+        let plan = plan(&case, 1);
+        let worker = worker(&case, "worker.sh", PASSING, COPYING);
+        let locked = claim(&plan.root).unwrap();
+        let (other, aside) = (case.root.join("other"), case.root.join("aside"));
+        twenty_runs(&plan.root, "ours");
+        twenty_runs(&other, "theirs");
+        store(locked.dir(), &twentieth(refused)).unwrap();
+        let session = opened(&plan, &worker, PEN, &locked).unwrap();
+        let (mut ours, theirs) = (snapshot(&plan.root.join("runs")), snapshot(&other));
+        let (path, away) = (plan.root.clone(), aside.clone());
+        let mut exchange = Some(move || {
+            std::fs::rename(&path, &away).unwrap();
+            std::fs::rename(&other, &path).unwrap();
+        });
+        if moment == moments[0] {
+            exchange.take().unwrap()();
+        }
+        let mut stores = 0;
+        let observe = move |step| {
+            stores += usize::from(step == Step::Rename);
+            let stored = stores == 1 && step == Step::Sync && moment == moments[1];
+            let made = step == Step::Chmod && moment == moments[2];
+            if stored || made || step == Step::Unlink {
+                exchange.take().into_iter().for_each(|exchange| exchange());
+            }
+        };
+        let (held, reached) = crate::store::fixture::traced(observe, || session.advance(None));
+        let reason = match moment == moments[0] {
+            true => "the root's path gives another runs",
+            false => "runs/20 by the root's path",
+        };
+        assert!(
+            matches!(&held, Err(Error::Held(text)) if text.contains(reason)),
+            "{moment} {refused}: {held:?}"
+        );
+        assert_eq!(snapshot(&plan.root), theirs, "{moment} {refused}");
+        let mut left = snapshot(&aside.join("runs"));
+        let made = left.contains_key(Path::new("20"));
+        left.retain(|path, _| !path.starts_with("20"));
+        assert_eq!(made, moment != moments[0], "{moment} {refused}");
+        if moment == moments[3] {
+            ours.retain(|path, _| {
+                !["0", "1", "2", "3", "4"]
+                    .iter()
+                    .any(|run| path.starts_with(run))
+            });
+        }
+        assert_eq!(left, ours, "{moment} {refused}");
+        let record = read(&aside).unwrap().unwrap();
+        let last = record.last.unwrap();
+        assert_eq!((record.next, last.run), (21, 20), "{moment} {refused}");
+        assert_eq!(last.refused, ["20"], "{moment} {refused}");
+        let stores = reached.iter().filter(|step| **step == Step::Rename).count();
+        assert_eq!(stores, 1 + usize::from(moment != moments[0]), "{moment}");
+    }
+}
+
+#[test]
+fn a_start_makes_and_removes_no_run_directory_behind_a_mount() {
+    use std::process::Command;
+    const ID: &str = "campaign::seeds::fuzz::tests::\
+        a_start_makes_and_removes_no_run_directory_behind_a_mount";
+    let _processes = processes();
+    if !crate::store::publish_tests::in_a_mount_namespace(ID) {
+        return;
+    }
+    for (name, late) in [("", false), ("", true), ("3", false), ("19", false)] {
+        let case = Case::new();
+        let plan = plan(&case, 1);
+        let worker = worker(&case, "worker.sh", PASSING, COPYING);
+        let other = case.root.join("other");
+        twenty_runs(&plan.root, "ours");
+        let locked = crate::store::PrivateDir::unchecked(HeldDir::open(&plan.root).unwrap());
+        twenty_runs(&other, "theirs");
+        store(locked.dir(), &twentieth(true)).unwrap();
+        let session = opened(&plan, &worker, PEN, &locked).unwrap();
+        let (ours, theirs) = (snapshot(&plan.root.join("runs")), snapshot(&other));
+        let at = plan.root.join("runs").join(name);
+        let done = |command: &mut Command| command.status().unwrap().success();
+        let (from, onto) = (other.join("runs").join(name), at.clone());
+        let mut mount = Some(move || {
+            let bound = done(Command::new("mount").arg("--bind").args([&from, &onto]));
+            assert!(bound, "premise: {onto:?} is a mount");
+        });
+        if !late {
+            mount.take().unwrap()();
+        }
+        let mut stores = 0;
+        let observe = move |step| {
+            stores += usize::from(step == Step::Rename);
+            if stores == 1 && step == Step::Sync {
+                mount.take().into_iter().for_each(|mount| mount());
+            }
+        };
+        let held = crate::store::fixture::observed(observe, || session.advance(None));
+        let unmounted = done(Command::new("umount").arg(&at));
+        assert!(unmounted, "premise: {at:?} unmounts");
+        assert!(
+            matches!(&held, Err(Error::Held(_))),
+            "{name:?} {late}: {held:?}"
+        );
+        assert_eq!(snapshot(&other), theirs, "{name:?} {late}");
+        let mut left = snapshot(&plan.root.join("runs"));
+        let made = left.remove(Path::new("20"));
+        assert_eq!(made.is_some(), late || !name.is_empty(), "{name:?} {late}");
+        assert_eq!(left, ours, "{name:?} {late}");
+        let last = read(&plan.root).unwrap().unwrap().last.unwrap();
+        assert_eq!(last.run, 20, "{name:?} {late}");
+        assert_eq!(last.refused.is_empty(), !name.is_empty(), "{name:?} {late}");
+    }
 }
 
 /// The new run's directory is among the 16 a start keeps: with runs 0 to
@@ -2419,34 +2607,35 @@ fn a_start_makes_its_seeds_in_the_run_directory_it_made() {
     let session = opened(&plan, &worker, PEN, &locked).unwrap();
     let (run, aside) = (session.directory.clone(), case.root.join("aside"));
     let substitute = case.root.join("substitute");
-    std::fs::create_dir(&substitute).unwrap();
+    std::fs::create_dir_all(substitute.join("seeds")).unwrap();
     std::fs::set_permissions(&substitute, std::fs::Permissions::from_mode(0o700)).unwrap();
     let (onto, away, from) = (run.clone(), aside.clone(), substitute);
-    let mut changes = None;
-    let mut swapped = false;
+    let mut made = 0;
     let started = crate::store::fixture::observed(
         move |step| {
-            if changes == Some(2) && !swapped {
-                swapped = true;
+            made += usize::from(step == Step::Mkdir);
+            if step == Step::Mkdir && made == 2 {
                 std::fs::rename(&onto, &away).unwrap();
                 std::fs::rename(&from, &onto).unwrap();
-            }
-            match (changes, step) {
-                (None, Step::Mkdir) => changes = Some(0),
-                (Some(count), Step::Chmod) => changes = Some(count + 1),
-                _ => {}
             }
         },
         || session.advance(None),
     );
     assert!(
-        names(&run).is_empty(),
-        "the start wrote into a directory that took its run directory's name: {started:?}"
+        matches!(&started, Err(Error::Held(text)) if text.contains("the directory this run made")),
+        "{started:?}"
+    );
+    assert_eq!(names(&run), ["seeds"]);
+    assert!(
+        names(&run.join("seeds")).is_empty(),
+        "the start wrote into a directory that took its run directory's name"
     );
     assert!(
         aside.join("seeds").is_dir(),
         "the run directory the start made holds no seeds directory"
     );
+    let last = read(&plan.root).unwrap().unwrap().last.unwrap();
+    assert_eq!((last.run, last.refused), (0, vec!["0".to_owned()]));
 }
 
 #[test]

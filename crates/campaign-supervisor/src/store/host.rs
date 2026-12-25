@@ -60,6 +60,11 @@ impl PrivateDir {
         &self.0
     }
 
+    #[cfg(test)]
+    pub(crate) fn unchecked(dir: HeldDir) -> Self {
+        Self(dir)
+    }
+
     /// Takes the directory's exclusive `flock`, which this handle holds
     /// until it drops.
     ///
