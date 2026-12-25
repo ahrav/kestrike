@@ -12,7 +12,8 @@ use std::fs;
 use super::super::fixtures::{
     self, Desk, SEED, WORKLOAD, flying, gate, gate_of, latencies, member, text, with, workload,
 };
-use super::{LARGE, told};
+use super::{LARGE, read, told};
+use crate::heap::limited;
 use crate::hit_gate::{self, HEADER_KEYS, NOMINAL, Refusal};
 use crate::measure::workload::Workload;
 use crate::text::Text;
@@ -136,6 +137,47 @@ fn a_refused_reservation_of_the_judge_s_reader_is_told_with_a_reason() {
         told(&refused, "its JSON value"),
         "a sample is not JSON: a reason"
     );
+}
+
+/// When a JSON allocation fails, [`read`] identifies the affected value in the error.
+#[test]
+fn a_reservation_refused_for_the_header_or_for_a_line_is_told_by_what_no_memory_holds() {
+    const LIMIT: usize = 2048;
+    let slow = WORKLOAD.replace("\"requests_per_second\": 400", "\"requests_per_second\": 3");
+    let slow = Workload::read(slow.as_bytes()).expect("the slower workload reads");
+    let lines = gate_of(&slow, SEED);
+    assert_eq!(lines.len(), 1 + 24, "3 a second for 8 seconds");
+    let long = "f".repeat(3000);
+    let mut headed = lines.clone();
+    headed[0] = headed[0].replace("\"none\"", &format!("\"{long}\""));
+    assert_eq!(headed[0].len(), lines[0].len() + 2996, "{}", headed[0]);
+    let mut lined = lines.clone();
+    lined[3] = lined[3].replace("\"hit\"", &format!("\"{long}\""));
+    assert_eq!(lined[3].len(), lines[3].len() + 2997, "{}", lined[3]);
+    assert!(
+        lined[3].len() <= 4096,
+        "the line stands inside a line's bound"
+    );
+    let read_under = |limit: usize, lines: &[String]| {
+        let bytes = text(lines).into_bytes();
+        limited(limit, || read(bytes, &slow).map(|run| run.requests.len()))
+    };
+    let taken = read_under(LIMIT, &lines);
+    assert_eq!(taken, Ok(24), "the fixture is taken under the limit");
+    let unformed = "sample 2: is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]";
+    for (lines, unreserved, unlimited) in [
+        (
+            &headed,
+            "no memory holds the JSON value of the samples header",
+            "the header's previous is neither none nor a SHA-256",
+        ),
+        (&lined, "sample 2: no memory holds its JSON value", unformed),
+    ] {
+        let refused = read_under(LIMIT, lines);
+        assert_eq!(refused, Err(unreserved.to_owned()), "under the limit");
+        let refused = read_under(usize::MAX, lines);
+        assert_eq!(refused, Err(unlimited.to_owned()), "with the limit lifted");
+    }
 }
 
 /// Each refusal of the hit gate's form has a file that differs from the fixture in that one
