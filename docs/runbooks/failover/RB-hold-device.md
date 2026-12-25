@@ -76,7 +76,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   `host` beside it, and on a row in state `NoCandidate` each host whose entry for that shard and volume reads phase
   held: first the hosts with a live attach in the active volume's record, then the zone's other hosts. `target` in
   `status.json` is the census slot's and names no owner.
-- **Action:** the table points to the route of each reading, first match first. The sentences below it and the
+- **Action:** the table points to the route of each reading, first match first among the row on the page and the
+  rows on the owner's entry. The row on a host other than the owner adds that host's record beside the owner's
+  route and stands in for no row below it. The sentences below the table and the
   Deviation are the rule.
 
   | What the reads show | Where this step sends it |
@@ -253,6 +255,9 @@ in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
 - **Effect:** READ-ONLY
 - **Precondition:** `hold-recorded-holder` fired, or [step D1](#step-d1-read-the-hold) sent here an owner's entry
   that it reached through the blocker `DeviceFailureHold` and that reads check `recorded-holder` of kind `lineage`.
+  On the way in from step D1, the alarm's host and volume below are the owner and the active volume of that
+  entry, and the row keeps firing while that entry still reads held with kind `lineage` and check
+  `recorded-holder`.
 - **Target proof:** the shard record names the alarm's host owner: at an `E` one above the previous attempt's
   when the arm refused after its bump, or at the same `E` when it refused before its bump at a full registrant
   table (`Lineage::Full`).

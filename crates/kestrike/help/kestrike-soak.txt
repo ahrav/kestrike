@@ -39,7 +39,7 @@ The soak run:
       [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] \
       kestrike-soak
 
-Beside the receipt, write two things on the order of each run: the UTC time
+Beside the receipt, keep a note of two things for each run: the UTC time
 at which the run started and its exit status. The receipt holds neither, and
 a receipt that ends `passed` is a pass only beside exit status 0.
 
@@ -181,8 +181,9 @@ volume, serial, PCI address, reach), the instance and the boot of the
 mappings record, the session the run took from the soak store, and the
 shape of the attach that serves, as `attach` with `buffer_bytes`,
 `table_depth` and `read_ahead`. A run that attaches twice writes one run
-line, behind its second attach, and a refusal between the two attaches
-writes none. A receipt of a build that wrote no `attach` member holds the
+line, behind its second attach, and a refusal ahead of that line, between
+the two attaches or behind the second, writes none. A receipt of a build
+that wrote no `attach` member holds the
 other members alone. The line holds
 no time of day. One cut line follows for each window, which ends at 64
 settled operations or 4,096 steps, and then the lifecycle line. The last
@@ -192,7 +193,8 @@ line, written behind the teardown under the owner lock, reads
 refused ahead of its run line writes nothing, and a run that parks writes no
 `concluded` line. Read a receipt by its last line and the exit status
 together: no file means no run wrote at that path; a file with no run line
-comes from an earlier build, or from a first write that failed; a run line
+comes from an earlier build, from a run refused ahead of its run line, or
+from a first write that failed; a run line
 with no `concluded` line means a park, a kill, a power cut or a receipt line
 that failed, and no pass; `passed` goes with status 0, `failed` with status 1
 and `error` with status 2. A last line whose write outlasts its bound can

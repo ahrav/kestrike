@@ -171,9 +171,11 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `--version` prints the version it reads behind `family=RecordHeader`. Exit 1 with `0 records found`, or with no `whole block` on the
   `roots:` line: check the target proof again. Exit 0: every record found is valid, and the `roots:` line says
   what the root slots read; the rise stands, and the `unseen:` line names what the scan does not find. Exit 2:
-  no report stands; keep what was written as incomplete. Any other status, or output that lacks the closing
-  lines: the scan was ended from outside and no report stands; keep what was written as incomplete and scan
-  again behind the target proof, in a session that a dropped login does not end. On any complete report, a slot of the `roots:` line
+  no report stands; keep what was written as incomplete. A status above 128, a session that dropped, or
+  output of exit 0 or 1 that lacks the closing lines: the scan was ended from outside and no report stands;
+  keep what was written as incomplete and, once no process of the scan runs, scan
+  again behind the target proof, in a session that a dropped login does not end. Any other status: no report
+  stands and nothing shows its cause; keep what was written as incomplete and give it to the escalation. On any complete report, a slot of the `roots:` line
   that names a version of another encoding, without `another role`, goes to the escalation with that version.
   Give what the step kept to the escalation.
 - **Retry or reconcile:** the scan may repeat behind the target proof. Two complete reports of one image under
