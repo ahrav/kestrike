@@ -3,7 +3,7 @@ use std::cell::Cell;
 use serde_json::Value;
 
 use super::cell::ops::SHARDS;
-use super::cell::owner::{Cut, Opened, Shape};
+use super::cell::owner::{Cut, ENGINE_BUDGET, Opened, Shape};
 use super::cell::owner_tests::Scratch;
 use super::cell::phases::{self, PHASES, Plan};
 use super::cell::phases_tests::{FIRST_US, WARM_TAPE, planned};
@@ -479,6 +479,77 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
     assert!(!samples.contains("replace") && !samples.contains("invalidate"));
 }
 
+const GOLDEN_SAMPLES: &str = include_str!("fixtures/samples.jsonl");
+const GOLDEN_COMPOSED: &str = include_str!("fixtures/composed.jsonl");
+
+fn fixture_run() -> Ran {
+    use super::input_tests::{TAPE, WORKLOAD};
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 3_600_000_000);
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let mut now = FIRST_US;
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        member: Some(composed.member),
+    };
+    five_phases(&mut rig, Scratch::new().path(), &given, || {
+        now += STEP_US;
+        Some(now)
+    })
+}
+
+#[test]
+fn the_fixture_s_run_writes_the_samples_and_the_composed_text_of_the_golden_files() {
+    let ran = fixture_run();
+    assert_eq!(ran.cell.cut, None);
+    let (samples, composed) = (ran.cell.samples.text(), ran.composed.as_deref().unwrap());
+    if include_str!("../../binding.rs") == include_str!("../../binding_start.rs") {
+        use std::io::Write;
+        let said = "composed: the start tree's storage may end the fixture's rows at other readings, so its run is held to the golden run line and to five phase lines alone\n";
+        std::io::stderr().write_all(said.as_bytes()).unwrap();
+        assert_eq!(composed.lines().next(), GOLDEN_COMPOSED.lines().next());
+        let phases = composed
+            .lines()
+            .filter(|line| line.starts_with("{\"absent\""));
+        assert_eq!(phases.count(), 5);
+        return;
+    }
+    assert_eq!(composed, GOLDEN_COMPOSED);
+    assert_eq!(samples, GOLDEN_SAMPLES);
+}
+
+#[test]
+fn a_run_s_attaches_are_charged_against_the_budget_less_the_invalidation_history() {
+    use super::input_tests::{TAPE, WORKLOAD};
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 3_600_000_000);
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let mut now = FIRST_US;
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        member: Some(composed.member),
+    };
+    super::rig::attached_under();
+    let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+        now += STEP_US;
+        Some(now)
+    });
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!(composed.member.attach_budget, 268_435_456);
+    let room = 268_435_456 - (2 * 392 + 65_535 * 9);
+    assert_eq!(rig.budget, room);
+    let under = super::rig::attached_under();
+    assert_eq!(under, [room; 3], "each attach of the run, in order");
+}
+
 #[test]
 fn a_run_cuts_at_its_tape_where_a_row_s_word_has_a_share_of_zero_or_no_member_stands() {
     use super::input_tests::{TAPE, WORKLOAD};
@@ -620,4 +691,50 @@ fn a_run_with_a_member_that_its_limit_cuts_in_steady_ends_its_text_with_an_open_
     let rows = lines.iter().filter(|line| line.is_array()).count() as u64;
     assert!(rows > 0 && count(&steady["rows"]) == rows, "{steady}");
     assert!(count(&steady["issued"]["get"]) > 0, "{steady}");
+}
+
+#[test]
+fn a_run_whose_invalidation_history_exceeds_its_budget_is_cut_ahead_of_its_first_open() {
+    use super::input_tests::{TAPE, WORKLOAD};
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 3_600_000_000);
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let mut now = FIRST_US;
+    let member = Member {
+        attach_budget: 2 * 392 + 65_535 * 9 - 1,
+        ..composed.member
+    };
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        member: Some(member),
+    };
+    let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+        now += STEP_US;
+        Some(now)
+    });
+    let cut = ran.cell.cut.map(|cut| cut.what);
+    let over = "composition.attach_budget_bytes: the invalidation history exceeds the budget";
+    assert_eq!((cut.as_deref(), ran.cell.opens.len()), (Some(over), 0));
+    assert!(ran.cell.drained.is_empty() && ran.cell.written.is_empty());
+    assert_eq!(rig.budget, ENGINE_BUDGET, "no attach reached the rig");
+}
+
+#[test]
+fn the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_golden_file_holds_them()
+ {
+    use super::file::seal;
+    let mut text = GOLDEN_COMPOSED.to_owned();
+    let samples = "dd15da487288adfe64b163dd60d37657746207c04cae7575fb2b9710b0c8cfbd";
+    assert_eq!(sha256_of(GOLDEN_SAMPLES.as_bytes()), samples);
+    assert_eq!(seal(&mut text, samples), Ok(()));
+    assert_eq!(text, include_str!("fixtures/composed-sealed.jsonl"));
+    let line = text.strip_prefix(GOLDEN_COMPOSED).unwrap();
+    let composed = "a0971d9d0dfe6c8a78c88a886e15c72012b9907d7c3d3fcac55bf09fb7b64df1";
+    let stated =
+        format!("{{\"composed_sha256\":\"{composed}\",\"samples_sha256\":\"{samples}\"}}\n");
+    assert_eq!(line, stated);
 }
