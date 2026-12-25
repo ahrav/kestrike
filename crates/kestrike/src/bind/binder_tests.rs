@@ -7502,6 +7502,7 @@ fn each_refusal_prints_its_first_line_from_its_name() {
             BindError::Wc(WcError::ManifestFile {
                 step: ManifestStep::Read,
                 kind: io::ErrorKind::InvalidData,
+                os_error: None,
             }),
             "Wc(Manifest(\"file\"))".to_owned(),
         ),

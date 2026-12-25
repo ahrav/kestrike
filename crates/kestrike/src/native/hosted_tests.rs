@@ -3683,6 +3683,23 @@ fn a_start_refuses_a_directory_under_a_proc_mount_of_the_host_s_mount_table() {
     );
 }
 
+#[test]
+fn a_start_names_the_mount_table_s_file_and_the_error_of_its_failed_read() {
+    let client = Client::new("serve", false);
+    let host = Host {
+        proc: client.root.join("no-table"),
+        ..Host::system()
+    };
+    let refused = super::hosted::admitted_on(&host, &client.start, Duration::ZERO).map(drop);
+    let line = format!(
+        "--state: the mount table: the mount table is unreadable: {}: {}",
+        host.proc.join("thread-self/mountinfo").display(),
+        std::io::Error::from_raw_os_error(libc::ENOENT)
+    );
+    assert_eq!(refused, Err(line));
+    assert_eq!(names(&client.bound), [""; 0], "no lock");
+}
+
 /// A stand-in file system type of `0x6969` makes `admitted_on` refuse the state directory.
 #[test]
 fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {

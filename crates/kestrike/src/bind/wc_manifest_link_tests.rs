@@ -98,6 +98,7 @@ fn refused_as_a_link() -> Result<WcManifest, WcError> {
     Err(WcError::ManifestFile {
         step: ManifestStep::Open,
         kind: std::io::Error::from_raw_os_error(libc::ELOOP).kind(),
+        os_error: Some(libc::ELOOP),
     })
 }
 
@@ -202,6 +203,7 @@ fn a_manifest_whose_descriptor_reads_a_served_type_or_no_type_is_refused_ahead_o
     let unread_step = WcError::ManifestFile {
         step: ManifestStep::Fstatfs,
         kind: unread_kind,
+        os_error: Some(libc::EIO),
     };
     let readers: [(&str, super::binder::TypeReader, WcError); 2] = [
         ("a served type", served, WcError::Manifest("file system")),
@@ -288,6 +290,7 @@ fn a_manifest_path_that_names_a_fifo_a_directory_or_a_device_is_refused_as_file_
         Err(WcError::ManifestFile {
             step: ManifestStep::Open,
             kind: std::io::ErrorKind::InvalidData,
+            os_error: None,
         })
     };
     assert_eq!(

@@ -404,6 +404,7 @@ pub(crate) fn private_canonical(state_dir: &Path, owner: u32) -> Result<PathBuf,
 /// canonical form, and refuses each path the walk reads at or below `/proc`
 /// or a mount point in `proc_mounts`, naming that path, ahead of its owner
 /// and mode check.
+#[cfg(any(test, kestrike_lab))]
 pub(crate) fn private_canonical_outside_proc(
     state_dir: &Path,
     owner: u32,

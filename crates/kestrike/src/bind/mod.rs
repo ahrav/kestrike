@@ -454,12 +454,14 @@ pub(crate) use authority::{
 };
 #[cfg(test)]
 pub(crate) use binder::STAND_IN_TYPE;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
     Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
     private_state_dir, shell_word,
 };
-pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
+pub(crate) use binder::{Trusted, VFIO};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 pub use held_directory::reaches_held;

@@ -345,7 +345,12 @@ fn link_loop() -> io::ErrorKind {
     io::Error::from_raw_os_error(libc::ELOOP).kind()
 }
 
-fn manifest_file_slip(path: &Path, step: ManifestStep, kind: io::ErrorKind) -> Option<Slip> {
+fn manifest_file_slip(
+    path: &Path,
+    step: ManifestStep,
+    kind: io::ErrorKind,
+    os_error: Option<i32>,
+) -> Option<Slip> {
     let file = path.display();
     let named = "give --wc-manifest the path of the manifest's own regular file";
     match (step, kind) {
@@ -370,7 +375,13 @@ fn manifest_file_slip(path: &Path, step: ManifestStep, kind: io::ErrorKind) -> O
         (ManifestStep::Read, io::ErrorKind::InvalidData) => {
             Slip::of(format!("{file} holds bytes outside UTF-8"), lines_of(&file))
         }
-        _ => None,
+        (step, kind) => {
+            let error = os_error.map_or_else(|| kind.into(), io::Error::from_raw_os_error);
+            Slip::of(
+                format!("the {step} of {file} answered {error}"),
+                format!("{named}; where it names that file, {ESCALATE}"),
+            )
+        }
     }
 }
 
@@ -381,7 +392,11 @@ fn manifest_slip(path: &Path, error: &WcError) -> Option<Slip> {
          can write, and give --wc-manifest {file}"
     );
     match error {
-        WcError::ManifestFile { step, kind } => manifest_file_slip(path, *step, *kind),
+        WcError::ManifestFile {
+            step,
+            kind,
+            os_error,
+        } => manifest_file_slip(path, *step, *kind, *os_error),
         WcError::Manifest("mode") => Slip::of(
             format!(
                 "{file} grants its group or other users write permission, so another user could \
@@ -2166,10 +2181,34 @@ mod tests {
 
     #[test]
     fn a_refused_manifest_names_the_file_and_the_condition_its_code_stands_for() {
-        let file = |step, kind| WcError::ManifestFile { step, kind };
+        let file = |step, kind| WcError::ManifestFile {
+            step,
+            kind,
+            os_error: None,
+        };
+        let failed = io::Error::from_raw_os_error(libc::EIO);
+        let unanswered = WcError::ManifestFile {
+            step: ManifestStep::Fstat,
+            kind: failed.kind(),
+            os_error: failed.raw_os_error(),
+        };
         let link = io::Error::from_raw_os_error(libc::ELOOP).kind();
         let named = "give --wc-manifest the path";
-        let cases: [(WcError, &str, &[&str], &[&str]); 6] = [
+        let cases: [(WcError, &str, &[&str], &[&str]); 8] = [
+            (
+                unanswered,
+                "file",
+                &[
+                    "the fstat of /etc/kestrike/wc.manifest answered Input/output error (os error 5)",
+                ],
+                &[named, "where it names that file, escalate with this output"],
+            ),
+            (
+                file(ManifestStep::Read, io::ErrorKind::Interrupted),
+                "file",
+                &["the read of /etc/kestrike/wc.manifest answered operation interrupted"],
+                &[named],
+            ),
             (
                 file(ManifestStep::Open, io::ErrorKind::NotFound),
                 "file",
@@ -2299,13 +2338,6 @@ mod tests {
                 "the remedy names the manifest to correct: {lines:#?}"
             );
         }
-        let interrupted = file(ManifestStep::Read, io::ErrorKind::Interrupted);
-        assert_eq!(
-            manifest_lines(&interrupted),
-            [format!(
-                "kestrike-bind: write-combining manifest {MANIFEST}: Manifest(\"file\")"
-            )]
-        );
     }
 
     #[test]
@@ -4036,6 +4068,7 @@ mod tests {
             WcError::ManifestFile {
                 step: ManifestStep::Open,
                 kind: io::ErrorKind::NotFound,
+                os_error: None,
             },
             WcError::ManifestModule(ModuleLine::Form),
             WcError::Mapping,

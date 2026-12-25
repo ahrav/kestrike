@@ -9,8 +9,7 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened};
 use super::{Closed, Ended, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
-    private_canonical_outside_proc, shell_word,
+    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -1241,23 +1240,27 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     let proc_mounts = host
         .proc_mounts()
         .map_err(|error| format!("state directory: the mount table: {error}"))?;
-    let state = private_canonical_outside_proc(state, owner, &proc_mounts).map_err(|component| {
+    let trusted = crate::bind::Trusted::read(owner)
+        .map_err(|error| format!("state directory: {}: {error}", named.display()))?;
+    let walked = trusted.canonical_outside_proc(state, &proc_mounts);
+    let state = walked.map_err(|unmet| {
+        let component = unmet.path;
         if component.starts_with("/proc") {
             return format!(
                 "state directory: a path that reads no entry under /proc: {component:?}"
             );
         }
-        if proc_mounts
-            .iter()
-            .any(|mount| component.starts_with(mount))
-        {
+        if proc_mounts.iter().any(|mount| component.starts_with(mount)) {
             return format!(
                 "state directory: a path that reads no entry of a proc file system: {component:?}"
             );
         }
-        match std::fs::canonicalize(state) {
-            Err(error) => format!("owner lock: {error}"),
-            Ok(_) => refused(&component),
+        match (std::fs::canonicalize(state), unmet.cause) {
+            (Err(error), _) => format!("owner lock: {error}"),
+            (Ok(_), Some(error)) => {
+                format!("state directory: {}: {error}", component.display())
+            }
+            (Ok(_), None) => refused(&component),
         }
     })?;
     authority_directory(&state).map_err(|error| refused(&error))?;
@@ -1322,7 +1325,8 @@ pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String
 /// mappings lack an NVMe binding.
 /// For a record from another boot, the error's second line names the release of `state_dir`.
 fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded, String> {
-    let (instance, boot) = host.shown_instance_and_boot().ok_or("instance and boot")?;
+    let (instance, boot) =
+        (host.read_instance_and_boot()).map_err(|unread| format!("instance and boot: {unread}"))?;
     recorded
         .check_current(&instance, &boot)
         .map_err(|error| match error {

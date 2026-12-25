@@ -2408,7 +2408,7 @@
              "class_text(\"main-table default routes\", &classes.defaults), class_text(\"routes of other tables\", &classes.tables), class_text(\"rules that name it\", &classes.rules),": 1,
              "(true, true) => \"none\".to_owned(), (true, false) => \"unread\".to_owned(),": 1,
              "BindError::Lock(held) if held.kind() == io::ErrorKind::WouldBlock => {": 1,
-             "Slip::of(": 60,
+             "Slip::of(": 61,
              "parts.push((": 4}},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",

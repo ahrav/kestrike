@@ -88,6 +88,7 @@ pub enum WcError {
     ManifestFile {
         step: ManifestStep,
         kind: io::ErrorKind,
+        os_error: Option<i32>,
     },
     /// A manifest `module=` line failed validation.
     ManifestModule(ModuleLine),
@@ -305,6 +306,7 @@ impl WcManifest {
             move |error: io::Error| WcError::ManifestFile {
                 step,
                 kind: error.kind(),
+                os_error: error.raw_os_error(),
             }
         };
         let mut file = super::held_directory::HeldDirectory::regular_at(path, false)

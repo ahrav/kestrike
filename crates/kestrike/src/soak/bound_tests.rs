@@ -2761,7 +2761,8 @@ fn a_single_reach_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_co
             .map(drop)
             .map_err(|error| error.to_string())
     });
-    assert_eq!(ended.map(drop), Err("instance and boot".to_owned()));
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(ended.map(drop), no_id(&host.sys.join(TAG), absent));
     assert_eq!(
         fs::read(&receipt).unwrap(),
         b"",
@@ -2770,21 +2771,40 @@ fn a_single_reach_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_co
     assert_eq!(store_files(&setup.state), None, "control: no soak store");
 }
 
+const TAG: &str = "devices/virtual/dmi/id/board_asset_tag";
+const BOOT: &str = "sys/kernel/random/boot_id";
+const COVERED: &str = "a mount covers the entry";
+
+fn no_id(file: &Path, error: impl std::fmt::Display) -> Result<(), String> {
+    Err(format!("instance and boot: {}: {error}", file.display()))
+}
+
+fn no_mount_table(host: &crate::bind::Host) -> String {
+    let table = host.proc.join("thread-self/mountinfo");
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    format!(
+        "the mount table is unreadable: {}: {absent}",
+        table.display()
+    )
+}
+
 /// A mount over the board asset tag's file or the boot ID's refuses the bound read with `instance and boot`, though
 /// the covered file reads the value the mappings file records: the soak takes no mappings file as current on a host
 /// it cannot hold the file to.
 #[test]
 fn the_bound_read_refuses_instance_and_boot_where_a_mount_covers_the_host_s_instance_or_boot() {
     use crate::bind::authority_tests::{Setup, covering_tables};
+    let files = |host: &crate::bind::Host| [host.sys.join(TAG), host.proc.join(BOOT)];
     let read = covering_tables().map(|table| {
         let setup = Setup::new();
         setup.cover(&table);
-        super::bound::recorded(setup.host(), &setup.lock).map(drop)
+        let read = super::bound::recorded(setup.host(), &setup.lock).map(drop);
+        (read, files(setup.host()))
     });
-    let refused: Result<(), String> = Err("instance and boot".to_owned());
+    let [(tag, [at_tag, _]), (boot, [_, at_boot])] = read;
     assert_eq!(
-        read,
-        [refused.clone(), refused],
+        [tag, boot],
+        [no_id(&at_tag, COVERED), no_id(&at_boot, COVERED)],
         "under the board asset tag's cover, then under the boot ID's"
     );
 }
@@ -2797,7 +2817,12 @@ fn the_bound_read_refuses_instance_and_boot_where_the_host_s_mount_table_cannot_
     let setup = Setup::new();
     remove_mount_table(&setup);
     let read = super::bound::recorded(setup.host(), &setup.lock).map(drop);
-    assert_eq!(read, Err("instance and boot".to_owned()));
+    let host = setup.host();
+    assert_eq!(
+        read,
+        no_id(&host.sys.join(TAG), no_mount_table(host)),
+        "the line names the ID's file, the mount table's file and the read's error"
+    );
 }
 
 /// Under each cover, and on a host whose mount table cannot be read, the bound run's read of a shared mapping
@@ -2812,6 +2837,7 @@ fn the_bound_run_refuses_instance_and_boot_ahead_of_its_soak_store_where_a_mount
     /// The read's result, whether it reached the receipt and whether a soak store stands behind it.
     type Row = (Result<(), String>, bool, bool);
     let run = |world: &dyn Fn(&Setup)| -> Row {
+        let refusal = |line: String| line.split(": ").next().unwrap_or_default().to_owned();
         let mut setup = Setup::new();
         mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
         world(&setup);
@@ -2822,7 +2848,7 @@ fn the_bound_run_refuses_instance_and_boot_ahead_of_its_soak_store_where_a_mount
             Ok(())
         });
         let stored = store_files(&setup.state).is_some();
-        (ended.map(drop), called.get(), stored)
+        (ended.map(drop).map_err(refusal), called.get(), stored)
     };
     let [tag, boot] = covering_tables();
     let rows = [

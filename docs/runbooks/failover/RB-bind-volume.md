@@ -2170,7 +2170,9 @@ What the read does not see:
       escalate to `{escalation_owner}` with the output.
     - `kestrike-bind: write-combining manifest <file>: Manifest("file")`: no regular file the tool can read stands
       at the path (no file, a symbolic link, a directory, an entry above it that is no directory, a denied open or
-      read, bytes outside UTF-8). `Manifest("mode")` or `Manifest("owner")`: its group or other users can write it,
+      read, bytes outside UTF-8, or another error of the open, the file system type read, the `fstat` or the read,
+      which the cause names with the call). `Manifest("mode")` or `Manifest("owner")`: its group or other users can
+      write it,
       or another user than root owns it. `Manifest("line")`, `Manifest("key")`, `Manifest("kernel")`,
       `Manifest("config_sha256")`, `Manifest("patch")` or `Manifest("module")`: a line is missing, stands twice, or
       is not of the forms `kestrike-bind --help` prints (Entry conditions). Where `--wc-manifest` named another file

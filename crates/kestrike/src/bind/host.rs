@@ -879,7 +879,24 @@ impl Host {
     /// `ID_BYTES` bytes or stands under a mount, and where the mount table
     /// cannot be read.
     pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
-        self.instance_and_boot_by(|entry| Self::read_within(self.kernel(entry).ok()?, ID_BYTES))
+        self.read_instance_and_boot().ok()
+    }
+
+    pub(crate) fn read_instance_and_boot(&self) -> Result<(String, String), String> {
+        let read = |entry: PathBuf| {
+            let id = (self.kernel(&entry))
+                .and_then(Self::regular)
+                .and_then(|file| Self::fitting(file, ID_BYTES))
+                .and_then(|id| id.ok_or_else(|| io::Error::other("the file exceeds its bound")));
+            match id {
+                Ok(id) => Ok(id.trim().to_owned()),
+                Err(error) => Err(format!("{}: {error}", entry.display())),
+            }
+        };
+        Ok((
+            read(self.sys.join("devices/virtual/dmi/id/board_asset_tag"))?,
+            read(self.proc.join("sys/kernel/random/boot_id"))?,
+        ))
     }
 
     fn instance_and_boot_by(
