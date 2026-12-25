@@ -1540,7 +1540,7 @@
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"step": "R1", "field": "Action"}],
    "in": ["A run that finds no hold standing writes what `systemctl is-enabled kestrike-reconciler` and `systemctl is-active kestrike-reconciler` print, the unit's own state ahead of the holds; a run that finds a hold standing writes `-` for both and changes no earlier line.",
-          "A file that cannot be read whole, or that holds a line of another form, stands as a hold: nothing is enabled and nothing started, a run of this Action writes `unknown` for both values of its `hold` line, and whoever finds it escalates with the file, a step of this runbook to `{escalation_store}`.",
+          "An absent file, an empty file, a file without that first line, a file that cannot be read whole, and a file that holds a line of another form, a partly written line among them, each stand as a hold: nothing is enabled and nothing started, a run of this Action writes `unknown` for both values of its `hold` line where the file takes a line, and whoever finds it escalates with the file, a step of this runbook to `{escalation_store}`.",
           "Then, on a unit that reads `enabled`, `sudo systemctl disable kestrike-reconciler`.",
           "Write the removal out, `sync -f /etc/systemd/system`, which syncs the file system of the directory that holds the link's directory, and read `systemctl is-enabled kestrike-reconciler` once more, which prints `disabled`.",
           "Behind that, on every unit of the target, whatever `is-enabled` read, `sudo systemctl stop kestrike-reconciler`.",
