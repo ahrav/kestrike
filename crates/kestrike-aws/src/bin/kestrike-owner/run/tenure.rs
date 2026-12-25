@@ -28,15 +28,17 @@
 //!   where a retry of it succeeded. The duties' gain, which a serving turn reads, starts at the tally the
 //!   client holds as the lane starts, so the body reads the client's own tally three times: ahead of the
 //!   lane's start, for the requests of the role read, the sequence and the bring-up, where an end starts
-//!   no lane and the tenure ends through its teardown and the stop ([`lane_behind`]); on each serving turn,
-//!   as the duties' gain, where an end ends the tenure on that turn; and once more on the client the
-//!   incarnation returns. A park behind an exit holds the client inside the incarnation function, so an
-//!   end a parked incarnation's requests name is read only when that park ends. What the library's reading
-//!   of a tally leaves to the tenure's caller is decided here ([`Cycle::read`]): an incarnation that
-//!   returns no store client, and an exit of the incarnation or of its park that unwound, behind which a
-//!   store call may stand that no tally counted, hold no proof that the cycle named no end, and the run
-//!   ends as behind an end of the cycle. The client's alarm behind a failed watermark write follows a
-//!   request whose own outcome the client knows, and its run ends by its exit.
+//!   no lane and the tenure ends through its teardown and the stop ([`lane_behind`]); on a serving turn,
+//!   as the duties' gain, at most every 10 ms of the turn clock, where an end ends the tenure on the turn
+//!   that reads it; and once more on the client the incarnation returns. So an owner can serve up to 10 ms
+//!   behind a completion that ends the cycle, and every value of those turns is reset with the cycle. A
+//!   park behind an exit holds the client inside the incarnation function, so an end a parked
+//!   incarnation's requests name is read only when that park ends. What the library's reading of a tally
+//!   leaves to the tenure's caller is decided here ([`Cycle::read`]): an incarnation that returns no store
+//!   client, and an exit of the incarnation or of its park that unwound, behind which a store call may
+//!   stand that no tally counted, hold no proof that the cycle named no end, and the run ends as behind an
+//!   end of the cycle. The client's alarm behind a failed watermark write follows a request whose own
+//!   outcome the client knows, and its run ends by its exit.
 //! - TURNS-GO-ON: the turn clock is boot time in microseconds and never stands still ([`Turns`]). A suspend
 //!   the boot clock detects is acknowledged at the reading that meets it, so the clock goes on with the
 //!   suspended time counted. A clock that gives no reading behind that is failed for the incarnation's
@@ -46,10 +48,12 @@
 //!   stand: where it did, a stopped end of the incarnation or of its park reads as the clock's fault, and a
 //!   stop that stood ahead of the failure stays a stop.
 //! - LINES-NEVER-WAIT: the open line goes to the handoff in front of standard output, and the recovery line
-//!   and the clock line to the one in front of standard error; no write of an incarnation that goes on
-//!   reaches a descriptor from the owner's thread. The one line that thread writes itself is the line of a
-//!   kept process (`hold`), behind which it never returns. The body formats no open line: the library
-//!   writes each open's one line.
+//!   and the clock line to the one in front of standard error; no write of the composition's, on an
+//!   incarnation that goes on, reaches a descriptor from the owner's thread. The one line that thread
+//!   writes itself is the line of a kept process (`hold`), behind which it never returns. One write of the
+//!   library's stands outside this: a port's recovery, which the owner's poll runs, replays the driver's
+//!   reset log to the native environment's stream, the process's standard error where it holds none, and
+//!   can wait there on a reader. The body formats no open line: the library writes each open's one line.
 
 use std::cell::Cell;
 use std::convert::Infallible;
