@@ -1211,8 +1211,11 @@ fn ahead(ran: &Output, top: &Path, row: &str) {
 /// neither stand-in made its file. A tool that splits and encodes a string where it starts it
 /// has removed the earlier receipt by then, and has started the identity ahead of a probe's
 /// string; so has one that finds an empty program or prepares the start's search only at the
-/// start. An empty word behind the first is an argument: the identity that takes one is
-/// started, and its probe recorded.
+/// start. In the control the identity's first word is a bare name, which the start's search
+/// finds on a search path the case sets, and an empty word stands behind it, which is an
+/// argument: the stand-in ends with status 7 unless it got one empty argument. It is started,
+/// and its probe recorded. A tool that hands a bare first word to the start with no search, or
+/// that drops an empty word, ends that run with status 2.
 #[test]
 fn a_string_that_can_never_start_ends_the_tool_ahead_of_its_removal() {
     let long = "a".repeat(libc::NAME_MAX as usize + 1);
@@ -1255,11 +1258,23 @@ fn a_string_that_can_never_start_ends_the_tool_ahead_of_its_removal() {
             assert!(cause.contains(named), "{row}: {cause}");
         }
     }
-    let tree = tree("/bin/sh  identity.sh  ''", REFUSED, EXPECT);
-    let ran = probed(&tree.0, FENCE);
+    let tree = tree("sh  counted.sh  ''", REFUSED, EXPECT);
+    let counted = format!(
+        "[ \"$#\" -eq 1 ] && [ -z \"$1\" ] || exit 7\n: > {ASKED}\necho 'unix user stand-in'\n"
+    );
+    scripted(&tree.0, "counted.sh", &counted);
+    let mut command = Command::new(BINARY);
+    command
+        .arg(&tree.0)
+        .arg("probe-fence")
+        .arg(tree.0.join("chaos/ledger.json"))
+        .arg(FENCE)
+        .env("PATH", "/bin");
+    let ran = bounded(command, RUN);
     let cause = text(&ran.stderr);
-    assert_eq!(ran.status.code(), Some(0), "an empty argument: {cause}");
-    assert_eq!(made(&tree.0), [ASKED, STARTED], "an empty argument");
+    let control = "a bare first word with an empty argument";
+    assert_eq!(ran.status.code(), Some(0), "{control}: {cause}");
+    assert_eq!(made(&tree.0), [ASKED, STARTED], "{control}");
 }
 
 /// A write that fails is an ending of its own. A directory stands at the name of the write's
