@@ -2774,7 +2774,9 @@ fn a_receipt_handed_over_away_from_its_run_directory_is_uncredited() {
     );
 }
 
-/// The stopped owner's receipt records no event of an episode and credits as recorded. Naming the
+/// The stopped owner's receipt records no exit event, so the case's arguments write it with the
+/// exit events [`ended`] gives its cases and plant the same events in the log of its episode: the
+/// judge credits the receipt with those events, and not the receipt as recorded. Naming the
 /// episode `../observer/<its episode>`, which joined as a path would reach the log planted for its
 /// own episode, leaves it uncredited: an episode that is no single file name names no log, and the
 /// judge opens none.
