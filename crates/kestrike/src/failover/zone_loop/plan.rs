@@ -561,8 +561,8 @@ thread_local! {
     /// When `FRESH_FIRST` is false on a thread, the planner on that thread treats a census refusal of a `Need::Fresh`
     /// start as final for the tick and leaves every re-reservation eligible.
     pub(crate) static FRESH_FIRST: core::cell::Cell<bool> = const { core::cell::Cell::new(true) };
-    /// [`Stated::of`] adds one visit for each host view it reads, and [`keyed`] adds one for each statement it
-    /// compares with the wanted host or instance.
+    /// [`Stated::of`] counts two visits per host view, and [`keyed`] adds one for each statement it compares with
+    /// the wanted host or instance.
     pub(crate) static STATEMENT_VISITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
@@ -571,12 +571,13 @@ thread_local! {
 struct Stated {
     by_host: Vec<Peer>,
     by_instance: Vec<Peer>,
+    last: Vec<Peer>,
 }
 
 impl Stated {
     fn of(hosts: &[HostView]) -> Self {
         #[cfg(test)]
-        STATEMENT_VISITS.set(STATEMENT_VISITS.get() + hosts.len() as u64);
+        STATEMENT_VISITS.set(STATEMENT_VISITS.get() + 2 * hosts.len() as u64);
         let mut by_host = stated(hosts);
         by_host.sort_unstable_by_key(|peer| peer.host);
         let mut by_instance = by_host.clone();
@@ -584,11 +585,16 @@ impl Stated {
         Self {
             by_host,
             by_instance,
+            last: last_stated(hosts),
         }
     }
 
     fn rows(&self) -> &[Peer] {
         &self.by_host
+    }
+
+    fn last(&self) -> &[Peer] {
+        &self.last
     }
 
     /// [`misstated`](reconcile::misstated) over the plan's statements: a statement gives `host` another instance
@@ -2234,7 +2240,7 @@ impl<'a> Zone<'a> {
         }
         let (seq, event) = volume.latest(owner)?;
         let (view, peers, stated) = (self.view, &self.peers, &self.stated);
-        let shared = || reconcile::owner_shares_instance(volume, owner, peers, stated.rows());
+        let shared = || reconcile::owner_shares_instance(volume, owner, peers, stated.last());
         if let Some((_, instance)) = volume.deposed(owner) {
             let detach = Step::Detach { shard, host: owner };
             return match self.shows(records, instance)? {
@@ -2260,7 +2266,9 @@ impl<'a> Zone<'a> {
         let binds = event.instance.is_some() || listed().is_some_and(|row| free(row.instance));
         let own = event.instance.or_else(|| listed().map(|row| row.instance));
         let full = || !reconcile::mark_room(volume, owner, own, peers, listing);
-        let attached = || reconcile::standby_listed(volume, standby, own, peers, listing);
+        let rows = stated.rows();
+        let attached = || reconcile::standby_listed(volume, standby, own, peers, listing, rows);
+        let by_row = || reconcile::standby_listed(volume, standby, own, peers, listing, &[]);
         let disowned = || {
             let row = listed().filter(|_| event.instance.is_none());
             row.is_some_and(|row| stated.misstates(owner, row.instance))
@@ -2283,6 +2291,10 @@ impl<'a> Zone<'a> {
                 self.capped.push(Step::End { shard, host: owner });
                 None
             }
+            EventKind::Attach if deposes && !attached() && by_row() => {
+                self.mismatched.push(Step::End { shard, host: owner });
+                None
+            }
             EventKind::Attach if deposes && !attached() => None,
             EventKind::Attach if deposes && binds && disowned() => {
                 self.mismatched.push(Step::End { shard, host: owner });
@@ -2294,7 +2306,9 @@ impl<'a> Zone<'a> {
                 None
             }
             EventKind::Ended if volume.pinned(owner, seq).is_some() && shared() => {
-                self.refused.push(Step::Detach { shard, host: owner });
+                let detach = Step::Detach { shard, host: owner };
+                self.refused.push(detach);
+                self.unlisted.push(detach);
                 None
             }
             EventKind::Ended if volume.pinned(owner, seq).is_some() => {
@@ -2351,24 +2365,31 @@ impl<'a> Zone<'a> {
     /// an active volume whose record names another shard it returns none: `Reconciler::detachable`,
     /// `Reconciler::relisted` and `Reconciler::release_attach` refuse such a record `ForeignVolume`
     /// (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
-    fn unwinds(&self, records: &ShardRecords) -> Vec<Step> {
+    fn unwinds(&mut self, records: &ShardRecords) -> Vec<Step> {
         let record = &records.record;
         let volume = &records.active;
         let shard = record.shard;
         let peers = &self.peers;
-        let mut steps = Vec::new();
+        let (mut steps, mut held) = (Vec::new(), Vec::new());
         if foreign(volume, shard) {
             return steps;
         }
         let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         for host in hosts.into_iter().filter(|&host| reclaimable(record, host)) {
-            if let Some((_, instance)) = relist_ready(volume, host, peers, self.stated.rows()) {
+            let (stated, last) = (self.stated.rows(), self.stated.last());
+            if let Some((_, instance)) = relist_ready(volume, host, peers, stated, last) {
                 if self.shows(records, instance) == Some(true) {
                     steps.push(Step::Detach { shard, host });
                 }
                 continue;
             }
-            let Some((_, instance)) = detach_ready(volume, host, peers, self.stated.rows()) else {
+            let Some((_, instance)) = detach_ready(volume, host, peers, last) else {
+                let unstated = relist_ready(volume, host, peers, stated, &[])
+                    .or_else(|| detach_ready(volume, host, peers, &[]));
+                if unstated.is_some_and(|(_, instance)| self.shows(records, instance) == Some(true))
+                {
+                    held.push(Step::Detach { shard, host });
+                }
                 continue;
             };
             match self.shows(records, instance) {
@@ -2377,6 +2398,7 @@ impl<'a> Zone<'a> {
                 None => {}
             }
         }
+        self.refused.extend(held);
         steps
     }
 
@@ -2504,6 +2526,7 @@ impl<'a> Zone<'a> {
                 && !self.moving.holds(view.entry.host)
                 && era.is_some_and(|era| era >= MIN_ERA)
                 && !self.holds_device(view.entry.host, records)
+                && !self.disowned(view.entry.host)
                 && self.attachable(view, placed, extra(view.entry.host))
         };
         let owner = (self.hosts.get(&record.owner).copied()).filter(eligible);
@@ -3221,6 +3244,15 @@ fn fresh_need(plan: &ShardPlan) -> bool {
 pub(super) fn stated(hosts: &[HostView]) -> Vec<Peer> {
     let stated = |view: &HostView| {
         let instance = view.stated?;
+        let host = view.entry.host;
+        Some(Peer { host, instance })
+    };
+    hosts.iter().filter_map(stated).collect()
+}
+
+pub(super) fn last_stated(hosts: &[HostView]) -> Vec<Peer> {
+    let stated = |view: &HostView| {
+        let instance = view.last_stated?;
         let host = view.entry.host;
         Some(Peer { host, instance })
     };

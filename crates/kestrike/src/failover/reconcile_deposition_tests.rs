@@ -1949,6 +1949,57 @@ fn an_end_whose_standby_has_two_rows_that_differ_commits_nothing_in_either_order
     assert_eq!(commits(&store), written.map(|commits| commits + 1));
 }
 
+/// BIND-STATED at the fenced end's proof of the standby. The standby's entry binds no instance, its row names an
+/// instance that an ended entry of D binds, and the listing shows that instance beside the owner's. Under no
+/// report, and under the standby's report of its row's instance, the row proves the standby attached and the
+/// end commits. Under the standby's report of another instance the row proves nothing: the end refuses
+/// `RowMismatch` with no write, while a listing that shows the stated instance proves the standby attached. An
+/// end that asks the row alone commits under the contradicting report and ends the owner's entry.
+#[test]
+fn a_fenced_end_takes_no_standby_row_that_the_standby_s_own_report_contradicts() {
+    use crate::failover::reconcile::standby_listed;
+    let owner = shard_record().owner;
+    let (own, stated, named) = (
+        instance_of(owner),
+        instance_of(c_host()),
+        instance_of(d_host()),
+    );
+    let planted = || {
+        let (store, steps, read) = first_witness();
+        rewrite_volume(&store, |volume| {
+            let seq = volume.live(c_host()).unwrap();
+            let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = None;
+            volume.push(EventKind::Ended, d_host(), ERA).unwrap();
+            volume.events.last_mut().unwrap().instance = Some(named);
+        });
+        (store, steps, read)
+    };
+    let gate = StandbyGate::qualified();
+    let rows = [row(owner, own), row(c_host(), named)];
+    let listing = rows_of(&[own, named]);
+    let ended = |report: &[Peer]| {
+        let (store, mut steps, read) = planted();
+        let (before, written) = (volume_now(&store), commits(&store));
+        let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &listing, report);
+        let unwritten = commits(&store) == written && volume_now(&store) == before;
+        (ended, unwritten)
+    };
+    assert_eq!(ended(&[]), (Ok(()), false));
+    assert_eq!(ended(&[row(c_host(), named)]), (Ok(()), false));
+    let contradicting = [row(c_host(), stated)];
+    let mismatch = Err(ReconcileError::RowMismatch);
+    assert_eq!(ended(&contradicting), (mismatch, true));
+
+    let held = volume_now(&planted().0);
+    let proves = |listing: &[String], report: &[Peer]| {
+        standby_listed(&held, c_host(), Some(own), &rows, listing, report)
+    };
+    assert!(proves(&listing, &[]));
+    assert!(!proves(&listing, &contradicting));
+    assert!(proves(&rows_of(&[own, stated]), &contradicting));
+}
+
 #[test]
 fn a_retry_over_the_owner_s_ended_entry_writes_the_shard_record_back_under_any_listing() {
     use crate::failover::reconcile::UNREAD;
@@ -2050,7 +2101,7 @@ fn a_removed_gone_entry_s_relisted_instance_takes_no_detach_witness_and_retires_
     let mut steps = steps(&store);
     let active = shard_now(&store).active;
     let relisted = |steps: &mut Steps| {
-        let found = steps.relisted(&shard_now(&store), active, b_host(), &[], &[]);
+        let found = steps.relisted(&shard_now(&store), active, b_host(), &[], &[], &[]);
         found.map(|witness| witness.instance())
     };
     assert_eq!(relisted(&mut steps), Ok(b), "the retained gone entry");

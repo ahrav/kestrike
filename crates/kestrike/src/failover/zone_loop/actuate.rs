@@ -226,7 +226,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Unlisted, check};
 use crate::failover::loss::{Health, Phase, Provider, Request};
 use crate::failover::reconcile::{
-    Binding, ReconcileError, StandbyGate, belongs, bindings_hold, foreign, nameable, reservable,
+    Binding, ReconcileError, StandbyGate, belongs, bindings_hold, contradicted_rows, foreign,
+    misstated, nameable, reservable,
 };
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -963,6 +964,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.keep_rejections(view);
         self.keep_stages(&tick);
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
+        let mut late: Vec<Step> = Vec::new();
         let listed = (&self.volumes, self.ticks, &self.rejected, &self.owed);
         let due: BTreeSet<Shard> = (view.shards.iter())
             .filter(|held| records(view, held.shard).is_some_and(|held| self.hold_due(held)))
@@ -1006,11 +1008,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     // An overdue `Step::Replace` runs even when `budget.writes` and `budget.calls` are both zero
                     // so it can raise the `Fence` alarm. If the survey shows an instance that the fence's witness
                     // binds, `Step::Replace` writes the barrier at zero budget cost.
-                    let overdue = (records(view, shard)).is_some_and(|held| {
-                        self.fence_overdue(&tick, shard, held)
-                            || self.fence_sighted(&tick, shard, held).is_some()
-                            || self.stage_past(&tick, shard, held)
-                    });
+                    let overdue = (records(view, shard))
+                        .is_some_and(|held| self.fence_sighted(&tick, shard, held).is_some())
+                        || self.loss_overdue(&tick, shard);
                     exhausted && !self.free(view, shard) && !overdue
                 }
                 _ if writes(&step) => budget.writes == 0,
@@ -1046,6 +1046,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Step::Replace { .. } => self.stage_bound(&tick, shard, verdict),
                 _ => verdict,
             };
+            let mismatched = verdict == Verdict::Alarm(Reason::RowMismatch);
+            if matches!(step, Step::Replace { .. }) && mismatched && self.loss_overdue(&tick, shard)
+            {
+                late.push(step);
+            }
             self.count(step, verdict, reply, reclaim);
             if matches!(step, Step::Replace { .. }) && budget.calls < calls {
                 self.called.insert(shard, now_us);
@@ -1123,6 +1128,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let held = self.held_ends(&tick, &survey.plan().nominated);
         overdue.extend(held.into_iter().filter(|&step| !ended(step)));
+        overdue.extend(late);
         for step in overdue {
             let verdict = Verdict::Alarm(Reason::Fence);
             self.count(step, verdict, None, None);
@@ -1175,7 +1181,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             || refused_listing(view, shard)
             || retiring_row(view, shard)
             || records(view, shard).is_some_and(disowned)
+            || records(view, shard).is_some_and(|held| contradicted(view, held))
             || records(view, shard).is_some_and(closed_by_takeover)
+    }
+
+    fn loss_overdue(&self, tick: &Tick<'_>, shard: Shard) -> bool {
+        records(tick.view, shard).is_some_and(|held| {
+            self.fence_overdue(tick, shard, held) || self.stage_past(tick, shard, held)
+        })
     }
 
     /// Whether `step` keeps one call of the tick from the `Attach` and `Detach` steps. Only a ranked `Replace` step
@@ -2079,6 +2092,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(seq) => seq,
             Err(refused) => return (refused.verdict(), None),
         };
+        if misstated(&stated(&view.hosts), host, instance) {
+            self.telemetry.events.failed(ReconcileError::RowMismatch);
+            return (Verdict::Alarm(Reason::RowMismatch), None);
+        }
         let listed = effects.attachments(&volume);
         if let Ok(ids) = &listed {
             self.saw(fresh, volume, ids);
@@ -2193,4 +2210,20 @@ fn disowned(held: &ShardRecords) -> bool {
     let spare = (held.spare.as_ref()).filter(|spare| spare.volume == made);
     let unowned = spare.is_some_and(|spare| belongs(spare, shard).is_err());
     named && (unowned || nameable(&held.active, shard).is_err())
+}
+
+fn contradicted(view: &ZoneView, held: &ShardRecords) -> bool {
+    let Some(Phase::Created(made)) = pending(held).map(|receipt| receipt.phase) else {
+        return false;
+    };
+    if !held.record.spare.is_some_and(|(spare, _)| spare == made) {
+        return false;
+    }
+    let (peers, stated) = (view.directory.peers(), stated(&view.hosts));
+    let (_, refused) = contradicted_rows(&held.active, &peers, &stated);
+    let listing = view.listing(held.record.active);
+    let listed = |instance: InstanceId| {
+        listing.is_some_and(|ids| ids.iter().any(|id| id == instance.as_str()))
+    };
+    (refused.iter()).any(|&(instance, marked)| marked || listed(instance))
 }

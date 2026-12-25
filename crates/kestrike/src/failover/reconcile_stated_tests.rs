@@ -433,7 +433,14 @@ fn a_host_that_states_another_instance_than_its_row_holds_no_relisted_instance_t
     let rows = [peer(OWNER, own)];
     let witness = |stated: &[Peer]| {
         reconciler(&store)
-            .relisted(&shard_held(&store), active, host(earlier), &rows, stated)
+            .relisted(
+                &shard_held(&store),
+                active,
+                host(earlier),
+                &rows,
+                stated,
+                stated,
+            )
             .map(|relisted| (relisted.seq(), relisted.instance()))
     };
     let held_by_row = Err(ReconcileError::Conflict);
@@ -479,7 +486,14 @@ fn a_live_host_s_statement_of_an_entry_s_instance_holds_its_detach_whatever_the_
     let free = Ok((seq, own));
     let relisted = |rows: &[Peer], stated: &[Peer]| {
         reconciler(&store)
-            .relisted(&shard_held(&store), active, host(earlier), rows, stated)
+            .relisted(
+                &shard_held(&store),
+                active,
+                host(earlier),
+                rows,
+                stated,
+                stated,
+            )
             .map(|witness| (witness.seq(), witness.instance()))
     };
     assert_eq!(relisted(&exchanged, &[]), held_back);

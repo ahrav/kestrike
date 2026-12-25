@@ -13883,7 +13883,7 @@ fn a_gone_entry_yields_a_relisted_witness_only_while_no_live_or_ended_entry_bind
     let witness = |held: VolumeRecord| {
         let store = seeded_with(held);
         reconciler(&store)
-            .relisted(&shard_held(&store), active, host(SPARE), &[], &[])
+            .relisted(&shard_held(&store), active, host(SPARE), &[], &[], &[])
             .map(|w| (w.seq(), w.instance()))
     };
     let gone = with(EventKind::Gone, None);
@@ -13905,7 +13905,7 @@ fn a_gone_entry_yields_a_relisted_witness_only_while_no_live_or_ended_entry_bind
     let store = seeded_with(base.clone());
     assert_eq!(
         reconciler(&store)
-            .relisted(&shard_held(&store), active, host(SPARE + 9), &[], &[])
+            .relisted(&shard_held(&store), active, host(SPARE + 9), &[], &[], &[])
             .map(drop),
         Err(ReconcileError::Conflict),
         "no entry"
@@ -14848,7 +14848,8 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
         name_the_active_volume(&gone, named);
         let before = written(&gone);
         let relisted =
-            (reconciler(&gone).relisted(&shard_held(&gone), active, third, &[], &[])).map(drop);
+            (reconciler(&gone).relisted(&shard_held(&gone), active, third, &[], &[], &[]))
+                .map(drop);
         let expected = match passes {
             true => Ok(()),
             false => foreign,

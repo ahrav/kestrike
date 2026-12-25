@@ -260,6 +260,7 @@ impl Scene {
                 held_us: 0,
                 gap_us: None,
                 stated: None,
+                last_stated: None,
             })
             .collect();
         let shards = (self.shards.iter())
@@ -10324,6 +10325,7 @@ fn statement_visits(hosts: u64, shards: u32) -> u64 {
     let view = observation.zone.as_mut().ok().unwrap();
     for host in &mut view.hosts {
         host.stated = Some(host.entry.instance);
+        host.last_stated = host.stated;
     }
     STATEMENT_VISITS.set(0);
     let plan = plan_with(&observation, &bounds_with(|_| {}));

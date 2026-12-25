@@ -399,3 +399,72 @@ fn a_lost_attach_host_ends_no_attempt_on_a_tick_that_reads_the_active_volume_hea
         assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
     }
 }
+
+/// BIND-STATED at the replacement's attaching host, the choice. The plan gives the replacement to the shard's
+/// owner while that host qualifies. Where the owner's fresh report states another instance than its row, the
+/// plan gives it to another host. A plan that asks no statement there records the owner's attach under the
+/// contradicting report.
+#[test]
+fn a_replacement_s_attach_is_recorded_on_no_host_whose_report_contradicts_its_row() {
+    let on_owner = |contradicted: bool| {
+        let (mut cell, lost) = lost_zone();
+        if contradicted {
+            (cell.fixture.stated).insert(lost.owner.get(), instance(99));
+        }
+        let made = recorded(&mut cell);
+        record_of(&cell, made).events[0].host == lost.owner
+    };
+    assert_eq!([false, true].map(on_owner), [true, false]);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    Request,
+    Flip,
+}
+
+/// BIND-STATED at the replacement's attaching host, the step. The attaching host's report comes to contradict
+/// its row behind its recorded attach event, or behind the spare's naming. Each tick reads `Alarm(RowMismatch)`
+/// on the `Replace` step: the first form sends no attach request and names no spare, and the second sends no
+/// detach, flips nothing and holds the loss fence with its clock. Once the report states the row's instance the
+/// shard flips. A step that takes the attaching host by its row alone sends the request in the first form and
+/// flips in the second.
+#[test]
+fn a_recorded_attaching_host_whose_report_contradicts_its_row_takes_no_request_and_no_flip() {
+    for form in [Refused::Request, Refused::Flip] {
+        let (mut cell, lost) = lost_zone();
+        let made = match form {
+            Refused::Request => recorded(&mut cell),
+            Refused::Flip => named(&mut cell),
+        };
+        let attacher = record_of(&cell, made).events[0].host;
+        (cell.fixture.stated).insert(attacher.get(), instance(99));
+        let (requests, detaches) = (attach_requests(&cell, made), detach_count(&cell));
+        for _ in 0..30 {
+            let (_, outcomes) = cell.tick();
+            let step = replace_of(&outcomes, 1).map(|step| step.verdict);
+            assert_eq!(step, Some(Verdict::Alarm(Reason::RowMismatch)), "{form:?}");
+        }
+        assert_eq!(attach_requests(&cell, made), requests, "{form:?}");
+        assert_eq!(detach_count(&cell), detaches, "{form:?}");
+        assert!(!flipped(&cell, &lost), "{form:?}");
+        let fenced = cell.zone.fence_from(shard(1)).is_some();
+        assert_eq!(fenced, form == Refused::Flip, "{form:?}");
+        if form == Refused::Request {
+            assert_eq!(cell.shard(1).spare, None);
+        }
+        (cell.fixture.stated).insert(attacher.get(), instance(attacher.get()));
+        cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+        assert!(flipped(&cell, &lost), "{form:?}");
+        assert_eq!(cell.shard(1).owner, attacher, "{form:?}");
+    }
+}
+
+/// The detach requests the loop's world received.
+fn detach_count(cell: &Cell) -> usize {
+    let events = cell.fixture.world.events();
+    let detach = |event: &&super::super::world::Event| {
+        matches!(event, super::super::world::Event::Detach(..))
+    };
+    events.iter().filter(detach).count()
+}

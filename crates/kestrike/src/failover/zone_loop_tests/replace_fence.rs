@@ -3315,7 +3315,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
     let mut clean = tick(BTreeMap::new());
     let waited = cell
         .zone
-        .fence(&mut clean, &witness, &mut cell.fixture.world);
+        .fence(&mut clean, &witness, false, &mut cell.fixture.world);
     let settling = Verdict::Wait(Reason::Settling);
     assert!(
         matches!(waited, Read::Stop(verdict) if verdict == settling),
@@ -3324,7 +3324,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
     let mut sighted = tick(BTreeMap::from([(lost.active, vec![owner])]));
     let listed = cell
         .zone
-        .fence(&mut sighted, &witness, &mut cell.fixture.world);
+        .fence(&mut sighted, &witness, false, &mut cell.fixture.world);
     assert!(
         matches!(&listed, Read::Listed { due, overdue: false, idle: Reason::Settling } if due.is_empty()),
         "{listed:?}"

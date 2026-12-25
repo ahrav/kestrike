@@ -65,7 +65,7 @@ use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::directory::{
-    Directory, HostEntry, ReconcilerProjection, ShardEntry, SuccessionRefusal,
+    Directory, DirectoryState, HostEntry, ReconcilerProjection, ShardEntry, SuccessionRefusal,
 };
 use crate::failover::zone_loop::evidence::{
     HostEvidence, HostRule, LISTING_GAP_TICKS, ListedVolumeState, ViewRun, VolumeCondition,
@@ -128,6 +128,7 @@ pub struct HostView {
     pub held_us: u64,
     pub gap_us: Option<u64>,
     pub stated: Option<InstanceId>,
+    pub last_stated: Option<InstanceId>,
 }
 
 #[derive(Debug, Clone)]
@@ -785,6 +786,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 held_us: silence.silent_us,
                 gap_us: self.reports.gap_us(host),
                 stated: (self.reports).stated(host, now_us, self.bounds.fresh_us()),
+                last_stated: (self.reports.last_stated(host))
+                    .filter(|_| entry.state != DirectoryState::Retired),
             }
         };
         directory.zone_hosts().map(view).collect()

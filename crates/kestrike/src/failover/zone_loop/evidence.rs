@@ -512,6 +512,13 @@ impl ReportMemory {
         stands.then_some(carried.instance)
     }
 
+    pub(crate) fn last_stated(&self, host: Host) -> Option<InstanceId> {
+        match &self.hosts.get(&host)?.latest {
+            Some(held) => held.host.instance,
+            None => self.carried.get(&host).map(|carried| carried.instance),
+        }
+    }
+
     /// WAITS-SEEN: stamps `now_us` for the shard and volume of each wait entry `report` holds.
     fn keep_waits(waits: &mut Vec<(Shard, VolumeId, u64)>, report: &HostReport, now_us: u64) {
         let named = |entry: &&VolumeEntry| self::waits(entry) && entry.named == Some(true);

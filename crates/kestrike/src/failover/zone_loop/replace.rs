@@ -222,7 +222,7 @@ use crate::failover::loss::{
 };
 use crate::failover::reconcile::{
     DisplacedListing, Displacement, Fence, Flip, Listing, ReconcileError, Retired, StandbyGate,
-    Unflipped, Unwitnessed, unused,
+    Unflipped, Unwitnessed, misstated, unused,
 };
 use crate::failover::records::{
     EventKind, Host, Layout, LayoutRefusal, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
@@ -613,11 +613,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Alarm(Reason::Spare), None);
         }
         let named = record.spare == Some((volume, attacher));
+        let disowned = misstated(&stated(&tick.view.hosts), attacher, instance);
+        if disowned && !named {
+            self.telemetry.events.failed(ReconcileError::RowMismatch);
+            let alarm = Verdict::Alarm(Reason::RowMismatch);
+            return (
+                self.ahead_of_fence(gate, tick, (shard, records), alarm),
+                None,
+            );
+        }
         let rows = tick.view.volumes.as_ref().ok();
         let row = rows.and_then(|rows| rows.iter().find(|row| row.volume == volume));
         let surveyed = row.map(|row| check(&row.attachments, &instance, []));
         let landed = matches!(surveyed, Some(Ok(())));
         let checked = match surveyed {
+            _ if disowned => Ok(()),
             Some(Err(mismatch)) if mismatch.retires() => Err(mismatch),
             _ => match effects.attachments(&volume) {
                 Ok(listed) => {
@@ -1368,19 +1378,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let peers = tick.view.directory.peers();
         let stated = stated(&tick.view.hosts);
+        let row = tick
+            .view
+            .directory
+            .host(spare.1)
+            .map(|entry| entry.instance);
+        let disowned = row.is_some_and(|row| misstated(&stated, spare.1, row));
         let witnessed = (self.reconciler).witness(gate, shard, target, spare, &peers, &stated);
         let mut witness = match witnessed {
             Ok(witness) if witness.volume() == displaced => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
-            Err(Unwitnessed::Refused(ReconcileError::RowMismatch)) => {
-                self.telemetry.events.failed(ReconcileError::RowMismatch);
-                let alarm = Verdict::Alarm(Reason::RowMismatch);
-                let verdict = match records(tick.view, shard) {
-                    Some(held) => self.barred(gate, tick, (shard, held), alarm),
-                    None => alarm,
-                };
-                return (verdict, None);
-            }
             Err(Unwitnessed::Stale { active }) => {
                 // The witness's own shard read names another active volume: a flip displaced this one.
                 if active != displaced {
@@ -1400,7 +1407,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Err(verdict) => return (verdict, None),
             };
         }
-        let (first, second, timing) = match self.fence(tick, &witness, effects) {
+        let (first, second, timing) = match self.fence(tick, &witness, disowned, effects) {
             Fenced::Stop(verdict) => return (verdict, None),
             Fenced::Mixed => {
                 // SHARD-BARRIER: the listing shows a bound instance, so a flip parked over the earlier shard version
@@ -1410,6 +1417,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     return (verdict, None);
                 }
                 return (Verdict::Alarm(Reason::Foreign), None);
+            }
+            Fenced::Contradicted { sighted } => {
+                let overdue = self.fence_past(tick, shard);
+                if sighted && let Err(verdict) = self.bar(gate, tick, &witness, overdue, None) {
+                    return (verdict, None);
+                }
+                self.telemetry.events.failed(ReconcileError::RowMismatch);
+                return (Verdict::Alarm(Reason::RowMismatch), None);
             }
             Fenced::Settled {
                 first,

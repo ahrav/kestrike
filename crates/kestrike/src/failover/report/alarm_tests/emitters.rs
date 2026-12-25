@@ -838,6 +838,7 @@ mod survey {
             held_us: 0,
             gap_us: None,
             stated: None,
+            last_stated: None,
         }
     }
 

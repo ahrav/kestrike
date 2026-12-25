@@ -615,3 +615,100 @@ fn a_reserved_host_whose_first_report_contradicts_its_row_reads_row_mismatch_on_
     cell.run_until(80, |cell| cell.shard(1).standby.is_some());
     assert_eq!(cell.shard(1).standby, Some(candidate));
 }
+
+/// The scene of the `Alone` form above: the owner's entry binds no instance, its row names a stray instance and
+/// its report states the instance that the listing shows and that the gone entry of `earlier` binds.
+fn stated_alone() -> (Cell, Host, Host, InstanceId, InstanceId) {
+    let mut cell = Cell::new(6, 1);
+    let owner = cell.shard(1).owner;
+    let own = instance(owner.get());
+    let stray = run_stray(&mut cell);
+    let earlier = (1..=6).map(host).find(|host| *host != owner).unwrap();
+    rebind(&cell, owner, None);
+    plant_volume(&cell, 1, |held| {
+        let seq = held.push(EventKind::Attach, earlier, ERA).unwrap();
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        let entry = entry.unwrap();
+        (entry.kind, entry.instance) = (EventKind::Gone, Some(own));
+    });
+    name(&mut cell, owner, stray);
+    cell.fixture.stated.insert(owner.get(), own);
+    (cell, owner, earlier, own, stray)
+}
+
+/// DETACH-RELISTED behind the fresh window. The owner states the listed instance once and its reports then
+/// stop. Its statement leaves the survey's fresh statements after the window, and the loop still sends no detach
+/// of the instance over sixty ticks: each tick names the held `Detach` of the gone entry's host with
+/// `Alarm(Binding)`. The hold ends with the owner's next report that states another instance, and with the
+/// owner's retirement in the directory; the detach goes out behind each. A loop whose hold reads the fresh
+/// statements alone detaches the owner's attachment four ticks after its last report.
+#[test]
+fn a_host_s_last_statement_holds_a_detach_behind_its_fresh_window_until_another_or_its_retirement()
+{
+    let held_through_silence = || {
+        let (mut cell, owner, earlier, own, stray) = stated_alone();
+        for _ in 0..3 {
+            cell.tick();
+        }
+        cell.silent.push(owner.get());
+        let detach = Step::Detach {
+            shard: shard(1),
+            host: earlier,
+        };
+        for _ in 0..60 {
+            let (survey, outcomes) = cell.tick();
+            assert_eq!(survey.plan().refused, [detach]);
+            let lines = outcomes.iter().filter(|outcome| outcome.step == detach);
+            let read: Vec<Verdict> = lines.map(|outcome| outcome.verdict).collect();
+            assert_eq!(read, [Verdict::Alarm(Reason::Binding)]);
+        }
+        assert_eq!(stated_by(&cell.survey(), owner), None);
+        assert!(!detaches(&cell).contains(&own));
+        (cell, owner, own, stray)
+    };
+    let (mut cell, owner, own, stray) = held_through_silence();
+    cell.silent.clear();
+    cell.fixture.stated.insert(owner.get(), stray);
+    cell.run_until(40, |cell| detaches(cell).contains(&own));
+    assert!(detaches(&cell).contains(&own), "another statement");
+
+    let (mut cell, owner, own, _) = held_through_silence();
+    let retired = crate::failover::zone_loop::directory::DirectoryState::Retired;
+    cell.list(owner, retired);
+    cell.run_until(40, |cell| detaches(cell).contains(&own));
+    assert!(detaches(&cell).contains(&own), "the retirement");
+}
+
+/// BIND-STATED at the standby's attach request. A slot's host has its attach entry, bound to its row's instance,
+/// and no attach request yet when its report comes to state another instance. Each tick reads
+/// `Alarm(RowMismatch)` on the host's `Attach` step and sends no attach request for the row's instance. Once the
+/// report states the row's instance, the request goes out and the shard names the host. A step that takes the
+/// bound row with no statement sends the request under the contradicting report.
+#[test]
+fn a_recorded_standby_whose_report_contradicts_its_row_takes_no_attach_request() {
+    let mut cell = Cell::new(6, 1);
+    let recorded = |cell: &Cell| {
+        let host = slot(cell, 1).map(|slot| slot.host);
+        host.filter(|&host| cell.volume(1).live(host).is_some())
+    };
+    cell.run_until(40, |cell| recorded(cell).is_some());
+    let candidate = recorded(&cell).expect("a recorded slot host");
+    let own = instance(candidate.get());
+    let requested = |cell: &Cell| cell.attach_calls().iter().any(|(_, at)| *at == own);
+    assert!(!requested(&cell));
+    let stray = run_stray(&mut cell);
+    cell.fixture.stated.insert(candidate.get(), stray);
+    for _ in 0..10 {
+        let (_, outcomes) = cell.tick();
+        let attach = |outcome: &&Outcome| matches!(outcome.step, Step::Attach { host, .. } if host == candidate);
+        let read: Vec<Verdict> = (outcomes.iter().filter(attach))
+            .map(|outcome| outcome.verdict)
+            .collect();
+        assert_eq!(read, STATED);
+    }
+    assert!(!requested(&cell));
+    cell.fixture.stated.insert(candidate.get(), own);
+    cell.run_until(80, |cell| cell.shard(1).standby.is_some());
+    assert!(requested(&cell));
+    assert_eq!(cell.shard(1).standby, Some(candidate));
+}

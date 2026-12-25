@@ -88,6 +88,7 @@ fn host_view(number: u64, verdict: HostEvidence, report: Option<HostReport>) -> 
         held_us: 0,
         gap_us: None,
         stated: None,
+        last_stated: None,
     }
 }
 
