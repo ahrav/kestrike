@@ -473,7 +473,7 @@ fn replayed(row: &Object, watch: Watch) -> Replayed {
     unstartable("list");
     unstartable("select");
     let watchdog = watchdog_of(row);
-    let marked = |text: &str| state.marked(text).replace("<sha256>", &digest);
+    let marked = |text: &str| fixture::published(&state.marked(text).replace("<sha256>", &digest));
     let steps = array(row.get("done")).len();
     let mut attempted = None;
     let mut seconds = None;

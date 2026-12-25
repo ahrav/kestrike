@@ -137,6 +137,7 @@ pub(crate) mod catalog;
 pub(crate) mod cycles;
 pub(crate) mod degraded;
 pub(crate) mod draws;
+pub(crate) mod ended;
 pub(crate) mod faults;
 pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
@@ -160,6 +161,8 @@ mod alarm_tests;
 mod degraded_tests;
 #[cfg(test)]
 mod driven;
+#[cfg(test)]
+mod ended_tests;
 #[cfg(test)]
 mod fallback_tests;
 #[cfg(test)]
@@ -209,8 +212,11 @@ const WAIT_ROUNDS: u32 = 8_000;
 const FIRST_KEY_EPOCH: u64 = 16;
 const FIRST_HOST_ID: u8 = 0x40;
 pub(crate) const SHARE_BYTES: u64 = 1 << 22;
-/// The host share of [`Config::limited`], under which a takeover's recovery load meets its limiter.
-pub(crate) const LIMITED_SHARE_BYTES: u64 = 40_960;
+pub(crate) const BOOT_READ_BYTES: u64 = 4 * crate::storage::IO_UNIT as u64;
+pub(crate) const TAKEOVER_READ_BYTES: u64 =
+    BOOT_READ_BYTES + 2 * super::SUFFIX_STEP * crate::storage::IO_UNIT as u64;
+/// [`Config::limited`] sets the host share to half the combined read bytes of two takeovers and one boot.
+pub(crate) const LIMITED_SHARE_BYTES: u64 = (2 * TAKEOVER_READ_BYTES + BOOT_READ_BYTES) / 2;
 const SHARE_INTERVAL_US: u64 = 10 * ROUND_US;
 /// The tenure slots each host holds beyond its seeded roles when reconcilers run, for loads of shards it was
 /// designated for during the run.
@@ -1528,7 +1534,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail";
+    b"fleet-v113-an-end-of-a-paired-attach-waits-for-the-owner-s-service-and-a-standby-takes-over-at-the-mark-with-no-attempt-of-its-own";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -2277,7 +2283,7 @@ pub(crate) struct Recording {
     pub(crate) tape: Vec<u8>,
 }
 
-/// A wait that spent its turn budget with its condition still false.
+/// A wait or a pre-loss sweep that spent its budget with its condition still false.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stall {
     pub(crate) identity: String,
@@ -3032,6 +3038,7 @@ struct Cell {
     /// `host::recover` and `host::stand_by` marked it for the sequences the process ran ([`Cell::marked`]). A host
     /// whose process ran no sequence holds none.
     recovery: std::cell::RefCell<Vec<(Host, crate::failover::report::RecoveryStatus)>>,
+    unheld: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
 }
 
 /// How a scenario seeds one shard: with or without its named standby, and with a third attached host.
@@ -3262,6 +3269,7 @@ impl Cell {
             held: Vec::new(),
             attempts: Vec::new(),
             recovery: std::cell::RefCell::default(),
+            unheld: std::cell::RefCell::default(),
         }
     }
 
@@ -3338,6 +3346,18 @@ impl Cell {
         let mut recovery = self.recovery.borrow_mut();
         recovery.retain(|(of, _)| *of != host);
         recovery.push((host, status));
+    }
+
+    fn keep_unheld(&self, host: Host, status: Option<crate::host::link::Status>) {
+        let mut unheld = self.unheld.borrow_mut();
+        unheld.retain(|(of, _)| *of != host);
+        unheld.extend(status.map(|status| (host, status)));
+    }
+
+    fn take_unheld(&self, host: Host) -> Option<crate::host::link::Status> {
+        let mut unheld = self.unheld.borrow_mut();
+        let at = unheld.iter().position(|(of, _)| *of == host)?;
+        Some(unheld.swap_remove(at).1)
     }
 
     /// Accounts a refused restart, takeover or fresh activation that holds the shard: the check joins the cell's
@@ -3705,6 +3725,13 @@ pub(super) struct Flight {
     get: GetRecord,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Got {
+    served: bool,
+    missing: bool,
+    whole: bool,
+}
+
 impl Flight {
     fn whole(&self) -> bool {
         self.get.bytes == content(self.get.n, first(self.get.n))
@@ -3818,7 +3845,7 @@ where
         planted,
     } = short;
     let deposed = serving.deposed();
-    let fenced = deposed && serving.scripts_conflict;
+    let fenced = serving.fenced(deposed);
     let shard = serving.shard;
     let Serving {
         owner,
@@ -4112,6 +4139,7 @@ struct Fleet<'c> {
     drops: Vec<Dropped>,
     attempts: Vec<Attempt>,
     refuse_sweep: Option<u8>,
+    sweep_waits: Vec<(u8, u64)>,
     /// For this cell and object, the fleet ends the owner's entry ([`Fleet::end_owner_entry`]) and refuses the sweep
     /// GET.
     fence_sweep: Option<(usize, u8)>,
@@ -4135,6 +4163,8 @@ struct Fleet<'c> {
     /// reaches the wait; the agent sends one a window while the records name its target. An entry whose host is
     /// paused stays and holds no run open until the host resumes (`Fleet::retaking`).
     retakes: std::collections::BTreeMap<usize, usize>,
+    former_ends: bool,
+    retires_down: Option<u64>,
     /// The round `Fleet::retake` last recorded each cell's wait. `Fleet::unsent` reads it for the cells of
     /// [`Fleet::retakes`] alone.
     retaken: std::collections::BTreeMap<usize, u64>,
@@ -4406,10 +4436,13 @@ impl<'c> Fleet<'c> {
             drops: Vec::new(),
             attempts: Vec::new(),
             refuse_sweep: None,
+            sweep_waits: Vec::new(),
             fence_sweep: None,
             clock_clear: None,
             refused: std::collections::BTreeMap::new(),
             retakes: std::collections::BTreeMap::new(),
+            former_ends: false,
+            retires_down: None,
             retaken: std::collections::BTreeMap::new(),
             witnessed: std::collections::BTreeMap::new(),
             rerun_first: false,
@@ -4466,7 +4499,7 @@ impl<'c> Fleet<'c> {
             fleet.planted = true;
         }
         let grounds: Vec<Grounds> = (schedule.iter())
-            .map(|&(at, _)| Grounds::over(storage_shared(1, fleet.share(at))))
+            .map(|&(at, _)| Grounds::shared(fleet.share(at)))
             .collect();
         let pools: Vec<Pools<'_>> = grounds.iter().map(Pools::new).collect();
         let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
@@ -4560,7 +4593,7 @@ impl<'c> Fleet<'c> {
         bounds::tenures(planned).map_err(Stopped::Shape)?;
         members.extend(returns);
         let grounds: Vec<Grounds> = (members.iter())
-            .map(|&member| Grounds::over(storage_shared(1, fleet.share_on(member))))
+            .map(|&member| Grounds::shared(fleet.share_on(member)))
             .collect();
         let pools: Vec<Pools<'_>> = grounds.iter().map(Pools::new).collect();
         let mut slots = Slots {
@@ -5024,6 +5057,7 @@ impl<'c> Fleet<'c> {
         if self.config.scenario.serving() {
             self.serving_round(live);
         }
+        self.ended_round(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
             if let Some(serving) = serving
@@ -5070,25 +5104,38 @@ impl<'c> Fleet<'c> {
         if recovered {
             self.window = false;
         }
-        for mut flight in std::mem::take(&mut self.flights) {
-            let sent_to = flight.get.tenure;
-            let serving = live[flight.at].as_mut().filter(|s| s.tenure == sent_to);
-            if let (None, Some(serving)) = (flight.get.ended, serving) {
-                serving.observe(&mut self.cells[flight.at].world, &mut flight.get);
-            }
+        for flight in std::mem::take(&mut self.flights) {
+            let Some(flight) = self.land_ended(live, flight) else {
+                continue;
+            };
             let served_by = live[flight.at].as_ref().map(|serving| serving.tenure);
-            match flight.get.ended {
-                Some(ended) => self.land(flight, ended),
-                None if served_by == Some(sent_to) => self.flights.push(flight),
-                None => self.interrupt(flight),
+            match served_by == Some(flight.get.tenure) {
+                true => self.flights.push(flight),
+                false => self.interrupt(flight),
             }
         }
     }
 
+    fn land_ended(&mut self, live: &mut Live<'_>, mut flight: Flight) -> Option<Flight> {
+        let sent_to = flight.get.tenure;
+        let serving = live[flight.at].as_mut().filter(|s| s.tenure == sent_to);
+        if let (None, Some(serving)) = (flight.get.ended, serving) {
+            serving.observe(&mut self.cells[flight.at].world, &mut flight.get);
+        }
+        let Some(ended) = flight.get.ended else {
+            return Some(flight);
+        };
+        self.land(flight, ended);
+        None
+    }
+
     fn land(&mut self, flight: Flight, ended: GetEnd) {
         let whole = flight.whole();
-        let exact = ended.outcome == Fetched::Complete && whole;
-        let missing = ended.outcome == Fetched::Missing;
+        let got = Got {
+            served: ended.outcome == Fetched::Complete && whole,
+            missing: ended.outcome == Fetched::Missing,
+            whole,
+        };
         let Flight {
             at,
             purpose,
@@ -5099,7 +5146,7 @@ impl<'c> Fleet<'c> {
         if whole {
             self.admit(at, get.tenure, oracles::Admitted::Hit, pages);
         }
-        self.settle(at, (purpose, loss), (exact, missing, whole));
+        self.settle(at, (purpose, loss), got);
     }
 
     /// Fails, with an I/O error, every command the device of a cell under a window of device errors holds and has not
@@ -5120,7 +5167,7 @@ impl<'c> Fleet<'c> {
             let Some(serving) = serving else {
                 continue;
             };
-            if serving.deposed() && serving.scripts_conflict {
+            if serving.fenced(serving.deposed()) {
                 continue;
             }
             let ready = serving.control.ready(Stage::Execute);
@@ -5260,17 +5307,22 @@ impl<'c> Fleet<'c> {
         })
     }
 
-    fn settle(
-        &mut self,
-        at: usize,
-        (purpose, loss): (Purpose, Option<usize>),
-        (served, missing, whole): (bool, bool, bool),
-    ) {
+    fn settle(&mut self, at: usize, (purpose, loss): (Purpose, Option<usize>), got: Got) {
+        let Got {
+            served,
+            missing,
+            whole,
+        } = got;
+        assert!(
+            whole || !served,
+            "a served GET surfaced its object's whole bytes"
+        );
+        assert!(!(missing && whole), "a missed GET surfaced no byte");
         match purpose {
             Purpose::Sweep => {
                 self.swept += u32::from(served);
                 self.swept_missing += u32::from(missing);
-                self.swept_whole += u32::from(served || whole);
+                self.swept_whole += u32::from(whole);
             }
             Purpose::Degraded => self.served(at, (served, missing)),
             Purpose::Background => self.cycles.work.served += u32::from(served),
@@ -5296,16 +5348,19 @@ impl<'c> Fleet<'c> {
     /// allowance and a sweep holds one GET in flight, so pressure is a driver defect and no answer of the shard.
     fn send(&mut self, live: &mut Live<'_>, at: usize, n: u8, purpose: Purpose) {
         if self.refuse_sweep == Some(n) && matches!(purpose, Purpose::Sweep) {
-            return self.settle(at, (purpose, self.watching), (false, false, false));
+            return self.settle(at, (purpose, self.watching), Got::default());
         }
         if self.fence_sweep == Some((at, n)) && matches!(purpose, Purpose::Sweep) {
             self.end_owner_entry(at);
-            return self.settle(at, (purpose, self.watching), (false, false, false));
+            return self.settle(at, (purpose, self.watching), Got::default());
         }
+        let next = (self.sweep_waits.iter())
+            .position(|&(of, _)| of == n && matches!(purpose, Purpose::Sweep));
+        let wait_us = next.map_or(30_000_000, |next| self.sweep_waits.remove(next).1);
         let pages = self.page_counts(at);
         let serving = live[at].as_mut().expect("a request's shard serves");
         let now = serving.turn * ROUND_US;
-        match (serving.client).get(object_key(n), 1 << 16, 1 << 20, now, 30_000_000) {
+        match (serving.client).get(object_key(n), 1 << 16, 1 << 20, now, wait_us) {
             Ok(id) => self.flights.push(Flight {
                 at,
                 purpose,
@@ -5314,7 +5369,7 @@ impl<'c> Fleet<'c> {
                 get: GetRecord::new(id, (n, &[first(n)]), serving),
             }),
             Err(GetRefused::NoSession | GetRefused::Unrouted) => {
-                self.settle(at, (purpose, self.watching), (false, false, false))
+                self.settle(at, (purpose, self.watching), Got::default())
             }
             Err(pressure) => panic!(
                 "shard {}: the client refused the driver's GET locally: {pressure:?}",
@@ -6404,6 +6459,7 @@ impl<'c> Fleet<'c> {
             false => Vec::new(),
         };
         let mut zones = self.zone_log.clone();
+        zones.ended = self.ended_behind_the_return();
         let reclaims = self.reclaims();
         let count = |kind: usize| reclaims.iter().filter(|reclaim| reclaim[kind]).count();
         zones.dropped = count(0);
