@@ -431,7 +431,10 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   that fails it changes nothing and prints nothing, and a first read that came back short cuts a part of
   the tail and no byte of a whole line. The run records the printed bytes in the Evidence, reads the holds
   again, and appends only behind that read's `whole`; where the tail stays torn behind a second cut, the
-  file takes no line and the run goes on as for a line that no try wrote out.
+  file takes no line and the run goes on as for a line that no try wrote out. A run that cut bytes it did
+  not write, and that finds no hold of a run standing behind the cut, writes `unknown` for both values of
+  its `hold` line and names the bytes to `{escalation_store}`: the run that began them may have made an
+  act on the unit without a line, so the state read now is not shown to be the unit's own.
 
   The cut removes no line. `written` prints only behind a `printf` that put the whole line and its newline
   into the file, so the run that began those bytes holds its line as not written: it writes the line again
