@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{BUDGET, DEPTH, Plan, Refused, SUFFIX, recovery_cpus};
+use super::{BUDGET, DEPTH, Plan, Refused, SUFFIX, TICK, recovery_cpus};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::fresh::Refusals;
@@ -50,7 +50,7 @@ use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client as StoreClient, Key};
 use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::volume_fixture::{MEDIA, TICK, arena_with, attached, facts_for};
+use crate::storage::volume_fixture::{MEDIA, arena_with, attached, facts_for};
 use crate::storage::warm_sim::object_key;
 use crate::storage::{
     BufferArena, CacheVersion, CapturePolicy, CpuSet, Disk, EngineBudget, IO_UNIT, PoolKind,
@@ -611,11 +611,12 @@ struct Round<'r, 'm> {
 const ROUNDS: u64 = 1_400_000;
 
 /// One tenure of `role` over `volume`, of an owner that `plan`'s values start: the plan's storage on a heap
-/// platform, its arena, its command table's depth and its caps over that storage, brought up under the serving
-/// gate over a simulated device of `bytes` bytes, with the plan's budget as the start's. `peers` clients hold
-/// a session each over a link of their own; their keys and the wire are the fixture's. With `serving`, the
-/// tenure runs the duties of the plan's serving values, built as the incarnation builds them: the capture policy
-/// from its configuration, charged to the start's budget and run under its headroom, and the roll cap.
+/// platform, its arena, its command table's depth, the work of its storage poll and its caps over that storage,
+/// brought up under the serving gate over a simulated device of `bytes` bytes, with the plan's budget as the
+/// start's. `peers` clients hold a session each over a link of their own; their keys and the wire are the
+/// fixture's. With `serving`, the tenure runs the duties of the plan's serving values, built as the incarnation
+/// builds them: the capture policy from its configuration, charged to the start's budget and run under its
+/// headroom, and the roll cap.
 ///
 /// `script` runs each round ahead of the owner's poll until it sets the stop. The owner runs in the serve loop
 /// from its bring-up to its stop, so every poll is the loop's own, and the case calls no maintenance, services
