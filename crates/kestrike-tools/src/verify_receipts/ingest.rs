@@ -9,12 +9,13 @@
 //! no execution, and a barrier artifact this read refuses carries a mark that names it as the
 //! barrier lane's, so the aggregate reports it under that lane.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::Path;
 
 use super::barrier::{Callers, barrier_judgment, refused};
-use super::credit::Refused;
+use super::credit::{Refused, reply_rows};
 use super::evidence::named;
 use super::fault::Fault;
 use super::shapes::receipt_shape_gap;
@@ -86,9 +87,7 @@ fn left_unread(reason: Text, barrier: bool) -> Value {
 }
 
 fn judged(receipt: Value, refusals: Option<Vec<Refused>>) -> Value {
-    let refusals = refusals.map_or(Value::Null, |refusals| {
-        Value::Array(refusals.iter().map(Refused::row).collect())
-    });
+    let refusals = refusals.map_or(Value::Null, |refusals| reply_rows(&refusals));
     let mut document = Object::new();
     document.insert("receipt", receipt);
     document.insert("refusals", refusals);
@@ -252,17 +251,24 @@ pub enum Artifact {
     },
 }
 
-/// `codes_of` returns the `code` of each refusal in `refusals`, a list of refusal objects.
+/// `codes_of` returns the `code` of each row of `refusals`, or `None` where `refusals` is no
+/// list, a row holds no text `code`, or two rows hold one code.
 pub(super) fn codes_of(refusals: &Value) -> Option<Vec<Text>> {
     let Value::Array(rows) = refusals else {
         return None;
     };
-    rows.iter()
-        .map(|row| match dict_of(row).get("code") {
-            Some(Value::String(code)) => Some(code.clone()),
-            _ => None,
-        })
-        .collect()
+    let mut seen: HashSet<&Text> = HashSet::new();
+    let mut codes: Vec<Text> = Vec::new();
+    for row in rows {
+        let Value::Object(row) = row else {
+            return None;
+        };
+        match row.get("code") {
+            Some(Value::String(code)) if seen.insert(code) => codes.push(code.clone()),
+            _ => return None,
+        }
+    }
+    Some(codes)
 }
 
 impl Artifact {

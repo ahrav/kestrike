@@ -276,6 +276,48 @@ fn a_run_the_selector_refuses_gives_no_executed_name_and_no_completed_lane() {
 }
 
 #[test]
+fn a_run_with_a_line_past_the_read_child_s_bound_derives_a_receipt_inside_it() {
+    use crate::verify_receipts::starts::REJUDGE;
+    let bound = usize::try_from(REJUDGE.bytes()).expect("the bound is a length");
+    let marked = format!("{RUN}##[error]{} was canceled\n", "x".repeat(70 << 20));
+    assert!(marked.len() > bound);
+    let planted = Planted::new(&[("report.json", CREDITED), ("run.txt", &marked)]);
+    let receipt = planted.receipt("campaigns").unwrap();
+    assert_eq!(line(&receipt, &["completion"]), r#""timeout""#);
+    let reply = json::line(&receipt).len();
+    assert!(reply < 1 << 15, "a receipt of {reply} bytes");
+    let detail = format!(
+        "cancel or timeout marker: '##[error]{}' (cut behind 8192 characters, {} more)\"",
+        "x".repeat(8183),
+        (70 << 20) + 22 - 8192
+    );
+    assert!(line(&receipt, &["detail"]).ends_with(&detail));
+}
+
+#[test]
+fn a_malformed_summary_that_quotes_the_marker_s_words_is_a_tool_failure() {
+    let marked = "test result: cancel or timeout marker";
+    let behind = format!("test result: {} cancel or timeout marker", "x".repeat(9000));
+    let target = "     Running unittests src/lib.rs (target/debug/deps/cancel or timeout marker-01)\n\
+                  test result: torn";
+    for quoted in [marked, behind.as_str(), target] {
+        let run = format!("{RUN}{quoted}\n");
+        let planted = Planted::new(&[("report.json", CREDITED), ("run.txt", &run)]);
+        let receipt = planted.receipt("campaigns").unwrap();
+        let shown: String = quoted.chars().take(80).collect();
+        assert_eq!(
+            line(&receipt, &["completion"]),
+            r#""tool failure""#,
+            "{shown}"
+        );
+        let Value::String(detail) = at(&receipt, &["detail"]) else {
+            panic!("the detail is a text");
+        };
+        assert!(detail.to_string().starts_with("malformed summary in "));
+    }
+}
+
+#[test]
 fn only_a_positive_integer_counts_as_a_targets_executions() {
     let report = r#"{"credited": true, "code": 0, "targets": {
         "a": {"executed": 3}, "b": {"executed": true}, "c": {"executed": -4},
@@ -356,6 +398,70 @@ fn the_receipt_binds_the_digest_of_each_file_it_names_and_of_no_other() {
     let receipt = planted.receipt("miri").unwrap();
     assert!(matches!(at(&receipt, &["inputs"]), Value::Object(inputs)
         if inputs.get("control-2.txt").is_none() && inputs.get("control-1.txt").is_some()));
+}
+
+/// A receipt lists each line of `pins.txt` as its tool provenance up to 4,096 lines. One line
+/// more is a fault that names the file and the bound.
+#[test]
+fn a_pins_file_past_its_line_bound_is_a_fault_and_one_at_the_bound_is_listed() {
+    let receipt = |lines: usize| {
+        let pins = "- pin\n".repeat(lines);
+        Planted::new(&[
+            ("report.json", CREDITED),
+            ("exit.txt", "0\n"),
+            ("pins.txt", &pins),
+        ])
+        .receipt("campaigns")
+    };
+    let listed = receipt(4096).unwrap();
+    let Value::Array(provenance) = at(&listed, &["tool", "provenance"]) else {
+        panic!("the provenance is a list");
+    };
+    assert_eq!(provenance.len(), 4096);
+    assert!(
+        provenance
+            .iter()
+            .all(|line| json::line(line) == r#""- pin""#)
+    );
+    let fault = receipt(4097).expect_err("a pins.txt of 4,097 lines is a fault");
+    let (class, reason) = fault.split_once(": ").expect("a class and a reason");
+    assert_eq!(class, "ValueError");
+    assert!(
+        reason.ends_with("/evidence/pins.txt: it holds more than 4096 lines"),
+        "{reason}"
+    );
+}
+
+/// A JSON string of 11,184,811 U+0001 characters occupies 67,108,868 bytes: six bytes per
+/// character plus two quotes.
+#[test]
+fn a_pins_file_of_one_line_past_its_byte_bound_is_a_fault_and_one_at_the_bound_is_listed() {
+    use crate::verify_receipts::starts::REJUDGE;
+    let bound = usize::try_from(REJUDGE.bytes()).expect("the bound is a length");
+    let receipt = |characters: usize| {
+        let pins = "\u{1}".repeat(characters);
+        Planted::new(&[
+            ("report.json", CREDITED),
+            ("exit.txt", "0\n"),
+            ("pins.txt", &pins),
+        ])
+        .receipt("campaigns")
+    };
+    let listed = receipt(1 << 20).unwrap();
+    assert_eq!(
+        json::line(at(&listed, &["tool", "provenance"])).len(),
+        6 * (1 << 20) + 4
+    );
+    assert!(json::line(&listed).len() < bound);
+    for characters in [(1 << 20) + 1, 11_184_811] {
+        let fault = receipt(characters).expect_err("a pins.txt past 1 MiB is a fault");
+        let (class, reason) = fault.split_once(": ").expect("a class and a reason");
+        assert_eq!(class, "ValueError");
+        assert!(
+            reason.ends_with("/evidence/pins.txt: it holds more than 1048576 bytes"),
+            "{reason}"
+        );
+    }
 }
 
 #[test]
