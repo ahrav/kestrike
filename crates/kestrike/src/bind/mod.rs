@@ -372,6 +372,8 @@ mod reading_order_tests;
 // The record writer's create-only form has its callers in tests and in the lab build's provision.
 #[cfg(any(test, kestrike_lab))]
 mod record_create;
+#[cfg(test)]
+mod record_exchange_tests;
 mod record_reads;
 #[cfg(test)]
 mod record_reads_tests;
@@ -475,7 +477,7 @@ pub use held_directory::reaches_held;
 pub(crate) use held_directory::reopened_regular;
 pub(crate) use held_directory::{Alias, HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
 #[cfg(test)]
-pub(crate) use held_directory::{INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
+pub(crate) use held_directory::{EXCHANGE_ERRNO, INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -494,6 +496,8 @@ pub(crate) use lock::{
     DEVICE_LOCKS, LOCK_NAME, OtherDirectory, OwnerLockShare, open_directory, overflow_uid,
 };
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use mappings::DISPLACED_SUFFIX;
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
 pub(crate) use mappings::{

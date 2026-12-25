@@ -488,7 +488,7 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// id: the list alone places a cited test, so an id of both crates is the lister's and the
 /// holder's test of that id is required by no list. The checkout case compares the two lists
 /// sorted, so the names stand here in any order, each once.
-const LISTED_BY_ANOTHER_CRATE: [&str; 27] = [
+const LISTED_BY_ANOTHER_CRATE: [&str; 32] = [
     "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
     "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
     "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
@@ -505,6 +505,11 @@ const LISTED_BY_ANOTHER_CRATE: [&str; 27] = [
     "verify_receipts_replay::declaration::a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob_spelling",
     "verify_receipts_replay::admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_while_the_upload_lists_no_shards_directory",
     "verify_receipts_replay::declaration::an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_crash",
+    "kani::judge::tests::the_committed_list_names_each_local_package_that_a_path_dependency_reaches",
+    "kani::judge::tests::a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_of_the_judge",
+    "kani::surface::tests::a_kani_path_in_a_package_that_a_path_dependency_reaches_refuses",
+    "kani::surface::tests::a_path_dependency_on_a_package_outside_the_judge_s_list_refuses_by_the_package",
+    "kani::surface::tests::a_listed_package_with_tracked_files_that_no_path_dependency_reaches_refuses",
     "verify_receipts_replay::declaration::the_admission_passes_the_declaration_it_read_where_a_refused_one_replaces_it_behind_its_lookup",
     "pins::every_struct_of_the_header_has_one_layout_in_rust_c_cpp_and_the_committed_rows",
     "pins::the_committed_rows_hold_every_struct_and_member_of_the_header_s_text",
