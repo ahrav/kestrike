@@ -373,13 +373,12 @@ fn a_frame_tagged_and_authenticated_alone_runs_the_one_chain_kernel() {
 }
 
 #[test]
-fn a_data_frame_alone_ends_in_one_pass_and_a_sixteen_byte_put_body_in_three_calls() {
+fn a_sixteen_byte_body_tagged_or_authenticated_alone_ends_in_one_pass() {
     use crate::isa_witness::{Kernel, detected, runs};
     let (owner_ring, client_ring) = rings();
     let mut one = detected!(aarch64: "sha2", "sha3");
     one.present &= cfg!(all(target_endian = "little", not(miri)));
     let ends = if one.present { [0, 1] } else { [0, 0] };
-    let separate = if one.present { [3, 0] } else { [0, 0] };
     let kernels = [Kernel::Sha2One, Kernel::Sha2OneTail];
     let counted = |operation: &dyn Fn()| -> [usize; 2] {
         let before = kernels.map(runs);
@@ -434,6 +433,28 @@ fn a_data_frame_alone_ends_in_one_pass_and_a_sixteen_byte_put_body_in_three_call
         super::tag_reference::tag(&KEY, ENDPOINT, 1, &put[..176], &put[192..]),
         "the PUT DATA frame carries the reference tag"
     );
+    let put_input = mac_input_for(
+        put.first_chunk().unwrap(),
+        [&put[HEADER_LEN..], &[]],
+        ENDPOINT,
+        Direction::ClientToOwner,
+    )
+    .unwrap();
+    let tagging = || {
+        assert_eq!(
+            client_ring
+                .tag(PeerId(0), &put_input)
+                .as_ref()
+                .map(|tag| &tag[..]),
+            Some(&put[176..192])
+        );
+    };
+    tagging();
+    assert_eq!(
+        counted(&tagging),
+        ends,
+        "a PUT DATA frame of 16 bytes tagged alone"
+    );
     let put = parsed(&put);
     let verifying =
         || assert!(authenticate(&owner_ring, &put, PeerId(0), Direction::ClientToOwner).is_ok());
@@ -441,7 +462,7 @@ fn a_data_frame_alone_ends_in_one_pass_and_a_sixteen_byte_put_body_in_three_call
     let hinted = hints();
     assert_eq!(
         counted(&verifying),
-        separate,
+        ends,
         "a PUT DATA frame of 16 bytes authenticated alone"
     );
     assert_eq!(hints() - hinted, 1, "its one body line is hinted once");
@@ -2926,20 +2947,9 @@ fn reference_polyval(key: [u8; 16], body: &[u8]) -> [u8; 16] {
 }
 
 fn reference_data_key(key: &[u8], owner: [u8; 16], client: [u8; 16]) -> [u8; 16] {
-    reference_data_key_for(ENDPOINT, key, owner, client)
+    super::tag_reference::data_key(key, ENDPOINT, owner, client)
 }
 
-/// [`reference_data_key`] for owner `endpoint`, whose identifier opens the domain block.
-fn reference_data_key_for(
-    endpoint: u32,
-    key: &[u8],
-    owner: [u8; 16],
-    client: [u8; 16],
-) -> [u8; 16] {
-    super::tag_reference::data_key(key, endpoint, owner, client)
-}
-
-/// A DATA frame's tag covers its body through the body digest: the tag equals the hand-built HMAC over the domain block, the header's first 176 bytes and the reference POLYVAL of the body under the reference data key, and a changed body fails the tag.
 #[test]
 fn a_data_frame_tag_covers_its_body_through_the_digest() {
     let (owner_ring, client_ring) = rings();
@@ -3025,7 +3035,7 @@ fn owner_and_client_derive_the_same_data_key_per_session() {
     assert_eq!(
         elsewhere,
         Some(reference_polyval(
-            reference_data_key_for(ENDPOINT + 1, &KEY, sessions[0].0, sessions[0].1),
+            super::tag_reference::data_key(&KEY, ENDPOINT + 1, sessions[0].0, sessions[0].1),
             &body
         )),
         "another endpoint's session of the same nonces derives its own key"
@@ -5096,6 +5106,7 @@ fn a_group_of_one_frame_runs_the_one_chain_kernel() {
 /// Every GET DATA reply carries a 16-byte digest body. On aarch64 with `sha2`, the DATA frame and a header-only START or COMPLETE share three two-chain steps in either order: the first middle header block, the last inner block and the outer block.
 #[test]
 fn a_digest_frame_pairs_with_a_header_only_frame_through_two_chains() {
+    use crate::isa_witness::{Kernel, runs};
     let (owner_ring, _) = rings();
     let encoded = |header: &Header, body: &[u8]| {
         let mut out = [0u8; HEADER_LEN];
@@ -5133,9 +5144,15 @@ fn a_digest_frame_pairs_with_a_header_only_frame_through_two_chains() {
             "{case} alone"
         );
         let mut pair = None;
+        let tails = runs(Kernel::Sha2Tail);
         let steps = lane_steps(|| pair = owner_ring.tag_pair([PeerId(0); 2], [first, second]));
         assert_eq!(pair, Some(expected), "{case}");
         assert_eq!(steps, on_sha2([3, 0, 0]), "{case}: two-chain steps");
+        assert_eq!(
+            runs(Kernel::Sha2Tail) - tails,
+            on_sha2([1, 0, 0])[0],
+            "{case}: one tail kernel pass"
+        );
     }
 }
 
@@ -5178,22 +5195,26 @@ fn pairs_of_shared_shapes_count_their_two_chain_steps() {
         header: &headers[at],
         body: [&bodies[at], &[]],
     });
-    for (pair, steps, case) in [
+    use crate::isa_witness::{Kernel, runs};
+    for (pair, steps, tails, case) in [
         (
             [&digest_inputs[0], &digest_inputs[1]],
             3,
+            1,
             "two digest bodies",
         ),
-        ([&get_inputs[0], &get_inputs[1]], 3, "two GET headers"),
-        ([&long[0], &long[1]], 132, "two 8192-byte bodies"),
+        ([&get_inputs[0], &get_inputs[1]], 3, 1, "two GET headers"),
+        ([&long[0], &long[1]], 132, 0, "two 8192-byte bodies"),
         (
             [&long[0], &get_inputs[1]],
             3,
+            0,
             "8192 bytes beside a GET header",
         ),
         (
             [&get_inputs[0], &long[1]],
             3,
+            0,
             "a GET header beside 8192 bytes",
         ),
     ] {
@@ -5204,9 +5225,15 @@ fn pairs_of_shared_shapes_count_their_two_chain_steps() {
             "{case} alone"
         );
         let mut tags = None;
+        let passes = runs(Kernel::Sha2Tail);
         let counted = lane_steps(|| tags = owner_ring.tag_pair([PeerId(0); 2], pair));
         assert_eq!(tags, Some(expected), "{case}");
         assert_eq!(counted, on_sha2([steps, 0, 0]), "{case}: two-chain steps");
+        assert_eq!(
+            runs(Kernel::Sha2Tail) - passes,
+            on_sha2([tails, 0, 0])[0],
+            "{case}: tail kernel passes"
+        );
     }
 }
 
@@ -5235,7 +5262,7 @@ fn put_datagram(ring: &KeyRing, len: u32, sequence: u64, forged: bool) -> Vec<u8
     bytes
 }
 
-/// When either frame of a pair, or any frame of a group, fails its principal or key-epoch check, each frame gets the result [`KeyRing::authenticate`] gives it alone and no frame reaches a two-, three- or four-chain kernel; a pair of admitted GET headers runs 4 two-chain steps on the aarch64 `sha2` host.
+/// When either frame of a pair, or any frame of a group, fails its principal or key-epoch check, each frame gets the result [`KeyRing::authenticate`] gives it alone and no frame reaches a two-, three- or four-chain kernel; a pair of admitted GET headers runs 3 two-chain steps on the aarch64 `sha2` host.
 #[test]
 fn a_refused_frame_sends_its_pair_or_group_through_single_verification() {
     let (owner_ring, client_ring) = rings();

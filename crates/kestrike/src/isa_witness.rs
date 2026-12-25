@@ -28,7 +28,7 @@ pub(crate) enum Kernel {
     Sha2Three,
     /// One block step of four SHA-256 chains through the aarch64 `sha2` instructions.
     Sha2Four,
-    /// One pass of two to four HMAC chains through the aarch64 `sha2` instructions, from each chain's middle blocks through its outer block, the fixed block between them compressed from its round words.
+    /// `Sha2Tail` uses the aarch64 `sha2` instructions to process two to four HMAC chains in one pass, covering each chain's middle blocks, last inner block and outer block.
     Sha2Tail,
     Sha2OneTail,
     /// One compile-time span of words folded as aarch64 16-byte lanes, the frame header's crc.

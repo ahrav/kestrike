@@ -1036,7 +1036,6 @@ fn the_encoder_refuses_noncanonical_headers() {
     assert_eq!(out, [0xEE; HEADER_LEN]);
 }
 
-/// The MAC input is the 16-byte domain block, the header's first 176 bytes and the covered body: the whole body of every kind but DATA, empty for a kind whose body is empty, and for DATA a body digest under its session's data key, which neither builder makes.
 #[test]
 fn the_mac_input_is_the_domain_block_the_header_and_the_control_body() {
     let hello = Raw::hello().bytes();
@@ -1062,7 +1061,11 @@ fn the_mac_input_is_the_domain_block_the_header_and_the_control_body() {
     let ack = ack.bytes();
     let frame = parse(crc(), &ack, false).unwrap();
     let input = frame.mac_input(7, Direction::ClientToOwner).unwrap();
-    assert_eq!(input.domain()[..5], [0, 0, 0, 7, 1]);
+    assert_eq!(
+        input.domain(),
+        [0, 0, 0, 7, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0],
+        "the endpoint, the direction, the session epoch and three zero bytes"
+    );
     assert_eq!(input.body_len(), 0, "an ACK's input covers no body");
     let mut encoded = [0u8; HEADER_LEN];
     encoded.copy_from_slice(&hello[..HEADER_LEN]);

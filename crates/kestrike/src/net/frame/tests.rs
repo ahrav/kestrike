@@ -209,7 +209,6 @@ fn v4_vectors_round_trip() {
     assert_eq!(OwnershipBody::decode(Kind::WrongOwner, &out), Ok(retired));
 }
 
-/// The version 4 vectors cover kinds 1 through 29.
 #[test]
 fn no_export_kind() {
     assert!((30..=u8::MAX).all(|byte| Kind::from_wire(byte).is_none()));

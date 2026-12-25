@@ -305,3 +305,46 @@ fn a_frame_left_unsent_counts_as_dropped_and_leaves_the_accepted_count() {
         );
     }
 }
+
+#[test]
+fn a_poll_names_the_last_owner_datagram_of_another_version_at_either_place_of_a_pair() {
+    let (pool, releases) = (receive_pool(), releases());
+    let mut scene = Scene::active(&pool, &releases, 23);
+    let versioned = |bytes: Vec<u8>, version: u16| {
+        let mut bytes = bytes;
+        bytes[8..10].copy_from_slice(&version.to_be_bytes());
+        bytes
+    };
+    let third = versioned(scene.error(), 3);
+    let whole = scene.error();
+    let fifth = versioned(scene.error(), 5);
+    let second = versioned(scene.error(), 2);
+    for bytes in [&third, &fifth, &second] {
+        let found = u16::from_be_bytes([bytes[8], bytes[9]]);
+        assert_eq!(
+            parse(Crc32c::detect(), bytes, false).err(),
+            Some(super::super::frame::FrameError::Version { found }),
+            "premise: the datagram fails for its version"
+        );
+    }
+    let report = scene.poll_labelled(&[
+        (&third, Label::Owner),
+        (&whole, Label::Owner),
+        (&fifth, Label::Owner),
+        (&second, Label::Stranger),
+    ]);
+    assert_eq!(
+        (report.received, report.accepted, report.dropped),
+        (4, 1, 3),
+        "one poll receives all four and accepts the version 4 frame"
+    );
+    assert_eq!(
+        report.other_version,
+        Some(super::super::frame::OtherVersion {
+            found: 5,
+            spoken: 4
+        }),
+        "the owner's last such datagram, the partner of the accepted frame, and no stranger's"
+    );
+    assert_eq!(scene.poll_labelled(&[]).other_version, None);
+}

@@ -14,7 +14,7 @@
 //!   # }
 //!   ```
 //! - Diagnostics from this module carry no key or tag bytes: `Debug` of a ring prints its principals and epoch, `Debug` of an [`Authenticated`] prints peer, kind, principal, session epoch and sequence, and refusals name principals, epochs and lengths.
-//! - Tagging and verification allocate nothing: each peer keeps the SHA-256 states of its key's two pad blocks and memoizes, for each of GET, START, DATA, ACK and COMPLETE, for each PUT kind from BEGIN through RESULT, and in one slot shared by the other kinds, the state after the first block of the last frame it tagged or checked, so a frame whose first block is memoized and whose MAC input is 180 bytes costs three chained compressions: the header's second block, the last inner block and the outer block. Every other frame whose first block is memoized costs three chained compressions plus one per block of covered body, plus one padding block when the body is empty, ends on a block boundary, or leaves fewer than nine bytes free in its last block. The covered body is hashed in place from at most two borrowed slices, a block that straddles them and the final partial block assembled in a stack buffer, and the final one or two blocks carry the FIPS 180-4 padding. A 180-byte MAC input ends its inner hash on one block assembled on the stack from the constant [`PAD_SUFFIX`]: the 52 bytes behind the header's second block, then the padding. On little-endian aarch64 with `sha2` and `sha3`, a 180-byte input tagged or authenticated alone, a session's data key among them, runs from its second block through its outer block in one kernel pass. Verification hints the frame's body, which the body crc check reads right after the tag, [`HINTS`] lines at a time. Verified alone, a frame with body bytes to hint gets up to two batches before the header's middle blocks, then one before each run of up to 16 whole body blocks while lines remain. Verified in a pair or a group, a frame gets every line before its tag computation starts. A DATA frame gets none, since its digest read its body before the tag. A re-key empties every slot. The memo is interior-mutable, so a ring is not `Sync`.
+//! - Tagging and verification allocate nothing: each peer keeps the SHA-256 states of its key's two pad blocks and memoizes, for each of GET, START, DATA, ACK and COMPLETE, for each PUT kind from BEGIN through RESULT, and in one slot shared by the other kinds, the state after the first block of the last frame it tagged or checked, so a frame whose first block is memoized and whose MAC input is 180 bytes costs three chained compressions: the header's second block, the last inner block and the outer block. Every other frame whose first block is memoized costs three chained compressions plus one per block of covered body, plus one padding block when the body is empty, ends on a block boundary, or leaves fewer than nine bytes free in its last block. The covered body is hashed in place from at most two borrowed slices, a block that straddles them and the final partial block assembled in a stack buffer, and the final one or two blocks carry the FIPS 180-4 padding. A 180-byte MAC input ends its inner hash on one block assembled on the stack from the constant [`PAD_SUFFIX`]: the 52 bytes behind the header's second block, then the padding. On little-endian aarch64 with `sha2` and `sha3`, a 180-byte input tagged or authenticated alone, a session's data key among them, runs from its second block through its outer block in one kernel pass, and so does an input that hashes the whole header and a covered body of one 16-byte slice. Verification hints the frame's body, which the body crc check reads right after the tag, [`HINTS`] lines at a time. Verified alone, a frame with body bytes to hint gets up to two batches before the header's middle blocks, then one before each run of up to 16 whole body blocks while lines remain. Verified in a pair or a group, a frame gets every line before its tag computation starts. A DATA frame gets none, since its digest read its body before the tag. A re-key empties every slot. The memo is interior-mutable, so a ring is not `Sync`.
 //! - [`KeyRing::authenticate_group`] verifies frames whose tags cover their bodies through the group path, and [`KeyRing::tag_pair`] and [`KeyRing::authenticate_pair`] compute two frames' tags through it with two chains: after each chain's first block, up to four frames' chains compress every later block together. When every MAC input is 180 bytes, as for frames with no covered body and DATA digests, the header's second block takes one pass and each chain's last inner block takes one pass; otherwise the header blocks every chain has take one pass, and each chain's remaining header block and the whole blocks at the start of its body take one pass per run the live chains share, and every later block, from the straddling block through the padding, takes one pass per block, each pass holding the chains with blocks left. The outer blocks take one pass. On aarch64 with `sha2`, a group of two to four frames whose MAC inputs are all 180 bytes, the shape of GET, ACK, CANCEL and DATA frames, runs as one kernel pass from each chain's second block through its outer block. Each chain compresses its own blocks in order from its own state, so each tag is the same function of its frame as alone, and the processor's pipeline overlaps the chains' compressions.
 //! - [`KeyRing::tags`] gives each input the tag [`KeyRing::tag`] gives it. On x86_64 with `avx512f`, `avx512bw` and `vpclmulqdq`, groups of fifteen or sixteen inputs run their inner hash chains in the sixteen 32-bit lanes of AVX-512 registers, one message block per lane per step, while every lane has a block left; each chain then finishes and takes its outer hash alone. The other inputs, on every architecture, hash through the group path [`KeyRing::authenticate_group`] uses: four chains at a time, with a remainder of five as three chains and two, of three as three chains and of two as two chains, and an input alone only when it is the one input left.
 //! - Boot nonces come from the operating system's entropy through `getrandom`, and an all-zero nonce is refused, because zero marks an absent nonce on the wire.
@@ -58,7 +58,7 @@ const HEADER_IN_FIRST: usize = BLOCK_LEN - DOMAIN_LEN;
 const RUN: usize = 16;
 const HINTS: usize = RUN;
 
-/// Memo slots per peer: one for each of GET, START, DATA, ACK and COMPLETE and one for each of PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT DATA, PUT ACK and PUT RESULT, a transfer's ordinary traffic, and one that every other kind shares. A frame's first block holds the endpoint, the direction and the header's first 48 bytes: the magic, the version, the kind, the principal, the key epoch, the owner boot nonce and the first eight bytes of the client boot nonce. The request ID and every later field lie in later blocks, so the frames of one kind in one session and direction share one block: concurrent uploads of one peer, whose control frames alternate in kind, each find their kind's block memoized. Whole-block comparisons on lookup preserve correctness across slot collisions.
+/// Memo slots per peer: one for each of GET, START, DATA, ACK and COMPLETE and one for each of PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT DATA, PUT ACK and PUT RESULT, a transfer's ordinary traffic, and one that every other kind shares. A frame's first block holds the endpoint, the direction, the peer session epoch and the header's first 48 bytes: the magic, the version, the kind, the principal, the key epoch, the owner boot nonce and the first eight bytes of the client boot nonce. The request ID and every later field but the epoch lie in later blocks, so the frames of one kind in one session and direction share one block: concurrent uploads of one peer, whose control frames alternate in kind, each find their kind's block memoized. Whole-block comparisons on lookup preserve correctness across slot collisions.
 const MIDSTATES: usize = 13;
 
 /// FIPS 180-4 padding follows the 32-byte inner digest in the final outer hash block.
@@ -71,7 +71,13 @@ const SUFFIX_LEN: usize = 52;
 const PAD_SUFFIX: [u8; BLOCK_LEN] = padded(SUFFIX_LEN, 2 * BLOCK_LEN + SUFFIX_LEN);
 const _: () = assert!(2 * BLOCK_LEN + SUFFIX_LEN == 180 && SUFFIX_LEN < BLOCK_LEN - 8);
 
-/// Bytes of the inner hash's message before the covered body: the key's pad block, the domain block and the header. It fills whole blocks, so the covered body starts on a block boundary.
+/// FIPS 180-4 padding follows the 16-byte covered body in the final inner hash block.
+const PAD_SIXTEEN: [u8; BLOCK_LEN] = padded(
+    DATA_DIGEST_LEN,
+    DOMAIN_LEN + AUTHENTICATED_LEN + DATA_DIGEST_LEN,
+);
+
+/// When the inner hash covers the whole header, the key's pad block, the domain block and the header together fill whole blocks, so the covered body starts on a block boundary.
 const PREFIX_LEN: usize = BLOCK_LEN + DOMAIN_LEN + AUTHENTICATED_LEN;
 
 /// A block whose first `used` bytes the caller fills, followed by the padding of a message of the pad block and `len` bytes.
@@ -461,7 +467,7 @@ impl KeyRing {
         Some(digest.bytes)
     }
 
-    /// The MAC input of the encoded header `encoded` sent with `payload` between owner `endpoint` and `peer`: [`mac_input_for`]'s, or for DATA the domain block, `encoded[..176]` and the [`data_digest`](Self::data_digest) of `payload` under the session the header names, written to `digest`. `None` where `mac_input_for` refuses a kind other than DATA, for DATA travelling client to owner, for a DATA payload whose length differs from the header's datagram body length, or for a peer outside the ring.
+    /// For kinds other than DATA, this method returns [`mac_input_for`]'s result. For DATA, it writes the [`data_digest`](Self::data_digest) of `payload` to `digest` using the session named in the header, and returns an input that holds `encoded[..176]` with the digest as its covered body. The method returns `None` if `peer` is outside the ring, DATA travels from client to owner, or the DATA payload length differs from the header's datagram body length.
     #[inline]
     pub(super) fn mac_input<'s>(
         &self,
@@ -949,7 +955,7 @@ fn ahead_of<'b>(frame: &Frame<'b>) -> &'b [u8] {
     }
 }
 
-/// The MAC input of a received `frame` for `endpoint` and `direction`: [`Frame::mac_input`]'s, or for DATA, which that method leaves to the caller, the domain block and the authenticated header with `digest` as the covered body.
+/// [`Frame::mac_input`] delegates DATA to its caller. For DATA, `input_of` combines the authenticated header with `digest` as the covered body.
 fn input_of<'s>(
     frame: &'s Frame<'_>,
     digest: &'s [u8; DATA_DIGEST_LEN],
@@ -988,13 +994,16 @@ fn verified<'f, 'b>(
 
 /// Whole body blocks reach the compression in place, [`RUN`] at a time; the straddling, partial and padding blocks go one at a time.
 fn truncated(key: &PeerKey, input: &MacInput<'_>, ahead: &[u8]) -> [u8; TAG_LEN] {
-    if ahead.is_empty() || input.suffix() != Suffix::Body {
+    if ahead.is_empty() || !matches!(input.suffix(), Suffix::Body) {
         return unhinted(key, input);
     }
     let mut ahead = Ahead::new(ahead);
     let mut inner = first_state(key, input);
     ahead.step();
     ahead.step();
+    if let Some(last) = sixteen(input) {
+        return ended(key, &mut inner, rest_blocks(input), &last);
+    }
     sha_lanes::lone(&mut inner, rest_blocks(input));
     let mut body = Body::covered(input);
     loop {
@@ -1016,6 +1025,9 @@ fn truncated(key: &PeerKey, input: &MacInput<'_>, ahead: &[u8]) -> [u8; TAG_LEN]
 fn unhinted(key: &PeerKey, input: &MacInput<'_>) -> [u8; TAG_LEN] {
     let mut inner = first_state(key, input);
     if let Some(last) = last_block(input) {
+        return ended(key, &mut inner, rest_blocks(input), &last);
+    }
+    if let Some(last) = sixteen(input) {
         return ended(key, &mut inner, rest_blocks(input), &last);
     }
     sha_lanes::lone(&mut inner, rest_blocks(input));
@@ -1204,6 +1216,19 @@ fn last_block(input: &MacInput<'_>) -> Option<Block> {
         *out = *word;
     }
     block[SUFFIX_LEN - 4..SUFFIX_LEN].copy_from_slice(&header[BODY_CRC_AT..BODY_CRC_AT + 4]);
+    Some(block)
+}
+
+/// Returns the padded final inner block when the covered body is one 16-byte slice hashed behind the whole header.
+#[inline(always)]
+fn sixteen(input: &MacInput<'_>) -> Option<Block> {
+    let [body, rest] = input.body;
+    let body: &[u8; DATA_DIGEST_LEN] = body.try_into().ok()?;
+    if !rest.is_empty() {
+        return None;
+    }
+    let mut block = PAD_SIXTEEN;
+    block[..DATA_DIGEST_LEN].copy_from_slice(body);
     Some(block)
 }
 

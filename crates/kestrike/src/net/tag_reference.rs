@@ -71,7 +71,7 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     sha256(&outer)
 }
 
-pub fn sha256(data: &[u8]) -> [u8; 32] {
+fn parameters() -> ([u32; 64], [u32; 8]) {
     let mut constants = [0u32; 64];
     let mut state = [0u32; 8];
     let mut found = 0;
@@ -86,6 +86,12 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
         }
         candidate += 1;
     }
+    (constants, state)
+}
+
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    static PARAMETERS: std::sync::OnceLock<([u32; 64], [u32; 8])> = std::sync::OnceLock::new();
+    let (constants, mut state) = *PARAMETERS.get_or_init(parameters);
     let mut message = data.to_vec();
     message.push(0x80);
     while message.len() % 64 != 56 {

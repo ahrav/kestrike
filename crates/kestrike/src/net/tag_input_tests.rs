@@ -4,7 +4,7 @@ use super::auth::{FRESH_FIRST_BLOCKS, KeyEntry, KeyRing};
 use super::datagram::{HEADER_LEN, PeerId};
 use super::frame::tests::vectors;
 use super::frame::{Direction, Field, FrameError, Kind, MacInput, canonical, checked, parse};
-use super::frame_tests::{crc, goldens, reseal};
+use super::frame_tests::{bitwise_crc32c, crc, goldens, reseal};
 use super::tag_reference;
 
 const ENDPOINT: u32 = 0x00E1_0001;
@@ -64,7 +64,7 @@ fn every_kind_byte_and_body_length_tags_as_the_reference() {
     let mut seed = 0x9E37_79B9_7F4A_7C15u64;
     let body: Vec<u8> = (0..200u32).map(|at| (at * 7 + 3) as u8).collect();
     let lengths = [
-        0usize, 1, 8, 15, 16, 17, 51, 52, 53, 55, 56, 57, 63, 64, 65, 128,
+        0usize, 1, 8, 15, 16, 17, 32, 51, 52, 53, 55, 56, 57, 63, 64, 65, 128,
     ];
     let mut tagged = 0;
     for kind in 0..=255u8 {
@@ -92,7 +92,7 @@ fn every_kind_byte_and_body_length_tags_as_the_reference() {
             }
         }
     }
-    assert_eq!(tagged, 256 * 16 * 3 * 2 * 3);
+    assert_eq!(tagged, 256 * 17 * 3 * 2 * 3);
 }
 
 #[test]
@@ -206,14 +206,6 @@ const FIELDS: [(&str, std::ops::Range<usize>); 28] = [
     ("epoch", 168..176),
 ];
 
-const DATA_FIXED: [&str; 5] = [
-    "datagram length",
-    "grant",
-    "status",
-    "status reserved",
-    "remaining",
-];
-
 fn covered(bytes: &[u8]) -> Vec<u8> {
     if bytes[10] == Kind::Data as u8 {
         tag_reference::polyval([0x5A; 16], &bytes[HEADER_LEN..]).to_vec()
@@ -263,11 +255,11 @@ fn the_fields_outside_the_hash_are_the_header_crc_and_a_data_frames_fixed_fields
             (
                 1,
                 &[
-                    DATA_FIXED[0],
-                    DATA_FIXED[1],
-                    DATA_FIXED[2],
-                    DATA_FIXED[3],
-                    DATA_FIXED[4],
+                    "datagram length",
+                    "grant",
+                    "status",
+                    "status reserved",
+                    "remaining",
                     "header crc",
                 ],
             )
@@ -308,9 +300,7 @@ fn refused(bytes: &[u8], want: FrameError, what: &str) {
     let (quick, parsed, ordered) = roads(bytes);
     assert_eq!(parsed, Err(want), "{what}: parse");
     assert_eq!(ordered, Err(want), "{what}: the ordered checks");
-    if !matches!(want, FrameError::HeaderCrc { .. }) {
-        assert_eq!(quick, None, "{what}: the quick check's fields");
-    }
+    assert_eq!(quick, None, "{what}: the quick check's fields");
 }
 
 #[test]
@@ -326,14 +316,10 @@ fn a_planted_header_crc_is_refused_on_both_roads_at_every_other_value() {
                 changed[at] = value;
                 let stored = be32(&changed, 160);
                 let want = FrameError::HeaderCrc { stored, computed };
-                refused(&changed, want, &format!("{name} byte {at} holding {value}"));
-                let quick = changed
-                    .split_first_chunk::<HEADER_LEN>()
-                    .and_then(|(head, body)| canonical(head, body));
                 assert_eq!(
-                    quick.map(|kind| kind as u8),
-                    Some(kind),
-                    "{name}: the fields hold, so the checksum alone refuses"
+                    roads(&changed),
+                    (Some(kind), Err(want), Err(want)),
+                    "{name} byte {at} holding {value}: the fields hold, so the checksum alone refuses"
                 );
                 planted += 1;
             }
@@ -630,8 +616,15 @@ fn a_data_body_cut_at_a_trailing_zero_keeps_its_tag_and_is_refused_by_the_fragme
     let held = sent.len() - HEADER_LEN;
     assert!(held % 16 > 3, "the cut stays inside the body's last block");
     sent[HEADER_LEN + held - 3..].fill(0);
+    let body_crc = bitwise_crc32c(&sent[HEADER_LEN..]);
+    sent[164..168].copy_from_slice(&body_crc.to_be_bytes());
     let (digest, tag) = sealed(&mut sent);
     assert_eq!(authentic(&sent), Ok(()));
+    let whole = parse(crc(), &sent, false).expect("canonical");
+    assert!(
+        whole.check_body(crc()).is_ok(),
+        "the whole body passes its crc"
+    );
 
     let mut cut = sent[..sent.len() - 1].to_vec();
     cut[112..116].copy_from_slice(&(held as u32 - 1).to_be_bytes());

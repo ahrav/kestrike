@@ -1303,7 +1303,7 @@ impl<'b> MacInput<'b> {
 }
 
 /// The MAC input bytes after header bytes `[0, 112)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(super) enum Suffix {
     /// For a non-DATA kind byte, when both body slices are empty, the suffix contains header bytes `[112, 160)`, then the body CRC `[164, 168)`.
     Header,
