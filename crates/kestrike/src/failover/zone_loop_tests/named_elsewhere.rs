@@ -130,7 +130,7 @@ fn a_shard_whose_active_volume_s_record_names_another_shard_reads_a_state_of_its
             initial,
             |state| *state == ShardState::Initial,
             shard(2),
-            false,
+            true,
         ),
         (
             "an owner entry that asks a flip",

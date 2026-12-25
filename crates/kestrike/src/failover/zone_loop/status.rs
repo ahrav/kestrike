@@ -2,13 +2,18 @@
 //!
 //! - ONE-STATE: every shard of the directory has exactly one [`ShardState`], and a shard whose need has no planned
 //!   step and no enrollment in progress carries one [`Blocker`]. The planner takes the first state that holds, in this
-//!   order: `Unobserved`, `Initial` for a shard with no record and no census slot, `RetirementRequested`
+//!   order: `Unobserved`, `Initial` for a shard with no record and no census slot, `NamedElsewhere`
+//!   (`VolumeNamedElsewhere`) for a record whose active volume's record names another shard, `RetirementRequested`
 //!   (`RetirementRequested`), `ReplacementHeld` (`CorrelatedHold`) or `Replacing` from a receipt of a later
 //!   generation, `LossUnconfirmed` (`LossUnconfirmed`), `Replacing`, `ReplacementHeld` or `ReplacementExhausted`
 //!   (`ReplacementExhausted`) from a lost active volume, `VolumeImpaired` (`VolumeImpaired`), `Initial` for a record
 //!   at `E = 0`, `Protected` or `StandbyUnknown` (`LossUnconfirmed`) for a shard with no need, `OwnerUnknown`
 //!   (`OwnerNotReady`), `NoCandidate` (`DeviceFailureHold`) from the device-hold guard, then `Enrolling`,
-//!   `NoCandidate` or `Closed` (`AttachClosed`) from the enrollment. A shard whose named standby reads silent
+//!   `NoCandidate` or `Closed` (`AttachClosed`) from the enrollment. `NamedElsewhere` reads ahead of every other
+//!   state the two records decide: every sequence refuses a volume whose record names another shard
+//!   (HOLD-UNDER-NAMED-SHARD in `failover::flip`), the flip that serves a retirement request and the flip of a
+//!   replacement among them, so the plan holds no step of a replacement or of an enrollment for such a shard. A
+//!   shard whose named standby reads silent
 //!   (SILENT-STANDBY in `plan`) carries `StandbySilent` from the device-hold guard on: it reads `Enrolling` where
 //!   a host holds or takes its census slot, and `StandbySilent` in place of each other reading the device-hold
 //!   guard, the enrollment or the tick's admission gives it. `Unobserved` carries `StoreUnavailable` for a
@@ -61,8 +66,9 @@
 //!   `Instance` or `Attached` reach closes the shard's clock in every state `Zone::assess` gives the shard
 //!   (`Zone::protected` in `plan`). A survey that reads the shard `Initial` removes its clock; a `Shared` shard at
 //!   `E = 0` that an earlier
-//!   rule of ONE-STATE reads in another state, such as `VolumeImpaired`, runs its clock as any other `Shared` shard
-//!   does. A survey that leaves the shard `Unobserved` preserves the clock's state: an open clock keeps counting and
+//!   rule of ONE-STATE reads in another state, such as `NamedElsewhere` or `VolumeImpaired`, runs its clock as any
+//!   other `Shared` shard does. A survey that leaves the shard `Unobserved` preserves the clock's state: an open
+//!   clock keeps counting and
 //!   can cross the target. Strictly past `standby_target_us` the shard reads overdue. Each admission of a directory,
 //!   by a survey or by a call of [`ZoneLoop::observe`](crate::failover::zone_loop::ZoneLoop::observe) alone, drops
 //!   the clock of every shard the directory leaves out and changes no other clock, so a live named standby that
@@ -146,7 +152,10 @@ pub enum ShardState {
     ReplacementExhausted,
     /// The owner's entry for the active volume at the record's tenure requests a flip.
     RetirementRequested,
-    /// The active `volume`'s record names `shard`, which differs from this row's shard.
+    /// The record of the shard's active volume, `volume`, names another shard, `shard` (HOLD-UNDER-NAMED-SHARD in
+    /// `failover::flip`). Every sequence refuses such a volume: no owner serves the shard on it, the plan holds no
+    /// step of a replacement or of an enrollment for the shard, and a standby the record names protects nothing.
+    /// The state names the volume and the other shard beside the row's own.
     NamedElsewhere {
         volume: VolumeId,
         shard: Shard,

@@ -474,6 +474,9 @@ fn status_fields_and_fixtures() {
     );
 }
 
+/// `StatusReader::accept` returns `Schema { found: 3 }` for the contract's sealed schema-3 status before key lookup.
+/// A schema-3 copy carrying the boot's next sequence and seal time yields the same error. The reader preserves the
+/// boot's high-water marks and accepts the schema-6 status at that sequence.
 #[test]
 fn a_sealed_schema_3_status_refuses_by_schema() {
     let contract: Value = serde_json::from_str(CONTRACT).unwrap();

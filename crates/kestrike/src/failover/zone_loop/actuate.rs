@@ -897,27 +897,23 @@ impl Tick<'_> {
 }
 
 impl Plan {
-    /// For each reporting-only step, [`ZoneLoop::actuate`] maps `Some(reason)` to `Verdict::Alarm(reason)` and `None`
-    /// to the verdict of `ZoneLoop::failed` for [`ReconcileError::Conflict`]. The order is `Plan::refused`,
-    /// `Plan::capped`, `Plan::relisted`, then `Plan::deferred`, each list in its own order. An enrollment step in
-    /// `Plan::refused` carries `None`. A step in two lists yields one pair for each. `ZoneLoop::actuate` returns one
+    /// For each reporting-only step, [`ZoneLoop::actuate`] gives the verdict `Verdict::Alarm(reason)`: `Binding` for
+    /// a step in `Plan::refused`, `EntryCap` for one in `Plan::capped` and `Fence` for one in `Plan::relisted` or
+    /// `Plan::deferred`. The order is `Plan::refused`, `Plan::capped`, `Plan::relisted`, then `Plan::deferred`, each
+    /// list in its own order. A step in two lists yields one pair for each. `ZoneLoop::actuate` returns one
     /// outcome per pair, in iterator order, after the outcomes for `Plan::steps`.
-    pub(crate) fn unrun(&self) -> impl Iterator<Item = (Step, Option<Reason>)> + '_ {
-        let refused = self.refused.iter().map(|&step| match step {
-            Step::End { .. } | Step::Detach { .. } => (step, Some(Reason::Binding)),
-            _ => (step, None),
-        });
-        let capped = (self.capped.iter()).map(|&step| (step, Some(Reason::EntryCap)));
-        let relisted = (self.relisted.iter()).map(|&step| (step, Some(Reason::Fence)));
-        let deferred = (self.deferred.iter()).map(|&step| (step, Some(Reason::Fence)));
+    pub(crate) fn unrun(&self) -> impl Iterator<Item = (Step, Reason)> + '_ {
+        let refused = (self.refused.iter()).map(|&step| (step, Reason::Binding));
+        let capped = (self.capped.iter()).map(|&step| (step, Reason::EntryCap));
+        let relisted = (self.relisted.iter()).map(|&step| (step, Reason::Fence));
+        let deferred = (self.deferred.iter()).map(|&step| (step, Reason::Fence));
         refused.chain(capped).chain(relisted).chain(deferred)
     }
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
-    /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, the verdict of a
-    /// [`ReconcileError::Conflict`] for each enrollment step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
+    /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
     /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, and an `Alarm(Fence)` for each host
     /// of `Plan::awaited` whose wait reaches the fence's bound (`ZoneLoop::overdue_steps`). An earlier `Alarm(Fence)`
     /// of the call counts as that host's outcome.
@@ -1125,10 +1121,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.deploy(survey, now_us, effects);
         let mut lines: Vec<Outcome> = unheld;
         for (step, reason) in survey.plan().unrun() {
-            let verdict = match reason {
-                Some(reason) => Verdict::Alarm(reason),
-                None => self.failed(ReconcileError::Conflict),
-            };
+            let verdict = Verdict::Alarm(reason);
             self.count(step, verdict, None, None);
             lines.push(Outcome {
                 step,

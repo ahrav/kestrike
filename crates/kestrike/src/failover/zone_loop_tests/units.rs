@@ -1154,13 +1154,14 @@ fn a_survey_that_counts_a_second_unit_or_steps_a_waiting_slot_breaks_the_propert
     );
 }
 
-/// Both shards need a standby under `enroll_inflight_max = 1`.
-/// When shard 1's volume record names no shard or names shard 1, shard 1's start consumes the only enrollment unit
-/// and write, so shard 2 waits.
-/// When shard 1's volume record names shard 3, the planner classifies shard 1 as `NamedElsewhere` and skips its start.
-/// The one unit and the one write then reserve shard 2's host.
-/// When shard 1's volume record names shard 3 after shard 1's slot is reserved, the planner still classifies shard 1
-/// as `NamedElsewhere`.
+/// HOLD-UNDER-NAMED-SHARD in the plan (UNITS). Two shards each need a standby under `enroll_inflight_max = 1` and
+/// one store write a tick, with no census entry. With no name on shard 1's volume record, as a shard's first
+/// volume has it, and with the shard's own, shard 1's start takes the unit and the write, and shard 2 waits. Where
+/// the record names another shard, shard 1 reads `NamedElsewhere` and the plan holds no step and no refused line
+/// for it: the tick writes shard 1 no reservation and reports no outcome of the shard, and the one unit and the
+/// one write reserve shard 2's host. A slot of shard 1 that was reserved before the name landed claims no unit
+/// either: the next survey reads shard 1 `NamedElsewhere`, marks no unit for it, holds no refused line and starts
+/// shard 2.
 #[test]
 fn a_start_over_a_volume_whose_record_names_another_shard_leaves_its_unit_and_its_write_to_the_next_start()
  {

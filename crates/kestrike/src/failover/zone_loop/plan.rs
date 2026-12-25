@@ -1578,6 +1578,9 @@ impl<'a> Zone<'a> {
             };
             (plan, Work::Idle, false)
         };
+        // ONE-STATE: the name reads ahead of every other state the two records decide. Every sequence refuses a
+        // volume whose record names another shard, the flip that serves a retirement request and the flip of a
+        // replacement among them, so each later state would name a step that cannot pass.
         if let Some(named) = records.active.shard
             && foreign(&records.active, shard)
         {
@@ -3879,20 +3882,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         let mut shards = Vec::with_capacity(plan.shards.len());
-        // EXPOSURE: the clock treats a `NamedElsewhere` shard as protected when its observed record has
-        // `attempts == 0`.
-        let unstarted = |shard: Shard| {
-            let view = observation.zone.as_ref().ok();
-            let held = view.and_then(|view| super::actuate::records(view, shard));
-            held.is_some_and(|held| held.record.attempts == 0)
-        };
         for shard in &plan.shards {
-            let closed = match shard.state {
-                ShardState::Initial => true,
-                ShardState::NamedElsewhere { .. } => unstarted(shard.shard),
-                _ => false,
-            };
-            let protected = shard.protected || closed;
+            let protected = shard.protected || shard.state == ShardState::Initial;
             let exposure_us = match shard.state {
                 ShardState::Unobserved(_) => memory.exposure.of(shard.shard, now_us),
                 _ => memory.exposure.observe(shard.shard, protected, now_us),
