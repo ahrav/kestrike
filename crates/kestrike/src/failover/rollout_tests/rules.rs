@@ -164,7 +164,7 @@ fn a_stale_start_of_an_earlier_color_leaves_the_installed_wave() {
 #[test]
 fn a_handoff_waits_out_the_zone_holds_and_standing_halt_inputs() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 6] = [
+    let cases: [(&str, Spoil, Reason); 7] = [
         (
             "warm-up",
             |world| world.inputs.warming = true,
@@ -175,6 +175,11 @@ fn a_handoff_waits_out_the_zone_holds_and_standing_halt_inputs() {
             "listings",
             |world| world.inputs.control_plane = false,
             Reason::ControlPlane,
+        ),
+        (
+            "the operator's hold",
+            |world| world.inputs.operator = true,
+            Reason::OperatorHold,
         ),
         ("hosts", |world| world.inputs.hosts = true, Reason::Hosts),
         (

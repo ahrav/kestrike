@@ -172,9 +172,11 @@ abandoned action is accounted for.
   authorization frees a slot the wave can fill again. A request already sent for an abandoned action may still
   reach its owner and start its exit; [step 4](#step-4-account-for-each-abandoned-action-then-decide-the-way-forward)
   keeps the zone's dispatch stopped until that is ruled out.
-- **Expected invariant:** no wave admission after the authorization's end. **Limit:** nothing at the gate stops
+- **Expected invariant:** no wave admission after the authorization's end. **Limit:** no command of the gate stops
   admissions sooner than the authorization's end, so the stop is as fast as the controller is and no faster than
-  the authorization's remaining life. A `Handoff` command needs no authorization, and an unreleased transfer keeps
+  the authorization's remaining life. The operator's zone hold stops the gate's admissions and sends from the tick
+  that admits it and withholds each new attach of the zone as well; it is set by [RB-zone-hold](RB-zone-hold.md)
+  under that runbook's approvals and is no step of this one. A `Handoff` command needs no authorization, and an unreleased transfer keeps
   its deliveries; step 1 keeps the controller from sending new ones, and its abandon here drops it.
 - **Timeout:** the remaining life of the authorization the gate holds plus one tick, for a document whose
   `observed_us` reads at or above that `until_us`; then one tick for the deploy phase that decides the abandons
