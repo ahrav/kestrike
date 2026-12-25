@@ -189,7 +189,8 @@ esac
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
-# The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg.
+# The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg: the cases of
+# its lab module and, behind them, the cases of its word `run`.
 LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
   lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
   lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
@@ -208,7 +209,12 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
   lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock
   lab_tests::the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form
-  lab_tests::the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest)
+  lab_tests::the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest
+  run::tests::the_usage_text_and_the_statuses_are_one_table
+  run::tests::the_one_command_line_reads_into_its_words_and_every_other_reads_as_none
+  run::tests::a_command_line_of_another_form_ends_with_the_usage_and_status_2
+  run::tests::a_refused_configuration_or_key_file_ends_with_status_2_and_an_accepted_one_ends_the_word_with_status_1
+  run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.
