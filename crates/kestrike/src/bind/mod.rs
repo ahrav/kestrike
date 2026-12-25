@@ -311,6 +311,8 @@ mod expected_identity_tests;
 #[cfg(test)]
 mod fake_disk;
 #[cfg(test)]
+mod fake_links;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod fixture;
@@ -389,6 +391,8 @@ mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
 mod refusal_marker_tests;
+#[cfg(test)]
+mod release_listing_tests;
 #[cfg(test)]
 mod release_record_states_tests;
 #[cfg(test)]

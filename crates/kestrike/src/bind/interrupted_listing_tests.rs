@@ -54,6 +54,13 @@ const STAND_IN: &str = "cat; printf '%s\\n' \"$1\" >&2";
 /// and no flag.
 const OTHER_TEXT: &str = "a line that flags no listing";
 
+/// The words `ip` prints on its standard error for a reply of a dump that
+/// reached it cut short: it passes over that reply, reads on, and ends
+/// with status 0 where no later reply fails. The entries of the reply are
+/// missing from the listing. The words are those of iproute2 from 6.1.0
+/// to 6.10.0.
+const TRUNCATED: &str = "Message truncated";
+
 /// A listing the binder reads, by the call it reads it through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Read {
@@ -352,9 +359,14 @@ impl Released {
     /// Whether the release failed at its `network` step with an error that
     /// names `ip`'s sentence, and left the record as the bind wrote it.
     fn failed_on_the_flag(&self) -> bool {
-        let named = (self.answer.as_ref()).is_err_and(|error| {
-            error.contains("step: \"network\"") && error.contains(DUMP_INTERRUPTED)
-        });
+        self.failed_naming(DUMP_INTERRUPTED)
+    }
+
+    /// Whether the release failed at its `network` step with an error that
+    /// holds `text`, and left the record as the bind wrote it.
+    fn failed_naming(&self, text: &str) -> bool {
+        let named = (self.answer.as_ref())
+            .is_err_and(|error| error.contains("step: \"network\"") && error.contains(text));
         named && self.intact
     }
 }
@@ -424,6 +436,36 @@ fn a_release_whose_link_listing_ip_flags_as_interrupted_fails_before_any_command
                 "(failed at the network step on `ip`'s sentence with the record as written, the \
                  commands that write, the ENI's driver, the listing runs, the stand-ins no run took, \
                  each stand-in's run) of {:?}",
+                seen.answer
+            )
+        )
+    );
+}
+
+/// A link listing in which a reply reached `ip` cut short lacks that
+/// reply's devices, one that holds the word `if<N>` among them, and `ip`
+/// says so in other words than those of an interrupted dump
+/// ([`TRUNCATED`]) and ends with status 0. The release reads no such
+/// listing: it fails at its `network` step with the record as the bind
+/// wrote it and runs no command that writes, so the device the listing
+/// left out takes no MTU, no link state and no address.
+#[test]
+fn a_release_whose_link_listing_ip_notes_as_truncated_fails_before_any_command_that_writes() {
+    let seen = released_through(&[(Read::Links, TRUNCATED)]);
+    assert_eq!(
+        (
+            seen.failed_naming(TRUNCATED),
+            seen.writes(),
+            seen.driver.as_deref(),
+            &seen.unused[..],
+        ),
+        (true, vec![], Some("ena"), &[][..]),
+        "{}",
+        failure(
+            &seen.ended,
+            &format!(
+                "(failed at the network step on `ip`'s words with the record as written, the \
+                 commands that write, the ENI's driver, the stand-ins no run took) of {:?}",
                 seen.answer
             )
         )

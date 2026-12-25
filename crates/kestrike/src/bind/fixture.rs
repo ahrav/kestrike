@@ -36,6 +36,8 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use super::fake_disk::Disks;
 #[cfg(test)]
+use super::fake_links;
+#[cfg(test)]
 use super::group::VIABLE;
 #[cfg(test)]
 use super::host::{Fed, Host};
@@ -1501,11 +1503,10 @@ impl Journal {
 
 #[cfg(test)]
 impl FakeKernel {
-    /// What `ip -o link show` prints for the devices under `sys/class/net`,
-    /// in index order, as iproute2 6.10 prints a device with no altname. A
-    /// restore's route read lists the links through `ip -4 -o link show`,
-    /// which prints the same lines.
-    fn link_listing(&self) -> String {
+    /// The devices under `sys/class/net`, in index order, each an Ethernet
+    /// device with no altname, as a link listing of the fixture host shows
+    /// them.
+    fn links(&self) -> Vec<fake_links::Link> {
         let net = self.host.sys.join("class/net");
         let read = |name: &str, file: &str| {
             fs::read_to_string(net.join(name).join(file))
@@ -1525,16 +1526,17 @@ impl FakeKernel {
             .into_iter()
             .map(|(index, name)| {
                 let mac = read(&name, "address").unwrap_or_default();
-                format!(
-                    "{index}: {name}: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT \
-                     group default qlen 1000\\    link/ether {mac} brd ff:ff:ff:ff:ff:ff\n"
-                )
+                fake_links::Link::ether(index, &name, &mac)
             })
             .collect()
     }
 
     pub(super) fn new(host: &Host) -> Self {
         let outputs = HashMap::from([
+            (
+                fake_links::VERSION.to_owned(),
+                Some(fake_links::VERSION_LINE.to_owned()),
+            ),
             (
                 "ip -4 -o addr show dev ens6".to_owned(),
                 Some(ENS6_ADDRESS.to_owned()),
@@ -1911,8 +1913,14 @@ impl Kernel for FakeKernel {
             match answer.as_ref() {
                 Some(Some(text)) => stdout.push_str(text),
                 Some(None) => return Err(io::Error::other("refused")),
+                // A link listing no case scripted shows the fixture's devices: the lines of
+                // `ip -o link show`, which a restore's route read lists through `ip -4 -o link show`,
+                // and the JSON of a restore's first listing.
                 None if matches!(&*line, "ip -o link show" | "ip -4 -o link show") => {
-                    stdout.push_str(&self.link_listing());
+                    stdout.push_str(&fake_links::printed(&self.links()));
+                }
+                None if line == fake_links::LINKS => {
+                    stdout.push_str(&fake_links::json(&self.links()));
                 }
                 None => {}
             }
