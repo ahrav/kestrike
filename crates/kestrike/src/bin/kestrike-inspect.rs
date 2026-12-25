@@ -961,8 +961,8 @@ const LONGEST_HOLD: Duration = Duration::from_secs(1);
 const CLOCK_STRIDE: u64 = 65_536;
 
 /// The bytes of lines the image scan holds before it writes them out whatever its clock reads. A scan of
-/// records that verify fills them many times a second, and at a buffer of 8,192 bytes it makes eight times
-/// the writes, which a scan onto a file or a pipe shows in its time.
+/// records that verify fills them many times a second, and at the writer's default of 8,192 bytes it makes
+/// eight times the writes, which a scan onto a file or a pipe shows in its time.
 const HELD_BYTES: usize = 65_536;
 
 /// When the image scan writes out the lines it holds.
@@ -972,10 +972,10 @@ const HELD_BYTES: usize = 65_536;
 /// failed at a later chunk stands; so a scan pays no reading for each unit or record. The lines go out at a
 /// reading that stands [`LONGEST_HOLD`] or more behind the last write. A scan that is stopped has so written
 /// each line it had one hold, and the time it takes over one stride, ahead of its stop. A read that does not
-/// return holds the lines behind the last write for as long.
+/// return holds the lines behind the last write for as long as it does not return.
 #[derive(Debug, Default)]
 struct Hold {
-    /// The offset of the read that took the last reading of the clock.
+    /// The offset of the read that took the last reading of the clock, zero until a read takes one.
     last: Cell<u64>,
     /// The clock's reading at the last write.
     written: Cell<Duration>,
@@ -2220,8 +2220,9 @@ mod scan_tests {
     /// the lines go out. A rule that read the clock at every read fails the rows inside a stride, where the
     /// clock stands seconds on. One that wrote at every reading fails the readings a nanosecond short of the
     /// hold. One that wrote by the distance alone fails the two writes one stride apart. One that took no
-    /// reading behind a read it had passed fails the last three rows: a unit's read behind a failed record's
-    /// chunk, the read behind it, and the root slots' read at offset 0.
+    /// reading behind a read it had passed fails the unit's read behind a failed record's chunk and the root
+    /// slots' read at offset 0, the third row from the end and the last. One that kept the farthest read as
+    /// the last reading's fails the row between them, a read one unit on that takes none.
     #[test]
     fn a_write_is_due_one_hold_behind_the_last_at_a_clock_reading_taken_once_a_stride() {
         assert_eq!(
@@ -2375,8 +2376,11 @@ mod scan_tests {
     /// output takes the image's line and refuses each later write. With the clock moving a second a read,
     /// the record's line is due at the first read past the stride, the write ahead of that read is refused
     /// and the read is not asked: a scan that dropped that error reads on. With the clock still, the refused
-    /// write is the last one, behind every read: a scan that dropped that error ends with a report. A scan
-    /// that kept each read it asked as the failed one names a read in either.
+    /// write is the last one, behind every read: a scan that dropped that error ends with a report. Over 300
+    /// records with the clock still, the refused write is a full buffer's, inside a record's line, and no
+    /// read of the last record is asked: a scan that dropped a line's error reads to the end. A scan that
+    /// kept each read it asked as the failed one names a read in each. An output that refuses its first
+    /// write ends the scan ahead of its first read.
     #[test]
     fn a_write_that_fails_behind_the_first_line_ends_the_scan_as_a_write() {
         let bytes = record_and_zeros();
@@ -2404,5 +2408,19 @@ mod scan_tests {
             "every read is asked ahead of the last write"
         );
         assert_eq!(last.written, "image\n");
+
+        let mut unit = BODY.to_vec();
+        unit.resize(UNIT, 0);
+        let full = scan(&unit.repeat(300), Duration::ZERO, None, 1);
+        assert_eq!(full.ended, refused);
+        assert!(
+            full.reads.iter().all(|read| read.0 < 299 * UNIT as u64),
+            "no read of the last record is asked"
+        );
+        assert_eq!(full.written, "image\n");
+
+        let first = scan(&bytes, Duration::ZERO, None, 0);
+        assert_eq!(first.ended, refused);
+        assert!(first.reads.is_empty() && first.written.is_empty());
     }
 }

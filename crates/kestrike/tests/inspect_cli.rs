@@ -601,11 +601,15 @@ fn a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal() {
     // writes ahead of its first read, and not the record lines of 64 records.
     let many = dir.join("many.img");
     fs::write(&many, golden().repeat(64)).unwrap();
-    let whole = scan(&many).stdout.len();
+    let whole = scan(&many).stdout;
+    let ahead = String::from_utf8_lossy(&whole)
+        .find("\nscanned ")
+        .expect("a summary line");
     assert!(
-        whole > 8192,
-        "premise: the report of 64 records passes eight blocks of 1,024 bytes: {whole}"
+        ahead > 8192,
+        "premise: the record lines of 64 records pass 8,192 bytes, the most eight blocks hold: {ahead}"
     );
+    let whole = whole.len();
     let words: [&OsStr; 3] = [words[0], "--image".as_ref(), many.as_os_str()];
     let created = fs::File::create(&report).unwrap();
     let output = limited("ulimit -f 8; exec \"$@\"", &words, created);
@@ -619,6 +623,7 @@ fn a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal() {
         "the image's line and a part of the record lines stand: {} of {whole} bytes",
         held.len()
     );
+    assert_eq!(fs::read(&many).unwrap(), golden().repeat(64));
     assert_eq!(fs::read(&image).unwrap(), golden());
     let _ = fs::remove_dir_all(&dir);
 }
