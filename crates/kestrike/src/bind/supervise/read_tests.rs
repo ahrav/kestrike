@@ -8,13 +8,13 @@ use std::fs;
 use std::path::Path;
 
 use super::super::OwnerLock;
-use super::super::authority::ASSIGNMENT_READS;
+use super::super::authority::{ASSIGNMENT_READS, KEY_READS};
 use super::super::authority_tests::private;
 use super::super::mappings_tests;
 use super::Stopped;
 use super::read::{KEPT, Refused, keyed};
 use super::shell::{PLANT, Plant};
-use super::tests::{CHILD_DEADLINE, Stage, supervised, supervised_with, until};
+use super::tests::{CHILD_DEADLINE, Stage, supervised_with, until};
 use crate::exact_child;
 use crate::failover::assignment::Assignment;
 use crate::failover::assignment_tests::{HOST_KEY, sample, verified};
@@ -237,9 +237,10 @@ fn each_fault_of_the_state_directory_refuses_the_read_as_its_class() {
 /// A refused read changes nothing of a supervision but one line: for a wrong key, a changed tag, an absent
 /// key, an absent assignment and a held lock, the shell says `agent none:` with the refusal's class once,
 /// starts its child, restarts behind that child's end, forwards the stop and ends as asked, with the two
-/// starts and the two ends in its record and no report file in the state directory. A shell that ended on
-/// the refusal would start no child, one that read again at the restart would say the line twice, and one
-/// that said nothing would leave its operator no word of it.
+/// starts and the two ends in its record and no report file in the state directory, and the two files'
+/// read counts stand at the supervision's end as they stood when the shell asked for its first start's
+/// words. A shell that ended on the refusal would start no child, one that read again at the restart would
+/// raise a count or say the line twice, and one that said nothing would leave its operator no word of it.
 #[test]
 fn a_refused_read_is_said_in_one_line_and_the_child_is_supervised_as_any_other() {
     exact_child::run(
@@ -261,7 +262,15 @@ fn a_refused_read_is_said_in_one_line_and_the_child_is_supervised_as_any_other()
                     .expect("a row of the faults");
                 let stage = Stage::new("read-said");
                 let held = fault(&stage.state);
-                let (ended, said) = supervised(&stage, &["exit-1", "serve"], |stage| {
+                let reads = || (KEY_READS.get(), ASSIGNMENT_READS.get());
+                let at_first = Cell::new(None);
+                let ahead = |starts: usize| {
+                    if starts == 0 {
+                        at_first.set(Some(reads()));
+                    }
+                };
+                let acts = ["exit-1", "serve"];
+                let (ended, said) = supervised_with(&stage, &acts, &ahead, |stage| {
                     until("the second start", || stage.starts().get(1).cloned());
                 });
                 drop(held);
@@ -271,6 +280,7 @@ fn a_refused_read_is_said_in_one_line_and_the_child_is_supervised_as_any_other()
                     format!("kestrike-owner: supervise: agent none: {word}\n"),
                     "{row}"
                 );
+                assert_eq!(at_first.get(), Some(reads()), "{row}");
                 assert_eq!(stage.starts().len(), 2, "{row}");
                 let record = stage.record();
                 let [first, ended_first, second, ended_second] = &record[..] else {

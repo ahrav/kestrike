@@ -7,15 +7,16 @@
 //!   owner lock of the state directory with no wait and reads `host.key` and `assignment` once, through the
 //!   lock's own reader behind its directory check (`OwnerLock::keyed_assignment`), so the key it returns is
 //!   the one the assignment's tag verified under. No other function of the shell reads either file, and no
-//!   start of a child repeats the read. The read writes nothing of its own; the lock's acquisition makes the
-//!   lock's file where none stands and sweeps the staging entries of the lock's records, as every
-//!   acquisition of it does.
+//!   start of a child repeats the read. The read writes nothing of its own. The lock's acquisition writes
+//!   what every acquisition of it does: it makes the lock's file where none stands and its caller is the
+//!   directory's owner, sets the mode of a lock file that stands to `0o600`, and sweeps the staging entries
+//!   of the lock's records.
 //! - PATH-ANEW: the read takes the state directory by its path, as the owner lock's acquisition does, and
 //!   not by the descriptor the supervisor's record holds: the acquisition opens the path once more and
 //!   resolves the lock's file, the two files and the mappings record in the directory that open reached.
 //!   Where the path names no directory by then, the read refuses as [`Refused::Lock`]. Where it names
-//!   another directory than the one the record holds, the lock taken, the lock's file made where none
-//!   stands and every byte read are that directory's: the read refuses by what it finds there, or returns
+//!   another directory than the one the record holds, the lock taken, what its acquisition writes
+//!   (ONE-READ) and every byte read are that directory's: the read refuses by what it finds there, or returns
 //!   that directory's key and assignment beside a record of the first. Neither changes a start.
 //! - GUARD-ENDS-AHEAD: the lock's guard is a local of [`keyed`] and ends ahead of its return, and the lock's
 //!   descriptor closes with it. The shell therefore holds no owner lock when it starts a child, no child
@@ -27,7 +28,7 @@
 //! - CLASS-NAMED: a refusal is a [`Refused`], whose text names the step that refused and holds no byte of a
 //!   file. A held lock is a refusal as every other is: the read has no form without the lock. The shell
 //!   says a refusal through `Shell::say`, on the stream a supervision hands it for its own lines
-//!   (`Supervision::err`), and writes nothing of it into the record, whose kinds of line stay `start`, `end`,
+//!   (`Supervision::err`), and writes nothing of it into the record, whose kinds of line are `start`, `end`,
 //!   `line` and `cut`. The line is the prefix of every line of the shell, `agent none:` and the class's
 //!   word, closed by one line feed as each line of the shell is. A class's word holds no line feed and no
 //!   carriage return, so the refusal is one line to a reader that splits at the line feed alone.
@@ -78,7 +79,6 @@ fn keyed_refusal(refused: AdmissionError) -> Refused {
         AdmissionError::HostKey => Refused::Key,
         AdmissionError::Assignment(AssignmentError::Length) => Refused::Assignment,
         AdmissionError::Assignment(_) => Refused::Verification,
-        // The keyed read's other refusals are its directory check's.
         _ => Refused::Directory,
     }
 }

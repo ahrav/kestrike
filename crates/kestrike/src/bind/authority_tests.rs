@@ -6952,7 +6952,8 @@ fn the_public_reads_read_the_assignment_once_for_each_admitted_binding() {
 /// of the `host.key` file and one of the `assignment` file, and with no write step. Behind another key in
 /// `host.key` the stored assignment does not verify and the read returns no key; behind an assignment signed
 /// under that key, the pair is that key with that assignment. A read that verified the assignment in one pass
-/// and took the key from a second read of its file, or that returned a key it had kept, fails here.
+/// and took the key from a second read through the lock's reader, or that returned a key it had kept, fails
+/// here.
 #[test]
 fn the_keyed_read_returns_the_host_key_its_assignment_verified_under_from_one_read() {
     use super::authority::{ASSIGNMENT_READS, KEY_READS};

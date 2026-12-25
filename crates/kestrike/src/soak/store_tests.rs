@@ -4501,10 +4501,10 @@ fn a_reset_cut_ahead_of_its_last_entry_leaves_the_shard_record_and_no_stray_of_i
 }
 
 /// The store's one holder is the host of [`HOST`], the number a reader inside the crate takes with no store
-/// opened: over a store a first run made, the gated client hands its holder that host. A client that handed
-/// its holder another host than the number fails here.
+/// opened: over a store a first run made, the test build's gated client hands its holder that host. A gated
+/// client that handed its holder another host than the number fails here.
 #[test]
-fn the_client_hands_its_holder_the_host_of_the_store_s_host_number() {
+fn the_gated_client_hands_its_holder_the_host_of_the_store_s_host_number() {
     let state = state("holder-host");
     let mut lock = lock(&state);
     volume_session(&mut lock, "vol-0a").unwrap();

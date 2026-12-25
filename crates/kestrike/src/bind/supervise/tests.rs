@@ -226,7 +226,7 @@ impl Drop for Stops<'_> {
 /// Runs one supervision over `stage` on the calling thread, each start's child taking the next act of `acts`
 /// and the last act again behind them, while `script` runs on a second thread and the supervision stops at
 /// the script's end. Returns how the supervision ended and what the shell printed.
-pub(super) fn supervised(
+fn supervised(
     stage: &Stage,
     acts: &[&str],
     script: impl FnOnce(&Stage) + Send,

@@ -11,8 +11,8 @@
 //!   and the one table of the exit labels' words ([`LABELS`]).
 //! - `read` is the shell's one read of its host's key and verified assignment, under the owner lock of the
 //!   state directory ahead of the first start, and the class of its refusal, which the shell says in one
-//!   line. The lock's acquisition makes the lock's file where none stands and sweeps the staging entries of
-//!   the lock's records, as every acquisition of it does.
+//!   line. The lock's acquisition writes in the state directory what ONE-READ of `read` lists, as every
+//!   acquisition of it does.
 //!
 //! What the shell keeps to: it constructs no gate (the closed-gates rule of `gates_closed_tests`); it numbers
 //! no incarnation and decides no backoff, which are the core's (CORE-DECIDES of `shell`); it persists
