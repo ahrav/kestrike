@@ -105,16 +105,16 @@ fn follows(actual: &[Case], frozen: &[CaseFields]) -> Result<(), String> {
 #[test]
 fn the_cases_are_the_recorded_rows_less_the_replay_in_order() {
     let expected = rows("cases");
-    assert_eq!(expected.len(), 69);
+    assert_eq!(expected.len(), 70);
     assert_eq!(text(get(&expected[1], "name")), "endbind-replay");
     let actual = cases().unwrap();
-    assert_eq!(actual.len(), 68);
+    assert_eq!(actual.len(), 69);
     follows(&actual, &held(&expected)).unwrap();
     let mut with_replay = actual.clone();
     with_replay.insert(1, Case::try_from(fields(&expected[1])).unwrap());
     assert_eq!(
         follows(&with_replay, &held(&expected)),
-        Err("69 cases for 68 frozen rows".into())
+        Err("70 cases for 69 frozen rows".into())
     );
     let mut changed = expected.clone();
     let Value::Object(row) = &mut changed[20] else {
@@ -142,7 +142,7 @@ fn compare(model: &[u8], say: &dyn Fn(&str)) {
     assert_eq!(same, hexdigest(model) == text(&recorded_sha));
     let cases = cases().unwrap();
     let recorded = rows("inputs");
-    assert_eq!(recorded.len(), 68);
+    assert_eq!(recorded.len(), 69);
     fs::write(dir.0.join(MODEL), model).unwrap();
     for (case, input) in cases.iter().zip(&recorded) {
         let name = &case.fields().name;
@@ -222,7 +222,7 @@ fn each_mutation_names_one_unique_text_of_the_model() {
         assert_ne!(texts[0].1, model, "{}", f.name);
         n += 1;
     }
-    assert_eq!(n, 19);
+    assert_eq!(n, 20);
     let case = case_named("endbind-mutant-end-drops-the-binding");
     let altered = Scratch::new("endbind-altered");
     let target = &case.fields().mutations[0].0;
