@@ -2107,6 +2107,7 @@ mod scan_tests {
 
     use std::cell::{Cell, RefCell};
     use std::io::{self, Write};
+    use std::ops::Range;
     use std::time::Duration;
 
     use kestrike::storage::{Image, Window};
@@ -2117,19 +2118,22 @@ mod scan_tests {
     const BODY: &[u8] = include_bytes!("../storage/record/fixtures/body.rec");
     const UNIT: usize = 4096;
 
-    /// The scan's output: each write lands in the bytes the case shares with its image until `takes` writes
-    /// have landed, and each write behind them is refused.
+    /// The scan's output: each write lands in the bytes the case shares with its image, but the writes whose
+    /// numbers, counted from zero, stand in `refuses`.
     struct Sink<'a> {
         written: &'a RefCell<Vec<u8>>,
-        takes: usize,
+        /// How many writes the scan has asked.
+        asked: usize,
+        refuses: Range<usize>,
     }
 
     impl Write for Sink<'_> {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            if self.takes == 0 {
+            let number = self.asked;
+            self.asked += 1;
+            if self.refuses.contains(&number) {
                 return Err(io::ErrorKind::StorageFull.into());
             }
-            self.takes -= 1;
             self.written.borrow_mut().extend_from_slice(bytes);
             Ok(bytes.len())
         }
@@ -2175,8 +2179,9 @@ mod scan_tests {
     }
 
     /// Scans the whole of `bytes` under the first line `image`, with the clock at zero ahead of the first read,
-    /// into an output that takes `takes` writes.
-    fn scan(bytes: &[u8], step: Duration, refuse: Option<u64>, takes: usize) -> Scanned {
+    /// into an output that refuses the writes numbered in `refuses`: none for `0..0`, and each write behind
+    /// the first for `1..usize::MAX`.
+    fn scan(bytes: &[u8], step: Duration, refuse: Option<u64>, refuses: Range<usize>) -> Scanned {
         let (written, clock) = (RefCell::new(Vec::new()), Cell::new(Duration::ZERO));
         let readings = Cell::new(0);
         let image = Noting {
@@ -2190,7 +2195,8 @@ mod scan_tests {
         let window = Window::new(0, bytes.len() as u64, bytes.len() as u64).unwrap();
         let out = Sink {
             written: &written,
-            takes,
+            asked: 0,
+            refuses,
         };
         let elapsed = || {
             readings.set(readings.get() + 1);
@@ -2293,7 +2299,7 @@ mod scan_tests {
                     .all(|(line, record)| line.starts_with(record))
         };
 
-        let moving = scan(&bytes, Duration::from_secs(1), None, usize::MAX);
+        let moving = scan(&bytes, Duration::from_secs(1), None, 0..0);
         assert_eq!(moving.ended, Ok(()));
         let at = |from: u64| {
             moving
@@ -2348,7 +2354,7 @@ mod scan_tests {
             moving.written
         );
 
-        let still = scan(&bytes, Duration::ZERO, None, usize::MAX);
+        let still = scan(&bytes, Duration::ZERO, None, 0..0);
         assert_eq!(still.ended, Ok(()));
         for (offset, _, held) in &still.reads {
             assert_eq!(
@@ -2377,7 +2383,7 @@ mod scan_tests {
         let mut bytes = vec![0; 3 * UNIT];
         bytes[..BODY.len()].copy_from_slice(BODY);
         bytes[UNIT..UNIT + BODY.len()].copy_from_slice(BODY);
-        let whole = scan(&bytes, Duration::ZERO, None, usize::MAX);
+        let whole = scan(&bytes, Duration::ZERO, None, 0..0);
         assert_eq!(whole.ended, Ok(()));
         let &(offset, len, _) = whole
             .reads
@@ -2389,7 +2395,7 @@ mod scan_tests {
             "premise: the record's last read is no read of a unit's start: {len} bytes at {offset}"
         );
 
-        let ended = scan(&bytes, Duration::ZERO, Some(offset), usize::MAX);
+        let ended = scan(&bytes, Duration::ZERO, Some(offset), 0..0);
         assert_eq!(
             ended.ended,
             Err((
@@ -2428,7 +2434,7 @@ mod scan_tests {
             ended.written
         );
 
-        let unwritten = scan(&bytes, Duration::ZERO, Some(offset), 1);
+        let unwritten = scan(&bytes, Duration::ZERO, Some(offset), 1..usize::MAX);
         assert_eq!(
             unwritten.ended, ended.ended,
             "the read's words and its error, over an output that refuses the held line"
@@ -2444,7 +2450,10 @@ mod scan_tests {
     /// records with the clock still, the refused write is the first of a full buffer, inside a record's line:
     /// the last read asked is of the first record whose line does not fit 65,536 bytes of lines, counted in
     /// the whole scan's output. A scan that dropped a line's error reads on, and a scan under a buffer a line
-    /// or more smaller or larger, the writer's default of 8,192 bytes among them, stops at another record. A
+    /// or more smaller or larger, the writer's default of 8,192 bytes among them, stops at another record. Over
+    /// as many records as fit the buffer, the write the output refuses, once, is the one the closing report
+    /// makes as it passes the buffer's end, behind every read: a scan that dropped that error and made its
+    /// last write ends with a report. A
     /// scan that kept each read it asked as the failed one names a read in each. An output that refuses its
     /// first write ends the scan ahead of its first read.
     #[test]
@@ -2454,10 +2463,10 @@ mod scan_tests {
             "writing the report of".to_owned(),
             io::ErrorKind::StorageFull,
         ));
-        let whole = scan(&bytes, Duration::ZERO, None, usize::MAX);
+        let whole = scan(&bytes, Duration::ZERO, None, 0..0);
         assert_eq!(whole.ended, Ok(()));
 
-        let due = scan(&bytes, Duration::from_secs(1), None, 1);
+        let due = scan(&bytes, Duration::from_secs(1), None, 1..usize::MAX);
         assert_eq!(due.ended, refused);
         assert_eq!(
             due.reads.last().map(|read| read.0),
@@ -2466,7 +2475,7 @@ mod scan_tests {
         );
         assert_eq!(due.written, "image\n");
 
-        let last = scan(&bytes, Duration::ZERO, None, 1);
+        let last = scan(&bytes, Duration::ZERO, None, 1..usize::MAX);
         assert_eq!(last.ended, refused);
         assert_eq!(
             last.reads.len(),
@@ -2477,7 +2486,7 @@ mod scan_tests {
 
         let mut unit = BODY.to_vec();
         unit.resize(UNIT, 0);
-        let dense = scan(&unit.repeat(300), Duration::ZERO, None, usize::MAX);
+        let dense = scan(&unit.repeat(300), Duration::ZERO, None, 0..0);
         assert_eq!(dense.ended, Ok(()));
         // How many records' lines the buffer holds behind the image's line, which is written by itself.
         let mut lines = 0;
@@ -2494,7 +2503,7 @@ mod scan_tests {
             (1..299).contains(&fit),
             "premise: the lines of 300 records pass 65,536 bytes: those of {fit} fit"
         );
-        let full = scan(&unit.repeat(300), Duration::ZERO, None, 1);
+        let full = scan(&unit.repeat(300), Duration::ZERO, None, 1..usize::MAX);
         assert_eq!(full.ended, refused);
         assert_eq!(
             full.reads.last().map(|read| read.0 as usize / UNIT),
@@ -2503,7 +2512,22 @@ mod scan_tests {
         );
         assert_eq!(full.written, "image\n");
 
-        let first = scan(&bytes, Duration::ZERO, None, 0);
+        let fitting = scan(&unit.repeat(fit), Duration::ZERO, None, 0..0);
+        assert_eq!(fitting.ended, Ok(()));
+        assert!(
+            fitting.reads.iter().all(|read| read.2 == "image\n")
+                && fitting.written.len() - "image\n".len() > 65_536,
+            "premise: the lines of {fit} records are held at every read, and the closing report passes 65,536 bytes behind them"
+        );
+        let closing = scan(&unit.repeat(fit), Duration::ZERO, None, 1..2);
+        assert_eq!(closing.ended, refused);
+        assert_eq!(
+            closing.reads.len(),
+            fitting.reads.len(),
+            "every read is asked ahead of the closing report"
+        );
+
+        let first = scan(&bytes, Duration::ZERO, None, 0..usize::MAX);
         assert_eq!(first.ended, refused);
         assert!(first.reads.is_empty() && first.written.is_empty());
     }
