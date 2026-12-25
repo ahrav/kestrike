@@ -1343,7 +1343,13 @@ fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start()
     let plan = planned(&spanning).expect("the configuration plans");
     let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), spanning.periods);
     let (policy, _) = serving.capture.expect("the plan gives a capture policy");
-    assert_eq!((policy.n_max, policy.slot_bound), (1_200, 1_200));
+    let bounds = (
+        policy.n_max,
+        policy.slot_bound,
+        policy.q_cap,
+        policy.extent_words,
+    );
+    assert_eq!(bounds, (1_200, 1_200, 1_200, 1_200));
 }
 
 /// A power cut behind an acknowledged PUT on a fresh volume restarts warm on that object. A fresh tenure's
