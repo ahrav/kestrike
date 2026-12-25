@@ -749,7 +749,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return None;
         }
         let mut requests = std::mem::take(&mut self.page_next);
-        requests.retain(|request| owner.cover_continues(request.page()));
+        requests.retain(|request| owner.cover_continues(request));
         let most = if self.page_single { 1 } else { AT_ONCE };
         while requests.len() < most {
             match owner.cover_begin(self.page_after, now) {

@@ -2228,12 +2228,7 @@ impl Fencing {
     /// the client. The regression of a lower-fence page that the client returned is the fencing's: it withdraws the
     /// tenure and does not withdraw the client.
     pub fn cover_end(&mut self, reply: PageReply) -> Result<Cover, Withdraw> {
-        let slot = self.awaiting.get(usize::from(reply.page)).copied();
-        let awaited = slot.flatten().map(|n| Step {
-            fencing: self.id,
-            n,
-        });
-        if awaited != Some(reply.step) {
+        if self.awaited(reply.page) != Some(reply.step) {
             return Err(Withdraw::Unpaired);
         }
         self.awaiting[usize::from(reply.page)] = None;
@@ -2260,6 +2255,18 @@ impl Fencing {
             Answer::Reread { saturate, read } => self.reread(page, read, saturate),
         };
         self.latched(covered)
+    }
+
+    fn awaited(&self, page: u16) -> Option<Step> {
+        let slot = self.awaiting.get(usize::from(page)).copied();
+        slot.flatten().map(|n| Step {
+            fencing: self.id,
+            n,
+        })
+    }
+
+    pub fn awaits(&self, request: &PageRequest) -> bool {
+        self.awaited(request.page) == Some(request.step)
     }
 
     /// Issues the next coverage request, on page `page`, as the one request the fencing awaits. The request carries

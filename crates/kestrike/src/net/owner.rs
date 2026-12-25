@@ -4746,9 +4746,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         false
     }
 
-    /// Whether [`Owner::cover_open`] holds and the write of page `page` that [`Owner::cover_begin`] started is still in flight. Callers may issue a request saved from that write only while `cover_continues` returns `true`.
-    pub fn cover_continues(&mut self, page: u16) -> bool {
-        self.cover_open() && self.flight_of(page).is_some()
+    /// Callers may issue a saved request only while [`Owner::cover_continues`] returns `true` for that request.
+    pub fn cover_continues(&mut self, request: &PageRequest) -> bool {
+        self.cover_open()
+            && self.flight_of(request.page()).is_some()
+            && (self.coverage.as_ref()).is_some_and(|fencing| fencing.awaits(request))
     }
 
     fn flight_of(&self, page: u16) -> Option<usize> {
@@ -4831,7 +4833,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         let ended = match fencing.cover_end(reply) {
             Err(Withdraw::Unpaired) => return Err(Withdraw::Unpaired),
-            Ok(Cover::Next(next)) if self.cover_continues(page) => {
+            Ok(Cover::Next(next)) if self.cover_continues(&next) => {
                 return Ok(Cover::Next(next));
             }
             // A continuation the gate refuses ends the write with nothing acknowledged.
@@ -4858,11 +4860,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let start: usize = self.flights[..flight].iter().map(|&(_, len)| len).sum();
         let carried = start..start + self.flights[flight].1;
         let appended_from = acknowledged.len();
-        let (carried, serve, kept) = (
-            &self.page_entries[carried],
-            &mut self.serve,
-            &mut self.kept,
-        );
+        let (carried, serve, kept) = (&self.page_entries[carried], &mut self.serve, &mut self.kept);
         let sessions = &self.sessions;
         // The write's entries were a run of the held list in its order, so the next held entry it carried is usually the next carried one, and the search of all of them serves an entry held since.
         let mut next = 0;

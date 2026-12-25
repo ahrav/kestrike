@@ -21,7 +21,7 @@ use super::put_tests::{
 use crate::failover::report::{ExitOperation, ExitStatus, Observed, Resume};
 use crate::failover::serving::{Cause, Event};
 use crate::net::PeerId;
-use crate::storage::page_coverage::{Cover, Withdraw, page_of};
+use crate::storage::page_coverage::{Cover, PageRequest, Withdraw, page_of};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key};
 use crate::storage::store_tests::{record, shard};
@@ -770,6 +770,60 @@ fn an_ended_writes_reply_beside_another_pages_write_acknowledges_nothing() {
             before + 1,
             "the retry's own page commit"
         );
+        scene.turns(4);
+        assert_eq!(invalidated(&mut scene), [retry.request]);
+    });
+}
+
+/// A follow-up request belongs to the write that produced it. Once a drain ended that write, `cover_continues`
+/// answers `false` for the request while a later write of the same page is in flight, and `true` for that write's
+/// own request.
+#[test]
+fn a_saved_follow_up_of_an_ended_write_is_dropped_behind_a_new_write_of_its_page() {
+    scene(&PRINCIPALS, |mut scene| {
+        let (store, mut client) = fenced(&mut scene);
+        let on = page_of(&key(5), record().pages);
+        let page = Key::Page(shard(), on);
+        let current = store.0.borrow().current(&page).cloned().unwrap();
+        store.0.borrow_mut().limit = current.value.len() + 8;
+        let _ended = wire_invalidate(&mut scene, 2, 5);
+        let now = scene.turn * 100;
+        let asked = store.0.borrow().requests(&page);
+        let mut acknowledged = Vec::new();
+        let mut request = scene.owner.cover_begin(None, now).unwrap().unwrap();
+        for step in ["the re-read", "the saturated write"] {
+            let reply = request.run(&mut client);
+            request = match scene.owner.cover_end(reply, &mut acknowledged, now) {
+                Ok(Cover::Next(next)) => next,
+                ended => panic!("{step} does not follow: {ended:?}"),
+            };
+        }
+        let saved = request;
+        store.0.borrow_mut().limit = usize::MAX;
+        assert!(
+            scene.owner.cover_continues(&saved),
+            "its write is in flight"
+        );
+        scene.owner.drain(DrainStage::Mutations, now);
+        assert!(scene.owner.resume(Resume::Cut));
+        let retry = wire_invalidate(&mut scene, 3, 5);
+        let later = scene.owner.cover_begin(None, now).unwrap();
+        let later = later.expect("the page's next write starts");
+        assert_eq!(later.page(), on);
+        let mut requests = vec![saved, later];
+        requests.retain(|request| scene.owner.cover_continues(request));
+        let replies = PageRequest::run_all(requests, &mut client);
+        assert_eq!(
+            store.0.borrow().requests(&page),
+            asked + 3,
+            "the rejected write, its re-read and the new write; a fourth is the ended write's saturated write"
+        );
+        assert!(!crate::storage::store_tests::page(&store, on).saturated);
+        for reply in replies {
+            let ended = scene.owner.cover_end(reply, &mut acknowledged, now);
+            assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        }
+        assert_eq!(acknowledged, [(key(5), versions(3, 5))]);
         scene.turns(4);
         assert_eq!(invalidated(&mut scene), [retry.request]);
     });
