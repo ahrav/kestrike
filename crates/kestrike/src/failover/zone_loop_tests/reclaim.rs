@@ -1983,7 +1983,9 @@ fn a_shard_ends_detaches_and_releases_its_own_candidate_s_entry_on_a_volume_whos
 /// record left and the record names no standby: the state in which a slot whose host's entry has ended is
 /// released. The exit's detach and its gone mark prove the candidate's entry by that slot, so the loop holds
 /// the release behind them: the entry is ended, its detach requested and the entry marked gone, and at every
-/// tick up to the gone mark the census lists the shard's slot on the candidate.
+/// tick up to the gone mark the census lists the shard's slot on the candidate. Behind the gone mark the ordinary
+/// rule keeps the slot, through the three more ticks the case runs: the candidate does not read lost and holds
+/// no ended entry, and its slot is what proves the detach of an instance that lists again behind the gone entry.
 #[test]
 fn the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_candidate_s_entry_reads_gone()
  {
@@ -2015,6 +2017,14 @@ fn the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_c
         "the candidate's entry: {:?}",
         entry_steps(&seen, candidate)
     );
+    for _ in 0..3 {
+        cell.tick();
+        assert_eq!(
+            slot(&cell, 1),
+            Some(reserved),
+            "the slot left behind the gone mark"
+        );
+    }
     cell.clean();
 }
 

@@ -2777,7 +2777,9 @@ impl<'a> Zone<'a> {
     /// for such an entry alone, live or ended: an entry that binds no instance takes no step of the exit, and the
     /// ordinary rule decides its host's census entry. The hold stands wherever the survey does not refute the
     /// exit: a survey whose read of the named shard failed shows no exit and plans no step of the entry, and it
-    /// keeps the slot for the survey that reads that shard again.
+    /// keeps the slot for the survey that reads that shard again. Behind the gone mark the ordinary rule decides,
+    /// under which a host that does not read `Lost` and holds no ended entry keeps its census entry: that entry is
+    /// what proves the detach of an instance that lists again behind the gone entry (`Zone::unwinds`).
     fn releasing(&self, records: &ShardRecords) -> bool {
         let active = &records.active;
         let exiting = |host| {
