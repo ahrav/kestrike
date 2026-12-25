@@ -957,9 +957,12 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
 /// environment's probe, whose release stopped no port is kept, and its cause holds the refusal. A start
 /// refused at its claim is released as a start that ended short, with the refusal as the run's line, and a
 /// body that ran, here an incarnation a stop ended, with a release that ran to its end, is released with
-/// that incarnation's end and line. The same body behind a release that is held at the caller's detach,
-/// with both stops proven and the registration undone, is released with the held stage in its line, and the
-/// reading says that the owner lock stays with the process. A reading that releases every end, one that
+/// that incarnation's end and line. Its release is the one the composition's stop leaves, which hands the
+/// release a stopped port and so runs no hand-back of the transport; a standby's run, which returns its
+/// transport with no stop, is released behind the release that hands it back. The stopped body behind a
+/// release that is held at the caller's detach, with both stops proven and the registration undone, is
+/// released with the held stage in its line, and the reading says that the owner lock stays with the
+/// process. A reading that releases every end, one that
 /// releases an unwind, one that lets the unwind pass, which ends the case's thread, and one that reads a
 /// held release as whole each fail it.
 #[test]
@@ -1026,21 +1029,29 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
         ViewDrop,
         ArenaRelease,
     ];
+    // The composition's stop returns the stopped port, so the release behind it holds no hand-back.
     let came_up = Ended {
         body: Ok(stopped()),
-        release: whole(&down),
+        release: whole(&down[1..]),
     };
     let ended = "ended stopped: Stopped";
     assert_eq!(read(Some(came_up)), format!("released Stopped: {ended}"));
+    let waited = Ended {
+        body: Ok(Outcome::Standby),
+        release: whole(&down),
+    };
+    let standby = "the records name this host standby; this build runs no standby's wait, and no recovery \
+                   ran";
+    assert_eq!(read(Some(waited)), format!("released Waits: {standby}"));
     let attached = Ended {
         body: Ok(stopped()),
         release: Err(Held {
             stage: CallerDetach,
             cause: Cause::Caller("it stayed attached".to_owned()),
-            ran: down[..8].to_vec(),
+            ran: down[1..8].to_vec(),
         }),
     };
-    let held = "; its release is held at CallerDetach behind [PortBack, CallerStop, PortStop, ReceivePool, \
+    let held = "; its release is held at CallerDetach behind [CallerStop, PortStop, ReceivePool, \
                 HeaderPool, PayloadPool, Undo, PortClose]: Caller(\"it stayed attached\")";
     assert_eq!(
         read(Some(attached)),
