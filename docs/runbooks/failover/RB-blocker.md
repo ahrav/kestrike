@@ -1643,8 +1643,8 @@ While the remedy is open, the operator does not:
   `unloadable` with `stale-write`, and for a `foreign-format` entry whose root version is unread, read also which
   build last served the volume: the `build.digest` of the last host report in which an entry read `serving` for
   it, and that build's declared `recovery block` write version beside this build's (the write range of `Family::RecoveryBlock` in
-  `failover/rollout/formats.rs`, the set [RB-rollback](RB-rollback.md) step 1 compares). A build's `kestrike-inspect format-set` prints its format set, the `RecoveryBlock` row among its lines, under the SHA-256 of the `kestrike-inspect` file alone; the read that binds a report's
-  `build.digest` to the build whose `kestrike-inspect` printed a set reads `TBD - BLOCKS EXECUTION`. A changed digest alone shows a deploy: every rebuild changes
+  `failover/rollout/formats.rs`, the set [RB-rollback](RB-rollback.md) step 1 compares). That digest is of the process that sealed the report, and an owner process of the host can run another build: where this runbook or the recovery guide names the `build.digest` of a build that served or refused a volume, it names that report's digest. A build's `kestrike-inspect format-set` prints its format set under the SHA-256 of the `kestrike-inspect` file alone, the `RecoveryBlock` row among its lines with each bound in decimal, `0x8004` as 32772 and `0x8005` as 32773. The read that binds the entry's volume and tenure to the executable of the owner that served it, and the read that binds that executable to the build whose
+  `kestrike-inspect` printed a set, read `TBD - BLOCKS EXECUTION`: until both exist the last serving build's version is unread. A changed digest alone shows a deploy: every rebuild changes
   it, also one that keeps the root version.
 - **Expected invariant:** one of six readings. A volume of another format: `entries.metadata` `foreign-format`,
   `entries.readiness` `withheld` and `entries.recovery.outcome` `completed`; where `entries.serving` reads a state
@@ -1787,8 +1787,8 @@ While the remedy is open, the operator does not:
   `format-mismatch`, `slot-unreadable`, `unloadable` with `stale-write` or `unreadable` on a volume last served by a build of another
   `recovery block` write version or of one whose version cannot be read, or `entries.ended` `fault` with an exit text
   that names `RootArea`, or `Layout`, with a unit above 16384 bytes. Mark in the list each entry whose last serving
-  build's version is unread: the read that binds a report's `build.digest` to the build whose `kestrike-inspect` printed a set reads `TBD - BLOCKS EXECUTION` (step M1), so
-  until it exists the list holds every such `stale-write` and `unreadable` entry of the zone with that mark and the
+  build's version is unread: the two reads that bind an owner's entry to a build's printed format set read `TBD - BLOCKS EXECUTION` (step M1), so
+  until both exist the list holds every such `stale-write` and `unreadable` entry of the zone with that mark and the
   two builds' `build.digest`. Mark each `foreign-format` entry that held, with `entries.serving` `withdrawn` or
   `closed` and `entries.flip` false: it raised no request (step M1). Mark each `foreign-format` entry of a shard
   whose record states single reach: it raised no request, its row reads `RetirementRequested` only where
