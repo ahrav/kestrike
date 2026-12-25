@@ -2352,9 +2352,11 @@ fn a_literal_whose_text_opens_with_a_script_line_of_an_interpreter_is_taken() {
 
 /// A reading that takes no text of a string literal passes each line of the table. The name is
 /// the executable's one shell word behind an `exec` or an `env` and its blanks: a reading that
-/// asks a word bound ahead of `exec` or `env`, that ends the word at a blank alone, that
-/// reads an escape as the two bytes the source spells, or that takes a word which holds `=`
-/// behind an `exec` for an assignment, passes one of them.
+/// asks a word bound ahead of `exec` or `env`, that ends the word at a blank alone or at every
+/// byte that ends a shell word but one of a pipe, an ampersand, a parenthesis that opens, a
+/// single quote, a backtick and a tab, that reads an escape as the two bytes the source
+/// spells, or that takes a word which holds `=` behind an `exec` for an assignment, passes one
+/// of them.
 #[test]
 fn a_literal_whose_text_execs_an_interpreter_is_taken() {
     for line in [
@@ -2381,6 +2383,12 @@ fn a_literal_whose_text_execs_an_interpreter_is_taken() {
         r##"    plant("exec /usr/bin/python3>/tmp/out");"##,
         r##"    plant("exec python3\r\n");"##,
         r##"    plant("exec python3\"");"##,
+        r##"    plant("exec python3|tee log");"##,
+        r##"    plant("exec python3&");"##,
+        r##"    plant("exec python3(run)");"##,
+        r##"    plant("sh -c 'exec python3'");"##,
+        r##"    plant("x=`env python3`");"##,
+        "    plant(\"exec python3\t-u\");",
         // A script's text that starts the bare name, which the `PATH` resolves, and a text
         // with no `#!` line.
         r##"const STUB: &str = "#!/bin/sh\nexec python3 \"chaos/tools/$name\" \"$@\"\n";"##,
