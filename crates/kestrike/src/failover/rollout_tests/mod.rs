@@ -403,6 +403,7 @@ impl World {
             retired: (self.reports.iter())
                 .filter(|report| self.retired.contains(&report.writer.host))
                 .collect(),
+            retirees: self.retired.clone(),
             inputs: self.inputs,
         }
     }

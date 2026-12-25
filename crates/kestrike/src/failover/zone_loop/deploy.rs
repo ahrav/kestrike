@@ -548,6 +548,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|host| host.entry.state == DirectoryState::Retired)
             .filter_map(|host| host.report.as_deref())
             .collect();
+        let retirees = (view.hosts.iter())
+            .filter(|host| host.entry.state == DirectoryState::Retired)
+            .map(|host| host.entry.host)
+            .collect();
         let rows = &survey.status().shards;
         let shards = (view.shards.iter())
             .filter_map(|seen| {
@@ -603,6 +607,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             shards,
             volumes: view.volumes.as_deref().ok(),
             retired,
+            retirees,
             inputs: Inputs {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,

@@ -27,8 +27,12 @@ fn record_past_the_tenure(world: &mut World, action: &Action) {
     world.entries.insert(record.shard, serving_entry(&record));
 }
 
-fn host_unlisted(world: &mut World, action: &Action) {
+fn host_retired(world: &mut World, action: &Action) {
     world.retired.push(action.host);
+}
+
+fn host_missing_from_the_view(world: &mut World, action: &Action) {
+    world.hosts.remove(&action.host);
 }
 
 fn cancel_received(world: &mut World, action: &Action) {
@@ -76,7 +80,7 @@ fn an_abandoned_action_stays_in_the_flight_until_a_tick_reads_an_end_of_its_requ
         ("the cancel request resumed", cancel_resumed),
         ("the abandoned operation resumed", operation_resumed),
         ("the record past the tenure", record_past_the_tenure),
-        ("the host unlisted", host_unlisted),
+        ("the host retired", host_retired),
     ];
     for (name, end) in ends {
         let (mut gate, mut world, action) = abandoned_handoff();
@@ -101,12 +105,13 @@ fn an_abandoned_action_stays_in_the_flight_until_a_tick_reads_an_end_of_its_requ
 
 #[test]
 fn a_reading_short_of_an_end_keeps_an_abandoned_action_in_the_flight() {
-    let short: [(&str, Written); 5] = [
+    let short: [(&str, Written); 6] = [
         ("the cancel request received", cancel_received),
         ("a resume in a stale report", resumed_in_a_stale_report),
         ("a resume at another tenure", resumed_at_another_tenure),
         ("another operation resumed", another_operation_resumed),
         ("the record unread", record_unread),
+        ("the host missing from the view", host_missing_from_the_view),
     ];
     for (name, write) in short {
         let (mut gate, mut world, action) = abandoned_handoff();

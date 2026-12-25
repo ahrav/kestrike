@@ -848,6 +848,8 @@ pub struct Observation<'a> {
     pub volumes: Option<&'a [ListedVolume]>,
     /// The held reports of the zone hosts the directory retired, which name volumes as [`named`] states.
     pub retired: Vec<&'a HostReport>,
+    /// The zone hosts whose directory entry reads retired, with or without a held report.
+    pub retirees: Vec<Host>,
     pub inputs: Inputs,
 }
 
@@ -4572,7 +4574,7 @@ fn resumed(action: &Action, observation: &Observation<'_>) -> bool {
 
 fn spent(action: &Action, observation: &Observation<'_>) -> bool {
     let (shard, generation, attempts) = action.shard;
-    if observation.host(action.host).is_none() {
+    if observation.retirees.contains(&action.host) {
         return true;
     }
     let record = observation.shard(shard).and_then(|fact| fact.record);
