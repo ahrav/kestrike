@@ -31,7 +31,9 @@
 //! entry that reaches the mark's name between a removal's look and its rename is absent from that name between
 //! the two renames; a process that ends between them leaves the entry at the process's name; an entry that
 //! stands at the process's name refuses the removal; and a stale mark whose bytes a writer changes in place
-//! behind the admission's read is removed as the admission read it, which no writer of this tree does.
+//! behind the admission's read is removed as the admission read it. No writer of the mark does that: each
+//! replaces the entry, and the soak refuses a receipt under the mark's name, or under a name that opens with
+//! it, in the state directory whose lock it holds.
 //!
 //! When a start lays the mark and when it lifts it is its caller's rule: this module names no host and reads
 //! no configuration.
