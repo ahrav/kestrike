@@ -475,10 +475,11 @@ fn each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launche
 }
 
 /// The case lays the document's manifest and its two paired receipts as a sweep's roles leave
-/// them: each receipt in a run directory of its own under one artifacts directory, beside an empty
-/// standard output and standard error transcript of its case, and each case's exit event in the
-/// observer's log `observer/<episode>.jsonl` of the artifacts directory. The launcher's `judge`
-/// credits the profile over the two receipt paths and writes no file.
+/// them: each receipt in a run directory of its own under one artifacts directory, beside a
+/// standard output and standard error transcript of its case, each of text of its own, and each
+/// case's exit event in the observer's log `observer/<episode>.jsonl` of the artifacts directory.
+/// The launcher's `judge` credits the profile over the two receipt paths and leaves every laid
+/// file's bytes as they were laid, which a judge that truncates a transcript does not.
 #[test]
 fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_runs() {
     let document = document();
@@ -506,7 +507,7 @@ fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_ru
             let id = string(case, "id", "a case");
             for extension in ["stdout", "stderr"] {
                 let transcript = format!("{run}/{}.{extension}", id.replace("::", "-"));
-                files.insert(transcript, word(""));
+                files.insert(transcript, word(&format!("{role} {extension} of {id}\n")));
             }
             let mut event = Object::new();
             event.insert("kind", word("exit"));

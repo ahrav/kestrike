@@ -7,6 +7,8 @@
 use std::fs;
 use std::path::PathBuf;
 
+use kestrike_tools::text::Text;
+
 use super::fixture::{ROW, State};
 use super::packages;
 use super::ways_out::runnable;
@@ -33,10 +35,10 @@ fn a_receipt_whose_standard_error_transcript_was_removed_behind_the_run_is_refus
     let run = receipt.parent().expect("the receipt stands in a directory");
     let transcript = run.join(format!("{}.stderr", case.replace("::", "-")));
     fs::remove_file(&transcript).expect("the run left the transcript beside its receipt");
+    let at = Text::from_os(transcript.as_os_str()).repr();
     let refused = format!(
         "{profile}: not credited: role owner uncredited by its run's files: {case} has no standard \
-         error transcript at '{}': No such file or directory (os error 2)\n",
-        transcript.display()
+         error transcript at {at}: No such file or directory (os error 2)\n"
     );
     assert_eq!(
         state.judge(profile, &[&receipt]),

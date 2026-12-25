@@ -31,7 +31,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use crate::hardware_lane::record::keyed;
-use crate::hardware_lane::{artifact_name, is_episode_name};
+use crate::hardware_lane::{artifact_name, is_episode_name, shape};
 use crate::json::{self, Object, Value};
 use crate::paths::single;
 use crate::python::{equal, repr, str_of};
@@ -92,15 +92,10 @@ pub(super) fn defect(receipt: &Path, section: Option<&Object>) -> Option<Text> {
 /// The first defect of the recorded case `case` among the files of the run directory `run` and the
 /// role's exit events `exits`, as [`defect`] orders them.
 fn case_defect(run: &Path, case: &Value, exits: &Result<Exits, Text>) -> Option<Text> {
-    let entry = match case {
-        Value::Object(entry) => Some(entry),
-        _ => None,
-    };
+    let entry = shape::object(case).ok();
     let id = keyed(entry, "id");
-    let named = match id {
-        Value::String(name) => Some((name, artifact_name(name).to_string())),
-        _ => None,
-    };
+    let named = shape::string(id).ok();
+    let named = named.map(|name| (name, artifact_name(name).to_string()));
     let Some((name, stem)) = named.filter(|(_, stem)| single(OsStr::new(stem))) else {
         let id = repr(id);
         return Some(text!("a recorded case names no transcript by its id ", id));
