@@ -2041,9 +2041,20 @@ impl<'a> Zone<'a> {
                 | (ShardState::NoCandidate, Some(Blocker::Headroom))
         );
         let full = volume.live_hosts().count() >= MAX_ATTACHED;
+        let timed_out =
+            |host: Host| volume.enrolled(host).is_some() && self.timed_out(records, host);
+        let paired = volume.pairs.len() >= self.bounds.bounds().pair_cap()
+            && volume.live_hosts().any(timed_out);
         let known = records.judgement.health.is_some();
         let foreign = foreign(volume, record.shard);
-        if !closed || !full || held || !known || !ends.is_empty() || !reservable(volume) || foreign
+        let crowded = full || paired;
+        if !closed
+            || !crowded
+            || held
+            || !known
+            || !ends.is_empty()
+            || !reservable(volume)
+            || foreign
         {
             return None;
         }
@@ -2053,9 +2064,10 @@ impl<'a> Zone<'a> {
                     && (Self::unwithdrawn(view, records) || self.undated(view, records))
             })
         };
-        let (seq, host) = (volume.live_attaches()).find(|&(_, host)| {
-            reclaimable(record, host) && end_ready(volume, host).is_some() && !waits(host)
-        })?;
+        let takes =
+            |host: Host| reclaimable(record, host) && !waits(host) && (full || timed_out(host));
+        let (seq, host) = (volume.live_attaches())
+            .find(|&(_, host)| takes(host) && end_ready(volume, host).is_some())?;
         let lost = |host| self.lost(host) || self.silent(records) == Some(host);
         let reported = need_of(records, lost);
         let need = reported.or_else(|| self.displaced(records).map(|_| Need::Standby))?;

@@ -4364,10 +4364,15 @@ fn a_full_volume_ends_a_third_attach_only_when_its_end_admits_the_candidate() {
 }
 
 fn plan_silent(scene: &Scene, silent: &BTreeSet<Shard>) -> Plan {
-    plan_silent_under(scene, &bounds_with(|_| {}), silent)
+    plan_silent_under(scene, &bounds_with(|_| {}), silent, &[])
 }
 
-fn plan_silent_under(scene: &Scene, bounds: &ZoneBounds, silent: &BTreeSet<Shard>) -> Plan {
+fn plan_silent_under(
+    scene: &Scene,
+    bounds: &ZoneBounds,
+    silent: &BTreeSet<Shard>,
+    failed: &[(Shard, Host)],
+) -> Plan {
     let exposure = Exposure::default();
     let context = Context {
         bounds,
@@ -4379,7 +4384,7 @@ fn plan_silent_under(scene: &Scene, bounds: &ZoneBounds, silent: &BTreeSet<Shard
         stuck: &BTreeSet::new(),
         overdue: &BTreeSet::new(),
         silent,
-        slots: &Slots::default(),
+        slots: &Slots::failing(failed),
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
@@ -4462,7 +4467,7 @@ fn a_silent_shard_that_the_last_census_place_leaves_out_reads_standby_silent() {
     let scene = Scene::new(vec![waiting, silenced]);
     let bounds = bounds_with(|config| config.population_cap = 1);
     let silent = BTreeSet::from([shard(2)]);
-    let plan = plan_silent_under(&scene, &bounds, &silent);
+    let plan = plan_silent_under(&scene, &bounds, &silent, &[]);
     let reserved: Vec<Shard> = (plan.steps.iter())
         .filter(|step| matches!(step, Step::Reserve { .. }))
         .map(Step::shard)
@@ -4471,6 +4476,31 @@ fn a_silent_shard_that_the_last_census_place_leaves_out_reads_standby_silent() {
     assert_eq!(plan.steps.len(), 1);
     let named = (ShardState::StandbySilent, Some(Blocker::StandbySilent));
     assert_eq!(state_of(&plan, 2), named);
+}
+
+/// The record names standby 13, whose attach ended with its pair kept, and the census names host 12, whose pair
+/// is enrolled: with the owner's pair three pairs stand at a pair cap of three beside two live attaches.
+fn failed_successor_at_the_pair_cap() -> Scene {
+    let mut active = volume_record();
+    live_attach(&mut active, 12, true);
+    pinned_ended(&mut active, 13);
+    let mut scene = Scene::new(vec![unattached(1, OWNER, Some(13), active)]);
+    scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+    listed_live(scene)
+}
+
+#[test]
+fn a_successor_that_failed_its_slot_at_the_pair_cap_is_ended_for_a_host_that_can_enroll() {
+    let capped = bounds_with(|config| config.owner.registrant_max = 3);
+    let scene = failed_successor_at_the_pair_cap();
+    let volume = &scene.shards[0].active;
+    let held = (volume.pairs.len(), volume.live_hosts().count());
+    assert_eq!(held, (capped.bounds().pair_cap(), 2));
+    let waiting = plan_silent_under(&scene, &capped, &BTreeSet::new(), &[]);
+    assert!(waiting.steps.is_empty(), "control: {:?}", waiting.steps);
+    let failed = [(shard(1), host(12))];
+    let plan = plan_silent_under(&scene, &capped, &BTreeSet::new(), &failed);
+    assert_eq!(ends(&plan), [12], "{:?}", state_of(&plan, 1));
 }
 
 /// MOVE-EXCLUDED, for the capacity end. Shard 1's volume is full and its current census entry names host 12, which
