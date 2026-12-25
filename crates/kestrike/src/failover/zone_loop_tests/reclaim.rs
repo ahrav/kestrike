@@ -2062,6 +2062,57 @@ fn the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_c
     cell.clean();
 }
 
+/// The slot's hold starts with the plan that ends the live entry. The scene is the slot's scene above, and the
+/// candidate is lost while its entry stands live, the state in which the ordinary rule releases a stale slot:
+/// its host reads lost. The fixture strips the `End` from each plan, so the entry stays live through three
+/// surveys that read the candidate lost, and behind each of them the census lists the shard's slot on the
+/// candidate. A hold that starts at the ended entry releases the slot on the first of them, and the end, the
+/// detach and the gone mark behind it would find no slot to prove the entry by. The ends then run, and the slot
+/// stands at every tick up to the gone mark.
+#[test]
+fn the_exit_keeps_the_census_slot_of_a_lost_candidate_from_the_plan_that_ends_its_live_entry() {
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
+    let reserved = slot(&cell, 1).unwrap();
+    assert_ne!(reserved.target, Target::of(&cell.shard(1)));
+    cell.ends = false;
+    cell.lose(candidate.get());
+    let lost = |survey: &Survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let found = view.hosts.iter().find(|view| view.entry.host == candidate);
+        found.is_some_and(|view| view.verdict == HostEvidence::Lost)
+    };
+    let mut read_lost = 0;
+    for _ in 0..60 {
+        let (survey, _) = cell.tick();
+        read_lost += usize::from(lost(&survey));
+        assert!(cell.volume(1).live(candidate).is_some());
+        assert_eq!(
+            slot(&cell, 1),
+            Some(reserved),
+            "the slot left a live entry on the exit behind {read_lost} surveys that read its host lost"
+        );
+        if read_lost == 3 {
+            break;
+        }
+    }
+    assert_eq!(read_lost, 3, "the candidate reads lost on three surveys");
+    cell.ends = true;
+    for _ in 0..200 {
+        cell.tick();
+        if gone(&cell, 1, candidate) {
+            break;
+        }
+        assert_eq!(
+            slot(&cell, 1),
+            Some(reserved),
+            "the slot left ahead of the gone mark"
+        );
+    }
+    assert!(gone(&cell, 1, candidate));
+}
+
 /// The slot's hold outlasts a survey that could not read the named shard. The scene is the slot's scene above.
 /// Behind the end of the candidate's entry one tick's reads of the other shard's record fail. The survey of that
 /// tick lists that shard unread, so it shows no exit and its plan holds no step of the candidate's entry; it
@@ -2153,7 +2204,8 @@ fn a_shard_s_detach_under_another_shard_s_name_writes_its_own_record_back_behind
 /// thing changed before the name lands: the other shard's record names the candidate standby, or owner; the
 /// other shard's census slot stands on the candidate too; the candidate's entry holds an enrolled pair, as an
 /// owner's and a standby's attach does; the candidate's entry binds no instance, so its end would take one from
-/// the directory's row for the host, which the fixture's directory lists. A row is judged through the ticks in
+/// the directory's row for the host, which the fixture's directory lists; the shard's own record names the
+/// candidate standby, an entry that no reclaim step of the shard takes. A row is judged through the ticks in
 /// which its change still stands at the tick's start and at its end, thirty at the most and the first at the
 /// least: the loop is free to move the other shard's slot or standby on, and the exit then opens. In those ticks
 /// no end, no detach and no gone mark of the candidate's entry runs, the entry stays live, and the provider takes
@@ -2204,7 +2256,11 @@ fn the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(ends: boo
         held.latest(candidate)
             .is_some_and(|(_, event)| event.instance.is_none())
     };
-    let rows: [(&str, Change<'_>, Stands<'_>); 5] = [
+    let enlist = |cell: &Cell, candidate: Host| {
+        plant_shard(cell, 1, |record| record.standby = Some(candidate));
+    };
+    let enlisted = |cell: &Cell, candidate: Host| cell.shard(1).standby == Some(candidate);
+    let rows: [(&str, Change<'_>, Stands<'_>); 6] = [
         (
             "the other shard's record names it standby",
             &standby,
@@ -2214,6 +2270,11 @@ fn the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(ends: boo
         ("the other shard's slot stands on it", &reslot, &slotted),
         ("the entry holds an enrolled pair", &enrolled, &paired),
         ("the entry binds no instance", &unbind, &unbound),
+        (
+            "the shard's own record names it standby",
+            &enlist,
+            &enlisted,
+        ),
     ];
     for (row, change, stands) in rows {
         let (mut cell, candidate, _) = candidate_under_another_shard_s_name(change);

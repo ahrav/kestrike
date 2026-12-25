@@ -2211,6 +2211,7 @@
             "failover::zone_loop::tests::reclaim::negative_control_a_plan_that_ends_the_candidate_s_entry_under_any_name_fails_the_row_of_the_other_shard_s_standby",
             "failover::zone_loop::tests::reclaim::the_exit_under_another_shard_s_name_leaves_an_entry_that_the_other_shard_names_or_that_holds_a_pair",
             "failover::zone_loop::tests::reclaim::the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_candidate_s_entry_reads_gone",
+            "failover::zone_loop::tests::reclaim::the_exit_keeps_the_census_slot_of_a_lost_candidate_from_the_plan_that_ends_its_live_entry",
             "failover::zone_loop::tests::reclaim::the_exit_stands_where_the_other_shard_s_record_names_the_volume_active_as_well",
             "failover::zone_loop::tests::reclaim::a_survey_that_cannot_read_the_named_shard_keeps_the_census_slot_of_an_exit_under_way",
             "failover::zone_loop::tests::reclaim::a_shard_s_detach_under_another_shard_s_name_writes_its_own_record_back_behind_the_other_shard_s_confirmation",
