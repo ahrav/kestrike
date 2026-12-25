@@ -4719,7 +4719,11 @@ fn counts_that_no_sweep_writes_hold_status_and_resume() {
     let caught = |caught, rules| Totals {
         caught,
         caught_rules: [("a rule".to_owned(), rules)].into(),
-        ..swept.clone()
+        ..live.clone()
+    };
+    let two = |second| Totals {
+        caught_rules: [("a".to_owned(), 32), ("b".to_owned(), second)].into(),
+        ..caught(64, 0)
     };
     let failing = |totals: Totals| Totals {
         history: Some(true),
@@ -4735,6 +4739,14 @@ fn counts_that_no_sweep_writes_hold_status_and_resume() {
         ("cluster-pressure", live.clone()),
         (control, caught(64, 64)),
         (control, caught(64, 63)),
+        (control, two(32)),
+        (
+            "a-control-by-its-stored-flag",
+            Totals {
+                control: true,
+                ..caught(64, 64)
+            },
+        ),
         (
             control,
             Totals {
@@ -4749,8 +4761,10 @@ fn counts_that_no_sweep_writes_hold_status_and_resume() {
         assert!(read.iter().all(Result::is_ok), "{profile}: {read:?}");
     }
     let overflowing = Totals {
+        next: u64::MAX,
+        runs: u64::MAX,
         caught_rules: [("a".to_owned(), u64::MAX), ("b".to_owned(), 1)].into(),
-        ..caught(64, 0)
+        ..caught(u64::MAX, 0)
     };
     for (label, profile, totals) in [
         (
@@ -4770,6 +4784,11 @@ fn counts_that_no_sweep_writes_hold_status_and_resume() {
             },
         ),
         ("more caught rules than caught runs", control, caught(2, 3)),
+        (
+            "two caught rules that each fit and together pass the caught runs",
+            control,
+            two(33),
+        ),
         (
             "caught rules whose sum passes the counter",
             control,

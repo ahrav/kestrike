@@ -954,7 +954,8 @@ failed check or a profile from the
 [healthy catalog](src/campaign/calibration/controls.rs) marked as a control
 holds all three commands with exit 4. `sweep` also exits 4 for a profile
 whose `runs` exceed its `next`, the run numbers it has taken, since a
-sweep numbers its runs from `next`; `sweep-status` reads such a root. Keep
+sweep numbers its runs from `next`; `sweep-status` and `confirm` read
+such a root. Keep
 the root for inspection and sweep a fresh root.
 
 Status derives `unreached` from the reading supervisor's table. A change to

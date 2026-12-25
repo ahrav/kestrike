@@ -5837,10 +5837,10 @@ fn a_failed_open_or_read_of_the_output_holds_the_filing_and_gives_no_kind_key() 
         reported(OVERREAD, &[FIRST[0], &place, FIRST[2]]).replace("crash-b567", "crash-1")
     };
     let placed = |name: &str| AT_FIRST.replace("first", name);
-    let scripted = |name: &str, nth| {
-        let artifacts = left(&session, name, &[("crash-1", name)]);
+    let scripted = |directory: &str, name: &str, nth| {
+        let artifacts = left(&session, directory, &[("crash-1", name)]);
         std::fs::write(
-            session.directory.join(format!("{name}.stderr")),
+            session.directory.join(format!("{directory}.stderr")),
             output(name),
         )
         .unwrap();
@@ -5851,35 +5851,38 @@ fn a_failed_open_or_read_of_the_output_holds_the_filing_and_gives_no_kind_key() 
         let filed = filed(&session, &artifacts);
         (filed, crate::step::install(None).unwrap().reached)
     };
-    let (clean, reached) = scripted("clean", None);
-    assert_eq!(clean.unwrap().key, placed("clean"));
-    let mut output_held = 0;
-    let mut unread = 0;
-    for step in [Step::Open, Step::Read] {
-        for nth in 0..reached.iter().filter(|at| **at == step).count() {
-            let name = format!("{step:?}_{nth}").to_lowercase();
-            let fault = (step, nth, Outcome::Errno(libc::EIO));
-            match scripted(&name, Some(fault)).0 {
-                Ok(filed) => assert_eq!(filed.key, placed(&name)),
-                Err(Error::Held(text)) if text.contains(&format!("{name}.stderr")) => {
-                    output_held += 1;
+    for directory in ["w0", "merge"] {
+        let clean = format!("clean_{directory}");
+        let (filed, reached) = scripted(directory, &clean, None);
+        assert_eq!(filed.unwrap().key, placed(&clean));
+        let (mut output_held, mut unread) = (0, 0);
+        for step in [Step::Open, Step::Read] {
+            for nth in 0..reached.iter().filter(|at| **at == step).count() {
+                let name = format!("{directory}_{step:?}_{nth}").to_lowercase();
+                let fault = (step, nth, Outcome::Errno(libc::EIO));
+                match scripted(directory, &name, Some(fault)).0 {
+                    Ok(filed) => assert_eq!(filed.key, placed(&name)),
+                    Err(Error::Held(text)) if text.contains(&format!("{directory}.stderr")) => {
+                        output_held += 1;
+                    }
+                    Err(_) => {}
                 }
-                Err(_) => {}
-            }
-            let stored = plan.root.join("failures").join(id(&placed(&name)));
-            match std::fs::read_to_string(stored.join("stderr.tail")) {
-                Ok(tail) if tail.is_empty() => unread += 1,
-                Ok(tail) => assert_eq!(tail, output(&name), "{name}: the stored end"),
-                Err(_) => {}
+                let stored = plan.root.join("failures").join(id(&placed(&name)));
+                match std::fs::read_to_string(stored.join("stderr.tail")) {
+                    Ok(tail) if tail.is_empty() => unread += 1,
+                    Ok(tail) => assert_eq!(tail, output(&name), "{name}: the stored end"),
+                    Err(_) => {}
+                }
             }
         }
+        assert_eq!(
+            (output_held, unread),
+            (2, 2),
+            "{directory}: the open and the read of the output hold the filing that takes its \
+             place from the output, and each leaves an empty end where a filing stores the \
+             output's end"
+        );
     }
-    assert_eq!(
-        (output_held, unread),
-        (2, 2),
-        "the open and the read of the output hold the filing that takes its place from the \
-         output, and each leaves an empty end where a filing stores the output's end"
-    );
     assert_eq!(count(&plan.root, "libfuzzer: crash"), None);
 }
 
