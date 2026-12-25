@@ -1113,29 +1113,15 @@ fn a_drop_queued_before_a_takeover_runs_after_it_and_leaves_the_shard_recoverabl
         Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, d_host, designate_fresh_host,
         fence_owner, fence_page_zero, shard_record, stored_c, taken, takeover_of, with_c_and_b,
     };
-    use crate::storage::store::{Outcome, Store, Write};
     let shared = records_of(shard_record(), with_c_and_b());
     fence_page_zero(&shared);
     fence_owner(&shared);
-    // The reconciler ends B's attach, which keeps B's pair recorded.
     let key = Key::Volume(volume_id());
     let item = shared.0.borrow().current(&key).cloned().unwrap();
-    let mut ended = VolumeRecord::decode(&item.value).unwrap();
-    let at = ended.live(b_host()).unwrap();
-    let entry = ended
-        .events
-        .iter_mut()
-        .find(|event| event.seq == at)
-        .unwrap();
-    entry.kind = EventKind::Ended;
-    let write = Write::Exact {
-        expect: item.version,
-        value: ended.encode(),
-    };
-    assert!(matches!(
-        Store::write(&mut shared.clone(), &key, &write),
-        Outcome::Committed(_)
-    ));
+    let ended = VolumeRecord::decode(&item.value).unwrap();
+    let (at, entry) = ended.latest_entry(b_host()).unwrap();
+    assert_eq!(entry.kind, EventKind::Ended);
+    assert!(ended.pinned(b_host(), at).is_some());
     // A's poll read the record, and A queued the drop of B's ended pair under A's session.
     let viewed = client(&shared).read::<VolumeRecord>(key).unwrap();
     let session = crate::net::ownership::session_of(shard_record().generation.get() as u32, 8);

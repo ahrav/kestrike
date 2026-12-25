@@ -307,6 +307,7 @@ status), in either case built from the same process's recovery status for this v
   | any, beside a shard record of single reach (`Reach::Instance` or `Reach::Attached`) | `stop` or `restart` | [Single-reach sequence](#a-single-reach-sequence-that-refused) |
   | `suffix-only` | `stop` | [Suffix-only record](#a-suffix-only-record) |
   | `recorded-holder`, kind `restart` | `hold` | [Recorded holder](#a-recorded-holder-hold) |
+  | `unfenced`, kind `restart` | `hold` | [Recorded holder](#a-recorded-holder-hold) |
   | `recorded-holder`, kind `lineage` | `hold` | [RB-hold-device](RB-hold-device.md#the-lineage-arm-refused) |
   | `driver`, `ready`, `host-id`, `first-report`, `not-holding`, `preempt`, `second-report`, `not-sole`, `unobserved` | `hold` | [RB-hold-device](RB-hold-device.md#a-device-hold); on a shard whose record states single reach, a `driver` hold is an attach error of the single-reach sequence, which step D1 there reads; the fencer's refusal of a kind the build does not attach is published by no host path and reads as no entry. |
   | any | `flip` | [RB-retirement](RB-retirement.md) |
@@ -609,9 +610,10 @@ same way, and the shard stays unavailable until an operator rewrites the record 
 
 ## A recorded-holder hold
 
-A plain restart refused on a recorded holder reads kind `restart`, check `recorded-holder`, next `hold` and fires
-no row; the reconciler shows it as the blocker `RecordedHolderHold` on the shard's row (`zone_loop/plan.rs`). The
-row that tickets a shard that stays blocked this way is `shard-blocked`.
+A plain restart refused on a recorded holder reads kind `restart`, check `recorded-holder`, or `unfenced` for a
+holder whose latest entry is ended with no mark, next `hold` and fires no row; the reconciler
+shows it as the blocker `RecordedHolderHold` on the shard's row (`zone_loop/plan.rs`). The row that tickets a shard
+that stays blocked this way is `shard-blocked`.
 
 The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
 
@@ -633,7 +635,7 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   tick of the gate made the reading of condition 6 before the arm's bump: after this procedure go to
   [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
 - A recorded holder of another host whose entry reads ended with no mark behind it does not take the arm: the restart
-  refuses `recorded-holder` ahead of its bump, on every rerun, and asks for no flip. The zone loop ends no attach of a
+  refuses `unfenced` ahead of its bump, on every rerun, and asks for no flip. The zone loop ends no attach of a
   former owner that holds its pair before the new owner serves (`end_deferred` in `failover/zone_loop/plan.rs`). So the
   state comes from a takeover fence's end that committed while a planned handoff was under way, or from the end the
   plan gives a full volume (`Zone::crowded`, same file) ahead of the new owner's restart. It ends with no operator
@@ -651,7 +653,7 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
 ### Step R1: Observe the hold's recovery
 
 - **Effect:** READ-ONLY
-- **Precondition:** blocker `RecordedHolderHold`, or `entries.recovery.check` `recorded-holder` with kind
+- **Precondition:** blocker `RecordedHolderHold`, or `entries.recovery.check` `recorded-holder` or `unfenced` with kind
   `restart`, or the owner entry reads `entries.withdrawal` `recorded-holder` with `entries.flip` false and no
   recovery check (a tenure that withdrew while serving). The plan reads that label as the same hold
   (`recorded_holder` in `zone_loop/plan.rs`), so the shard row can carry the blocker for it, and
@@ -2721,8 +2723,10 @@ read lost; a retired host whose instance still runs counts as one. Every valid q
 partitions, so the standby gathers fresh replies from fewer partitions than any quorum counts, and a nomination
 can form only from votes it already holds within their lifetime. The blocker names the condition: the loop plans
 no step for it and moves no ownership. Where the takeover fence has ended the owner's attach already, the standby
-needs no further nomination: its process takes the shard over at its first role read of the fence's mark (`stand_by`
-in `host/recover.rs`), whatever its probers answer. The premise is the loop's view of the directory and the host evidence; it
+needs no further nomination by its detector: behind the owner's mark its process starts a takeover at each role read
+(`stand_by` in `host/recover.rs`), whatever its probers answer. The first one that finds each other displaced host of
+the volume record marked as well, or its entry gone, takes the shard over, and each earlier one refuses `unfenced`
+with no write, which keeps the fence going. The premise is the loop's view of the directory and the host evidence; it
 reads neither the configured quorum, the agent's probe keys, its accepted placement nor the votes it holds. A
 standby that suspects itself reads `SelfSuspect` ahead of this blocker
 ([a host that suspects itself](#a-host-that-suspects-itself)).
@@ -2738,7 +2742,8 @@ standby that suspects itself reads `SelfSuspect` ahead of this blocker
   `TBD - BLOCKS EXECUTION`, since the directory file is unreadable to it.
 - **Expected invariant:** while the blocker stands and the owner's latest entry reads live, the loop plans no step
   for the shard and the record keeps naming the lost owner. The blocker fences nothing. Where that entry reads ended,
-  the fence has started: the loop goes on with it, and the record names the standby owner once the mark stands.
+  the fence has started: the loop goes on with it, and the record names the standby
+  owner once the mark of every displaced host stands.
 - **Timeout:** `{recovery_wait}`.
 - **Deviation:** the row no longer reads `QuorumUnreachable`: record it. For `SelfSuspect` follow the branch below;
   otherwise resume this shard's pass at step 1. If the pass reaches step 2, take its owner-entry read and use
@@ -2777,8 +2782,8 @@ standby that suspects itself reads `SelfSuspect` ahead of this blocker
 no veto and no fresh declared reading, so the host suspects itself for the arbiter's dwell, publishes no
 nomination, refuses revalidation and reports its repair demand (SELF-SUSPICION in `failover/detect/host.rs`). The
 shards it stands by for keep their owners, but for a shard whose takeover fence has started: the loop goes on with
-a fence that ended the owner's attach, and this host's process takes that shard over at the fence's mark, which
-reads no detector (`stand_by` in `host/recover.rs`). A failed owner whose fence has not started gets no takeover
+a fence that ended the owner's attach, and this host's process takes that shard over once the fence has marked
+every displaced host, which reads no detector (`stand_by` in `host/recover.rs`). A failed owner whose fence has not started gets no takeover
 from this host while the suspicion holds, and the reconciler shows the blocker `SelfSuspect` on such a shard.
 
 ### Step N1: Read the suspicion and its reach
