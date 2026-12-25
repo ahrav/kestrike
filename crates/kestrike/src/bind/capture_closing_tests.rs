@@ -141,7 +141,7 @@ fn extending_the_first_ring_reading_does_not_renew_the_device_snapshot() {
             rows.push((
                 made.checked_sub(1).expect("first device sample"),
                 answer,
-                asked,
+                asked.len(),
                 untouched(&binder),
                 mappings_path(&fixture.state_dir()).exists(),
             ));

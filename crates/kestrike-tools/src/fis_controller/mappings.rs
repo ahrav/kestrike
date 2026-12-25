@@ -1,11 +1,16 @@
 //! [`mapped_volume`] reads the target volume from the mappings file `KESTRIKE_MAPPINGS` names, and
 //! returns it only where the same read records exactly one `nvme.kind` and one `nvme.pci` whose values
-//! form a pair of `VOLUME_ID_BINDINGS`.
+//! form a pair of `VOLUME_ID_BINDINGS`. [`mapped_facts`] makes the same read and the same check for
+//! the launch and returns the launch identity's facts of the bytes that passed both.
+//!
+//! [`fields`] is the tools crate's one rule for the keys and values of a mappings text, and it ends
+//! a line and a key where the binder's reader does. The check's record rule takes its kinds, pairs
+//! and volume through it, and `hardware_host::facts` its functions, volume and address.
 //!
 //! The module holds the tools crate's copy of the byte bound of a mappings file,
 //! [`MAPPINGS_BYTES`], and the bounded `fill` that reads at most one byte past it. The hardware
-//! lane's reader of the same file, `hardware_host::mappings_read`, takes both from here, so the
-//! two readers hold one bound.
+//! lane's reader of the same file, `hardware_host::mappings_read`, takes both from here and splits
+//! the bytes it reads through `facts`, so the two readers hold one bound and one split.
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata, OpenOptions};
@@ -16,7 +21,9 @@ use std::path::Path;
 use super::error::Rejected;
 use super::failure::SystemError;
 use crate::fixtures::close;
+use crate::hardware_host::facts;
 use crate::host_stop_controller::list_repr;
+use crate::json::Object;
 use crate::text::{Text, text};
 
 /// The binder's byte bound on a mappings file: 65,535 peers' next hops of at most 34 bytes each, plus 1 MiB.
@@ -32,16 +39,27 @@ const LISTED_VALUES: usize = 8;
 /// or [`LISTED_VALUES`], the refusal reports its line counts.
 const LISTED_BYTES: usize = 256;
 
+/// The fields of a mappings text, each a key and its value, in the text's order, by the boundaries
+/// of the binder's reader (`parse_under` of `crates/kestrike/src/bind/mappings.rs`), through which
+/// a hardware case finds its device. A line ends at LF or CRLF, as `str::lines` ends it. A line's
+/// key is the text ahead of its first `=` and its value the text behind that `=`; a line with no
+/// `=` is a key with an empty value. A lone CR, U+000B, U+000C, U+001C to U+001E, U+0085, U+2028
+/// and U+2029 are ordinary text wherever they stand, and white space stays, so an assignment
+/// behind one of them inside another field's value is a part of that value.
+///
+/// The binder refuses a line with no `=` and a key that stands twice, and this rule yields both: a
+/// caller says what it takes of a repeated key.
+pub(crate) fn fields(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.lines()
+        .map(|line| line.split_once('=').unwrap_or((line, "")))
+}
+
 /// `mapped_volume` checks the binding against the same bounded read that supplies the volume.
-/// The first `=` separates key and value; a line with no `=` yields an empty value.
-/// The reader counts `nvme.kind` and `nvme.pci` keys only at the start of the input or immediately
-/// after LF.
-/// It returns the value of the first `nvme.volume` line when the read also holds exactly one
-/// `nvme.kind` line and exactly one `nvme.pci` line whose values, compared as text, are a pair of
-/// `VOLUME_ID_BINDINGS`.
-/// The first matching `str::lines` line supplies the volume. A line equal to `nvme.volume` yields
-/// an empty value. A line that holds `nvme.volume=` matches at its first `Text::splitlines` part
-/// whose text ahead of the first `=` is `nvme.volume`, and the value is the rest of that part.
+/// The read's bytes decode with each undecodable sequence replaced and split into fields by the
+/// crate's one rule, `fields`.
+/// It returns the value of the first `nvme.volume` field when the read also holds exactly one
+/// `nvme.kind` field and exactly one `nvme.pci` field whose values, compared as text, are a pair of
+/// `VOLUME_ID_BINDINGS`. A line equal to `nvme.volume` is such a field with an empty value.
 /// `mappings` is the value of `KESTRIKE_MAPPINGS`.
 /// The file opens with `O_NONBLOCK`, so a FIFO opens at once and the regular-file check refuses it.
 /// The read takes the open descriptor to its end or to one byte past [`MAPPINGS_BYTES`], and the
@@ -53,7 +71,7 @@ const LISTED_BYTES: usize = 256;
 /// # Errors
 ///
 /// `mapped_volume` rejects a missing or empty path. For other paths, it reports open, metadata, file-type, or read errors, including `EBUSY` if size, mtime, or ctime differs across the read, or if the two reads differ or end short of the reported size.
-/// `mapped_volume` rejects a read that returns more than [`MAPPINGS_BYTES`] bytes. Otherwise, it rejects a read in which no line supplies the volume by the rule above.
+/// `mapped_volume` rejects a read that returns more than [`MAPPINGS_BYTES`] bytes. Otherwise, it rejects a read in which no field is keyed `nvme.volume`.
 /// For a read that holds `nvme.volume`, it reports `the mappings record kind <kinds> on <pairs>,
 /// which is no EBS volume` if either of `nvme.kind` and `nvme.pci` occurs other than once or the two
 /// values match no `VOLUME_ID_BINDINGS` entry.
@@ -61,19 +79,47 @@ const LISTED_BYTES: usize = 256;
 /// When the two lists hold more than [`LISTED_VALUES`] values or more than [`LISTED_BYTES`] bytes,
 /// the diagnostic gives separate line counts for `nvme.kind` and `nvme.pci`.
 pub fn mapped_volume(mappings: Option<&OsStr>) -> Result<Text, Rejected> {
+    let (_, data) = named(mappings)?;
+    record(&data)
+}
+
+/// `mapped_facts` is the launch's reader of the mappings file: the read and the check of
+/// [`mapped_volume`], then the launch identity's facts of the bytes that passed both, as
+/// `hardware_host::mappings_facts` states them, recorded under the caller's spelling of `mappings`.
+/// One open descriptor and one set of bytes serve the read's refusals, the record rule and the
+/// facts, so the facts and the verdict are of the same bytes. The facts' `volume` is the volume
+/// [`mapped_volume`] returns for those bytes: both are the first `nvme.volume` of [`fields`].
+///
+/// The hardware lane's reader, `hardware_host::mappings_read`, reads once and refuses each count
+/// of bytes other than the one its descriptor reported. This reader holds two passes to one another
+/// and to the metadata read ahead of the first and behind the second, and refuses a pass shorter
+/// than the reported size; two equal passes that are longer than a size both metadata reads report
+/// pass it.
+///
+/// # Errors
+///
+/// Each refusal of [`mapped_volume`], with its sentence.
+pub(super) fn mapped_facts(mappings: Option<&OsStr>) -> Result<Object, Rejected> {
+    let (path, data) = named(mappings)?;
+    record(&data)?;
+    Ok(facts(path, &data))
+}
+
+/// The path `mappings` names, as the caller spelled it, and the bytes of one checked read of the
+/// file there: the half [`mapped_volume`] and [`mapped_facts`] share ahead of the record rule.
+fn named(mappings: Option<&OsStr>) -> Result<(&OsStr, Vec<u8>), Rejected> {
     let Some(path) = mappings.filter(|path| !path.is_empty()) else {
         return Err(Rejected::new(Text::from(
             "KESTRIKE_MAPPINGS names no mappings file",
         )));
     };
-    let path = Path::new(path);
-    let data = read(path).map_err(|error| {
+    let data = read(Path::new(path)).map_err(|error| {
         Rejected::new(text!(
             "the mappings file cannot be read: ",
             error.to_string()
         ))
     })?;
-    record(&data)
+    Ok((path, data))
 }
 
 fn record(data: &[u8]) -> Result<Text, Rejected> {
@@ -85,31 +131,13 @@ fn record(data: &[u8]) -> Result<Text, Rejected> {
         )));
     }
     let decoded = String::from_utf8_lossy(data);
-    let (mut kinds, mut pairs) = (Vec::new(), Vec::new());
-    for line in decoded.lines() {
-        match line.split_once('=').unwrap_or((line, "")) {
-            ("nvme.kind", value) => kinds.push(Text::from(value)),
-            ("nvme.pci", value) => pairs.push(Text::from(value)),
+    let (mut kinds, mut pairs, mut volume) = (Vec::new(), Vec::new(), None);
+    for (key, value) in fields(&decoded) {
+        match key {
+            "nvme.kind" => kinds.push(Text::from(value)),
+            "nvme.pci" => pairs.push(Text::from(value)),
+            "nvme.volume" if volume.is_none() => volume = Some(Text::from(value)),
             _ => {}
-        }
-    }
-    let mut volume = None;
-    'lines: for line in decoded.lines() {
-        if line == "nvme.volume" {
-            volume = Some(Text::new());
-            break;
-        }
-        if !line.contains("nvme.volume=") {
-            continue;
-        }
-        for part in Text::from(line).splitlines() {
-            let part = part
-                .to_str()
-                .expect("a line of bytes decoded with replacement holds no surrogate");
-            if let Some(("nvme.volume", value)) = part.split_once('=') {
-                volume = Some(Text::from(value));
-                break 'lines;
-            }
         }
     }
     let Some(volume) = volume else {
