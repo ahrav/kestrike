@@ -988,7 +988,7 @@ enum Latched {
     Shown(Shown),
     Taken,
     Refused,
-    Displaced { halted: bool },
+    Displaced,
 }
 
 /// - Handled: a fresh report of the transfer's outgoing owner showed an exit under the action's operation id as
@@ -1034,16 +1034,6 @@ impl Latched {
         };
         (shown.handled && (shown.recovered || shown.labeled)) || (shown.ended && shown.labeled)
     }
-
-    fn owes(self) -> bool {
-        self == Self::Displaced { halted: false }
-    }
-
-    fn pay(&mut self) {
-        if let Self::Displaced { halted } = self {
-            *halted = true;
-        }
-    }
 }
 
 impl Latched {
@@ -1063,13 +1053,48 @@ impl Latched {
         };
         if *self == Self::Taken || grade == Grade::Unhealthy(Reason::Takeover) {
             *self = Self::Taken;
-        } else if matches!(self, Self::Displaced { .. }) {
+        } else if *self == Self::Displaced {
         } else if displaced() {
-            *self = Self::Displaced { halted: false };
+            *self = Self::Displaced;
         } else if *self == Self::Refused || refused(action, observation) {
             *self = Self::Refused;
         }
         !matches!(self, Self::Shown(_))
+    }
+}
+
+/// `Debt` holds the [`Reason::Takeover`] halt that the gate owes for one owner change: the change away from `from`,
+/// the admitted tenure of a transfer that a tick read displaced ([`Latched::Displaced`]).
+///
+/// - [`Debt::owe`] writes the debt when a read turns a row `Displaced`, once for a shard.
+/// - [`Gate::displaced`] reads a debt with `paid` unset as an owed `Takeover` halt, and [`Gate::latch`] sets `paid`
+///   when it finds `Takeover` standing.
+/// - [`Gate::covers`] reads the change from `from` to a record of the same generation with a higher attempt count
+///   as the debt's own while `to` is unset, so the owner comparison raises no second halt for it.
+/// - [`Gate::settle`] sets `to` to the first such record that a tick reads and records it as the shard's owner.
+/// - [`Gate::settle`] removes a debt that is paid and settled, and an accepted removal of the shard removes its debt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Debt {
+    from: (Host, ShardGeneration, u32),
+    to: Option<(Host, ShardGeneration, u32)>,
+    paid: bool,
+}
+
+impl Debt {
+    fn reaches(&self, record: &ShardRecord) -> bool {
+        let (_, generation, attempts) = self.from;
+        record.generation == generation && record.attempts > attempts
+    }
+
+    fn owe(debts: &mut BTreeMap<Shard, Self>, was: Latched, row: &Admitted) {
+        if was != Latched::Displaced && row.latched == Latched::Displaced {
+            let (shard, generation, attempts) = row.action.shard;
+            debts.entry(shard).or_insert(Self {
+                from: (row.action.host, generation, attempts),
+                to: None,
+                paid: false,
+            });
+        }
     }
 }
 
@@ -1285,6 +1310,7 @@ pub struct Gate {
     held_us: Option<u64>,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
     kept: BTreeSet<Shard>,
+    debts: BTreeMap<Shard, Debt>,
     began: Began,
     dispatched: BTreeSet<[u8; 16]>,
     /// The standing move of each host under a move outside the gate.
@@ -1479,6 +1505,7 @@ impl Gate {
             held_us: None,
             owners: BTreeMap::new(),
             kept: BTreeSet::new(),
+            debts: BTreeMap::new(),
             began: Began::default(),
             dispatched: BTreeSet::new(),
             moves: BTreeMap::new(),
@@ -2001,7 +2028,7 @@ impl Gate {
         if let Some(shard) = raised {
             self.consume(shard);
         }
-        self.cover(observation);
+        self.settle(observation);
         self.remember(observation);
         self.surveyed |= self.rebuilt;
         self.began.taken = None;
@@ -2212,7 +2239,9 @@ impl Gate {
         for admitted in &mut self.actions {
             let pending = self.omitted.contains(&admitted.action.id.bytes());
             if admitted.progress == Progress::Unverified || pending {
+                let was = admitted.latched;
                 admitted.against(observation, &self.bounds);
+                Debt::owe(&mut self.debts, was, admitted);
             }
         }
         if self.seeded && self.halt.is_none() {
@@ -2220,7 +2249,7 @@ impl Gate {
         }
         // A refused tick records a watched row's reported takeover so resume can act on it.
         self.note(observation, &BTreeSet::new());
-        self.cover(observation);
+        self.settle(observation);
         let (state, reason) = match (self.halt, self.rebuilt) {
             (Some(reason), _) => (State::Halted, Some(reason)),
             (None, false) => (State::Held, Some(Reason::Rebuilding)),
@@ -2465,6 +2494,7 @@ impl Gate {
             if released && target(&read.action).is_some() {
                 verified.push(read.action);
             }
+            Debt::owe(&mut self.debts, admitted.latched, &read);
             *admitted = read;
         }
         for action in verified {
@@ -2499,8 +2529,8 @@ impl Gate {
         bounded: bool,
     ) -> Option<Shard> {
         if self.halt == Some(Reason::Takeover) {
-            for admitted in &mut self.actions {
-                admitted.latched.pay();
+            for debt in self.debts.values_mut() {
+                debt.paid = true;
             }
         }
         if self.halt.is_some() || !self.seeded {
@@ -2532,36 +2562,35 @@ impl Gate {
     }
 
     fn displaced(&self) -> Option<Reason> {
-        let owes = |admitted: &Admitted| admitted.latched.owes();
-        self.actions.iter().any(owes).then_some(Reason::Takeover)
+        let owed = self.debts.values().any(|debt| !debt.paid);
+        owed.then_some(Reason::Takeover)
     }
 
-    fn reported(
+    fn covers(
         &self,
         shard: Shard,
-        (from, generation, attempts): (Host, ShardGeneration, u32),
+        before: (Host, ShardGeneration, u32),
+        record: &ShardRecord,
     ) -> bool {
-        (self.actions.iter()).any(|admitted| {
-            let action = &admitted.action;
-            admitted.progress == Progress::Unverified
-                && matches!(admitted.latched, Latched::Displaced { .. })
-                && action.host == from
-                && action.shard == (shard, generation, attempts)
-        })
+        (self.debts.get(&shard))
+            .is_some_and(|debt| debt.to.is_none() && debt.from == before && debt.reaches(record))
     }
 
-    fn cover(&mut self, observation: &Observation<'_>) {
+    fn settle(&mut self, observation: &Observation<'_>) {
         for fact in &observation.shards {
-            let read = (fact.record).zip(self.owners.get(&fact.shard).copied());
-            let Some((record, before)) = read else {
+            let Some(record) = fact.record else { continue };
+            let open = |debt: &&mut Debt| debt.to.is_none() && debt.reaches(record);
+            let Some(debt) = self.debts.get_mut(&fact.shard).filter(open) else {
                 continue;
             };
-            if before.0 != record.owner && self.reported(fact.shard, before) {
-                let tenure = (record.owner, record.generation, record.attempts);
-                self.owners.insert(fact.shard, tenure);
+            let tenure = (record.owner, record.generation, record.attempts);
+            debt.to = Some(tenure);
+            if let Some(owner) = self.owners.get_mut(&fact.shard) {
+                *owner = tenure;
                 self.kept.remove(&fact.shard);
             }
         }
+        self.debts.retain(|_, debt| !debt.paid || debt.to.is_none());
     }
 
     fn consume(&mut self, shard: Shard) -> bool {
@@ -2625,7 +2654,7 @@ impl Gate {
         read.is_some_and(|(record, &before)| {
             before.0 != record.owner
                 && !self.explains(fact.shard, before, record)
-                && !self.reported(fact.shard, before)
+                && !self.covers(fact.shard, before, record)
         })
     }
 
@@ -2642,7 +2671,9 @@ impl Gate {
         };
         for admitted in &mut self.actions {
             if ended.contains(&admitted.action.id.bytes()) {
+                let was = admitted.latched;
                 admitted.against(observation, &self.bounds);
+                Debt::owe(&mut self.debts, was, admitted);
             }
         }
         let engaged = self.engaged() || !ended.is_empty() || !self.omitted.is_empty();
@@ -2969,6 +3000,7 @@ impl Gate {
         }
         self.owners.remove(&shard);
         self.kept.remove(&shard);
+        self.debts.remove(&shard);
         if let Some(started) = self.wave.as_mut() {
             started.members.remove(&shard);
         }
