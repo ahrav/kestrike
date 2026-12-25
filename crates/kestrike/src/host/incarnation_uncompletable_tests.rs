@@ -933,3 +933,61 @@ fn a_rewrite_that_keeps_the_capture_ends_the_park_through_its_record_read_and_th
         ending.exit
     );
 }
+
+/// The wake belongs to the park that began on the status of a restart's refusal, and to no other park whose
+/// exit reads the same. A warm owner serves over a sound record, and the caller's hook ends its first serving
+/// turn with the exit of either refusal. The park behind that tenure publishes the tenure's ending status as its
+/// parked status, with the exit's label and the turn's entry, which holds the tenure and whose recovery part is
+/// the completed restart's,
+/// and stays to its stop over two view periods: its role reads return the restart role over a record that
+/// passes both checks, which would end a park of the refusal and must not end this one.
+#[test]
+fn a_served_tenure_ended_with_either_refusal_parks_on_its_ending_status_and_takes_no_wake() {
+    let read = [Ground::Named, Ground::PageCap].map(|ground| {
+        let (world, link) = (World::warm(false), Link::default());
+        let found = RefCell::new(Vec::new());
+        let mut take = || found.borrow_mut().push(link.status.take());
+        let drive = Drive {
+            exit: Some(ground.exit()),
+            entered: true,
+            park: &mut take,
+            park_calls: 2,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert!(
+            matches!(ending.open, Opening::Warm(..)) && ending.exit == ground.exit(),
+            "{ground:?}: the tenure opened {:?} and ended {:?}",
+            ending.open,
+            ending.exit
+        );
+        assert!(ending.unpublished.is_none(), "{ground:?}");
+        let found: Vec<_> = (found.take().into_iter())
+            .map(|status| {
+                let status = status.expect("each call of the park finds a status in the cell");
+                let entry = status
+                    .entry
+                    .expect("the tenure's ending status keeps its entry");
+                let part = entry.recovery;
+                (
+                    (status.phase, status.ended),
+                    entry.tenure.is_some(),
+                    (part.outcome, part.check),
+                )
+            })
+            .collect();
+        (ground, ending.left, found)
+    });
+    let ending_status = (
+        (Phase::Parked, Some(Label::Refused)),
+        true,
+        (Some(RecoveryOutcome::Completed), None),
+    );
+    let stays = |ground| (ground, Some(Exit::Stopped), vec![ending_status; 4]);
+    assert_eq!(
+        read,
+        [stays(Ground::Named), stays(Ground::PageCap)],
+        "how each park ended, and what each of its calls found in the cell"
+    );
+}

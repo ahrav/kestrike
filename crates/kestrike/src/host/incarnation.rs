@@ -148,8 +148,8 @@ use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
     Ended, Reached, Recovery, Role, Signals, Sources, Tenure, discarded, fresh_rerun_status,
-    hand_over, held_status, recover, retried, stand_by, survey, uncompletable,
-    uncompletable_status, unheld_status,
+    hand_over, held_status, recover, retried, stand_by, survey, uncompletable_status,
+    unheld_status,
 };
 use super::serve::{
     Attachment, Custody, Endpoint, Handover, Served, Surveyed, Teardown, Unbrought, bring_up,
@@ -1603,6 +1603,9 @@ where
     let mut vet = Some(vet);
     let starting = Status::idle(shard, holder.volume, run, Phase::Starting);
     let mut refusal = None;
+    // Whether the end `begin` returned holds the status of a restart's refusal of a record that no host can
+    // complete on, whose park wakes on a repaired record. No other end sets it, whatever its exit reads.
+    let mut repairable = false;
     // The client stands here for the lane's start, which takes it once its lane stands: a start that fails or
     // unwinds ahead of that leaves the client here, for the result. A client that a start left here beside the
     // lane it returned drops as the incarnation returns.
@@ -1740,6 +1743,7 @@ where
                 // unwind's exit replaces the end's, and the refused open keeps its cause.
                 let exit = burst.unwrap_or(exit);
                 refusal = refused;
+                repairable = unrepaired.is_some();
                 let transport = endpoint.transport;
                 let held = match device {
                     Release::Driver(disk) => Ok(Held::Driver { disk, transport }),
@@ -2038,7 +2042,7 @@ where
             let status = parks_on.map(|status| status.parked(&exit));
             let named = parks_named.map(|status| status.parked(&exit));
             let publishing = (inputs, cell, status, named);
-            let waiting = (role, uncompletable(&exit));
+            let waiting = (role, repairable);
             let (left, published) = parked(gate, publishing, waiting, client, stopping, park);
             // A parked status is built on the final status and stands for it: none is left unpublished once
             // the cell took it, and where the cell took it at no publication it is the status to hand over. A
