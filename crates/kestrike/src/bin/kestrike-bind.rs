@@ -676,9 +676,11 @@ fn classes_slip(condition: &str, classes: &EniClasses) -> Option<Slip> {
         ),
         false => format!(
             "{ESCALATE}: a bind takes the interface only while none of the three classes holds \
-             an entry, and what keeps the routes and the rule away on a host whose network \
-             service configures the interface is not yet shown (RB-bind-volume step 3, for a \
-             bind of an ebs volume)"
+             an entry; on a host whose network service configures every ena device, as \
+             amazon-ec2-net-utils does on Amazon Linux 2023, that service writes such entries, \
+             and writes them again when the interface returns to ena at a release, until the \
+             deployment takes the interface out of that service (RB-bind-volume, for a bind of \
+             an ebs volume)"
         ),
     };
     Slip::of(
@@ -747,7 +749,14 @@ fn unverifiable(what: &str) -> Option<String> {
         }
         _ => return None,
     };
-    Some(state.to_owned())
+    let listing = match what {
+        "label" | "scope" | "peer" | "deprecated" => "ip -4 addr show dev <device>",
+        "ipv6" => "ip -6 addr show dev <device>",
+        "master" => "ip link show dev <device>",
+        "upper" => "ls /sys/class/net/<device>",
+        _ => return Some(state.to_owned()),
+    };
+    Some(format!("{state}; {listing} shows it"))
 }
 
 fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Option<Slip> {
@@ -787,6 +796,15 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
             };
             Slip::of(unverifiable(what)?, remedy)
         }
+        EniError::Attribute("local-ipv4s") => Slip::of(
+            format!(
+                "the instance metadata's local-ipv4s of --eni {eni} is not one IPv4 address \
+                 inside the interface's subnet, or the interface does not hold that address, as \
+                 an interface that no network service configures holds none until the \
+                 deployment sets it; ip -4 addr show dev <device> lists the interface's addresses"
+            ),
+            ESCALATE,
+        ),
         EniError::NotFound => Slip::of(
             format!(
                 "the instance metadata lists no interface {eni}, or no network device of this host \
@@ -3400,7 +3418,10 @@ mod tests {
                 &[
                     "escalate with this output to the owner of the host's bindings",
                     "only while none of the three classes holds an entry",
-                    "is not yet shown (RB-bind-volume step 3, for a bind of an ebs volume)",
+                    "amazon-ec2-net-utils does on Amazon Linux 2023",
+                    "writes them again when the interface returns to ena at a release, until the \
+                     deployment takes the interface out of that service (RB-bind-volume, for a \
+                     bind of an ebs volume)",
                 ],
             );
             let short = eni_lines(&error, &eni, None, &unread);
@@ -3494,6 +3515,27 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_local_ipv4s_names_the_address_rule_the_listing_and_the_escalation() {
+        let eni = eni_request();
+        let refused = BindError::Eni(EniError::Attribute("local-ipv4s"));
+        assert_slip(
+            &bind_lines(&refused, &eni, None),
+            "kestrike-bind: Eni(Attribute(\"local-ipv4s\"))",
+            &[
+                "local-ipv4s of --eni eni-0123456789abcdef0 is not one IPv4 address inside the \
+                 interface's subnet, or the interface does not hold that address",
+                "ip -4 addr show dev <device> lists the interface's addresses",
+            ],
+            &["escalate with this output to the owner of the host's bindings"],
+        );
+        let other = BindError::Eni(EniError::Attribute("mac"));
+        assert_eq!(
+            bind_lines(&other, &eni, None),
+            ["kestrike-bind: Eni(Attribute(\"mac\"))"]
+        );
+    }
+
+    #[test]
     fn each_unverifiable_word_of_an_eni_refusal_names_its_condition_and_the_escalation() {
         let (eni, release) = (eni_request(), release_request(&[]));
         let escalate = "kestrike-bind: remedy: escalate with this output to the owner of the \
@@ -3547,6 +3589,21 @@ mod tests {
             let lines = bind_lines(&error, &eni, None);
             assert_slip(&lines, &first, &[&condition], &[]);
             assert_eq!(lines[2], escalate, "{word}");
+            let listing = match word {
+                "label" | "scope" | "peer" | "deprecated" => {
+                    "; ip -4 addr show dev <device> shows it"
+                }
+                "ipv6" => "; ip -6 addr show dev <device> shows it",
+                "master" => "; ip link show dev <device> shows it",
+                "upper" => "; ls /sys/class/net/<device> shows it",
+                _ => "",
+            };
+            assert!(lines[1].ends_with(listing), "{word}: {}", lines[1]);
+            assert_eq!(
+                lines[1].contains(" shows it"),
+                !listing.is_empty(),
+                "{word}"
+            );
             assert_eq!(
                 lines[1].contains(changed),
                 change == Some(true),

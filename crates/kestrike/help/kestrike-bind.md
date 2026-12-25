@@ -528,9 +528,12 @@ rest, and `and the rest unread` behind them where the run read it in
 part; `none` where the run read it whole and found no entry; and
 `unread` where it found none and did not read it whole. The act is the
 escalation, which RB-bind-volume step 3 states for a bind of an `ebs`
-volume: a bind takes the ENI only while no class holds an entry, and
-what keeps a network service from writing the routes and the rule again
-is not yet shown. Where all three classes read `none`, no class explains
+volume: a bind takes the ENI only while no class holds an entry. A
+network service that configures every `ena` device, as
+`amazon-ec2-net-utils` does on Amazon Linux 2023, writes such entries
+and writes them again when the ENI returns to `ena` at a release, until
+the deployment takes the ENI out of that service, as RB-bind-volume
+states. Where all three classes read `none`, no class explains
 the refusal, and the act is the same escalation.
 
 Release replays the recorded MTU, link state, addresses and main-table
@@ -716,9 +719,11 @@ another instance or of another boot at a release (`Mappings(Instance)`,
 `Mappings(Boot)`); the identity codes
 `not-found`, `duplicate`, `serial-stated` and `serial-missing`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
-`Eni(NotFound)`, `Eni(Primary)`, `Eni(NextHop(..))`, `Eni(Management)`
+`Eni(NotFound)`, `Eni(Primary)`, `Eni(NextHop(..))`, `Eni(Management)`,
+`Eni(Attribute("local-ipv4s"))`
 and `Eni(Unverifiable(..))`, the last with the condition its word stands
-for. Every other
+for and, for a word of the ENI's addresses, its master or its upper
+devices, the listing that shows it. Every other
 refusal prints its first line alone. The exit status is the code's with
 the two lines or without them, and, as for the first line, whether or not
 standard error takes each of them. A remedy names no removal of a record
