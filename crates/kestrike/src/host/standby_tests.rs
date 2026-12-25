@@ -168,6 +168,7 @@ struct Standby<'t> {
     /// A witness the detector sends behind one the arm took: after each call of the source that takes a witness,
     /// the source holds what this returns.
     behind: Option<&'t dyn Fn() -> Option<Revalidated>>,
+    sends: Option<&'t dyn Fn(u64) -> Option<Revalidated>>,
     /// The volume's recovery status as the run finds it; no attempt unless a case sets it.
     found: crate::failover::report::RecoveryStatus,
     /// The attach error the fencer's connect returns in place of the driver.
@@ -210,6 +211,7 @@ fn standby<'t>(
         on_wait: None,
         window_us: 2 * super::duties::STATUS_US,
         behind: None,
+        sends: None,
         found: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
         refused: None,
         step_us: 0,
@@ -314,7 +316,8 @@ fn stood(
                 passed
             },
             nominations: || {
-                let taken = pending.take();
+                let sent = || run.sends.and_then(|sends| sends(run.now.get()));
+                let taken = pending.take().or_else(sent);
                 if let (Some(_), Some(behind)) = (taken, run.behind) {
                     pending.set(behind());
                 }
@@ -3634,4 +3637,73 @@ fn a_wait_behind_an_unwound_takeover_publishes_it_running_until_a_witness_starts
     let refused = (Some(RecoveryOutcome::Refused), unfenced, Some(2));
     assert_eq!(entries.first().map(read), Some(running), "{entries:?}");
     assert_eq!(entries.last().map(read), Some(refused), "{entries:?}");
+}
+
+#[test]
+fn a_standing_nomination_s_attempt_stays_inside_the_nomination_window_over_one_missed_renewal() {
+    use crate::failover::zone_loop::config::{
+        DETECTOR_WINDOW_US as WINDOW_US, MISSED_RENEWALS, NOMINATION_WINDOWS,
+    };
+    const FIRST: u64 = 2;
+    const LAST: u64 = 12;
+    let oldest = |missed: &[u64], (from, to): (u64, u64)| {
+        let store = store(shard_record(), with_c());
+        let registry = own_holds();
+        let witness = witness_of(&store);
+        let link = super::Link::default();
+        let now = Cell::new(0);
+        let (sent, held) = (Cell::new(FIRST), Cell::new(None));
+        let ages = RefCell::new(Vec::new());
+        let sends = |at: u64| {
+            let window = sent.get();
+            if window > LAST || at < window * WINDOW_US {
+                return None;
+            }
+            sent.set(window + 1);
+            let until_us = at + WINDOW_US;
+            (!missed.contains(&window)).then_some(Revalidated {
+                until_us,
+                ..witness
+            })
+        };
+        let sealed = |bound: u64| {
+            held.set(link.status.take().or(held.get()));
+            let at = now.get() + bound;
+            let age = held.get().and_then(|status: super::Status| {
+                let entry = status.entry.filter(|entry| entry.waiting_takeover())?;
+                Some(entry.recovery.age_us? + at - status.sampled_us?)
+            });
+            ages.borrow_mut().extend(age.map(|age| (at, age)));
+        };
+        let stood = stood(
+            &store,
+            &Standby {
+                link: Some(&link),
+                slices: 5,
+                window_us: WINDOW_US,
+                on_wait: Some(&sealed),
+                sends: Some(&sends),
+                ..standby(c_host(), c_record(), &registry, &now)
+            },
+            &mut |_, stop| {
+                stop.store(now.get() > 20 * WINDOW_US, Ordering::Release);
+                None
+            },
+            &no_persist,
+        );
+        assert_eq!(stood.exit, Some(Exit::Stopped), "missed {missed:?}");
+        let inside = |&(at, _): &(u64, u64)| (from * WINDOW_US..=to * WINDOW_US).contains(&at);
+        let ages = ages.into_inner();
+        ages.into_iter().filter(inside).map(|(_, age)| age).max()
+    };
+    let windows = |count: u64| Some(count * WINDOW_US);
+    let sent = (0, LAST);
+    assert_eq!(oldest(&[], sent), windows(2), "every renewal arrives");
+    let missed: Vec<u64> = (7..7 + MISSED_RENEWALS).collect();
+    let within = oldest(&missed, sent);
+    assert_eq!(within, windows(NOMINATION_WINDOWS - 1), "{missed:?}");
+    let more: Vec<u64> = (7..=7 + MISSED_RENEWALS).collect();
+    assert_eq!(oldest(&more, sent), windows(NOMINATION_WINDOWS), "{more:?}");
+    let ended = oldest(&[], (LAST + NOMINATION_WINDOWS + 1, 20));
+    assert!(ended > windows(NOMINATION_WINDOWS), "{ended:?}");
 }

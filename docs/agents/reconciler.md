@@ -446,40 +446,47 @@ and one tick period as age of the nomination. That age, with the
 attempt's age at its seal, the time the loop has held the report and the
 time from the survey to the call that acts on it, stays within the
 silent window (`silent=` of the run's first line, 60 s at a report
-period of 10 s). At ticks of 21.007 s the gap adds 1.007 s there. A gap
-of at most one report period and one tick period adds nothing. The loop
-reads the gap's length, the overrun and whether each read answered, and
-no cause of a late report: a gap above that bound nominates nothing, as
-where a read between two advances showed the earlier report across a
-tick that ran over, and a late report whose gap fits the bound nominates
-with its excess counted. The dating rests on the report source
-returning the newest report its host has sealed, which the loop does not
-check. A gap is also unmeasured behind a tick over two tick periods that
-reported no end, or reported it under another survey's number or behind
-the next tick's start, as a tick that stood still or a run that ended
-inside its tick gives, behind a failed read, a refused duplicate and a
-tick whose directory was unread or refused, and at a host's first
-report, the first report of a new boot of its agent and the first
-report a new run reads. A zone whose ticks start more than
-`silent_us + report_period_us + tick_us` apart, 80 s at a report period
-of 10 s and the default `tick_us`, reads no nomination and so starts no
-takeover fence, and it says so by the overrun line,
+period of 10 s). The attempt's age at its seal also stays within the
+nomination window, four windows of the host agents' failure detector
+(`nomination=` of that line, 4 s at the default `detector_window_us`): a
+standing nomination renews its attempt once a window, so an older
+attempt says that the standby stopped nominating, as it does once it
+hears its owner again. That owner keeps its attach on every report
+sealed more than four windows behind the last attempt, and a nomination
+that ended nearer to the seal still starts the fence. At ticks of 21.007
+s the gap adds 1.007 s to the age. A gap of at most one report period
+and one tick period adds nothing. The loop reads the gap's length, the
+overrun and whether each read answered, and no cause of a late report: a
+gap above that bound nominates nothing, as where a read between two
+advances showed the earlier report across a tick that ran over, and a
+late report whose gap fits the bound nominates with its excess counted.
+The dating rests on the report source returning the newest report its
+host has sealed, which the loop does not check. A gap is also unmeasured
+behind a tick over two tick periods that reported no end, or reported it
+under another survey's number or behind the next tick's start, as a tick
+that stood still or a run that ended inside its tick gives, behind a
+failed read, a refused duplicate and a tick whose directory was unread
+or refused, and at a host's first report, the first report of a new boot
+of its agent and the first report a new run reads. A zone whose ticks
+start more than `silent_us + report_period_us + tick_us` apart, 80 s at
+a report period of 10 s and the default `tick_us`, reads no nomination
+and so starts no takeover fence, and it says so by the overrun line,
 `tick <n> took <d> us, longer than tick_us (<t> us)`, whose `<d>` is
-above that sum on every tick
-([a late status](../runbooks/failover/RB-control-plane.md#a-late-status)).
-The spacing of two tick starts is the difference of `observed_us` in two
-consecutive documents of one run, and `<d>` is a lower reading of it.
-No field of the status names that state, and the shard's row reads
-`Protected`. Where the loop acts and the standby's nomination stands, the
-End it awaits alarms `Fence` once it has waited `ZoneBounds::fence_us`,
-and `fence-overdue` fires. `status-late` fires once for each spacing
-of accepted statuses above its window, which such a zone opens on every
-status where that sum is at least the window, as at the default
-`tick_us`; the row also fires far below that spacing, so it shows a late
-status and no cutoff. A loop that acts meets an earlier limit: TICK-ORDER
-refuses an actuation one tick period or more behind its survey's time,
-so a survey whose own reads take that long plans a step and acts on
-none.
+above that sum on every tick ([a late
+status](../runbooks/failover/RB-control-plane.md#a-late-status)). The
+spacing of two tick starts is the difference of `observed_us` in two
+consecutive documents of one run, and `<d>` is a lower reading of it. No
+field of the status names that state, and the shard's row reads
+`Protected`. Where the loop acts and the standby's nomination stands,
+the End it awaits alarms `Fence` once it has waited
+`ZoneBounds::fence_us`, and `fence-overdue` fires. `status-late` fires
+once for each spacing of accepted statuses above its window, which such
+a zone opens on every status where that sum is at least the window, as
+at the default `tick_us`; the row also fires far below that spacing, so
+it shows a late status and no cutoff. A loop that acts meets an earlier
+limit: TICK-ORDER refuses an actuation one tick period or more behind
+its survey's time, so a survey whose own reads take that long plans a
+step and acts on none.
 
 The silent standby's rule (SILENT-STANDBY in
 `crates/kestrike/src/failover/zone_loop/silent.rs`) keeps a run of
@@ -688,6 +695,13 @@ and 4): the attach and detach requests leave one call of a tick to a volume
 replacement that the survey reads able to send one, and the calls that
 remain cover the enrollments in flight; the service refuses to start otherwise, with
 `zone configuration refused: Calls`.
+`detector_window_us` is the window the host agents' failure detector runs
+with (`DetectBounds::h`), 1 s where the file names none. No check compares
+it with the agents: below their window the loop reads a standing
+nomination as ended and starts no takeover fence, and above it an owner
+heard again can lose its attach for longer. The service refuses to start
+where four of these windows reach the silent window, with
+`zone configuration refused: DetectorWindow`.
 The service reads the configuration file and the status key file once, at
 its start: a change to either takes effect at the next start. A directory
 change the loop admits applies at the next tick, a shard it adds included,
@@ -708,13 +722,13 @@ milliseconds can pass every check: a `tick_us` of 10000 is admitted as
 behind the line of the watermark it recorded, and `run` prints the same
 line on standard error once its store table has opened, ahead of its first
 tick. The line states each `_us` field, a default included, in
-microseconds and in seconds, then the fresh, silent and fence windows the
-loop derives, in the same form, then the four `owner` times in the owners'
-unit, as the file gives them. For the fixture configuration of the crate's
-tests:
+microseconds and in seconds, then the fresh, silent, nomination and fence
+windows the loop derives, in the same form, then the four `owner` times in
+the owners' unit, as the file gives them. For the fixture configuration of
+the crate's tests:
 
 ```text
-kestrike-reconciler: times in force, in microseconds and in seconds: report_period_us=10000000 (10 s), tick_us=10000000 (10 s), stopped_dwell_us=300000000 (300 s), impaired_dwell_us=180000000 (180 s), attach_settle_us=30000000 (30 s), attach_stuck_us=900000000 (900 s), detach_settle_us=300000000 (300 s), debt_max_us=900000000 (900 s), enroll_stuck_us=300000000 (300 s), create_settle_us=300000000 (300 s), standby_target_us=600000000 (600 s), create_backoff_us=60000000 (60 s), create_backoff_max_us=600000000 (600 s), attach_window_us=600000000 (600 s); windows: fresh=30000000 (30 s), silent=60000000 (60 s), fence=900000000 (900 s); owner, in the owners' unit: window=36, report_deadline=10, report_period=20, clock_error=5
+kestrike-reconciler: times in force, in microseconds and in seconds: report_period_us=10000000 (10 s), detector_window_us=1000000 (1 s), tick_us=10000000 (10 s), stopped_dwell_us=300000000 (300 s), impaired_dwell_us=180000000 (180 s), attach_settle_us=30000000 (30 s), attach_stuck_us=900000000 (900 s), detach_settle_us=300000000 (300 s), debt_max_us=900000000 (900 s), enroll_stuck_us=300000000 (300 s), create_settle_us=300000000 (300 s), standby_target_us=600000000 (600 s), create_backoff_us=60000000 (60 s), create_backoff_max_us=600000000 (600 s), attach_window_us=600000000 (600 s); windows: fresh=30000000 (30 s), silent=60000000 (60 s), nomination=4000000 (4 s), fence=900000000 (900 s); owner, in the owners' unit: window=36, report_deadline=10, report_period=20, clock_error=5
 ```
 
 Read the line after each change of the file: a time written in

@@ -299,15 +299,17 @@
 //!   operator hold of the last admitted directory.
 //! - `Zone::fences` plans the owner's `End` only when the record's named standby reads `Live` and the report the loop
 //!   holds for it carries its nomination (`Zone::nominated`): an entry at the record's own tenure `(g, 2E)`, role
-//!   `Standby`, the shard and its active volume, whose last recovery attempt is a takeover refused `Unfenced`, at a
-//!   known age no older than the zone's silent window. A takeover attempt nominates the record's
+//!   `Standby`, the shard and its active volume, whose last recovery attempt is a takeover refused `Unfenced`, at an
+//!   age within `ZoneBounds::nomination_us` at the report's seal and a whole age within the zone's silent window. A
+//!   takeover attempt nominates the record's
 //!   predecessor only when the entry's reported tenure matches `held_tenure(Target::of(record))`, the tenure of the
 //!   `(g, owner, E)` the standby's takeover aimed at. The same nomination requirement applies to `Live`, `Conflict`,
 //!   `Unknown` and `Lost` owners. The `Detach` and the mark follow the ended entry. While the deposed host's entry on
 //!   the active volume reads ended, `Attach::of` classifies the host as `Closed` with `OwnEntry`, including behind
 //!   the mark, until reclaim marks the entry gone, so a shard whose only candidate is the deposed host reads `Closed`
-//!   with `AttachClosed`. The invariant (TAKEOVER-FENCE): the loop detaches a predecessor only at its named standby's
-//!   nomination of that predecessor's own tenure, so a routine designation leaves every serving owner attached. Step
+//!   with `AttachClosed`. The invariant (TAKEOVER-FENCE): the loop ends a predecessor's attach only at its named
+//!   standby's nomination of that predecessor's own tenure, so a routine designation leaves every serving owner
+//!   attached. The `Detach` and the mark follow the ended entry at the attempt the shard record then names. Step
 //!   1 of a takeover waits for the fence for the tenure that takeover preempts (I3). A running, paused, stalled,
 //!   isolated or lost predecessor reaches the fence once its standby nominates.
 
@@ -723,11 +725,20 @@ pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
     owner_side(records, Zone::owner_entry(records))
 }
 
-fn nominates(entry: &VolumeEntry, record: &ShardRecord, bound_us: u64, elapsed_us: u64) -> bool {
+/// `seal_us` bounds the attempt's age at the report's seal. `whole_us` bounds that age plus `elapsed_us`.
+fn nominates(
+    entry: &VolumeEntry,
+    record: &ShardRecord,
+    (seal_us, whole_us): (u64, u64),
+    elapsed_us: u64,
+) -> bool {
     let attempt = &entry.recovery;
     let current = attempt.outcome == Some(RecoveryOutcome::Refused)
         && attempt.check == Some(RecoveryCheck::Unfenced);
-    let aged = |age_us: u64| age_us.checked_add(elapsed_us);
+    let stands = |age_us: u64| {
+        let whole = age_us.checked_add(elapsed_us);
+        age_us <= seal_us && whole.is_some_and(|age_us| age_us <= whole_us)
+    };
     entry.shard == record.shard
         && entry.volume == record.active
         && entry.phase == Some(OwnerPhase::Standby)
@@ -735,11 +746,12 @@ fn nominates(entry: &VolumeEntry, record: &ShardRecord, bound_us: u64, elapsed_u
         && held_tenure(Target::of(record)).is_some_and(|tenure| entry.tenure == Some(tenure))
         && entry.role == Some(RecordedRole::Standby)
         && current
-        && (attempt.age_us.and_then(aged)).is_some_and(|age_us| age_us <= bound_us)
+        && attempt.age_us.is_some_and(stands)
 }
 
-/// `view` is the survey's observation of the standby for `record`. The nomination check adds `elapsed_us` (time
-/// since the survey) to the recovery attempt's reported age. `Zone::nominated` passes zero.
+/// `view` is the survey's observation of the standby for `record`. The reported attempt stays within
+/// [`ZoneBounds::nomination_us`] at the report's seal. Its whole age, which adds `elapsed_us` (time since the survey),
+/// stays within the silent window. `Zone::nominated` passes zero.
 pub(crate) fn nominated(
     bounds: &ZoneBounds,
     view: &HostView,
@@ -755,15 +767,15 @@ pub(crate) fn nominated(
     let Some(elapsed_us) = elapsed_us.checked_add(gap_us.saturating_sub(period_us)) else {
         return false;
     };
-    reported(bounds, view, record, elapsed_us)
+    let ages = (bounds.nomination_us(), bounds.silent_us());
+    reported(view, record, ages, elapsed_us)
 }
 
-fn reported(bounds: &ZoneBounds, view: &HostView, record: &ShardRecord, elapsed_us: u64) -> bool {
-    let bound_us = bounds.silent_us();
+fn reported(view: &HostView, record: &ShardRecord, ages: (u64, u64), elapsed_us: u64) -> bool {
     let elapsed_us = elapsed_us.saturating_add(view.held_us);
     let report = view.report.as_ref();
     let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
-    entries.any(|entry| nominates(entry, record, bound_us, elapsed_us))
+    entries.any(|entry| nominates(entry, record, ages, elapsed_us))
 }
 
 pub(crate) fn takes_mark(records: &ShardRecords, host: Host) -> bool {
@@ -1079,8 +1091,7 @@ impl<'a> Zone<'a> {
         self.verdict(host) == HostEvidence::Lost
     }
 
-    /// The zone's silent window bounds the age of a qualifying nomination. The standby's `held_us` consumes the
-    /// silent-window budget available to its nominations.
+    /// `Zone::nominated` evaluates the survey's view of `standby` with `elapsed_us` set to zero.
     fn nominated(&self, record: &ShardRecord, standby: Host) -> bool {
         let view = self.hosts.get(&standby);
         view.is_some_and(|view| nominated(self.bounds, view, record, 0))
@@ -2169,7 +2180,9 @@ impl<'a> Zone<'a> {
         let shard = record.shard;
         let standby = (record.standby).filter(|&host| volume.enrolled(host).is_some());
         let view = standby.and_then(|host| self.hosts.get(&host));
-        let nominated = view.is_some_and(|view| reported(self.bounds, view, record, 0));
+        // `awaits` counts a held End's wait while the attempt's whole age stays within the silent window.
+        let silent_us = self.bounds.silent_us();
+        let nominated = view.is_some_and(|view| reported(view, record, (silent_us, silent_us), 0));
         if !nominated && volume.live(record.owner).is_some() {
             return;
         }

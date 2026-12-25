@@ -1293,6 +1293,7 @@ pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {
         Controller::Absent,
     );
     let rounds = |n: u64| n * ROUND_US;
+    config.detector_window_us = super::hosts::watch_bounds().detect.h;
     config.tick_us = rounds(TICK_ROUNDS);
     config.fresh_periods = 2;
     config.silent_periods = SILENT_PERIODS;

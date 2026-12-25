@@ -23,6 +23,7 @@ const TICK: u64 = 10 * S;
 /// One report period and one tick period of the default configuration.
 const PERIOD: u64 = 2 * TICK;
 const SILENT: u64 = 60 * S;
+const NOMINATION: u64 = 4 * S;
 /// `LONG` models a tick that exceeds one report period and one tick period.
 const LONG: u64 = 21_007 * MS;
 
@@ -253,12 +254,12 @@ fn reading(survey: &Survey, owner: Host, standby: Host) -> (Option<u64>, bool) {
 #[test]
 fn a_gap_above_one_report_period_and_one_tick_counts_as_age_of_the_nomination() {
     let rows = [
-        (PERIOD, SILENT, true),
-        (PERIOD, SILENT + 1, false),
-        (30 * S, SILENT - 10 * S, true),
-        (30 * S, SILENT - 10 * S + 1, false),
-        (LONG, SILENT - 1_007 * MS, true),
-        (LONG, SILENT - 1_007 * MS + 1, false),
+        (PERIOD, NOMINATION, true),
+        (LONG, NOMINATION, true),
+        (PERIOD + SILENT - NOMINATION, NOMINATION, true),
+        (PERIOD + SILENT - NOMINATION + 1, NOMINATION, false),
+        (PERIOD + SILENT - S, S, true),
+        (PERIOD + SILENT - S, S + 1, false),
     ];
     for (spacing_us, age_us, ends) in rows {
         let (mut cell, owner, standby) = planning(spacing_us);
@@ -279,16 +280,16 @@ fn a_gap_above_one_report_period_and_one_tick_counts_as_age_of_the_nomination() 
 #[test]
 fn an_end_behind_a_long_gap_goes_out_within_the_budget_the_gap_leaves_and_waits_past_it() {
     for late in [false, true] {
-        let (mut cell, owner, standby) = planning(30 * S);
+        let (mut cell, owner, standby) = planning(75 * S);
         cell.ends = true;
-        let entry = nomination(&cell, Some(45 * S));
+        let entry = nomination(&cell, Some(2 * S));
         let survey = cell.survey_of(|number| match number == standby.get() {
             true => vec![entry],
             false => Vec::new(),
         });
         assert!(plans_end(&survey, owner), "late {late}");
-        let budget_us = SILENT - 45 * S - (30 * S - PERIOD);
-        assert_eq!(budget_us, 5 * S);
+        let budget_us = SILENT - 2 * S - (75 * S - PERIOD);
+        assert_eq!(budget_us, 3 * S);
         cell.now_us += budget_us + u64::from(late);
         let outcomes = cell.actuate(&survey);
         let ended = outcomes.iter().any(advanced_end(owner));
@@ -474,7 +475,7 @@ fn a_medium_that_serves_each_report_three_ticks_behind_its_seal_keeps_the_gap_an
     let mut times = Vec::new();
     for at in 0..8 {
         times.push(cell.now_us);
-        let entry = nomination(&cell, Some(SILENT));
+        let entry = nomination(&cell, Some(NOMINATION));
         let entries = if at == 2 { vec![entry] } else { Vec::new() };
         sealed.push_back(cell.fixture.sealed(standby.get(), &entries));
         if sealed.len() > 3 {
@@ -486,7 +487,7 @@ fn a_medium_that_serves_each_report_three_ticks_behind_its_seal_keeps_the_gap_an
     }
     let delay_us = times[5] - times[2];
     assert_eq!(delay_us, 3 * TICK, "from the seal to the read");
-    assert!(SILENT + delay_us > SILENT + PERIOD, "the attempt's age");
+    assert!(delay_us > PERIOD, "the seal's age past the gap's bound");
     assert_eq!(read[5], (Some(TICK), true), "the nomination's report");
     for at in [3, 4, 6, 7] {
         assert!(!read[at].1, "survey {at}: {:?}", read[at]);

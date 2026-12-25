@@ -182,6 +182,8 @@ mod rerun_tests;
 #[cfg(test)]
 mod restarting_tests;
 #[cfg(test)]
+mod returned_owner_tests;
+#[cfg(test)]
 mod serving_tests;
 #[cfg(test)]
 mod successive_tests;
@@ -1534,7 +1536,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v113-an-end-of-a-paired-attach-waits-for-the-owner-s-service-and-a-standby-takes-over-at-the-mark-with-no-attempt-of-its-own";
+    b"fleet-v114-a-nomination-starts-the-fence-only-within-four-detector-windows-of-its-report-s-seal";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.

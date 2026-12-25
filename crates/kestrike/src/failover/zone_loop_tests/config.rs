@@ -78,6 +78,7 @@ fn the_default_configuration_validates() {
     let bounds = bounds();
     let c = bounds.config();
     assert_eq!(c.report_period_us, 10_000_000);
+    assert_eq!(c.detector_window_us, 1_000_000);
     assert_eq!(c.tick_us, 10_000_000);
     assert_eq!((c.fresh_periods, c.silent_periods), (3, 6));
     assert_eq!(
@@ -119,6 +120,7 @@ fn the_default_configuration_validates() {
     assert_eq!(c.controller, Controller::Absent);
     assert_eq!(bounds.fresh_us(), 30_000_000);
     assert_eq!(bounds.silent_us(), 60_000_000);
+    assert_eq!(bounds.nomination_us(), 4_000_000);
     assert_eq!(bounds.cap_below_shards(&directory(4, 8)), None);
     assert_eq!(*bounds.bounds(), Bounds::new(8, 2, 36, 10, 20, 5).unwrap());
     assert_eq!(bounds.bounds().pair_cap(), 8);
@@ -237,8 +239,9 @@ fn the_default_timers_admit_report_periods_from_the_tick_to_below_a_sixth_of_the
 #[test]
 fn a_zero_value_refuses_naming_its_field() {
     type Change = fn(&mut ZoneConfig);
-    let cases: [(Change, Field); 27] = [
+    let cases: [(Change, Field); 28] = [
         (|c| c.report_period_us = 0, Field::ReportPeriodUs),
+        (|c| c.detector_window_us = 0, Field::DetectorWindowUs),
         (|c| c.tick_us = 0, Field::TickUs),
         (|c| c.fresh_periods = 0, Field::FreshPeriods),
         (|c| c.silent_periods = 0, Field::SilentPeriods),
@@ -534,7 +537,7 @@ fn the_default_debt_bound_passes_its_relation_at_each_settle_time_the_fence_boun
 #[test]
 fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
     type Change = fn(&mut ZoneConfig);
-    let cases: [(Change, ConfigRefusal); 29] = [
+    let cases: [(Change, ConfigRefusal); 30] = [
         (
             |c| {
                 c.name.clear();
@@ -740,6 +743,13 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
                 c.standby_target_us = u64::MAX;
             },
             ConfigRefusal::Overflow,
+        ),
+        (
+            |c| {
+                c.report_period_us = c.standby_target_us / 6;
+                c.detector_window_us = u64::MAX;
+            },
+            ConfigRefusal::Silence,
         ),
     ];
     for (row, (change, expected)) in cases.into_iter().enumerate() {

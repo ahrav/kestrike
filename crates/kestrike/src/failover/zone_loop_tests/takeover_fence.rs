@@ -7,7 +7,7 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
-use crate::failover::zone_loop::config::FENCE_PERIODS;
+use crate::failover::zone_loop::config::{FENCE_PERIODS, ZoneBounds};
 use crate::failover::zone_loop::evidence::{HostEvidence, InstanceState};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
@@ -27,7 +27,11 @@ fn enrolled(cell: &Cell) -> bool {
 }
 
 pub(super) fn fenced_cell() -> (Cell, Host) {
-    let mut cell = Cell::new(6, 1);
+    fenced_under(super::config::bounds())
+}
+
+fn fenced_under(bounds: ZoneBounds) -> (Cell, Host) {
+    let mut cell = Cell::with(6, 1, true, bounds);
     cell.fixture.waiting = true;
     cell.run_until(80, enrolled);
     let owner = cell.shard(1).owner;
@@ -540,9 +544,17 @@ fn a_takeover_attempt_entry_outside_a_waiting_standby_s_shape_starts_no_fence() 
     }
 }
 
+fn wide_window() -> ZoneBounds {
+    let mut config = super::config::config_of(8);
+    config.detector_window_us = 14_000_000;
+    let bounds = config.validate().unwrap();
+    assert_eq!(bounds.nomination_us(), 56_000_000);
+    bounds
+}
+
 #[test]
 fn a_nomination_the_loop_holds_past_the_silent_window_plans_no_end() {
-    let (mut cell, owner) = fenced_cell();
+    let (mut cell, owner) = fenced_under(wide_window());
     let standby = cell.shard(1).standby.unwrap();
     let silent_us = super::config::bounds().silent_us();
     let tick_us = cell.bounds.config().tick_us;
@@ -565,7 +577,7 @@ fn a_nomination_the_loop_holds_past_the_silent_window_plans_no_end() {
 fn an_end_actuated_past_the_nomination_s_remaining_budget_keeps_the_owner_live() {
     let silent_us = super::config::bounds().silent_us();
     for late in [false, true] {
-        let (mut cell, owner) = fenced_cell();
+        let (mut cell, owner) = fenced_under(wide_window());
         let standby = cell.shard(1).standby.unwrap();
         let tick_us = cell.bounds.config().tick_us;
         let seq = cell.volume(1).live(owner).unwrap();
@@ -713,11 +725,13 @@ fn a_lost_owners_fence_waits_for_the_standby_s_nomination() {
 
 #[test]
 fn an_attempt_past_the_silent_window_or_of_unknown_age_starts_no_fence() {
-    let silent_us = super::config::bounds().silent_us();
+    let bounds = super::config::bounds();
+    let nomination_us = bounds.nomination_us();
     for (age_us, fences) in [
-        (Some(silent_us + 1), false),
+        (Some(bounds.silent_us() + 1), false),
+        (Some(nomination_us + 1), false),
         (None, false),
-        (Some(silent_us), true),
+        (Some(nomination_us), true),
     ] {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby.unwrap();
