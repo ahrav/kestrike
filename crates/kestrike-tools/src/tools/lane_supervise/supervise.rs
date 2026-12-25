@@ -15,7 +15,7 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
@@ -246,6 +246,7 @@ pub(super) enum Cleared {
     /// The pre-SIGTERM check failed. A later check found the child unreaped, so `sent` sent
     /// SIGKILL to the group.
     TermUnread(io::Error),
+    GraceUnread(io::Error),
     /// [`sent`] returned [`Sent::Gone`]. Another waiter reaped the child, so `cleared` stops using
     /// `pid` as its group ID.
     Gone,
@@ -268,10 +269,7 @@ pub(super) enum Grace {
 /// # Errors
 ///
 /// When `sent` returns `Sent::Gone`, `cleared` stops using `pid` as its group ID and returns
-/// `Cleared::Gone`. `cleared`
-/// returns the error of a SIGKILL that was not sent, joined to the error of a refused SIGTERM or
-/// of the state reading ahead of it, and the error of a state reading of the wait, behind the
-/// SIGKILL.
+/// `Cleared::Gone`.
 pub(super) fn cleared(
     kernel: &Kernel<'_>,
     pid: u32,
@@ -306,7 +304,12 @@ pub(super) fn cleared(
         Grace::Until(deadline) => deadline,
     };
     let mut unread = None;
-    let waited = polled_until(cutoff, PAUSE, early, &unbroken(kernel), || {
+    let stopped = Cell::new(false);
+    let ended = || {
+        stopped.set(early());
+        stopped.get()
+    };
+    let waited = polled_until(cutoff, PAUSE, &ended, &unbroken(kernel), || {
         if (kernel.held)(pid)? == Held::Running {
             unread = None;
             return Ok(None);
@@ -320,7 +323,10 @@ pub(super) fn cleared(
         Sent::Gone => return Ok(Cleared::Gone),
         Sent::Unread(error) | Sent::Unsent(error) => return Err(error),
     }
-    let bound = waited?.is_none() && !early();
+    let bound = match waited {
+        Ok(found) => found.is_none() && !stopped.get(),
+        Err(error) => return Ok(Cleared::GraceUnread(error)),
+    };
     Ok(unread
         .filter(|_| bound)
         .map_or(Cleared::Signalled, |error| {
@@ -458,7 +464,6 @@ fn reaped(kernel: &Kernel<'_>, end: Option<&EndFile>, child: &mut Child, name: &
 enum Clearing {
     /// `clear` attempted SIGTERM and sent SIGKILL to the group.
     Complete,
-    /// `clear` sent SIGKILL after the pre-SIGTERM child-state check failed.
     Unread,
     /// `cleared` returned `Cleared::Gone` or an error.
     Unsent,
@@ -493,6 +498,12 @@ fn clear(
         Ok(Cleared::TermUnread(error)) => (
             format!(
                 "deadline: the state of {name} ({pid}) was not read ahead of its TERM: {error}; the group got its KILL and no TERM"
+            ),
+            Clearing::Unread,
+        ),
+        Ok(Cleared::GraceUnread(error)) => (
+            format!(
+                "deadline: the state of {name} ({pid}) was not read inside the grace behind its TERM: {error}; the group got its KILL"
             ),
             Clearing::Unread,
         ),
@@ -543,7 +554,12 @@ fn emptied(kernel: &Kernel<'_>, pid: u32, name: &str, members: bool, killed: Ins
         }
         Ok(Some(held).filter(|held| *held != Held::Running && member.is_none()))
     });
-    let behind = format!("{} seconds behind its KILL", REAP.as_secs());
+    let behind = if members {
+        "its KILL"
+    } else {
+        "the clearing that sent no KILL"
+    };
+    let behind = format!("{} seconds behind {behind}", REAP.as_secs());
     let (line, read) = match (waited, member) {
         (Ok(Some(Held::Ended(_))), _) => return Emptied::Empty,
         (Ok(Some(_)), _) => (
@@ -745,7 +761,6 @@ fn piped() -> io::Result<(File, OwnedFd)> {
     flagged(read, write)
 }
 
-#[derive(Clone, Copy)]
 enum Query {
     Status,
     Descriptor,
@@ -813,7 +828,22 @@ pub(crate) fn reporting(command: &mut Command) -> io::Result<File> {
     Ok(read)
 }
 
-/// `id` retains the reported ID for retry when `process::pidfd` fails.
+fn opened(id: u32) -> Option<OwnedFd> {
+    let id = libc::c_long::from(libc::pid_t::try_from(id).ok()?);
+    let unset: libc::c_long = 0;
+    // SAFETY: `pidfd_open` takes a process ID and a flag word by value. The arguments are six
+    // long words for musl's `syscall`; the kernel reads the first two.
+    let opened =
+        unsafe { libc::syscall(libc::SYS_pidfd_open, id, unset, unset, unset, unset, unset) };
+    // A returned 0 may refer to an existing descriptor, so the tool leaves it open.
+    let number = libc::c_int::try_from(opened)
+        .ok()
+        .filter(|number| *number > 0)?;
+    // SAFETY: `pidfd_open` returned `number`, a positive descriptor that this function now owns.
+    Some(unsafe { OwnedFd::from_raw_fd(number) })
+}
+
+/// `id` retains the reported ID for retry when `pidfd_open` or `waitid` fails.
 pub(crate) fn pinned(mut report: &File, id: &mut Option<u32>) -> Option<OwnedFd> {
     if id.is_none() {
         let mut bytes = [0; size_of::<libc::pid_t>()];
@@ -822,12 +852,7 @@ pub(crate) fn pinned(mut report: &File, id: &mut Option<u32>) -> Option<OwnedFd>
         }
         *id = Some(u32::try_from(libc::pid_t::from_ne_bytes(bytes)).ok()?);
     }
-    let descriptor = process::pidfd((*id)?).ok()?;
-    if descriptor.as_raw_fd() == 0 {
-        // A returned 0 may refer to an existing descriptor, so the tool leaves it open.
-        let _standing = descriptor.into_raw_fd();
-        return None;
-    }
+    let descriptor = opened((*id)?)?;
     let through = libc::id_t::try_from(descriptor.as_raw_fd()).ok()?;
     match read_of(libc::P_PIDFD, through) {
         Ok(Held::Running | Held::Ended(_)) => Some(descriptor),
@@ -1037,6 +1062,7 @@ fn launched(
         }
         Ok(Some(Handed::Answer(Err(_)))) => true,
         out => {
+            pin = pin.take().or_else(|| pinned(&report, &mut id));
             if let Some(child) = pin.as_ref() {
                 let grouped = group_killed_through(child);
                 if grouped.is_err() && stop != Pending::Killed {
