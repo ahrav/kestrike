@@ -428,6 +428,69 @@ before restarts it for every host. Under ticks longer than two tick periods
 it restarts on every tick with no gap line, and a host then reads lost by
 its directory retirement alone.
 
+The gap between two advances of a host's reports dates a standby's
+nomination for the takeover fence (REPORT-GAP in
+`crates/kestrike/src/failover/zone_loop/evidence.rs`, `nominated` in
+`crates/kestrike/src/failover/zone_loop/plan.rs`). The gap runs from the
+host's previous advance, or from its baseline before the first one. A
+call marks every host's read unanswered, which leaves each host's next
+advance with no measured gap, where the call starts more than two tick
+periods behind the origin a listing counts from: the start of the call
+before it or, behind a tick that ran over, one tick period before the
+end the run reported for that tick's survey. Behind a tick that ran over
+and reported its end, a tick that starts at most one tick period behind
+that end therefore keeps each gap measured. The loop then admits a gap
+of at most one report period, one tick period and the time that tick ran
+past its period, and counts the part of the gap above one report period
+and one tick period as age of the nomination. That age, with the
+attempt's age at its seal, the time the loop has held the report and the
+time from the survey to the call that acts on it, stays within the
+silent window (`silent=` of the run's first line, 60 s at a report
+period of 10 s). At ticks of 21.007 s the gap adds 1.007 s there. A gap
+of at most one report period and one tick period adds nothing. The loop
+reads the gap's length, the overrun and whether each read answered, and
+no cause of a late report: a gap above that bound nominates nothing, as
+where a read between two advances showed the earlier report across a
+tick that ran over, and a late report whose gap fits the bound nominates
+with its excess counted. The dating rests on the report source
+returning the newest report its host has sealed, which the loop does not
+check. A gap is also unmeasured behind a tick over two tick periods that
+reported no end, or reported it under another survey's number or behind
+the next tick's start, as a tick that stood still or a run that ended
+inside its tick gives, behind a failed read, a refused duplicate and a
+tick whose directory was unread or refused, and at a host's first
+report, the first report of a new boot of its agent and the first
+report a new run reads. A zone whose ticks start more than
+`silent_us + report_period_us + tick_us` apart, 80 s at a report period
+of 10 s and the default `tick_us`, reads no nomination and so starts no
+takeover fence, and it says so by the overrun line,
+`tick <n> took <d> us, longer than tick_us (<t> us)`, whose `<d>` is
+above that sum on every tick
+([a late status](../runbooks/failover/RB-control-plane.md#a-late-status)).
+The spacing of two tick starts is the difference of `observed_us` in two
+consecutive documents of one run, and `<d>` is a lower reading of it.
+No field of the status names that state, and the shard's row reads
+`Protected`. Where the loop acts and the standby's nomination stands, the
+End it awaits alarms `Fence` once it has waited `ZoneBounds::fence_us`,
+and `fence-overdue` fires. `status-late` fires once for each spacing
+of accepted statuses above its window, which such a zone opens on every
+status where that sum is at least the window, as at the default
+`tick_us`; the row also fires far below that spacing, so it shows a late
+status and no cutoff. A loop that acts meets an earlier limit: TICK-ORDER
+refuses an actuation one tick period or more behind its survey's time,
+so a survey whose own reads take that long plans a step and acts on
+none.
+
+The silent standby's rule (SILENT-STANDBY in
+`crates/kestrike/src/failover/zone_loop/silent.rs`) keeps a run of
+surveys, and a survey more than the fresh window, `fresh=` of the run's
+first line and 30 s at a report period of 10 s, behind the run's latest
+starts a new run. Under ticks that start more than the fresh window
+apart the loop therefore reads no named standby silent: a standby whose
+host reports while its waiting process is gone keeps its designation,
+and a shard with no other fault reads `Protected` and takes no
+successor for it.
+
 A dwell (`stopped_dwell_us`, `impaired_dwell_us`) grows by the time
 between two such listings, at most two tick periods a pair. Under ticks
 longer than two periods a dwell therefore takes longer than its configured
