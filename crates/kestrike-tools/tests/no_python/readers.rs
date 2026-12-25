@@ -110,7 +110,7 @@ fn a_listing_that_repeats_a_path_or_breaks_git_s_order_has_no_verdict() {
     let head = repo.git(&["rev-parse", "HEAD"]);
     let listed = repo
         .command("git")
-        .args(["ls-tree", "-r", "-z", "--full-tree", "HEAD"])
+        .args(["ls-tree", "-r", "-t", "-z", "--full-tree", "HEAD"])
         .output()
         .expect("git starts");
     let ends = listed.stdout.len() - 1;
@@ -149,6 +149,28 @@ fn a_commit_tree_that_holds_a_file_and_a_directory_of_one_name_has_no_verdict() 
     let line = format!(
         "{NAME}: git ls-tree -r -t -z --full-tree {commit}: the record of the path notes repeats \
          a path or breaks Git's order\n"
+    );
+    let run = tool(&repo, &["--commit", &commit], "");
+    assert_eq!(read(run), (Some(2), String::new(), line));
+}
+
+#[test]
+fn a_commit_tree_with_an_entry_whose_name_holds_a_slash_has_no_verdict() {
+    let repo = passing("no-python-slash");
+    let note = repo.git(&["rev-parse", "HEAD:notes.txt"]);
+    let root = repo.tree(&[("100644", b"notes/inner.txt", note.as_str())]);
+    let commit = repo.git(&["commit-tree", "-m", "a tree", root.as_str()]);
+    let checked = repo
+        .command("git")
+        .args(["fsck", "--no-dangling"])
+        .output()
+        .expect("git starts");
+    let said = String::from_utf8_lossy(&checked.stderr);
+    let warned = format!("warning in tree {root}: fullPathname");
+    assert!(said.contains(&warned), "{said}");
+    let line = format!(
+        "{NAME}: git ls-tree -r -t -z --full-tree {commit}: the record of the path \
+         notes/inner.txt repeats a path or breaks Git's order\n"
     );
     let run = tool(&repo, &["--commit", &commit], "");
     assert_eq!(read(run), (Some(2), String::new(), line));

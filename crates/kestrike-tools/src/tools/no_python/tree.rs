@@ -373,7 +373,8 @@ pub type Entry = (Vec<u8>, Option<Vec<u8>>);
 /// lists in: paths ascend by their bytes, a directory's path with `/` appended, a path at
 /// stage 0 has one record, and the stages of an unmerged path ascend. `entries` also refuses a
 /// record at stage 0 whose path extends by `/` the path of a file, a link or a submodule at
-/// stage 0.
+/// stage 0. For a commit, `entries` requires each record's name, relative to the deepest
+/// listed directory above it or to the root, to be a single path component.
 fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
     let form = || "a record has another form".to_owned();
     let Some(whole) = listing.strip_suffix(b"\0") else {
@@ -384,6 +385,8 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
     let mut before: Vec<u8> = Vec::new();
     // Each length cuts `before` at the path of a file, a link or a submodule at stage 0.
     let mut files: Vec<usize> = Vec::new();
+    // Each length cuts `before` at the key of a listed directory of a commit.
+    let mut open: Vec<usize> = Vec::new();
     for record in whole.split(|&byte| byte == 0) {
         let tab = record.iter().position(|&byte| byte == b'\t');
         let tab = tab.ok_or_else(form)?;
@@ -425,7 +428,10 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
         let shared = before.iter().zip(&key);
         let shared = shared.take_while(|(one, other)| one == other).count();
         files.retain(|&length| length <= shared);
+        open.retain(|&length| length <= shared);
         let below = stage == b'0' && files.iter().any(|&length| key.get(length) == Some(&b'/'));
+        let name = path.get(open.last().copied().unwrap_or(0)..);
+        let direct = kind.is_none() || name.is_some_and(|name| !name.contains(&b'/'));
         let ordered = match (regular, found.last_mut()) {
             (Some(regular), Some(kept)) if before == key => {
                 let ascends = last != b'0' && last < stage;
@@ -441,14 +447,16 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
             }
             (None, _) => true,
         };
-        if !ordered || below {
+        if !ordered || below || !direct {
             return Err(format!(
                 "the record of the path {} repeats a path or breaks Git's order",
                 preview(path, SHOWN)
             ));
         }
-        if regular.is_some() && stage == b'0' {
-            files.push(key.len());
+        match regular {
+            Some(_) if stage == b'0' => files.push(key.len()),
+            Some(_) => {}
+            None => open.push(key.len()),
         }
         last = stage;
         before = key;
@@ -791,6 +799,7 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
 /// - A listing record is malformed or repeats a stage-0 path.
 /// - Listed paths, or the stages of an unmerged path, appear out of ascending order.
 /// - A record at stage 0 lies below the path of a file, a link or a submodule at stage 0.
+/// - A commit record's name, relative to its deepest listed directory or the root, holds `/`.
 /// - A listed path holds an empty, `.` or `..` component.
 /// - A listed id differs in length from the commit id that `tree` names.
 /// - The entry at [`LEFT_PATH`] is a link or a submodule.
@@ -1215,6 +1224,25 @@ mod tests {
             let both = ["a", "a/x"].map(str::to_owned);
             assert_eq!(indexed(unmerged), Ok(both.to_vec()), "{unmerged:?}");
         }
+    }
+
+    #[test]
+    fn a_record_of_a_commit_stands_directly_in_the_directory_listed_last_above_it() {
+        let order = "repeats a path or breaks Git's order";
+        for (refused, named) in [
+            (&[("blob", "src/a.rs")][..], "src/a.rs"),
+            (&[("tree", "src"), ("blob", "src/sub/a.rs")], "src/sub/a.rs"),
+            (&[("tree", "a"), ("blob", "a/x"), ("blob", "b/y")], "b/y"),
+            (&[("tree", "a"), ("blob", "a/x"), ("blob", "a0/y")], "a0/y"),
+            (&[("tree", "a/b"), ("blob", "a/b/c")], "a/b"),
+        ] {
+            let sentence = committed(refused).expect_err("the listing is refused");
+            let expected = format!("the record of the path {named} {order}");
+            assert_eq!(sentence, expected, "{refused:?}");
+        }
+        let nested = ["src/a.rs", "src/sub/b.rs"].map(str::to_owned);
+        let staged = indexed(&[(0, "src/a.rs"), (0, "src/sub/b.rs")]);
+        assert_eq!(staged, Ok(nested.to_vec()));
     }
 
     #[test]

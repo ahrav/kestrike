@@ -2439,7 +2439,10 @@ which reads the whole index from any directory of the work tree, under a relativ
 their bytes, a path at stage 0 has one record, and the stages of an unmerged path ascend. A record
 at stage 0 whose path extends by `/` the path of a file, a link or a submodule at stage 0 gives no
 verdict, so a commit's tree that holds a file and a directory of one name has none; an index holds
-such a pair where one of the two paths is unmerged, and that pair passes. A path
+such a pair where one of the two paths is unmerged, and that pair passes. A record of a commit
+whose name, relative to the deepest directory listed above it or to the tree's top, holds a `/`
+gives no verdict either: Git lists a record for each directory ahead of that directory's entries,
+so such a record stands for a tree entry whose own name holds a `/`. A path
 with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
 have another length than the id the entry named: Git then read the name as a ref or an
 abbreviation. Git sends each regular blob in full. The reader keeps the whole blob for the port
