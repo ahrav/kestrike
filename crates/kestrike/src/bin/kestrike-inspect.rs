@@ -960,6 +960,11 @@ const LONGEST_HOLD: Duration = Duration::from_secs(1);
 /// The distance the image scan's reads advance between two readings of its clock: sixteen units.
 const CLOCK_STRIDE: u64 = 65_536;
 
+/// The bytes of lines the image scan holds before it writes them out whatever its clock reads. A scan of
+/// records that verify fills them many times a second, and at a buffer of 8,192 bytes it makes eight times
+/// the writes, which a scan onto a file or a pipe shows in its time.
+const HELD_BYTES: usize = 65_536;
+
 /// When the image scan writes out the lines it holds.
 ///
 /// The scan asks ahead of each read. A read takes a reading of the clock only where it stands [`CLOCK_STRIDE`]
@@ -1045,8 +1050,9 @@ where
 }
 
 /// Scans `image` over `window` and writes to `out` the line `first`, each finding's line and the report.
-/// `first` goes out ahead of the first read, each later line as [`Hold`] says ahead of a read, and what is
-/// held behind the report with it. `elapsed` reads the scan's clock.
+/// `first` goes out ahead of the first read, each later line as [`Hold`] says ahead of a read or where
+/// [`HELD_BYTES`] of lines are held, and what is held behind the report with it. `elapsed` reads the scan's
+/// clock.
 ///
 /// # Errors
 ///
@@ -1060,7 +1066,7 @@ fn scanned<I: Image + ?Sized, W: Write>(
     out: W,
     elapsed: impl Fn() -> Duration,
 ) -> Result<Report, (String, io::Error)> {
-    let out = RefCell::new(BufWriter::new(out));
+    let out = RefCell::new(BufWriter::with_capacity(HELD_BYTES, out));
     let keep = |line: &dyn Display| writeln!(out.borrow_mut(), "{line}");
     let write = || out.borrow_mut().flush();
     let watched = Watched {
