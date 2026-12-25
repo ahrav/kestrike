@@ -874,7 +874,9 @@ fn a_reply_that_passes_the_frame_is_answered_by_a_short_failed_line() {
 ///
 /// The case rejects a service that goes on taking puts behind a status that no longer reads, whose kept history then grows with every put an asker sends.
 ///
-/// The object's absence is read on each side of the refused put, by a get that is asked afresh while one ends `Pressure`. The owner holds a put that ended at its limit until that put's own deadline passes there, and until then it refuses a get in that put's wire slot under pressure, which is a get's result and no fault. Every get of one read stands under one deadline, 30 seconds from the read's start, and a read that is still refused there fails the case. The read ahead of the refused put shows the object absent and returns once the owner has let the last put go, so the refused put is one the owner would publish; the read behind it then finds the object of a put that was sent.
+/// The object's absence is read on each side of the refused put, by a get that is asked afresh while one ends `Pressure`. The owner holds a put that ended at its limit until that put's own deadline passes there, and until then it refuses a get in that put's wire slot under pressure, which is a get's result and no fault. Every get of one read stands under one deadline, 30 seconds from the read's start, and a read that is still refused there fails the case. Both reads end `Missing`: the one ahead of the refused put shows the object absent once the owner answers a get again, and the one behind it shows the object still absent.
+///
+/// That the refused put was not submitted is read from the table: a submitted put holds an entry until its completion is dropped, so the case waits, inside a bound of 30 seconds, until no entry is in use ahead of the refused put, and requires none in use behind its reply. This rejects a service that queues the refused put and lets its ticket go unawaited, which the reads alone pass, since such a put need not be published when the second read is answered.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -919,8 +921,24 @@ fn a_put_behind_a_history_that_fills_the_frame_is_refused_ahead_of_its_submit() 
         }
     };
     assert_eq!(read(), Outcome::Missing, "no put above named the object");
-    // Refused, the put leaves its object out of the cache.
+    // A submitted put holds an entry of the table until its completion is dropped, so the table is read empty ahead of the refused put.
+    let deadline_us = handle.now_us() + 30_000_000;
+    let mut in_use = handle.counters().entries_in_use;
+    while in_use > 0 {
+        assert!(
+            handle.now_us() < deadline_us,
+            "the table's count of entries in use still reads {in_use} ahead of the refused put"
+        );
+        thread::yield_now();
+        in_use = handle.counters().entries_in_use;
+    }
+    // Refused, the put takes no entry of the table and leaves its object out of the cache.
     assert_eq!(put(&mut service, 9, 0, 30_000), refused);
+    assert_eq!(
+        handle.counters().entries_in_use,
+        0,
+        "the refused put was not submitted"
+    );
     assert_eq!((service.facts["put"].len(), service.published.len()), kept);
     assert_eq!(read(), Outcome::Missing, "the refused put was not sent");
     assert_eq!(framed(step(&mut service, &handle, "status")), refused);
