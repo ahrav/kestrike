@@ -89,6 +89,9 @@ mod early_end;
 #[path = "incarnation_unheld_park_tests.rs"]
 mod unheld_park;
 
+#[path = "incarnation_held_sequence_tests.rs"]
+mod held_sequence;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -401,6 +404,8 @@ struct Drive<'d> {
     /// The step that persists the local record of a standby role's enrollment ([`Composition::persist`]).
     persist: Box<dyn FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>>,
     storage: fn() -> Storage<TestPlatform>,
+    /// The incarnation starts with this volume recovery status.
+    recovery: RecoveryStatus,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -476,6 +481,7 @@ impl Drive<'_> {
             window_us: 2 * STATUS_US,
             persist: Box::new(|_| panic!("an enrolled standby persists no local record")),
             storage: || storage(1),
+            recovery: RecoveryStatus::NO_ATTEMPT,
         }
     }
 }
@@ -739,6 +745,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         window_us,
         mut persist,
         storage: stored,
+        recovery,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -750,7 +757,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let recorder = Recorder::new(&world.store);
     let client = Client::open(recorder.clone(), log).unwrap();
     let (mut local, mut plane) = (world.local(), fresh_tests::plane());
-    let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
+    let (mut refusals, mut status) = (Refusals::default(), recovery);
     let volume = stored();
     if closed {
         volume.close();
@@ -5630,7 +5637,11 @@ fn an_end_with_no_held_status_reads_the_turn_clock_at_its_start_alone() {
         SpdkAttachError::Connect,
     );
     assert!(matches!(held.exit, Exit::Held { .. }), "{:?}", held.exit);
-    assert_eq!((held.reads, held.connects), (1, 1));
+    assert_eq!(
+        (held.reads, held.connects),
+        (2, 1),
+        "a held restart reads the clock once more, for the status it hands over"
+    );
 }
 
 /// A role read that unwinds, in the store or in its watermark log, ends the incarnation through its one exit,

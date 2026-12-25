@@ -4049,12 +4049,32 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
             "{phase:?}"
         );
     }
-    // A new incarnation's first status, which it publishes before its sequence can bump.
     let mut agent = synced(&records, &[held]);
     let starting = Status::idle(held.shard, held.volume, run(8), Phase::Starting);
-    assert!(!latched(&mut agent, REPORT_US, &[starting], None));
-    // A late final status of the replaced process latches nothing.
-    assert!(!latched(&mut agent, 2 * REPORT_US, &[held], None));
+    assert!(
+        latched(&mut agent, REPORT_US, &[starting], None),
+        "the successor's Starting status keeps the latch"
+    );
+    assert!(
+        latched(&mut agent, 2 * REPORT_US, &[starting, held], None),
+        "a redelivered Starting status and the late final status keep it"
+    );
+    let entered = Status {
+        entry: Some(VolumeEntry::unobserved(held.volume, held.shard)),
+        ..starting
+    };
+    let later = Status::idle(held.shard, held.volume, run(9), Phase::Starting);
+    for (name, ends) in [
+        ("the successor's first status with an entry", entered),
+        (
+            "the Starting status of the incarnation behind the successor",
+            later,
+        ),
+    ] {
+        let mut agent = synced(&records, &[held]);
+        assert!(latched(&mut agent, REPORT_US, &[starting], None), "{name}");
+        assert!(!latched(&mut agent, 2 * REPORT_US, &[ends], None), "{name}");
+    }
     // A redelivery of the latched status keeps it.
     let mut agent = synced(&records, &[held]);
     assert!(latched(&mut agent, REPORT_US, &[held], None));
@@ -4309,13 +4329,13 @@ fn a_final_status_latches_after_its_own_starting_status_and_a_late_predecessor_c
     );
     assert!(!agent.healthy(REPORT_US), "the held process reads held");
     assert!(
-        !latched(&mut agent, 2 * REPORT_US, &[starting(8)]),
-        "the successor's Starting status"
+        latched(&mut agent, 2 * REPORT_US, &[starting(8)]),
+        "the successor's Starting status keeps the latch"
     );
     assert!(agent.healthy(2 * REPORT_US), "the successor reads starting");
     assert!(
-        !latched(&mut agent, 3 * REPORT_US, &[held(7)]),
-        "the late predecessor"
+        latched(&mut agent, 3 * REPORT_US, &[held(7)]),
+        "the late predecessor leaves the latch"
     );
     assert!(
         agent.healthy(3 * REPORT_US),
@@ -4853,11 +4873,11 @@ fn a_held_status_seals_a_tenured_entry_only_in_the_held_restart_s_shape() {
             },
         ),
         (
-            "another store class",
+            "another next step",
             Status {
                 entry: Some(VolumeEntry {
                     recovery: crate::failover::report::Recovery {
-                        store: Some(crate::failover::report::StoreClass::Unavailable),
+                        next: Some(crate::failover::report::RecoveryNext::Restart),
                         ..entry.recovery
                     },
                     ..entry
@@ -4873,6 +4893,23 @@ fn a_held_status_seals_a_tenured_entry_only_in_the_held_restart_s_shape() {
     }
     let mut agent = synced(&records, &[held]);
     assert_eq!(sealed_entries(&mut agent, REPORT_US, &[], None), [entry]);
+    let unavailable = VolumeEntry {
+        recovery: crate::failover::report::Recovery {
+            store: Some(crate::failover::report::StoreClass::Unavailable),
+            ..entry.recovery
+        },
+        ..entry
+    };
+    let refused = Status {
+        entry: Some(unavailable),
+        ..held
+    };
+    let mut agent = synced(&records, &[refused]);
+    assert_eq!(
+        sealed_entries(&mut agent, REPORT_US, &[], None),
+        [unavailable],
+        "a refusal at another store class is a held shape"
+    );
 }
 
 /// A final status handed over after a turn that sealed no report, and first sealed past its freshness bound, still
@@ -4942,10 +4979,11 @@ fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_or
     let entries = sealed_entries(&mut agent, REPORT_US, &taken, None);
     let mut both = synced(&records, &first);
     let in_order = sealed_entries(&mut both, REPORT_US, &[held, starting(8)], None);
-    assert_eq!(entries, in_order, "the report of the turn");
-    assert!(
-        !entries.iter().any(VolumeEntry::held_restart),
-        "{entries:?}"
+    assert_eq!(entries, [], "the report of the turn over the taken status");
+    assert_eq!(
+        in_order,
+        [held.entry.unwrap()],
+        "the latch of a final status the agent took stands through the successor's Starting status"
     );
     for (agent, received) in [(&agent, "the taken status"), (&both, "both statuses")] {
         assert_eq!(
@@ -4954,9 +4992,10 @@ fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_or
             "{received}"
         );
         assert_eq!(agent.newest, [(volume, incarnation(8))], "{received}");
-        assert!(agent.latched.is_empty(), "{received}");
         assert!(agent.healthy(REPORT_US), "{received}");
     }
+    assert!(agent.latched.is_empty(), "the taken status");
+    assert_eq!(both.latched, [held], "both statuses");
 }
 
 /// `held_status` builds a final status only from a recovery status whose last attempt is a restart held after a
@@ -4998,9 +5037,11 @@ fn held_status_builds_only_the_held_restart_s_final_status() {
     assert_eq!((status.io, status.completions, status.pending), (0, 0, 0));
     assert!(status.entry.unwrap().held_restart());
     assert_eq!(built(&Exit::Stopped, unknown), None);
+    let refused_at = built(&held, refused(running, unavailable)).unwrap();
+    let shape = refused_at.entry.unwrap().held_shape();
     assert_eq!(
-        built(&held, refused(running, unavailable)),
-        None,
+        shape,
+        Some(crate::failover::report::HeldShape::Refusal),
         "an attempt another refusal ended"
     );
     let unsent = RecoveryRefusal::from(&Refused {
@@ -5308,10 +5349,25 @@ fn a_held_load_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_h
         let refusal = Some(crate::storage::LoadRefusal::Unreadable);
         assert_eq!((entry.load_refusal, entry.served), (refusal, Some(0)));
     }
-    let starting = Status::idle(held.shard, held.volume, run(8), Phase::Starting);
+    let starting = |pid| Status::idle(held.shard, held.volume, run(pid), Phase::Starting);
     let next = 11 * STALE_US;
-    let after = of_shard(sealed_entries(&mut agent, next, &[starting], None));
-    assert_eq!(after, [], "the next incarnation's Starting status");
+    let after = of_shard(sealed_entries(&mut agent, next, &[starting(8)], None));
+    assert_eq!(
+        after.len(),
+        1,
+        "the next incarnation's Starting status keeps the latch"
+    );
+    let ended = of_shard(sealed_entries(
+        &mut agent,
+        next + REPORT_US,
+        &[starting(9)],
+        None,
+    ));
+    assert_eq!(
+        ended,
+        [],
+        "the Starting status of the incarnation behind it"
+    );
     let mut agent = synced(&records, &[held]);
     let moved = ShardRecord {
         owner: host(11),

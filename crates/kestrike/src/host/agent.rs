@@ -100,8 +100,8 @@ use crate::failover::detect::host::{
 use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey};
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
-    BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HostState, MAX_ENTRIES, Members,
-    Phase, RecordedRole, RecoveryCheck, RecoveryOutcome, SealError, VolumeEntry, Writer,
+    BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HeldShape, HostState, MAX_ENTRIES,
+    Members, Phase, RecordedRole, RecoveryCheck, RecoveryOutcome, SealError, VolumeEntry, Writer,
     held_tenure, producer_missing,
 };
 use crate::failover::retire::Target;
@@ -701,9 +701,7 @@ impl Agent {
                 (entries.iter()).any(|entry| {
                     (entry.shard, entry.volume) == (shard, volume)
                         && entry.phase != Some(Phase::Standby)
-                        && !entry.held_restart()
-                        && !entry.held_unsent()
-                        && !entry.held_load()
+                        && entry.held_shape().is_none()
                         && !ended_early(entry)
                 })
             }))
@@ -735,7 +733,7 @@ impl Agent {
                     && status
                         .target
                         .is_some_and(|target| entry.tenure == held_tenure(target))
-                    && (entry.held_restart() || entry.held_unsent() || entry.held_load())
+                    && entry.held_shape().is_some()
             }
             None if status.phase == Phase::Standby && entry.tenure.is_some() => {
                 entry.waiting_takeover()
@@ -764,19 +762,25 @@ impl Agent {
             && Self::own_entry(status).is_some_and(|entry| entry.tenure.is_some())
     }
 
-    /// HELD-RESTART-LATCH for one received status that passed INCARNATION-ORDER and the replay checks: a final held
-    /// status latches, replacing its volume's latch, and every other status of the volume, a `Starting` one
-    /// included, clears the volume's latch. A final held status that no record of the last sync supports
-    /// ([`Agent::stands`]) sets no latch and clears the volume's, as that sync would have cleared it; before the first
-    /// sync every final held status the agent takes latches. `receive` calls this for a status that names no tenure
-    /// and [`Agent::unlatch`] for a status that names one, which is no final held status.
-    fn latch(&mut self, status: &Status) {
+    fn diagnostic(status: &Status) -> bool {
+        let shape = status.entry.and_then(|entry| entry.held_shape());
+        let refusal = matches!(shape, Some(HeldShape::Lineage | HeldShape::Refusal));
+        refusal && Self::final_held(status)
+    }
+
+    fn latch(&mut self, status: &Status, prior: Option<Incarnation>) {
         let at = (self.latched.iter()).position(|held| held.volume == status.volume);
         let stands = |view: &Vec<Listed>| view.iter().any(|listed| Self::stands(status, listed));
         let latches = Self::final_held(status) && self.synced.as_ref().is_none_or(stands);
+        let starting = status.phase == Phase::Starting && status.entry.is_none();
+        let succeeds = |held: &Status| {
+            let successor = prior == Some(held.incarnation) || prior == Some(status.incarnation);
+            starting && successor && status.incarnation > held.incarnation
+        };
         match (latches, at) {
             (true, Some(at)) => self.latched[at] = *status,
             (true, None) => self.latched.push(*status),
+            (false, Some(at)) if succeeds(&self.latched[at]) => {}
             (false, Some(at)) => {
                 self.latched.swap_remove(at);
             }
@@ -832,6 +836,7 @@ impl Agent {
             if earlier || fell {
                 continue;
             }
+            let prior = newest.map(|at| self.newest[at].1);
             match newest {
                 Some(at) => self.newest[at].1 = status.incarnation,
                 None => self.newest.push((status.volume, status.incarnation)),
@@ -840,7 +845,7 @@ impl Agent {
                 // A status without a tenure counts no tenure's progress and leaves the baseline and the totals to
                 // the last tenure's status: a replay of that status then reads as the same sample. It alone can
                 // be a final held status.
-                None => self.latch(status),
+                None => self.latch(status, prior),
                 // A status that names a tenure clears its volume's latch. A `Standby` one counts no progress
                 // either and leaves the baseline and the totals the same way.
                 Some(tenure) => {
@@ -864,6 +869,9 @@ impl Agent {
                         }
                     }
                 }
+            }
+            if Self::diagnostic(status) {
+                continue;
             }
             // The row is built behind the checks, so a status they drop is copied nowhere.
             let received = Received {
