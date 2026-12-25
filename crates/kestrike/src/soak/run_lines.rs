@@ -37,9 +37,11 @@ pub(super) fn run_line(
     nvme: &NvmeBinding,
     reach: Reach,
     session: u64,
+    started: Option<u64>,
 ) -> String {
+    let started = started.map_or_else(|| "null".to_owned(), |seconds| seconds.to_string());
     format!(
-        "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"run\": {{\"seed\": {}, \"seconds\": {}, \"keys\": {}, \"body_cap\": {}, \"capacity\": {}, \"pressure\": {}, \"cut_every\": {}, \"patience_ms\": {}}}, \"device\": {{\"kind\": {}, \"volume\": {}, \"serial\": {}, \"pci_address\": {}, \"reach\": \"{reach:?}\"}}, \"host\": {{\"instance\": {}, \"boot\": {}}}, \"tenure_session\": {session}}}}}",
+        "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"run\": {{\"seed\": {}, \"seconds\": {}, \"keys\": {}, \"body_cap\": {}, \"capacity\": {}, \"pressure\": {}, \"cut_every\": {}, \"patience_ms\": {}}}, \"device\": {{\"kind\": {}, \"volume\": {}, \"serial\": {}, \"pci_address\": {}, \"reach\": \"{reach:?}\"}}, \"host\": {{\"instance\": {}, \"boot\": {}, \"own_wall_clock_unix_seconds\": {started}}}, \"tenure_session\": {session}}}}}",
         config.seed,
         run.as_secs(),
         config.keys,

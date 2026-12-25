@@ -210,7 +210,9 @@ what to do. What follows states the soak's inputs and lines as its code holds th
 - The receipt's lines, in their order: the `inputs` line; the run line, the first line of section `soak`,
   written behind the volume's attach, which names the seed, the seconds, the workload's six constants, the
   device's kind, volume, serial, PCI address and reach, the mappings record's instance and boot and the
-  session the run took from the soak store, and holds no time of day; one cut line for each window; the
+  session the run took from the soak store, and holds the host's wall clock at the run's start as
+  `own_wall_clock_unix_seconds`, which is the host's own reading, attested by no other party, and no evidence
+  of the order of two runs or of a run and another event; one cut line for each window; the
   lifecycle line; and last, behind the teardown, the `concluded` line, which reads `passed`, `failed` with the
   failure, or `error` with the error. A run refused ahead of its run line writes nothing to its receipt, and a
   parked run writes no `concluded` line. Read a receipt by its last line and the exit status together: an

@@ -196,7 +196,11 @@ ahead of the first step: it is the first line of section `soak` and names
 the seed, the seconds, the workload's six constants, the device (kind,
 volume, serial, PCI address, reach), the instance and the boot of the
 mappings record, and the session the run took from the soak store. It holds
-no time of day. One cut line follows for each window, which ends at 64
+the host's wall clock at the run's start, in seconds since the Unix epoch,
+as `own_wall_clock_unix_seconds`, or null where that clock reads a time
+before the epoch. That number is the host's own reading: no other party
+attests it, a host's clock can be wrong or can be set, and the number is no
+evidence of the order of two runs or of a run and another event. One cut line follows for each window, which ends at 64
 settled operations or 4,096 steps, and then the lifecycle line. The last
 line, written behind the teardown under the owner lock, reads
 `"concluded": "passed"`, `"concluded": "failed"` with the failure, or

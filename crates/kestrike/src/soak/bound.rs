@@ -656,7 +656,20 @@ pub fn soak_bound(
     let (receipt, host, opened) = receipted(&Host::system(), &mut lock, receipt)?;
     let (nvme, reach, store, _) = &opened;
     let reach = *reach;
-    let line = run_line(&config, bound.run, &host, nvme, reach, store.session.get());
+    // A host clock reading before UNIX_EPOCH yields None for started.
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|since| since.as_secs());
+    let line = run_line(
+        &config,
+        bound.run,
+        &host,
+        nvme,
+        reach,
+        store.session.get(),
+        started,
+    );
     let receipt = Begun {
         receipt,
         begun: false,
