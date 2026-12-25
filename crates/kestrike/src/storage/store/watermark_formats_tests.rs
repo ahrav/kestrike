@@ -1341,11 +1341,12 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
 
     // Each step with whether the record's rename ran ahead of it.
     let steps = [
+        (RecordStep::FileSync, 0, false),
         (RecordStep::DirectoryOpen, 0, false),
         (RecordStep::DirectorySync, 0, false),
         (RecordStep::Create, 0, false),
         (RecordStep::Write, 0, false),
-        (RecordStep::FileSync, 0, false),
+        (RecordStep::FileSync, 1, false),
         (RecordStep::Link, 0, false),
         (RecordStep::Rename, 0, false),
         (RecordStep::DirectoryOpen, 1, true),
@@ -1378,6 +1379,46 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         assert_eq!(next.as_ref(), Ok(&expected), "{case}: the next reload");
     }
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_sync_of_the_source_refused_with_enoent_returns_as_kind_other_and_leaves_the_format_3_file() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-source-sync", 0o700);
+    let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+    let steps = [
+        RecordStep::FileSync,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    let seen = steps.map(|step| {
+        put(&path, V3);
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(step, Scripted::Errno(libc::ENOENT))],
+            reached: Vec::new(),
+            observe: Box::new(|_| ()),
+        }));
+        let failed = FileLog::new(path.clone()).unwrap().reload();
+        let reached = SCRIPT.take().expect("the script of the reload").reached;
+        let failed = failed.map(|_| ()).map_err(|error| {
+            let cause = error.get_ref();
+            let system = cause.and_then(|cause| cause.downcast_ref::<std::io::Error>());
+            (error.kind(), system.and_then(std::io::Error::raw_os_error))
+        });
+        let created = (reached.iter()).any(|(step, _)| *step == RecordStep::Create);
+        let left = (std::fs::read(&path).unwrap() == V3, staged.exists());
+        std::fs::remove_file(&path).unwrap();
+        (step, failed, created, left)
+    });
+    std::fs::remove_dir_all(&directory).unwrap();
+    let refused = Err((std::io::ErrorKind::Other, Some(libc::ENOENT)));
+    assert_eq!(
+        seen,
+        steps.map(|step| (step, refused, false, (true, false))),
+        "each step of the source's sync: the reload's error with its cause's errno, whether the record created \
+         its file, and (the format 3 file stands, a staged sibling stands)"
+    );
 }
 
 /// A refusal of the reload's record over its own staging entry is told from a refusal of the log. With the
@@ -1860,12 +1901,17 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
                         .unwrap();
                     theirs_file = Some(inode(&other));
                 }
-                let (from, to, mut done) = (from.clone(), to.clone(), false);
+                let (from, to) = (from.clone(), to.clone());
+                let (mut staging, mut done) = (false, false);
+                let published = case == "renamed over";
                 SCRIPT.set(Some(Script {
                     outcomes: Vec::new(),
                     reached: Vec::new(),
                     observe: Box::new(move |step| {
-                        if step == at && !done {
+                        staging |= step == RecordStep::Create;
+                        if staging && step == at && !done {
+                            let converted = std::fs::read(&to).is_ok_and(|bytes| bytes == V2);
+                            assert_eq!(converted, published, "the path holds the converted file");
                             std::fs::rename(&from, &to).unwrap();
                             done = true;
                         }

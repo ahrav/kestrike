@@ -1254,8 +1254,8 @@ impl WatermarkLog for FileLog {
                 // decoder's slot map, which holds no index of a file of this format, so they do not stand beside
                 // the encoding the record lays out.
                 drop((bytes, slots));
-                file.sync_data()?;
-                crate::bind::Mappings::sync_in(&self.dir)?;
+                step(RecordStep::FileSync, || file.sync_data()).map_err(unconverted)?;
+                crate::bind::Mappings::sync_in(&self.dir).map_err(unconverted)?;
                 written(&self.dir, &self.name, &mark, capacity, Some(&file)).map_err(unconverted)?
             }
         };
