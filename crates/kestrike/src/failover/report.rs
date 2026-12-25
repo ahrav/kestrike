@@ -3016,7 +3016,7 @@ fn pending(status: ExitStatus) -> bool {
     matches!(status, ExitStatus::Received | ExitStatus::Draining)
 }
 
-fn withdrew(status: ExitStatus) -> bool {
+pub(crate) fn withdrew(status: ExitStatus) -> bool {
     !pending(status) && !matches!(status, ExitStatus::Resumed(_))
 }
 
