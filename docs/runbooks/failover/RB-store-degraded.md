@@ -527,7 +527,7 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   lock was not taken inside the Timeout; for a unit whose `disable` is not shown written out, because its
   `sync` failed or a read behind it did not print `disabled`, where a boot of that host ahead of the reopen
   step cannot be ruled out; for a unit whose `hold` or `held` line is not shown written, because its `printf`
-  or its `sync` failed in each try or the name no longer named the locked file; for a host that a takeover's standing hold names, which holds no unit of the table yet and whose `{hold_file}` is absent or took no line of this run; for a unit that another unit can start, because a read of the start paths prints
+  or its `sync` failed in each try, the file took no line or the name no longer named the locked file; for a host that a takeover's standing hold names, which holds no unit of the table yet and whose `{hold_file}` is absent or took no line of this run; for a unit that another unit can start, because a read of the start paths prints
   a second unit, a trigger or a link, or whose start paths were not read; and for a host whose processes list a run of the
   program behind the stop, or were not listed.
 - **Retry or reconcile:** a run that lost its shell takes the unit's lock again, cuts a torn tail and reads
@@ -603,7 +603,7 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   line ahead of the enable would leave a cut with no hold over a unit that reads `disabled` and inactive,
   which the next run of this step would record as the unit's own state, with no line that owes the return.
   No hold in the file admits a restore: the Action's read of both values immediately ahead of what follows
-  this step does. On a detected entry there is none: the name points at the table after the event, and the unit stays
+  this step does. On a detected entry there is no rollback: the name points at the table after the event, and the unit stays
   stopped.
   The rollback's start runs the file that the unit's `ExecStart=` names as it stands on disk and waits for no
   reader check: the status reader entry of

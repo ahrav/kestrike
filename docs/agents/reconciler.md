@@ -1987,7 +1987,9 @@ section of the unit file states, so the service starts at each boot, and
 of
 [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
 holds, a restore's or the standing hold of a takeover from that host: read
-the unit's holds first, as that step states. A boot starts an
+the unit's holds first, as that step states. A takeover that brings the
+zone back writes the `end` line of that standing hold first, as stated
+above, and a restore's hold waits for the `end` line of its own run. A boot starts an
 enabled unit also where a runbook step stopped it, so that step disables
 the unit it holds. What the service manager keeps of a stopped unit's last
 run is stated under [Exit codes](#exit-codes): enablement at a later read
