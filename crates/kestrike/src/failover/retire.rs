@@ -10,7 +10,8 @@
 //!   `(g, owner, E)` and name one volume. The steps that serve a request for a shard
 //!   ([`Reconciler::flip_for`], [`Reconciler::retire_spare`]) refuse one that another shard issued ahead of
 //!   their first store request: `Conflict` where it is of the other role than the step serves, which each step
-//!   tests first, and `Stale` where it is of the step's own role. A recovering request, built by `Retirement::recovering` after a fresh bump of unknown
+//!   tests first, and `Stale` where it is of the step's own role. A recovering request, built by
+//!   `Retirement::recovering` after a fresh bump of unknown
 //!   outcome, also admits `(g, owner, E + 1)`: the fresh path durably retains the attachment's refusal before it
 //!   returns that request, so every later fresh and restart start of the attachment refuses at its local-record
 //!   step, and a record at `E + 1` holds only the bump the request accounts for. Under an operator's release, the

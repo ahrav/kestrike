@@ -3154,8 +3154,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::Conflict`] before any request for a request of another role than active, whichever shard
     /// issued it, and when the shard record's spare changes between rounds; [`ReconcileError::Stale`] before any
     /// request for a request of the active role that another shard than `shard` issued, whatever the two shard
-    /// records hold, and when [`Retirement::admit`] refuses the read record; [`ReconcileError::Retry`] after `FLIP_ROUNDS` version-condition losses; otherwise the errors of
-    /// `Reconciler::flip`. A later round's refusal can follow volume-record writes of earlier rounds.
+    /// records hold, and when [`Retirement::admit`] refuses the read record; [`ReconcileError::Retry`] after
+    /// `FLIP_ROUNDS` version-condition losses; otherwise the errors of `Reconciler::flip`. A later round's refusal
+    /// can follow volume-record writes of earlier rounds.
     pub fn flip_for(
         &mut self,
         _release: &OperatorRelease,
