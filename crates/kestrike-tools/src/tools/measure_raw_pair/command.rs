@@ -105,7 +105,9 @@ of a file holds at most 4096 bytes and a part at most 33554432 rows. A rate part
 storage its raw case reserves for a part, since a case ends a rate part that filled it: 300000 rows for
 each second of saturation_s and 33554432 at the most, or the open part's rows where those are more, or, on
 the volume, the commands of the queue where those are more. The rows of both files are kept in
-memory, 24 bytes a row, in lists that can hold up to twice their rows while they grow.
+memory, 24 bytes a row: a rate part's rows in a list that can hold up to twice its rows while it grows, and
+the open part's in a list that takes, at the part's first row, the room of every row the tape gives that
+part.
 It then prints one MEASURE line for each of the kind's seven rows that has a value. A latency line is a
 nearest-rank quantile of sums: each counting row of the volume's open part that the line counts gives its
 latency plus the wire's median over the counting rows of the wire's open part with the same operation, a

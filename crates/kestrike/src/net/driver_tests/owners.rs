@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::net::client::route::ShardRoutes;
-use crate::net::client::{ClientConfig, ClientError};
+use crate::net::client::{ClientConfig, ClientError, SessionState};
 use crate::net::datagram::{Datagrams, HEADER_LEN, PeerId, Received};
 use crate::net::driver::hub::{Hub, Port};
 use crate::net::driver::{
@@ -37,7 +37,7 @@ use crate::storage::{CacheVersion, EngineBudget, ServingAuthority, Storage};
 use super::{
     Driver, ENTRIES, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant, ROUND_US, Request,
     SHAPE, STAND, Stand, Submit, Taken, Terminal, config, fixed, home, plant, refusal_and_table,
-    refusal_over, sealed_holder,
+    refusal_over, rows_kept, sealed_holder,
 };
 
 /// What a case launches an owner under: its shard number, its shard generation and its count of attempts, which order two tenures of one shard.
@@ -87,6 +87,9 @@ struct Owners<'m> {
     launched: u8,
     /// The next round's number; the round runs at `turn * ROUND_US`.
     turn: u64,
+    /// The driver's rows behind its last turn, which [`rows_kept`] holds the next turn's rows against, and THE ROWS' WORD as that turn left it.
+    rows: Vec<PeerRow>,
+    changed: bool,
 }
 
 /// A scene of `endpoints` endpoints under `slots`, over links of seed `seed`, with `homes` storages for the owners its case launches and the fixtures' table of [`ENTRIES`] operations, as [`owners_of`] builds it.
@@ -189,6 +192,8 @@ fn owners_of(
         stranger,
         launched: 0,
         turn: 0,
+        rows: Vec::new(),
+        changed: false,
     };
     afresh(|| body(scene));
 }
@@ -274,6 +279,8 @@ impl Owners<'_> {
             driver,
             cells,
             stranger,
+            rows,
+            changed,
             ..
         } = self;
         let nets: Vec<_> = cells.iter().map(|cell| Rc::clone(&cell.net)).collect();
@@ -285,6 +292,7 @@ impl Owners<'_> {
         let seen = RefCell::new(Vec::new());
         let mut drive = || {
             next = driver.turn(now);
+            *changed = rows_kept(driver, rows);
             // Every datagram toward an owner is in flight here at least once, since the owners receive after the driver's turn.
             for net in &nets {
                 let mut frames = Vec::new();
@@ -560,6 +568,66 @@ fn both_owners_hold_a_session_and_each_keys_requests_reach_its_slots_owner() {
 fn negative_control_a_router_that_tries_the_next_slot_serves_a_dark_slots_request_elsewhere() {
     let _planted = plant(Plant::NextSlot);
     the_two_slot_history();
+}
+
+/// The rounds the history of THE ROWS' WORD runs beside its dark endpoint: three openings of the fixtures' client, each [`OPEN_US`] long, with the backoffs of one and of two opening times between them.
+const DARK_ROUNDS: u64 = 7 * OPEN_US / ROUND_US;
+
+/// The rounds the history of THE ROWS' WORD runs behind both owners' READYs with no request.
+const IDLE_ROUNDS: u64 = 200;
+
+/// The history of THE ROWS' WORD over the two-slot scene. Slot 0's owner serves and slot 1's endpoint stays dark for [`DARK_ROUNDS`] rounds, in which its client opens, fails and opens again under the session policy; then slot 1's owner starts, both serve, and the scene runs [`IDLE_ROUNDS`] rounds with no request.
+///
+/// Each round's check, [`rows_kept`], holds the rows to the turn before's wherever the word read false. The history holds the other half. Beside the dark endpoint the word reads false in every turn that left the standing of that endpoint's policy record as it found it, which is every turn in which the policy decided no action and the opening did not fail; in those turns the endpoint's state reads `Opening` or `Failed`, so each of them showed the policy a signal. Behind the READYs it reads false in every idle turn.
+fn the_rows_word_history() {
+    owners(0x2511, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.until(400, "slot 0's owner serves", |scene| scene.serves(0));
+        let standing =
+            |scene: &Owners<'_>| std::mem::discriminant(&scene.driver.record_of(1).standing);
+        // The turns that decided no action, by the dark endpoint's state behind them: opening, and failed.
+        let mut quiet = [0_u64; 2];
+        for _ in 0..DARK_ROUNDS {
+            let stood = standing(&scene);
+            scene.round();
+            if standing(&scene) != stood {
+                continue;
+            }
+            let state = scene.rows[1].session.state;
+            assert!(
+                !scene.changed,
+                "the word read true in a turn that decided no action, beside the state {state:?}"
+            );
+            quiet[0] += u64::from(state == SessionState::Opening);
+            quiet[1] += u64::from(state == SessionState::Failed);
+        }
+        assert!(
+            quiet.iter().all(|&turns| turns > 2 * OPEN_US / ROUND_US),
+            "the dark endpoint was shown opening and failed in {quiet:?} turns that decided no action"
+        );
+        scene.launch(1, (SHARDS[1], 1, 0));
+        scene.until(4_000, "both owners serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        for round in 0..IDLE_ROUNDS {
+            scene.round();
+            assert!(!scene.changed, "the word read true in idle round {round}");
+        }
+    });
+}
+
+/// THE ROWS' WORD reads false beside a dark endpoint in each turn that neither decides an action nor ends an opening, and in each idle turn behind the READYs. The case rejects a word that is set at every signal the session policy is shown, which reads true in every turn beside a dark endpoint, and one that a turn's receive or its passed time sets.
+#[test]
+fn the_rows_word_reads_false_beside_a_dark_endpoint_and_in_each_idle_turn() {
+    the_rows_word_history();
+}
+
+/// The control: a poll that sets no word leaves a row that it changed under a word that reads false, and the round's check of the rows fails.
+#[test]
+#[should_panic(expected = "a row changed under a word that read false")]
+fn negative_control_a_poll_that_sets_no_word_changes_a_row_under_a_word_that_reads_false() {
+    let _planted = plant(Plant::PollUnmarked);
+    the_rows_word_history();
 }
 
 /// One slot of two endpoints under shard 7, and beside it a slot of one endpoint under shard 9.
@@ -1514,6 +1582,8 @@ fn spend_the_session_of_endpoint_0(scene: &mut Owners<'_>) {
         (crate::net::client::SessionState::Active, None),
         "the observer of the spent session"
     );
+    // The draw above is this fixture's own hold on the engine and no call of the driver's, so it sets no word: the scene keeps the rows anew.
+    scene.rows = scene.rows();
 }
 
 /// The serving owner leaves a standby that reads up with no active session. Slot 0 lists endpoint 1 ahead of endpoint 0. Endpoint 0's owner serves first, under the slot's first tenure; endpoint 1's owner then takes the slot under the second, and the walk stops there, so endpoint 0's record still reads up. Endpoint 0's session is then ended as a spent send sequence ends it, so its record reads up over no session at all, and its owner is replaced by one of a third tenure. Endpoint 1's owner stops taking turns. In the turn its record leaves up, at `L`, endpoint 0's record goes down as an unrouted refusal takes it, its next opening at `L + 250` rounds; that opening's READY names the third tenure, and the slot's next put ends `Published` by endpoint 0 no later than `L + 500` rounds. A router that reads an endpoint with no active session as holding the route counts endpoint 0 as serving and begins nothing.

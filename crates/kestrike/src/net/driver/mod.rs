@@ -16,9 +16,9 @@
 //!
 //! # Sessions
 //!
-//! The driver opens a session at its first turn, and again on the engine's state `Failed`, on a `NoSession` refusal or a get its session ended while the session stood, on an `Unrouted` refusal, and when the owner stays silent, each inside the bounds of [`SessionPolicy`]; the policy's module states the rule and the condition under which the client serves again. A put its session ended shows no lost session: it ends `Unknown`, or `NotStarted` where no send call was offered a frame of it, and an `Unknown` one shows silence where the client's poll accepted no datagram since its admission and nothing else. The next request then ends `OwnerUnavailable` with nothing sent, and its refusal opens: at once behind `NoSession`, which a spent send sequence leaves, and one opening time later behind `Unrouted`, which a withdrawn route leaves. A client that submits nothing more opens nothing where the put showed no silence and no get was in flight: an `Unknown` put that showed silence opens at its silence deadline, and a get in flight that its session ended opens at once.
+//! The driver opens a session at its first turn, and again on the engine's state `Failed`, on a `NoSession` refusal or a get its session ended while the session stood, on an `Unrouted` refusal, and when the owner stays silent, each inside the bounds of [`SessionPolicy`]; the policy's module states the rule and the condition under which the client serves again. A put its session ended shows no lost session: it ends `Unknown`, or `NotStarted` where no send call was offered a frame of it, and an `Unknown` one shows silence where the client's poll accepted no datagram since its admission and nothing else. The next request offered to the endpoint while no later session of it is active is then refused with nothing sent and, with no further endpoint of its slot to take it, ends `OwnerUnavailable`; its refusal opens where the policy's record reads up: at once behind `NoSession`, which a spent send sequence leaves, and one opening time later behind `Unrouted`, which a withdrawn route leaves. A refusal that finds an opening in flight or the record down starts none. A client that submits nothing more opens nothing where the put showed no silence, no get was in flight, no operation submitted earlier still waits for an offer and the policy's record reads up with no silence deadline that an earlier request set: an operation that still waits is offered again in a later turn and its refusal opens as the next request's does, an `Unknown` put that showed silence opens at its silence deadline, a deadline that an earlier request set opens when it comes due unless an accepted datagram clears it first, and a get in flight that its session ended opens at once.
 //!
-//! The owner is heard only in a datagram the client's poll accepted. The driver reads the poll report's `accepted`, the third item of the engine's client the policy rests on beside `first_taken` and `abandon_opening`: it sums that field as its count of the peer's datagrams, which an admission keeps and a request's ending compares, and shows the policy a heard owner where a poll accepted one. A datagram the client dropped, whoever sent it, clears no silence deadline and keeps no request from showing silence. Three limits stand, which the policy's module states in full: a copy of the standing session's READY and an ownership frame that the shard routes take count with no sequence check and still clear the deadline; a healthy owner all of whose datagrams since a request's admission the client dropped reads as silent and is opened again, once a floor, and at that opening's READY the gets in flight end `Failed` and the puts `Unknown`, or `NotStarted` where no send call was offered a frame of one, and a request at or past its deadline in that turn `Expired`, or `NotStarted` where it is a put the engine never admitted; and a turn weighs one receive, so a silence deadline that comes due in a turn whose receive returned a full batch of dropped datagrams, or fewer on a transport whose receive refuses frames itself, opens a session though a datagram of the owner stands unread behind them.
+//! The owner is heard only in a datagram the client's poll accepted. The driver reads the poll report's `accepted`, the third item of the engine's client the policy rests on beside `first_taken` and `abandon_opening`: it sums that field as its count of the peer's datagrams, which an admission keeps and a request's ending compares, and shows the policy a heard owner where a poll accepted one. A datagram the client dropped, whoever sent it, clears no silence deadline and keeps no request from showing silence. Three limits stand, which the policy's module states in full: a copy of the standing session's READY and an ownership frame that the shard routes take count with no sequence check and still clear the deadline; a healthy owner all of whose datagrams since a request's admission the client dropped reads as silent and is opened again, once a floor, and at that opening's READY the gets in flight end `Failed`, one the caller cancelled `Cancelled`, and the puts `Unknown`, or `NotStarted` where no send call was offered a frame of one, and a request at or past its deadline in that turn `Expired`, or `NotStarted` where it is a put the engine never admitted; and a turn weighs one receive, so a silence deadline that comes due in a turn whose receive returned a full batch of dropped datagrams, or fewer on a transport whose receive refuses frames itself, opens a session though a datagram of the owner stands unread behind them.
 //!
 //! # Slots
 //!
@@ -367,6 +367,14 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 opened |= router.signal(clients, at, Signal::Heard, now_us);
             }
             let state = clients[at].state();
+            // THE ROWS' WORD: a poll writes a member of its endpoint's row with a datagram it accepted, with a datagram it dropped or a frame it left unsent because its session's send sequence was spent, each of which it counts among the dropped, or by leaving the session's state other than it found it, and by nothing else.
+            let wrote = report.accepted > 0 || report.dropped > 0 || state != began;
+            // A negative control's planted defect: the poll sets no word.
+            #[cfg(test)]
+            let wrote = wrote && !planted(Plant::PollUnmarked);
+            if wrote {
+                router.mark_rows();
+            }
             let activated = began != SessionState::Active && state == SessionState::Active;
             // A send the turn before was refused holds no INVALIDATE back in this one.
             let peer = router.peer_mut(at);
@@ -548,6 +556,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         );
         // An INVALIDATE the engine did not send may have spent its session's send sequence, which ends that session's gets and puts inside the engine behind this turn's step: each operation is read once more, and what its ending shows the session policy with it.
         if unsent {
+            // THE ROWS' WORD: the engine ends a session whose send sequence an INVALIDATE spent, and leaves the frame unsent.
+            self.router.mark_rows();
             let mut walk = Walk::default();
             while let Some(at) = self.read(&mut walk) {
                 let Some((_, operation)) = self.operations.slot_mut(at) else {
@@ -645,6 +655,11 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     /// One row for each endpoint, in endpoint order: its slot, whether its last activating READY named the slot's declared shard, the slot's fault where it named another, and its client's session as the observer reads it at this call.
     pub fn peers(&self) -> impl ExactSizeIterator<Item = PeerRow> + '_ {
         (self.clients.iter().enumerate()).map(|(at, client)| self.router.row(at, client.observe()))
+    }
+
+    /// THE ROWS' WORD: whether a row of [`peers`](Self::peers) could differ from what it gave when this was last asked; true at the first asking. The call takes the word, so a caller that asks behind each turn reads whether that turn could have changed a row, and one that asks more seldom reads true where any call between could have. A false word says that every row is as it was; a true one says only that a call ran that can write a row's member.
+    pub fn peers_changed(&mut self) -> bool {
+        self.router.take_rows_changed()
     }
 
     /// The records the turns' deferral tests read so far.
