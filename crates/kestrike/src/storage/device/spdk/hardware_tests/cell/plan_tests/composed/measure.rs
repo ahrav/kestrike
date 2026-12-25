@@ -82,7 +82,10 @@ attach_budget_bytes), each replace and invalidation as a row of the samples' for
 one line for the phase: open, the index of its open among the record's opens; rows; issued and ended by word;
 refused by cause; history; absent, the acknowledged invalidations of keys the storage held no entry for;
 restarted; evicted, the evictions of the phase's storage; maintained, the calls and their microseconds by
-result; and elapsed_us, null where the phase did not close. cell-composed holds at most 1073741824 bytes: a
+result; and elapsed_us, the phase's span in the samples, null where the phase's loop was cut. A restart's and a
+refill's span begins ahead of their open and the counts beside it begin behind it, and a phase whose open is
+refused has no line. The BUSY line counts the maintenance calls and the second calls behind a refusal in its
+busy_ns, since both run inside a turn. cell-composed holds at most 1073741824 bytes: a
 line that would pass them cuts the run, and the file of such a run can end in rows with no line for their
 phase. An admitted run removes cell-composed of an earlier
 run ahead of the bind. The judge is measure-composed judge over the workload file, the samples and
