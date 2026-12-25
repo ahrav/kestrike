@@ -337,9 +337,14 @@ fn a_displaced_host_with_no_pair_whose_detach_lingers_alarms_fence_and_goes_gone
     let (from, seen) = past_the_bound(&mut case, true);
     alarm_within(&seen, host, (from, &case));
     case.hold(Wait::DetachLingers, false);
-    run(&mut case.cell, Some(case.standby), TICKS, |cell| {
+    let seen = run(&mut case.cell, Some(case.standby), TICKS, |cell| {
         cell.volume(1).fenced(host)
     });
+    let (written, before) = seen.split_last().expect("a tick");
+    let fence =
+        |(_, outcomes): &(u64, Vec<Outcome>)| outcomes.iter().any(alarmed(host, Reason::Fence));
+    assert!(before.iter().all(fence), "the wait alarms until the write");
+    assert!(!fence(written), "the tick that wrote the gone entry alarms");
     let held = case.cell.volume(1);
     let latest = held.latest(host).map(|(_, entry)| entry.kind);
     assert_eq!(latest, Some(EventKind::Gone), "no mark, its own entry gone");
@@ -695,6 +700,80 @@ fn the_fleet_s_judge_starts_no_request_clock_at_a_detach_that_found_the_instance
     let lines = judged_ticks(&mut case, &mut judge, 4..bound + 8, |_, _| {});
     assert!(case.cell.volume(1).ended(case.host));
     assert!(lines > 0 && detach_calls(&case.cell, case.host) == 0);
+}
+
+#[test]
+fn an_ended_host_s_wait_starts_at_its_first_detach_s_return_whether_or_not_a_pair_pins_its_entry() {
+    let first_alarm = |paired: bool| {
+        let mut case = Case::new(true, false);
+        let host = case.host;
+        plant_volume(&case.cell, 1, |held| {
+            if !paired {
+                held.pairs.retain(|pair| pair.host != host);
+            }
+            let entry = held.events.iter_mut().rfind(|entry| entry.host == host);
+            entry.unwrap().kind = EventKind::Ended;
+        });
+        case.hold(Wait::DetachLingers, true);
+        let (from, seen) = past_the_bound(&mut case, true);
+        first_at(&seen, alarmed(host, Reason::Fence)).expect("an alarm") - from
+    };
+    let case = Case::new(true, false);
+    let bound = case.bounds.fence_us() + case.bounds.config().tick_us;
+    assert_eq!([true, false].map(first_alarm), [bound; 2]);
+}
+
+#[test]
+fn the_fleet_s_judge_reads_an_unpaired_host_s_wait_to_the_tick_that_writes_its_gone_entry() {
+    let mut case = Case::new(true, false);
+    let host = case.host;
+    case.cell.restart();
+    let mut judge = Deadlines::default();
+    judged_ticks(&mut case, &mut judge, 0..4, |case, tick| {
+        case.hold(Wait::NoRoom, tick < 3);
+    });
+    plant_volume(&case.cell, 1, |held| {
+        held.pairs.retain(|pair| pair.host != host);
+        let entry = held.events.iter_mut().rfind(|entry| entry.host == host);
+        entry.unwrap().kind = EventKind::Ended;
+    });
+    case.hold(Wait::DetachLingers, true);
+    let config = case.bounds.config();
+    let bound = case.bounds.fence_us() / config.tick_us;
+    let settle = config.detach_settle_us / config.tick_us;
+    let last = bound + 8 + 3 * settle;
+    let lines = judged_ticks(&mut case, &mut judge, 4..last, |case, tick| {
+        if tick == bound + 8 {
+            case.hold(Wait::DetachLingers, false);
+        }
+    });
+    assert!(lines > 0);
+    let latest = case
+        .cell
+        .volume(1)
+        .latest(host)
+        .map(|(_, entry)| entry.kind);
+    assert_eq!(latest, Some(EventKind::Gone));
+}
+
+#[test]
+fn a_fenced_end_behind_a_late_listing_waits_unlisted_and_stops_no_later_step_of_its_shard() {
+    let mut case = Case::new(false, false);
+    let owner = case.host;
+    let third = free_host(&case.cell, &[]);
+    attach(&mut case.cell, third);
+    case.hold(Wait::ListingLate, true);
+    let before = case.cell.volume(1);
+    let (survey, outcomes) = nominated_tick(&mut case.cell, case.standby, FRESH_US);
+    let planned = |host: Host| Step::End {
+        shard: super::actuate::shard(1),
+        host,
+        fenced: true,
+    };
+    assert_eq!(survey.plan().steps, [owner, third].map(planned));
+    let verdicts: Vec<Verdict> = outcomes.iter().map(|of| of.verdict).collect();
+    assert_eq!(verdicts, [Verdict::Wait(Reason::Unlisted); 2]);
+    assert_eq!(case.cell.volume(1), before);
 }
 
 #[test]
@@ -1257,7 +1336,7 @@ fn an_end_waits_where_a_listing_of_the_same_tick_holds_an_identifier_that_is_no_
         .find(|of| Some(of.step) == end.map(|at| steps[at]));
     assert_eq!(
         run.unwrap().verdict,
-        Verdict::Wait(Reason::Moved),
+        Verdict::Wait(Reason::Unlisted),
         "{outcomes:?}"
     );
     assert!(case.cell.volume(1).live(third).is_some());

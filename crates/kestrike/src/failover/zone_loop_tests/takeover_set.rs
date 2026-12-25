@@ -843,7 +843,7 @@ fn a_second_displaced_host_is_detached_and_marked_after_the_nomination_lapses() 
 fn behind_the_owner_s_mark_a_named_spare_lets_the_second_mark_then_the_takeover_then_the_flip_land()
 {
     use super::replace::{FLIP_TICKS, flipped, lost_zone, named};
-    crate::failover::loss::MARK_WRITER.set(false);
+    let _writer_held = crate::failover::loss::WriterHeld::set();
     let (mut cell, lost) = lost_zone();
     let owner = cell.shard(1).owner;
     let standby = cell.shard(1).standby.unwrap();
@@ -1377,9 +1377,14 @@ fn a_former_owner_that_a_transfer_left_ended_and_unmarked_holds_the_next_takeove
     let done = take_over(&cell, &table, (c, c_pair), &local).expect("C's takeover");
     assert_eq!((cell.shard(1).owner, holders(&table)), (c, vec![c_pair]));
     assert!(invalidate(&cell, done), "C's INVALIDATE is acknowledged");
+    table.borrow_mut().rtype = 0;
+    assert!(
+        lands(&cell, &table.borrow(), volume, (c, c_pair)),
+        "no reservation refuses an attached host"
+    );
     assert!(
         !lands(&cell, &table.borrow(), volume, (a, a_pair)),
-        "A's medium command lands"
+        "A's medium command lands with no reservation held"
     );
     cell.clean();
 }

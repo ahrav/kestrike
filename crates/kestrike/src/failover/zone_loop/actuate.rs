@@ -485,7 +485,18 @@ pub(super) fn retiring(view: &ZoneView, held: &ShardRecords) -> Option<(VolumeId
 }
 
 /// Write-yield tracking uses the key to match a planned step to a charged attempt from an earlier tick.
-fn lane(step: &Step) -> Option<(Shard, Host)> {
+fn tried_key(step: Step) -> Step {
+    match step {
+        Step::Replace { shard, target, .. } => Step::Replace {
+            shard,
+            target,
+            host: None,
+        },
+        step => step,
+    }
+}
+
+pub(super) fn lane(step: &Step) -> Option<(Shard, Host)> {
     match *step {
         Step::End { shard, host, .. }
         | Step::Detach { shard, host }
@@ -498,20 +509,13 @@ fn relisted(view: &ZoneView, shard: Shard, host: Host) -> bool {
     records(view, shard).is_some_and(|held| held.active.deposed(host).is_some())
 }
 
-fn ends(ran: &Step, awaited: &Step) -> bool {
-    let end = |step: &Step| matches!(step, Step::End { .. });
-    end(ran) && end(awaited) && lane(ran) == lane(awaited)
-}
-
-fn tried_key(step: Step) -> Step {
-    match step {
-        Step::Replace { shard, target, .. } => Step::Replace {
-            shard,
-            target,
-            host: None,
-        },
-        step => step,
-    }
+fn closes(ran: &Step, awaited: &Step) -> bool {
+    let same = matches!(
+        (ran, awaited),
+        (Step::End { .. }, Step::End { .. })
+            | (Step::ReleaseAttach { .. }, Step::ReleaseAttach { .. })
+    );
+    same && lane(ran) == lane(awaited)
 }
 
 /// The volume and instance a `Detach` step of `shard` for `host` requests the detach of, as `view` read them.
@@ -1152,9 +1156,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let verdict = Verdict::Alarm(Reason::Fence);
         for step in self.overdue_steps(&tick, &survey.plan().awaited, &raced) {
             let alarmed = |of: &Outcome| of.verdict == verdict && lane(&of.step) == lane(&step);
-            let ended = |of: &Outcome| of.verdict == Verdict::Advance && ends(&of.step, &step);
+            let closed = |of: &Outcome| of.verdict == Verdict::Advance && closes(&of.step, &step);
             let mut rows = outcomes.iter().flatten().chain(&lines);
-            if rows.any(|of| alarmed(of) || ended(of)) {
+            if rows.any(|of| alarmed(of) || closed(of)) {
                 continue;
             }
             self.count(step, verdict, None, None);

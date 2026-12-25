@@ -560,7 +560,7 @@ fn bar_marked_writes_its_mark_into_an_unmarked_receipt_and_keeps_a_standing_one(
 
 #[test]
 fn a_held_mark_writer_refuses_every_first_mark_and_keeps_a_stored_one() {
-    use crate::failover::loss::{FenceMark, MARK_WRITER, RECEIPT_LEN, Receipt};
+    use crate::failover::loss::{FenceMark, RECEIPT_LEN, Receipt, WriterHeld};
     use crate::failover::records::{CodecError, SuccessorRule};
     let (mut cell, lost) = lost_zone();
     named(&mut cell);
@@ -580,7 +580,7 @@ fn a_held_mark_writer_refuses_every_first_mark_and_keeps_a_stored_one() {
         [Key::Shard(shard(1)), receipt].map(|key| store.commit_count(&key))
     };
     let before = commits(&cell);
-    MARK_WRITER.set(false);
+    let writer_held = WriterHeld::set();
     let refused = peer.bar_marked(&gate, &witness, Some(mark)).map(drop);
     let mut client = reconciler_client(cell.store());
     let read = client.read::<Receipt>(receipt).unwrap();
@@ -590,7 +590,7 @@ fn a_held_mark_writer_refuses_every_first_mark_and_keeps_a_stored_one() {
     };
     let replaced = client.replace(&read, marked.clone()).map(drop);
     let batched = client.replace_all([(&read, marked.clone())]);
-    MARK_WRITER.set(true);
+    drop(writer_held);
     assert_eq!(
         refused,
         Err(ReconcileError::Store(StoreError::Successor(
@@ -620,14 +620,14 @@ fn a_held_mark_writer_refuses_every_first_mark_and_keeps_a_stored_one() {
         fence: Some(mark),
         ..read.value().clone()
     };
-    MARK_WRITER.set(false);
+    let writer_held = WriterHeld::set();
     let made = client.create(receipt, created.clone()).map(drop);
-    MARK_WRITER.set(true);
+    drop(writer_held);
     assert_eq!(made, Err(StoreError::Codec(CodecError::Version)));
     let kept = client.replace(&read, marked.clone()).unwrap();
-    MARK_WRITER.set(false);
+    let writer_held = WriterHeld::set();
     let again = client.replace(&kept, marked).map(drop);
-    MARK_WRITER.set(true);
+    drop(writer_held);
     assert_eq!(again, Ok(()), "a write-back over a stored mark keeps it");
 }
 

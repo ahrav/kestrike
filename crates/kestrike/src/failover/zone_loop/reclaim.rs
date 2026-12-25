@@ -57,7 +57,7 @@ use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRec
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
-    Budget, Reason, Reclaim, Tick, Verdict, listing, records,
+    Budget, Reason, Reclaim, Tick, Verdict, lane, listing, records,
 };
 use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, ZoneView};
@@ -454,7 +454,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if foreign(held, &peers, sighted.chain(surveyed)) {
                 return (Verdict::Alarm(Reason::Foreign), None);
             }
-            let newest = self.newest(tick, volume).unwrap_or(UNREAD);
+            let Some(newest) = self.newest(tick, volume) else {
+                return (Verdict::Wait(Reason::Unlisted), None);
+            };
             let ended = (self.deposed(gate, tick, &record, host, &peers)).and_then(|witness| {
                 let ended = (self.reconciler).end_deposed(gate, &witness, lookup, &peers, newest);
                 ended.map_err(|error| match error {
@@ -734,7 +736,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         self.detached.insert((volume, instance), sent);
         (self.detach_turns).insert((volume, instance), (shard, tick.now_us));
-        if fenced {
+        if fenced || !gone {
             self.deposing.entry(entry).or_insert(sent);
         }
         if !gone {
@@ -987,12 +989,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> Vec<Step> {
         let floor = tick.started_us.saturating_add(self.bounds.config().tick_us);
         let entry = |step: &Step| {
-            let (Step::End { shard, host, .. }
-            | Step::Detach { shard, host }
-            | Step::ReleaseAttach { shard, host }) = *step
-            else {
-                return None;
-            };
+            let (shard, host) = lane(step)?;
             let records = records(tick.view, shard)?;
             let (seq, held) = records.active.latest_entry(host)?;
             let live = held.kind == EventKind::Attach;

@@ -251,6 +251,7 @@ impl Deadlines {
         now_us: u64,
         (tick_us, fence_us, silent_us): (u64, u64, u64),
     ) -> Vec<Step> {
+        use crate::failover::records::EventKind;
         use crate::failover::zone_loop::actuate::{Reason, Verdict};
         let floor = *self.first_us.get_or_insert(now_us) + tick_us;
         let start = now_us.max(floor);
@@ -281,11 +282,13 @@ impl Deadlines {
             if !detach && !matches!(row.step, Step::ReleaseAttach { .. }) {
                 continue;
             }
-            let fenced = lane(&row.step).and_then(|(shard, host)| {
-                let held = read(shard).filter(|held| takes_mark(held, host))?;
-                Some(key(held, held.active.latest_entry(host)?.0))
-            });
             let sent = detach && row.sent;
+            let fenced = lane(&row.step).and_then(|(shard, host)| {
+                let held = read(shard)?;
+                let (seq, entry) = held.active.latest_entry(host)?;
+                let ended = entry.kind == EventKind::Ended;
+                ((sent && ended) || takes_mark(held, host)).then(|| key(held, seq))
+            });
             if let Some(entry) = fenced {
                 self.entries
                     .entry(entry)
@@ -331,7 +334,13 @@ impl Deadlines {
                 false => (self.entries.entry(key).or_insert(Some(start))).is_some_and(late),
             };
             let alarm = Verdict::Alarm(Reason::Fence);
-            let told = ran(of).any(|row| row.verdict == alarm) || ends().any(|row| row.advanced());
+            let closes = |row: &&super::reconcile::Stepped| match step {
+                Step::End { .. } => live(&row.step),
+                Step::ReleaseAttach { .. } => matches!(row.step, Step::ReleaseAttach { .. }),
+                _ => false,
+            };
+            let closed = ran(of).filter(closes).any(|row| row.advanced());
+            let told = closed || ran(of).any(|row| row.verdict == alarm);
             due.extend((over && !told).then_some(step));
         }
         due

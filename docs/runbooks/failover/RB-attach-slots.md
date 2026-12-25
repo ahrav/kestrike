@@ -85,7 +85,7 @@ so the owner's entry stays live and no detach goes to the listed instance. A fen
 that state over a record that moved behind its survey alarms `Binding` the same way. The fence waits
 behind that alarm, and with it the takeover of the nominated standby, until the listed instance detaches
 or the directory's row for the owner is corrected. On a tick with no listing of the
-volume the end step of an entry that binds no instance waits `Unlisted` and writes nothing. That wait
+volume the end step of an entry that binds no instance, and each fenced end, waits `Unlisted` and writes nothing. That wait
 follows the volume's own row of the listing: `complete.volumes` reads false in `status.json` where the
 zone's listing failed, and true where that one row is absent or holds an unreadable attachment. Under warm-up the plan withholds every line, this one included, and
 `status.json` shows `holds.warm_up`. A spent key is the key of an entry number below the record's next number
