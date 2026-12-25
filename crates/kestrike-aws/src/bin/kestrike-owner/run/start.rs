@@ -427,11 +427,7 @@ impl Start<'_> {
                 ));
             }
         }
-        // The one conversion of the plan's answer: no status and no line of the word is the refusal's own.
-        let dataplane = match plan.dataplane() {
-            Ok(dataplane) => dataplane,
-            Err(error) => return failed(error),
-        };
+        let dataplane = plan.dataplane();
         let mut lock = match OwnerLock::acquire(&config.state) {
             Ok(lock) => lock,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {

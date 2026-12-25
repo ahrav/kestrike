@@ -38,7 +38,6 @@ use super::tools::{
     Clock, MEASURES, Pinned, Printed, Reading, TAPE, Tools, Unpinned, built, children_awaited,
     judged, limits_as_errors, sha256_of, taped, threaded, until,
 };
-use crate::bind::MarkedBoot;
 use crate::native::Environment;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle;
@@ -48,7 +47,7 @@ const NODE_POLL_US: u64 = 50_000;
 pub(crate) const NODE_POLL: Duration = Duration::from_micros(NODE_POLL_US);
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: usize = 4096;
-pub(crate) const UNSTOPPED: &str = crate::bind::BOOT_MARK_NAME;
+pub(crate) const UNSTOPPED: &str = "cell-unstopped";
 const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
 #[cfg(test)]
@@ -268,29 +267,35 @@ fn unstale(state: &Path, boot: &str) -> io::Result<()> {
     state::remove_read(state, UNSTOPPED, BOOT_BYTES, |held| stale(held, boot)).map(drop)
 }
 
-/// A stale mark holds the well-formed id of another boot than the well-formed `boot`, by the judgment an
-/// owner's start makes of the same record ([`MarkedBoot::of`]).
+/// A stale mark holds the well-formed id of another boot than the well-formed `boot`.
 fn stale(held: &[u8], boot: &str) -> bool {
-    MarkedBoot::of(held, boot) == MarkedBoot::Stale
+    held != boot.as_bytes() && well_formed(held) && well_formed(boot.as_bytes())
+}
+
+fn well_formed(boot: &[u8]) -> bool {
+    let hex = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
+    let placed = |(at, byte): (usize, &u8)| match at {
+        8 | 13 | 18 | 23 => *byte == b'-',
+        _ => hex(byte),
+    };
+    boot.len() == 36 && boot.iter().enumerate().all(placed)
 }
 
 fn stale_mark(state: &Path, boot: &str) -> Result<bool, String> {
     let failed = |error: io::Error| format!("{UNSTOPPED}: {error}");
-    let Some(held) = state::read_bounded(state, UNSTOPPED, BOOT_BYTES).map_err(failed)? else {
-        return Ok(false);
-    };
-    match MarkedBoot::of(&held, boot) {
-        MarkedBoot::Stale => Ok(true),
-        MarkedBoot::Current => Err(
+    match state::read_bounded(state, UNSTOPPED, BOOT_BYTES).map_err(failed)? {
+        None => Ok(false),
+        Some(held) if held == boot.as_bytes() => Err(
             "a driver's stop was unproven in this boot: reboot the host before the next bind"
                 .to_owned(),
         ),
-        MarkedBoot::Malformed => Err(format!(
+        Some(held) if !well_formed(&held) => Err(format!(
             "{UNSTOPPED} holds no boot's id: reboot the host before the next bind and remove the file"
         )),
-        MarkedBoot::Unbooted => Err(format!(
+        Some(_) if !well_formed(boot.as_bytes()) => Err(format!(
             "{UNSTOPPED} stands and the host's boot id is malformed: reboot the host before the next bind"
         )),
+        Some(_) => Ok(true),
     }
 }
 
