@@ -94,7 +94,10 @@ names that the owner lock's acquisition runs. The command
 keeps the directory of its admission open to its end, and holds to that directory's device and inode the
 directory of the tenure's lock, which is taken by the state path's name, and of the lock it publishes under.
 Where no tenure's lock is still held behind the release, it takes the lock it publishes under through the
-directory it keeps open, and publishes only where the state path still names that directory. Where another
+directory it keeps open, and publishes only where the state path still names that directory. Under either lock
+it publishes only where cell-identity, cell-identity.tmp, cell-record and cell-samples each name the entry, or
+no entry, that they named behind the removal of cell-record and cell-samples: where another writer has put an
+entry at one of the four or taken one away since, the command exits 1 and no record is published. Where another
 directory took the state path behind the admission, the tenure is refused
 behind its lock, in the words of the cell's measure command, ahead of the frame's custody mark and of every act
 of the run in that directory, the command exits 1, and no record is published there. Two limits
@@ -114,8 +117,11 @@ directory, of the admission or of an input walked again against the admitted dir
 directory made with its lock files and its identity record, and leaves cell-record, cell-samples and the record
 of an earlier run of this run and cycle as they stood: the checker then still reads that earlier record. So
 does a retirement of that earlier record that is refused ahead of its unlink, as at an entry that is no regular
-file. A retirement that fails behind its unlink, at the directory's sync, is the one refusal with exit 2 behind
-which the earlier record is gone: the checker then reads none. The gate of the
+file. Two refusals with exit 2 leave that earlier record gone, and the checker then reads none. One is a
+retirement that fails behind its unlink, at the directory's sync. The other stands under KESTRIKE_CELL_STATE
+behind that retirement and behind the removal of cell-record and cell-samples, with no run made: the admitted
+directory does not open or is not read, or its entry at cell-identity, cell-identity.tmp, cell-record or
+cell-samples does not open. The gate of the
 device kind refuses a workload of another kind than ebs, and a set KESTRIKE_CELL_ENI, with exit 2 in the words and
 under the usage text of the cell's measure command.
 Behind a driver stop that is unproven the command holds, past its limit, until the stop mark is written in the

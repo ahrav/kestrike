@@ -2327,7 +2327,7 @@ impl Claim {
 
     /// `locked` takes the owner lock of the claimed directory through that directory's descriptor, so its lock
     /// file is an entry of that directory even when another directory stands at the state path.
-    pub(crate) fn locked(&self) -> io::Result<OwnerLock> {
+    fn locked(&self) -> io::Result<OwnerLock> {
         let number = self.dir.as_raw_fd().to_string();
         OwnerLock::acquire(&Path::new("/proc/thread-self/fd").join(number))
     }

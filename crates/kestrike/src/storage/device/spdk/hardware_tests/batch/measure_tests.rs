@@ -15,21 +15,19 @@ use super::super::cell::binding::{
 use super::super::cell::commands::own_euid;
 use super::super::cell::device::{Bound, Sessions, no_iommu_allowed};
 use super::super::cell::measure::{
-    Claim, Device, Left, Reads, Steps, Stopped, Tenures, Untenured, ebs, kind_gate, tenure_dir,
-    tenures,
+    Claim, Device, Left, Reads, Steps, Stopped, Tenures, Untenured, begun, ebs, kind_gate,
+    resealed, tenure_dir, tenures,
 };
 use super::super::cell::measure_tests::{filter_premise, on_low_cpus, unread_affinity};
 use super::super::cell::owner::{Cpus, Cut, Opened, Refused};
-use super::super::cell::record::{Binding, IDENTITY, identity};
+use super::super::cell::record::{Binding, IDENTITY, RECORD, SAMPLES, identity};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tools::children_awaited;
 use super::given::given;
 use super::given_tests::{Inputs, on_a_thread, pair};
 use super::judged_tests::{self, opened};
-use super::measure::{
-    Closing, REFUSAL, admitted, bound, measured, recorded, sealed, sealed_dir, sealing_of,
-};
+use super::measure::{Closing, REFUSAL, admitted, bound, measured, recorded, sealed};
 use super::record;
 use super::requests::Row;
 use super::run::{self, Bench};
@@ -465,7 +463,7 @@ fn the_command_holds_the_log_ahead_of_the_run() {
     assert_eq!(OWN.matches("bound(var, host, ").count(), 1, "one call");
 }
 
-/// The command binds as the cell's measure command does and ends as it does: the gate under the kind word of the workload file, the manifest's read, the state directory, the admission under the state directory's lifecycle lock, the checks ahead of the bind, the bind, the cell's frame over the standing frame's inputs, the release behind the close, the unwinding of a refused bind, the hold behind an unproven stop and the parting stand in both commands in one order. The batch makes that admission through its own `admitted`, whose probe holds the inputs to the locked directory ahead of the device's read, hands the cell's `admitted_alone` that probe, and returns the inputs' refusal in its own words and not behind the device's variable; the later check of the inputs stands in `bound` behind the claim, so the module calls `held_inputs` at those two places. Both keep the lifecycle lock until the tenure's run holds the owner lock, where the run's first act drops it, and drop it behind the conclusion where no tenure ran; both hand the frame the device and inode of the admitted directory, and both advance the store past the last session an open took, which the frame does for them. The record is published once, behind the release, from the line that `sealed` gives a whole run alone, and the command's status is the publication's. The command starts neither the tape, the tools image nor the judge. The compared text holds no literal, so the claim's refusal is also held as the source writes it: the state directory's variable and the words the command says under it stand there once. The claim is made once in `bound`, and its name stands there six times, in its statement, in the two reads of its device and inode and in the call of `sealing_of`, which takes the publication's lock through it where no custody lock is held: a second claim, a drop of the claim or a move of it changes a count. The body of `sealing_of` is held as written: the custody lock first, and else the claim's own lock, kept only where the state path names the claimed directory. The counts read the source's tokens and observe no descriptor.
+/// The command binds as the cell's measure command does and ends as it does: the gate under the kind word of the workload file, the manifest's read, the state directory, the admission under the state directory's lifecycle lock, the checks ahead of the bind, the bind, the cell's frame over the standing frame's inputs, the release behind the close, the unwinding of a refused bind, the hold behind an unproven stop and the parting stand in both commands in one order. The batch makes that admission through its own `admitted`, whose probe holds the inputs to the locked directory ahead of the device's read, hands the cell's `admitted_alone` that probe, and returns the inputs' refusal in its own words and not behind the device's variable; the later check of the inputs stands in `bound` ahead of the retirement of an earlier run's record, so the module calls `held_inputs` at those two places. Both keep the lifecycle lock until the tenure's run holds the owner lock, where the run's first act drops it, and drop it behind the conclusion where no tenure ran; both hand the frame the device and inode of the admitted directory, and both advance the store past the last session an open took, which the frame does for them. The record is published once, behind the release, from the line that `sealed` gives a whole run alone, and the command's status is the publication's. The command starts neither the tape, the tools image nor the judge. The compared text holds no literal, so the claim's refusal is also held as the source writes it: the state directory's variable and the words the command says under it stand there once. The claim is made once in `bound`, directly behind `begun` as in the cell's command, and its name stands there five times, in its statement, in the read of its device and inode for the frame and in the call of the cell's `resealed`, which returns the lock the record is published under: a second claim, a drop of the claim or a move of it changes a count. The module calls `resealed` once and acquires no owner lock itself. The counts read the source's tokens and observe no descriptor.
 #[test]
 fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     let end = "\n}\n";
@@ -475,8 +473,8 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
         "kind_gate(var,host,",
         "Manifest::read(",
         "settled(",
-        "begun(&binding::held_state(&lock),&device,left)",
-        ".and_then(|()|timely(&mutnow,limit_us,&device,lock))",
+        "letbegan=begun(&binding::held_state(&lock),&device,left);letclaim=matchClaim::of(&lock){",
+        "matchbegan.and_then(|()|timely(&mutnow,limit_us,&device,lock))",
         "approved(&manifest,device.step)?",
         "bind(&device,manifest,&*binder,lock,clock,",
         "letof=Tenures{",
@@ -545,16 +543,17 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
         &own,
         &[
             admission,
-            "letclaim=matchClaim::of(&lock){Ok(claim)=>claim,Err(error)=>{let(variable,kind)=(Reader::name(\"\"),error.kind());returnusage(&format!(\"\"));}};",
             "ifletErr(reason)=held_inputs(given,&binding::held_state(&lock)){returnusage(&reason);}",
             "ifletErr(reason)=record::retired(&binding::held_state(&lock),&name){returnusage(",
-            "begun(",
+            "letbegan=begun(",
+            "letclaim=matchClaim::of(&lock){Ok(claim)=>claim,Err(error)=>{let(variable,kind)=(Reader::name(\"\"),error.kind());returnusage(&format!(\"\"));}};",
+            "matchbegan.and_then(",
             "lines=ran.lines;",
             "opens:ran.opens,",
             "cut:ran.cut,",
             "concluded(ran,",
-            "};drop(cycle);letsealing=sealing_of(custody,&claim,&base.state);",
-            "letheld=sealed_dir(sealing.as_ref(),claim.dir());",
+            "};drop(cycle);letsealing=resealed(&base.state,&claim,&mutcustody);",
+            "letheld=sealing.as_ref().map(binding::held_state);",
             "cut:match&ran{Ok(ran)=>ran.cut.as_ref().map(|cut|cut.what.as_str()),Err(refused)=>Some(refused),},",
             "open:ran.as_ref().ok().and_then(|ran|ran.opens.last()),",
             "lines:&lines,",
@@ -563,9 +562,9 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
             "late:!inside(clock_us(),limit_us),",
             "letshipped_tick=warm_cycle::install_run()==SHIPPED_INSTALL_RUN;",
             "letexit=recorded(held.as_deref(),&name,sealed(given,&closing,shipped_tick),);",
-            "ifunproven{",
+            "ifunproven{letsealed_in=held.as_deref().unwrap_or(&base.state);letstate=stopped_in(custody.as_ref(),sealed_in);",
             "mark_written(",
-            "parted(sealing,unstopped);exit",
+            "parted(sealing.or(custody),unstopped);exit",
         ],
     );
     let refused = "let (variable, kind) = (Reader::name(\"STATE\"), error.kind());";
@@ -573,17 +572,17 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     let words = "\"{variable}: the directory the admission lock holds: {kind:?}\"";
     assert_eq!(OWN.matches(words).count(), 1, "{words}");
     assert_eq!(own.matches("Claim::of(").count(), 1, "one claim");
-    assert_eq!(own.matches("claim").count(), 6, "the claim's uses: {own}");
-    let sealing = body(OWN, "\npub(super) fn sealing_of(", end);
-    let taken = "{custody.or_else(||{letlock=claim.locked().ok()?;letnamed=std::fs::metadata(state);letnamed=named.is_ok_and(|meta|(meta.dev(),meta.ino())==claim.dir());named.then_some(lock)})";
-    assert!(sealing.ends_with(taken), "{sealing}");
+    assert_eq!(own.matches("claim").count(), 5, "the claim's uses: {own}");
+    assert_eq!(OWN.matches("resealed(").count(), 1, "one publication lock");
     assert_eq!(
         OWN.matches("OwnerLock::acquire(").count(),
         0,
         "no lock by a name"
     );
     assert_eq!(OWN.matches("install_run()").count(), 1);
-    assert!(own.ends_with("parted(sealing,unstopped);exit"), "{own}");
+    let parting = "parted(sealing.or(custody),unstopped);";
+    assert!(standing.contains(parting), "{standing}");
+    assert!(own.ends_with(&format!("{parting}exit")), "{own}");
     let recorded = body(OWN, "\npub(super) fn recorded(", end);
     ordered(
         &recorded,
@@ -898,7 +897,7 @@ fn a_tenure_whose_lock_holds_another_directory_than_the_admission_s_is_refused_a
     assert_eq!(found.other.1, found.other.0, "the other directory");
 }
 
-/// A run behind the admission, over the simulated rig, by the steps the command takes: the admission's lock, the cell's [`Claim`] made through it, the lock's drop, the tenure's lock by the state path's name, and the two checks made of a later lock against the claim's numbers, the frame's, which is the cell's `tenure_dir`, and the publication's. Where the other directory took the state path between the two locks, the frame's check refuses in the cell's words, the publication has no directory, no run is sent and every entry of both directories stands as it stood. With no move both checks pass, the frame's state path and the publication's directory are the one the lock holds, and the run over the simulated rig in that directory is whole. No lock gives the publication no directory.
+/// A run behind the admission, over the simulated rig, by the steps the command takes: the admission's lock, the cell's [`Claim`] made through it, the lock's drop, the tenure's lock by the state path's name, and the two checks of that lock against the claim, the frame's, which is the cell's `tenure_dir`, and the publication's, which is the cell's `resealed`. Where the other directory took the state path between the two locks, the frame's check refuses in the cell's words, `resealed` gives no lock and leaves the tenure's in custody, no run is sent and every entry of both directories stands as it stood. With no move both checks pass: the frame's state path is the directory the lock holds, the run over the simulated rig in that directory is whole, and behind it `resealed` gives the tenure's lock.
 #[test]
 fn a_run_behind_the_admission_is_whole_in_the_admitted_directory_and_cut_where_another_took_its_path()
  {
@@ -918,17 +917,19 @@ fn a_run_behind_the_admission_is_whole_in_the_admitted_directory_and_cut_where_a
             dirs.swap();
         }
         let lock = OwnerLock::acquire(dirs.state.path()).unwrap();
+        let tenure = binding::held_state(&lock);
         let held = tenure_dir(&lock, dirs.state.path(), claim.dir());
-        let sealing = sealed_dir(Some(&lock), claim.dir());
+        let mut custody = Some(lock);
         if swapped {
             assert_eq!(held, Err(frame_refusal()));
-            assert_eq!(sealing, None, "no record in the other directory");
+            let sealing = resealed(dirs.state.path(), &claim, &mut custody);
+            assert!(sealing.is_none(), "no record in the other directory");
+            assert!(custody.is_some(), "the tenure's lock stays in custody");
             let stands = (entries(dirs.held()), entries(dirs.another()));
             assert_eq!(stands, stood, "every entry of both directories");
             continue;
         }
-        assert_eq!(held, Ok(binding::held_state(&lock)));
-        assert_eq!(sealing, Some(binding::held_state(&lock)));
+        assert_eq!(held.as_ref(), Ok(&tenure));
         let arena = batch.shape.arena(TestPlatform::heap(4096));
         let mut sim = Sim::shaped(&arena, &batch.shape);
         let mut now = 0u64;
@@ -940,8 +941,11 @@ fn a_run_behind_the_admission_is_whole_in_the_admitted_directory_and_cut_where_a
         let ran = run::sent(&mut sim, dirs.state.path(), &batch, clock, &mut out);
         assert_eq!(ran.cut, None, "the run in the admitted directory");
         assert_eq!(ran.lines.len(), 2, "{:?}", ran.lines);
+        let sealing = resealed(dirs.state.path(), &claim, &mut custody);
+        let sealed = sealing.as_ref().map(binding::held_state);
+        assert_eq!(sealed, Some(tenure), "the claim stands behind the run");
+        assert!(custody.is_none(), "the publication holds the tenure's lock");
     }
-    assert_eq!(sealed_dir(None, (0, 0)), None, "no lock, no record");
 }
 
 /// The name of the owner lock's file in a state directory, and of a staging record that the lock's acquisition sweeps.
@@ -954,16 +958,22 @@ fn planted(path: &Path, mode: u32) {
     std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
 }
 
-/// The command's publication with no custody lock, by the steps the command takes over the directories of `dirs`: the admission's lock on the state directory, the cell's [`Claim`] made through it and the lock's drop, as the release leaves the command; then, where `swapped`, the other directory takes the state path; then the lock the command publishes under, by `sealing_of`, the directory it publishes in and the publication of a whole run's line. It returns the command's status and the record that stands in the admitted directory. The other directory's lock is taken nowhere in these steps but by the publication's own acquisition.
-fn published(dirs: &Swapped, swapped: bool) -> (i32, Option<String>) {
+/// The [`Claim`] of the state directory of `dirs`, made through the admission's lock, which is dropped behind it, as the release leaves the command.
+fn claimed(dirs: &Swapped) -> Claim {
     let admission = OwnerLock::acquire(dirs.state.path()).unwrap();
     let claim = Claim::of(&admission).unwrap();
     drop(admission);
-    if swapped {
-        dirs.swap();
-    }
-    let sealing = sealing_of(None, &claim, dirs.state.path());
-    let held = sealed_dir(sealing.as_ref(), claim.dir());
+    claim
+}
+
+/// The command's publication by the steps `bound` takes behind the release: the lock that the cell's `resealed` gives for `claim`, the one in `custody` or, with none, one it takes itself; the directory that lock holds; and the publication of a whole run's line there. It returns the command's status and the record that stands in the admitted directory.
+fn published(
+    dirs: &Swapped,
+    claim: &Claim,
+    mut custody: Option<OwnerLock>,
+) -> (i32, Option<String>) {
+    let sealing = resealed(dirs.state.path(), claim, &mut custody);
+    let held = sealing.as_ref().map(binding::held_state);
     let name = record::name("batch-7", 4);
     let line = "{\"row\": \"hit\"}\n".to_owned();
     let exit = recorded(held.as_deref(), &name, Ok(line));
@@ -989,11 +999,15 @@ fn a_directory_that_took_the_state_path_behind_the_release_gains_no_lock_file_an
     let stood = entries(dirs.another());
     let locked = stood.iter().any(|entry| entry.0 == Path::new(LOCK));
     assert!(!locked, "premise: the replacement holds no lock file");
-    assert_eq!(published(&dirs, true), (1, None), "no record is published");
+    let claim = claimed(&dirs);
+    dirs.swap();
+    let unpublished = published(&dirs, &claim, None);
+    assert_eq!(unpublished, (1, None), "no record is published");
     assert_eq!(entries(dirs.another()), stood, "the replacement's entries");
     let whole = Swapped::new();
     let line = Some("{\"row\": \"hit\"}\n".to_owned());
-    assert_eq!(published(&whole, false), (0, line), "no replacement");
+    let claim = claimed(&whole);
+    assert_eq!(published(&whole, &claim, None), (0, line), "no replacement");
 }
 
 /// A directory that takes the state path behind the release and holds a lock file keeps that file's mode. The replacement's `bind.lock` is a file of the case's own with mode 0644, made by no acquisition; an acquisition of the owner lock by the state path's name would tighten it to 0600 ahead of the publication's check. The publication takes its lock through the claim's descriptor: no record is published, and every entry of the replacement stands as it stood, the lock file with its mode.
@@ -1004,8 +1018,77 @@ fn a_lock_file_of_a_directory_that_took_the_state_path_behind_the_release_keeps_
     let dirs = Swapped::new();
     planted(&dirs.another().join(LOCK), 0o644);
     let stood = entries(dirs.another());
-    assert_eq!(published(&dirs, true), (1, None), "no record is published");
+    let claim = claimed(&dirs);
+    dirs.swap();
+    let unpublished = published(&dirs, &claim, None);
+    assert_eq!(unpublished, (1, None), "no record is published");
     assert_eq!(entries(dirs.another()), stood, "the replacement's entries");
     let mode = std::fs::metadata(dirs.another().join(LOCK)).unwrap().mode();
     assert_eq!(mode & 0o7777, 0o644, "the lock file's mode");
+}
+
+/// A record is published only where each of the claim's four names holds what the claim captured, with the tenure's lock in custody and with none alike. The claim captures a file at `cell-identity` and no entry at the three other names. With nothing changed behind it the record is published with status 0. Each further row lets another writer rename a file to one of the four names behind the claim: over `cell-identity` a file of the same bytes, which differs in its inode alone, and at `cell-identity.tmp`, `cell-record` and `cell-samples` a new entry. In each the command's status is 1 and no record stands. A publication that held the lock's directory to the claim's and left the four names out would publish in all eight.
+#[test]
+fn a_record_is_published_only_where_the_entries_at_the_claim_s_names_stand_as_claimed() {
+    // The case takes the lock of one directory more than once: no child of this process starts meanwhile and keeps a lock's descriptor past its drop.
+    let _live = Live::enter();
+    let line = Some("{\"row\": \"hit\"}\n".to_owned());
+    let names = [IDENTITY, CLAIM_MARK, RECORD, SAMPLES];
+    let mut wrong = Vec::new();
+    for custody in [false, true] {
+        for changed in std::iter::once(None).chain(names.map(Some)) {
+            let dirs = Swapped::new();
+            let dir = dirs.state.path();
+            std::fs::write(dir.join(IDENTITY), "a run's identity\n").unwrap();
+            let claim = claimed(&dirs);
+            let tenure = custody.then(|| OwnerLock::acquire(dir).unwrap());
+            if let Some(name) = changed {
+                let staged = dir.join("another-writer");
+                std::fs::write(&staged, "a run's identity\n").unwrap();
+                std::fs::rename(&staged, dir.join(name)).unwrap();
+            }
+            let expected = match changed {
+                None => (0, line.clone()),
+                Some(_) => (1, None),
+            };
+            let found = published(&dirs, &claim, tenure);
+            if found != expected {
+                wrong.push((custody, changed, found));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "custody, changed, found: {wrong:#?}");
+}
+
+/// A whole run publishes its record where an earlier record and earlier samples of the cell, and an earlier batch record of the same run and cycle, stood at its start. The case takes the command's steps in the command's order: the admission's lock, the retirement of the earlier batch record, the cell's `begun`, which removes `cell-record` and `cell-samples`, the [`Claim`], the lock's drop and the publication, with the tenure's lock in custody and with none. The record holds the run's line, with status 0. The control makes the claim ahead of `begun`: that claim captured the two entries that `begun` then removes, so the same run publishes nothing.
+#[test]
+fn a_whole_run_publishes_where_an_earlier_record_and_earlier_samples_stood_at_its_start() {
+    // The case takes the lock of one directory more than once: no child of this process starts meanwhile and keeps a lock's descriptor past its drop.
+    let _live = Live::enter();
+    let line = Some("{\"row\": \"hit\"}\n".to_owned());
+    let name = record::name("batch-7", 4);
+    for custody in [false, true] {
+        for behind in [true, false] {
+            let row = format!("custody {custody}, the claim behind `begun` {behind}");
+            let dirs = Swapped::new();
+            let dir = dirs.state.path();
+            for earlier in [RECORD, SAMPLES, &name] {
+                std::fs::write(dir.join(earlier), "an earlier run's\n").unwrap();
+            }
+            let admission = OwnerLock::acquire(dir).unwrap();
+            let held = binding::held_state(&admission);
+            let device = device_read(&Cell::new(0), Binding::Bind)(&admission).unwrap();
+            let ahead = (!behind).then(|| Claim::of(&admission).unwrap());
+            assert_eq!(record::retired(&held, &name), Ok(()), "{row}");
+            assert_eq!(begun(&held, &device, None), Ok(()), "{row}");
+            let claim = ahead.unwrap_or_else(|| Claim::of(&admission).unwrap());
+            drop(admission);
+            let tenure = custody.then(|| OwnerLock::acquire(dir).unwrap());
+            let expected = match behind {
+                true => (0, line.clone()),
+                false => (1, None),
+            };
+            assert_eq!(published(&dirs, &claim, tenure), expected, "{row}");
+        }
+    }
 }
