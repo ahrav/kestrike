@@ -2575,9 +2575,17 @@ fn a_takeover_that_a_report_shows_of_a_handoff_the_rebuild_ended_halts_the_gate_
         let on_replaced = tick(&mut standing, &mut world.clone(), both);
         let on_reopened = tick(&mut gate, &mut world.clone(), early);
         if !halted {
+            let accepted = [
+                vec![Decision::Accepted; 1 + usize::from(resumed)],
+                vec![Decision::Accepted; usize::from(resumed)],
+            ];
             assert_eq!(
-                (read(&on_replaced), read(&on_reopened)),
-                (TAKEOVER, TAKEOVER),
+                (
+                    read(&on_replaced),
+                    read(&on_reopened),
+                    [on_replaced.decisions, on_reopened.decisions]
+                ),
+                (TAKEOVER, TAKEOVER, accepted),
                 "tick 4, with the store halt resumed ahead of the rebuild, resume on this tick \
                  {resumed}: host 3 serves at that attempt. The replaced gate takes an abandon, and where \
                  resume on this tick holds each gate takes a resume behind it, which leaves the \

@@ -3296,7 +3296,7 @@ fn a_gate_that_holds_one_unreleased_action_a_zone_host_admits_no_further_action(
     );
     world.later(1);
     let command = handoff(&world, 2, 8);
-    let asked = tick(&mut gate, &mut world, vec![command]);
+    let asked = gate.tick(&world.observation(), vec![command]);
     let mut successor = Gate::new(bounds());
     let log: Vec<Action> = gate.unreleased().copied().collect();
     let handed = successor.rebuild(log, [], [], None, world.now_us);

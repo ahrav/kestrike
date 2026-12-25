@@ -1351,6 +1351,8 @@
             "failover::rollout::tests::reopen::a_handoff_that_a_rebuild_ended_and_that_reads_complete_takes_no_place_of_the_handoff_cap",
             "failover::rollout::tests::reopen::a_handoff_that_a_rebuild_ended_verifies_only_beside_a_standby_that_writes_the_record_s_format",
             "failover::rollout::tests::histories::every_generated_history_of_one_handoff_meets_the_judge_s_four_questions",
+            "failover::rollout::tests::reopen::an_abandon_and_a_resume_on_the_tick_that_first_grades_a_restart_a_takeover_leave_it_latched",
+            "failover::rollout::tests::reopen::a_restart_that_a_rebuild_ended_is_read_once_for_its_host_s_takeover",
             "failover::rollout::tests::rules::a_gate_that_holds_one_unreleased_action_a_zone_host_admits_no_further_action",
             "failover::rollout::tests::rules::a_handoff_after_a_resume_in_one_batch_waits_out_a_standing_action_halt",
             "failover::rollout::tests::rules::a_handoff_of_a_shard_with_no_named_standby_is_refused",
