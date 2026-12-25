@@ -172,8 +172,10 @@ fn a_signal_recorded_as_the_wait_reads_the_leader_s_end_stops_the_group() {
 /// supervisor that reaps its leader behind a stopped drain with no pass behind the KILL, or with
 /// one whose answer it drops, fails there. The shell's job control is off, so that a shell which
 /// would give a background start a group of its own keeps the member in the leader's group. The
-/// member writes to the null device, so one that a failed run leaves holds no stream of the test
-/// executable.
+/// member is a read of a pipe whose write end the case holds to its end, with its output and
+/// error stream on the null device: it runs until the KILL, and one that a failed run leaves ends
+/// as the case ends. The shell copies the pipe to descriptor 3 ahead of the background start,
+/// which with job control off takes its input from the null device.
 fn stopped_in_the_grace(stop: libc::c_int) {
     let interrupt = Interrupt::new();
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
@@ -215,17 +217,22 @@ fn stopped_in_the_grace(stop: libc::c_int) {
         sends.borrow_mut().push(signal);
         (Kernel::REAL.signal)(to, signal)
     };
+    let (input, _held) = io::pipe().expect("the member's pipe is made");
+    let prepare = |command: &mut Command| {
+        command.stdin(input.try_clone().expect("the pipe's read end is copied"));
+    };
     let kernel = Kernel {
         signal: &signal,
         live: &live,
         pause: &pause,
+        prepare: &prepare,
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
     };
     let command = words(&[
         "sh",
         "-c",
-        "set +m; trap '' TERM; sleep 600 > /dev/null 2>&1 & exit 6",
+        "set +m; trap '' TERM; exec 3<&0; read -r end <&3 > /dev/null 2>&1 & exit 6",
     ]);
     let request = Request {
         drain: true,
