@@ -387,9 +387,11 @@ fn a_word_of_the_image_scan_given_twice_is_refused() {
 
 /// A scan that is stopped has written the lines it had. The image is one record and a hole of a tebibyte
 /// behind it, which the scan reads for longer than the case waits. The case stops the scan by a signal once
-/// the record's line stands in the file that is its standard output, and at ten seconds where it does not.
-/// The file then holds the image's line and the record's line and no closing line. A scan that keeps its
-/// lines to its end leaves the file empty.
+/// the record's line stands in the file that is its standard output, and at sixty seconds where it does not.
+/// The program writes that line at its first reading of its clock one second or more behind its start, so a
+/// run waits about a second: the sixty seconds are for a host that gives the scan no turn, and hold nothing
+/// of the hold's length. The file then holds the image's line and the record's line and no closing line. A
+/// scan that keeps its lines to its end leaves the file empty.
 #[test]
 fn a_stopped_scan_has_written_the_lines_it_found() {
     use std::os::fd::AsRawFd;
@@ -422,7 +424,7 @@ fn a_stopped_scan_has_written_the_lines_it_found() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     // From the scan's start to its stop no look panics, so no failed look leaves the scan reading the hole
     // behind the case: a look that cannot read the file finds no line, and the read behind the stop reports
     // it.
