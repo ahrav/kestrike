@@ -125,8 +125,9 @@ the cache's own owner.
   shape's keys and the sum of those keys, the tenure's PUT cap, the slots for retired objects and one, and
   the PUT cap is the workload's `rates.concurrency`, 2 at the least. With
   `verification/measurement/targets/workload-ebs.json` and 32 keys, a build that sized every tenure for 2 PUTs
-  seeded 187 entries: the 64 keys of the shape, 2 PUTs, 120 slots for retired objects and one. A build of this
-  tree needs 193 at the file's concurrency of 8, so its second start of that cycle is refused.
+  seeded 187 entries: the 64 keys of the shape (twice the key count), 2 PUTs, 120 slots for retired objects
+  and one. A build of this tree needs 193 at the file's concurrency of 8, so its second start of that cycle is
+  refused.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
