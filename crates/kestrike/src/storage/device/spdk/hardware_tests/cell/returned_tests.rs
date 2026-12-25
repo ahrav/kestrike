@@ -814,6 +814,17 @@ fn a_store_s_refusal_that_the_records_of_the_cycle_do_not_hold_reads_check_5() {
             &hidden,
             "an accepted open of the former disk ahead of the refusal",
         );
+
+        let attached = refilled(reach);
+        let labelled = refusal("OtherDevice", Some((2, 2)));
+        attached.give_back(&labelled, Some(Ended::Failed));
+        attached.start(again, &given, Some(Ended::Failed));
+        checked(&attached, "a refusal by the label ahead of the store's");
+
+        let unpatterned = returned(reach);
+        std::fs::remove_file(unpatterned.held().join("cell-pattern")).unwrap();
+        let unbound = unpatterned.check(Arm::Event, None);
+        assert_eq!(unbound, (2, None), "no pattern record, {reach:?}");
     }
 }
 
@@ -1204,6 +1215,7 @@ fn the_store_s_own_refusal_reads_superseded_with_the_last_tenure_of_the_former_g
         let unread: Read<'_> = &|| Err("soak store: shard 1 does not decode".to_owned());
         let renamed: Read<'_> = &|| Ok(stored(2, 1, a.1));
         let later: Read<'_> = &|| Ok(stored(3, 0, b.1));
+        let set_back: Read<'_> = &|| Ok(stored(2, 0, b.1));
         let named_b: Read<'_> = &|| Ok(stored(2, 1, b.1));
         let unasked: Read<'_> = &|| panic!("the store is read behind its own refusal alone");
         let volume = Some(a.1.to_owned());
@@ -1221,7 +1233,7 @@ fn the_store_s_own_refusal_reads_superseded_with_the_last_tenure_of_the_former_g
             ..own.clone()
         };
         type Row<'r> = (&'r str, (&'r str, Option<String>), Read<'r>, &'r OpenRecord);
-        let rows: [Row<'_>; 14] = [
+        let rows: [Row<'_>; 15] = [
             (
                 "a stated name the text does not refuse",
                 (a.0, other.clone()),
@@ -1281,6 +1293,12 @@ fn the_store_s_own_refusal_reads_superseded_with_the_last_tenure_of_the_former_g
                 &own,
             ),
             ("another generation", (a.0, volume.clone()), later, &own),
+            (
+                "a store set back inside the successor generation",
+                (a.0, volume.clone()),
+                set_back,
+                &own,
+            ),
         ];
         for (row, named, held, record) in rows {
             let kept = refused(&exercise, named, held, record.clone());
