@@ -1,4 +1,4 @@
-//! The serve report attributes GET refusals by status and pressure cause, the PUT report attributes fresh BEGINs by cause, the owner report records clock outages during expiry and poisoned grace gates, and it counts each received datagram as handled or under one drop reason.
+//! The serve report attributes GET refusals by status and pressure cause, the PUT report attributes fresh BEGINs by cause, the owner report records clock outages during expiry and poisoned grace gates and carries the storage's totals of evictions and of expiries, and it counts each received datagram as handled or under one drop reason.
 
 use crate::storage::owner_fixture::{
     Device, arena, expiry_cursor, poison_maintenance, poison_pool, publish, publish_until,
@@ -8,11 +8,15 @@ use crate::storage::{CertifyStall, EngineBudget, WorkBudget};
 
 use super::fetch::Outcome;
 use super::frame::{Header, Kind, Status};
+use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, network};
 use super::owner::{Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig};
 use super::owner_tests::{Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, entries, key, payload, pool};
 use super::put::{PutConfig, PutReport};
-use super::put_tests::{Scene, error, refusal_parts, request, scene_over, scene_with};
+use super::put_tests::{
+    Scene, error, fragmentable_storage, pin_holes, ready_upload, refusal_parts, request,
+    scene_over, scene_with, send_all,
+};
 use super::requests::GENERATION_LIMIT;
 use super::serve::ServeReport;
 
@@ -595,6 +599,51 @@ fn a_refused_maintenance_call_counts_its_cause_and_leaves_the_stage_unrested() {
     assert_eq!(owner.maintain_rest_until_us(), None);
     turn(&mut owner, 1);
     assert_eq!(owner.report().maintained, 1, "the next turn calls again");
+}
+
+/// The owner report's totals of evictions and of expiries, each checked equal to the storage's total of its kind.
+fn removals(scene: &Scene<'_, '_>) -> (u64, u64) {
+    let (report, totals) = (scene.owner.report(), scene.storage.maintain_totals());
+    let carried = (report.maintenance_evicted, report.maintenance_expired);
+    assert_eq!(carried, (totals.evicted, totals.expired), "{totals:?}");
+    carried
+}
+
+/// The owner's report carries the storage's totals of evictions and of expiries as they stand at the report. On
+/// a fragmented volume headroom pressure evicts the scene's published object through the owner's turns, and the
+/// report reads one eviction and no expiry. With the pins returned a PUT publishes an object that lives 60 s, the
+/// storage clock passes that deadline, and the owner's turns sweep the object: the report reads one eviction and
+/// one expiry.
+#[test]
+fn the_owner_report_carries_the_storage_s_totals_of_evictions_and_expiries() {
+    scene_over(fragmentable_storage(), OWNER, &PRINCIPALS, |mut scene| {
+        assert_eq!(removals(&scene), (0, 0), "premise: nothing removed yet");
+        let pins = pin_holes(scene.storage, 8);
+        let evicted = (0..100).any(|_| {
+            scene.polls(1);
+            scene.storage.maintain_totals().evicted == 1
+        });
+        assert!(evicted, "premise: the pressure evicts the published object");
+        assert_eq!(removals(&scene), (1, 0));
+        for pin in pins {
+            pin.cancel().unwrap();
+        }
+        let object = payload(2 * FRAGMENT_LEN as usize, 36);
+        let (at, serial) = ready_upload(&mut scene, &object);
+        send_all(&mut scene, at, serial, &object, 0..2);
+        scene.turns(40);
+        assert!(scene.visible(5), "premise: the PUT published its object");
+        set_clock(scene.storage, &[Some(120 * SECOND)]);
+        let expired = (0..100).any(|_| {
+            scene.polls(1);
+            scene.storage.maintain_totals().expired == 1
+        });
+        assert!(
+            expired,
+            "premise: a sweep past the deadline expires the object"
+        );
+        assert_eq!(removals(&scene), (1, 1));
+    });
 }
 
 #[derive(Debug, PartialEq, Eq)]
