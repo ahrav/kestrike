@@ -8,6 +8,9 @@
 //! under it. A replay that cannot take it runs no route read. A second
 //! holder waits and goes on once the first lets go. An entry that is a
 //! second name of another file is refused ahead of the wait.
+//! A failed acquisition ends the release's restore under any device name.
+//! The system kernel's `run_holding` starts a program that holds the
+//! locked file open.
 //!
 //! The cases probe each regular file of the fixture's state directory and
 //! device lock directory for a lock, so a lock the replay held on any
@@ -20,7 +23,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -32,7 +35,7 @@ use super::binder_tests::{bind_eni, new_binder};
 use super::fixture::{
     Action, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, lock_requests,
 };
-use super::host::SysfsKernel;
+use super::host::{Kernel, SysfsKernel};
 use super::lock::{DeviceLock, LOCK_NAME, ROUTE_STEP_LOCK, RouteStepLock};
 use crate::exact_child;
 
@@ -300,6 +303,52 @@ fn a_release_that_cannot_take_the_route_step_lock_fails_its_network_step_ahead_o
     );
 }
 
+/// The rename tests whether a route-step lock failure triggers a restore
+/// retry under `eth0`. A second address batch or a retry wait exposes that
+/// retry.
+#[test]
+fn a_failed_route_step_acquisition_ends_the_restore_under_a_new_device_name() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind succeeds");
+    let entry =
+        fs::create_dir(fixture.device_locks().join(ROUTE_STEP_LOCK)).map_err(|error| error.kind());
+    let net = fixture.root.join("sys/class/net");
+    let (named, renamed) = (net.join("ens6"), net.join("eth0"));
+    let rename = {
+        let renamed = renamed.clone();
+        move || fs::rename(&named, &renamed).expect("premise: the ENI's device takes a new name")
+    };
+    (binder.kernel.during_run).replace(Some((LONE_ADDRESS.to_owned(), Box::new(rename))));
+    let recorded = || fs::read(mappings_path(&fixture.state_dir())).ok();
+    let bound = recorded();
+    binder.kernel.runs.borrow_mut().clear();
+    let started = binder.kernel.now();
+    let answer = binder.release(&[]);
+    let waited = binder.kernel.now() - started;
+    let runs = binder.kernel.runs.borrow();
+    let batches = runs.iter().filter(|run| *run == LONE_ADDRESS).count();
+    let named = format!(
+        "network failed: the route-step lock in {}: ",
+        fixture.device_locks().display()
+    );
+    let line = answer.as_ref().map_err(ToString::to_string);
+    assert_eq!(
+        (
+            entry,
+            renamed.exists(),
+            line.is_err_and(|line| line.starts_with(&named)),
+            batches,
+            waited,
+            bound.is_some() && recorded() == bound,
+        ),
+        (Ok(()), true, true, 1, Duration::ZERO, true),
+        "(the directory made at the lock's entry, the device under its new name, the release's line names \
+         the lock and its directory, the address batches run, the intervals waited, the record's bytes as \
+         the bind left them): {answer:?} behind {runs:?}"
+    );
+}
+
 /// A second holder's acquisition waits while the first holds the lock, and
 /// returns the lock once the first lets go. The case reads the second
 /// request as waiting in `/proc/locks` before it looks for an answer, so
@@ -453,6 +502,54 @@ fn a_program_started_holding_the_route_step_lock_s_file_keeps_the_lock_until_it_
             (Ok(Ok(String::new())), true, false),
             "(the program's run, the lock held behind the guard's drop while the program lives, the lock \
              held once the program was reaped)"
+        );
+    });
+}
+
+/// The shell can reuse the descriptor number after exec. A matching
+/// `FLOCK` record in the shell's `fdinfo` confirms that the descriptor
+/// still holds the route-step lock.
+///
+/// The test runs in its own process because a forked child inherits the
+/// test process's descriptors until exec.
+#[test]
+fn the_system_kernel_s_run_holding_starts_a_program_that_holds_the_locked_file_open() {
+    let id = "bind::route_step_lock_tests::\
+              the_system_kernel_s_run_holding_starts_a_program_that_holds_the_locked_file_open";
+    exact_child::run(id, ALONE, || {
+        let fixture = Fixture::new(4096);
+        let locks = fixture.device_locks();
+        let guard = RouteStepLock::acquire(&locks).map_err(|error| error.kind());
+        let inode = fs::metadata(locks.join(ROUTE_STEP_LOCK)).map(|entry| entry.ino().to_string());
+        let printed = guard.as_ref().map_err(|kind| *kind).and_then(|guard| {
+            let held = guard.as_fd();
+            let own = format!(
+                "while read -r line; do echo \"$line\"; done < /proc/$$/fdinfo/{}",
+                held.as_raw_fd()
+            );
+            (SysfsKernel.run_holding("sh", &["-c", &own], "", held)).map_err(|error| error.kind())
+        });
+        // A lock line reads `lock: <n>: FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF`.
+        let flocks = |printed: &String| {
+            let flock = |line: &&str| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                let file = words
+                    .iter()
+                    .rev()
+                    .nth(2)
+                    .and_then(|file| file.rsplit(':').next());
+                words.first() == Some(&"lock:")
+                    && words.get(2) == Some(&"FLOCK")
+                    && file.is_some_and(|file| inode.as_ref().is_ok_and(|inode| inode == file))
+            };
+            printed.lines().filter(flock).count()
+        };
+        let held = printed.as_ref().map(flocks).map_err(|kind| *kind);
+        assert_eq!(
+            held,
+            Ok(1),
+            "(the `flock` lines of the lock entry's inode that the program's own descriptor lists): \
+             {printed:?} for inode {inode:?}"
         );
     });
 }

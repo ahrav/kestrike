@@ -128,6 +128,8 @@
 //!   the hold. The request that waits runs on a thread of its own, so a
 //!   wait that ran out leaves one thread parked in its request until the
 //!   lock frees or the process ends.
+//!   `Binder::restore_net` stops on any [`RouteStepRefusal`] because
+//!   every device name maps to the same host lock.
 //!   A holder keeps the lock for one route read and the route commands
 //!   behind it, each `ip` run inside the tool runner's deadline and reap
 //!   (`LIMITS` in `tool.rs`), and, where the step fails, the read of the
@@ -925,6 +927,34 @@ impl AsFd for RouteStepLock {
         self._file.as_fd()
     }
 }
+
+/// ROUTE-STEP: `RouteStepRefusal` identifies lock acquisition failures by type while preserving the original
+/// `ErrorKind`.
+#[derive(Debug)]
+pub(super) struct RouteStepRefusal {
+    dir: PathBuf,
+    failed: io::Error,
+}
+
+impl RouteStepRefusal {
+    pub(super) fn of(error: &io::Error) -> bool {
+        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+    }
+
+    pub(super) fn error(dir: &Path, failed: io::Error) -> io::Error {
+        let dir = dir.to_owned();
+        io::Error::new(failed.kind(), Self { dir, failed })
+    }
+}
+
+impl std::fmt::Display for RouteStepRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { dir, failed } = self;
+        write!(f, "the route-step lock in {}: {failed}", dir.display())
+    }
+}
+
+impl std::error::Error for RouteStepRefusal {}
 
 /// Reads the user ID that the kernel reports for every user the caller's user namespace leaves unmapped.
 pub(crate) fn overflow_uid() -> io::Result<u32> {
