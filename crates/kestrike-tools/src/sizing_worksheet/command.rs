@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
-use super::{COUNTS, Constants, Judges, WORKSHEET, check, evaluate};
+use super::{COUNTS, Constants, Judges, WORKSHEET, check, evaluate, input_lines, pins};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::hit_gate::{self, Form, MANIFEST, Refusal};
 use crate::json::{Object, Value};
@@ -101,7 +101,7 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// line to standard error and returns 2 where that write succeeds.
 ///
 /// The caller trusts the checkout at `top`: the checks build the lister from it with Cargo and start
-/// the lister, the Python command and Git's listing of the tracked files there, each child under the
+/// the lister and Git's listing of the tracked files there, each child under the
 /// limit of the `Sources`. The caller also trusts the parent directory of `evaluate`'s `--output` path
 /// and each directory above it, since [`hit_gate::write_receipt`] resolves that path by name at each
 /// step. While the call runs, the caller keeps the conditions of [`check`]: the call is each child's
@@ -132,7 +132,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// `out` otherwise.
 /// `command` returns 0 behind help or the command's text, 2 behind a usage text or the refusal line on
 /// `err`, and 120 where a write or a flush of `out` or `err` fails. The checks can start Cargo, the
-/// lister, the Python command and Git's listing of the tracked files, each under the limit of
+/// lister and Git's listing of the tracked files, each under the limit of
 /// `sources`.
 fn command(
     top: &Path,
@@ -215,9 +215,19 @@ fn commanded(
         other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
     };
     let what = Text::from("sizing worksheet");
-    let data = hit_gate::read_file(&path("--worksheet", WORKSHEET), Form::Text, &what, None)?;
+    let place = path("--worksheet", WORKSHEET);
+    let file = hit_gate::open_file(&place, Form::Text, &what)?;
+    let staged = match values.get("--worksheet") {
+        Some(given) if word == "check" && !pins::pinned(&file, &place, top)? => Some(given),
+        _ => None,
+    };
+    let data = hit_gate::read_open(file, &place, Form::Text, &what, None)?;
     let worksheet = hit_gate::parse(&data, &what)?;
-    let inputs = inputs.map(|(inputs_sha256, inputs)| (hexdigest(&data), inputs_sha256, inputs));
+    let worksheet_sha256 = hexdigest(&data);
+    let inputs = match inputs {
+        Some((inputs_sha256, inputs)) => Some((input_lines(&data)?, inputs_sha256, inputs)),
+        None => None,
+    };
     drop(data);
     let (records, log) = measurement_frame::load(&path("--records", RECORDS_PATH))?;
     let (document, manifest_sha256) =
@@ -229,18 +239,28 @@ fn commanded(
     .ok_or_else(|| Refusal::fault(Text::from("the manifest holds no qualification")))?;
     measurement_frame::check(sources, &records, &log, qualification, None)?;
     let mut constants = Constants::new();
-    let Some((worksheet_sha256, inputs_sha256, inputs)) = inputs else {
+    let Some((lines, inputs_sha256, inputs)) = inputs else {
         let open = check(&worksheet, &records, sources, &mut constants, &COUNTS)?;
         let mut printed = Object::new();
         printed.insert(
             "open",
             Value::Array(open.into_iter().map(Value::String).collect()),
         );
+        match staged {
+            Some(source) => printed.insert("staged", pins::staged(source, &worksheet_sha256)),
+            None => {
+                let moved = pins::moved(top, &worksheet_sha256)?;
+                if !moved.is_empty() {
+                    printed.insert("pins", Value::Array(moved));
+                }
+            }
+        }
         return Ok(Some(hit_gate::render(&Value::Object(printed))?));
     };
     let (frame, judge) = (digest("measurement_frame")?, digest("sizing_worksheet")?);
     let out = evaluate(
         &worksheet,
+        &lines,
         &records,
         &inputs,
         &Text::from(worksheet_sha256),

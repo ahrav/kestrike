@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::dispatch::{Module, WitnessModel, read_model};
+use super::dispatch::{Module, WitnessModel};
 use super::{
     Case, Command, DISPATCH, Family, InputTexts, Refusal, Traces, forms, session_argv,
     session_cases,
@@ -111,12 +111,10 @@ fn replay_instance(text: String) -> Result<String, Refusal> {
 }
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let model = apply_mutations(case, read_model(&source.join(MODEL))?)?;
+    let read = |file| super::coverage::read(source, file);
+    let model = apply_mutations(case, read(MODEL)?)?;
     let second = if case.fields().command == Command::Replay {
-        (
-            "replay.qnt",
-            replay_instance(read_model(&source.join("replay.qnt"))?)?,
-        )
+        ("replay.qnt", replay_instance(read("replay.qnt")?)?)
     } else {
         ("case.qnt", instance(case)?)
     };

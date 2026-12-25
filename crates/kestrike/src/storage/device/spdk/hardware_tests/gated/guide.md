@@ -96,11 +96,10 @@ the cache's own owner.
   `the owner lock: WouldBlock`, shows a command or an owner that holds the directory: the cell waits for that
   command, or ends that owner with the cell's `stop`, and wipes nothing while it holds.
 
-  A record does not read back in three cases. The case ran under a file creation mask that clears an owner
-  bit, which leaves the entry another mode than 0600. Or a retained refusal of the cache for the same words,
-  an entry `authority-refused-*`, outlived the wipe, which removes every entry of the state directory, the
-  cache's own among them. Or a writer outside the owner lock removed the entry behind the write, and then no
-  entry stands.
+  A record does not read back in two cases. A retained refusal of the cache for the same words, an entry
+  `authority-refused-*`, outlived the wipe, which removes every entry of the state directory, the cache's own
+  among them. Or a writer outside the owner lock removed the entry behind the write, and then no entry
+  stands.
 
   It exits 2, ahead of the owner lock and with no entry written, for a word it cannot take, where the check of
   the state path against the cell's device directory (`/var/lib/kestrike-cell`) cannot read that directory or
@@ -127,6 +126,10 @@ the cache's own owner.
 - The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill` and
   `check`. The workload file gives the pattern's classes and weights and no key count. Unset, the count is
   2048, which a gated `start` refuses with 2.
+- The workload file's `rates.concurrency` is the tenure's PUT width, and `start` exits 2 for a width above 15,
+  ahead of its launch and of the device's bind, as the owner does ahead of its tenure: the arena a gated tenure
+  places holds 16 receive-write buffers at every width, and a width needs one for each PUT of its cap, the width
+  and 2 at the least, and one more.
 
 ## The two words
 
@@ -494,22 +497,15 @@ line of form 1.
 
 Two states stand in the cycle's first `start`, whose owner issues their write ahead of its open:
 `activation-write` and `root-slot-write` (with `root-slot-landed`, which this kind refuses). Over the
-simulated disk the cycle's second `start` opens cold behind `root-slot-write`, and the cell's rules pass that
-open. Behind `activation-write` the second open is refused with the code `local` and the reason `Retained`:
-the cache's fresh sequence lays its retained refusal, the entry `authority-refused-*` of the state directory,
-ahead of the activation write and releases it on activation, so an interruption at that state leaves it, and
-the next start refuses at its local-record step (the rule RetainedRefusal at the head of
-`crates/kestrike/src/failover/fresh.rs`). The open record of that start states the code; the reason stands in
-the owner unit's error stream. The cell's rules read a refused open as the failed rule `open`, so on a cell
-a cycle of `activation-write` is cut at its second `start`. By the definition of the exercise
-`power-interruption` at its version 2, such a cycle ends at that refusal and counts by it: the second `start`
-is refused with `local` and `Retained`, the held unit's reading ahead of the bind is judged as in every
-other cycle, and no other rule of the verdict fails. At this tree no command prints that count: the check
-behind the refused start prints the cell's failed rule, `check:open`, whatever the held unit read as, and
-the unit's reading stands in the report `cell-reading`, which the check prints as its `READING` line
-where the report stands, whatever the cell's `ok`. The commands' stated end for that cycle comes
-with the change on top of this one. The
-retention does not outlive the cycle: the step `wipe` removes it with the directory's other entries.
+simulated disk the cycle's second `start` opens cold behind each of the two, and the cell's rules pass that
+open. Behind `activation-write` the state directory holds no retained refusal. The cache's fresh sequence
+writes that entry, `authority-refused-*`, when it refuses with a request to replace the volume (the rule
+RetainedRefusal at the head of `crates/kestrike/src/failover/fresh.rs`). A tenure that is interrupted at its
+activation write has refused nothing, so the next start takes the cache's restart sequence and opens cold.
+The definition of the exercise `power-interruption` at its version 2 states a cycle of `activation-write` as
+one whose second `start` is refused with `local` and `Retained`. That refusal does not occur at this tree:
+such a cycle runs through its `check` as every other cycle does, with the held unit's reading judged as in
+every other cycle.
 
 ### What the device must hold ahead of a cycle
 
@@ -529,7 +525,7 @@ first two say what the cell's act on the device must cover ahead of the cycle's 
   Over a unit 8 that an earlier cycle activated, the hold's two images are one. Where the reading reads
   the unit whole as that one image, its unit states `same` true, and the held unit's fact is
   `check:held-unit`, since such a unit shows neither a kept write nor a landed
-  one. The check behind that cycle's refused second start still prints the cell's `check:open` as the
+  one. Where that cycle's second start opens, the check behind it prints `check:held-unit` as the
   reason of its `RESULT`, and its `READING` line states the unit. The member `same` is the equality of the trip record's two images, piece for piece, and tells
   nothing of the bytes the reading read: a reader reads the unit's `whole` first, and a unit whose `whole`
   is `torn` is torn whatever `same` states. Where `whole` is the image the hold requires, `same` tells such
@@ -537,13 +533,15 @@ first two say what the cell's act on the device must cover ahead of the cycle's 
   whatever it holds: the fresh sequence issues no read of the device ahead of the record's write, and the
   step writes the unit, reads it back and holds the read-back to the bytes it wrote (`Fresh::activate` in
   `crates/kestrike/src/failover/fresh.rs`; `ActivationStep` in `activation.rs`). Zeros over unit 8 alone are admitted.
-- **The root area holds no root of an earlier cycle ahead of a cycle of any other state.** The open behind
+- **The root area holds no root of an earlier cycle ahead of a cycle of any state.** The open behind
   the activation probes both root slots and refuses a valid root at or above the tenure's session with
   `StaleSession`, writing nothing (`decide` in `crates/kestrike/src/storage/recovery/root.rs`). Under one
   session an earlier cycle's roots are such roots, so over a head that an earlier cycle formatted the start
   of a cycle that goes past its activation is refused, whether or not unit 8 was given other bytes. Over a
   root area of zeros, bytes 0 to 32,767, the start formats anew and opens cold. A cycle of
-  `activation-write` ends at its hold ahead of that probe and needs unit 8 alone.
+  `activation-write` ends its first start at its hold ahead of that probe. Its second start takes the
+  cache's restart sequence and opens, so it issues the probe: the cycle needs the root area of zeros
+  beside unit 8.
 - **A root slot's write is not the bytes an earlier cycle left, and a suffix block's second image comes
   from what the block records.** A root block carries the format ID, sixteen bytes that a formatting draws
   once from the system's
@@ -1006,7 +1004,9 @@ the one that requires its bytes.
 The case runs the cell's own check and prints:
 
 - one `RESULT` line: the object of the cell's check with its six members, `ok`, `open`, `reason_code`,
-  `format_version`, `first_hit_ms` and `refill_s`, with `format_version` as its decimal text;
+  `format_version`, `first_hit_ms` and `refill_s`, with `format_version` as its decimal text, and with the
+  cell's seventh member `order` beside a passed return alone: a result that the case's own fact fails holds
+  the six;
 - the cell's `CLOCK` line as it stands;
 - under `event` with an instant, where a report stands, one `READING` line that states the report.
 

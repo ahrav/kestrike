@@ -19,7 +19,7 @@ use super::super::cell::device::{
 use super::super::cell::exercise::{
     Exercise, USAGE, composing, entered, in_host_time, last_start, started,
 };
-use super::super::cell::inputs::{Base, Reader};
+use super::super::cell::inputs::{Base, Reader, Workload};
 use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Unlocated, Untenured, clock_us, kernel_node,
 };
@@ -31,14 +31,15 @@ use super::super::cell::units::{Systemd, unit_name};
 use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
-use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
+use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, fills_held, limits};
 use super::reading::{self, Admission, Prebind};
-use super::sizing::{self, Pattern};
+use super::sizing::{self, Pattern, Wide};
 use crate::failover::evidence::Pair;
 use crate::failover::record::Binding;
 use crate::failover::restart::LocalSource;
 use crate::native::Environment;
 use crate::net::serving::Serving;
+use crate::storage::PoolKind;
 use crate::storage::owner_fixture::TestPlatform;
 
 const VERSION_BYTES: usize = 8;
@@ -488,9 +489,11 @@ pub(crate) fn local_records<'r>(
 }
 
 /// The binding a gated tenure demands of the local record: the record's own, its attachment included, where
-/// the record reads and its instance and volume are the locked mappings file's; else the mappings file's
+/// the record decodes and its instance and volume are the locked mappings file's; else the mappings file's
 /// instance and volume, each empty where the file gives none, with an empty attachment, which no record holds.
-/// So the tenure compares a record's attachment with nothing but itself.
+/// So the tenure compares a record's attachment with nothing but itself. The record's binding is taken between
+/// its decode and the read of its refusal marker, so a record whose own marker is retained keeps its binding,
+/// and the tenure's local step refuses it as `Retained`.
 pub(crate) fn local_binding(lock: &crate::bind::OwnerLock) -> Binding {
     let mappings = lock.mappings().ok();
     let volume = (mappings
@@ -502,14 +505,18 @@ pub(crate) fn local_binding(lock: &crate::bind::OwnerLock) -> Binding {
         volume: volume.unwrap_or_default(),
         attachment: String::new(),
     };
-    match LocalSource::local(lock) {
-        Ok(record)
-            if (
-                record.binding().instance.as_str(),
-                record.binding().volume.as_str(),
-            ) == (mapped.instance.as_str(), mapped.volume.as_str()) =>
+    let stored = std::cell::RefCell::new(None);
+    // The read's answer decides nothing here: `live` sees each record that decodes, whatever its marker reads.
+    let _ = LocalSource::local_where(lock, &|record| {
+        *stored.borrow_mut() = Some(record.binding().clone());
+        Ok(())
+    });
+    match stored.into_inner() {
+        Some(binding)
+            if (binding.instance.as_str(), binding.volume.as_str())
+                == (mapped.instance.as_str(), mapped.volume.as_str()) =>
         {
-            record.binding().clone()
+            binding
         }
         _ => mapped,
     }
@@ -523,14 +530,18 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
     }
 }
 
-/// `carried` returns the tenure's pattern once the sizing and the storage carry it: the workload's acts, and beside
-/// `streaming` the stream's refills that `crash` counts.
+/// `carried` returns the tenure's pattern and its workload's PUT width once the sizing and the storage carry both and
+/// the tenure's arena holds the storage's fills: the workload's acts, beside `streaming` the stream's refills that
+/// `crash` counts, and the concurrency that the workload's admitted bytes state. The exercise's shape keeps its own
+/// concurrency, and the sizing reads the width beside it. The tenure places the arena of that shape's pool plan
+/// ([`arena`]), whose receive-write buffers follow no width, so [`fills_held`] refuses here, on the plan, a width
+/// that the tenure's own check would refuse behind its bind.
 pub(crate) fn carried(
     exercise: &Exercise,
     workload_sha256: &str,
     crash: &Given,
     cpus: Option<Cpus>,
-) -> Result<Pattern, String> {
+) -> Result<(Pattern, u32), String> {
     exercise.supported_under(Composition::Cache { named: None })?;
     let workload = commands::admitted_workload(exercise)?;
     if sha256_of(&workload) != workload_sha256 {
@@ -540,6 +551,10 @@ pub(crate) fn carried(
         ));
     }
     let (acts, shape) = exercise.shaped(&workload, cpus)?;
+    let base = &exercise.base;
+    let width = Workload::parse(&workload)
+        .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
+        .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
     if let Some(short) = (shape.classes.iter()).find(|class| class.staged() < VERSION_BYTES) {
         return Err(format!(
             "the sizing: a class of {} bytes; a gated class holds at least {VERSION_BYTES}",
@@ -549,10 +564,23 @@ pub(crate) fn carried(
     let pattern = (crash.refills(&acts))
         .and_then(|refills| counted(&acts).refilling(refills))
         .ok_or("the sizing: the stream's refills pass u64")?;
+    let wide = Wide {
+        shape: &shape,
+        width,
+    };
     let sized =
-        sizing::sized(&shape, pattern, &BOUNDS).map_err(|why| format!("the sizing: {why}"))?;
-    sizing::storage(&shape, pattern, &sized.layout).map_err(|why| format!("the sizing: {why}"))?;
-    Ok(pattern)
+        sizing::sized(&wide, pattern, &BOUNDS).map_err(|why| format!("the sizing: {why}"))?;
+    let storage = sizing::storage(&wide, pattern, &sized.layout)
+        .map_err(|why| format!("the sizing: {why}"))?;
+    let planned = shape.pools().map_err(|why| format!("the arena: {why}"))?;
+    fills_held(planned.pool(PoolKind::ReceiveWrite).count, &storage).map_err(|why| {
+        format!(
+            "{}: a PUT width of {width} (rates.concurrency): {why}; this command launches nothing and \
+             binds no device",
+            Reader::name("WORKLOAD")
+        )
+    })?;
+    Ok((pattern, width))
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -878,7 +906,7 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
 /// record over a shape that does not size, pass as they are: the owner's own sizing refuses that tenure.
 pub(super) fn holding(
     mut arming: Arming,
-    shape: &Shape,
+    shape: &Wide<'_>,
     pattern: Pattern,
     park: Box<dyn FnMut()>,
 ) -> Arming {
@@ -898,11 +926,12 @@ fn tenure(
     exercise: &Exercise,
     (ordinal, lock): (u64, OwnerLock),
     (serial, workload_sha256): (&str, &str),
-    (shape, pattern): (&Shape, Pattern),
+    (shape, (pattern, width)): (&Shape, (Pattern, u32)),
     binder: &dyn Owner,
     records: &Records<'_>,
     armed: hold::Armed,
 ) -> bool {
+    let shape = &Wide { shape, width };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut commands::put);
     let hand = Hand {
@@ -1302,7 +1331,8 @@ fn start_command(var: Var<'_>) -> i32 {
 
 /// `start_under` launches the owner of a cycle whose crash `var` names: the one composition the command and its
 /// cases run, over the caller, the units and the launch each gives. It exits 2 ahead of the launch where
-/// [`Given::read`] refuses a variable and where [`ahead_of_launch`] refuses the crash. The start observes the
+/// [`Given::read`] refuses a variable and where [`ahead_of_launch`] refuses the workload or the crash. The start
+/// observes the
 /// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
 /// through [`instant::crash_words`], so a state of the write path names no crash to it, and a word neither
 /// reader takes ends the start with that reader's line and the writes record's text beside it
@@ -1343,13 +1373,15 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
     )
 }
 
-/// `ahead_of_launch` is the start's own refusal of `crash` ahead of its launch.
+/// `ahead_of_launch` is the start's own refusal of its workload and of `crash` ahead of its launch.
 ///
 /// # Errors
 ///
-/// `ahead_of_launch` returns [`carried`]'s refusal, where the sizing refuses the pattern with the stream's
-/// refills, and [`instants::same_stream`]'s, where the start stands behind an earlier start of its cycle that was
-/// armed with another stream.
+/// `ahead_of_launch` returns [`carried`]'s errors: an exercise the composition does not take, the workload's
+/// admission, a digest that changed behind its first read, the sizing's refusals, among them the pattern with the
+/// stream's refills, a pool plan that does not validate and a PUT width the tenure's arena cannot hold. Behind
+/// them it returns [`instants::same_stream`]'s, as that function states them, among them a start that stands
+/// behind an earlier start of its cycle that was armed with another stream.
 pub(super) fn ahead_of_launch(
     exercise: &Exercise,
     workload_sha256: &str,

@@ -1,5 +1,6 @@
 //! `measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST] [--plan FILE]
-//! [--targets FILE] [--record FILE] [--member NAME=NUMBER]...` reads one samples file of the
+//! [--sustained-bits-per-second N] [--targets FILE] [--record FILE] [--member NAME=NUMBER]...`
+//! reads one samples file of the
 //! host pair into the `MEASURE` lines of its device kind, on standard output, with its notes
 //! on standard error.
 //!
@@ -34,7 +35,26 @@
 //! admission, which `schedule` holds to the file's stamps, and the instant of the engine's
 //! admission, which the tool reads for nothing.
 //!
-//! Behind the notes of a driver's file that it takes, where the header states no debug build,
+//! Each opening and closing line of a driver's phase states what the client counted at that
+//! bound, outside the phase's span: `counters`, six counts of its port, and `handle_counters`,
+//! its own counters by name, with `poll_turns`, the count of turns of the thread that turns
+//! its poll, where the driver has one; and the read-back's two lines stand between the steady
+//! phase and the saturation. `driven` states both forms of a driver's file, the one whose phase lines
+//! state counters and the earlier one that states none, and tells them apart by the load's
+//! opening line. The record holds each phase's two readings of the port's counts with each
+//! count's difference, which is missing where a reading is missing or the later is the lower.
+//! The owner's port is not read in a driven run: an owner reports no counters to a client.
+//! Beside each latency line of a driver's file the tool notes, on standard error, how far the
+//! client's `fetch.get_retries` rose over the steady phase, or that the rise is unknown.
+//!
+//! Beside a driver's file the tool requires `--sustained-bits-per-second`, the client class's
+//! sustained rate, and prints each throughput line as the lesser of the phase's figure and the
+//! cap that `cap` derives from that rate and the workload file; [`caps`] is that rule, the one
+//! statement of it in the tools crate.
+//!
+//! Behind the notes of a driver's file that it takes, where the header states no debug build
+//! and the command's two standard streams were compared, as `measure_raw_pair::behind`
+//! compares them,
 //! the command prints on standard error the reading of `arrivals`, each line opened
 //! `measure-pair: observed: `: for each body size how its steady hits arrived, beside a
 //! request in flight, behind a short gap, idle or first, and how long its steady fills were
@@ -62,9 +82,15 @@
 //! With `--record FILE` the command creates one JSON object of the run's counts at `FILE`, which
 //! no line reads, and refuses an entry that stands there; `record` states its members, the
 //! SHA-256 of the samples file's bytes among them. The command's two functions that publish the
-//! record name constants and two calls of the crate `libc` by their paths, for the open of the
-//! record's directory, for the open of a file with no name in it and for the link of that
-//! file at the record's name there: they place the record's bytes and compute none of them.
+//! record name constants, two types and two calls of the crate `libc` by their paths. The
+//! constants are
+//! the flags of the open of the record's directory, which the tools crate's `open_followed`
+//! makes, and of the open of a file with no name in it, the system's bound for a path, its
+//! error numbers for a missing entry and for a name too long, the flags of the two calls and
+//! `AT_FDCWD`, which stands for the working directory in the link's first path; the types are
+//! the system's `int`, for that bound, and its `stat`, for the look;
+//! the calls are the look at the record's name behind the link and the
+//! link of the file at that name. They place the record's bytes and compute none of them.
 //!
 //! The tool runs on Linux, where the hit gate's module is built.
 
@@ -72,6 +98,7 @@ pub const NAME: &str = "measure-pair";
 
 #[cfg(target_os = "linux")]
 mod arrivals;
+mod cap;
 #[cfg(target_os = "linux")]
 mod command;
 #[cfg(target_os = "linux")]
@@ -92,6 +119,7 @@ mod schedule;
 #[cfg(target_os = "linux")]
 mod tape;
 
+pub use cap::{Caps, caps};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use command::entered;
 #[cfg(target_os = "linux")]

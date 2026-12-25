@@ -58,6 +58,7 @@ fn a_rerun_is_coded_by_its_kind_for_every_kind_of_the_exit_s_table() {
     for kind in RERUNS {
         let code = match kind {
             Rerun::ControllerEvent => "Exit::Rerun ControllerEvent",
+            Rerun::Metadata => "Exit::Rerun Metadata",
             Rerun::PortClosed => "Exit::Rerun PortClosed",
             Rerun::RecordedHolder => "Exit::Rerun RecordedHolder",
             Rerun::Poisoned => "Exit::Rerun Poisoned",

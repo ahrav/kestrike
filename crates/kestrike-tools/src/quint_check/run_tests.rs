@@ -33,9 +33,11 @@ fn the_shard_deadline_outlasts_each_declared_case() {
         )
         .unwrap();
     let cases = crate::quint_check::DISPATCH.cases(&source).unwrap();
+    let recorded = crate::quint_check::names_tests::rows("names").len();
+    let added = crate::quint_check::names_tests::ADDED.len();
     let born = crate::quint_check::names_tests::born();
     let born: usize = born.iter().map(|family| family.cases).sum();
-    assert_eq!(cases.len(), 2723 + born);
+    assert_eq!(cases.len(), recorded + added + born);
     for case in &cases {
         let fields = case.fields();
         let limit = deadline(fields.deadline.as_ref(), CASE_SECONDS).unwrap();
@@ -729,6 +731,46 @@ fn a_name_in_the_case_s_directory_is_one_plain_file_name() {
     for name in ["", ".", "..", "/etc", "a/b", "a/", "../x", "a\0b"] {
         assert!(plain(name).is_err(), "{name}");
     }
+}
+
+/// A search path splits at each colon and quotes none, so `bin` under such a directory cannot be
+/// one entry of the case's `PATH`: the refusal names the directory and makes nothing in it, for a
+/// session replay and for a replay of another family. The colon stands in a directory above the
+/// case's, as an output directory gives it, and in the directory's own name, as a case's name
+/// gives it. The check reads the path's bytes: the third directory holds its colon two above the
+/// case's, beside a byte outside UTF-8, as an output path can. The colon of the directory's path
+/// alone is refused: the sibling's path holds a byte outside UTF-8 and no colon, and its `bin`,
+/// with the shim in it, opens the returned `PATH` ahead of the inherited value. The sibling's
+/// selected binary holds a colon in its path, which the shim names and no search path holds.
+#[test]
+fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bin() {
+    let scratch = Scratch::new("quint-replay");
+    let environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
+    for below in [
+        OsStr::new("output:held/case"),
+        OsStr::new("case:held"),
+        OsStr::from_bytes(b"above:\xffheld/output/case"),
+    ] {
+        let directory = scratch.0.join(below);
+        fs::create_dir_all(&directory).unwrap();
+        let sentence = format!(
+            "{}: holds a colon, so its bin cannot be one entry of the case's PATH",
+            directory.display()
+        );
+        for session in [false, true] {
+            let refused =
+                replay_environment(OsStr::new("/opt/quint"), session, &directory, &environ);
+            assert_eq!(refused.as_ref(), Err(&sentence), "session: {session}");
+            assert_eq!(fs::read_dir(&directory).unwrap().count(), 0, "{below:?}");
+        }
+    }
+    let sibling = scratch.0.join(OsStr::from_bytes(b"plain\xffheld"));
+    fs::create_dir(&sibling).unwrap();
+    let taken = replay_environment(OsStr::new("/opt/quint:held"), false, &sibling, &environ);
+    let mut path = sibling.join("bin").into_os_string();
+    path.push(":/usr/bin:/bin");
+    assert_eq!(taken, Ok(vec![("PATH".into(), path)]));
+    assert!(sibling.join("bin/quint").is_file());
 }
 
 #[test]

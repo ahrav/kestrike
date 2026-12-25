@@ -55,6 +55,12 @@ fn a_refused_read_is_a_value_error_and_a_failed_call_an_os_error_each_naming_the
         shown(&failed),
         "OSError: logs/run.txt: [Errno 5] Input/output error"
     );
+    let no_room = "8192 more bytes do not fit in memory";
+    let unheld = Fault::unread(path, &Unread::NoRoom(no_room.into()));
+    assert_eq!(
+        shown(&unheld),
+        "OSError: logs/run.txt: 8192 more bytes do not fit in memory"
+    );
 }
 
 #[test]

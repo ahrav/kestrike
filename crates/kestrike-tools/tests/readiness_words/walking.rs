@@ -61,7 +61,7 @@ pub(super) fn tables(directory: &Path) -> (Vec<Table>, Vec<String>) {
             failures.push(format!("{label}: no regular *.json file"));
             continue;
         }
-        match read_table(&path, &label) {
+        match read_table(directory, Path::new(&name), &label) {
             Ok(table) => read.push(table),
             Err(refused) => failures.extend(refused),
         }

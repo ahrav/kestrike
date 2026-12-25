@@ -5,8 +5,9 @@ use crate::storage::store_tests::record;
 
 /// Every kind of rerun, kept by hand: a new kind enters the list by its author's hand. The case below and the
 /// gated owner's case of a rerun's code walk it.
-pub(crate) const RERUNS: [Rerun; 11] = [
+pub(crate) const RERUNS: [Rerun; 12] = [
     Rerun::ControllerEvent,
+    Rerun::Metadata,
     Rerun::PortClosed,
     Rerun::RecordedHolder,
     Rerun::Poisoned,
