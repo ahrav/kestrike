@@ -3719,11 +3719,12 @@ fn control_a_successor_s_unnamed_wait_whose_fencer_holds_a_device_ends_fault_and
 }
 
 #[test]
-fn a_successor_that_enrolls_ahead_of_its_attachment_is_named_behind_it_and_takes_its_shard_over() {
+fn a_successor_whose_wait_runs_ahead_of_its_attachment_enrolls_behind_it_and_takes_its_shard_over()
+{
     let [(first, _), (second, _)] = hosts::RING;
     let ahead = owners::Ahead::run(first as usize - 1);
     let report = run(&Config::held_ring(1));
-    let enrolled = owners::Ahead::enrolled();
+    let (enrolled, withheld) = (owners::Ahead::enrolled(), owners::Ahead::withheld());
     drop(ahead);
     let report = report.expect("a run inside the limits");
     assert_eq!(
@@ -3737,11 +3738,17 @@ fn a_successor_that_enrolls_ahead_of_its_attachment_is_named_behind_it_and_takes
         .find(|designation| designation.shard == first)
         .expect("the shard's successor");
     let successor = named.host;
-    let enrolled = (enrolled.iter())
+    let stepped = (withheld.iter())
         .find(|(_, host)| *host == successor)
         .map(|(round, _)| *round);
-    let enrolled =
-        enrolled.expect("the successor's pair committed while the double listed no attachment");
+    let stepped =
+        stepped.expect("a view period of the successor while the double listed no attachment");
+    let own: Vec<_> = (enrolled.iter())
+        .filter(|(_, host, _)| *host == successor)
+        .collect();
+    let [&(enrolled, _, true)] = own[..] else {
+        panic!("host {successor} enrolls once, behind its listed attachment: {own:?}");
+    };
     let attach = |outcome: &&reconcile::Stepped| {
         outcome.verdict == StepVerdict::Advance
             && matches!(outcome.step, Step::Attach { shard, host, .. }
@@ -3750,9 +3757,9 @@ fn a_successor_that_enrolls_ahead_of_its_attachment_is_named_behind_it_and_takes
     let requested = report.recon.outcomes.iter().find(attach);
     let requested = requested.expect("the successor's attach request").round;
     assert!(
-        enrolled < requested && requested < named.round,
-        "host {successor} enrolls in round {enrolled}, its attach is requested in round {requested} and it is \
-         named in round {}",
+        stepped < requested && requested <= enrolled && enrolled < named.round,
+        "host {successor} waits from round {stepped}, its attach is requested in round {requested}, it enrolls \
+         in round {enrolled} and it is named in round {}",
         named.round
     );
     let moved = |shard: u32| {
@@ -3770,20 +3777,25 @@ fn a_successor_that_enrolls_ahead_of_its_attachment_is_named_behind_it_and_takes
 }
 
 #[test]
-fn control_a_successor_named_ahead_of_its_attachment_gets_no_attach_request_and_takes_nothing_over()
-{
-    use crate::failover::zone_loop::plan::ENROLLED_READS_ATTACHED;
+fn control_a_successor_that_enrolls_with_no_device_reading_is_named_with_no_attachment_and_takes_nothing_over()
+ {
     let [(first, h0), _] = hosts::RING;
-    let ahead = owners::Ahead::run(first as usize - 1);
-    ENROLLED_READS_ATTACHED.set(true);
+    let ahead = owners::Ahead::unread(first as usize - 1);
     let report = run(&Config::held_ring(1));
-    ENROLLED_READS_ATTACHED.set(false);
+    let enrolled = owners::Ahead::enrolled();
     drop(ahead);
     let report = report.expect("a run inside the limits");
     let named = (report.recon.designations.iter())
         .find(|designation| designation.shard == first)
         .expect("the shard's successor");
     let successor = named.host;
+    let own = enrolled.iter().find(|(_, host, _)| *host == successor);
+    let Some(&(round, _, false)) = own else {
+        panic!(
+            "host {successor}'s pair commits while the double lists no attachment: {enrolled:?}"
+        );
+    };
+    assert!(round < named.round, "{round} {}", named.round);
     let requested = report.recon.outcomes.iter().any(|outcome| {
         matches!(outcome.step, Step::Attach { shard, host, .. }
             if shard.get() == first && host.get() == successor)
@@ -3814,6 +3826,37 @@ fn control_a_successor_named_ahead_of_its_attachment_gets_no_attach_request_and_
         report.alarms(),
         Verdict::Fail(alarms::ALARM_SET, extra.to_owned())
     );
+}
+
+#[test]
+fn a_standby_whose_host_returns_writes_its_shard_record_back_in_its_first_view_period_and_in_no_other()
+ {
+    let config = Config::restart(1, restarting::Cell::Outage);
+    let report = run(&config).expect("a run inside the limits");
+    assert_eq!(
+        report.credit(),
+        Verdict::Pass,
+        "{}",
+        report.lines().join("\n")
+    );
+    let mut started = 0;
+    for shard in &report.shards {
+        for (at, &counts) in shard.waits.iter().enumerate() {
+            let bound = match shard.starts.contains(&at) {
+                true => (3, 1),
+                false => (2, 0),
+            };
+            let name = shard.placement.shard.get();
+            assert!(
+                counts.0 <= bound.0 && counts.1 == bound.1,
+                "shard {name} period {at}: {counts:?}"
+            );
+        }
+        started += shard.starts.len();
+        let counted = oracles::Waits::of(&shard.waits);
+        assert_eq!(counted.writes, shard.starts.len() as u64);
+    }
+    assert!(started > 0, "no standby's host returned in the run");
 }
 
 #[test]

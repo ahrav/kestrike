@@ -2771,7 +2771,7 @@
    "count": {"    fn assess(": 1}},
   {"case": "the_committed_standby_capacity_guide_routes_a_shard_past_the_target_by_its_state_ahead_of_its_blocker",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
-   "region": [{"after": "    fn assess("}, {"before": "need_of("}],
+   "region": [{"after": "    fn assess("}, {"before": "self.need(records)"}],
    "count": {"ShardState::": 9, "ShardState::Initial": 1, "ShardState::LossUnconfirmed": 1, "ShardState::ReplacementExhausted": 1, "ShardState::ReplacementHeld": 2, "ShardState::Replacing": 2, "ShardState::RetirementRequested": 1, "ShardState::VolumeImpaired": 1}},
   {"case": "the_committed_standby_capacity_guide_routes_a_shard_past_the_target_by_its_state_ahead_of_its_blocker",
    "document": "crates/kestrike/src/failover/report/status/build.rs",

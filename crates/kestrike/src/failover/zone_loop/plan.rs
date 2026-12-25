@@ -675,7 +675,6 @@ thread_local! {
     pub(crate) static LOST_PROBERS_COUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When true, QUORUM-PREMISE reads a retired host read `Lost` as silent while [`HostView::down`] is false.
     pub(crate) static RUNNING_RETIRED_SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    pub(crate) static ENROLLED_READS_ATTACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A held entry with a device in it. A held restart's diagnostic entry ([`VolumeEntry::held_restart`]) is none: its
@@ -1179,17 +1178,6 @@ impl<'a> Zone<'a> {
         self.shows(records, instance)
     }
 
-    fn attached(&self, records: &ShardRecords, host: Host) -> Option<bool> {
-        #[cfg(test)]
-        if ENROLLED_READS_ATTACHED.get() {
-            return Some(true);
-        }
-        let volume = &records.active;
-        let bound = (volume.live(host)).and_then(|seq| volume.event(seq)?.instance);
-        let listed = || Some(self.view.directory.host(host)?.instance);
-        self.shows(records, bound.or_else(listed)?)
-    }
-
     fn records_next(&self, records: &ShardRecords, host: Host) -> bool {
         let Some(row) = self.view.directory.host(host) else {
             return true;
@@ -1675,19 +1663,14 @@ impl<'a> Zone<'a> {
             return done(ShardState::Initial, None);
         }
         let host_side = self.host_side(records, owner);
-        let need = match need_of(records, |host| self.lost(host)) {
-            Some(need) => need,
-            None if self.displaced(records).is_some() => Need::Standby,
-            None if self.silent(records).is_some() => Need::Standby,
-            None => {
-                return match protected {
-                    true => done(
-                        ShardState::Protected,
-                        self.protected_blocker(records, host_side),
-                    ),
-                    false => done(ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed)),
-                };
-            }
+        let Some(need) = self.need(records) else {
+            return match protected {
+                true => done(
+                    ShardState::Protected,
+                    self.protected_blocker(records, host_side),
+                ),
+                false => done(ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed)),
+            };
         };
         if need == Need::Standby && self.verdict(record.owner) != HostEvidence::Live {
             return done(ShardState::OwnerUnknown, Some(Blocker::OwnerNotReady));
@@ -1790,26 +1773,13 @@ impl<'a> Zone<'a> {
         }
         if let Some(slot) = slot.filter(|slot| slot.target == target && !failed(slot.host)) {
             let host = slot.host;
-            let designate = Step::Designate {
-                shard,
-                host,
-                target,
-            };
-            let attach = Step::Attach {
-                shard,
-                host,
-                target,
-            };
             let (phase, blocker, step) = if volume.enrolled(host).is_some() {
-                match self.attached(records, host) {
-                    None => (
-                        EnrollPhase::Recorded,
-                        Some(Blocker::ControlPlaneUnavailable),
-                        None,
-                    ),
-                    Some(true) => (EnrollPhase::Enrolled, None, Some(designate)),
-                    Some(false) => (EnrollPhase::Recorded, None, Some(attach)),
-                }
+                let step = Step::Designate {
+                    shard,
+                    host,
+                    target,
+                };
+                (EnrollPhase::Enrolled, None, Some(step))
             } else if let Some(bound) =
                 Closed::reserving(volume, record.owner, host, self.bounds.bounds())
             {
@@ -1823,7 +1793,14 @@ impl<'a> Zone<'a> {
                         None,
                     ),
                     Some(true) => (EnrollPhase::Attached, None, None),
-                    Some(false) => (EnrollPhase::Recorded, None, Some(attach)),
+                    Some(false) => {
+                        let step = Step::Attach {
+                            shard,
+                            host,
+                            target,
+                        };
+                        (EnrollPhase::Recorded, None, Some(step))
+                    }
                 }
             } else if self.listed(records, host).is_none() {
                 let blocker = Some(Blocker::ControlPlaneUnavailable);
@@ -2076,11 +2053,15 @@ impl<'a> Zone<'a> {
         seq.is_some_and(|seq| self.stuck.contains(&(volume.volume, seq)))
     }
 
+    fn need(&self, records: &ShardRecords) -> Option<Need> {
+        let replaced = || self.displaced(records).is_some() || self.silent(records).is_some();
+        need_of(records, |host| self.lost(host)).or_else(|| replaced().then_some(Need::Standby))
+    }
+
     /// The capacity end: the host whose live attach the plan ends to free a place on a full volume, `None` when it
     /// ends none. The end applies to a shard with a need whose `plan` reads `Closed` under `AttachClosed` or
     /// `NoCandidate` under `Headroom`, on a reservable volume of known health that holds `MAX_ATTACHED` live
     /// attaches, in a tick that plans no other end for the shard (`ends`) under no hold that withholds it (`held`).
-    /// `need_of` treats the shard's silent standby (`Zone::silent`) as lost.
     /// The plan judges a copy of the records with the chosen attach ended.
     ///
     /// The end serves a new attach alone: it is planned only when the current entry host, or with no current entry
@@ -2126,9 +2107,7 @@ impl<'a> Zone<'a> {
         let (seq, host) = (volume.live_attaches()).find(|&(_, host)| {
             reclaimable(record, host) && end_ready(volume, host).is_some() && !waits(host)
         })?;
-        let lost = |host| self.lost(host) || self.silent(records) == Some(host);
-        let reported = need_of(records, lost);
-        let need = reported.or_else(|| self.displaced(records).map(|_| Need::Standby))?;
+        let need = self.need(records)?;
         let mut freed = records.clone();
         let entry = freed
             .active

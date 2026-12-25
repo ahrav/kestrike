@@ -383,6 +383,7 @@ where
         now: || round * ROUND_US,
         window_us: ROUND_US,
         persist: |_| Err(AdmissionError::AttemptConsumed),
+        attached: &mut || false,
     };
     let (begun, kept) = keeping(cell, || {
         host::incarnation::begin(
@@ -616,6 +617,7 @@ where
     // The link of this period: the wait publishes to its cell, and a standby's branch takes the period's
     // witness from its inbox, as an owner process takes its host agent's nominations.
     let link = host::Link::default();
+    let boots = !cell.started(of.host);
     let mut recovery = cell.marked(of.host);
     let recorded = {
         let store = store.0.borrow();
@@ -623,9 +625,10 @@ where
             .and_then(|item| VolumeRecord::decode(&item.value).ok())
             .and_then(|record| record.enrolled(of.host))
     };
-    if let Some(recorded) = recorded {
-        recovery.confirm(recorded);
+    if let Some(recorded) = recorded.filter(|_| boots) {
+        recovery.settle(recorded, crate::failover::report::Barrier::Settled);
     }
+    let mut attached = || sees(cell, of.host);
     let standby = crate::failover::reconcile::StandbyGate::qualified();
     let (stood, kept) = {
         if let Some((witness, _)) = witness {
@@ -644,6 +647,7 @@ where
             // The fleet's detector window is one round.
             window_us: ROUND_US,
             persist,
+            attached: &mut attached,
         };
         let _planted = host::incarnation::Early::set(early);
         keeping(cell, || {
@@ -1543,7 +1547,9 @@ pub(super) struct Ahead {
     /// At each wait tick, `unattached` records live hosts whose bound instance is missing from the zone double's
     /// attachment list for the cell's volume.
     unattached: Vec<Host>,
-    enrolled: Vec<(u64, u64)>,
+    enrolled: Vec<(u64, u64, bool)>,
+    withheld: Vec<(u64, u64)>,
+    unread: bool,
 }
 
 pub(super) struct AheadRun;
@@ -1558,9 +1564,21 @@ impl Ahead {
         AheadRun
     }
 
-    pub(super) fn enrolled() -> Vec<(u64, u64)> {
+    pub(super) fn unread(cell: usize) -> AheadRun {
+        let run = Self::run(cell);
+        AHEAD.with(|ahead| ahead.borrow_mut().as_mut().expect("the run").unread = true);
+        run
+    }
+
+    pub(super) fn enrolled() -> Vec<(u64, u64, bool)> {
         AHEAD
             .with(|run| run.borrow().as_ref().map(|ahead| ahead.enrolled.clone()))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn withheld() -> Vec<(u64, u64)> {
+        AHEAD
+            .with(|run| run.borrow().as_ref().map(|ahead| ahead.withheld.clone()))
             .unwrap_or_default()
     }
 }
@@ -1578,6 +1596,11 @@ fn unattached(cell: &Cell, host: Host) -> bool {
         run.as_ref()
             .is_some_and(|ahead| ahead.cell == at && ahead.unattached.contains(&host))
     })
+}
+
+fn sees(cell: &Cell, host: Host) -> bool {
+    let unread = AHEAD.with(|run| run.borrow().as_ref().is_some_and(|ahead| ahead.unread));
+    unread || !unattached(cell, host)
 }
 
 impl Fleet<'_> {
@@ -1703,6 +1726,12 @@ impl Fleet<'_> {
             let refused = |_| Err(AdmissionError::AttemptConsumed);
             let early = self.config.planted_at(super::Plant::WaitDevice, at);
             self.planted |= early;
+            let owes = {
+                use crate::failover::report::Barrier;
+                let enrolled = self.volume_read(at).1.enrolled(of.host);
+                let stage = enrolled.map(|pair| cell.marked(of.host).barrier(pair));
+                cell.started(of.host) && matches!(stage, Some(Barrier::Unread | Barrier::Owed(_)))
+            };
             let exit = WAITS.with(|grounds| {
                 let stood = stand_by(
                     (cell, of, pair),
@@ -1723,6 +1752,9 @@ impl Fleet<'_> {
             let cell = &mut self.cells[at];
             cell.excuse(&counts);
             cell.waits.push((reads, writes));
+            if owes {
+                cell.starts.push(cell.waits.len() - 1);
+            }
             cell.note_wait_exit(Wait::Idle, &exit);
             if exit != Exit::Stopped {
                 let round = self.round - self.host_start;
@@ -1798,25 +1830,21 @@ impl Fleet<'_> {
                 .filter(|&host| volume.enrolled(host).is_none())
                 .filter_map(attached);
             let unenrolled: Vec<_> = unenrolled.collect();
-            let rows = (self.zones.iter())
-                .find(|double| double.zone == placement.zone)
-                .and_then(|double| {
-                    double
-                        .volumes
-                        .iter()
-                        .find(|row| row.volume == placement.volume)
-                })
-                .map(|row| row.attachments.clone());
-            let shown = |host: Host| {
-                let bound = volume
-                    .live(host)
-                    .and_then(|seq| volume.event(seq)?.instance);
-                (bound.zip(rows.as_ref()))
-                    .is_some_and(|(bound, rows)| rows.iter().any(|id| id == bound.as_str()))
-            };
             let ahead = AHEAD.with(|run| {
                 let mut run = run.borrow_mut();
                 let ahead = run.as_mut().filter(|ahead| ahead.cell == at)?;
+                let double = (self.zones.iter()).find(|double| double.zone == placement.zone);
+                let rows = double.and_then(|double| {
+                    let listed = (double.volumes.iter()).find(|row| row.volume == placement.volume);
+                    listed.map(|row| &row.attachments)
+                });
+                let shown = |host: Host| {
+                    let bound = volume
+                        .live(host)
+                        .and_then(|seq| volume.event(seq)?.instance);
+                    (bound.zip(rows))
+                        .is_some_and(|(bound, rows)| rows.iter().any(|id| id == bound.as_str()))
+                };
                 ahead.unattached = volume.live_hosts().filter(|&host| !shown(host)).collect();
                 Some(ahead.unattached.clone())
             });
@@ -1968,18 +1996,25 @@ impl Fleet<'_> {
             // that record carries, after an acknowledged write or one whose unknown reply committed, the cell keeps
             // it; an uncommitted write leaves the host unenrolled for a later period.
             let pair = self.volume_now(at).enrolled(of.host);
+            let round = self.round - self.host_start;
+            let stepped = |ahead: &&mut Ahead| ahead.cell == at;
+            let asked = !enrolled && persisted.is_none();
             if let (Some(local), Some(pair)) = (persisted, pair)
                 && local.pair() == pair
             {
                 self.cells[at].enrolled(member, pair, Stored(Ok(local)));
-                let round = self.round - self.host_start;
                 AHEAD.with(|run| {
-                    let mut run = run.borrow_mut();
-                    let unlisted = |ahead: &&mut Ahead| {
-                        ahead.cell == at && ahead.unattached.contains(&of.host)
-                    };
-                    if let Some(ahead) = run.as_mut().filter(unlisted) {
-                        ahead.enrolled.push((round, of.host.get()));
+                    if let Some(ahead) = run.borrow_mut().as_mut().filter(stepped) {
+                        let listed = !ahead.unattached.contains(&of.host);
+                        ahead.enrolled.push((round, of.host.get(), listed));
+                    }
+                });
+            } else if asked {
+                AHEAD.with(|run| {
+                    if let Some(ahead) = run.borrow_mut().as_mut().filter(stepped)
+                        && ahead.unattached.contains(&of.host)
+                    {
+                        ahead.withheld.push((round, of.host.get()));
                     }
                 });
             }

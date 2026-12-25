@@ -93,7 +93,7 @@ pub enum EnrollPhase {
     Recorded,
     /// The listing shows the attachment; the host has not enrolled its pair.
     Attached,
-    /// The volume record enrolls the host's pair and the listing shows its attachment; the shard record does not name it standby.
+    /// The volume record enrolls the host's pair; the shard record does not name it standby.
     Enrolled,
 }
 

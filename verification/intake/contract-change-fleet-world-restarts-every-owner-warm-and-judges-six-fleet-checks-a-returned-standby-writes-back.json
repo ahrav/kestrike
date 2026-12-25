@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-fleet-world-restarts-every-owner-warm-and-judges-six-fleet-checks-a-returned-standby-writes-back",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of fleet-world-restarts-every-owner-warm-and-judges-six-fleet-checks. It read: \"to make at most two record reads and no write on any record, each period judged on its own counts and not on a total over the interval,\" It reads: \"to make at most two record reads and no write on any record, each period judged on its own counts and not on a total over the interval, and the first view period of a standby whose host went down and returned judged less the one read and the one write of its shard write-back,\"  A process that starts to wait over its enrolled pair writes the shard record back once (START-WRITES-BACK in the record zone-loop-volume-replacement-actuation). The fleet makes that write where a standby's host went down and returned, and the untouched-shard rule judges that view period less the one read and the one write (Cell::judged_waits). The case a_standby_whose_host_returns_writes_its_shard_record_back_in_its_first_view_period_and_in_no_other reads the counts of each view period of a restart run: three reads and one write in the period of a start, two reads and no write in every other, and one write for each start.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-world-restarts-every-owner-warm-and-judges-six-fleet-checks"
+  }
+}

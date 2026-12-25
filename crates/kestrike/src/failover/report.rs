@@ -157,7 +157,7 @@ pub use headroom::{
     recovering,
 };
 pub use observed::{Observed, read_defects};
-pub use recovery::{FellBack, RecoveryRefusal, RecoveryStatus};
+pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
 /// The body version this module encodes and the only one its reader accepts.
 pub const SCHEMA: u16 = 6;
