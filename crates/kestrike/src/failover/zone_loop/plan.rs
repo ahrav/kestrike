@@ -755,7 +755,8 @@ pub(crate) fn nominated(
 }
 
 fn reported(bounds: &ZoneBounds, view: &HostView, record: &ShardRecord, elapsed_us: u64) -> bool {
-    let bound_us = bounds.silent_us().saturating_sub(view.held_us);
+    let bound_us = bounds.silent_us();
+    let elapsed_us = elapsed_us.saturating_add(view.held_us);
     let report = view.report.as_ref();
     let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
     entries.any(|entry| nominates(entry, record, bound_us, elapsed_us))
@@ -2143,11 +2144,13 @@ impl<'a> Zone<'a> {
         };
         let live = self.verdict(standby) == HostEvidence::Live;
         let deposes = live && self.nominated(record, standby);
-        let runs = deposes || volume.live(owner).is_none();
+        if !deposes && volume.live(owner).is_some() {
+            return Vec::new();
+        }
         let others: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         let others = others
             .into_iter()
-            .filter(|&host| runs && host != owner && host != standby);
+            .filter(|&host| host != owner && host != standby);
         let hosts: Vec<Host> = core::iter::once(owner).chain(others).collect();
         hosts
             .into_iter()
@@ -3387,7 +3390,8 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 }
                 let shard = records.record.shard;
                 let fenced = zone.fences(records, &ends);
-                zone.sightings(records, &fenced);
+                let planned: &[Step] = if holds.warm_up { &[] } else { &fenced };
+                zone.sightings(records, planned);
                 let end = |host: Host, fenced: bool| Step::End {
                     shard,
                     host,
@@ -3424,6 +3428,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     }
     if holds.warm_up {
         return Plan {
+            relisted: zone.relisted,
             awaited: zone.awaited,
             ..idle(holds, shards, inflight)
         };

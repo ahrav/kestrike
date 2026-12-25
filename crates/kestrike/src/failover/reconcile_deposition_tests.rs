@@ -2555,6 +2555,24 @@ fn a_mark_that_would_take_the_row_of_another_owed_mark_commits_nothing_in_any_or
 }
 
 #[test]
+fn a_mark_behind_a_standby_whose_attach_ended_after_the_deposition_writes_nothing() {
+    let (store, mut steps, behind) = ended();
+    rewrite_volume(&store, |volume| {
+        let standby = volume
+            .events
+            .iter_mut()
+            .find(|event| event.host == c_host());
+        standby.unwrap().kind = EventKind::Ended;
+    });
+    let before = volume_now(&store);
+    assert!(before.records_pair_of(c_host()) && before.enrolled(c_host()).is_none());
+    let shown = shown();
+    let wrote = mark(&mut steps, &behind, [(15, &shown), (20, &shown)], SETTLE);
+    assert_eq!(wrote, Err(ReconcileError::Stale));
+    assert_eq!(volume_now(&store), before);
+}
+
+#[test]
 fn a_mark_waits_for_the_detach_that_frees_its_own_host_s_gone_entry_where_another_mark_needs_the_free_row()
  {
     use EventKind::{Attach, Ended, Gone};

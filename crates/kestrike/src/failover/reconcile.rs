@@ -2199,6 +2199,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if held.deposed(host) == Some((seq, instance)) {
             return Ok(());
         }
+        if held.enrolled(witness.standby).is_none() {
+            return Err(ReconcileError::Stale);
+        }
         let (latest, entry) = held.latest(host).ok_or(ReconcileError::Conflict)?;
         let current = latest == seq && entry.kind == EventKind::Ended;
         let paired = held.pinned(host, seq).is_some();

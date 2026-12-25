@@ -479,3 +479,24 @@ fn a_first_record_binds_an_unbound_owner_beside_a_terminated_unbound_enrolled_ho
     assert_eq!(detaches(&cell), []);
     cell.clean();
 }
+
+#[test]
+fn a_first_record_waits_unlisted_while_the_survey_s_volume_listing_comes_late() {
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.world.faults.late.1 = true;
+    let before = cell.volume(1);
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        let (_, outcomes) = cell.tick();
+        seen.extend(records_of(&outcomes, 1));
+    }
+    let waits = |verdict: &Verdict| *verdict == Verdict::Wait(Reason::Unlisted);
+    assert!(!seen.is_empty() && seen.iter().all(waits), "{seen:?}");
+    assert_eq!(cell.volume(1), before);
+    cell.fixture.world.faults.late.1 = false;
+    let recorded = (0..40).any(|_| {
+        let (_, outcomes) = cell.tick();
+        records_of(&outcomes, 1).contains(&Verdict::Advance)
+    });
+    assert!(recorded, "no record behind a listing that comes in time");
+}

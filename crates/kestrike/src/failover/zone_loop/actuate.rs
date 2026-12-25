@@ -494,6 +494,10 @@ fn lane(step: &Step) -> Option<(Shard, Host)> {
     }
 }
 
+fn relisted(view: &ZoneView, shard: Shard, host: Host) -> bool {
+    records(view, shard).is_some_and(|held| held.active.deposed(host).is_some())
+}
+
 fn ends(ran: &Step, awaited: &Step) -> bool {
     let end = |step: &Step| matches!(step, Step::End { .. });
     end(ran) && end(awaited) && lane(ran) == lane(awaited)
@@ -1030,7 +1034,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let holds = matches!(step, Step::Replace { .. })
                 && records(view, shard).is_some_and(|held| self.hold_due(held));
             let behind = |(&(of, host), &first): (&(Shard, Host), &usize)| {
-                let own = lane(&step).is_none_or(|(_, own)| own == host);
+                let own = lane(&step).is_some_and(|(_, own)| own == host);
                 of == shard && own && first < at
             };
             let stops = stopped.get(&shard).is_some_and(|&first| first < at);
@@ -1061,6 +1065,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             let verdict = match step {
                 Step::Replace { .. } => self.stage_bound(&tick, shard, verdict),
+                Step::Detach { host, .. } if relisted(view, shard, host) => match verdict {
+                    Verdict::Alarm(_) => verdict,
+                    Verdict::Advance | Verdict::Wait(_) => Verdict::Alarm(Reason::Fence),
+                },
                 _ => verdict,
             };
             self.count(step, verdict, reply, reclaim);
@@ -2021,7 +2029,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Alarm(Reason::Era), false);
         }
         let volume = records.record.active;
-        let Some(listed) = listing(view, volume) else {
+        let Some(listed) = self.newest(tick, volume) else {
             return (Verdict::Wait(Reason::Unlisted), false);
         };
         if listed.iter().any(|id| id == entry.instance.as_str()) {
