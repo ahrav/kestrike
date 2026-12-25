@@ -1203,15 +1203,56 @@ impl Mappings {
     ///
     /// # Errors
     ///
-    /// If [`check_record_name`] rejects the name, `write_kept` returns `InvalidInput`. An entry at the staging name
-    /// causes `write_kept` to return `AlreadyExists` for that name.
+    /// If [`check_record_name`] rejects the name, `write_kept` returns `InvalidInput`.
     /// Beside the errors of its steps, the write refuses with an error that carries [`Unconfirmed::Staging`]
     /// where the staging name links another file ahead of the rename, and one that carries
     /// [`Unconfirmed::Installed`] where the record's name links another file behind it. The second refusal follows
     /// the rename. After the rename succeeds, `write_kept` checks the record's name once. A confirmation error
     /// takes precedence even if the subsequent directory sync also fails.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
-        Self::kept(path, bytes, false, None)
+        let (parent, name) = HeldDirectory::split(path)?;
+        check_record_name(name)?;
+        let directory = HeldDirectory::open(parent)?;
+        Self::cleared(&directory, name, parent)?;
+        Self::kept_in(directory, name, bytes, false, None)
+    }
+
+    fn cleared(directory: &HeldDirectory, name: &OsStr, shown: &Path) -> io::Result<()> {
+        let mut staging = name.to_owned();
+        staging.push(STAGING_SUFFIX);
+        match directory.link_metadata(&staging) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(()),
+            _ => {}
+        }
+        let unproved = Family {
+            names: &|_| true,
+            bound: u64::MAX,
+            whole: &|_, _| Ok(false),
+        };
+        let users = filesystem_user()
+            .and_then(|user| Ok((user, super::lock::overflow_uid()?)))
+            .map_err(Keeping::Unexamined);
+        let judged = users.and_then(|users| {
+            removed_staging(directory, (&staging, name.as_bytes()), users, &unproved)
+                .map(|_| users.0)
+        });
+        let shown = shown.display();
+        match judged {
+            Ok(user) => {
+                let proof = Proof(user, 0);
+                let line = format!("removed the staging entry {staging:?} in {shown}: {proof}\n");
+                let _ = io::stderr().write_all(line.as_bytes());
+                Ok(())
+            }
+            Err(Keeping::Unopened(absent)) if absent.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(cause) => Err(Precondition::error(
+                format!(
+                    "the staging name {staging:?} in {shown} holds an entry this write did not make: {cause}; \
+                     the write leaves that entry and the record as they stand"
+                ),
+                io::Error::from_raw_os_error(libc::EEXIST),
+            )),
+        }
     }
 
     /// `write_private` runs the steps of [`write_kept`](Self::write_kept) and, ahead of the write, sets the

@@ -2079,7 +2079,12 @@ fn a_publish_over_a_cut_staging_file_refuses_naming_it_and_keeps_it_and_the_reco
         (error.kind(), state::foreign_staging(&error)),
         (std::io::ErrorKind::AlreadyExists, true)
     );
-    assert!(error.to_string().contains("\"record.tmp\""), "{error}");
+    let named = format!(
+        "the staging name \"record.tmp\" in {} holds an entry this write did not make: bytes its record's \
+         proof refuses",
+        dir.display()
+    );
+    assert!(error.to_string().starts_with(&named), "{error}");
     assert_eq!(
         std::fs::read(dir.join("record.tmp")).unwrap(),
         b"a cut publish's file\n"
@@ -2087,6 +2092,43 @@ fn a_publish_over_a_cut_staging_file_refuses_naming_it_and_keeps_it_and_the_reco
     assert_eq!(
         state::read(dir, "record").unwrap().as_deref(),
         Some("one\n")
+    );
+}
+
+#[test]
+fn a_retirement_passes_over_the_empty_stages_that_cut_empty_publishes_of_its_two_records_left() {
+    use std::os::unix::fs::OpenOptionsExt;
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let device = dir.join("device");
+    private(&device);
+    let entry = super::owner::entry("vol0abc");
+    state::publish(&scratch.anchored(), state::OWNER, b"an owner\n").unwrap();
+    state::publish(&device, &entry, b"an authorization\n").unwrap();
+    let stages = [
+        dir.join(format!("{}.tmp", state::OWNER)),
+        device.join(format!("{entry}.tmp")),
+    ];
+    for stage in &stages {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        drop(options.open(stage).unwrap());
+    }
+    let mut marks = super::owner::Marks::new(dir, (&device, "vol0abc"));
+    let retired = marks.retire();
+    let left = stages.map(|stage| stage.exists());
+    assert_eq!(
+        (retired, marks.retired(), left),
+        (Ok(()), true, [false, false]),
+        "(the retirement, its mark, an entry at the owner file's and at the authorization's staging name)"
+    );
+    assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+    assert!(
+        !device.join(&entry).exists(),
+        "the authorization is revoked"
     );
 }
 

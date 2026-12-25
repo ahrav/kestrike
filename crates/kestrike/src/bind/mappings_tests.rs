@@ -1730,6 +1730,90 @@ fn a_directory_open_or_sync_that_fails_behind_the_install_gives_write_kept_the_u
 }
 
 #[test]
+fn a_path_write_removes_an_empty_staging_file_of_its_user_and_refuses_naming_every_other_entry() {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    type Plant = fn(&std::path::Path);
+    let empty: Plant = |at| {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        drop(options.open(at).unwrap());
+    };
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let other = user.checked_add(1).unwrap();
+    let rows: [(&str, Plant, Option<u32>, Option<String>); 5] = [
+        ("an empty file of the writer's user", empty, None, None),
+        (
+            "a file that holds bytes",
+            |at| fs::write(at, b"a cut write").unwrap(),
+            None,
+            Some("bytes its record's proof refuses".to_owned()),
+        ),
+        (
+            "an empty file with a second name",
+            |at| {
+                fs::write(at, b"").unwrap();
+                fs::hard_link(at, at.with_file_name("second")).unwrap();
+            },
+            None,
+            Some("a file of 2 names".to_owned()),
+        ),
+        (
+            "a link",
+            |at| std::os::unix::fs::symlink("record", at).unwrap(),
+            None,
+            Some("a symbolic link".to_owned()),
+        ),
+        (
+            "an empty file of another user than the writer's",
+            empty,
+            Some(other),
+            Some(format!("a file of user {user}")),
+        ),
+    ];
+    for (case, plant, writer, kept) in rows {
+        let dir = scratch("leftover");
+        let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+        Mappings::write_bytes(&path, b"the earlier record").unwrap();
+        plant(&staging);
+        let planted = fs::symlink_metadata(&staging).unwrap();
+        if let Some(writer) = writer {
+            super::mappings::PROCFS_USER.set(Some(("/proc/thread-self", writer)));
+        }
+        let written = Mappings::write_kept(&path, b"the next record").map(drop);
+        super::mappings::PROCFS_USER.set(None);
+        let stands = fs::symlink_metadata(&staging).ok();
+        let record = fs::read(&path).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        match kept {
+            None => {
+                assert_eq!(written.map_err(|error| error.to_string()), Ok(()), "{case}");
+                assert!(stands.is_none(), "{case}: the staging name links nothing");
+                assert_eq!(record, b"the next record", "{case}");
+            }
+            Some(cause) => {
+                let refused = written.expect_err(case);
+                let named = format!(
+                    "the staging name \"record.tmp\" in {} holds an entry this write did not make: {cause}; \
+                     the write leaves that entry and the record as they stand",
+                    dir.display()
+                );
+                assert_eq!(
+                    (refused.kind(), refused.to_string()),
+                    (std::io::ErrorKind::AlreadyExists, named),
+                    "{case}"
+                );
+                let same = stands.is_some_and(|entry| {
+                    (entry.dev(), entry.ino(), entry.len())
+                        == (planted.dev(), planted.ino(), planted.len())
+                });
+                assert!(same, "{case}: the entry stands as planted");
+                assert_eq!(record, b"the earlier record", "{case}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_failed_write_removes_the_staging_file_it_created_and_leaves_another_entry_at_that_name() {
     use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
     let mut seen = Vec::new();
