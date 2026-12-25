@@ -10946,7 +10946,18 @@ fn a_standing_binding_under_its_manifest_on_a_matching_host_is_reused() {
     assert!(unstopped.contains("reboot the host"), "{unstopped}");
     assert_eq!(std::fs::read(&mark).unwrap(), b"");
     assert_eq!(std::fs::read(&path).unwrap(), before.0);
-    drop(lock);
+    std::fs::write(&mark, &device.boot).unwrap();
+    let mut now = clock();
+    let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+    let under = bind(&device, &manifest, &binder, lock, limit, &inputs.base());
+    let unproven =
+        "a driver's stop was unproven in this boot: reboot the host before the next bind";
+    let refused = Err((unproven.to_owned(), Standing::Unrestored));
+    assert_eq!(
+        under, refused,
+        "the standing bind step under a mark of this boot"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before.0);
     std::fs::remove_file(&mark).unwrap();
 
     let release = host.proc().join("sys/kernel/osrelease");

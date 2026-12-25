@@ -337,7 +337,7 @@ that failed, on every host, and a proven stop of the cycle's last start removes 
 start history and its removal of its took record. start carries a well-formed mark of this boot, untouched,
 through its admission, its bind step and its read ahead of its launch to its owner. Under such a mark start
 goes on only with the reuse of the standing binding: any other step is refused by the mark's standing line,
-so no bind and no release runs under the mark. The owner reads the mark ahead of its environment, and that
+so no bind runs under the mark, and a release under it is refused by its own read. The owner reads the mark ahead of its environment, and that
 read removes the mark only behind a proof that the volume's
 controller is quiet
 while it cannot write memory: under the owner lock and the lock of the controller's address it reads the

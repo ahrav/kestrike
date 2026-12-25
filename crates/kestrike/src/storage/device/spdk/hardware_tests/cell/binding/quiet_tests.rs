@@ -297,6 +297,11 @@ fn a_second_incarnation_and_a_bind_each_keep_the_proof_from_the_controller() {
     drop(other);
     let bind = freed(|| place.address()).unwrap();
     let (held, starts, _) = place.begin(&double, true);
+    let surplus = "kernel/mm/hugepages/hugepages-2048kB/surplus_hugepages";
+    let surplus = place.host.sys().join(surplus);
+    fs::write(&surplus, "1\n").unwrap();
+    let (counted, _, _) = place.begin(&double, true);
+    fs::write(&surplus, "0\n").unwrap();
     let (calls, marked) = (double.log().len(), place.marked());
     drop(bind);
     let (behind, started, _) = place.begin(&double, true);
@@ -305,6 +310,11 @@ fn a_second_incarnation_and_a_bind_each_keep_the_proof_from_the_controller() {
     assert_eq!(second.map(drop), Err(Untenured::refused("lock".to_owned())));
     let why = "the lock of the controller's address: WouldBlock";
     assert_eq!(held, Err(Untenured::marked(line(why))));
+    let ahead = Err(Untenured::marked(line(why)));
+    assert_eq!(
+        counted, ahead,
+        "the lock is taken ahead of the counts' read"
+    );
     assert_eq!(
         (calls, starts, marked),
         (0, 0, true),
@@ -415,6 +425,7 @@ fn the_start_s_read_of_the_mark_takes_the_proof_for_a_mark_of_this_boot_alone() 
     let pause = |interval| double.paused(interval);
     let bdf = place.held.bdf();
     let same = proved(&place.host, &double, bdf, pause, &place.state, unformed);
+    let same = (same, fs::read(place.marker()).ok());
     let calls = double.log().len();
     place.killed();
     let own = quiet(&place.host, &place.held, &place.state, &place.boot);
@@ -424,10 +435,11 @@ fn the_start_s_read_of_the_mark_takes_the_proof_for_a_mark_of_this_boot_alone() 
     assert_eq!(stale, (Ok(()), Some(OTHER.as_bytes().to_vec())));
     let standing = "cell-unstopped holds no boot's id: reboot the host before the next bind and remove the file";
     let stands = Some(unformed.as_bytes().to_vec());
-    assert_eq!(malformed, (Err(standing.to_owned()), stands));
+    assert_eq!(malformed, (Err(standing.to_owned()), stands.clone()));
     let unproven =
         "a driver's stop was unproven in this boot: reboot the host before the next bind";
-    assert_eq!(same, Err(unproven.to_owned()), "a malformed boot id");
+    let refused = (Err(unproven.to_owned()), stands);
+    assert_eq!(same, refused, "a malformed boot id");
     assert_eq!(
         calls, 0,
         "calls of the controller with no mark of this boot"

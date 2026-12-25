@@ -41,7 +41,7 @@ pub(crate) fn quiet(host: &Host, nvme: &Recorded, state: &Path, boot: &str) -> R
 ///
 /// # Errors
 ///
-/// [`marked`]'s line for a malformed mark. Under a mark of this boot, one line that names what refused, the address lock, a hugepage count or the proof's step, and ends with the standing words on the reboot. The mark stands behind every refusal, that of the proof's last step included: the removal takes an entry only while it holds this boot's id.
+/// [`marked`]'s line for a malformed mark. Under a mark of this boot, one line that names what refused, the address lock, a hugepage count or the proof's step, and ends with the standing words on the reboot. The mark stands behind every refusal ahead of the removal, and behind a removal that finds other bytes at its name: the removal takes an entry only while it holds this boot's id. A removal that fails behind its unlink answers for the mark itself.
 pub(crate) fn proved<C: Controller>(
     host: &Host,
     controller: &C,

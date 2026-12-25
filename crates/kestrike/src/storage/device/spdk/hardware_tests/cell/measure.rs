@@ -281,14 +281,15 @@ fn well_formed(boot: &[u8]) -> bool {
     boot.len() == 36 && boot.iter().enumerate().all(placed)
 }
 
+/// The standing refusal of a stop mark that holds the running boot's id.
+const UNPROVEN: &str =
+    "a driver's stop was unproven in this boot: reboot the host before the next bind";
+
 fn stale_mark(state: &Path, boot: &str) -> Result<bool, String> {
     let failed = |error: io::Error| format!("{UNSTOPPED}: {error}");
     match state::read_bounded(state, UNSTOPPED, BOOT_BYTES).map_err(failed)? {
         None => Ok(false),
-        Some(held) if held == boot.as_bytes() => Err(
-            "a driver's stop was unproven in this boot: reboot the host before the next bind"
-                .to_owned(),
-        ),
+        Some(held) if held == boot.as_bytes() => Err(UNPROVEN.to_owned()),
         Some(held) if !well_formed(&held) => Err(format!(
             "{UNSTOPPED} holds no boot's id: reboot the host before the next bind and remove the file"
         )),
@@ -304,11 +305,11 @@ pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
     stale_mark(state, boot).map(drop)
 }
 
-/// `carried` is a start's read of the stop mark ahead of its owner. A well-formed mark of the running boot is carried, untouched, to the owner's own read, which lifts it behind the proof alone ([`binding::quiet`]): the answer is `Ok` with [`marked`]'s standing line, for whatever may not run under such a mark. Every other reading is [`marked`]'s: `Ok(None)` for no mark and for a stale one, and its refusal for a malformed mark. The read writes nothing.
+/// `carried` is a start's read of the stop mark ahead of its owner, made by one read of the entry. A well-formed mark of the running boot is carried, untouched, to the owner's own read, which lifts it behind the proof alone ([`binding::quiet`]): the answer is `Ok` with [`marked`]'s standing line, for whatever may not run under such a mark. Every other reading is [`marked`]'s: `Ok(None)` for no mark and for a stale one, and its refusal for a malformed mark, an unread one and a mark that equals a malformed boot id. The read writes nothing.
 pub(crate) fn carried(state: &Path, boot: &str) -> Result<Option<String>, String> {
-    match (marked_now(state, boot), marked(state, boot)) {
-        (true, Err(standing)) => Ok(Some(standing)),
-        (_, read) => read.map(|()| None),
+    match marked(state, boot) {
+        Err(standing) if standing == UNPROVEN && well_formed(boot.as_bytes()) => Ok(Some(standing)),
+        read => read.map(|()| None),
     }
 }
 
@@ -777,19 +778,21 @@ pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Resul
     device_by(inputs, kind, lock, marked)
 }
 
-/// `device_started` is a start's probe. It carries a well-formed mark of the running boot to the owner's read ([`carried`]), and under such a mark it answers the reuse of the standing binding alone: any other step is refused by the mark's standing line, so no bind runs under the mark.
+/// `device_started` is a start's probe. It carries a well-formed mark of the running boot to the owner's read ([`carried`]), and under such a mark it answers the reuse of the standing binding alone: any other step, and a probe that fails, is refused by the mark's standing line, so no bind runs under the mark.
 pub(crate) fn device_started(
     inputs: &Base,
     kind: &dyn Reads,
     lock: &OwnerLock,
 ) -> Result<Device, String> {
-    let under = std::cell::RefCell::new(None);
+    let mut under = None;
     let read = |state: &Path, boot: &str| {
-        *under.borrow_mut() = carried(state, boot)?;
+        under = carried(state, boot)?;
         Ok(())
     };
-    let device = device_by(inputs, kind, lock, read)?;
-    reused_under(under.into_inner(), device)
+    match device_by(inputs, kind, lock, read) {
+        Ok(device) => reused_under(under, device),
+        Err(why) => Err(under.unwrap_or(why)),
+    }
 }
 
 /// `reused_under` holds a start's admitted `device` to the rule of a mark of the running boot, which `standing` carries as its refusal's line: under such a mark the start goes on with the reuse of the standing binding alone, so no bind runs under it.
@@ -801,7 +804,7 @@ pub(crate) fn reused_under(standing: Option<String>, device: Device) -> Result<D
 }
 
 /// `device_by` probes the run's device under the owner lock, with `read` as its read of the stop mark, made in the directory the command holds ahead of the device's discovery.
-pub(crate) fn device_by(
+fn device_by(
     inputs: &Base,
     kind: &dyn Reads,
     lock: &OwnerLock,

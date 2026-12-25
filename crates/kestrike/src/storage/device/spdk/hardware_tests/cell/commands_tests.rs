@@ -14364,7 +14364,7 @@ fn starts_admission_through_the_device_probe_refuses_a_custody_mark_of_this_boot
         std::fs::write(dir.join(name), b"an earlier measure's file\n").unwrap();
     }
     let admitted = || {
-        let probe = |lock: &OwnerLock| super::measure::device(&base, &host, lock);
+        let probe = |lock: &OwnerLock| super::measure::device_started(&base, &host, lock);
         let (exit, refused) = admitted_start(&base, euid(), probe).map(drop).unwrap_err();
         assert_eq!(exit, 2, "{refused}");
         refused
@@ -17889,60 +17889,94 @@ fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() 
     }
 }
 
-/// A mark of the running boot that appears behind the bind's read, ahead of the launch, is handed on to the owner's read: the start's read ahead of its launch passes it untouched, so the unit is submitted and the mark stands with its bytes.
+/// A mark of the running boot that appears behind the bind's read, ahead of the launch, is carried to the owner's read: the start's read ahead of its launch passes it untouched, so the unit is submitted and the mark stands with its bytes. A malformed mark that appears there is refused by that read, as before: the start ends 1 with no unit, and the entry stands with its bytes.
 #[test]
 fn a_start_whose_custody_mark_stands_behind_its_bind_s_read_submits_its_unit_with_the_mark_kept() {
     let _quiet = super::binding::spawn_quiet();
-    let bound = Bound::under(state_scratch(), "vfio-pci");
-    let state = bound.state.as_path();
-    std::fs::set_permissions(state, Permissions::from_mode(0o700)).unwrap();
-    let mut vars = vars(state);
-    vars.insert("KESTRIKE_CELL_DEVICE".to_owned(), "/dev/nvme7n1".to_owned());
-    vars.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "1".to_owned());
-    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
-    let exercise = Exercise::read(&var).unwrap();
-    let identity = super::record::identity(&exercise.base, SERIAL, "nvme7n1");
-    state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
-    let manifest = bound.mappings.manifest();
-    let host = bound.binder().host().clone();
-    let boot = host.instance_and_boot().unwrap().1;
-    let marks = std::cell::Cell::new(0);
-    let hook = || {
-        marks.set(marks.get() + 1);
-        if marks.get() == 2 {
-            super::measure::mark(state, &boot).unwrap();
-        }
+    for (malformed, exit, submitted) in [(None, 0, 1), (Some("a mark of no boot"), 1, 0)] {
+        let bound = Bound::under(state_scratch(), "vfio-pci");
+        let state = bound.state.as_path();
+        std::fs::set_permissions(state, Permissions::from_mode(0o700)).unwrap();
+        let mut vars = vars(state);
+        vars.insert("KESTRIKE_CELL_DEVICE".to_owned(), "/dev/nvme7n1".to_owned());
+        vars.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "1".to_owned());
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let exercise = Exercise::read(&var).unwrap();
+        let identity = super::record::identity(&exercise.base, SERIAL, "nvme7n1");
+        state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+        let manifest = bound.mappings.manifest();
+        let host = bound.binder().host().clone();
+        let boot = host.instance_and_boot().unwrap().1;
+        let marks = std::cell::Cell::new(0);
+        let hook = || {
+            marks.set(marks.get() + 1);
+            match (marks.get() == 2, malformed) {
+                (true, None) => super::measure::mark(state, &boot).unwrap(),
+                (true, Some(bytes)) => std::fs::write(state.join("cell-unstopped"), bytes).unwrap(),
+                (false, _) => {}
+            }
+        };
+        let seams = Seams {
+            hook: Some(&hook),
+            ..Seams::default()
+        };
+        let binder = Told(bound.binder(), Ok(None), Steps::default(), seams);
+        let mut units = Spanned {
+            state,
+            opens: true,
+            held: Vec::new(),
+            ran: Vec::new(),
+            stopped: Vec::new(),
+        };
+        let digest = loaded_digest();
+        let inputs = (&exercise, &manifest, digest.as_str());
+        let clocks = ((Some(1), None, None), true);
+        let held = state_held(state, euid()).unwrap();
+        let launched = super::commands::launched;
+        let caller = (euid(), &host);
+        let ended = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+        assert!(marks.get() >= 2, "the bind read the mappings record again");
+        assert_eq!(ended, exit, "{malformed:?}: {:?}", units.held);
+        assert_eq!(units.ran.len(), submitted, "{malformed:?}: {:?}", units.ran);
+        let mark = std::fs::read(state.join("cell-unstopped")).ok();
+        let stood = malformed.map_or(boot.as_bytes(), str::as_bytes).to_vec();
+        assert_eq!(mark, Some(stood), "{malformed:?}: the entry's bytes");
+        assert!(state.join(record_name("start", 1)).is_file());
+        assert!(lifecycle(state).is_ok(), "the lock is free");
+    }
+}
+
+/// Under a mark of the running boot a start's probe answers no step but the reuse, through the probe itself: over a volume with no record, whose controller stands on its kernel driver, the probe answers the bind with no mark and the mark's standing line under one, with the mark's bytes as they stood and no bind step run.
+#[test]
+fn a_start_s_probe_under_a_mark_of_the_running_boot_refuses_a_volume_it_would_bind() {
+    use super::binding::mappings_path;
+    use super::measure::{device_started, mark};
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    std::fs::remove_file(mappings_path(&bound.state)).unwrap();
+    let base = base(&bound.state);
+    let binds = std::cell::Cell::new(0);
+    let bind = || {
+        binds.set(binds.get() + 1);
+        Ok(None)
     };
     let seams = Seams {
-        hook: Some(&hook),
+        bind: Some(&bind),
         ..Seams::default()
     };
     let binder = Told(bound.binder(), Ok(None), Steps::default(), seams);
-    let mut units = Spanned {
-        state,
-        opens: true,
-        held: Vec::new(),
-        ran: Vec::new(),
-        stopped: Vec::new(),
-    };
-    let digest = loaded_digest();
-    let inputs = (&exercise, &manifest, digest.as_str());
-    let clocks = ((Some(1), None, None), true);
-    let held = state_held(state, euid()).unwrap();
-    let launched = super::commands::launched;
-    let caller = (euid(), &host);
-    let ended = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
-    assert!(marks.get() >= 2, "the bind read the mappings record again");
-    assert_eq!(
-        ended, 0,
-        "the launch behind the handed mark: {:?}",
-        units.held
-    );
-    assert_eq!(units.ran.len(), 1, "one unit: {:?}", units.ran);
-    let mark = std::fs::read(state.join("cell-unstopped")).ok();
-    assert_eq!(mark, Some(boot.as_bytes().to_vec()), "the mark's bytes");
-    assert!(state.join(record_name("start", 1)).is_file());
-    assert!(lifecycle(state).is_ok(), "the lock is free");
+    let boot = bound.binder().host().instance_and_boot().unwrap().1;
+    let lock = locked(&bound.state);
+    let free = device_started(&base, &binder, &lock).unwrap();
+    assert_eq!(free.step, Binding::Bind, "with no mark");
+    mark(&bound.state, &boot).unwrap();
+    let under = device_started(&base, &binder, &lock);
+    let standing =
+        "a driver's stop was unproven in this boot: reboot the host before the next bind";
+    assert_eq!(under, Err(standing.to_owned()), "under the mark");
+    let entry = std::fs::read(bound.state.join("cell-unstopped")).ok();
+    assert_eq!(entry, Some(boot.as_bytes().to_vec()), "the mark's bytes");
+    assert_eq!(binds.get(), 0, "a bind step under the mark");
 }
 
 /// A start under a stop mark of the running boot, which a killed owner leaves over a volume that is still bound: the start's three reads hand the mark on, the admitted step is the reuse of the standing binding, and the unit is submitted. The mark is the same entry with the same bytes behind the start, and no bind step and no release step ran.
