@@ -380,23 +380,13 @@ fn a_socket_and_a_name_past_the_limit_are_faults_beside_the_others() {
 fn pinned_reads_no_tag_in_the_place_of_a_listed_file() {
     let fixture = fixture("record-places-tag");
     let repo = &fixture.repo;
-    let raw = |id: &str| -> Vec<u8> {
-        let digit = |at: usize| u8::from_str_radix(&id[at..at + 2], 16).expect("an id is hex");
-        (0..id.len()).step_by(2).map(digit).collect()
-    };
-    let tree = |entry: &str, id: &str| {
-        let file = repo.temp.join("tree");
-        let bytes = [entry.as_bytes(), b"\0", raw(id).as_slice()].concat();
-        fs::write(&file, bytes).expect("the tree's bytes are written");
-        let file = file.to_str().expect("the path is UTF-8");
-        repo.git(&["hash-object", "-t", "tree", "-w", "--literally", file])
-    };
     let blob = repo.blob(AT_COMMIT.as_bytes());
     repo.git(&["tag", "-a", "-m", "a tag", "over-a-blob", blob.as_str()]);
     let tag = repo.git(&["rev-parse", "refs/tags/over-a-blob"]);
     assert_ne!(tag, blob);
     let commit_of = |file: &str| {
-        let root = tree("40000 src", &tree("100644 a.rs", file));
+        let source = repo.tree(&[("100644", b"a.rs", file)]);
+        let root = repo.tree(&[("40000", b"src", source.as_str())]);
         repo.git(&["commit-tree", "-m", "a tree", root.as_str()])
     };
     let rows = "`src/a.rs`, `one`: \"fn one() {}\"\n";
@@ -521,32 +511,18 @@ fn pinned_reads_a_packed_blob_under_a_caller_s_trace_variables() {
     }
 }
 
-fn literal_tree(repo: &Repo, entries: &[(&str, &str)]) -> String {
-    let mut bytes = Vec::new();
-    for (entry, id) in entries {
-        bytes.extend_from_slice(entry.as_bytes());
-        bytes.push(0);
-        let digit = |at: usize| u8::from_str_radix(&id[at..at + 2], 16).expect("an id is hex");
-        bytes.extend((0..id.len()).step_by(2).map(digit));
-    }
-    let file = repo.temp.join("tree");
-    fs::write(&file, bytes).expect("the tree's bytes are written");
-    let file = file.to_str().expect("the path is UTF-8");
-    repo.git(&["hash-object", "-t", "tree", "-w", "--literally", file])
-}
-
 #[test]
 fn pinned_has_no_verdict_for_a_tree_that_names_a_path_twice() {
     let fixture = fixture("record-places-twice");
     let repo = &fixture.repo;
     let first = repo.blob(AT_COMMIT.as_bytes());
     let second = repo.blob(b"other words\n");
-    let twice = [
-        ("100644 a.rs", first.as_str()),
-        ("100644 a.rs", second.as_str()),
+    let twice: [(&str, &[u8], &str); 2] = [
+        ("100644", b"a.rs", first.as_str()),
+        ("100644", b"a.rs", second.as_str()),
     ];
-    let source = literal_tree(repo, &twice);
-    let root = literal_tree(repo, &[("40000 src", source.as_str())]);
+    let source = repo.tree(&twice);
+    let root = repo.tree(&[("40000", b"src", source.as_str())]);
     let commit = repo.git(&["commit-tree", "-m", "a tree", root.as_str()]);
     for name in RECORDS {
         let text = record(&commit, OTHER_ROWS);
@@ -566,10 +542,13 @@ fn pinned_has_no_verdict_for_a_tree_that_names_a_directory_twice() {
     let repo = &fixture.repo;
     let first = repo.blob(AT_COMMIT.as_bytes());
     let second = repo.blob(b"fn two() {}\n");
-    let one = literal_tree(repo, &[("100644 a.rs", first.as_str())]);
-    let other = literal_tree(repo, &[("100644 b.rs", second.as_str())]);
-    let twice = [("40000 src", one.as_str()), ("40000 src", other.as_str())];
-    let root = literal_tree(repo, &twice);
+    let one = repo.tree(&[("100644", b"a.rs", first.as_str())]);
+    let other = repo.tree(&[("100644", b"b.rs", second.as_str())]);
+    let twice: [(&str, &[u8], &str); 2] = [
+        ("40000", b"src", one.as_str()),
+        ("40000", b"src", other.as_str()),
+    ];
+    let root = repo.tree(&twice);
     let commit = repo.git(&["commit-tree", "-m", "a tree", root.as_str()]);
     let absent = repo
         .command("git")
