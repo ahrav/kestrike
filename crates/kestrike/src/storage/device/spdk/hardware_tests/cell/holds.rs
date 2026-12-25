@@ -62,7 +62,8 @@ tenure where the bytes are not the ones it loaded, where the pattern holds no fi
 where a cell-hold record of its own start or a later one stands, where a cell-hold record of an earlier start
 is no hold record of this run and cycle, where cell-hold.<ordinal>.tmp stands, and where the state
 directory's entries and its reserve with the record, 14, pass 16384. An owner that finds a whole cell-hold
-record of an earlier start holds nothing. The six states:
+record of an earlier start holds nothing. The hold stands for the pattern's fill alone: a fill of the held key
+at another version or of another class is served as any request. The six states:
   data-begun    the fill's first write is accepted by the driver's table, ahead of the next poll
   data-sent     behind a poll, a write of the fill is with the device and has not ended
   data-written  every write of the fill ended with success, ahead of the publish
@@ -75,7 +76,9 @@ microseconds, or null where the clock gave none, and then makes no call on the v
 socket: its thread parks until the process ends, so a stop of its unit ends it by the unit's stop timeout.
 A device that ends every write of the fill inside one poll passes data-sent unheld, and the owner then
 acknowledges the fill. An asker that leaves ahead of the reply's last byte ends the arming.
-fill under a word sends the acts as without one, and exits 2 ahead of its first act where the pattern holds
+fill under a word of the event arm holds the state directory open and reads and writes through that
+directory, whatever its path names later. It sends the acts as without a word, and exits 2 ahead of its first
+act where the state directory is not a directory of mode 0700 that its user owns and where the pattern holds
 no fill behind an invalidation. It appends a row for the held act only behind the owner's acknowledgment,
 which a held owner writes under acked alone. Once cell-hold.<ordinal> of the last start reads whole and names
 the fill's run, cycle, start, instant, key and version, fill syncs the state directory, so that the record's
@@ -93,9 +96,10 @@ instant than the word or another key or version than the pattern's held act (che
 as it stood ahead of this check's refills, holds other rows than those of the pattern's acts ahead of the
 held one, with the held fill's row under acked alone (check:held-ledger); the interrupted start's record
 states the boot id that check reads of its host, the judged start's record states another than that reading,
-or one of the three is unread or empty (check:same-boot); a key answered a read with a hit ahead of this
-check's refill of it (check:hit-ahead-of-refill). It publishes cell-check.<ordinal> with that result and a
-member hold, under the ledger's lock, ahead of RESULT. The member states what the check judged: the instant,
+or one of the three is unread or has another form than a boot id's (check:same-boot); a key answered a read
+with a hit ahead of this check's refill of it (check:hit-ahead-of-refill). It publishes cell-check.<ordinal>
+with that result and a member hold, under the ledger's lock, ahead of RESULT.
+The member states what the check judged: the instant,
 the interrupted start's ordinal, the boot ids of both starts' records and of the check's host, and the held
 act's key and version, each null where it was not read. A cycle is checked once: the first check's refills
 add rows to the ledger, and a second check reads check:held-ledger.
@@ -412,7 +416,8 @@ struct Hold {
     run: String,
     cycle: u64,
     ordinal: u64,
-    key: u64,
+    /// The held act as the pattern sends it: operation, key, version and class.
+    fill: Request,
     /// The id and the operation of the request the server last started.
     flight: Option<(u64, Request)>,
     stage: Stage,
@@ -438,10 +443,10 @@ impl Drop for Installed {
     }
 }
 
-/// `installed` arms the calling thread's tenure of start `ordinal` to hold the fill of `key` at `instant`.
+/// `installed` arms the calling thread's tenure of start `ordinal` to hold the request `fill` at `instant`.
 /// `park` runs once, at the hold, behind the record's lodging.
 pub(crate) fn installed(
-    (instant, key): (Instant, u64),
+    (instant, fill): (Instant, Request),
     (base, ordinal): (&Base, u64),
     clock: Box<dyn FnMut() -> Option<u64>>,
     park: Park,
@@ -452,7 +457,7 @@ pub(crate) fn installed(
         run: base.run.clone(),
         cycle: base.cycle,
         ordinal,
-        key,
+        fill,
         flight: None,
         stage: Stage::Waiting { invalidated: false },
         clock,
@@ -483,7 +488,7 @@ impl Hold {
             cycle: self.cycle,
             ordinal: self.ordinal,
             instant: self.instant.word().to_owned(),
-            key: self.key,
+            key: self.fill.key,
             version,
             at_us: (self.clock)(),
         };
@@ -528,21 +533,17 @@ fn hooked(act: impl FnOnce(&mut Hold) -> Option<(Standing, Park)>) {
     }
 }
 
-/// The server calls `asked` with each request it starts. A fill of the hold's key behind that key's
+/// The server calls `asked` with each request it starts. The hold's fill, equal in key, version and class, behind its key's
 /// acknowledged invalidation becomes the target; a request behind the target ends the arming.
 pub(crate) fn asked(id: u64, request: Request) {
     hooked(|hold| {
         hold.flight = Some((id, request));
         hold.stage = match hold.stage {
-            Stage::Waiting { invalidated: true }
-                if request.op == Op::Fill && request.key == hold.key =>
-            {
-                Stage::Target {
-                    id,
-                    version: request.version,
-                    replying: false,
-                }
-            }
+            Stage::Waiting { invalidated: true } if request == hold.fill => Stage::Target {
+                id,
+                version: request.version,
+                replying: false,
+            },
             Stage::Target { .. } => Stage::Over,
             stage => stage,
         };
@@ -558,7 +559,7 @@ pub(crate) fn answered(id: Option<u64>, outcome: Outcome, owed: Option<usize>) {
         let acked = outcome == Outcome::Acked && owed.is_some();
         match hold.stage {
             Stage::Waiting { invalidated: false }
-                if acked && request.op == Op::Invalidate && request.key == hold.key =>
+                if acked && request.op == Op::Invalidate && request.key == hold.fill.key =>
             {
                 hold.stage = Stage::Waiting { invalidated: true };
                 None
@@ -758,9 +759,15 @@ pub(crate) fn arm(
     }
     let (pattern, _) = exercise.shaped(&workload, None)?;
     let (_, act) = held_act(&pattern).ok_or(NO_ACT)?;
+    let fill = Request {
+        op: act.op,
+        key: act.key,
+        version: act.version,
+        class: pattern.class(act.key),
+    };
     let clock = Box::new(super::measure::clock_us);
     Ok(Some(Armed::Hold(installed(
-        (instant, act.key),
+        (instant, fill),
         (&exercise.base, ordinal),
         clock,
         parked(),
@@ -873,20 +880,38 @@ pub(crate) fn plainly(var: Var<'_>, exercise: &Exercise, opening: &Opening) -> R
     }
 }
 
-/// `filled` is the cell's `fill` for `exercise`. Ahead of its connection it exits 2 for a word [`filled_ahead`]
-/// refuses and for a pattern with no act to hold. Behind the connection the open record the fill admitted
-/// decides: with no instant behind it the acts go as [`exercise::filled`] sends them, and under an instant
-/// [`held_fill`] sends them. `out` takes the `INSTANT` line and `clock` bounds the waits.
+/// `filled` is the cell's `fill` for `exercise`, run by the user `owner`. Under a word of the event arm it
+/// holds the state directory open and reads and writes through that directory, whatever its configured path
+/// names later. Ahead of its connection it exits 2 for a word [`filled_ahead`] refuses, for a state directory
+/// [`state_held`] refuses and for a pattern with no act to hold. Behind the connection the open record the
+/// fill admitted decides: with no instant behind it the acts go as [`exercise::filled`] sends them, and under
+/// an instant [`held_fill`] sends them. `out` takes the `INSTANT` line and `clock` bounds the waits.
 pub(crate) fn filled<C: Call>(
     var: Var<'_>,
-    exercise: &Exercise,
+    (exercise, owner): (&Exercise, u32),
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     (out, clock): (&mut (impl Write + Send), &mut dyn FnMut() -> Option<u64>),
 ) -> i32 {
+    let held = named(var).and_then(|word| match word {
+        None => Ok(None),
+        Some(_) => outside_state(&exercise.base.state, &inputs(exercise))
+            .and_then(|()| state_held(&exercise.base.state, owner))
+            .map(Some),
+    });
+    let held = match held {
+        Ok(held) => held,
+        Err(reason) => return usage(&reason),
+    };
+    let within = held.as_ref().map(|held| {
+        let mut exercise = exercise.clone();
+        exercise.base.state = pinned(held);
+        exercise
+    });
+    let exercise = within.as_ref().unwrap_or(exercise);
     let ahead = filled_ahead(var, exercise).and_then(|held| match held {
         None => Ok(()),
-        Some(_) => outside_state(&exercise.base.state, &inputs(exercise))
-            .and_then(|()| exercise.snapshot())
+        Some(_) => exercise
+            .snapshot()
             .and_then(|workload| exercise.shaped(&workload, None))
             .and_then(|(pattern, _)| held_act(&pattern).map(drop).ok_or(NO_ACT.to_owned())),
     });
@@ -1141,10 +1166,10 @@ fn verdict(
     let interrupted = ordinals(dir, "start").ok().and_then(below);
     let stated = |start: u64| {
         let started = started(dir, start, base).ok()?;
-        Some(started.boot_id).filter(|boot| !boot.is_empty())
+        Some(started.boot_id).filter(|boot| super::binding::boot_id(boot))
     };
     let (before, opened) = (interrupted.and_then(stated), stated(judged));
-    let now = read.boot.filter(|boot| !boot.is_empty());
+    let now = read.boot.filter(|boot| super::binding::boot_id(boot));
     let hold = serde_json::json!({
         "instant": instant.word(),
         "interrupted": interrupted,

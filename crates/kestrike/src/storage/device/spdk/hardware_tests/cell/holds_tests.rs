@@ -192,7 +192,12 @@ fn ran_over(instant: Option<Instant>, halted: bool, tight: bool) -> Ran {
             std::panic::resume_unwind(Box::new(Parked));
         };
         let clock = Box::new(|| Some(7_000_000));
-        holds::installed((instant, act.key), (&base(&dir), 1), clock, Box::new(park))
+        holds::installed(
+            (instant, script[2]),
+            (&base(&dir), 1),
+            clock,
+            Box::new(park),
+        )
     });
 
     let (path, run) = (dir.join(SOCKET), base(&dir));
@@ -501,6 +506,9 @@ fn a_hook_on_a_thread_with_no_hold_calls_no_probe() {
     holds::written();
 }
 
+const B1: &str = "00000000-0000-4000-8000-0000000000b1";
+const B2: &str = "00000000-0000-4000-8000-0000000000b2";
+const B3: &str = "00000000-0000-4000-8000-0000000000b3";
 const OWN: u64 = (3 << 32) + 2;
 const LATER: u64 = (3 << 32) + 4;
 
@@ -572,7 +580,7 @@ impl Stood {
             exercise,
             _quiet,
         };
-        stood.start(1, "b1", &opened(Opened::Cold, OWN));
+        stood.start(1, B1, &opened(Opened::Cold, OWN));
         stood
     }
 
@@ -738,7 +746,12 @@ fn filled_seen(
     let shown = out.clone();
     let holder = &mut holder;
     let connect = move |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(holder);
-    let exit = holds::filled(&var, &stood.exercise, connect, (&mut out, &mut clock));
+    let exit = holds::filled(
+        &var,
+        (&stood.exercise, euid()),
+        connect,
+        (&mut out, &mut clock),
+    );
     let rows = stood.rows();
     (exit, shown, rows, stood)
 }
@@ -865,7 +878,7 @@ fn interrupted() -> Stood {
 
 /// Runs the check of `stood` under the word `data-sent` and returns its exit with its `RESULT` object.
 fn checked(stood: &Stood, mem: Option<&mut Mem>) -> (i32, Option<Value>) {
-    checked_on(stood, Some("b2"), mem)
+    checked_on(stood, Some(B2), mem)
 }
 
 fn checked_on(stood: &Stood, boot: Option<&str>, mem: Option<&mut Mem>) -> (i32, Option<Value>) {
@@ -933,7 +946,7 @@ fn filled_keys(stood: &Stood) -> HashMap<u64, u64> {
 #[test]
 fn a_cold_open_on_another_boot_behind_the_hold_record_passes_where_every_key_misses() {
     let stood = interrupted();
-    stood.start(2, "b2", &opened(Opened::Cold, LATER));
+    stood.start(2, B2, &opened(Opened::Cold, LATER));
     let mut mem = Mem(HashMap::new());
     assert_eq!(verdict(&stood, Some(&mut mem)), (true, "Open".to_owned()));
     assert_eq!(
@@ -990,7 +1003,7 @@ fn a_hold_record_that_is_absent_of_another_start_or_of_another_state_fails_the_c
     ];
     for (what, plant) in plants {
         let stood = interrupted();
-        stood.start(2, "b2", &opened(Opened::Cold, LATER));
+        stood.start(2, B2, &opened(Opened::Cold, LATER));
         plant(&stood);
         let verdict = verdict(&stood, Some(&mut Mem(HashMap::new())));
         assert_eq!(verdict, (false, "check:hold-record".to_owned()), "{what}");
@@ -1000,7 +1013,7 @@ fn a_hold_record_that_is_absent_of_another_start_or_of_another_state_fails_the_c
 #[test]
 fn an_open_on_the_boot_of_the_interrupted_start_fails_the_check() {
     let stood = interrupted();
-    stood.start(2, "b1", &opened(Opened::Cold, LATER));
+    stood.start(2, B1, &opened(Opened::Cold, LATER));
     let verdict = verdict(&stood, Some(&mut Mem(HashMap::new())));
     assert_eq!(verdict, (false, "check:same-boot".to_owned()));
 }
@@ -1008,7 +1021,7 @@ fn an_open_on_the_boot_of_the_interrupted_start_fails_the_check() {
 #[test]
 fn a_hit_of_the_interrupted_tenure_ahead_of_a_refill_fails_the_check() {
     let stood = interrupted();
-    stood.start(2, "b2", &opened(Opened::Cold, LATER));
+    stood.start(2, B2, &opened(Opened::Cold, LATER));
     let (key, version) = filled_keys(&stood).into_iter().min().unwrap();
     let mut mem = Mem(HashMap::from([(key, version)]));
     let verdict = verdict(&stood, Some(&mut mem));
@@ -1018,12 +1031,12 @@ fn a_hit_of_the_interrupted_tenure_ahead_of_a_refill_fails_the_check() {
 #[test]
 fn a_warm_open_behind_the_cut_fails_the_check_and_a_refused_one_reads_check_open() {
     let stood = interrupted();
-    stood.start(2, "b2", &opened(Opened::Warm, LATER));
+    stood.start(2, B2, &opened(Opened::Warm, LATER));
     let mut mem = Mem(filled_keys(&stood));
     let verdict_warm = verdict(&stood, Some(&mut mem));
     assert_eq!(verdict_warm, (false, "check:cold-open".to_owned()));
     let stood = interrupted();
-    stood.start(2, "b2", &opened(Opened::Refused, LATER));
+    stood.start(2, B2, &opened(Opened::Refused, LATER));
     assert_eq!(verdict(&stood, None), (false, "check:open".to_owned()));
 }
 
@@ -1032,7 +1045,7 @@ fn a_warm_open_behind_the_cut_fails_the_check_and_a_refused_one_reads_check_open
 #[test]
 fn a_lost_invalidation_ahead_of_the_hold_reads_check_2() {
     let stood = interrupted();
-    stood.start(2, "b2", &opened(Opened::Cold, LATER));
+    stood.start(2, B2, &opened(Opened::Cold, LATER));
     let (_, act) = holds::held_act(&pattern()).unwrap();
     let mut mem = Mem(HashMap::from([(act.key, 1)]));
     assert_eq!(
@@ -1279,7 +1292,12 @@ fn an_owner_refuses_to_arm_over_other_workload_bytes_or_a_pattern_with_no_act_to
     let unreached = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
         panic!("a fill with no act to hold connected")
     };
-    let exit = holds::filled(&var, &stood.exercise, unreached, (&mut out, &mut clock));
+    let exit = holds::filled(
+        &var,
+        (&stood.exercise, euid()),
+        unreached,
+        (&mut out, &mut clock),
+    );
     assert_eq!(exit, 2);
     assert!(!stood.dir().join("cell-ledger").exists() && stood.rows().is_empty());
 }
@@ -1299,7 +1317,7 @@ fn the_installed_hold_ends_with_its_guard() {
         holds::ready(2);
     };
     let installed = holds::installed(
-        (Instant::DataWritten, 3),
+        (Instant::DataWritten, request),
         (&stood.exercise.base, 1),
         Box::new(|| None),
         Box::new(move |_| counted.set(counted.get() + 1)),
@@ -1313,6 +1331,41 @@ fn the_installed_hold_ends_with_its_guard() {
     drop(installed);
     drive();
     assert_eq!(parked.get(), 1);
+}
+
+/// The hold stands for the plan's fill alone. A fill of the held key at another version or of another class
+/// is served as any request and lodges no record.
+#[test]
+fn a_fill_of_the_held_key_at_another_version_or_class_than_the_plans_stands_no_hold() {
+    let plan = script(3)[2];
+    let others = [
+        Request {
+            version: plan.version + 1,
+            ..plan
+        },
+        Request {
+            class: plan.class + 1,
+            ..plan
+        },
+    ];
+    for (other, parks) in [(others[0], 0), (others[1], 0), (plan, 1)] {
+        let stood = Stood::new();
+        let parked = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&parked);
+        let _installed = holds::installed(
+            (Instant::DataWritten, plan),
+            (&stood.exercise.base, 1),
+            Box::new(|| None),
+            Box::new(move |_| counted.set(counted.get() + 1)),
+        );
+        holds::asked(1, script(3)[1]);
+        holds::answered(Some(1), Outcome::Acked, Some(1));
+        holds::asked(2, other);
+        holds::ready(2);
+        assert_eq!(parked.get(), parks, "{other:?}");
+        let lodged = holds::Record::read(stood.dir(), 1).unwrap().is_some();
+        assert_eq!(lodged, parks == 1, "{other:?}");
+    }
 }
 
 /// The fixture owner attaches under one constant pair, so the open behind a reset registers and acquires
@@ -1363,7 +1416,7 @@ fn a_held_cycle_whose_node_took_another_name_behind_the_reset_admits_its_start_a
     assert_eq!(admitted, Ok(()), "the start's admission under the new name");
     let serial = super::exercise::serial_held(stood.dir(), &base);
     assert_eq!(serial, Ok("vol0simulated".to_owned()));
-    stood.start(2, "b2", &opened(Opened::Cold, LATER));
+    stood.start(2, B2, &opened(Opened::Cold, LATER));
     let mut mem = Mem(HashMap::new());
     assert_eq!(verdict(&stood, Some(&mut mem)), (true, "Open".to_owned()));
 }
@@ -1381,15 +1434,15 @@ fn verdict_on(stood: &Stood, boot: Option<&str>, mem: Option<&mut Mem>) -> (bool
 #[test]
 fn the_check_holds_the_interrupted_boot_against_the_boot_it_reads_of_its_host() {
     let failed = (false, "check:same-boot".to_owned());
-    for boot in [None, Some(""), Some("b1"), Some("b3")] {
+    for boot in [None, Some(""), Some(B1), Some(B3)] {
         let stood = interrupted();
-        stood.start(2, "b2", &opened(Opened::Cold, LATER));
+        stood.start(2, B2, &opened(Opened::Cold, LATER));
         let verdict = verdict_on(&stood, boot, Some(&mut Mem(HashMap::new())));
         assert_eq!(verdict, failed, "the check reads {boot:?} of its host");
     }
     let stood = interrupted();
-    stood.start(2, "b1", &opened(Opened::Cold, LATER));
-    let verdict = verdict_on(&stood, Some("b1"), Some(&mut Mem(HashMap::new())));
+    stood.start(2, B1, &opened(Opened::Cold, LATER));
+    let verdict = verdict_on(&stood, Some(B1), Some(&mut Mem(HashMap::new())));
     assert_eq!(verdict, failed, "the host kept its boot");
 }
 
@@ -1400,7 +1453,7 @@ fn a_hold_record_of_another_key_or_version_than_the_patterns_held_act_fails_the_
         [|record| record.key += 1, |record| record.version = 1];
     for edit in edits {
         let stood = interrupted();
-        stood.start(2, "b2", &opened(Opened::Cold, LATER));
+        stood.start(2, B2, &opened(Opened::Cold, LATER));
         let mut record = stood.record("data-sent", act);
         edit(&mut record);
         std::fs::write(stood.dir().join("cell-hold.1"), record.line()).unwrap();
@@ -1471,7 +1524,7 @@ fn a_reply_dropped_with_its_connection_ends_the_arming() {
     let parked = Rc::new(Cell::new(0));
     let counted = Rc::clone(&parked);
     let _installed = holds::installed(
-        (Instant::Acked, 3),
+        (Instant::Acked, script(3)[2]),
         (&stood.exercise.base, 1),
         Box::new(|| None),
         Box::new(move |_| counted.set(counted.get() + 1)),
@@ -1552,7 +1605,12 @@ fn a_held_act_whose_call_unwinds_ends_the_reader_of_the_hold_record() {
     let mut clock = out.clock();
     let connect = |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(Unwinding(0, at));
     let filled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        holds::filled(&var, &stood.exercise, connect, (&mut out, &mut clock))
+        holds::filled(
+            &var,
+            (&stood.exercise, euid()),
+            connect,
+            (&mut out, &mut clock),
+        )
     }));
     let payload = filled.unwrap_err();
     assert_eq!(
@@ -1583,7 +1641,7 @@ fn interrupted_at_acked() -> Stood {
 
 fn verdict_under(stood: &Stood, word: &str, mem: &mut Mem) -> (bool, String) {
     let seen = Seen {
-        boot: Some("b2".to_owned()),
+        boot: Some(B2.to_owned()),
         host_time: true,
     };
     let listening = |_: &Path| -> Result<bool, String> { Ok(true) };
@@ -1617,7 +1675,7 @@ fn the_check_holds_the_ledger_to_the_patterns_rows_ahead_of_the_held_act() {
     let failed = (false, "check:held-ledger".to_owned());
     for whole in [true, false] {
         let stood = interrupted();
-        stood.start(2, "b2", &opened(Opened::Cold, LATER));
+        stood.start(2, B2, &opened(Opened::Cold, LATER));
         ledger_cut(&stood, whole);
         let verdict = verdict(&stood, Some(&mut Mem(HashMap::new())));
         assert_eq!(
@@ -1626,7 +1684,7 @@ fn the_check_holds_the_ledger_to_the_patterns_rows_ahead_of_the_held_act() {
         );
     }
     let stood = interrupted_at_acked();
-    stood.start(2, "b2", &opened(Opened::Cold, LATER));
+    stood.start(2, B2, &opened(Opened::Cold, LATER));
     let passed = verdict_under(&stood, "acked", &mut Mem(HashMap::new()));
     assert_eq!(
         passed,
@@ -1634,7 +1692,7 @@ fn the_check_holds_the_ledger_to_the_patterns_rows_ahead_of_the_held_act() {
         "the held fill's row under acked"
     );
     let stood = interrupted_at_acked();
-    stood.start(2, "b2", &opened(Opened::Cold, LATER));
+    stood.start(2, B2, &opened(Opened::Cold, LATER));
     ledger_cut(&stood, true);
     let unrowed = verdict_under(&stood, "acked", &mut Mem(HashMap::new()));
     assert_eq!(unrowed, failed, "no row of the held fill under acked");
@@ -1642,7 +1700,7 @@ fn the_check_holds_the_ledger_to_the_patterns_rows_ahead_of_the_held_act() {
     let (_, act) = holds::held_act(&pattern()).unwrap();
     let relodged = stood.record("data-sent", act).line();
     std::fs::write(stood.dir().join("cell-hold.1"), relodged).unwrap();
-    stood.start(2, "b2", &opened(Opened::Cold, LATER));
+    stood.start(2, B2, &opened(Opened::Cold, LATER));
     let rowed = verdict(&stood, Some(&mut Mem(HashMap::new())));
     assert_eq!(rowed, failed, "a row of the held fill under data-sent");
 }
@@ -1651,7 +1709,7 @@ fn the_check_holds_the_ledger_to_the_patterns_rows_ahead_of_the_held_act() {
 #[test]
 fn a_second_check_of_a_held_cycle_fails() {
     let stood = interrupted();
-    stood.start(2, "b2", &opened(Opened::Cold, LATER));
+    stood.start(2, B2, &opened(Opened::Cold, LATER));
     let mut mem = Mem(HashMap::new());
     assert_eq!(verdict(&stood, Some(&mut mem)), (true, "Open".to_owned()));
     let second = verdict(&stood, Some(&mut mem));
@@ -1661,7 +1719,7 @@ fn a_second_check_of_a_held_cycle_fails() {
 #[test]
 fn the_held_checks_report_names_what_it_judged() {
     let stood = interrupted();
-    stood.start(2, "b2", &opened(Opened::Cold, LATER));
+    stood.start(2, B2, &opened(Opened::Cold, LATER));
     assert!(verdict(&stood, Some(&mut Mem(HashMap::new()))).0);
     let report = state::read(stood.dir(), "cell-check.2").unwrap().unwrap();
     let report: Value = serde_json::from_str(report.trim_end()).unwrap();
@@ -1669,9 +1727,9 @@ fn the_held_checks_report_names_what_it_judged() {
     let hold = serde_json::json!({
         "instant": "data-sent",
         "interrupted": 1,
-        "interrupted_boot_id": "b1",
-        "judged_boot_id": "b2",
-        "boot_id": "b2",
+        "interrupted_boot_id": B1,
+        "judged_boot_id": B2,
+        "boot_id": B2,
         "key": act.key,
         "version": 2,
     });
@@ -1685,7 +1743,7 @@ fn a_check_with_no_word_is_refused_where_the_cycle_holds_a_hold_record() {
     let unnamed =
         "KESTRIKE_CELL_INSTANT: the cycle holds a hold record, and the check names no instant";
     let stood = interrupted();
-    stood.start(2, "b2", &opened(Opened::Cold, LATER));
+    stood.start(2, B2, &opened(Opened::Cold, LATER));
     let ahead = |pairs: &[(&str, &str)]| holds::checked_ahead(&words(pairs), &stood.exercise);
     assert_eq!(ahead(&[]), Err(unnamed.to_owned()));
     assert_eq!(ahead(&[("ARM", "event")]), Err(unnamed.to_owned()));
@@ -1740,7 +1798,12 @@ fn under_acked_a_failed_sync_of_the_held_fills_row_prints_no_instant() {
     let shown = out.clone();
     let owner = &mut owner;
     let connect = move |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(owner);
-    let exit = holds::filled(&var, &stood.exercise, connect, (&mut out, &mut clock));
+    let exit = holds::filled(
+        &var,
+        (&stood.exercise, euid()),
+        connect,
+        (&mut out, &mut clock),
+    );
     assert_eq!(
         super::ledger::FAILED_SYNCS.get(),
         0,
@@ -1876,9 +1939,9 @@ fn the_check_command_fails_two_starts_on_one_boot_and_passes_them_on_two() {
 #[test]
 fn a_held_check_whose_judged_open_reads_another_instant_exits_1_with_no_result() {
     let stood = interrupted();
-    stood.start(2, "b2", &opened(Opened::Cold, LATER));
+    stood.start(2, B2, &opened(Opened::Cold, LATER));
     let seen = Seen {
-        boot: Some("b2".to_owned()),
+        boot: Some(B2.to_owned()),
         host_time: true,
     };
     let mut mem = Mem(HashMap::new());
@@ -1901,4 +1964,59 @@ fn a_held_check_whose_judged_open_reads_another_instant_exits_1_with_no_result()
     );
     assert_eq!((exit, out.len()), (1, 0));
     assert!(!stood.dir().join("cell-check.2").exists());
+}
+
+/// A held fill holds the state directory it admitted. Where the directory's path names another directory
+/// behind the fill's connection, the fill reads the hold record, writes its ledger and syncs in the one it
+/// admitted, and the path's new directory stays empty.
+#[test]
+fn a_held_fill_keeps_the_state_directory_it_admitted_where_its_path_names_another_later() {
+    let stood = Stood::new();
+    let (at, act) = holds::held_act(&pattern()).unwrap();
+    let aside = stood.scratch.path().join("aside");
+    let mut holder = Holder {
+        dir: aside.clone(),
+        at,
+        record: Some(stood.record("data-sent", act).line()),
+        answer: Err(UNANSWERED.to_owned()),
+        asked: 0,
+    };
+    let (mut out, var) = (Out::default(), words(&[("INSTANT", "data-sent")]));
+    let mut clock = out.clock();
+    let shown = out.clone();
+    let (holder, state) = (&mut holder, stood.dir().to_owned());
+    let connect = move |_: &Exercise, _: &Pattern, _: &Opening| {
+        std::fs::rename(&state, &aside).unwrap();
+        std::fs::create_dir(&state).unwrap();
+        std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+        Ok::<_, String>(holder)
+    };
+    let exit = holds::filled(
+        &var,
+        (&stood.exercise, euid()),
+        connect,
+        (&mut out, &mut clock),
+    );
+    assert_eq!((exit, shown.text().as_str()), (1, "\nINSTANT data-sent\n"));
+    let entries = std::fs::read_dir(stood.dir()).unwrap().count();
+    assert_eq!(
+        entries, 0,
+        "the fill wrote in the directory it admitted alone"
+    );
+}
+
+/// A start record's boot id that has another form than the kernel's is no reading: the check fails
+/// `check:same-boot` for it on either start and for such a reading of its own host.
+#[test]
+fn the_check_takes_no_text_of_another_form_than_a_boot_ids_as_a_boot() {
+    let failed = (false, "check:same-boot".to_owned());
+    for (before, judged, now) in [("b1", B2, B2), (B1, "b2", "b2"), (B1, B2, "b2")] {
+        let stood = interrupted();
+        let base = stood.exercise.base.clone();
+        let clocks = (1_000_000, None, None);
+        stood.put("start", 1, &start_record(&base, 1, before, clocks, true));
+        stood.start(2, judged, &opened(Opened::Cold, LATER));
+        let verdict = verdict_on(&stood, Some(now), Some(&mut Mem(HashMap::new())));
+        assert_eq!(verdict, failed, "{before} {judged} {now}");
+    }
 }

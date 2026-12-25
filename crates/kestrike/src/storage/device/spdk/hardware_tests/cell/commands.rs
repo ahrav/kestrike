@@ -2954,7 +2954,7 @@ pub(crate) fn fill_as<C: Call>(
 ) -> i32 {
     commanded(var, (owner, caller), |exercise| {
         let mut out = super::holds::Lined(exercise.base.limit_s);
-        super::holds::filled(var, &exercise, connect, (&mut out, &mut clock_us))
+        super::holds::filled(var, (&exercise, owner), connect, (&mut out, &mut clock_us))
     })
 }
 
