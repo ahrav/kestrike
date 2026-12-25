@@ -9,14 +9,15 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::binder::{
-    BindError, BindRequest, Binder, DeviceState, EniRequest, VfioPosture, held_elsewhere,
-    index_holds_mac, mappings_path, prepare_state_dir, private_state_dir, sole_member,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, Released, VfioPosture,
+    held_elsewhere, index_holds_mac, mappings_path, prepare_state_dir, private_state_dir,
+    sole_member,
 };
 use super::eni::EniError;
 use super::fixture::{
-    BDF, BOOT, CONFIG, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, INSTANCE,
-    RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo, neighbor_entry,
-    release,
+    BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture,
+    INSTANCE, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo,
+    neighbor_entry, release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -24,6 +25,7 @@ use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::{DeviceKind, DeviceRequest};
 use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::{MAPPINGS_BYTES, Mappings, MappingsError};
+use super::mappings_tests::replaced_once;
 use super::record_step::{RecordStep, SCRIPT, Script};
 use super::wc::{KernelFault, ManifestStep, ModuleLine, WcError};
 
@@ -866,13 +868,13 @@ fn release_refuses_a_stale_record_or_a_device_it_did_not_bind() {
     fixture.file("proc/sys/kernel/random/boot_id", "another-boot\n");
     assert!(matches!(
         binder.release(&[]),
-        Err(BindError::Mappings(MappingsError::Boot))
+        Err(BindError::EarlierBoot(EarlierBoot::BootId))
     ));
     assert_eq!(
         (standing(&record), binder.kernel.writes.borrow().len()),
         stood,
-        "a release over a record of an earlier boot refuses before any driver write and leaves the \
-         record's entry, time and bytes as they stood"
+        "a release over a record of an earlier boot, on a host whose boot ID is not of the kernel's form, \
+         refuses before any driver write and leaves the record's entry, time and bytes as they stood"
     );
     assert!(matches!(
         bind_volume(&binder, VOLUME, ALLOWLISTED),
@@ -2741,6 +2743,291 @@ fn a_release_refuses_a_record_whose_original_driver_no_bind_writes_and_keeps_the
     );
 }
 
+/// Behind the owner lock and its sweep, a release reads its record through the lock's read ahead of the checks
+/// of the record, the host and the devices and of every restore, so a record that the read refuses is
+/// returned with the field's name: no driver file is written, no
+/// `ip` command runs, the ENI stays on `vfio-pci` and the record keeps its bytes. Each row replaces one text of
+/// the record a bind of the ENI wrote: a next hop's MAC by the same MAC with its group bit set; the ENI's
+/// address by `198.51.100.5`, outside the record's `10.0.1.0/24`, and by `10.0.1.6`, inside it and beside the
+/// record's one saved address; and the ENI's MAC by all zeros, by the group
+/// MAC `01:00:5e:90:10:01` and by broadcast. With the bind's own text back in place the release goes through,
+/// so each row's fixture is one a release restores.
+#[test]
+fn a_release_over_a_record_the_read_refuses_returns_the_field_s_name_and_changes_no_driver() {
+    let mac = "eni.mac=0a:11:22:33:44:55\n";
+    let rows = [
+        (
+            "a next hop under a group MAC",
+            "@0a:00:00:00:01:09",
+            "@0b:00:00:00:01:09",
+            "eni.next_hops",
+        ),
+        (
+            "an address outside the subnet",
+            "eni.ipv4=10.0.1.5\n",
+            "eni.ipv4=198.51.100.5\n",
+            "eni.ipv4",
+        ),
+        (
+            "an address the saved addresses lack",
+            "eni.ipv4=10.0.1.5\n",
+            "eni.ipv4=10.0.1.6\n",
+            "eni.ipv4",
+        ),
+        (
+            "the all-zero MAC",
+            mac,
+            "eni.mac=00:00:00:00:00:00\n",
+            "eni.mac",
+        ),
+        ("a group MAC", mac, "eni.mac=01:00:5e:90:10:01\n", "eni.mac"),
+        (
+            "the broadcast MAC",
+            mac,
+            "eni.mac=ff:ff:ff:ff:ff:ff\n",
+            "eni.mac",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (row, from, to, field) in rows {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+        let path = mappings_path(&fixture.state_dir());
+        let text = fs::read_to_string(&path).unwrap();
+        let edited = replaced_once(&text, from, to);
+        fs::write(&path, &edited).unwrap();
+        let [writes, runs, ..] = kernel_logs(&binder);
+        let released = binder.release(&[]);
+        let refused = matches!(
+            &released,
+            Err(BindError::Mappings(MappingsError::Format(named))) if *named == field
+        );
+        let [written, ran, ..] = kernel_logs(&binder);
+        let on_vfio = observed(&fixture, ENI_BDF).0.as_deref() == Some("vfio-pci");
+        let kept = fs::read_to_string(&path).ok().as_ref() == Some(&edited);
+        fs::write(&path, &text).unwrap();
+        let restored = binder.release(&[]).is_ok();
+        let answer = (refused, written != writes, ran != runs, on_vfio, kept);
+        if answer != (true, false, false, true, true) || !restored {
+            wrong.push((row, answer, restored, format!("{released:?}")));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(row, (the refusal names the field, a driver write, an `ip` run, the ENI on vfio-pci, the record kept), the bind's own record releases): {wrong:?}"
+    );
+}
+
+/// One text of a client's ENI record of the record fixtures, replaced so that the read refuses the record: (the
+/// row, the text, its replacement, the field the read names). The rows are a next hop's MAC with its group bit
+/// set, the ENI's address at `198.51.100.5`, outside the record's `10.0.1.0/24`, the ENI's address at
+/// `10.0.1.6`, inside that subnet and beside the one saved address `10.0.1.5`, and the ENI's MAC as the
+/// group MAC `01:00:5e:90:10:01`.
+const REFUSED_TEXTS: [(&str, &str, &str, &str); 4] = [
+    (
+        "a next hop under a group MAC",
+        "@0a:00:00:00:01:00",
+        "@0b:00:00:00:01:00",
+        "eni.next_hops",
+    ),
+    (
+        "an address outside the subnet",
+        "eni.ipv4=10.0.1.5\n",
+        "eni.ipv4=198.51.100.5\n",
+        "eni.ipv4",
+    ),
+    (
+        "an address the saved addresses lack",
+        "eni.ipv4=10.0.1.5\n",
+        "eni.ipv4=10.0.1.6\n",
+        "eni.ipv4",
+    ),
+    (
+        "a group MAC",
+        "eni.mac=0a:11:22:33:44:55\n",
+        "eni.mac=01:00:5e:90:10:01\n",
+        "eni.mac",
+    ),
+];
+
+/// Another owner's state directory under the fixture's root with a client's record in it, of an ENI at another
+/// PCI address than the fixture's ENI: the directory, the record's path and the record's text as the writer
+/// wrote it.
+fn other_owner_s_record(fixture: &Fixture) -> (std::path::PathBuf, std::path::PathBuf, String) {
+    let other = fixture.root.join("owner-2");
+    fs::create_dir_all(&other).unwrap();
+    let mut client = super::mappings_tests::sample(None);
+    client.nvme = None;
+    let mut elsewhere = super::mappings_tests::eni(1);
+    elsewhere.eni.bdf = SECONDARY_BDF.into();
+    client.eni = Some(elsewhere);
+    let record = mappings_path(&other);
+    client.write(&record).unwrap();
+    let written = fs::read_to_string(&record).unwrap();
+    (other, record, written)
+}
+
+/// A bind's consult reads each other owner's record through the same read, so a record of another owner that
+/// the read refuses ends the bind with the field's name, ahead of its next hops' resolution, of its own
+/// record's publication and of every driver write, and leaves that record as it stood. The other owner's
+/// record is a client's, of an ENI at another PCI address than the one this bind takes, so the read's refusal
+/// is the consult's one ground: beside that record as the writer wrote it, the same bind goes through. The
+/// fixture's gateway entry stands stale and the binder holds an answer for it, so a bind that resolved its next
+/// hops ahead of its consult would flush and solicit the gateway: the refused bind shows neither, and the bind
+/// that goes through shows both.
+#[test]
+fn a_bind_s_consult_of_another_owner_s_record_the_read_refuses_returns_the_field_s_name() {
+    let mut wrong = Vec::new();
+    for (row, from, to, field) in REFUSED_TEXTS {
+        let fixture = Fixture::new(4096);
+        let metadata = FakeMetadata::new();
+        let (other, record, written) = other_owner_s_record(&fixture);
+        let edited = replaced_once(&written, from, to);
+        fs::write(&record, &edited).unwrap();
+        stale_gateway(&fixture);
+        let binder = new_binder(&fixture);
+        let gateway = Ipv4Addr::new(10, 0, 1, 1);
+        (binder.kernel.answers.borrow_mut()).insert(gateway, "0a:00:00:00:01:01");
+        let manifest = Fixture::manifest_of(&fixture.host);
+        let others = [other];
+        let consulted = binder.bind(&request(false, true, &metadata, &manifest, &others));
+        let refused = matches!(
+            &consulted,
+            Err(BindError::Mappings(MappingsError::Format(named))) if *named == field
+        );
+        let clean = without_effects(&binder);
+        let kept = fs::read_to_string(&record).ok().as_ref() == Some(&edited);
+        fs::write(&record, &written).unwrap();
+        let admitted = binder
+            .bind(&request(false, true, &metadata, &manifest, &others))
+            .is_ok();
+        let flushed = (binder.kernel.runs.borrow().iter()).any(|run| run.contains("neigh flush"));
+        let solicited = !binder.kernel.solicits.borrow().is_empty();
+        let answer = ((refused, clean, kept), (admitted, flushed, solicited));
+        if answer != ((true, true, true), (true, true, true)) {
+            wrong.push((row, answer, format!("{consulted:?}")));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(row, ((the refusal names the field, no driver write, neighbor change or record, the other owner's record kept), (the bind beside the record as written, its flush of the gateway, its solicitation))): {wrong:?}"
+    );
+}
+
+/// A release's check of the other owners' records reads each through the same read. Beside another owner's
+/// record that the read refuses, a release of a record that reads returns the field's name, writes no driver
+/// file, runs no `ip` command, leaves the ENI on `vfio-pci` and keeps both records; beside that record as the
+/// writer wrote it, the same release goes through. The other owner's record names another PCI address than the
+/// released ENI's, so the read's refusal is the check's one ground.
+#[test]
+fn a_release_beside_another_owner_s_record_the_read_refuses_returns_the_field_s_name_and_keeps_both()
+ {
+    let mut wrong = Vec::new();
+    for (row, from, to, field) in REFUSED_TEXTS {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+        let own = mappings_path(&fixture.state_dir());
+        let bound = fs::read_to_string(&own).unwrap();
+        let (other, record, written) = other_owner_s_record(&fixture);
+        let edited = replaced_once(&written, from, to);
+        fs::write(&record, &edited).unwrap();
+        let others = [other];
+        let [writes, runs, ..] = kernel_logs(&binder);
+        let released = binder.release(&others);
+        let refused = matches!(
+            &released,
+            Err(BindError::Mappings(MappingsError::Format(named))) if *named == field
+        );
+        let [written_to, ran, ..] = kernel_logs(&binder);
+        let on_vfio = observed(&fixture, ENI_BDF).0.as_deref() == Some("vfio-pci");
+        let kept = fs::read_to_string(&own).ok().as_ref() == Some(&bound)
+            && fs::read_to_string(&record).ok().as_ref() == Some(&edited);
+        fs::write(&record, &written).unwrap();
+        let restored = binder.release(&others).is_ok();
+        let answer = (refused, written_to != writes, ran != runs, on_vfio, kept);
+        if answer != (true, false, false, true, true) || !restored {
+            wrong.push((row, answer, restored, format!("{released:?}")));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(row, (the refusal names the field, a driver write, an `ip` run, the ENI on vfio-pci, both records kept), the release beside the record as written): {wrong:?}"
+    );
+}
+
+/// A bind publishes its record ahead of every driver write, and the record's encoder reads it back through the
+/// read. So a bind over a MAC that names no single station writes no driver file and leaves no record. In this
+/// fixture the metadata's listing and the one device agree on the MAC and the next hops stand reachable, so
+/// such a bind passes its discovery and its next hops and ends at the step `mappings` with the encoder's
+/// `InvalidInput`, and each `ip` command it ran is a `show`. A host where a second device carries the MAC, or
+/// where a hop does not resolve, refuses the bind earlier, at its discovery or at its next hops.
+/// The rows are the all-zero MAC, the group MAC `01:00:5e:90:10:01` and broadcast. Where the two agree on
+/// `00:00:5e:00:53:01` the bind goes through, and the record it published reads back as the one it returned,
+/// under that MAC, so the fixture's change of MAC is no ground of the refusals. A binder that moved a device
+/// ahead of its record would have written a driver file by the time the record is refused.
+#[test]
+fn a_bind_of_an_eni_whose_mac_names_no_single_station_ends_at_the_record_s_publication() {
+    let rows = [
+        ("00:00:00:00:00:00", None),
+        ("01:00:5e:90:10:01", None),
+        ("ff:ff:ff:ff:ff:ff", None),
+        (
+            "00:00:5e:00:53:01",
+            Some([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (mac, admitted) in rows {
+        let fixture = Fixture::new(4096);
+        fixture.file("sys/class/net/ens6/address", &format!("{mac}\n"));
+        let metadata = FakeMetadata::new();
+        {
+            let mut paths = metadata.0.lock().unwrap();
+            let agreed: Vec<_> = paths
+                .drain()
+                .map(|(path, body)| (path.replace(ENI_MAC, mac), body.replace(ENI_MAC, mac)))
+                .collect();
+            paths.extend(agreed);
+        }
+        let binder = new_binder(&fixture);
+        let bound = bind_eni(&binder, None, &metadata);
+        let path = mappings_path(&fixture.state_dir());
+        let recorded = path.exists();
+        let held = match (&bound, admitted) {
+            (Ok(mappings), Some(admitted)) => {
+                Mappings::read(&path).ok().as_ref() == Some(mappings)
+                    && mappings.eni.as_ref().map(|binding| binding.eni.mac) == Some(admitted)
+            }
+            (
+                Err(BindError::Step {
+                    step: "mappings",
+                    error: Some(error),
+                    ..
+                }),
+                None,
+            ) => {
+                let shows = (binder.kernel.runs.borrow().iter()).all(|run| run.contains(" show"));
+                error.kind() == io::ErrorKind::InvalidInput
+                    && untouched(&binder)
+                    && shows
+                    && !recorded
+            }
+            _ => false,
+        };
+        if !held {
+            let (writes, runs) = (binder.kernel.writes.borrow(), binder.kernel.runs.borrow());
+            let answer = bound.map(|mappings| mappings.eni.map(|binding| binding.eni.mac));
+            let published = fs::read_to_string(&path).ok();
+            wrong.push(format!(
+                "{mac}: {answer:02x?}; the record: {published:?}; driver writes: {writes:?}; runs: {runs:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// If the first lookup of another owner's record returns an error other than
 /// `NotFound` and the reader then answers `NotFound`, the bind refuses with
 /// the lookup's error.
@@ -3481,7 +3768,7 @@ fn euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
+pub(super) fn private_base() -> std::path::PathBuf {
     let base = std::env::var_os("HOME")
         .map_or_else(
             || std::env::current_dir().unwrap(),
@@ -3489,7 +3776,11 @@ fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
         )
         .join(".tmp/kestrike-binder-tests");
     prepare_state_dir(&base, euid()).unwrap();
-    super::fixture::ReplayScratch::create(&fs::canonicalize(&base).unwrap(), name)
+    fs::canonicalize(&base).unwrap()
+}
+
+fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
+    super::fixture::ReplayScratch::create(&private_base(), name)
 }
 
 /// The controls' overflow user ID. `chown` treats `u32::MAX`, `(uid_t)-1`, as a request to keep a file's owner.
@@ -3507,6 +3798,23 @@ fn ramfs(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs::Magic> {
 
 fn unreadable_type(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs::Magic> {
     Err(io::Error::from_raw_os_error(libc::EIO))
+}
+
+#[test]
+fn the_client_host_page_lists_the_walk_s_local_file_system_types() {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/client-host.md");
+    let page =
+        fs::read_to_string(&page).unwrap_or_else(|error| panic!("{}: {error}", page.display()));
+    let listed = |row: &str| {
+        let hex = row.split('`').find_map(|cell| cell.strip_prefix("0x"))?;
+        Some(super::local_fs::Magic::from_str_radix(hex, 16).expect("a row's `f_type`"))
+    };
+    let rows = page.lines().filter(|line| line.starts_with('|'));
+    let mut listed: Vec<_> = rows.filter_map(listed).collect();
+    let mut local = super::local_fs::LOCAL.to_vec();
+    listed.sort_unstable();
+    local.sort_unstable();
+    assert_eq!(listed, local, "the page's table against the walk's list");
 }
 
 #[test]
@@ -5236,24 +5544,32 @@ fn answer_reads(path: &std::path::Path, first: &'static [u8]) -> std::thread::Jo
 /// [`start_one_test_polled`] sets the environment variable named by `RELEASE_BASE` to the child's scratch base.
 const RELEASE_BASE: &str = "KESTRIKE_RELEASE_CASE_BASE";
 
+/// [`start_one_test_polled`] sets the environment variable named by `RELEASE_ROLE` to the child's test ID.
+const RELEASE_ROLE: &str = "KESTRIKE_RELEASE_CASE_ROLE";
+
 /// [`REAP`] bounds how long [`one_test_child`] waits for the child's exit status after calling `kill`, even if
 /// `kill` returns an error.
 const REAP: std::time::Duration = std::time::Duration::from_secs(10);
 
 const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
-/// `Ok(None)` means `poll` found `child` running and the clock check after it reached or passed `until`.
+/// `Ok(None)` means a poll that began behind a clock reading at or past `until` reported `child` running. The
+/// reading precedes the poll, so a thread held between two steps of the loop still makes that last poll before the
+/// wait returns `Ok(None)`, and the wait returns any status its last poll reports, `until` reached or not.
+/// Where the reading behind a poll finds `until` reached, the wait polls again without sleeping.
 fn wait_until(
     child: &mut std::process::Child,
     poll: &mut impl FnMut(&mut std::process::Child) -> io::Result<Option<std::process::ExitStatus>>,
     until: std::time::Instant,
 ) -> io::Result<Option<std::process::ExitStatus>> {
     loop {
-        match poll(child)? {
-            None if std::time::Instant::now() < until => {
-                std::thread::sleep(WAIT_POLL);
-            }
-            ended => return Ok(ended),
+        let spent = std::time::Instant::now() >= until;
+        let ended = poll(child)?;
+        if ended.is_some() || spent {
+            return Ok(ended);
+        }
+        if std::time::Instant::now() < until {
+            std::thread::sleep(WAIT_POLL);
         }
     }
 }
@@ -5332,6 +5648,7 @@ fn start_one_test_polled(
     command
         .args(["--exact", id, "--test-threads=1", "--nocapture"])
         .env(RELEASE_BASE, base)
+        .env(RELEASE_ROLE, id)
         .stdin(std::process::Stdio::null())
         .stdout(output("stdout")?)
         .stderr(output("stderr")?);
@@ -5389,8 +5706,6 @@ fn assert_exited_children_wait() {
     );
 }
 
-/// In the child, where [`RELEASE_BASE`] is set, runs `body` on that base. In the parent, makes a scratch base, runs
-/// [`one_test_child`] on it and removes it once the child is reaped, whatever the child's verdict.
 fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl FnOnce(&Path)) {
     child_or_parent(id, "release-case", body, |base| {
         one_test_child(id, base, deadline)
@@ -5403,7 +5718,9 @@ fn child_or_parent(
     child: impl FnOnce(&Path),
     parent: impl FnOnce(&Path) -> Result<(), String>,
 ) {
-    if let Some(base) = std::env::var_os(RELEASE_BASE) {
+    if std::env::var_os(RELEASE_ROLE).is_some_and(|role| role == id) {
+        let base = std::env::var_os(RELEASE_BASE)
+            .unwrap_or_else(|| panic!("{id}: the child's role stands without {RELEASE_BASE}"));
         println!("entered {id}");
         return child(Path::new(&base));
     }
@@ -5427,6 +5744,46 @@ fn child_or_parent(
         )
     }
     removed.unwrap_or_else(|error| panic!("{id}: remove {}: {error}", base.display()));
+}
+
+#[test]
+fn child_or_parent_runs_the_parent_s_side_in_a_process_that_holds_a_base_without_its_own_role() {
+    use std::ffi::OsStr;
+    use std::time::{Duration, Instant};
+
+    use crate::exact_child::{self, ExactChild};
+    let id = "bind::binder_tests::child_or_parent_runs_the_parent_s_side_in_a_process_that_holds_a_base_without_its_own_role";
+    if exact_child::is_child(id) {
+        exact_child::report(&exact_child::entered(id));
+        let mut ran = false;
+        child_or_parent(
+            id,
+            "supervision-case",
+            |base| panic!("{id}: the child side ran on {}", base.display()),
+            |_| {
+                ran = true;
+                Ok(())
+            },
+        );
+        assert!(ran, "the parent side ran");
+        return;
+    }
+    let held = OsStr::new("/held-for-another-purpose");
+    for role in [None, Some("bind::binder_tests::another_case")] {
+        let base = (RELEASE_BASE, held);
+        // The `None` case clears `RELEASE_ROLE` in the child regardless of its value in the parent.
+        let spawned = match role {
+            None => ExactChild::spawn_under("env", &["-u", RELEASE_ROLE], id, &[base]),
+            Some(role) => ExactChild::spawn(id, &[base, (RELEASE_ROLE, OsStr::new(role))]),
+        };
+        let outcome = spawned
+            .unwrap_or_else(|error| panic!("spawn {id}: {error}"))
+            .finish(Instant::now() + Duration::from_secs(60));
+        assert!(
+            exact_child::credited(id, &outcome),
+            "role {role:?}: {outcome:?}"
+        );
+    }
 }
 
 #[test]
@@ -5960,6 +6317,7 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
     let id = "bind::binder_tests::the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_unreaped_at_its_bound";
     supervision_case(id, sleep_past_the_deadline, |base| {
         let zero = std::time::Duration::ZERO;
+        let held = "held-across-the-cutoff";
         let arms = [
             ("running", zero, false, "returned Ok(None);"),
             (
@@ -5968,6 +6326,7 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
                 false,
                 "returned Ok(None);",
             ),
+            (held, zero, false, "returned Ok(None);"),
             ("failing", zero, true, "a scripted failed wait"),
         ];
         for (arm, deadline, fails_from_second, unreaped) in arms {
@@ -5983,11 +6342,19 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
                     "{arm}: the supervision still polled {since:?} after its first poll"
                 );
                 if polls.len() == 1 {
-                    // The first poll outlasts the deadline, so the kill follows this poll's return, and
-                    // `before_the_kill` precedes the start of the reap interval.
+                    // The first poll outlasts the deadline, so the first wait ends at this poll where the reading ahead
+                    // of it had reached the deadline, as under a zero deadline, and at the next poll otherwise. The
+                    // kill follows, and `before_the_kill` precedes the start of the reap interval.
                     // The extra `UNREAPED_CASE_REAP * 2` puts the kill behind a reap cutoff counted from the deadline.
                     std::thread::sleep(deadline + UNREAPED_CASE_REAP * 2);
                     before_the_kill = Some(std::time::Instant::now());
+                }
+                if arm == held && polls.len() == 2 {
+                    // This poll is the first of the reap wait and outlasts the reap bound, so it returns at or past
+                    // the cutoff. A wait that gives up on a poll's status once the reading behind that poll has
+                    // reached the cutoff stops on this poll, and the arm rejects it where this poll's stamp lies
+                    // short of the reap bound behind `before_the_kill`.
+                    std::thread::sleep(UNREAPED_CASE_REAP);
                 }
                 if fails_from_second && polls.len() > 1 {
                     Err(io::Error::other("a scripted failed wait"))
@@ -6019,16 +6386,22 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             let polled_for = polls
                 .last()
                 .map(|&(_, at)| at.duration_since(before_the_kill));
-            let scheduling_slack = std::time::Duration::from_millis(10);
-            let least = UNREAPED_CASE_REAP - scheduling_slack;
+            // On a child its polls report running throughout, the supervision gives up only behind a poll that
+            // began behind its clock reading at or past its cutoff. The cutoff lies the reap bound behind its
+            // reading after the kill, and the kill follows `before_the_kill`, stamped inside the first poll behind
+            // that poll's sleep, so a thread held at any point leaves the last poll's stamp at least the reap
+            // bound behind that stamp.
             assert!(
-                fails_from_second || polled_for.is_some_and(|polled| polled >= least),
-                "{arm}: the supervision made its last poll {polled_for:?} after the poll ahead of its kill; required at least {least:?}"
+                fails_from_second || polled_for.is_some_and(|polled| polled >= UNREAPED_CASE_REAP),
+                "{arm}: the supervision made its last poll {polled_for:?} after the stamp behind its first poll's sleep; required at least {UNREAPED_CASE_REAP:?}"
             );
-            // Each poll of the reap wait after its first follows a sleep of at least `WAIT_POLL` and a clock check
-            // under the cutoff, and the first wait ends at its first poll, so the count holds on any host.
-            let most =
-                2 + usize::try_from(UNREAPED_CASE_REAP.as_nanos() / WAIT_POLL.as_nanos()).unwrap();
+            // A poll of the reap wait behind a reading under the cutoff follows, after the first such poll, a sleep
+            // of at least `WAIT_POLL`, and one poll follows the reading that ends the wait. The first wait takes one
+            // poll under a zero deadline and at most two under any other, so the count holds on any host.
+            let first_wait = if deadline.is_zero() { 1 } else { 2 };
+            let most = first_wait
+                + 1
+                + usize::try_from(UNREAPED_CASE_REAP.as_nanos() / WAIT_POLL.as_nanos()).unwrap();
             assert!(
                 polls.len() <= most,
                 "{arm}: the supervision polled {} times; its reap bound allows at most {most}",
@@ -7108,6 +7481,543 @@ fn a_bind_over_a_cut_staging_record_refuses_naming_it_keeps_it_and_reports_it() 
     assert_eq!(fs::read(&staged).unwrap(), b"format=4\ninstance=cut");
     assert!(!mappings_path(&fixture.state_dir()).exists());
     assert!(untouched(&binder), "{:?}", binder.kernel.writes.borrow());
+}
+
+const LATER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
+
+fn boot_id(fixture: &Fixture, boot: &str) {
+    fixture.file("proc/sys/kernel/random/boot_id", &format!("{boot}\n"));
+}
+
+fn bind_beside(
+    binder: &Binder<FakeKernel>,
+    (volume, eni): (bool, bool),
+    others: &[std::path::PathBuf],
+) -> Result<Mappings, BindError> {
+    let metadata = FakeMetadata::new();
+    let manifest = Fixture::manifest_of(&binder.host);
+    binder.bind(&request(volume, eni, &metadata, &manifest, others))
+}
+
+fn stale(binder: &Binder<FakeKernel>, devices: (bool, bool)) -> Vec<u8> {
+    bind_beside(binder, devices, &[]).expect("premise: the bind of the earlier boot");
+    let record = fs::read(mappings_path(&binder.state_dir)).unwrap();
+    binder.release(&[]).expect("premise: the devices back");
+    fs::write(mappings_path(&binder.state_dir), &record).unwrap();
+    record
+}
+
+fn rebooted(fixture: &Fixture, binder: &Binder<FakeKernel>, devices: (bool, bool)) -> Vec<u8> {
+    let record = stale(binder, devices);
+    boot_id(fixture, LATER_BOOT);
+    record
+}
+
+fn rewritten(binder: &Binder<FakeKernel>, change: impl FnOnce(&mut Mappings)) {
+    let path = mappings_path(&binder.state_dir);
+    let mut record = Mappings::read(&path).unwrap();
+    change(&mut record);
+    fs::remove_file(&path).unwrap();
+    record.write(&path).unwrap();
+}
+
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    Released(Released),
+    Kept(EarlierBoot),
+    Instance,
+    Version,
+    OtherOwner(String, std::path::PathBuf),
+    Locked,
+    Other(String),
+}
+
+fn ended(result: Result<Released, BindError>) -> Ended {
+    match result {
+        Ok(released) => Ended::Released(released),
+        Err(BindError::EarlierBoot(kept)) => Ended::Kept(kept),
+        Err(BindError::Mappings(MappingsError::Instance)) => Ended::Instance,
+        Err(BindError::Mappings(MappingsError::Version)) => Ended::Version,
+        Err(BindError::OtherOwner { bdf, state_dir }) => Ended::OtherOwner(bdf, state_dir),
+        Err(BindError::Lock(error)) if error.kind() == io::ErrorKind::WouldBlock => Ended::Locked,
+        Err(other) => Ended::Other(format!("{other:?}")),
+    }
+}
+
+fn cleared() -> Ended {
+    let boot = BOOT.to_owned();
+    Ended::Released(Released::Cleared { boot })
+}
+
+fn kept_device(
+    bdf: &str,
+    kernel: &'static str,
+    pci: Option<(u16, u16)>,
+    driver: Option<Option<&str>>,
+) -> Ended {
+    Ended::Kept(EarlierBoot::Device {
+        bdf: bdf.to_owned(),
+        kernel,
+        recorded: kernel.to_owned(),
+        pci,
+        driver: driver.map(|driver| driver.map(str::to_owned)),
+    })
+}
+
+const EBS_PAIR: (u16, u16) = (0x1d0f, 0x8061);
+const ENA_PAIR: (u16, u16) = (0x1d0f, 0xec20);
+
+#[test]
+fn a_release_clears_the_record_of_an_earlier_boot_and_a_bind_into_the_directory_then_binds() {
+    for devices in [(true, false), (false, true), (true, true)] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        rebooted(&fixture, &binder, devices);
+        let store = binder.state_dir.join("soak-store");
+        fs::create_dir(&store).unwrap();
+        fs::write(store.join("shard"), b"the soak's shard record").unwrap();
+        let refused = bind_beside(&binder, devices, &[]);
+        assert!(
+            matches!(refused, Err(BindError::AlreadyBound { .. })),
+            "{devices:?}, premise: the bind refuses over the record: {refused:?}"
+        );
+        let state = || {
+            (
+                kernel_logs(&binder),
+                [BDF, ENI_BDF].map(|bdf| observed(&fixture, bdf)),
+                snapshot(&fixture.host.sys.join("class/net")),
+                snapshot(&fixture.root.join("neigh")),
+                snapshot(&store),
+            )
+        };
+        let before = state();
+        assert_eq!(ended(binder.release_kept(&[]).0), cleared(), "{devices:?}");
+        assert_eq!(
+            state(),
+            before,
+            "{devices:?}: the clear leaves the kernel's logs, the drivers and overrides, the network files and \
+             the soak store as they were"
+        );
+        assert_eq!(
+            entries(&binder.state_dir),
+            ["bind.lock", "kestrike-bind", "soak-store"],
+            "{devices:?}: the record alone is gone, beside the fixture's device locks"
+        );
+        let again = binder.release_kept(&[]).0;
+        assert!(
+            matches!(&again, Err(BindError::Mappings(MappingsError::Io(error)))
+                if error.kind() == io::ErrorKind::NotFound),
+            "{devices:?}: a second release finds no record: {again:?}"
+        );
+        let bound = bind_beside(&binder, devices, &[]).unwrap();
+        assert_eq!(bound.boot, LATER_BOOT, "{devices:?}");
+        assert_eq!(
+            ended(binder.release_kept(&[]).0),
+            Ended::Released(Released::Restored),
+            "{devices:?}: a release of this boot's record restores"
+        );
+        assert_eq!(snapshot(&store), before.4, "{devices:?}");
+    }
+}
+
+type Fault = fn(&Fixture, &Binder<FakeKernel>);
+
+#[test]
+fn a_release_keeps_the_record_of_an_earlier_boot_byte_for_byte_where_a_condition_of_the_clear_fails()
+ {
+    fn boot(boot: String) -> impl FnOnce(&mut Mappings) {
+        move |record| record.boot = boot
+    }
+    fn nvme(record: &mut Mappings) -> &mut super::mappings::NvmeBinding {
+        record.nvme.as_mut().unwrap()
+    }
+    fn device_id(fixture: &Fixture, bdf: &str, id: &str) {
+        fixture.file(&format!("sys/bus/pci/devices/{bdf}/device"), id);
+    }
+    let rows: Vec<(&str, Fault, Ended)> = vec![
+        (
+            "another instance",
+            |_, binder| {
+                rewritten(binder, |record| {
+                    record.instance = "i-0fffffffffffffff0".into()
+                })
+            },
+            Ended::Instance,
+        ),
+        (
+            "another format",
+            |_, binder| {
+                let path = mappings_path(&binder.state_dir);
+                let text = fs::read_to_string(&path).unwrap();
+                fs::write(&path, text.replacen("format=", "format=9", 1)).unwrap();
+            },
+            Ended::Version,
+        ),
+        (
+            "a recorded boot ID in capitals",
+            |_, binder| rewritten(binder, boot(BOOT.to_uppercase())),
+            Ended::Kept(EarlierBoot::BootId),
+        ),
+        (
+            "a recorded boot ID one digit short",
+            |_, binder| rewritten(binder, boot(BOOT[1..].to_owned())),
+            Ended::Kept(EarlierBoot::BootId),
+        ),
+        (
+            "a recorded boot ID of six groups",
+            |_, binder| rewritten(binder, boot(format!("{BOOT}-0001"))),
+            Ended::Kept(EarlierBoot::BootId),
+        ),
+        (
+            "a recorded boot ID with a digit outside hexadecimal",
+            |_, binder| rewritten(binder, boot(BOOT.replacen('6', "g", 1))),
+            Ended::Kept(EarlierBoot::BootId),
+        ),
+        (
+            "a recorded boot ID of 36 characters with its first hyphen one place early",
+            |_, binder| {
+                rewritten(
+                    binder,
+                    boot("6f2a9a1-c0000-4000-8000-000000000001".to_owned()),
+                )
+            },
+            Ended::Kept(EarlierBoot::BootId),
+        ),
+        (
+            "a recorded boot ID of 36 characters with its second hyphen one place early",
+            |_, binder| {
+                rewritten(
+                    binder,
+                    boot("6f2a9a1c-000-04000-8000-000000000001".to_owned()),
+                )
+            },
+            Ended::Kept(EarlierBoot::BootId),
+        ),
+        (
+            "a recorded boot ID of 36 characters with its third hyphen one place early",
+            |_, binder| {
+                rewritten(
+                    binder,
+                    boot("6f2a9a1c-0000-400-08000-000000000001".to_owned()),
+                )
+            },
+            Ended::Kept(EarlierBoot::BootId),
+        ),
+        (
+            "a recorded boot ID of four groups",
+            |_, binder| rewritten(binder, boot("6f2a9a1c-0000-4000-8000".to_owned())),
+            Ended::Kept(EarlierBoot::BootId),
+        ),
+        (
+            "a recorded boot ID whose last group is one digit too long",
+            |_, binder| rewritten(binder, boot(format!("{BOOT}0"))),
+            Ended::Kept(EarlierBoot::BootId),
+        ),
+        (
+            "a host boot ID of another form",
+            |fixture, _| boot_id(fixture, "another-boot"),
+            Ended::Kept(EarlierBoot::BootId),
+        ),
+        (
+            "a host boot ID of 36 characters with its first hyphen one place early",
+            |fixture, _| boot_id(fixture, "6f2a9a1-c0000-4000-8000-00000000000e"),
+            Ended::Kept(EarlierBoot::BootId),
+        ),
+        (
+            "the controller off its recorded address",
+            |fixture, _| {
+                let (at, moved) = (fixture.host.pci(BDF), fixture.host.pci("0000:00:1e.0"));
+                fs::rename(at, moved).unwrap();
+            },
+            kept_device(BDF, "nvme", None, Some(None)),
+        ),
+        (
+            "another device at the controller's address",
+            |fixture, _| device_id(fixture, BDF, "0xcd01\n"),
+            kept_device(BDF, "nvme", Some((0x1d0f, 0xcd01)), Some(Some("nvme"))),
+        ),
+        (
+            "a recorded kind whose rows lack the recorded pair",
+            |_, binder| rewritten(binder, |record| nvme(record).kind = DeviceKind::Nvme),
+            kept_device(BDF, "nvme", Some(EBS_PAIR), Some(Some("nvme"))),
+        ),
+        (
+            "another pair of the recorded kind's rows than the recorded one at the controller's address",
+            |fixture, binder| {
+                rewritten(binder, |record| nvme(record).kind = DeviceKind::Hdd);
+                device_id(fixture, BDF, "0xcd02\n");
+            },
+            kept_device(BDF, "nvme", Some((0x1d0f, 0xcd02)), Some(Some("nvme"))),
+        ),
+        (
+            "the controller on vfio-pci again",
+            |fixture, _| rebind(&fixture.host, BDF, "vfio-pci"),
+            kept_device(BDF, "nvme", Some(EBS_PAIR), Some(Some("vfio-pci"))),
+        ),
+        (
+            "the controller on no driver",
+            |fixture, _| fs::remove_file(fixture.host.pci(BDF).join("driver")).unwrap(),
+            kept_device(BDF, "nvme", Some(EBS_PAIR), Some(None)),
+        ),
+        (
+            "the controller on a third driver",
+            |fixture, _| rebind(&fixture.host, BDF, "pci-stub"),
+            kept_device(BDF, "nvme", Some(EBS_PAIR), Some(Some("pci-stub"))),
+        ),
+        (
+            "the controller's vendor ID unread",
+            |fixture, _| fs::remove_file(fixture.host.pci(BDF).join("vendor")).unwrap(),
+            kept_device(BDF, "nvme", None, Some(Some("nvme"))),
+        ),
+        (
+            "the controller's driver link unread",
+            |fixture, _| {
+                let link = fixture.host.pci(BDF).join("driver");
+                fs::remove_file(&link).unwrap();
+                fs::write(&link, "").unwrap();
+            },
+            kept_device(BDF, "nvme", Some(EBS_PAIR), None),
+        ),
+        (
+            "another original driver in the record",
+            |_, binder| {
+                rewritten(binder, |record| {
+                    nvme(record).original_driver = "vfio-pci".into()
+                })
+            },
+            Ended::Kept(EarlierBoot::Device {
+                bdf: BDF.to_owned(),
+                kernel: "nvme",
+                recorded: "vfio-pci".to_owned(),
+                pci: Some(EBS_PAIR),
+                driver: Some(Some("nvme".to_owned())),
+            }),
+        ),
+        (
+            "the ENI on vfio-pci again",
+            |fixture, _| rebind(&fixture.host, ENI_BDF, "vfio-pci"),
+            kept_device(ENI_BDF, "ena", Some(ENA_PAIR), Some(Some("vfio-pci"))),
+        ),
+        (
+            "another device at the ENI's address",
+            |fixture, _| device_id(fixture, ENI_BDF, "0x8061\n"),
+            kept_device(ENI_BDF, "ena", Some(EBS_PAIR), Some(Some("ena"))),
+        ),
+    ];
+    for (name, fault, expected) in rows {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        rebooted(&fixture, &binder, (true, true));
+        fault(&fixture, &binder);
+        let record = mappings_path(&binder.state_dir);
+        aged(&record);
+        let state = || {
+            (
+                kernel_logs(&binder),
+                [BDF, ENI_BDF].map(|bdf| observed(&fixture, bdf)),
+                snapshot(&binder.state_dir),
+                standing(&record),
+            )
+        };
+        let before = state();
+        assert_eq!(ended(binder.release_kept(&[]).0), expected, "{name}");
+        assert_eq!(
+            state(),
+            before,
+            "{name}: the kernel's logs, the drivers and overrides, every file of the state directory, and \
+             the record's entry, time and bytes"
+        );
+    }
+}
+
+#[test]
+fn a_clear_takes_the_locks_and_consults_the_other_owners_ahead_of_its_device_checks() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let record = rebooted(&fixture, &binder, (true, false));
+    let held = OwnerLock::acquire(&binder.state_dir).unwrap();
+    assert_eq!(
+        ended(binder.release_kept(&[]).0),
+        Ended::Locked,
+        "under the state directory's lock"
+    );
+    drop(held);
+    let held = fixture.lock_device(BDF);
+    assert_eq!(
+        ended(binder.release_kept(&[]).0),
+        Ended::Locked,
+        "under the controller's lock"
+    );
+    drop(held);
+    let other = Binder {
+        state_dir: fixture.root.join("owner-b"),
+        ..new_binder(&fixture)
+    };
+    fs::create_dir_all(&other.state_dir).unwrap();
+    bind_beside(&other, (true, false), &[]).expect("premise: another owner's bind of this boot");
+    let state = || {
+        (
+            kernel_logs(&binder),
+            observed(&fixture, BDF),
+            snapshot(&other.state_dir),
+            fs::read(mappings_path(&binder.state_dir)).unwrap(),
+        )
+    };
+    let before = state();
+    assert_eq!(
+        before.3, record,
+        "the refusals under the locks kept the record"
+    );
+    let others = [other.state_dir.clone()];
+    assert_eq!(
+        ended(binder.release_kept(&others).0),
+        Ended::OtherOwner(BDF.to_owned(), other.state_dir.clone()),
+        "the other owner's record names the controller"
+    );
+    assert_eq!(
+        ended(binder.release_kept(&[]).0),
+        kept_device(BDF, "nvme", Some(EBS_PAIR), Some(Some("vfio-pci"))),
+        "with no other owner given, the controller on vfio-pci keeps the record"
+    );
+    assert_eq!(
+        state(),
+        before,
+        "the kernel's logs, the controller, the other owner's directory and the record"
+    );
+}
+
+#[test]
+fn a_clear_and_the_bind_behind_it_pass_over_another_owner_s_record_of_the_earlier_boot() {
+    let fixture = Fixture::new(4096);
+    let owner = new_binder(&fixture);
+    let client = Binder {
+        state_dir: fixture.root.join("client"),
+        ..new_binder(&fixture)
+    };
+    fs::create_dir_all(&client.state_dir).unwrap();
+    stale(&owner, (true, false));
+    stale(&client, (false, true));
+    boot_id(&fixture, LATER_BOOT);
+    let (beside_owner, beside_client) = ([client.state_dir.clone()], [owner.state_dir.clone()]);
+    assert_eq!(ended(owner.release_kept(&beside_owner).0), cleared());
+    let bound = bind_beside(&owner, (true, false), &beside_owner).unwrap();
+    assert_eq!(bound.boot, LATER_BOOT);
+    assert_eq!(ended(client.release_kept(&beside_client).0), cleared());
+    let bound = bind_beside(&client, (false, true), &beside_client).unwrap();
+    assert_eq!(bound.boot, LATER_BOOT);
+}
+
+#[test]
+fn a_record_that_a_failed_bind_left_for_a_release_clears_behind_a_reboot() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    binder.kernel.fail.replace(Some("vfio-pci/bind"));
+    binder.kernel.ignore.replace(Some("nvme/bind"));
+    let failed = bind_beside(&binder, (true, false), &[]);
+    assert!(
+        matches!(failed, Err(BindError::Unrestored(_))),
+        "premise: {failed:?}"
+    );
+    binder.kernel.ignore.replace(None);
+    boot_id(&fixture, LATER_BOOT);
+    assert_eq!(
+        ended(binder.release_kept(&[]).0),
+        kept_device(BDF, "nvme", Some(EBS_PAIR), Some(None)),
+        "the controller the failed bind left on no driver keeps the record"
+    );
+    let driver = fixture.host.sys.join("bus/pci/drivers/nvme");
+    symlink(driver, fixture.host.pci(BDF).join("driver")).unwrap();
+    assert_eq!(ended(binder.release_kept(&[]).0), cleared());
+    assert!(!mappings_path(&binder.state_dir).exists());
+}
+
+#[test]
+fn a_clear_runs_on_another_kernel_than_the_record_s_manifest_approves() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    stale(&binder, (true, false));
+    fixture.file("proc/sys/kernel/osrelease", "6.1.0-later\n");
+    let restored = binder.release_kept(&[]).0;
+    assert!(
+        matches!(restored, Err(BindError::Wc(WcError::Kernel(_)))),
+        "premise: a release of this boot's record refuses the kernel: {restored:?}"
+    );
+    boot_id(&fixture, LATER_BOOT);
+    assert_eq!(ended(binder.release_kept(&[]).0), cleared());
+}
+
+#[test]
+fn a_clear_runs_beside_another_loaded_vfio_module_than_the_record_s_manifest_approves() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    stale(&binder, (true, false));
+    fixture.file(
+        "sys/module/vfio_pci/srcversion",
+        "0000000000000000000000A\n",
+    );
+    let restored = binder.release_kept(&[]).0;
+    assert!(
+        matches!(&restored, Err(BindError::Wc(WcError::Loaded(name))) if name == "vfio_pci"),
+        "premise: a release of this boot's record refuses the loaded module: {restored:?}"
+    );
+    let logged = kernel_logs(&binder);
+    boot_id(&fixture, LATER_BOOT);
+    assert_eq!(ended(binder.release_kept(&[]).0), cleared());
+    assert_eq!(kernel_logs(&binder), logged);
+    assert!(!mappings_path(&binder.state_dir).exists());
+}
+
+#[test]
+fn another_owner_s_record_of_a_recorded_device_alone_keeps_the_record_of_an_earlier_boot() {
+    let fixture = Fixture::new(4096);
+    let owner = new_binder(&fixture);
+    let peer = Binder {
+        state_dir: fixture.root.join("peer"),
+        ..new_binder(&fixture)
+    };
+    fs::create_dir_all(&peer.state_dir).unwrap();
+    let record = rebooted(&fixture, &owner, (true, true));
+    let peers = stale(&peer, (false, true));
+    assert_eq!(
+        [BDF, ENI_BDF].map(|bdf| observed(&fixture, bdf).0),
+        [Some("nvme".to_owned()), Some("ena".to_owned())],
+        "premise: each recorded device is on its kernel driver"
+    );
+    let beside = [peer.state_dir.clone()];
+    assert_eq!(
+        ended(owner.release_kept(&beside).0),
+        Ended::OtherOwner(ENI_BDF.to_owned(), peer.state_dir.clone())
+    );
+    assert_eq!(fs::read(mappings_path(&owner.state_dir)).unwrap(), record);
+    assert_eq!(fs::read(mappings_path(&peer.state_dir)).unwrap(), peers);
+    rewritten(&peer, |record| record.boot = BOOT.to_owned());
+    let peers = fs::read(mappings_path(&peer.state_dir)).unwrap();
+    assert_eq!(
+        ended(owner.release_kept(&beside).0),
+        Ended::OtherOwner(ENI_BDF.to_owned(), peer.state_dir.clone()),
+        "the peer's record of the earlier boot names the ENI as its record of this boot did"
+    );
+    assert_eq!(fs::read(mappings_path(&owner.state_dir)).unwrap(), record);
+    assert_eq!(fs::read(mappings_path(&peer.state_dir)).unwrap(), peers);
+    fs::remove_file(mappings_path(&peer.state_dir)).unwrap();
+    assert_eq!(
+        ended(owner.release_kept(&beside).0),
+        cleared(),
+        "control: with the peer's record gone, the same release clears"
+    );
+    assert!(
+        !entries(&owner.state_dir).contains(&"mappings".to_owned()),
+        "the cleared record's entry is gone from the owner's directory"
+    );
 }
 
 #[test]

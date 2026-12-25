@@ -1566,7 +1566,12 @@ fn no_sealed_verdict_row_attaches_outside_the_assumed_supplies_so_the_recovery_b
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     assert_eq!(versions.reads, (atomic, sealed));
-    assert_eq!(versions.writes, (atomic, atomic));
+    let written = if cfg!(feature = "measure") {
+        sealed
+    } else {
+        atomic
+    };
+    assert_eq!(versions.writes, (atomic, written));
 }
 
 #[test]

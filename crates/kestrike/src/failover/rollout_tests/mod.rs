@@ -32,10 +32,12 @@ mod handover;
 mod host_move;
 mod landed;
 mod refused;
+mod reopen;
 mod rules;
 mod send;
 mod unknown_build;
 mod wait;
+mod wide;
 
 pub(crate) use self::gate::{admitted_pairs, solo, tick};
 

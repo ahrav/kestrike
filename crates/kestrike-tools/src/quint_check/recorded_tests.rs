@@ -104,7 +104,7 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
-    let found = blob_id::<sha1::Sha1>(&fs::read(file).unwrap());
+    let found = blob_id::<sha1::Sha1>(&super::sweep_tests::path_bytes(file).unwrap());
     (found != id).then_some(found)
 }
 
@@ -755,7 +755,7 @@ fn keyops_source_blob(top: &Path, path: &str) -> Result<String, String> {
 
 #[test]
 fn keyops_checks_the_frozen_module_identity_after_the_script_leaves() {
-    let model = fs::read(top().join("quint/keyops.qnt")).unwrap();
+    let model = super::sweep_tests::read_bytes(&top(), "quint/keyops.qnt").unwrap();
     let scratch = Scratch::new("keyops-frozen-module");
     let path = "quint/keyops_check.py";
     fs::create_dir(scratch.0.join("quint")).unwrap();
@@ -808,8 +808,7 @@ fn model_matches(pairs: &[(String, String)], name: &str, top: &Path) -> Result<b
     let mut same = false;
     for (path, id) in pairs {
         if *path == model_path {
-            let bytes = fs::read(top.join(path)).map_err(|error| format!("{path}: {error}"))?;
-            same = blob_id::<sha1::Sha1>(&bytes) == *id;
+            same = super::sweep_tests::read_blob(top, path, |_| None)? == *id;
             continue;
         }
         let found = module_blob(name, path, top)?;
@@ -842,7 +841,7 @@ pub(super) fn compare(document: &str, name: &str, top: &Path) -> Result<Compared
         .family_checks(&forms::safety(name).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     let source = top.join("quint");
-    let read = |path: &str| fs::read(top.join(path)).map_err(|e| format!("{path}: {e}"));
+    let read = |path: &str| super::sweep_tests::read_bytes(top, path);
     let cases = rows(document, "cases")?;
     let inputs = rows(document, "inputs")?;
     let runner = runner_blob(document)?;
@@ -1171,7 +1170,7 @@ enum Held {
 
 pub(super) fn control(document: &str, name: &str, count: usize) {
     let model_path = format!("quint/{name}.qnt");
-    let tree_model = blob_id::<sha1::Sha1>(&fs::read(top().join(&model_path)).unwrap());
+    let tree_model = super::sweep_tests::read_blob(&top(), &model_path, |_| None).unwrap();
     let recorded = blobs(document).unwrap();
     let (_, id) = recorded
         .iter()
@@ -1187,7 +1186,7 @@ static LISTED: LazyLock<Vec<Case>> = LazyLock::new(|| DISPATCH.cases(&tree()).un
 
 /// `traced` copies into `scratch` the committed traces that the replay cases of family `name` bind, each at
 /// its declared directory, so a recording that holds such a case compares in a tree of models.
-fn traced(name: &str, scratch: &Path) {
+pub(super) fn traced(name: &str, scratch: &Path) {
     let own = LISTED.iter().filter(|case| case.fields().family == name);
     for declared in own.filter_map(|case| DISPATCH.replay_traces(case).unwrap()) {
         let from = top().join(declared.directory());
@@ -1195,7 +1194,7 @@ fn traced(name: &str, scratch: &Path) {
         fs::create_dir_all(&to).unwrap();
         for trace in declared.traces() {
             let leaf = format!("{}.itf.json", trace.name());
-            fs::copy(from.join(&leaf), to.join(&leaf)).unwrap();
+            super::sweep_tests::staged(&from, &leaf, &to).unwrap();
         }
     }
 }
@@ -1218,7 +1217,7 @@ pub(super) fn retired(document: &str, name: &str, count: usize) {
     models.sort_unstable();
     models.dedup();
     for file in models {
-        fs::copy(tree().join(file), quint.join(file)).unwrap();
+        copied(file, &quint);
     }
     let module = format!("quint/{name}_check.py");
     assert!(!dir.0.join(&module).exists(), "{module}");
@@ -1425,7 +1424,7 @@ fn the_listing_reads_the_witness_models_of_grace_lookup_reclaim_and_register_alo
         if let Some(WitnessModel { file, .. }) = family.module.witness_model
             && !MODELS.iter().any(|(model, ..)| *model == name)
         {
-            fs::copy(tree().join(file), dir.0.join(file)).unwrap();
+            copied(file, &dir.0);
         }
     }
     let write =
@@ -1535,14 +1534,11 @@ fn each_recipe_mutant_that_declares_an_earlier_trace_declares_a_state_inside_its
 
 /// `copied` copies the regular file `file` of the checkout's `quint/` into `quint`.
 fn copied(file: &str, quint: &Path) {
-    let source = tree().join(file);
-    let kind = fs::symlink_metadata(&source).unwrap().file_type();
-    assert!(kind.is_file(), "{} is no regular file", source.display());
-    fs::copy(source, quint.join(file)).unwrap();
+    super::sweep_tests::staged(&tree(), file, quint).unwrap_or_else(|refusal| panic!("{refusal}"));
 }
 
 /// `modelled` makes `quint/` under `dir` with each witness model and each file of `own`.
-fn modelled(dir: &Path, own: &[String]) -> std::path::PathBuf {
+pub(super) fn modelled(dir: &Path, own: &[String]) -> std::path::PathBuf {
     let quint = dir.join("quint");
     fs::create_dir(&quint).unwrap();
     let witnessed = DISPATCH
@@ -1615,7 +1611,7 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         let frozen = super::sweep_tests::frozen_blob(&module);
         let pairs = blobs(document).unwrap();
         let recorded = |wanted: &str| &pairs.iter().find(|(path, _)| path == wanted).unwrap().1;
-        let same = blob_id::<sha1::Sha1>(&fs::read(&model).unwrap()) == *recorded(&model_path);
+        let same = other_blob(&model, recorded(&model_path)).is_none();
         let passed = compare(document, name, &dir.0).unwrap();
         assert_eq!((passed.rows, passed.same), (rows, same), "{name}");
         let other = flipped(document, &format!("\"{module}\": \""));
@@ -1626,13 +1622,23 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
             compare(&other, name, &dir.0).unwrap_err(),
             format!("{module} is blob {frozen}, recorded {id}")
         );
-        let entry = DISPATCH.family_checks(&forms::safety(name).unwrap());
-        if !matches!(entry.unwrap().binds_traces, Traces::None) {
+        let tree = super::sweep_tests::source_text(&dir.0, &model_path);
+        fs::write(&model, changed_copy(&tree, recorded(&model_path))).unwrap();
+        let drifted = compare(document, name, &dir.0);
+        let own = LISTED.iter().filter(|case| case.fields().family == name);
+        let mut bound = own.filter_map(|case| DISPATCH.replay_traces(case).unwrap());
+        if let Some(declared) = bound.next() {
+            // A bound trace records the digest of the model it was written from.
+            let file = format!("{name}.qnt");
+            let stale = declared.traces().iter().find(|trace| trace.model() == file);
+            let stale = format!(
+                "{}: fixture model, recipe or bounds drifted",
+                stale.unwrap().name()
+            );
+            assert_eq!(drifted.unwrap_err(), stale, "{name}");
             continue;
         }
-        let tree = fs::read_to_string(&model).unwrap();
-        fs::write(&model, changed_copy(&tree, recorded(&model_path))).unwrap();
-        let drifted = compare(document, name, &dir.0).unwrap();
+        let drifted = drifted.unwrap();
         assert_eq!((drifted.rows, drifted.same), (rows, false), "{name}");
     }
 }
@@ -1649,7 +1655,7 @@ fn a_drifted_model_passes_over_the_mutations_whose_targets_it_lacks() {
     let dir = Scratch::new("drifted-model");
     let quint = modelled(&dir.0, &[]);
     let document = include_str!("burst_recorded.json");
-    let model = fs::read_to_string(tree().join("burst.qnt")).unwrap();
+    let model = super::sweep_tests::source_text(&tree(), "burst.qnt");
     let mutant = DISPATCH
         .cases(&tree())
         .unwrap()
@@ -1807,15 +1813,7 @@ fn a_row_recorded_with_null_texts_rejects_inputs_and_a_different_refusal() {
         "creation-typecheck: the dispatch gives inputs the recording has none of"
     );
     let dir = Scratch::new("null-texts");
-    let quint = dir.0.join("quint");
-    fs::create_dir(&quint).unwrap();
-    let models = DISPATCH
-        .0
-        .iter()
-        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
-    for file in models {
-        fs::copy(tree().join(file), quint.join(file)).unwrap();
-    }
+    let quint = modelled(&dir.0, &[]);
     let model = quint.join("creation.qnt");
     fs::write(&model, b"module creation {}\n\xff\n").unwrap();
     let typecheck = forms::typecheck("creation").unwrap();

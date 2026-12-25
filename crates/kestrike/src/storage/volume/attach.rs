@@ -49,7 +49,11 @@ const UNIT: u64 = IO_UNIT as u64;
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Owner {
     Read(u32),
-    Write(u32),
+    /// `slot` identifies the write set; `span` identifies the payload units the command writes.
+    Write {
+        slot: u32,
+        span: ExtentLocator,
+    },
     /// A joined write command: the index of its run record.
     Run(u32),
     /// The metadata command of a cell, the root cell or the journal cell.
@@ -83,7 +87,6 @@ pub(crate) enum Bound {
 pub(super) struct Mapped {
     pub(super) token: CommandToken,
     pub(super) owner: Owner,
-    pub(super) units: u32,
 }
 
 /// What attach's checks derived, named so no two of its counts can trade places.
@@ -306,6 +309,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) write_held: u32,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
     pub(super) write_ends: u64,
+    /// A flush sets `refusal_saved` when it saves a refusal; [`take_refusal_saved`](Self::take_refusal_saved) clears the flag.
+    pub(super) refusal_saved: bool,
     /// The ready set contains read slots whose operations have tick work.
     /// A submit whose driver call unwound loses the volume; a tick that unwinds may leave its slot's bit set until the next tick, which visits every live record of the lost volume and clears it, and the unwound record ends at its deadline or at the first tick after the proven stop.
     pub(super) ready: SlotSet,
@@ -574,6 +579,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share,
             write_held: 0,
             write_ends: 0,
+            refusal_saved: false,
             ready: SlotSet::new(read_ops),
             waiting: WaitingSet::new(read_ops),
             crcs: vec![0; read_ops as usize * max_chunks as usize].into_boxed_slice(),
@@ -1503,7 +1509,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     record.command = command;
                     record.stage = Stage::Reading;
                 }
-                map_token(&mut self.tokens, token, Owner::Read(slot), command.units());
+                map_token(&mut self.tokens, token, Owner::Read(slot));
                 #[cfg(test)]
                 if let Some(generation) = self.reads.generation_of(slot) {
                     self.record_bound(token, Bound::Read { slot, generation });
@@ -1974,19 +1980,10 @@ fn run_records(write_join: u32, depth: u16) -> usize {
 /// Records `token`'s owner in the map at its table slot.
 ///
 /// The slot holds no live entry: the table reuses a slot only after delivering its terminal, and every tick applies each terminal it took before any submit, so the scratch vector is empty whenever the volume submits.
-pub(super) fn map_token(
-    tokens: &mut [Option<Mapped>],
-    token: CommandToken,
-    owner: Owner,
-    units: u32,
-) {
+pub(super) fn map_token(tokens: &mut [Option<Mapped>], token: CommandToken, owner: Owner) {
     let entry = &mut tokens[usize::from(slot_of(token))];
     debug_assert!(entry.is_none(), "one live token per table slot");
-    *entry = Some(Mapped {
-        token,
-        owner,
-        units,
-    });
+    *entry = Some(Mapped { token, owner });
 }
 
 impl<P: Platform> Storage<P> {

@@ -8,8 +8,8 @@
 //! tick's request bound is its survey's reads and, for each step it logs, that step kind's row of the step table
 //! ([`Tick::allowed`]), so the steps a tick logs have a second record: the outcomes its actuation returned, one row
 //! each in the reconcilers' log (`ReconLog::outcomes`). `oracles::unplanned` compares the steps of the ticks of one
-//! round and actor, each tick's followed by its refused `End`s, in log order, with that round's and actor's rows:
-//! a plan's refused `End` ([`Tick::refused`]) is a row with no step, which the bound grants no request.
+//! round and actor, each tick's followed by its alarm-only rows, in log order, with that round's and actor's rows:
+//! an alarm-only row ([`Tick::refused`]) contributes zero requests to the tick's bound.
 //! Before the windows, `oracles::degraded` judges the run's cell when its scenario is a restart, takeover or
 //! successive cell (`restarting`, `successive`), and returns that cell's first failed rule. `hosts::expected` reads
 //! each scenario's witnesses from the function of its judgment: `oracles::plane_witnesses`,
@@ -45,7 +45,7 @@ use std::collections::BTreeSet;
 
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::standbys::Zone;
-use crate::failover::zone_loop::plan::{Plan, Step};
+use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::tests::world::Event;
 use crate::storage::store::sim::{Counts, Sent};
 use crate::storage::store::{Key, Store};
@@ -101,6 +101,8 @@ pub(crate) struct Plane {
     pub(crate) complete: Vec<(bool, bool)>,
     pub(crate) at_fire: Reading,
     pub(crate) at_close: Option<Reading>,
+    /// `at_end` stays `None` during the run; the report records the zone's final reading.
+    pub(crate) at_end: Option<Reading>,
     from: usize,
     to: Option<usize>,
 }
@@ -120,7 +122,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    pub(super) fn of(step: &Step) -> Self {
+    pub(crate) fn of(step: &Step) -> Self {
         match step {
             Step::Reserve { .. } => Self::Reserve,
             Step::RecordAttach { .. } => Self::RecordAttach,
@@ -144,10 +146,10 @@ impl Kind {
     /// step's `Reconciler` call: `Reserve` and `Release` read the census, the shard record and the volume record and
     /// write the census; `RecordAttach` reads the census for its slot, reads the volume record, the shard record and
     /// the page to find the owner ready, reads all three again to record the attach, writes the volume record and
-    /// checks the tenure once more; `Attach` reads the shard record, the census and the volume record before its
+    /// the shard record before a final page read; `Attach` reads the shard record, the census and the volume record before its
     /// request; `Designate` reads the census for its slot, then the volume record, the shard record, the census and
-    /// the serving tenure, and writes the shard record; `End` reads the shard record, reads and writes the volume
-    /// record and reads the shard record again; `Detach` reads the volume record for its witness; `ReleaseAttach`
+    /// the serving tenure, and writes the shard record; `End` reads and writes the shard record and the volume
+    /// record; `Detach` reads the volume record for its witness; `ReleaseAttach`
     /// reads it for its witness and reads and writes it to record the entry gone. `None` for `Replace`, whose
     /// effects this table does not hold. A release waits for two listings `detach_settle_us` apart, 21 rounds in a
     /// fleet run (`reconcile::zone_config`): a `ReleaseAttach` step sends none of its row on a tick where it waits
@@ -156,13 +158,27 @@ impl Kind {
         // In order: census, shard record, volume record, receipt, page 0.
         Some(match self {
             Self::Reserve | Self::Release => [(1, 1), (1, 0), (1, 0), (0, 0), (0, 0)],
-            Self::RecordAttach => [(1, 0), (3, 0), (2, 1), (0, 0), (3, 0)],
+            Self::RecordAttach => [(1, 0), (2, 1), (2, 1), (0, 0), (3, 0)],
             Self::Attach => [(1, 0), (1, 0), (1, 0), (0, 0), (0, 0)],
             Self::Designate => [(2, 0), (1, 1), (2, 0), (0, 0), (1, 0)],
-            Self::End => [(0, 0), (2, 0), (1, 1), (0, 0), (0, 0)],
+            Self::End => [(0, 0), (1, 1), (1, 1), (0, 0), (0, 0)],
             Self::Detach => [(0, 0), (0, 0), (1, 0), (0, 0), (0, 0)],
             Self::ReleaseAttach => [(0, 0), (0, 0), (2, 1), (0, 0), (0, 0)],
             Self::Replace => return None,
+        })
+    }
+
+    /// [`Tick::allowed`] uses this row, in the order of [`Kind::footprint`], for an `End`, `Detach` or
+    /// `ReleaseAttach` whose host is the surveyed shard record's owner. Each step first reads the shard record and
+    /// the volume record for its witness (`Reconciler::deposition`). The `End` then runs
+    /// `Reconciler::end_deposed`. The `ReleaseAttach`
+    /// then reads the shard record and reads and writes the volume record (`Reconciler::mark_deposed`).
+    fn fence_footprint(self) -> Option<[(u64, u64); 5]> {
+        Some(match self {
+            Self::End => [(0, 0), (2, 1), (2, 1), (0, 0), (0, 0)],
+            Self::Detach => [(0, 0), (1, 0), (1, 0), (0, 0), (0, 0)],
+            Self::ReleaseAttach => [(0, 0), (2, 0), (2, 1), (0, 0), (0, 0)],
+            _ => return None,
         })
     }
 }
@@ -170,18 +186,51 @@ impl Kind {
 /// What a tick logs of the plan its survey made: the kind and shard of each of the plan's steps and, apart from
 /// them, of each `End` the plan refused (`Plan::refused`), each list in the plan's order. `ZoneLoop::actuate`
 /// returns one outcome for each step, in that order, and one for each refused `End` behind them.
+/// `fenced` records the kind and shard of each `End`, `Detach` or `ReleaseAttach` whose host matches the surveyed
+/// shard record's owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Logged {
     pub(crate) steps: Vec<(Kind, u32)>,
     pub(crate) refused: Vec<(Kind, u32)>,
+    pub(crate) fenced: Vec<(Kind, u32)>,
+    pub(crate) waits: Vec<Step>,
 }
 
 impl Logged {
-    pub(super) fn of(plan: &Plan) -> Self {
+    pub(crate) fn of(survey: &Survey) -> Self {
+        let plan = survey.plan();
         let logged = |step: &Step| (Kind::of(step), step.shard().get());
+        let owner = |shard| {
+            let view = survey.observation().zone.as_ref().ok()?;
+            let held = view.shards.iter().find(|held| held.shard == shard)?;
+            Some(held.records.as_ref().ok()?.as_ref()?.record.owner)
+        };
+        let fenced = |step: &&Step| match step {
+            Step::End { shard, host }
+            | Step::Detach { shard, host }
+            | Step::ReleaseAttach { shard, host } => owner(*shard) == Some(*host),
+            _ => false,
+        };
+        let ends = (plan.nominated.iter()).map(|&(shard, host)| Step::End { shard, host });
         Self {
             steps: plan.steps.iter().map(logged).collect(),
-            refused: plan.refused.iter().map(logged).collect(),
+            refused: (plan.unrun()).map(|(step, _)| logged(&step)).collect(),
+            fenced: plan.steps.iter().filter(fenced).map(logged).collect(),
+            waits: (plan.unlisted.iter().copied()).chain(ends).collect(),
+        }
+    }
+
+    /// `overdue` appends held steps with an `Alarm(Fence)` outcome to `refused`.
+    pub(crate) fn overdue(&mut self, rows: &[super::reconcile::Stepped]) {
+        use crate::failover::zone_loop::actuate::{Reason, Verdict};
+        let planned = self.steps.len() + self.refused.len();
+        let mut waits = self.waits.iter();
+        for row in rows.iter().skip(planned) {
+            let alarmed = row.verdict == Verdict::Alarm(Reason::Fence);
+            if !alarmed || !waits.any(|step| *step == row.step) {
+                return;
+            }
+            self.refused.push(row.planned());
         }
     }
 }
@@ -208,6 +257,9 @@ pub(crate) struct Tick {
     /// The `End`s the tick's plan refused (`Plan::refused`), each an outcome row with no step: the actuation sends
     /// no request for one, so [`Tick::allowed`] grants it none, and no judgment of a tick's steps reads it as one.
     pub(crate) refused: Vec<(Kind, u32)>,
+    /// The kind and shard of each `End`, `Detach` or `ReleaseAttach` of `steps` whose host matches the surveyed
+    /// shard record's owner ([`Logged::fenced`]).
+    pub(crate) fenced: Vec<(Kind, u32)>,
     pub(crate) sent: Vec<(Key, Sent)>,
 }
 
@@ -226,6 +278,7 @@ impl std::fmt::Debug for Tick {
             actuated,
             steps,
             refused,
+            fenced,
             sent,
         } = self;
         let mut tick = f.debug_struct("Tick");
@@ -239,6 +292,9 @@ impl std::fmt::Debug for Tick {
         if !refused.is_empty() {
             tick.field("refused", refused);
         }
+        if !fenced.is_empty() {
+            tick.field("fenced", fenced);
+        }
         tick.field("sent", sent).finish()
     }
 }
@@ -249,9 +305,22 @@ impl Tick {
     /// census for every step and on a shard's records for the steps of that shard. A key the tick's zone and shards
     /// do not name allows nothing, and so does an `End` the plan refused ([`Tick::refused`]), which is no step.
     /// `None` when the plan holds a step with no footprint.
+    /// Each entry of `fenced` gives its [`Kind::fence_footprint`] to the first step of its kind and shard that no
+    /// earlier entry took.
     pub(crate) fn allowed(&self, key: &Key) -> Option<(u64, u64)> {
+        let mut fenced = self.fenced.clone();
         let footprints: Option<Vec<_>> = (self.steps.iter())
-            .map(|(kind, shard)| Some((kind.footprint()?, *shard)))
+            .map(|step| {
+                let (kind, shard) = *step;
+                let footprint = match fenced.iter().position(|of| of == step) {
+                    Some(at) => {
+                        fenced.remove(at);
+                        kind.fence_footprint()?
+                    }
+                    None => kind.footprint()?,
+                };
+                Some((footprint, shard))
+            })
             .collect();
         let footprints = footprints?;
         let volume = |volume: &VolumeId| {
@@ -681,6 +750,7 @@ impl Fleet<'_> {
                 complete: Vec::new(),
                 at_fire: reading,
                 at_close: None,
+                at_end: None,
                 from: logged,
                 to: None,
             };
@@ -808,13 +878,14 @@ impl Fleet<'_> {
             actuated: plan.is_some(),
             steps: plan.map_or_else(Vec::new, |plan| plan.steps.clone()),
             refused: plan.map_or_else(Vec::new, |plan| plan.refused.clone()),
+            fenced: plan.map_or_else(Vec::new, |plan| plan.fenced.clone()),
             sent: sent.collect(),
         };
         self.degraded.ticks.push(tick);
     }
 
     /// The control-plane windows for the report: a window that never healed takes the zone double's requests and its
-    /// closing reading at the end of the run.
+    /// closing reading at the end of the run, and every window takes the zone's final reading.
     pub(super) fn planes(&self) -> Vec<Plane> {
         let mut planes = self.degraded.planes.clone();
         for plane in planes.iter_mut().filter(|plane| plane.healed.is_none()) {
@@ -822,6 +893,9 @@ impl Fleet<'_> {
             plane.during = self.events(zone)[plane.from..].to_vec();
             plane.checks = self.enrollment_checks(zone, plane.from, None);
             plane.at_close = Some(self.reading(zone));
+        }
+        for plane in &mut planes {
+            plane.at_end = Some(self.reading(Zone(plane.zone)));
         }
         planes
     }

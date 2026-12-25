@@ -5,7 +5,7 @@
 //! through the supervisor's control child.
 
 use std::cell::RefCell;
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -85,6 +85,31 @@ fn only_minus_one_beside_a_kernel_error_number_reads_as_an_os_error() {
 }
 
 #[test]
+fn a_minus_one_beside_an_errno_that_the_raw_call_left_unwritten_reads_as_no_os_error() {
+    let stale = |errno: libc::c_int| {
+        // SAFETY: `__errno_location` returns the address of the calling
+        // thread's `errno`, which lives as long as the thread.
+        unsafe { *libc::__errno_location() = errno };
+    };
+    stale(libc::ESRCH);
+    // SAFETY: `SYS_getpid` ignores all six argument slots.
+    let own = unsafe { crate::descriptor::raw(libc::SYS_getpid, [0; 6]) };
+    assert_eq!(
+        (own > 0, crate::descriptor::decoded(-1)),
+        (true, Err(crate::descriptor::UNDECODED)),
+        "a -1 beside the `errno` of a call that succeeded beside a stale `ESRCH`"
+    );
+    stale(libc::ESRCH);
+    // SAFETY: `close` takes a descriptor number by value, and -1 names none.
+    let failed = unsafe { crate::descriptor::raw(libc::SYS_close, [-1, 0, 0, 0, 0, 0]) };
+    assert_eq!(
+        (failed, crate::descriptor::decoded(failed)),
+        (-1, Err(libc::EBADF)),
+        "a call that fails beside a stale `ESRCH`"
+    );
+}
+
+#[test]
 fn a_failed_call_carries_an_os_code_only_beside_its_own_error_number() {
     let read = |errno: libc::c_int, call: &str, result: libc::c_long| {
         // SAFETY: `__errno_location` returns the address of the calling
@@ -108,13 +133,49 @@ fn a_failed_call_carries_an_os_code_only_beside_its_own_error_number() {
     );
     let numbered = io::Error::from_raw_os_error(libc::EBADF);
     assert_eq!(
-        read(libc::EBADF, "fstat", -1),
+        read(libc::EBADF, "statx", -1),
         (numbered.kind(), Some(libc::EBADF), numbered.to_string())
     );
 }
 
-/// `NARROWED` lies outside the kernel's error range. A wrapper that narrows
-/// `NARROWED` to a C `int` returns `-1` and leaves `errno` unchanged.
+#[test]
+fn the_kind_of_a_descriptor_is_the_file_type_and_the_device_that_fstat_reports() {
+    let dir = fs::File::open("/").expect("premise: the case opens the root directory");
+    let record = fs::File::open("/proc/self/status").expect("premise: the case opens its status");
+    let (pipe, _write) = io::pipe().expect("premise: the case makes a pipe");
+    let rows = [
+        (dir.as_raw_fd(), libc::S_IFDIR),
+        (record.as_raw_fd(), libc::S_IFREG),
+        (pipe.as_raw_fd(), libc::S_IFIFO),
+    ];
+    for (held, wanted) in rows {
+        // SAFETY: `stat` holds integers alone, so all-zero bytes are a value
+        // of it.
+        let mut found: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `fstat` takes `held` by value and writes `found`, storage
+        // for one `stat`.
+        let read = unsafe { libc::fstat(held, &raw mut found) };
+        assert_eq!(
+            (read, found.st_mode & libc::S_IFMT),
+            (0, wanted),
+            "premise: `fstat` reads the file type of descriptor {held}"
+        );
+        assert_eq!(
+            kind(held).map_err(|error| error.to_string()),
+            Ok((wanted, found.st_dev)),
+            "descriptor {held}"
+        );
+    }
+    assert_eq!(
+        kind(libc::AT_FDCWD).map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidInput),
+        "`AT_FDCWD`, which `statx` reads as the working directory"
+    );
+}
+
+/// `NARROWED` lies outside the kernel's error range. A wrapper that checks
+/// the kernel's result for an error number before it narrows the result to a
+/// C `int` returns `-1` for `NARROWED` and leaves `errno` unchanged.
 const NARROWED: i64 = 0xFFFF_FFFF;
 
 /// Each row pairs the call's result with the number of replies the
@@ -131,18 +192,26 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
         let checked = check_proc().expect("premise: `/proc` numbers the case");
         let own = std::process::id();
         let (read, write) = io::pipe().expect("premise: the case makes a pipe");
-        let (held, vacant) = (read.as_raw_fd(), unopened());
+        let (held, vacant) = (read.as_raw_fd(), RawFd::MAX);
+        let reserved = read
+            .try_clone()
+            .expect("premise: the case duplicates the pipe");
+        let taken = reserved.as_raw_fd();
         let word = held.cast_unsigned();
         let (first, second) = ([Arg::Low { index: 0, word }], [Arg::Low { index: 1, word }]);
-        let query = [Arg::Low {
-            index: 1,
-            word: libc::F_GETFD.cast_unsigned(),
-        }];
+        let query = [
+            Arg::Low {
+                index: 0,
+                word: taken.cast_unsigned(),
+            },
+            Arg::Low {
+                index: 1,
+                word: libc::F_GETFD.cast_unsigned(),
+            },
+        ];
         let filter = reporting(&[
             (libc::SYS_waitid, &second),
             (libc::SYS_fstatfs, &first),
-            (libc::SYS_fstat, &first),
-            (libc::SYS_newfstatat, &first),
             (libc::SYS_statx, &first),
             (libc::SYS_read, &first),
             (libc::SYS_fcntl, &query),
@@ -182,11 +251,8 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
         };
         let mut rows: Vec<(String, Forged, Forged)> = Vec::new();
         type Made = fn(RawFd) -> io::Result<()>;
-        let narrowing: [(&str, Made); 3] = [
-            ("waitid", crate::descriptor::waits),
-            ("fstatfs", in_proc),
-            ("fstat", |number| kind(number).map(drop)),
-        ];
+        let narrowing: [(&str, Made); 2] =
+            [("waitid", crate::descriptor::waits), ("fstatfs", in_proc)];
         for (call, made) in narrowing {
             for (result, read) in [(NARROWED, -1), (BELOW_ERRORS, BELOW_ERRORS)] {
                 rows.push((
@@ -201,19 +267,29 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
                 numbered(libc::EBADF, 0),
             ));
         }
+        rows.push((
+            "`fstatfs` answered 5".to_owned(),
+            row(libc::ECHILD, Some(value(5)), &|| in_proc(held)),
+            invalid("`fstatfs` returned 5, and its one success result is 0".to_owned()),
+        ));
         let below = Some(value(BELOW_ERRORS));
         rows.push((
-            format!("`statx` answered {BELOW_ERRORS}"),
-            row(libc::ECHILD, below, &|| {
-                seen(held, c"", libc::AT_EMPTY_PATH).map(drop)
+            format!("`statx` answered {NARROWED}"),
+            row(libc::ECHILD, Some(value(NARROWED)), &|| {
+                kind(held).map(drop)
             }),
+            invalid(format!(
+                "`statx` returned {NARROWED} and wrote no file type and inode"
+            )),
+        ));
+        rows.push((
+            format!("`statx` answered {BELOW_ERRORS}"),
+            row(libc::ECHILD, below, &|| kind(held).map(drop)),
             undecoded("statx", BELOW_ERRORS),
         ));
         rows.push((
             "`statx` of a number with no descriptor".to_owned(),
-            row(libc::ECHILD, None, &|| {
-                seen(vacant, c"", libc::AT_EMPTY_PATH).map(drop)
-            }),
+            row(libc::ECHILD, None, &|| kind(vacant).map(drop)),
             numbered(libc::EBADF, 0),
         ));
         rows.push((
@@ -243,9 +319,12 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
             row(libc::ESRCH, None, &|| checked.of_process(own).map(drop)),
             (Ok(()), 0),
         ));
-        let taken = (0..)
-            .find(|number| closed(*number))
-            .expect("premise: a descriptor number is free");
+        drop(reserved);
+        assert_eq!(
+            free_number(),
+            Some(taken),
+            "premise: the next open takes the number the case reserved"
+        );
         rows.push((
             format!("`F_GETFD` answered {BELOW_ERRORS}"),
             row(libc::ECHILD, below, &|| {
@@ -301,7 +380,8 @@ fn only_one_parent_line_of_the_caller_passes() {
 fn a_process_the_caller_traces_and_did_not_spawn_is_refused() {
     let id = "child::tests::descriptor::a_process_the_caller_traces_and_did_not_spawn_is_refused";
     run(id, DEADLINE, || {
-        let mut bearer = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "bears")]).unwrap();
+        let mut bearer =
+            ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("bears"))]).unwrap();
         let until = Instant::now() + DEADLINE;
         let borne: libc::pid_t = loop {
             let line = bearer
@@ -2722,6 +2802,11 @@ fn same_pipe(held: RawFd, write: &mut io::PipeWriter, was: (u64, u64)) -> bool {
     read == 0 && (found.st_dev, found.st_ino) == was && sent && got == 1 && byte == *b"p"
 }
 
+fn free_number() -> Option<RawFd> {
+    let limit = RawFd::try_from(descriptor_limit().rlim_cur).unwrap_or(RawFd::MAX);
+    (0..limit).find(|number| closed(*number))
+}
+
 /// Whether no descriptor stands at `number`.
 fn closed(number: RawFd) -> bool {
     // SAFETY: `F_GETFD` takes a descriptor number by value and returns
@@ -2786,21 +2871,70 @@ fn an_open_answered_with_a_held_number_is_refused_and_that_number_closed() {
     });
 }
 
-fn unopened() -> RawFd {
-    let (read, _write) = io::pipe().expect("premise: the case makes a pipe");
-    // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least number
-    // by value.
-    let high = unsafe { libc::fcntl(read.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 1000) };
-    assert!(
-        high >= 1000,
-        "premise: the pipe is duplicated at a high number"
-    );
-    // SAFETY: `high` is the descriptor the duplication just returned, which
-    // this function alone holds.
-    let shut = unsafe { libc::close(high) };
-    assert_eq!(shut, 0, "premise: the duplicate closes");
-    assert!(closed(high), "premise: the number names no descriptor");
-    high
+#[test]
+fn an_open_whose_descriptor_probe_is_refused_leaves_no_descriptor_at_its_number() {
+    let id = "child::tests::descriptor::an_open_whose_descriptor_probe_is_refused_leaves_no_descriptor_at_its_number";
+    run(id, DEADLINE, || {
+        let root = proc();
+        let (read, _write) = io::pipe().expect("premise: the case makes a pipe");
+        let reserved = read
+            .try_clone()
+            .expect("premise: the case duplicates the pipe");
+        let taken = reserved.as_raw_fd();
+        let query = [
+            Arg::Low {
+                index: 0,
+                word: taken.cast_unsigned(),
+            },
+            Arg::Low {
+                index: 1,
+                word: libc::F_GETFD.cast_unsigned(),
+            },
+        ];
+        let filter = reporting(&[(libc::SYS_fcntl, &query)]);
+        let forged = Arc::new(Mutex::new(None::<libc::seccomp_notif_resp>));
+        let forges = Arc::clone(&forged);
+        let attended = attending_after(id, filter, move |_| {
+            let mut forged = forges.lock().unwrap_or_else(PoisonError::into_inner);
+            Ok(forged.take().unwrap_or_else(continued))
+        });
+        drop(reserved);
+        assert_eq!(
+            free_number(),
+            Some(taken),
+            "premise: the next open takes the number the case reserved"
+        );
+        let probed = |answer: Option<libc::seccomp_notif_resp>| {
+            *forged.lock().unwrap_or_else(PoisonError::into_inner) = answer;
+            let held = opened(&root, c"thread-self/status");
+            let number = held.as_ref().map(AsRawFd::as_raw_fd);
+            (number.map_err(io::Error::kind), closed(taken))
+        };
+        let refused = (Err(io::ErrorKind::InvalidData), true);
+        let rows = [
+            (
+                "answered below the error range",
+                probed(Some(value(BELOW_ERRORS))),
+                refused,
+            ),
+            (
+                "failed with `EIO`",
+                probed(Some(failure(libc::EIO))),
+                refused,
+            ),
+            ("answered by the kernel", probed(None), (Ok(taken), false)),
+        ];
+        assert_eq!(attended.ended(), Ok(()));
+        let wrong: Vec<_> = rows
+            .iter()
+            .filter(|(_, given, wanted)| given != wanted)
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "by the rows (the `F_GETFD` probe of the opened number {taken}, given, wanted), each \
+             the open's result beside whether the number is closed behind it: {wrong:#?}"
+        );
+    });
 }
 
 #[test]
@@ -2808,7 +2942,7 @@ fn an_open_answered_with_a_number_that_names_no_descriptor_adopts_nothing() {
     let id = "child::tests::descriptor::an_open_answered_with_a_number_that_names_no_descriptor_adopts_nothing";
     run(id, DEADLINE, || {
         check_proc().expect("premise: `/proc` numbers the case");
-        let dead = unopened();
+        let dead = RawFd::MAX;
         compared(
             libc::SYS_close,
             0,
@@ -3032,7 +3166,7 @@ fn a_refused_second_status_of_the_name_leaves_no_descriptor_open() {
         let mut free = None;
         let answer = move |_: &libc::seccomp_notif| match free.take() {
             None => {
-                free = (0..).find(|number| closed(*number));
+                free = free_number();
                 Ok(Some(continued()))
             }
             Some(taken) if closed(taken) => Err(format!(

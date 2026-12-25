@@ -157,7 +157,7 @@ pub(crate) const CATALOG: [Row; 3] = [
         name: "capture-busy",
         function: "Pool::capture_membership_lock",
         file: "storage/capture.rs",
-        attempt: Some(Attempt::TryLock),
+        attempt: None,
         outcome: "`GateError::Contended`, with the mutex untouched",
         permits: "`GateError::Contended` if another holder has the mutex",
         cause: "a second holder of the capture mutex: a checkpoint writer \
@@ -286,7 +286,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 43] = [
+pub(crate) const DECLINED: [Candidate; 45] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -439,6 +439,17 @@ pub(crate) const DECLINED: [Candidate; 43] = [
         ),
     },
     Candidate {
+        function: "Pool::capture_any_lock",
+        file: "storage/capture.rs",
+        kind: Attempt::TryLock,
+        outcome: "`GateError::Contended`",
+        disposition: Disposition::Declined(
+            "capture-busy fires before this try, in `Pool::capture_membership_lock`; \
+             `Storage::capture_visit`, the other caller, returns `Unavailable` to a walk that \
+             visits again on a later turn",
+        ),
+    },
+    Candidate {
         function: "locked",
         file: "bind/lock.rs",
         kind: Attempt::TryLock,
@@ -536,6 +547,18 @@ pub(crate) const DECLINED: [Candidate; 43] = [
         outcome: "retries on the value it saw; `false` once that value names another \
                   incarnation or sets a reserved bit",
         disposition: Disposition::Declined(RETRIES),
+    },
+    Candidate {
+        function: "FailedWrites::record",
+        file: "storage/failed_writes.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "tries the next entry; `false` once every entry is taken, and \
+                  `record_failed_write` returns both write marks for the dropped range",
+        disposition: Disposition::Declined(
+            "the exchange expects zero, so it fails only at an entry that holds a range; \
+             the documentation permits `false` only when every entry is taken, and a fire \
+             at an empty entry passes over a free one",
+        ),
     },
     Candidate {
         function: "Word::set_authority",
