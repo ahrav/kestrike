@@ -4500,6 +4500,25 @@ fn a_reset_cut_ahead_of_its_last_entry_leaves_the_shard_record_and_no_stray_of_i
     stray_cut(true, None, "shard-1", "watermark");
 }
 
+/// The store's one holder is the host of [`HOST`], the number a reader inside the crate takes with no store
+/// opened: over a store a first run made, the shard record names that host its owner, and the gated client
+/// hands its holder the same host. A client that handed its holder another host than the number, or a number
+/// of another host than the record's owner, fails here.
+#[test]
+fn the_store_s_host_number_names_the_owner_of_its_shard_record_and_the_host_a_client_hands_its_holder()
+ {
+    let state = state("holder-host");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let holder = Host::new(HOST).expect("a nonzero host number");
+    assert_eq!(shard_record(&state).owner, holder);
+    let (client, (_, named, _)) = gated_client(&lock).unwrap();
+    drop(client);
+    assert_eq!(named, holder);
+    drop(lock);
+    remove(&state);
+}
+
 /// The same over a store with no shard record, whose watermark holds the shard's mark: the open refuses it
 /// before the reset, and a reset that stops ahead of its last entry leaves the watermark and not a stray of
 /// its name, so the open refuses it still.
