@@ -182,11 +182,13 @@ fn keys(rows: &[(String, String)]) -> impl Iterator<Item = Key<'_>> {
 
 /// `written` returns one fault line per row of `rows`, in their order. A line shows the row's
 /// path and its line within [`SHOWN`] bytes each, as a fault of the tree does, and is charged
-/// to `room`, the room of the fault lines that the run holds.
+/// to `room`, the room of the fault lines that the run holds. The place of each line in the
+/// list is reserved ahead of its charge and its push, by a reservation that can fail.
 ///
 /// # Errors
 ///
-/// `written` returns [`Spent::Room`] where `room` does not hold the lines.
+/// `written` returns [`Spent::Room`] where `room` does not hold the lines, and where the
+/// allocator refuses the place of a line in the list.
 fn written<'a>(rows: impl Iterator<Item = Key<'a>>, room: &mut u64) -> Result<Vec<String>, Spent> {
     let mut faults = Vec::new();
     for (path, line) in rows {
@@ -195,6 +197,7 @@ fn written<'a>(rows: impl Iterator<Item = Key<'a>>, room: &mut u64) -> Result<Ve
             preview(path, SHOWN),
             preview(line, SHOWN)
         );
+        faults.try_reserve(1).map_err(|_| Spent::Room)?;
         taken(fault.len() + LINE, room)?;
         faults.push(fault);
     }
@@ -244,7 +247,8 @@ pub fn gained(
 ///
 /// # Errors
 ///
-/// `beyond` returns the error of `held`, and [`full`] where `room` does not hold the lines or
+/// `beyond` returns the error of `held`, and [`full`] where `room` does not hold the lines,
+/// where the allocator refuses the place of a line in their list, or where
 /// `spare` does not hold the lists.
 pub fn beyond(
     list: &[(String, String)],
@@ -322,7 +326,8 @@ fn kept(held: &Held, spare: &mut usize) -> Result<Kept, String> {
 /// `ranged` returns the errors of [`chain`], [`read`], [`compared`], [`started`], [`rows`] and
 /// [`verdict`],
 /// and [`full`] where `room` does not hold a line of its own or a commit's room does not hold
-/// its lists. `ranged` requires a port list in
+/// its lists, and where the allocator refuses the places of the lines of [`beyond`] among a
+/// commit's faults. `ranged` requires a port list in
 /// each commit it judges, including `head` when the chain is empty.
 pub fn ranged(
     start: Start<'_>,
@@ -377,7 +382,12 @@ pub fn ranged(
                 let lines = |paths: &[&[u8]], spare: &mut usize| {
                     started(start, Tree::Commit(parent), paths, spare)
                 };
-                faults.extend(beyond(list, earlier, lines, &mut spare, room)?);
+                // The lines of the comparison take their places among the commit's faults
+                // behind a reservation that can fail.
+                let over = beyond(list, earlier, lines, &mut spare, room)?;
+                let reserved = faults.try_reserve(over.len());
+                reserved.map_err(|_| full(Spent::Room))?;
+                faults.extend(over);
             }
             for path in now.shells.difference(&before.shells) {
                 let fault = format!("{}: the commit adds a shell file", preview(path, SHOWN));
@@ -393,7 +403,33 @@ pub fn ranged(
 
 #[cfg(test)]
 mod tests {
-    use super::rooted;
+    use super::{Spent, gained, rooted};
+
+    /// The place of a fault line in the list of a comparison stands behind a reservation that
+    /// can fail. A list of 129 rows that its first parent lacks gives 129 lines, and the list
+    /// of the lines grows from 128 places to 256. The limit refuses a request above the bytes
+    /// of 128 places, so it refuses that growth alone: each line and each of its two previews
+    /// is shorter, both rooms hold every byte, and 128 rows under the same limit give their 128
+    /// lines. The comparison ends with the cause of a spent room. A writer that pushes a line
+    /// with no reservation ends the test executable at the refused growth.
+    #[test]
+    fn a_refused_growth_of_a_comparison_s_fault_list_is_a_spent_room() {
+        let rows: Vec<(String, String)> = (0..129)
+            .map(|at| {
+                (
+                    format!("src/{at}.rs"),
+                    "    plant(\"exec python3\");".to_owned(),
+                )
+            })
+            .collect();
+        let limit = 128 * size_of::<String>();
+        let compared = |rows: &[(String, String)]| {
+            let (mut spare, mut room) = (usize::MAX, u64::MAX);
+            crate::heap::limited(limit, || gained(rows, &[], &mut spare, &mut room))
+        };
+        assert_eq!(compared(&rows[..128]).map(|lines| lines.len()), Ok(128));
+        assert_eq!(compared(&rows), Err(Spent::Room));
+    }
 
     /// A stored commit counts as a root only behind a whole header: the `tree` line with a
     /// whole id, no `parent` line and the empty line that ends the header. A header that names

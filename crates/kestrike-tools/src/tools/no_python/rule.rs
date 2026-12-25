@@ -1053,8 +1053,9 @@ pub const SCRATCH: usize = 1 << 27;
 /// Why [`bounded`] gives no findings, [`faults_within`] no lines and [`listed`] no rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spent {
-    /// The findings take more than the room given, or the allocator refuses the place of a
-    /// finding of a line or a copy of its bytes.
+    /// The findings or the fault lines take more than the room given, or the allocator refuses
+    /// the place of a finding of a line or a copy of its bytes, or the place of a fault line
+    /// of a range's comparison in its list.
     Room,
     /// The pieces of a Rust source and the lists read from them take more than [`SCRATCH`]
     /// bytes, or their memory is refused.
