@@ -52,7 +52,7 @@ fn named(start: Start<'_>, name: &str, commits: &[(usize, String)]) -> Result<St
         }
         [_, (line, _), ..] => {
             return Err(format!(
-                "{name}:{line}: a second commit follows the words \"read at commit\""
+                "{name}:{line}: a second code span follows the words \"read at commit\""
             ));
         }
     };

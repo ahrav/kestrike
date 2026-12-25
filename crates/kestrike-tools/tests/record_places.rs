@@ -237,12 +237,33 @@ fn pinned_has_no_verdict_without_one_commit_in_the_object_store() {
     );
     assert_eq!(fixture.run("pinned"), refused(&sentence));
     assert_eq!(fixture.run("moved").0, Some(0));
+    let short = record(&fixture.commit[..12], ROWS);
+    fixture.repo.write(RECORDS[0].as_bytes(), short.as_bytes());
+    let sentence = format!(
+        "{}:4: the span behind the words \"read at commit\" is no full commit id",
+        RECORDS[0]
+    );
+    assert_eq!(fixture.run("pinned"), refused(&sentence));
+    let absent = "0123456789abcdef0123456789abcdef01234567";
+    let text = record(absent, ROWS);
+    fixture.repo.write(RECORDS[0].as_bytes(), text.as_bytes());
+    let (code, stdout, stderr) = fixture.run("pinned");
+    let opening = format!(
+        "{NAME}: {}: the object store holds no commit {absent}: ",
+        RECORDS[0]
+    );
+    assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
+    assert!(stderr.starts_with(&opening), "{stderr}");
+}
+
+#[test]
+fn pinned_has_no_verdict_for_a_second_code_span_behind_the_words() {
+    let fixture = fixture("record-places-second");
     let second = format!(
-        "{}:10: a second commit follows the words \"read at commit\"",
+        "{NAME}: {}:10: a second code span follows the words \"read at commit\"\n",
         RECORDS[0]
     );
     let upper = fixture.commit.to_ascii_uppercase();
-    assert_ne!(upper, fixture.commit, "the commit id holds a letter");
     for declared in [
         format!("read at commit `{}`\n", fixture.commit),
         format!("(read at commit `{}`)\n", fixture.commit),
@@ -256,33 +277,25 @@ fn pinned_has_no_verdict_without_one_commit_in_the_object_store() {
         format!("read at **commit** `{}`\n", fixture.commit),
         format!("**Read at commit:** `{}`\n", fixture.commit),
         format!("read at commit **`{}`**\n", fixture.commit),
+        "read at commit `src/a.rs`\n".to_owned(),
     ] {
         fixture.rows(&format!("{ROWS}{declared}"));
-        assert_eq!(fixture.run("pinned"), refused(&second), "{declared}");
+        let refused = (Some(2), String::new(), second.clone());
+        assert_eq!(fixture.run("pinned"), refused, "{declared}");
     }
-    let short = record(&fixture.commit[..12], ROWS);
-    fixture.repo.write(RECORDS[0].as_bytes(), short.as_bytes());
-    let sentence = format!(
-        "{}:4: the span behind the words \"read at commit\" is no full commit id",
-        RECORDS[0]
-    );
-    assert_eq!(fixture.run("pinned"), refused(&sentence));
+}
+
+#[test]
+fn pinned_reads_a_commit_id_written_in_upper_case() {
+    let fixture = fixture("record-places-upper");
+    let upper = fixture.commit.to_ascii_uppercase();
+    assert_ne!(upper, fixture.commit, "the commit id holds a letter");
     let shouted = record(&upper, ROWS);
     fixture
         .repo
         .write(RECORDS[0].as_bytes(), shouted.as_bytes());
     let pinned = pinned_counts(&fixture, "2 of 2", 0);
     assert_eq!(fixture.run("pinned"), (Some(0), pinned, String::new()));
-    let absent = "0123456789abcdef0123456789abcdef01234567";
-    let text = record(absent, ROWS);
-    fixture.repo.write(RECORDS[0].as_bytes(), text.as_bytes());
-    let (code, stdout, stderr) = fixture.run("pinned");
-    let opening = format!(
-        "{NAME}: {}: the object store holds no commit {absent}: ",
-        RECORDS[0]
-    );
-    assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
-    assert!(stderr.starts_with(&opening), "{stderr}");
 }
 
 #[test]
