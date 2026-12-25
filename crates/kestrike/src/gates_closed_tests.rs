@@ -2,8 +2,8 @@
 //! no file the rule reads sets the lab cfg or the lab guard's marker but the lane script, in its lab step, and the
 //! kernel crate's lab guard stands. The rule is judged over a map of files, as the closed-clients
 //! guard is (`clients_closed_tests`), so a test can plant a constructor or a setter in a copy of the map. A case
-//! that plants many times judges one copy behind each edit, and the rule then reads again the edited file
-//! alone ([`Edits`]).
+//! that plants many times judges one copy behind each edit and keeps, from one judgment to the next, the
+//! readings of the files that the edit left as they were ([`Edits`], [`Readings`]).
 //!
 //! The gate types are `HostGate`, `StandbyGate` and `OperatorRelease`. Each has one private field, so only its
 //! own module constructs it: the unit, and for `HostGate` in a test build the value that records which of its two
@@ -1539,12 +1539,12 @@ enum Question {
 /// What the rule has read of one tree's texts: for each name it finds files by, the files whose text holds
 /// the name, and each answer a clause drew from one file's path and text ([`Question`]). A search for one name
 /// reads every text of the tree, and the clauses of the forms, the sites and the declarations read whole each
-/// file that names a subject, so a tree that is judged again behind an edit of one file is read again in that
-/// file alone ([`Readings::reads`]).
+/// file that names a subject, so a tree that is judged again behind an edit of one file takes these readings
+/// again for that file alone ([`Readings::reads`]).
 ///
-/// The readings stand for the tree that was read first, and for a tree made from it by edits of files' texts
-/// where [`Readings::reads`] was given each edited file's new text. A file added to the tree or taken from it
-/// is no such edit, and a tree judged behind one takes readings of its own.
+/// The readings stand for the tree that was read first and for each tree made from it by edits of files'
+/// texts, where [`Readings::reads`] was given each edited file's new text. A tree with a file more or a file
+/// less is judged with readings of its own ([`findings`]).
 #[derive(Default)]
 struct Readings {
     /// For each name asked for, the paths of the files whose text holds it.
