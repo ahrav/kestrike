@@ -1419,9 +1419,38 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     Some(lines)
 }
 
+/// `forms` returns each line of the entry at `path` with the bytes `held` that [`invokes`]
+/// takes, where the entry is a Rust source outside the rule's own two directories, and no line
+/// for any other entry. It reads the source as [`bounded`] does, behind an interpreter line
+/// where one opens it. The lines are the source's starting lines with the precedence of the
+/// class on a program's name set aside: a line that [`launches`] takes as well stands among
+/// them, where [`bounded`] gives it as a finding of that class alone, and a line that
+/// [`launches`] alone takes does not.
+///
+/// The range check asks it, through `started_of` of `tree.rs`, of a file of a commit's first
+/// parent in which the read found a line of the class, at the path of a row that the commit's
+/// list gains. A line that both readings take then counts as a line the parent holds, so its
+/// row enters where the commit takes the cause of the class's finding away and keeps the line.
+/// A file read line by line holds no line of the class, so the function has no reading of one.
+///
+/// `None` stands for a source whose pieces or lists [`invokes`] does not hold within
+/// [`SCRATCH`] bytes.
+pub fn forms<'a>(path: &[u8], held: &'a [u8]) -> Option<Vec<&'a [u8]>> {
+    if !source(path) || OWN.iter().any(|own| path.starts_with(own)) {
+        return Some(Vec::new());
+    }
+    let first = held.split(|&byte| byte == b'\n').next().unwrap_or_default();
+    let held = if interpreted(held) {
+        &held[first.len()..]
+    } else {
+        held
+    };
+    invokes(held, SCRATCH)
+}
+
 /// `copied` returns a copy of `bytes`, and [`Spent::Room`] where the allocator refuses the
 /// copy's reservation.
-fn copied(bytes: &[u8]) -> Result<Vec<u8>, Spent> {
+pub fn copied(bytes: &[u8]) -> Result<Vec<u8>, Spent> {
     let mut copy = Vec::new();
     copy.try_reserve_exact(bytes.len())
         .map_err(|_| Spent::Room)?;

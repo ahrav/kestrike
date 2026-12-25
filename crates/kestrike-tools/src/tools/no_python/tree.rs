@@ -19,8 +19,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::rule::{
-    Finding, LINE, LISTED, SCRATCH, SHOWN, Spent, bounded, faults_within, kept, listed, preview,
-    scanned, shells, source,
+    Finding, LINE, LISTED, SCRATCH, SHOWN, Spent, bounded, copied, faults_within, forms, kept,
+    listed, preview, scanned, shells, source,
 };
 
 /// The port list's path from the top of a tree.
@@ -858,19 +858,29 @@ pub fn started(
 /// its path, in the listing's order. `paths` holds each path once, ascending. It lists the
 /// whole tree, asks Git for the regular files at those paths alone and reads each as [`read`]
 /// reads a file of a tree it judges, so a line counts where the rule takes it as a starting
-/// line in that file. It reads no other file of the tree. The listing is held under a cap of
+/// line in that file. A line that the class on a program's name takes counts as well where a
+/// form of a literal's text or of the code stands on it, though the read gives it as a finding
+/// of that class alone. So of a file in which the read finds a line of the class, the function
+/// reads the bytes a second time, by the file's id and under [`WHOLE`], and the file's lines
+/// are those of [`forms`], each once, in the place of the starting lines that the read gave: a
+/// line that the class alone takes is none. It reads no other file of the tree, and no file a
+/// second time where the read finds no line of the class. The listing is held under a cap of
 /// `most` bytes, and a tree whose listing takes more gives an error and no lines. The cap
 /// bounds this function's listing alone: [`compared`] and [`read`] list a tree with none. The
 /// lines it returns are a list it charges to `spare`, the room of the lists read from port
 /// lists, as it keeps each line: the line's two buffers with their bytes and [`RECORD`] each,
-/// as a row's are charged, and then its slot as [`kept`] asks for it.
+/// as a row's are charged, and then its slot as [`kept`] asks for it. A line of a second read
+/// is copied behind reservations that can fail.
 ///
 /// # Errors
 ///
 /// `started_of` returns an error in each case that [`read_within`] lists, with [`STALL`] as
 /// `limit`, where the files read are those at `paths` alone, the error of [`output_of`] where
-/// the listing takes more than `most` bytes or the memory for it is refused, and [`full`] where
-/// `spare` does not hold the lines.
+/// the listing takes more than `most` bytes or the memory for it is refused and where the
+/// second read of a file fails, and [`full`] where `spare` does not hold the lines or the
+/// allocator refuses the copy of one. Where [`forms`] does not hold the pieces of a source it
+/// returns the sentence of a read on such a source, which stands in this function a second
+/// time beside the one in the reader of the batch's replies.
 pub fn started_of(
     start: Start<'_>,
     tree: Tree<'_>,
@@ -883,17 +893,65 @@ pub fn started_of(
     let listed = entries(&records, tree);
     let mut listed = listed.map_err(|sentence| format!("{}: {sentence}", command(&args)))?;
     listed.retain(|(path, _)| paths.binary_search(&path.as_slice()).is_ok());
-    let held = batched(start, listed, STALL, true)?;
+    // The entries at the asked paths stay here with their ids, by which a file is read again.
+    let asked = listed.clone();
+    let mut found = batched(start, listed, STALL, true)?.found;
+    let spent = || full(Spent::Listed);
     let mut lines = Vec::new();
-    for finding in held.found {
-        if let Finding::Starts(path, line) = finding {
-            let buffers = path.len() + line.len() + 2 * RECORD;
-            let left = spare.checked_sub(buffers);
-            *spare = left.ok_or_else(|| full(Spent::Listed))?;
-            kept(&mut lines, (path, line), spare).ok_or_else(|| full(Spent::Listed))?;
+    let mut keep = |path: Vec<u8>, line: Vec<u8>, spare: &mut usize| {
+        let buffers = path.len() + line.len() + 2 * RECORD;
+        *spare = spare.checked_sub(buffers).ok_or_else(spent)?;
+        kept(&mut lines, (path, line), spare).ok_or_else(spent)
+    };
+    // The findings of one entry stand together, and the entries in the listing's order.
+    for entry in found.chunk_by_mut(|one, next| placed(one) == placed(next)) {
+        let classed = |finding: &Finding| matches!(finding, Finding::Launches(..));
+        if !entry.iter().any(classed) {
+            for finding in entry {
+                if let Finding::Starts(path, line) = finding {
+                    keep(std::mem::take(path), std::mem::take(line), spare)?;
+                }
+            }
+            continue;
+        }
+        // The read gives a line of the class on a program's name as a finding of that class
+        // alone, also where a form of a literal's text stands on it. So the file is read a
+        // second time, by its id and under the bound on one file, and its starting lines are
+        // those of `forms`, in the place of the ones the read gave: each line counts once.
+        let path = placed(&entry[0]);
+        let listed = asked.binary_search_by(|(known, _)| known.as_slice().cmp(path));
+        let id = listed.ok().and_then(|index| asked[index].1.as_deref());
+        let Some(id) = id.and_then(|id| std::str::from_utf8(id).ok()) else {
+            return Err(format!(
+                "{}: the read gave a line of the file and the listing holds no blob at its path",
+                preview(path, SHOWN)
+            ));
+        };
+        let bytes = held_within(start, &["cat-file", "blob", id], STALL, Some(WHOLE))?;
+        let answer = forms(path, &bytes).ok_or_else(|| {
+            format!(
+                "{}: the pieces of the Rust source and the lists read from them take more than the \
+                 {SCRATCH} bytes the rule holds for one file, or the memory for them is refused",
+                preview(path, SHOWN)
+            )
+        })?;
+        for line in answer {
+            let copy = |bytes: &[u8]| copied(bytes).map_err(|_| spent());
+            keep(copy(path)?, copy(line)?, spare)?;
         }
     }
     Ok(lines)
+}
+
+/// `placed` returns the path of the entry that gave `finding`.
+fn placed(finding: &Finding) -> &[u8] {
+    match finding {
+        Finding::Named(path)
+        | Finding::Interpreter(path)
+        | Finding::Shell(path)
+        | Finding::Starts(path, _)
+        | Finding::Launches(path, _) => path,
+    }
 }
 
 fn batched(

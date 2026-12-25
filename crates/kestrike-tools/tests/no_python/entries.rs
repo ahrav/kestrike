@@ -1504,6 +1504,103 @@ fn the_listing_of_a_first_parent_for_a_row_that_enters_is_held_under_a_cap_in_by
     assert_eq!(LISTING, 16_777_216);
 }
 
+/// The line of the cases on a first parent's line that the class on a program's name takes: a
+/// start through the constant `RUNNER` with an `exec` of the interpreter in a literal behind it.
+const BOTH: &str = "    Command::new(RUNNER).arg(\"exec python3 run\");";
+
+/// A line that both readings take is a finding of the class on a program's name alone, and it
+/// is a line the tree holds all the same. The first parent, outside the range, holds
+/// [`BOTH`] under a constant that names the interpreter, so its own tree fails for the line by
+/// the class, which no row passes. The commit changes the constant's value alone, which takes
+/// the class's finding away, keeps the line and its path byte for byte and lists the line: its
+/// own tree passes, and the hosted step passes it, since the parent held the line. A
+/// comparison that counts of a first parent the starting lines of its read alone faults the
+/// row as new. A second row for the line is still a fault, behind the tree's own fault for a
+/// row that no line takes: the parent holds the line once.
+#[test]
+fn a_row_for_a_line_that_the_class_on_a_name_took_in_the_first_parent_enters_once() {
+    let repo = passing("no-python-range-classed");
+    let path = "src/run.rs";
+    let source =
+        |runner: &str| format!("const RUNNER: &str = \"{runner}\";\n\nfn run() {{\n{BOTH}\n}}\n");
+    added(&repo, path, &source("python3"));
+    let parent = repo.commit(NOTHING);
+    let classed = format!(
+        "{path}: the line of Rust source names a Python interpreter as a program to start: {BOTH}"
+    );
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        (Some(1), String::new(), lines(&parent, &[&classed]))
+    );
+    added(&repo, path, &source("runner"));
+    added(&repo, LEFT_PATH, &with_row(path, BOTH));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(read(step(&repo, &parent)), passed(&tip));
+    restored(&repo, &parent);
+    added(&repo, path, &source("runner"));
+    added(&repo, LEFT_PATH, &with_rows(&[(path, BOTH), (path, BOTH)]));
+    let twice = repo.commit(NOTHING);
+    let unheld = format!(
+        "{path}: the port list names a line the file does not hold; remove its row from the \
+         list: {BOTH}"
+    );
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (
+            Some(1),
+            String::new(),
+            lines(&twice, &[&unheld, &gained(path, BOTH)])
+        )
+    );
+}
+
+/// The lines counted of a first parent are the lines that a form of a literal's text or of the
+/// code stands on, each once, whatever the class on a program's name takes of them. The first
+/// parent holds [`BOTH`] under a constant that names the interpreter in three sources. In the
+/// first the line stands twice with the same bytes: in the code, where both readings take it,
+/// and inside a raw literal, where the reading of a literal's text takes it alone. The second
+/// holds it in one of the rule's own two directories, where no literal's text is read. The
+/// third holds a start through the constant with no literal behind it, which the class alone
+/// takes. The read for the three paths gives the first source's two lines and no other. A
+/// count of the starting lines of the read alone gives one line; a count that adds each line
+/// of both readings whose bytes a finding of the class names gives three; a count of every
+/// line of the class gives the third source's line, and one that reads a literal's text in
+/// the rule's own directories gives the second's.
+#[test]
+fn a_first_parent_s_lines_are_those_of_a_form_once_each_whatever_the_class_takes() {
+    use std::process::Stdio;
+
+    use kestrike_tools::tools::no_python::{LISTING, Tree, started_of};
+
+    let repo = passing("no-python-range-classed-count");
+    let runner = "const RUNNER: &str = \"python3\";\n\n";
+    let (own, alone, both) = (
+        "crates/kestrike-tools/tests/no_python/own.rs",
+        "src/alone.rs",
+        "src/both.rs",
+    );
+    added(&repo, own, &format!("{runner}fn run() {{\n{BOTH}\n}}\n"));
+    let call = "fn run() {\n    Command::new(RUNNER);\n}\n";
+    added(&repo, alone, &format!("{runner}{call}"));
+    let text = format!("fn run() {{\n{BOTH}\n    plant(r#\"set -e\n{BOTH}\n\"#);\n}}\n");
+    added(&repo, both, &format!("{runner}{text}"));
+    let parent = repo.commit(NOTHING);
+    let start = |args: &[&str], piped: bool| {
+        let input = if piped { Stdio::piped() } else { Stdio::null() };
+        let mut git = repo.command("git");
+        git.args(args).stdin(input);
+        git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    };
+    let paths = [own.as_bytes(), alone.as_bytes(), both.as_bytes()];
+    let tree = Tree::Commit(&parent);
+    let line = (both.as_bytes().to_vec(), BOTH.as_bytes().to_vec());
+    assert_eq!(
+        started_of(&start, tree, &paths, LISTING, &mut { usize::MAX }),
+        Ok(vec![line.clone(), line])
+    );
+}
+
 /// A line that a literal's text makes a starting line waits in a row as every starting line
 /// does, and its row enters by the same comparison: the first parent holds the line in a Rust
 /// source and lists it not, and the commit that lists it passes the hosted step. A comparison

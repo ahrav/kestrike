@@ -2292,9 +2292,16 @@ row of the commit's list that the parent's list lacks is the fault
 list matches one in the commit's, unless the parent's tree holds the row's line as a starting line at
 the row's path, which admits one row for each such line that no row of the parent's list stands
 for: of one path and line the commit's list holds as many rows as the parent's list, or as many as
-the parent's tree holds such lines where that is more, and not the sum of the two. To tell, the
+the parent's tree holds such lines where that is more, and not the sum of the two. A line of the
+parent's Rust source that names an interpreter as a program to start counts among such lines
+where one of the two forms stands on it as well, each line once: the parent's own tree fails for
+it whatever its list holds, and its row enters where the commit takes the cause of that fault
+away, as by another value of a constant, and keeps the line. A line that only names a program to
+start holds no form and counts as none. To tell, the
 tool reads of the parent the
-file at the row's path, by the reading it was built with, and no other file: for a commit whose list
+file at the row's path, by the reading it was built with, and no other file, and reads that
+file's bytes a second time where the first read finds in it a line that names a program to
+start: for a commit whose list
 gains no row it asks nothing more of the parent than its port list and the shell files below, so a
 file of the parent that the tool cannot hold keeps no such commit from its verdict. So the list only
 loses rows along the chain, except
@@ -2423,9 +2430,12 @@ names an interpreter, a workflow line that starts one, a new starting line in
 run the hosted step's command line, read from the workflow, on a range whose earlier commit adds a
 Python file that a later one deletes, on a commit that adds a starting line together with its
 row, on a commit that lists lines its first parent holds, lacks at the row's path or holds once
-under two rows, on a commit that rewrites a listed line together with its row, on a range whose
+under two rows, on a commit that rewrites a listed line together with its row, on a commit that
+lists a line which its first parent held under a constant that named the interpreter, on a range whose
 rows enter against a first parent that holds a Rust source over the limit, and on a commit
-that adds a shell file with no Python. The cases `no_python::readers` hold
+that adds a shell file with no Python. They hold the listing that the range check asks of a
+first parent for a row that enters to its cap, and the lines it counts of that parent to the
+lines that hold a form, each once. The cases `no_python::readers` hold
 the build script to the index of each build, the listings to Git's order, the ref lines to Git's
 fields and the repository's id length, the reads to the bound on one file, and each Git child to
 its limit and to no fetch. The cases `no_python::rule` hold the class on Rust sources to nine forms
