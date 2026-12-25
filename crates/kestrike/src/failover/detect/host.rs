@@ -1274,6 +1274,14 @@ impl Watch {
         })
     }
 
+    /// The consecutive observed windows of `host` that closed with no progress and no heartbeat with progress since,
+    /// as the detector counts them.
+    #[cfg(test)]
+    pub(crate) fn stalled(&self, host: Host) -> Option<u32> {
+        let watched = self.peers.iter().find(|p| p.host == host)?;
+        Some(peer_of(&self.detector, watched.slot).stalled)
+    }
+
     #[cfg(test)]
     pub(crate) fn snapshot(&self) -> String {
         let peers: Vec<_> = self

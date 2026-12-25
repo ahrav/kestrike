@@ -28,6 +28,10 @@
 //!   [`Fencing`](super::super::page_coverage::Fencing) returned beside the capability stays unchanged until then, so it
 //!   reaches the owner with no `hold`, `cover_begin` or `cover_page`, and once installed the owner refuses every
 //!   coverage hold while the readiness reads `Detached` or `Loading`. A record naming suffixes and no checkpoint mints no source: restart and takeover refuse it `SuffixOnly` at step 1, before any device command.
+//!   The write gives the tenure its session. A takeover and the restart's lineage arm read the record again behind
+//!   that write, and their source names what their last shard read returned at the tenure the write made, a
+//!   record they judge again by the layout and the page cap alone (LAST-READ-JUDGED in `failover::takeover` and
+//!   `failover::restart`); the suffix-only check is of the step-1 record.
 //! - ONE-CONTRACT: a checkpoint carries no clock contract; its portable expiry pairs convert under the shard's
 //!   configured [`ClockContract`], which the writer and the recovering host share and whose scale the attach checks the
 //!   clock against, so the conversion's contract comparison holds by construction and `Recovery` applies the local
@@ -149,8 +153,8 @@ use super::report::RecoveryPhase;
 /// suffixes, the records layout of the volume, the reader session, which admits the predecessor sessions of the
 /// tenure's generation below its own, and a copy of the tenure's fenced coverage, which every restored entry is checked
 /// against and which equals the live coverage until `LoadComplete` (SOURCE-LICENSES).
-/// A restart or takeover mints one from the record its own write committed, so the value licenses the bootstrap
-/// (SOURCE-LICENSES).
+/// A restart or takeover mints one from the record it completes on, under the session its own acknowledged write
+/// activated, so the value licenses the bootstrap (SOURCE-LICENSES).
 #[derive(Debug, Clone)]
 pub struct WarmSource {
     shard: Shard,
@@ -164,8 +168,9 @@ pub struct WarmSource {
 
 impl WarmSource {
     /// The source `record` names under `layout` for the tenure of `session`, with a copy of `coverage`, or `None` for a
-    /// record naming no checkpoint, whose tenure starts cold; such a record holds no suffix, since restart and takeover
-    /// refuse a suffix-only record at step 1. Only a restart's or takeover's step 9 builds one in production.
+    /// record naming no checkpoint, whose tenure starts cold; a step-1 record of that kind holds no suffix, since
+    /// restart and takeover refuse a suffix-only record at step 1, and a record that a later read returns is not
+    /// judged for it again. Only a restart's or takeover's step 9 builds one in production.
     pub(crate) fn new(
         record: &ShardRecord,
         layout: Layout,
