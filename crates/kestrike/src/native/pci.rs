@@ -109,9 +109,9 @@ impl Function {
         Self::over(command, reset)
     }
 
-    /// The function over its command register and its `reset`, reading from `config` whether it supports function-level reset.
+    /// The function over its command register and its `reset`, reading from `config` whether it supports function-level reset. A capability list that does not read to its end counts as no support, so a reset of such a function is refused.
     fn over(command: Command, reset: File) -> io::Result<Self> {
-        let flr = flr_capable(&command.config)?;
+        let flr = flr_capable(&command.config)?.unwrap_or(false);
         Ok(Self {
             command,
             reset,
@@ -211,10 +211,10 @@ impl Command {
     ///
     /// # Errors
     ///
-    /// The I/O error of a read of `config`.
+    /// The I/O error of a read of `config`, or `InvalidData` where the capability list does not read to its end, as [`flr_capable`] judges it: such a list shows neither answer.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn flr(&self) -> io::Result<bool> {
-        flr_capable(&self.config)
+        flr_capable(&self.config)?.ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
 
     /// Closes `config` and returns the close's own result, as [`closed`] reads it.
@@ -343,27 +343,34 @@ pub(super) fn attribute(access: Access, path: &Path) -> io::Result<File> {
     }
 }
 
-/// Walks the capability list to the PCI Express capability and reads its function-level-reset bit.
-fn flr_capable(config: &File) -> io::Result<bool> {
+/// Walks the capability list to the PCI Express capability and reads its function-level-reset bit. `Some(false)` where the function lists no capabilities or the list ends, at a next pointer of zero, with no PCI Express capability. `None` where the walk ends anywhere else and so shows neither answer: a pointer or an entry that reads all ones, as a failed read of the configuration space reaches its reader, a pointer into the header, or 48 entries with no end.
+fn flr_capable(config: &File) -> io::Result<Option<bool>> {
     if read_u16(config, STATUS)? & CAPABILITIES_LISTED == 0 {
-        return Ok(false);
+        return Ok(Some(false));
     }
     let mut byte = [0; 1];
     config.read_exact_at(&mut byte, CAPABILITIES)?;
-    let mut at = byte[0] & !3;
+    let mut next = byte[0];
     // The 48 dwords past the header bound a well-formed list.
     for _ in 0..48 {
-        if at < 0x40 {
-            return Ok(false);
+        let at = next & !3;
+        if at == 0 {
+            return Ok(Some(false));
+        }
+        if next == u8::MAX || at < 0x40 {
+            return Ok(None);
         }
         let mut entry = [0; 2];
         config.read_exact_at(&mut entry, u64::from(at))?;
+        if entry[0] == u8::MAX {
+            return Ok(None);
+        }
         if entry[0] == PCI_EXPRESS {
             let mut caps = [0; 4];
             config.read_exact_at(&mut caps, u64::from(at) + DEVICE_CAPABILITIES)?;
-            return Ok(u32::from_le_bytes(caps) & FLR != 0);
+            return Ok(Some(u32::from_le_bytes(caps) & FLR != 0));
         }
-        at = entry[1] & !3;
+        next = entry[1];
     }
-    Ok(false)
+    Ok(None)
 }

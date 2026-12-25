@@ -5,7 +5,7 @@
 //! - GROUP-FORMS: the group is opened and judged by the bind module's guard ([`Host::guard_group`]): the one group device sysfs names for the function, viable, with no container set, and still the function's group once it is held. The requests behind it are the classic group and container interface's: the container is set on the group, the container takes VFIO's no-IOMMU driver, and the group gives the device file by the function's address.
 //! - NO-IOMMU: the container takes the no-IOMMU driver alone, which the kernel refuses for a group in an IOMMU's domain. A function with an IOMMU behind it therefore ends at [`Unopened::Refused`] with `set-iommu`, and nothing of it is read.
 //! - THE KERNEL'S ACTS: the kernel acts on the function at the open of its device file and again at its close, by its own rules: at the open it clears bus mastering and tries a reset of the function. This module asks for neither and reads back neither, so a caller takes nothing as shown from an open that returned.
-//! - REGION: every read and write is four bytes at an offset inside the function's first memory region, which the kernel reported readable and writable. An access that would end past the region is refused ahead of the kernel.
+//! - REGION: every read and write is four bytes at an offset inside the function's first region, which the kernel reported readable and writable. That this region is memory and no port space is the controller's kind's, as an NVMe controller's registers are, and is not checked here: the kernel reports a region of either kind readable and writable. An access that would end past the region is refused ahead of the kernel. Each is one positioned access, made again only where a signal interrupted it ahead of any byte: a count other than four is refused and the access is not continued, so no register is written in two parts beneath one call.
 //!
 //! [`DeviceFile::close`] closes the device file, the group and the container and returns the first close that failed, since the kernel's release of the function runs at the device file's last close.
 
@@ -49,7 +49,7 @@ struct RegionInfo {
 pub(crate) enum Unopened {
     /// Another holder has the group file or one of the group's devices.
     Busy,
-    /// The step named did not pass, with the kernel's error where it gave one: `group`, `node` or `status` of the bind module's guard, or a request of this module, `container`, `set-container`, `set-iommu`, `device` or `region`.
+    /// The step named did not pass. `group`, `node` and `status` are the steps of the bind module's guard, which hands on no error. `container`, `set-container`, `set-iommu`, `device` and `region` are this module's own open and requests, with the kernel's error where the kernel refused one: a `device` whose address holds a NUL byte and a `region` that is not readable and writable or ends past a `u64` carry none.
     Refused(&'static str, Option<io::Error>),
 }
 
@@ -85,13 +85,26 @@ impl Region {
     }
 
     fn read_u32(&self, offset: u64) -> io::Result<u32> {
-        let mut bytes = [0; 4];
-        self.file.read_exact_at(&mut bytes, self.place(offset)?)?;
+        let (mut bytes, place) = ([0; 4], self.place(offset)?);
+        whole(|| self.file.read_at(&mut bytes, place))?;
         Ok(u32::from_le_bytes(bytes))
     }
 
     fn write_u32(&self, offset: u64, value: u32) -> io::Result<()> {
-        (self.file).write_all_at(&value.to_le_bytes(), self.place(offset)?)
+        let (bytes, place) = (value.to_le_bytes(), self.place(offset)?);
+        whole(|| self.file.write_at(&bytes, place))
+    }
+}
+
+/// One register's four bytes by one positioned access. `access` is made again where a signal interrupted it, which moved no byte, and behind nothing else: a count other than four is refused with `UnexpectedEof` and not continued, since an access that moved part of a register is no access of the register, and any other error stands as the access gave it.
+fn whole(mut access: impl FnMut() -> io::Result<usize>) -> io::Result<()> {
+    loop {
+        match access() {
+            Ok(4) => return Ok(()),
+            Ok(_) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
     }
 }
 
@@ -105,6 +118,8 @@ pub(crate) struct DeviceFile {
 
 impl DeviceFile {
     /// Opens the device file of the function at `bdf`, which stands on `vfio-pci` with no IOMMU behind it, through its group, and reads where its first memory region lies.
+    ///
+    /// `bdf` is not judged here. In the proof step 1's open of `config` judges the address ahead of this open; a caller outside the proof judges it first.
     ///
     /// # Errors
     ///
@@ -180,7 +195,7 @@ impl DeviceFile {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` where the bytes would end past the region, or the read's I/O error.
+    /// `InvalidInput` where the bytes would end past the region, `UnexpectedEof` where the one read gave another count than four, or the read's I/O error.
     pub(crate) fn read_u32(&self, offset: u64) -> io::Result<u32> {
         self.region.read_u32(offset)
     }
@@ -189,7 +204,7 @@ impl DeviceFile {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` where the bytes would end past the region, or the write's I/O error.
+    /// `InvalidInput` where the bytes would end past the region, `UnexpectedEof` where the one write took another count than four, or the write's I/O error.
     pub(crate) fn write_u32(&self, offset: u64, value: u32) -> io::Result<()> {
         self.region.write_u32(offset, value)
     }
