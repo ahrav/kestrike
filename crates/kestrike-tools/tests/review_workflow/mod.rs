@@ -895,6 +895,17 @@ fn a_line_with_a_tab_inside_the_bodys_depth_is_refused() {
     shell_text("      - name: Tab\n        run: |\n          one\n         \t\n          two");
 }
 
+/// A block scalar holds no comment: YAML reads each line of it as content, one that starts with `#`
+/// as any other (YAML 1.2.2, sections 6.6 and 8.1.2). Such a line is the first nonblank one here, so
+/// it sets the block's depth, and the line behind it keeps the two spaces by which it stands deeper.
+/// A cut that takes its depth from the first line that is no comment reads no line of this block.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_comment_as_the_first_line_of_a_body_sets_the_bodys_depth() {
+    let step = "      - name: Note\n        run: |\n          # one\n            two";
+    assert_eq!(shell_text(step), "# one\n  two");
+}
+
 #[cfg(target_os = "linux")]
 fn bytes(text: &str) -> Vec<u8> {
     text.as_bytes().to_vec()
@@ -1470,6 +1481,45 @@ fn a_child_process_of_the_first_steps_body_reads_both_names_and_no_variable_of_t
     assert_eq!(left(children::first_step(body, "release", "trunk")), read);
 }
 
+/// A step's `env` reaches that step alone, and the harness clears the environment ahead of the
+/// variables it sets. The first step's body therefore holds its two names and another step's body
+/// the diff step's three, each beside `PATH`, the runner's three variables and the stand-ins' three
+/// that the harness sets, and no variable of the test process. `compgen -e` prints the name of each
+/// exported variable and no value; Bash exports `PWD` and `SHLVL` by itself.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_steps_body_holds_its_own_env_and_the_harnesss_variables_and_no_other_variable() {
+    let exported = |run: (Run, children::Transcript)| {
+        let End {
+            code,
+            stdout,
+            stderr,
+            ..
+        } = left(run);
+        let mut names: Vec<String> = stdout.lines().map(str::to_owned).collect();
+        names.sort_unstable();
+        (code, names, stderr)
+    };
+    let held = |step: &[&str]| {
+        let runner = ["GITHUB_REPOSITORY", "GITHUB_SERVER_URL", "RUNNER_TEMP"];
+        let stand_ins = ["GH_CALLS", "GIT_CALLS", "GIT_INFO"];
+        let all = [step, &runner, &stand_ins, &["PATH", "PWD", "SHLVL"]].concat();
+        let mut names: Vec<String> = all.into_iter().map(str::to_owned).collect();
+        names.sort_unstable();
+        (Some(0), names, String::new())
+    };
+    assert_eq!(
+        exported(children::first_step("compgen -e", "release", "trunk")),
+        held(&["BASE_BRANCH", "DEFAULT_BRANCH"]),
+        "the first step's body"
+    );
+    assert_eq!(
+        exported(children::fetch("compgen -e", "token")),
+        held(&["GH_TOKEN", "BASE_REF", "HEAD_SHA"]),
+        "the body of another step"
+    );
+}
+
 /// The runner starts a step that names no `shell` as `bash -e`, without `pipefail`. A compare that
 /// fails left of a pipeline's last command does not end the body; the same compare as a command of
 /// its own does.
@@ -1483,6 +1533,30 @@ fn a_failed_compare_left_of_a_pipeline_passes_and_one_on_its_own_ends_the_first_
         ..compared(1, "")
     };
     assert_eq!(left(children::first_step(&body, "Main", "main")), ended);
+}
+
+/// `SHELLOPTS` holds the name of each option that `set -o` reports as on. A noninteractive Bash
+/// turns `braceexpand`, `hashall` and `interactive-comments` on by itself and no other option. The
+/// runner's `bash -e` adds `errexit` alone, so the first step's body runs under those four: under
+/// `nounset` a name that the step's `env` lacks would end a body that the runner runs on. The other
+/// steps' bodies keep `pipefail` beside the four.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_first_steps_body_runs_under_errexit_alone_and_another_steps_body_under_pipefail_as_well() {
+    let body = r#"echo "$SHELLOPTS""#;
+    let on = |options: &str| End {
+        code: Some(0),
+        requests: Vec::new(),
+        git: Vec::new(),
+        stdout: format!("{options}\n"),
+        stderr: String::new(),
+    };
+    let runner = "braceexpand:errexit:hashall:interactive-comments";
+    assert_eq!(left(children::first_step(body, "main", "main")), on(runner));
+    assert_eq!(
+        left(children::fetch(body, "token")),
+        on(&format!("{runner}:pipefail"))
+    );
 }
 
 /// The compare of the base branch's name is the job's first step, so it ends the job ahead of the
