@@ -44,6 +44,8 @@ struct Told {
     at_us: Option<u64>,
     host_time: Option<bool>,
     bytes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused_as: Option<String>,
 }
 
 /// `host_time == true` identifies `at_us` as a reading in the host's time namespace.
@@ -78,6 +80,10 @@ pub(crate) struct Reply {
 
 pub(crate) trait Call {
     fn call(&mut self, request: Request) -> Result<Reply, String>;
+
+    fn refused_as(&self) -> Option<&str> {
+        None
+    }
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
@@ -147,7 +153,17 @@ fn object<'a, T: Deserialize<'a>>(line: &'a str) -> Result<T, String> {
 }
 
 pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
+    stated_reply(line, id).map(|(reply, _)| reply)
+}
+
+pub(crate) fn stated_reply(line: &str, id: u64) -> Result<(Reply, Option<String>), String> {
     let told: Told = object(line).map_err(|error| format!("the reply: {error}"))?;
+    if told.refused_as.is_some() && told.outcome != "refused" {
+        return Err(format!(
+            "the reply states a refusal's status beside the outcome {:?}",
+            told.outcome
+        ));
+    }
     if told.form != FORM || told.id != id {
         return Err(format!(
             "the reply is of form {} and id {}",
@@ -172,10 +188,11 @@ pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
         }
         _ => return Err(format!("the reply's outcome {:?}", told.outcome)),
     };
-    Ok(Reply {
+    let reply = Reply {
         session: told.session,
         replied,
-    })
+    };
+    Ok((reply, told.refused_as))
 }
 
 /// `Desk` checks each request's form, run, and cycle before starting the requested operation.
@@ -184,6 +201,7 @@ pub(crate) struct Desk {
     cycle: u64,
     session: u64,
     flight: Option<u64>,
+    refused_as: Option<String>,
 }
 
 impl Desk {
@@ -193,6 +211,7 @@ impl Desk {
             cycle,
             session,
             flight: None,
+            refused_as: None,
         }
     }
 
@@ -218,6 +237,7 @@ impl Desk {
             at_us: stamp.map(|stamp| stamp.at_us),
             host_time: stamp.map(|stamp| stamp.host_time),
             bytes,
+            refused_as: (self.refused_as.clone()).filter(|_| outcome == "refused"),
         };
         let mut line = serde_json::to_string(&told).unwrap_or_default();
         line.push('\n');
@@ -263,7 +283,7 @@ impl Desk {
         stamp: Option<Stamp>,
     ) -> String {
         let id = self.flight.take().unwrap_or(0);
-        match (verified, outcome) {
+        let line = match (verified, outcome) {
             (Some(verified), Outcome::Hit) => self.told(id, "hit", Some((verified, stamp))),
             (Some(verified), Outcome::Error | Outcome::Mismatched) => {
                 self.told(id, "error", Some((verified, stamp)))
@@ -273,7 +293,9 @@ impl Desk {
             (_, Outcome::Refused) => self.told(id, "refused", None),
             (None, Outcome::Mismatched) => self.told(id, "mismatched", None),
             (None, Outcome::Hit | Outcome::Error) => self.told(id, "error", None),
-        }
+        };
+        self.refused_as = None;
+        line
     }
 }
 
@@ -320,6 +342,10 @@ impl Server {
         self.outbox.clear();
         self.sent = 0;
         super::holds::left();
+    }
+
+    pub(crate) fn stating(&mut self, refused_as: Option<String>) {
+        self.desk.refused_as = refused_as;
     }
 
     /// Queues the reply of the operation in flight on the connection that asked it. Where that client left, the write fails and `hang_up` drops the reply.
@@ -552,6 +578,7 @@ pub(crate) struct Remote<C: FnMut() -> Option<u64>> {
     clock: C,
     span_us: u64,
     end_us: u64,
+    refused_as: Option<String>,
 }
 
 impl<C: FnMut() -> Option<u64>> Remote<C> {
@@ -621,6 +648,7 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             clock,
             span_us,
             end_us,
+            refused_as: None,
         };
         remote.sent(asked_line(PROBE, ("", cycle), SESSION, (0, 0, 0)).as_bytes())?;
         let probed = remote.unchecked(PROBE)?;
@@ -732,7 +760,9 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         }
         line.pop();
         let text = std::str::from_utf8(&line).map_err(|_| "the reply's text")?;
-        parse_reply(text, id)
+        let (reply, refused_as) = stated_reply(text, id)?;
+        self.refused_as = refused_as;
+        Ok(reply)
     }
 
     fn received(&mut self, id: u64) -> Result<Reply, String> {
@@ -822,7 +852,12 @@ pub(crate) fn outcome(op: Op, replied: &Replied) -> Outcome {
 
 impl<C: FnMut() -> Option<u64>> Call for Remote<C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
+        self.refused_as = None;
         let id = self.send(request)?;
         self.reply(id)
+    }
+
+    fn refused_as(&self) -> Option<&str> {
+        self.refused_as.as_deref()
     }
 }

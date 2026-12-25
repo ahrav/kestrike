@@ -61,6 +61,10 @@ impl Call for &mut Lent<'_> {
         self.asked.push((request, reply.replied.clone()));
         Ok(reply)
     }
+
+    fn refused_as(&self) -> Option<&str> {
+        self.call.refused_as()
+    }
 }
 
 fn pairs(acts: &Acts, keys: &[u64], answers: [Replied; 2]) -> Vec<(Request, Replied)> {
@@ -242,6 +246,7 @@ fn the_covered_keys_are_those_the_tenure_ahead_left_invalidated_over_its_whole_p
 struct Scripted {
     replies: Vec<Reply>,
     asked: Vec<Request>,
+    refused_as: Option<&'static str>,
 }
 
 impl Call for Scripted {
@@ -251,6 +256,12 @@ impl Call for Scripted {
             true => Ok(self.replies[self.asked.len() - 1].clone()),
             false => Err("no reply is scripted".to_owned()),
         }
+    }
+
+    fn refused_as(&self) -> Option<&str> {
+        let last = self.asked.len().checked_sub(1)?;
+        let refused = self.replies.get(last)?.replied == Replied::Refused;
+        self.refused_as.filter(|_| refused)
     }
 }
 
@@ -263,20 +274,24 @@ fn hit() -> Replied {
     }
 }
 
-/// Each covered key takes a fill and then a read. A refused fill with a missed read passes the key. An
-/// acknowledged fill and a hit behind a refused fill each name the key and end the step with no further
-/// request. Each other answer, and an answer under another session than the open record's, is an error.
+/// Each covered key takes a fill and then a read. A fill refused as `Contended` with a missed read passes the
+/// key. An acknowledged fill and a hit behind a refused fill each name the key and end the step with no further
+/// request. Each other answer, and an answer under another session than the open record's, is an error. So is
+/// a fill that the owner refuses with no status or as another one than `Contended`: an owner that lost the
+/// invalidation and failed the fill for a device error, a pressure or a closed gate answers `Refused` as well.
 #[test]
 fn an_acknowledged_covered_fill_or_a_hit_behind_it_fails_the_step_and_other_answers_end_it() {
     let acts = acts();
     let open = cold(BEHIND);
     let keys = [(3, 1), (5, 1)];
-    let under = |session: u64, replied: &[Replied]| Scripted {
+    let stating = |session: u64, replied: &[Replied], refused_as| Scripted {
         replies: (replied.iter().cloned())
             .map(|replied| Reply { session, replied })
             .collect(),
         asked: Vec::new(),
+        refused_as,
     };
+    let under = |session: u64, replied: &[Replied]| stating(session, replied, Some("Contended"));
     let (refused, miss) = (Replied::Refused, Replied::Miss);
     let all = [refused.clone(), miss.clone(), refused.clone(), miss.clone()];
     let mut call = under(BEHIND, &all);
@@ -325,6 +340,69 @@ fn an_acknowledged_covered_fill_or_a_hit_behind_it_fails_the_step_and_other_answ
     let mut call = under(AHEAD, &all);
     let ended = admitted(&acts, &keys, &open, &mut call);
     assert!(ended.is_err() && call.asked.len() == 1, "{ended:?}");
+
+    let causes = [
+        None,
+        Some("DeviceError"),
+        Some("StoragePressure"),
+        Some("Closed"),
+        Some("contended"),
+    ];
+    for cause in causes {
+        let mut call = stating(BEHIND, &all, cause);
+        let ended = admitted(&acts, &keys, &open, &mut call).unwrap_err();
+        assert!(
+            ended.starts_with("the owner refused the covered fill of key 3 as"),
+            "{cause:?}: {ended}"
+        );
+        assert_eq!(call.asked.len(), 1, "{cause:?}");
+    }
+}
+
+/// A refused reply states the owner's status in the member `refused_as`, and a reply with no such member
+/// states none. The member beside another outcome than `refused` is no reply.
+#[test]
+fn a_refused_reply_carries_the_owner_s_status_and_no_other_outcome_does() {
+    use super::super::cell::channel::stated_reply;
+    let line = |outcome: &str, stated: &str| {
+        format!(
+            r#"{{"form":1,"id":7,"session":9,"outcome":"{outcome}","version":null,"at_us":null,"host_time":null,"bytes":null{stated}}}"#
+        )
+    };
+    let refused = Reply {
+        session: 9,
+        replied: Replied::Refused,
+    };
+    let stated = r#","refused_as":"Contended""#;
+    assert_eq!(
+        stated_reply(&line("refused", stated), 7),
+        Ok((refused.clone(), Some("Contended".to_owned())))
+    );
+    assert_eq!(stated_reply(&line("refused", ""), 7), Ok((refused, None)));
+    for outcome in ["acked", "miss", "error", "mismatched", "foreign"] {
+        assert!(stated_reply(&line(outcome, ""), 7).is_ok(), "{outcome}");
+        assert!(
+            stated_reply(&line(outcome, stated), 7).is_err(),
+            "{outcome}"
+        );
+    }
+    use super::ops::refused_as;
+    use crate::net::{Status, UploadOutcome};
+    assert_eq!(
+        refused_as(UploadOutcome::Failed(Status::Contended)).map(|status| format!("{status:?}")),
+        Some("Contended".to_owned())
+    );
+    assert_eq!(
+        refused_as(UploadOutcome::Failed(Status::DeviceError)),
+        Some(Status::DeviceError)
+    );
+    for other in [
+        UploadOutcome::Published,
+        UploadOutcome::NotStarted,
+        UploadOutcome::Unknown,
+    ] {
+        assert_eq!(refused_as(other), None, "{other:?}");
+    }
 }
 
 fn generation_record(successor: u64) -> String {

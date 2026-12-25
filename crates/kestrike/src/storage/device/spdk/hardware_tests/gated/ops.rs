@@ -23,7 +23,7 @@ use crate::net::owner_tests::{OWNER, PRINCIPALS, configured_client, packet_arena
 use crate::net::ownership::Shard;
 use crate::net::{
     Client, ClientConfig, FRAGMENT_LEN, FetchConfig, GetRefused, Invalidated, Outcome as Fetched,
-    PacketPool, PrepareRefused, PutRefused, Releases, RequestId, SessionState, ShardRoutes,
+    PacketPool, PrepareRefused, PutRefused, Releases, RequestId, SessionState, ShardRoutes, Status,
     SupplyRefused, UploadConfig, UploadOutcome,
 };
 use crate::storage::owner_fixture::TestPlatform;
@@ -168,6 +168,7 @@ struct Step {
     seen: Option<Seen>,
     retire: Option<Retire>,
     verified: Option<Verified>,
+    refused_as: Option<Status>,
 }
 
 impl Step {
@@ -177,6 +178,7 @@ impl Step {
             seen: Some(seen),
             retire,
             verified: None,
+            refused_as: None,
         }
     }
 
@@ -215,7 +217,10 @@ impl Filling {
         };
         let retire = Some(Retire::Upload(id));
         if let Some(outcome) = client.put_outcome(id) {
-            return Step::ended(uploaded(outcome), Seen::Uploaded(outcome), retire);
+            return Step {
+                refused_as: refused_as(outcome),
+                ..Step::ended(uploaded(outcome), Seen::Uploaded(outcome), retire)
+            };
         }
         if at.late() {
             client.cancel(id);
@@ -399,6 +404,13 @@ pub(super) fn uploaded(outcome: UploadOutcome) -> Outcome {
     }
 }
 
+pub(super) fn refused_as(outcome: UploadOutcome) -> Option<Status> {
+    match outcome {
+        UploadOutcome::Failed(status) => Some(status),
+        UploadOutcome::Published | UploadOutcome::NotStarted | UploadOutcome::Unknown => None,
+    }
+}
+
 pub(super) fn fetched(outcome: Fetched, ordered: bool) -> Outcome {
     match outcome {
         Fetched::Complete if ordered => Outcome::Hit,
@@ -456,6 +468,7 @@ pub(super) struct Wire<'m, 'c> {
     last: Option<Request>,
     ended: Option<(u64, Outcome)>,
     verified: Option<Verified>,
+    refused_as: Option<Status>,
     retiring: Vec<Retire>,
     /// The fills and invalidations the wire took, and those of them the owner acknowledged.
     taken: u64,
@@ -523,6 +536,7 @@ impl<'m, 'c> Wire<'m, 'c> {
             last: None,
             ended: None,
             verified: None,
+            refused_as: None,
             retiring: Vec::new(),
             taken: 0,
             acked: 0,
@@ -562,6 +576,10 @@ impl<'m, 'c> Wire<'m, 'c> {
 
     pub(super) fn take_verified(&mut self) -> Option<Verified> {
         self.verified.take()
+    }
+
+    pub(super) fn take_refused_as(&mut self) -> Option<String> {
+        (self.refused_as.take()).map(|status| format!("{status:?}"))
     }
 
     fn note(&self, seen: Seen) {
@@ -644,6 +662,7 @@ impl<'m, 'c> Wire<'m, 'c> {
         }
         if let Some(outcome) = step.outcome {
             self.verified = step.verified;
+            self.refused_as = step.refused_as;
             self.end(outcome);
         }
     }
@@ -655,6 +674,7 @@ impl Ops for Wire<'_, '_> {
             return Some(Outcome::Error);
         }
         self.verified = None;
+        self.refused_as = None;
         let end_us = self.now_us.saturating_add(self.wait_us);
         let class = self.classes.get(request.class).copied();
         let shaped = class.and_then(|class| Some((class, lengths(class)?)));

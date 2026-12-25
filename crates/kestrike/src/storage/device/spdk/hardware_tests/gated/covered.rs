@@ -19,6 +19,8 @@ use super::replace::explains;
 
 pub(crate) const COVERED: &str = "check:covered-fill";
 
+pub(crate) const CONTENDED: &str = "Contended";
+
 const UNEXPLAINED: &str = "check:4";
 
 type Ended = (i32, String);
@@ -70,8 +72,9 @@ pub(crate) fn admitted(
                 class,
             };
             let reply = call.call(request)?;
+            let stated = call.refused_as().map(str::to_owned);
             match open.session {
-                Some(session) if session == reply.session => Ok(reply.replied),
+                Some(session) if session == reply.session => Ok((reply.replied, stated)),
                 _ => Err(format!(
                     "the owner answers under session {}, and the open record names {:?}",
                     reply.session, open.session
@@ -79,20 +82,26 @@ pub(crate) fn admitted(
             }
         };
         match asked(Op::Fill, version)? {
-            Replied::Refused => {}
-            Replied::Acked => {
+            (Replied::Refused, Some(stated)) if stated == CONTENDED => {}
+            (Replied::Refused, stated) => {
+                return Err(format!(
+                    "the owner refused the covered fill of key {key} as {stated:?}; the check passes a fill \
+                     that the owner refuses as {CONTENDED} alone"
+                ));
+            }
+            (Replied::Acked, _) => {
                 return Ok(Some(format!(
                     "key {key}: the owner acknowledged a fill at version {version}, which an invalidation of \
                      the tenure ahead covers"
                 )));
             }
-            other => {
+            (other, _) => {
                 return Err(format!(
                     "the owner answered {other:?} to the covered fill of key {key}"
                 ));
             }
         }
-        match asked(Op::Get, 0)? {
+        match asked(Op::Get, 0)?.0 {
             Replied::Miss => {}
             Replied::Hit { .. } => {
                 return Ok(Some(format!(
