@@ -1244,12 +1244,14 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
     let reloaded = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
     SCRIPT.set(None);
     assert_eq!(reloaded.as_ref(), Ok(&expected), "the reload");
+    let source = (RecordStep::DirectoryOpen, (Some(V3.to_vec()), None));
     let before = (RecordStep::Rename, (Some(V3.to_vec()), Some(V2.to_vec())));
     let behind = (RecordStep::DirectoryOpen, (Some(V2.to_vec()), None));
     assert_eq!(
         *images.borrow(),
-        [before, behind],
-        "the path's file and its sibling"
+        [source, before, behind],
+        "the path's file and its sibling: at the sync of the source's directory, which stands ahead of the \
+         staged file's link, at the rename and at the sync behind it"
     );
 
     // The images a stop inside the record leaves under the two names, and beside the whole staged file four
@@ -1338,19 +1340,23 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
 
     // Each step with whether the record's rename ran ahead of it.
     let steps = [
-        (RecordStep::Create, false),
-        (RecordStep::Write, false),
-        (RecordStep::FileSync, false),
-        (RecordStep::Link, false),
-        (RecordStep::Rename, false),
-        (RecordStep::DirectoryOpen, true),
-        (RecordStep::DirectorySync, true),
+        (RecordStep::DirectoryOpen, 0, false),
+        (RecordStep::DirectorySync, 0, false),
+        (RecordStep::Create, 0, false),
+        (RecordStep::Write, 0, false),
+        (RecordStep::FileSync, 0, false),
+        (RecordStep::Link, 0, false),
+        (RecordStep::Rename, 0, false),
+        (RecordStep::DirectoryOpen, 1, true),
+        (RecordStep::DirectorySync, 1, true),
     ];
-    for (step, renamed) in steps {
+    for (step, passed, renamed) in steps {
         std::fs::remove_file(&path).unwrap();
         put(&path, V3);
+        let mut outcomes = vec![(step, Scripted::Pass); passed];
+        outcomes.push((step, Scripted::Errno(libc::EIO)));
         SCRIPT.set(Some(Script {
-            outcomes: vec![(step, Scripted::Errno(libc::EIO))],
+            outcomes,
             reached: Vec::new(),
             observe: Box::new(|_| ()),
         }));
@@ -1362,12 +1368,13 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
             (unsynced, error.raw_os_error())
         });
         let error = (renamed, (!renamed).then_some(libc::EIO));
-        assert_eq!(failed, Err(error), "{step:?}");
+        let case = format!("{step:?} behind {passed} of its kind");
+        assert_eq!(failed, Err(error), "{case}");
         let file = if renamed { V2 } else { V3 };
         let left = (std::fs::read(&path).unwrap() == file, staged.exists());
-        assert_eq!(left, (true, false), "{step:?}: one whole file stands");
+        assert_eq!(left, (true, false), "{case}: one whole file stands");
         let next = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
-        assert_eq!(next.as_ref(), Ok(&expected), "{step:?}: the next reload");
+        assert_eq!(next.as_ref(), Ok(&expected), "{case}: the next reload");
     }
     std::fs::remove_dir_all(&directory).unwrap();
 }
