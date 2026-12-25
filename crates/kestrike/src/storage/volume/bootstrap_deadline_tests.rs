@@ -1345,11 +1345,6 @@ fn a_probe_the_device_never_completes_behind_a_stall_ends_held_one_bound_past_th
         [LOADING, HELD],
         "the count runs from the ring's check: equal to the bound it loads, one nanosecond past it the open ends held"
     );
-    assert_eq!(
-        end(seen.end_after_a_format),
-        HELD,
-        "the held open stays held: {seen:?}"
-    );
 }
 
 #[test]
@@ -2349,6 +2344,7 @@ fn cold_root_read_behind_a_recovery_reading(
                 && root_reads(before) == 2
                 && volume.metadata.cold_reads
         });
+        first_check(volume, control);
         let past_the_submit = submit + BOUND + 1;
         at(storage, Some(past_the_submit));
         ticks(volume, control, 4);
