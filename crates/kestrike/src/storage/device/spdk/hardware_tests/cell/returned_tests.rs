@@ -610,11 +610,41 @@ fn a_first_pattern_followed_by_refills_or_a_refused_open_takes_no_second_fill() 
     assert_eq!(listed(&reopened.held()), standing);
 
     let gated = replaced(reach);
+    let at = reach.recorded();
+    let cache = OpenRecord {
+        reason_code: super::rules::OPENED_COLD.to_owned(),
+        ..cold((2, 1))
+    };
     {
         let _cache = super::exercise::composing(Composition::Cache { named: None });
-        let line = open_record(gated.base(), reach.recorded(), &cold((2, 1)));
-        publish(&gated.held(), &record_name("open", reach.recorded()), &line);
+        let line = open_record(gated.base(), at, &cache);
+        publish(&gated.held(), &record_name("open", at), &line);
     }
+    let noted = serde_json::json!({
+        "form": 1,
+        "run": gated.base().run,
+        "cycle": gated.base().cycle,
+        "ordinal": at,
+        "owner": "gated",
+        "why": "both owners stand",
+        "checkpoint_named": false,
+        "seeded": ["shard-0"],
+        "played": ["attachment-listing"],
+        "first_publish": {"cause": "time-ceiling", "turn_us": 7},
+        "seed": SEED,
+        "keys": KEYS,
+    });
+    publish(
+        &gated.held(),
+        &record_name("gated", at),
+        &format!("{noted}\n"),
+    );
+    let read = super::exercise::opening(&gated.held(), at, gated.base());
+    let (read, _) = read.unwrap().expect("the cache's open record");
+    let read = super::exercise::composed(&gated.held(), at, read, gated.base(), (SEED, KEYS));
+    let composition = read.map(|read| read.composition);
+    let cache = Composition::Cache { named: Some(false) };
+    assert_eq!(composition, Ok(cache), "the open reads as the cache's");
     let (standing, mut b) = (listed(&gated.held()), owner(&pattern, (2, 1)));
     let unread = gated.fill(&mut b);
     assert_eq!(
