@@ -571,6 +571,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "no-standby-past-target",
         ],
         HandoffEnded => &[
+            "fence-overdue",
             "need-fresh",
             "owner-attach-ended",
             "producer-missing",

@@ -22,7 +22,7 @@
 //! workers for its busy shares. It shows no planned handoff and no expiry across the host loss.
 
 use super::*;
-use crate::storage::warm_sim::{RETAIN_ABSENT, tenure_a_untrusted};
+use crate::storage::warm_sim::{RETAIN_ABSENT, tenure_a_unpaired, tenure_a_untrusted};
 
 /// The objects tenure A publishes.
 const COUNT: u8 = 4;
@@ -223,5 +223,142 @@ fn control_an_omitted_member_with_no_witness_fails_as_lost_on_host_loss() {
             Obligation::Restart,
             "a retained entry outside every damage set was lost on host loss"
         )
+    );
+}
+
+const FILLED: u8 = COUNT + 1;
+
+fn witness(world: &mut World, n: u8) {
+    let published = |event: &Event| matches!(event, Event::Publish { n: of, .. } if *of == n);
+    let at = world.events.iter().rposition(published);
+    let at = at.expect("premise: the object's publication");
+    world.events.insert(at, Event::Untrusted { n });
+}
+
+fn unpaired_world() -> World {
+    let a = tenure_a_unpaired(COUNT, |n| content(n, first(n)));
+    assert_eq!(
+        a.absent,
+        u64::from(COUNT),
+        "premise: the writer counted each publication with no portable pair"
+    );
+    let records = shard_store(a.named, false);
+    let mut world = World::over(a, records, false, |_| None);
+    let rows = checkpoint_entries(&storage(1), &world.a.media, (world.shard, world.a.named));
+    let absent = |row: &&crate::storage::CaptureEntry| (row.deadline_ns, row.lifetime_ms) == (0, 0);
+    assert_eq!(
+        (rows.len(), rows.iter().filter(absent).count()),
+        (usize::from(COUNT), usize::from(COUNT)),
+        "premise: every row of the checkpoint holds the absent pair"
+    );
+    for n in 1..=COUNT {
+        witness(&mut world, n);
+    }
+    world
+}
+
+type Clocked = (
+    Option<crate::storage::LoadCause>,
+    Option<crate::storage::portable::ClockReason>,
+);
+
+fn no_snapshot() -> Clocked {
+    use crate::storage::portable::{ClockOther, ClockReason, ProviderCause, Untrusted};
+    let provider = ProviderCause::new(Untrusted::NoSnapshot).expect("a provider cause");
+    let reason = ClockReason::Other(ClockOther::Provider(provider));
+    (Some(crate::storage::LoadCause::Clock), Some(reason))
+}
+
+#[test]
+fn a_takeover_under_a_refused_clock_opens_a_checkpoint_of_absent_pairs_and_serves_misses() {
+    let mut world = unpaired_world();
+    world.untrusted = true;
+    let load = serve_taken(&mut world, c_host(), |world, serving, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "the successor's load opens");
+        serving.read_all(world);
+        let warm = serving.owner.recovery_report().warm;
+        (warm.installed, warm.omitted, warm.cause)
+    });
+    assert_eq!(load, (0, u64::from(COUNT), None));
+    assert_eq!(world.restored(), [0u8; 0], "the load restores no object");
+    assert!((1..=COUNT).all(|n| world.missed(n)), "each object misses");
+    let account = account(world.judged());
+    assert_eq!((account.members, account.served), (0, 0));
+    assert!(account.excused.is_empty(), "{:?}", account.excused);
+}
+
+#[test]
+fn a_takeover_under_a_refused_clock_holds_a_checkpoint_with_one_present_pair() {
+    let a = tenure_a_untrusted(COUNT, LIVE_ONLY, |n| content(n, first(n)));
+    let records = shard_store(a.named, false);
+    let mut world = World::over(a, records, false, |_| None);
+    world.untrusted = true;
+    let load = serve_taken(&mut world, c_host(), |_, serving, outcome| {
+        let warm = serving.owner.recovery_report().warm;
+        (outcome, (warm.cause, warm.reason), warm.installed)
+    });
+    let unrestorable = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
+    assert_eq!(load, (unrestorable, no_snapshot(), 0));
+    assert_eq!(
+        world.restored(),
+        [0u8; 0],
+        "the refused load restores no object"
+    );
+}
+
+fn reused(present: bool, trusted: bool) -> (MetadataOutcome, Clocked, u64, Vec<u8>) {
+    use crate::storage::portable::scripted::TEST_EARLIEST;
+    let mut world = unpaired_world();
+    world.untrusted = true;
+    let units: Vec<u64> = (1..=COUNT).map(|n| u64::from(world.units(n).1)).collect();
+    serve_taken(&mut world, c_host(), |world, serving, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: C's load opens");
+        assert!(
+            serving.open_suffix(&world.records),
+            "premise: C's suffix opens"
+        );
+        if present {
+            let readings = serving.readings.as_ref().expect("the successor's provider");
+            readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+        }
+        assert!(serving.fill(world, FILLED), "premise: C publishes the fill");
+        if !present {
+            witness(world, FILLED);
+        }
+        let route = serving.storage.fingerprint_of(&object_key(FILLED));
+        let fingerprint = route.expect("premise: the key routes").2;
+        let held = serving.resident();
+        let held = held.iter().find(|(of, _)| *of == fingerprint);
+        let unit = held.expect("premise: the fill is resident").1;
+        assert!(
+            units.contains(&unit),
+            "the fill took a payload unit of an omitted entry: {unit} of {units:?}"
+        );
+        serving.capture_pass();
+        serving.run_until_quiet();
+        serving.idle_device();
+    });
+    world.untrusted = !trusted;
+    world.designate_fresh();
+    serve_taken(&mut world, d_host(), |world, serving, outcome| {
+        let served = match outcome {
+            MetadataOutcome::Open => serving.read_all(world),
+            _ => Vec::new(),
+        };
+        let warm = serving.owner.recovery_report().warm;
+        (outcome, (warm.cause, warm.reason), warm.installed, served)
+    })
+}
+
+#[test]
+fn units_a_takeover_under_a_refused_clock_left_free_carry_a_fill_judged_by_its_own_pair() {
+    let open = MetadataOutcome::Open;
+    assert_eq!(reused(false, false), (open, (None, None), 0, vec![]));
+    assert_eq!(reused(false, true), (open, (None, None), 0, vec![]));
+    assert_eq!(reused(true, true), (open, (None, None), 1, vec![FILLED]));
+    let unrestorable = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
+    assert_eq!(
+        reused(true, false),
+        (unrestorable, no_snapshot(), 0, vec![])
     );
 }
