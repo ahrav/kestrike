@@ -1074,9 +1074,12 @@ pub enum ReconcileError {
     /// `u32::MAX`; or, for a retirement of a volume short of active that the shard record names in no role, a
     /// replacement receipt of the shard that reads issued (RETIRE-AFTER-ISSUED-CREATE).
     Conflict,
-    /// The shard record holds another `(g, owner, E)` than the step names; or a replacement receipt names another
-    /// replacement or attempt than the step's, moved off the step's read, or names a generation the shard record
-    /// already holds ([`Reconciler::release_hold`], [`Reconciler::create_replacement`], [`Reconciler::abandon`]).
+    /// The shard record holds another `(g, owner, E)` than the step names; or a retirement request was issued for
+    /// another shard than the step's, also where that shard's record holds the request's exact `(g, owner, E)`
+    /// ([`Reconciler::flip_for`], [`Reconciler::retire_spare`]; STALE-REQUEST-REFUSED in
+    /// [`retire`](crate::failover::retire)); or a replacement receipt names another replacement or attempt than
+    /// the step's, moved off the step's read, or names a generation the shard record already holds
+    /// ([`Reconciler::release_hold`], [`Reconciler::create_replacement`], [`Reconciler::abandon`]).
     Stale,
     Retry,
     /// The shard record names the volume active, or spare before its removal, so it retires only after the flip or
