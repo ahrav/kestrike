@@ -1884,7 +1884,8 @@ adds one keeps it above what a run takes:
   fakes that hold no connection and reads three inputs whose paths each
   pass five directories, the root among them, held seven descriptors at a tick, the ten
   less the three connections, and its start took 29: under a limit of 21
-  or less the load exited 2 on the first input it could not open, under 22
+  or less the load failed on the first input it could not open, which the
+  binary reports with exit 2, under 22
   and 23 the state directory's open exited 4, under 24 to 28 the
   comparison behind the lock exited 2 on the configuration file, and under
   29 the child ran whole. At these counts a limit that a start passes holds
