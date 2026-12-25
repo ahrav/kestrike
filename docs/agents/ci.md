@@ -3957,8 +3957,8 @@ name one on a row of another strength than `sampled`, or
 are no list of texts, is refused by name, and under a standing credit a
 `credited` row keeps each record its `assumptions` name as the base has
 it. A row whose judge holds an absolute path among its words, as the id
-of a record or of a row that opens with `/` or holds a `/` behind a `:`,
-is refused by name, and so is a row of exact tests of a `lib` for whose
+of a record or of a row that opens with `/` or holds a `/` directly behind
+a `:`, is refused by name, and so is a row of exact tests of a `lib` for whose
 package `scripts/test-inventory.json` lists no target of its own:
 the command `row` gives no verdict on either. The rule holds no row to
 that command's checks of its statement and its mutant: a row with no
@@ -3986,16 +3986,21 @@ the verification contract's specification by which a judge string keeps
 its form: the judge of a keyed job names its record's own module, and the
 judge of any other job names none. `row` refuses a keyed job with no
 module or an empty one, another job with a module and a second `--module`
-at exit 2 with no receipt, and hands the module to the read-only path of
-`credit`; `admit` refuses a row whose judge's module misfits its job or
+at exit 2 ahead of the receipt's placement, so it writes no receipt and a
+receipt of an earlier run at that path stays, and hands the module to the
+read-only path of `credit`; `admit` refuses a row whose judge's module
+misfits its job or
 is not its record's own. An arm of `row` serves each of the jobs `loom`
 and `tlc`, and none serves `genmc` or `kani`, so `row` ends on a row of
-one of those two at exit 2, and `admit` reads no link of a row to a
-record of one. `row` reads the lane run whose evidence
+one of those two at exit 2, and `admit` reads no link of a row's judge to
+a record of one; it does resolve such a record where the row's
+`assumptions` name it. `row` reads the lane run whose evidence
 directory `EVIDENCE` names, with the receipt the lane's receipt step saved
 there, through the read-only path of `credit`; with no `EVIDENCE` it runs
 the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
-lane's whole time. A scratch copy stands under `TMPDIR`, which names a
+lane's whole time, but for a row of the job `quint`: that arm runs no
+recipe, and the command refuses the row and asks for the evidence
+directory of a stored lane run. A scratch copy stands under `TMPDIR`, which names a
 directory that the caller alone controls: one that another user owns or
 can write, a plain `/tmp` among them, is exit 2. Every run, one on a stored
 lane run among them, stages the files of the admission's census under
