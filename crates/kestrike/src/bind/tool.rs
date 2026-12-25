@@ -1013,11 +1013,12 @@ fn blocked(error: &io::Error) -> bool {
     )
 }
 
-/// [`descriptor::poll`] over `fds` for up to `left`: which of them are ready for their events.
+/// [`descriptor::poll`] over `fds`, with the timeout that function asks for `left`: which of them are ready
+/// for their events.
 ///
 /// # Errors
 ///
-/// The `poll` error other than `EINTR`, which returns no descriptor ready.
+/// The errors of [`descriptor::poll`]; `EINTR` returns no descriptor ready.
 fn poll<const N: usize>(
     fds: [(Option<RawFd>, libc::c_short); N],
     left: Duration,
@@ -1142,7 +1143,7 @@ pub(super) fn pidfd(child: &Child) -> io::Result<OwnedFd> {
 ///
 /// # Errors
 ///
-/// The error `pidfd_send_signal` reports.
+/// The errors of [`descriptor::signal`].
 pub(super) fn signal(descriptor: &OwnedFd) -> io::Result<()> {
     #[cfg(test)]
     record(Act::Signal(By::Descriptor));

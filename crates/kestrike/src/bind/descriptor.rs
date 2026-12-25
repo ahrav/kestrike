@@ -2,6 +2,9 @@
 //! tool runner (`tool`) is the holder: it polls, waits for and signals its child through these functions, and
 //! its signal by process ID stays its own.
 //!
+//! Each call reads its result through `kept_threads::descriptor::wrapped`: a result that is neither the
+//! call's success nor -1 beside an error number of the kernel's is refused as `InvalidData` with no OS code.
+//!
 //! Invariants owned by this module:
 //!
 //! - DESCRIPTOR-NAMES-THE-PROCESS: [`signal`] and [`wait`] take the process as a descriptor their caller holds
@@ -28,7 +31,10 @@ use super::tool::{Word, raw};
 ///
 /// # Errors
 ///
-/// The error `pidfd_send_signal` reports, `ESRCH` for a process that has already ended among them.
+/// The error `pidfd_send_signal` reports, `ESRCH` among them once the kernel has released the process: a
+/// wait reaped it, or it ended while its parent ignored `SIGCHLD` or set `SA_NOCLDWAIT`. A process that has
+/// ended and awaits its reap takes the signal with success. A malformed result is refused as the module
+/// text states.
 pub(super) fn signal(descriptor: &OwnedFd, signal: libc::c_int) -> io::Result<()> {
     // SAFETY: `pidfd_send_signal` takes each argument by value: the
     // descriptor, the signal, a null `info` pointer, which it reads as
@@ -52,9 +58,10 @@ pub(super) fn signal(descriptor: &OwnedFd, signal: libc::c_int) -> io::Result<()
 }
 
 /// One wait, through `descriptor`, for the exit of the process it names in the calling thread's descriptor
-/// table (DESCRIPTOR-NAMES-THE-PROCESS): the exit status once the process
-/// has ended, which reaps it, and `None` while it runs. With `block` the call returns only with a status or
-/// an error. A wait through a process descriptor needs Linux 5.4 or later.
+/// table (DESCRIPTOR-NAMES-THE-PROCESS): the exit status once the kernel gives it to this caller, which
+/// reaps the process, and `None` while no status is there. `None` does not show that the process runs: a
+/// traced child's descriptor reads ready while its tracer holds the status. With `block` the call returns
+/// only with a status or an error. A wait through a process descriptor needs Linux 5.4 or later.
 ///
 /// # Errors
 ///
@@ -74,7 +81,7 @@ pub(super) fn wait(descriptor: &OwnedFd, block: bool) -> io::Result<Option<ExitS
 ///
 /// The `waitid` error; a wait that blocks retries `EINTR`. A `waitid` that returns 0 and leaves the
 /// record's signal number unwritten, and a blocking `waitid` that returns 0 and reports no child, are each
-/// refused with an error that carries no OS code.
+/// refused with an error that carries no OS code, and so is a malformed result, as the module text states.
 pub(super) fn waited(
     kind: libc::idtype_t,
     id: libc::id_t,
@@ -160,15 +167,18 @@ fn exit_status(code: libc::c_int, status: libc::c_int) -> Option<ExitStatus> {
 /// timeout it had left at the stop, at most `SLICE`.
 const SLICE: libc::c_int = 1000;
 
-/// Waits up to `left`, and no longer than [`SLICE`], for any of `fds` to be ready for its event, and returns
-/// which are ready; a closed or failed descriptor counts as ready, so its next read or write reports it, and
-/// an absent one never is. A process descriptor reads ready for `POLLIN` once its process has ended. The
+/// Waits for any of `fds` to be ready for its event, and returns which are ready. The timeout asked of
+/// `ppoll` is `left` in whole milliseconds, at least one and at most [`SLICE`]: a `left` below a
+/// millisecond, zero among them, asks for one millisecond. A closed or failed descriptor counts as ready, so
+/// its next read or write does not wait, and a reader may take buffered bytes ahead of the end; an absent
+/// descriptor never is ready. A process descriptor reads ready for `POLLIN` once its process has ended. The
 /// kernel reads each number in the calling thread's descriptor table (DESCRIPTOR-NAMES-THE-PROCESS).
 ///
 /// # Errors
 ///
-/// The `ppoll` error other than `EINTR`, which returns no descriptor ready; and a count above the number of
-/// descriptors, which is refused with an error that carries no OS code.
+/// The `ppoll` error other than `EINTR`, which returns no descriptor ready; a count above the number of
+/// descriptors, which is refused with an error that carries no OS code; and a malformed result, as the
+/// module text states.
 pub(super) fn poll<const N: usize>(
     fds: [(Option<RawFd>, libc::c_short); N],
     left: Duration,
