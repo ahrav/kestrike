@@ -469,7 +469,9 @@ fn a_hold_short_of_live_over_an_unsupported_root_hands_over_the_entry_of_that_ho
 /// names no tenure. The producer gauge reads no owned role missing behind it: the agent counts a parked entry
 /// as its role's, since the process that parks still runs. The connect refuses here, and the acquisition
 /// retires behind its bump. At the caller's stop, which runs ahead of the park's first publication, the cell
-/// still holds the `Starting` status, which carries no entry: the parked status replaced no final one.
+/// still holds the `Starting` status, which carries no entry: the parked status replaced no final one. Where the
+/// reading that dates the status, the turn clock's second, unwinds, the incarnation ends on the same request and
+/// parks on the same status dated at the start, so its age reads zero.
 #[test]
 fn a_fresh_refusal_that_asks_to_retire_seals_the_entry_of_its_request() {
     let world = World::fresh();
@@ -494,6 +496,38 @@ fn a_fresh_refusal_that_asks_to_retire_seals_the_entry_of_its_request() {
         [fresh_request_entry(RecoveryCheck::HostId, None)]
     );
     assert_eq!(sealed.missing, Members::Known { used: 0, limit: 1 });
+
+    let world = World::fresh();
+    let drive = Drive {
+        refused: Some(SpdkAttachError::Connect),
+        reading: Box::new(|reading, _, _| {
+            if reading == 2 {
+                std::panic::resume_unwind(Box::new("the turn clock unwound"));
+            }
+        }),
+        ..Drive::plain()
+    };
+    let (ran, last, sealed) = sealed_behind(&world, drive);
+    let ending = ran.ending.expect("a fresh role runs its sequence");
+    let undated = VolumeEntry {
+        recovery: Part {
+            age_us: Some(0),
+            ..fresh_request_entry(RecoveryCheck::HostId, None).recovery
+        },
+        ..fresh_request_entry(RecoveryCheck::HostId, None)
+    };
+    let target = Target::of(&shard_now(&world.store));
+    assert_eq!(
+        (ending.exit, ending.left, ran.custody),
+        (
+            Exit::Retire(target),
+            Some(Exit::Stopped),
+            Some(Handed::Transport)
+        ),
+        "the request, its park and its stop stand behind the reading that unwound"
+    );
+    assert_eq!(last, final_of(undated, Some(target)));
+    assert_eq!(sealed.entries, [undated]);
 }
 
 /// A fault outside the bring-up's setup hands over no final status. The caller's vetting step refuses the
