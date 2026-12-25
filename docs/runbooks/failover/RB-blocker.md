@@ -2585,9 +2585,11 @@ that check, and reads `serving` once the restart's bring-up is live. An entry th
 check shows that the record still fails a check, that the park's role reads fail on a usable client, or that they
 return a retired role, as over a volume record that names another shard. No
 entry of the owner, with `producer-missing` for its role, shows that no fresh entry credits the role: the parked
-process ended, or the next incarnation has published no entry
-yet. The parked status adds no silence to the host's health bit while the park stands and after its process ended,
-so no standby is nominated for the shard on that process's silence; escalate to `{escalation_owner}` where the
+process hangs or is suspended, it ended, or the next incarnation has published no entry
+yet. The parked status adds no silence to the host's health bit while the park stands, while its process hangs or
+is suspended, and after it ended, so no standby is nominated for the shard on that process's silence. A process
+that hangs or is suspended reads no repair, and nothing reruns a process that has not ended, so behind a repaired
+record the shard stays unavailable until that process ends; escalate to `{escalation_owner}` where the
 entry stays
 parked or the role stays missing. A role read that fails on a withdrawn client, as behind a repair that keeps the
 capture, ends the park: the parked entry leaves the reports, and the health bit follows the agent's silence rule
