@@ -794,6 +794,11 @@ fn hands_over_at_the_pending_signal_limit(near: &OwnedFd) -> libc::c_int {
     libc::c_int::from(!handed(near.as_raw_fd(), ANSWER_MS))
 }
 
+/// At a pending-signal limit of 0 the kernel strips the record of a queued acknowledgment, and the
+/// handoff ends on the stripped record. The case waits [`ANSWER_MS`] for each of the role's two
+/// answers and for the handed record, and [`BOUND`] for the role's end; the role waits ten seconds
+/// for its first acknowledgment, and `handed` waits [`ANSWER_MS`] for its own. The case runs alone
+/// in a child process, where none of these waits stands behind a fork of another case.
 #[test]
 fn a_handoff_ends_on_the_record_the_kernel_strips_at_the_pending_signal_limit() {
     const NAME: &str = "a_handoff_ends_on_the_record_the_kernel_strips_at_the_pending_signal_limit";
