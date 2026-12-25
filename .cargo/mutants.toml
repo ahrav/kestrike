@@ -21,6 +21,7 @@ exclude_globs = [
     "crates/kestrike/src/net/frame_differential.rs",
     "crates/kestrike/src/net/frame_reference.rs",
     "crates/kestrike/src/storage/lenses.rs",
+    "crates/kestrike/src/storage/recovery_judge.rs",
     "crates/kestrike/src/storage/seeded.rs",
     "crates/kestrike/src/storage/test_platform.rs",
     # The hardware and host-tool modules. The hardware job's arm64 leg judges
