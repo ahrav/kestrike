@@ -93,6 +93,24 @@ fn the_composed_file_is_published_under_its_name_with_a_sealed_copy_and_an_earli
     assert!(dir.join(COMPOSED).is_dir());
 }
 
+/// When only another writer's regular file occupies `COMPOSED.tmp`, `published` creates `COMPOSED` and preserves the staging file's inode and contents.
+#[test]
+fn a_publication_leaves_an_entry_at_the_composed_name_s_staging_name() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let text = "{\"form\":1}\n";
+    let staged = dir.join(format!("{COMPOSED}.tmp"));
+    std::fs::write(&staged, "another writer's staging\n").unwrap();
+    let staging = identity_of(&staged);
+    let copy = published(dir, text).map(|copy| copy.sha256().to_owned());
+    let kept = std::fs::read_to_string(&staged).ok();
+    assert_eq!(kept.as_deref(), Some("another writer's staging\n"));
+    assert_eq!(identity_of(&staged), staging, "by its inode");
+    assert_eq!(copy, Ok(sha256_of(text.as_bytes())));
+    assert_eq!(std::fs::read_to_string(dir.join(COMPOSED)).unwrap(), text);
+    assert_eq!(listed(dir), ["cell-composed", "cell-composed.tmp"]);
+}
+
 /// If the directory sync after installation fails, `published` returns an error and removes `COMPOSED` if the name still identifies the installed file. If another writer replaces `COMPOSED` before the sync, `published` preserves the replacement's inode and contents.
 #[test]
 fn a_failed_publication_removes_its_own_file_and_leaves_one_that_took_the_composed_name() {
