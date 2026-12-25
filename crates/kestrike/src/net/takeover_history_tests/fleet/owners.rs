@@ -656,6 +656,11 @@ where
     let status = link.status.take();
     cell.period_published.set(status.is_some());
     if let Some(status) = status {
+        assert_eq!(
+            (status.pid, status.incarnation),
+            run,
+            "a wait's status carries the run its period was given"
+        );
         let mut published = cell.published.borrow_mut();
         published.retain(|(host, _)| *host != of.host);
         published.push((of.host, status));
