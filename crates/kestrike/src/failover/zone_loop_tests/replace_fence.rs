@@ -3300,7 +3300,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
     let witness = witness.unwrap();
     let owner = instance(lost.owner.get()).as_str().to_owned();
     let waiting = BTreeSet::new();
-    let tick = |fresh: BTreeMap<VolumeId, Vec<String>>| Tick {
+    let tick = |fresh: BTreeMap<VolumeId, Vec<Vec<String>>>| Tick {
         view,
         ordered: view.shards.iter().collect(),
         now_us: cell.now_us,
@@ -3321,7 +3321,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
         matches!(waited, Read::Stop(verdict) if verdict == settling),
         "{waited:?}"
     );
-    let mut sighted = tick(BTreeMap::from([(lost.active, vec![owner])]));
+    let mut sighted = tick(BTreeMap::from([(lost.active, vec![vec![owner]])]));
     let listed = cell
         .zone
         .fence(&mut sighted, &witness, &mut cell.fixture.world);
