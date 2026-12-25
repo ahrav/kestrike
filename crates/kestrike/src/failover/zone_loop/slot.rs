@@ -26,6 +26,7 @@ struct Clock {
     reached: Reached,
     since_us: u64,
     waits: Option<Reason>,
+    waited: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -43,7 +44,7 @@ impl Slots {
             _ => None,
         };
         if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
-            clock.waits = waits;
+            (clock.waits, clock.waited) = (waits, waits.is_some());
         }
     }
 
@@ -87,9 +88,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let stand = |clock: &mut Clock| {
             clock.since_us = clock.since_us.saturating_add(gap_us).min(now_us);
         };
-        (clocks.values_mut())
-            .filter(|clock| paused || clock.waits.is_some())
-            .for_each(stand);
+        let mut stood = BTreeSet::new();
+        for (&shard, clock) in clocks.iter_mut() {
+            if std::mem::take(&mut clock.waited) || paused {
+                stand(clock);
+                stood.insert(shard);
+            }
+        }
         let out_us = stuck_us.saturating_mul(2);
         failed.retain(|_, (at_us, _)| now_us.saturating_sub(*at_us) < out_us);
         let Ok(view) = &observation.zone else {
@@ -155,6 +160,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 reached,
                 since_us: now_us,
                 waits: None,
+                waited: false,
             });
             let requested = (volume
                 .live(host)
@@ -164,8 +170,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 clock.since_us = clock.since_us.max(requested.last_us);
             }
             let owner = record.owner;
-            let owed = clock.reached != Reached::Enrolled && clock.waits.is_none();
-            if !paused && owed && volume.live(owner).is_some() && unjudged(owner) {
+            let owed = clock.reached != Reached::Enrolled && !stood.contains(&held.shard);
+            if owed && volume.live(owner).is_some() && unjudged(owner) {
                 stand(&mut clock);
             }
             let bound_us = match clock.reached {

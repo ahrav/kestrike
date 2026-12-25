@@ -1015,12 +1015,26 @@ fn a_slot_whose_host_holds_on_a_device_fault_fails_at_the_bound_and_another_host
 }
 
 #[test]
+fn a_device_fault_behind_an_owner_s_wait_fails_the_slot_at_the_bound() {
+    use crate::failover::zone_loop::actuate::{Reason, Verdict};
+    let mut cell = Cell::with(6, 1, false, config_of(1).validate().unwrap());
+    cell.run_until(20, |cell| slot_host(cell, 1).is_some());
+    let held = slot_host(&cell, 1).unwrap();
+    let (_, outcomes) = cell.tick();
+    let unready = Verdict::Wait(Reason::OwnerNotReady);
+    assert!(outcomes.iter().any(|outcome| outcome.verdict == unready));
+    let moved = (0..120).position(|_| held_round(&mut cell, held) != Some(held));
+    assert_eq!(moved, Some(91));
+}
+
+#[test]
 fn every_shard_of_a_zone_names_a_standby_beside_a_host_that_holds_each_slot_it_draws() {
     for (hosts, draws) in [(6, 2), (30, 1)] {
         let mut cell = Cell::with(hosts, 24, true, config_of(24).validate().unwrap());
         let holds = crate::failover::sim::host(1);
-        let mut last = 0;
+        let (mut last, mut drew) = (0, false);
         for at in 1..=900 {
+            drew |= (1..=24).any(|number| slot_host(&cell, number) == Some(holds));
             held_round(&mut cell, holds);
             if !cell.designated() {
                 last = at;
@@ -1029,7 +1043,11 @@ fn every_shard_of_a_zone_names_a_standby_beside_a_host_that_holds_each_slot_it_d
         let standbys = (1..=24).filter_map(|number| cell.shard(number).standby);
         let named: Vec<Host> = standbys.filter(|&host| host != holds).collect();
         let by = 70 + draws * 91;
-        assert_eq!((named.len(), last <= by), (24, true), "{hosts}: {last}");
+        assert_eq!(
+            (drew, named.len(), last <= by),
+            (true, 24, true),
+            "{hosts}: {last}"
+        );
     }
 }
 
