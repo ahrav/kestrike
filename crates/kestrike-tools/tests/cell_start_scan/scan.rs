@@ -1,5 +1,5 @@
 //! The scanner returns each recognized process start with its line and any credit from a live
-//! guard or the spawner's path.
+//! guard, from a cell start function's guard parameter or from the spawner's path.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,6 +20,10 @@ const FORKS: &str = "fork vfork forkpty libc::clone libc::daemon syscall SYS_clo
 const METHODS: &str = "spawn output status";
 const LIBC: &str = "clone system daemon";
 const HELPER: &str = "spawn_quiet";
+/// `GUARD` names the cell's guard type.
+const GUARD: &str = "Quiet";
+const FIELD: &str = "_spawn_guard";
+const FIXTURE: [&str; 3] = ["bind", "fixture", HELPER];
 
 /// The spawner's module takes the spawn guard, so the scan credits to that module a call of a
 /// [`SPAWNS`] method through `crate::exact_child::ExactChild` and a call of [`ENTRY`] through
@@ -43,7 +47,8 @@ fn listed(list: &str, named: &str) -> bool {
     list.split_whitespace().any(|listed| listed == named)
 }
 
-/// `Guard` names the live guard that credits a start; `Spawner` credits a call of [`SPAWNER`].
+/// `Guard` names the live guard or the guard parameter that credits a start; `Spawner` credits a
+/// call of [`SPAWNER`].
 #[derive(Debug)]
 pub enum Credit {
     Guard(String),
@@ -71,13 +76,31 @@ pub struct Start {
 
 /// The starts come in source order; a refusal reads `LINE:COLUMN: MESSAGE`.
 pub fn starts(text: &str) -> Result<Vec<Start>, String> {
+    read(text, false)
+}
+
+/// Like [`starts`], `form_starts` scans `text`, but it also recognizes a cell start function's
+/// guard parameter as a source of credit.
+pub fn form_starts(text: &str) -> Result<Vec<Start>, String> {
+    read(text, true)
+}
+
+fn read(text: &str, form: bool) -> Result<Vec<Start>, String> {
     let refused = |error: syn::Error| {
         let at = error.span().start();
         format!("{}:{}: {error}", at.line, at.column + 1)
     };
     let (tokens, file) = parsed(text).map_err(refused)?;
     let mut scan = Scan::default();
+    let passed = match form {
+        true => starters(tokens.clone(), &file),
+        false => Form::default(),
+    };
+    scan.starters = passed.lent;
     scan.level(tokens, false, false, false);
+    for place in &passed.passed {
+        scan.places.remove(place);
+    }
     scan.visit_file(&file);
     scan.strict = true;
     let left: Vec<Ident> = scan.places.values().map(|place| place.2.clone()).collect();
@@ -182,7 +205,7 @@ fn shape(words: &[String], at: usize, strict: bool, attribute: bool) -> Option<S
     let mut statement = words[..at].iter().rev().take_while(|word| *word != ";");
     let threaded = named == "spawn" && word(-3) == "thread";
     let renamed = library && word(3) == "self" && word(4) == "as";
-    let token = if listed(CALLS, named) || named == HELPER {
+    let token = if listed(CALLS, named) || named == HELPER || named == FIELD {
         named.to_owned()
     } else if strict && method && word(-1) == "." && matches!(word(1), "()" | "(#") {
         format!(".{named}()")
@@ -257,6 +280,112 @@ fn helper(expr: &Expr, path: &[&str], exact: bool) -> bool {
     call.args.is_empty() && call.attrs.is_empty() && ends(called, path, exact)
 }
 
+/// `built` returns the type and field identifiers from the attribute-free literal
+/// `Quiet { _spawn_guard: bind::fixture::spawn_quiet() }`.
+fn built(expr: &Expr) -> Option<(&Ident, &Ident)> {
+    let Expr::Struct(built) = expr else {
+        return None;
+    };
+    let plain = built.attrs.is_empty() && built.qself.is_none() && built.dot2_token.is_none();
+    let named = built
+        .path
+        .get_ident()
+        .filter(|named| name(named) == GUARD)?;
+    let mut fields = built.fields.iter();
+    let (Some(field), None) = (fields.next(), fields.next()) else {
+        return None;
+    };
+    let syn::Member::Named(held) = &field.member else {
+        return None;
+    };
+    let valued = field.attrs.is_empty() && field.colon_token.is_some() && name(held) == FIELD;
+    (plain && valued && helper(&field.expr, &FIXTURE, true)).then_some((named, held))
+}
+
+fn bare(named: &syn::Type) -> Option<&Ident> {
+    let syn::Type::Path(named) = named else {
+        return None;
+    };
+    named.path.get_ident().filter(|_| named.qself.is_none())
+}
+
+fn lent(input: &syn::FnArg) -> Option<(String, LineColumn)> {
+    let syn::FnArg::Typed(input) = input else {
+        return None;
+    };
+    let (Pat::Ident(bound), syn::Type::Reference(lent)) = (&*input.pat, &*input.ty) else {
+        return None;
+    };
+    let plain = input.attrs.is_empty() && bound.attrs.is_empty() && bound.subpat.is_none();
+    let unmarked = bound.by_ref.is_none() && bound.mutability.is_none();
+    let exclusive = lent.lifetime.is_none() && lent.mutability.is_some();
+    let guard = bare(&lent.elem)?;
+    let named = plain && unmarked && exclusive && name(guard) == GUARD;
+    named.then(|| (name(&bound.ident), at(guard)))
+}
+
+#[derive(Default)]
+struct Form {
+    lent: BTreeMap<LineColumn, String>,
+    passed: Vec<LineColumn>,
+}
+
+fn starters(tokens: TokenStream, file: &syn::File) -> Form {
+    let mut named = Vec::new();
+    idents(tokens, &mut named);
+    let named = named.iter().filter(|ident| name(ident) == GUARD);
+    let mut left: BTreeSet<LineColumn> = named.map(at).collect();
+    let (mut form, mut defined, mut wrappers) = (Form::default(), 0, 0);
+    for item in &file.items {
+        match item {
+            syn::Item::Struct(item) if name(&item.ident) == GUARD => {
+                let documented = item.attrs.iter().all(|attr| attr.path().is_ident("doc"));
+                let plain = documented && item.generics.params.is_empty();
+                let mut fields = item.fields.iter();
+                let held = match (fields.next(), fields.next()) {
+                    (Some(field), None) => field.ident.as_ref().filter(|held| {
+                        matches!(field.vis, syn::Visibility::Inherited) && name(held) == FIELD
+                    }),
+                    _ => None,
+                };
+                if let Some(held) = held.filter(|_| plain) {
+                    left.remove(&at(&item.ident));
+                    form.passed.push(at(held));
+                    defined += 1;
+                }
+            }
+            syn::Item::Fn(item) if item.sig.asyncness.is_none() => {
+                let returned = match &item.sig.output {
+                    syn::ReturnType::Type(_, returned) => bare(returned),
+                    syn::ReturnType::Default => None,
+                };
+                let returned = returned.filter(|returned| name(returned) == GUARD);
+                let wrapped = match item.block.stmts.as_slice() {
+                    [Stmt::Expr(expr, None)] => built(expr),
+                    _ => None,
+                };
+                if let (Some(returned), Some((built, held))) = (returned, wrapped)
+                    && name(&item.sig.ident) == HELPER
+                {
+                    left.remove(&at(returned));
+                    left.remove(&at(built));
+                    form.passed.extend([at(&item.sig.ident), at(held)]);
+                    wrappers += 1;
+                }
+                for (guard, typed) in item.sig.inputs.iter().filter_map(lent) {
+                    left.remove(&typed);
+                    form.lent.entry(at(&item.sig.ident)).or_insert(guard);
+                }
+            }
+            _ => {}
+        }
+    }
+    if defined != 1 || wrappers != 1 || !left.is_empty() {
+        form.lent.clear();
+    }
+    form
+}
+
 /// A guard has the form `let NAME = PATH();`, with `PATH` ending in `spawn_quiet` and `NAME` one
 /// plain ASCII identifier.
 fn guard(local: &Local) -> Option<String> {
@@ -301,6 +430,22 @@ fn held(local: &Local) -> Option<String> {
     };
     let plain = bound.by_ref.is_none() && bound.subpat.is_none();
     (plain && helper(&init.expr, &[HELPER], false)).then(|| name(&bound.ident))
+}
+
+fn discarded(local: &Local) -> Option<&Ident> {
+    let init = local.init.as_ref()?;
+    let bound = match &local.pat {
+        Pat::Type(typed) => &*typed.pat,
+        bound => bound,
+    };
+    let (Pat::Wild(_), Expr::Call(call)) = (bound, &*init.expr) else {
+        return None;
+    };
+    let Expr::Path(called) = &*call.func else {
+        return None;
+    };
+    let named = called.path.segments.last().map(|step| &step.ident)?;
+    (name(named) == HELPER).then_some(named)
 }
 
 /// `dropped` reads a statement `PATH(NAME);` with `PATH` ending in `drop` as the drop of `NAME`.
@@ -483,6 +628,9 @@ struct Scan {
     /// `own` holds inside an `impl` block whose self type [`Scan::spawner`] accepts, where `Self`
     /// names the spawner's type.
     own: bool,
+    /// `visit_item_fn` uses a function's [`starters`] entry for the binding form as the first
+    /// guard record of that function's body.
+    starters: BTreeMap<LineColumn, String>,
 }
 
 impl Scan {
@@ -608,10 +756,16 @@ impl Scan {
         self.found.entry(at(ident)).or_insert(start);
     }
 
-    fn body(&mut self, function: Option<&Ident>, visit: impl FnOnce(&mut Self)) {
+    fn body(
+        &mut self,
+        function: Option<&Ident>,
+        lent: Option<String>,
+        visit: impl FnOnce(&mut Self),
+    ) {
         let outer = self.bodies.last().map(|body| body.0.clone());
         let function = function.map(name).or(outer).unwrap_or_default();
-        self.bodies.push((function, Vec::new(), false, false));
+        let guards = lent.map(|guard| (guard, true)).into_iter().collect();
+        self.bodies.push((function, guards, false, false));
         visit(self);
         self.bodies.pop();
     }
@@ -643,7 +797,7 @@ impl<'ast> Visit<'ast> for Scan {
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         let forward = match item.block.stmts.as_slice() {
-            [Stmt::Expr(expr, None)] => helper(expr, &["bind", "fixture", HELPER], true),
+            [Stmt::Expr(expr, None)] => helper(expr, &FIXTURE, true),
             _ => false,
         };
         let plain = item.sig.asyncness.is_none() && self.blocks == 0;
@@ -651,23 +805,28 @@ impl<'ast> Visit<'ast> for Scan {
             self.places.remove(&at(&item.sig.ident));
         }
         let function = Some(&item.sig.ident);
-        self.body(function, |scan| visit::visit_item_fn(scan, item));
+        let lent = self.starters.remove(&at(&item.sig.ident));
+        self.body(function, lent, |scan| visit::visit_item_fn(scan, item));
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
         let function = Some(&item.sig.ident);
-        self.body(function, |scan| visit::visit_impl_item_fn(scan, item));
+        self.body(function, None, |scan| visit::visit_impl_item_fn(scan, item));
     }
 
     fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
         let function = Some(&item.sig.ident);
-        self.body(function, |scan| visit::visit_trait_item_fn(scan, item));
+        self.body(function, None, |scan| {
+            visit::visit_trait_item_fn(scan, item)
+        });
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
         let strict = std::mem::replace(&mut self.strict, false);
         match expr {
-            Expr::Closure(_) | Expr::Async(_) => self.body(None, |it| visit::visit_expr(it, expr)),
+            Expr::Closure(_) | Expr::Async(_) => {
+                self.body(None, None, |it| visit::visit_expr(it, expr))
+            }
             _ => visit::visit_expr(self, expr),
         }
         self.strict = strict;
@@ -689,6 +848,11 @@ impl<'ast> Visit<'ast> for Scan {
                 outer
             });
             self.visit_stmt(stmt);
+            if let Stmt::Local(local) = stmt
+                && let Some(named) = discarded(local)
+            {
+                self.credit(named, format!("let _ = {HELPER}"), None);
+            }
             if let (Some(outer), Some(body)) = (outer, self.bodies.last_mut()) {
                 body.2 = outer;
             }
@@ -842,7 +1006,8 @@ impl<'ast> Visit<'ast> for Scan {
         let token = shape(words, place, self.strict, *attribute);
         let (token, attribute) = (token.or_else(|| declared.then(|| name(ident))), *attribute);
         if let Some(token) = token {
-            let creditable = !(self.strict || self.value || attribute) && token != HELPER;
+            let named = token != HELPER && token != FIELD;
+            let creditable = !(self.strict || self.value || attribute) && named;
             self.record(ident, token, creditable);
         }
     }

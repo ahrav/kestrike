@@ -1,9 +1,13 @@
 use super::block::FormatId;
+use super::block::Layout;
 use super::root::{
     self, Decision, Labeled, Probed, Root, decide, decide_under, warm_gate, warm_gate_under,
 };
+use super::unwritten_tests::{armed, atomic_area, led_root, probed, seed};
 use super::{MetadataOutcome, Slot, Undecodable};
+use crate::storage::record::Crc32c;
 use crate::storage::recovery::session_at;
+use crate::storage::seeded::SplitMix64;
 
 const OWN: FormatId = FormatId([0x11; 16]);
 const OTHER: FormatId = FormatId([0x22; 16]);
@@ -25,12 +29,27 @@ fn below(format: FormatId) -> Probed {
     valid(format, session().get() - 1)
 }
 
-fn tied(format: FormatId) -> Probed {
-    let mut probed = below(format);
-    if let Some(Ok((_, root))) = probed.as_mut() {
-        root.incarnation += 1;
-    }
-    probed
+fn tie_root(slot: Slot, earlier_incarnation: bool) -> Probed {
+    let layout = Layout {
+        unit: 4096,
+        metadata_units: 16,
+    };
+    let mut block = [0; 4096];
+    let crc = Crc32c::detect();
+    let mut root = Root::reset(
+        session().get() - 1,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    root.incarnation -= u64::from(earlier_incarnation);
+    root::encode(crc, layout, OWN, &root, slot, &mut block);
+    let decoded = root::decode(crc, layout, &block, slot);
+    assert_eq!(
+        decoded,
+        Ok((OWN, root)),
+        "the tie fixture decodes at {slot:?}"
+    );
+    Some(decoded)
 }
 
 fn above(format: FormatId) -> Probed {
@@ -315,12 +334,12 @@ fn every_row_of_the_warm_label_table_holds() {
 }
 
 fn pairs() -> Vec<(Probed, Probed)> {
-    let slots = || {
+    let slots = |slot| {
         [
-            below(OWN),
+            tie_root(slot, false),
             above(OWN),
             below(OTHER),
-            tied(OWN),
+            tie_root(slot, true),
             invalid(),
             unsupported(),
             foreign(),
@@ -328,9 +347,10 @@ fn pairs() -> Vec<(Probed, Probed)> {
             UNREADABLE,
         ]
     };
-    slots()
+    let b = slots(Slot::B);
+    slots(Slot::A)
         .into_iter()
-        .flat_map(|a| slots().into_iter().map(move |b| (a.clone(), b)))
+        .flat_map(|a| b.iter().cloned().map(move |b| (a.clone(), b)))
         .collect()
 }
 
@@ -460,6 +480,58 @@ impl Drop for Reset {
     fn drop(&mut self) {
         root::PLANT.with(|plant| plant.set(None));
     }
+}
+
+const ARBITRARY: u64 = 0x0B1A_4C0D_E5EE_D002;
+
+const SLOTS: Layout = Layout {
+    unit: 4096,
+    metadata_units: 16,
+};
+
+fn gated(a: &[u8], b: &[u8]) -> (Option<MetadataOutcome>, Decision) {
+    let area = atomic_area(SLOTS.metadata_units);
+    let (a, b) = (probed(&area, a, Slot::A), probed(&area, b, Slot::B));
+    let label = Labeled::Committed(OWN);
+    (
+        warm_gate_under(&a, &b, label),
+        decide_under(&a, &b, &session(), label),
+    )
+}
+
+fn arbitrary_slots_read_blank() {
+    let blank = (
+        Some(MetadataOutcome::BlankDevice),
+        refused(MetadataOutcome::BlankDevice),
+    );
+    let zeroed = vec![0; SLOTS.unit as usize];
+    assert_eq!(gated(&zeroed, &zeroed), blank, "two zeroed slots");
+    let mut words = SplitMix64::new(ARBITRARY);
+    let mut seeded = [zeroed.clone(), zeroed];
+    seeded.iter_mut().for_each(|slot| seed(&mut words, slot));
+    let led = [led_root(&mut words, SLOTS), led_root(&mut words, SLOTS)];
+    for (bytes, [a, b]) in [("seeded", &seeded), ("behind the root magic", &led)] {
+        assert!(
+            [a, b].iter().all(|slot| slot.iter().any(|&byte| byte != 0)),
+            "seed {ARBITRARY:#x}: each {bytes} slot holds nonzero bytes"
+        );
+        assert_eq!(
+            gated(a, b),
+            blank,
+            "seed {ARBITRARY:#x}: two slots of arbitrary bytes, {bytes}, read blank under a committed label (Plant::MagicAlone fails here)"
+        );
+    }
+}
+
+/// With `armed`, the seeded slots carrying the root magic fail the `BlankDevice` assertion.
+#[test]
+fn two_slots_of_arbitrary_bytes_read_blank_under_a_committed_label_as_zeroed_slots_do() {
+    arbitrary_slots_read_blank();
+    let failed = armed(arbitrary_slots_read_blank);
+    assert!(
+        failed.contains("behind the root magic, read blank under a committed label (Plant::MagicAlone fails here)"),
+        "{failed}"
+    );
 }
 
 #[path = "label_position_tests.rs"]

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 5 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and resumes them when it is cleared. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -99,13 +99,19 @@ hold.
   record of the relying run, the hold stays set and the question goes to the escalation owner that this runbook
   names, who decides nothing new by this text.
   Then, where the run changes the flag, set `zone_hold` to `true` (or `false`) as
-  [editing the directory file](README.md#editing-the-directory-file) states.
+  [editing the directory file](README.md#editing-the-directory-file) states: its commands run the reconciler's
+  `check` on the new file ahead of the rename, and the run goes on to the rename only where `check` exits 0 and
+  its line names the `version` raised by one and `zone_hold` alone.
 - **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`. After a run
   that wrote nothing, the document reads the `directory_version` the run found and `holds.operator` as the run
   read the flag.
 - **Timeout:** one tick.
-- **Deviation:** the tick reads `Unobserved` with source `Succession` or `Directory`: the file was refused; follow
-  the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback asks for it.
+- **Deviation:** the tick reads `Unobserved` with source `Succession` or `Directory`: the file was refused; leave
+  the unit running, since a restart admits the file on disk with no comparison, and
+  follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback asks for it.
+  Check the restore with `--prior` and the kept copy, as that rule's repair states: its line reads from the kept
+  version to the restore's, with `zone_hold false -> true` beside it where the restore keeps the hold set over a
+  kept copy that reads `false`, and it holds only under the `InvocationID` read at the edit.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
   the flag read under the lock is still that run's own change; a change that the loop refused and that was
@@ -156,8 +162,9 @@ hold.
     plan reads before the need (`RetirementRequested`, `ReplacementHeld`, `Replacing`, `LossUnconfirmed`,
     `ReplacementExhausted`, `VolumeImpaired`) can hold a fresh need as well. Take the need of such a row from its
     shard record and the record of its active volume ([reading a store record](README.md#reading-a-store-record)),
-    as the `need-fresh` row of [RB-route-standby-capacity](RB-route-standby-capacity.md) states. The decoder of
-    those records is `TBD - BLOCKS EXECUTION`: until it exists, the need of such a row stays undecided.
+    as the `need-fresh` row of [RB-route-standby-capacity](RB-route-standby-capacity.md) states, from the lines
+    `kestrike-record 'shard#<shard>'` and `kestrike-record 'volume#<volume id>'` print. The need of a row whose
+    records cannot be read or decoded stays undecided.
   - A `Closed` row with blocker `AttachClosed`, or a `NoCandidate` row with blocker `Headroom`, on a volume with
     three live attaches can wait on the end that would free a slot for its candidate's new attach: the hold
     withholds that end.

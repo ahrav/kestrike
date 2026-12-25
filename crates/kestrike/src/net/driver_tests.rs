@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::sim::round::{Act, Actor, afresh, round};
 use crate::storage::owner_fixture::{
-    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_for_puts,
+    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_retiring,
     sequence_storage_with_body, set_clock,
 };
 use crate::storage::seeded::SplitMix64;
@@ -41,6 +41,7 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+mod full_volume;
 mod invalidates;
 mod occupied;
 mod owners;
@@ -239,30 +240,38 @@ fn scene_with(
     scene_sized(seed, key_function, published, SIZES, body);
 }
 
-/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, the most body bytes the owner's store takes, and the owner's configuration, whose widths the scene's two ends are built for.
+/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the client's request slots, which are its one peer's share of its request table and admit no more requests at once than the owner's session slot cap, and which a scene that names none takes from that cap, the entries of the driver's table, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, the most body bytes the owner's store takes, and the owner's configuration, whose widths the scene's two ends are built for.
 #[derive(Debug, Clone, Copy)]
 struct Sizes {
     batch: u32,
+    request_slots: Option<u32>,
     entries: u32,
     bootstrap_attempts: u32,
     uploader: bool,
     limits: Limits,
     store_body: usize,
     owner: super::OwnerConfig,
+    /// A scene can override the default storage dimensions: 512 units and the greater of 8 and `puts as usize + 4` slots.
+    shape: Option<Shape>,
+    /// The retired allowance equals `retired.0` times the largest object's charge plus `retired.1` units.
+    retired: (u64, u64),
 }
 
-/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, and an owner under [`OWNER`], the fixtures' one PUT a peer.
+/// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`OWNER`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, and an owner under [`OWNER`], the fixtures' one PUT a peer.
 const SIZES: Sizes = Sizes {
     batch: SHAPE.batch,
+    request_slots: None,
     entries: ENTRIES,
     bootstrap_attempts: 4,
     uploader: false,
     limits: LIMITS,
     store_body: LIMITS.body_cap as usize,
     owner: OWNER,
+    shape: None,
+    retired: (2, 1),
 };
 
-/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps as its request slots and a source slot for each PUT its principal runs at once. Under [`OWNER`] each of those is the fixtures' own value.
+/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps, its slot cap as its request slots where `sizes` names none, and a source slot for each PUT its principal runs at once. Under [`OWNER`] each of those is the fixtures' own value.
 fn scene_sized(
     seed: u64,
     key_function: KeyFunction,
@@ -296,14 +305,14 @@ fn scene_of(
     let _sessions = crate::storage::restart_sessions();
     let asked = sizes.owner;
     let puts = asked.put.puts;
-    let shape = Shape {
+    let shape = sizes.shape.unwrap_or(Shape {
         units: 512,
         slots: 8.max(puts as usize + 4),
-    };
+    });
     let build = || {
         let reads = 4.max(asked.request_slots - puts);
         let limits = (reads, puts, puts as usize);
-        let mut storage = sequence_storage_for_puts(sizes.store_body, shape, limits);
+        let mut storage = sequence_storage_retiring(sizes.store_body, shape, limits, sizes.retired);
         storage.install_hasher(crate::index::KeyHasher::with_key_pair(
             seed,
             seed.rotate_left(32),
@@ -329,9 +338,10 @@ fn scene_of(
         let receive = PacketPool::new(packets, crate::storage::PoolKind::PacketReceive, 8);
         (receive.unwrap(), arena(2), releases.unwrap())
     });
+    let request_slots = sizes.request_slots.unwrap_or(asked.caps.slots);
     let shape = EndpointConfig {
-        request_slots: asked.caps.slots,
-        peer_requests: asked.caps.slots,
+        request_slots,
+        peer_requests: request_slots,
         receive_reserve: sizes.batch,
         batch: sizes.batch,
         ..SHAPE
@@ -606,11 +616,12 @@ pub(crate) fn heap_arena(
     .unwrap_or_else(|failure| panic!("the heap arena maps: {:?}", failure.error))
 }
 
-/// A link of seed `seed` beside an owner as [`scene_sized`] starts one, with an empty volume, for a driver that `body` builds: the driver's side is an arena of `pools`, its receive view with `reserve` control buffers and a release board of the fixtures' request slots. Each direction of the link carries 64 datagrams or two of the client's `batch`, whichever is more; the owner grants the client's principal PUT and holds a fenced coverage.
+/// A link of seed `seed` beside an owner as [`scene_sized`] starts one, with an empty volume, for a driver that `body` builds: the driver's side is an arena of `pools`, its receive view with `reserve` control buffers and a release board of the fixtures' request slots. Each direction of the link carries 64 datagrams or two of the client's `batch`, whichever is more; the owner grants the client's principal PUT and holds a fenced coverage. The owner's store holds bodies up to the scenes' cap, or up to `store_body` where that is more.
 pub(crate) fn linked(
     seed: u64,
     pools: &[crate::storage::PoolSpec],
     (reserve, batch): (u32, u32),
+    store_body: u32,
     body: impl FnOnce(Linked<'_, '_>),
 ) {
     let _sessions = crate::storage::restart_sessions();
@@ -618,7 +629,8 @@ pub(crate) fn linked(
         units: 512,
         slots: 8,
     };
-    let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
+    let store_body = LIMITS.body_cap.max(store_body);
+    let mut storage = sequence_storage_with_body(store_body as usize, shape);
     storage.install_hasher(crate::index::KeyHasher::with_key_pair(
         seed,
         seed.rotate_left(32),
@@ -841,22 +853,12 @@ impl<'m> Scene<'_, 'm> {
         self.put_frames.iter().filter(named).count()
     }
 
-    /// [`end`](Self::end), with the status of each frame of `kind` the owner sent toward the driver on the way, as the wire carried it.
+    /// [`end`](Self::end), with the status of each frame of `kind` that stood on the link toward the driver behind a round on the way, as the wire carried it; a frame that stands there for several rounds gives its status once a round.
     fn end_seeing(&mut self, id: OperationId, rounds: u64, kind: Kind) -> (Terminal, Vec<u16>) {
         let mut seen = Vec::new();
-        for _ in 0..rounds {
-            self.round();
-            // What the owner sent in this round is in flight toward the driver until the next round's turn.
-            self.net.borrow_mut().retain(0, |bytes| {
-                let header = Message::decode(0, 0, 0, bytes).header;
-                seen.extend(header.filter(|h| h.kind == kind).map(|h| h.status));
-                true
-            });
-            if let Taken::Done(terminal) = self.take(id) {
-                return (terminal, seen);
-            }
-        }
-        panic!("the operation ends within {rounds} rounds");
+        let terminal = end_noting(self, id, rounds, &mut seen);
+        let of_kind = seen.into_iter().filter(|frame| frame.kind == kind);
+        (terminal, of_kind.map(|frame| frame.status).collect())
     }
 
     fn cancel(&mut self, id: OperationId) -> bool {
@@ -3708,6 +3710,264 @@ fn one_client_holds_thirty_two_puts_in_flight_while_a_get_completes_and_each_put
                 "key {name} read back other bytes than its object's"
             );
         }
+        scene.drain();
+    });
+}
+
+/// Adds to `seen` the header of each frame that stands on the link toward the driver, and fails where a datagram there has no header that parses, so a note that is missing means that no frame stood there. What the owner sends in a round is in flight toward the driver until the next round's turn, so a call behind each round notes every frame the owner sent, and a frame that stands on the link for several rounds is noted once a round.
+fn sent_by_the_owner(scene: &Scene<'_, '_>, seen: &mut Vec<super::frame::Header>) {
+    scene.net.borrow_mut().retain(0, |bytes| {
+        let header = Message::decode(0, 0, 0, bytes).header;
+        seen.push(
+            header.expect("each datagram that stands toward the driver has a header that parses"),
+        );
+        true
+    });
+}
+
+/// [`Scene::end`], with the frames that stand toward the driver behind each round on the way added to `seen`.
+fn end_noting(
+    scene: &mut Scene<'_, '_>,
+    id: OperationId,
+    rounds: u64,
+    seen: &mut Vec<super::frame::Header>,
+) -> Terminal {
+    for _ in 0..rounds {
+        scene.round();
+        sent_by_the_owner(scene, seen);
+        if let Taken::Done(terminal) = scene.take(id) {
+            return terminal;
+        }
+    }
+    panic!("the operation ends within {rounds} rounds");
+}
+
+/// Lays on the owner's log the hold that a capture pass in flight lays on a log nothing else required, which leaves the log required with its admission closed, and requires both readings of the log behind the call. A warm install leaves a log as the hold does, required and unopened, from the tenure's first service to the end of its open: a fill's publication and a resident's removal read the one flag, `SuffixLog::required`.
+fn hold_log(scene: &Scene<'_, '_>) {
+    let read = (scene.storage).with_suffix(|log| {
+        log.hold(true);
+        (log.required(), log.is_open())
+    });
+    assert_eq!(
+        read,
+        Ok((true, false)),
+        "under the hold the log is required and closed"
+    );
+}
+
+/// Lifts the hold and opens the owner's log by the storage's own call, the one that ends a tenure's open: under the owner's own shard and session, over a suffix of its own, and with limits under which no flush comes due inside a scene, so each record a case writes behind the call stands in the log's open block and no block is sealed or written. Requires behind the call that the log opened and reads required and open.
+fn open_log(scene: &Scene<'_, '_>) {
+    use crate::failover::records::Suffix;
+    use crate::storage::checkpoint::SuffixLimits;
+    let owner = scene.owner.as_ref().expect("the scene's owner stands");
+    let tenure = owner.tenure();
+    let identity = (crate::storage::Crc32c::detect(), tenure.shard());
+    let own = Suffix {
+        session: tenure.get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let limits = SuffixLimits {
+        flush_ns: 1 << 40,
+        queue_blocks: 8,
+        oldest_ns: 1 << 41,
+        uncertified: 16,
+    };
+    let layout = crate::failover::sim::layout();
+    let read = (scene.storage).with_suffix(|log| {
+        log.hold(false);
+        let opened = log.open(identity, (limits, &layout), own, 0);
+        (opened, log.required(), log.is_open())
+    });
+    assert_eq!(
+        read,
+        Ok((true, true, true)),
+        "behind the lift the log is open under the owner's tenure, and required"
+    );
+}
+
+/// The datagrams and the packed frames the owner dropped as declined so far, by its own report. An INVALIDATE that the owner took from the link and refused counts here once.
+fn declined_by_the_owner(scene: &Scene<'_, '_>) -> u64 {
+    let owner = scene.owner.as_ref().expect("the scene's owner stands");
+    let (report, declined) = (owner.report(), super::DropReason::Declined as usize);
+    report.dropped_by[declined] + report.packed_dropped_by[declined]
+}
+
+/// The publications the owner's PUT core refused so far, by its own report.
+fn refused_publications(scene: &Scene<'_, '_>) -> u64 {
+    let owner = scene.owner.as_ref().expect("the scene's owner stands");
+    owner.put_report().failed_publish
+}
+
+/// The owner has no answer for an INVALIDATE whose removal its log cannot record: it drops the frame as declined, and the driver sends an INVALIDATE once. The log stands required and closed for 3 ms, thirty rounds of this link, and is open from then on. The invalidate of a resident key that left inside the 3 ms gets no INVALIDATED in them or behind them and ends `Expired` at its deadline, 17 ms after the owner could have removed the key. A get of the key behind the lift is a hit. An invalidate of the same key and interval that the caller submitted beside the first stands unsent while the first is pending; it leaves in the turn that ends the first, and the owner, its log open, records the removal and acknowledges it.
+#[test]
+fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline() {
+    let stored = payload(100, 8);
+    scene_with(0x34A, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
+        scene.open(1);
+        hold_log(&scene);
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let submitted_us = scene.now();
+        let deadline_us = submitted_us + 20_000;
+        let declined = declined_by_the_owner(&scene);
+        let first = scene.submit(key(1), asked, &[], 20_000);
+        let behind = scene.submit(key(1), asked, &[], 60_000);
+        let mut seen = Vec::new();
+        for _ in 0..30 {
+            scene.round();
+            sent_by_the_owner(&scene, &mut seen);
+        }
+        assert!(
+            matches!(scene.take(first), Taken::Pending),
+            "the invalidate has no terminal while the log is closed"
+        );
+        assert_eq!(
+            declined_by_the_owner(&scene) - declined,
+            1,
+            "the owner received one INVALIDATE under the hold and dropped it as declined"
+        );
+        assert_eq!(
+            (
+                scene.driver.admitted_us(first),
+                scene.driver.admitted_us(behind)
+            ),
+            (Some(submitted_us), None),
+            "under the hold the first INVALIDATE left in the turn of its submit, and the second stands unsent"
+        );
+        assert!(
+            seen.iter().all(|frame| frame.key != key(1)),
+            "no frame of the owner names the key under the hold"
+        );
+        open_log(&scene);
+        // From here the owner would remove the key, and no INVALIDATE reaches it: the key stays a hit.
+        let got = scene.submit(key(1), Request::Get, &[], 10_000);
+        // Rounds past the get's own deadline, so an owner that never answers it fails the assertion below and not the bound.
+        let hit = end_noting(&mut scene, got, 150, &mut seen);
+        assert_eq!(hit.outcome, Outcome::Complete, "the named key is a hit");
+        assert!(
+            hit.bytes() == &stored[..],
+            "the hit gives the object's bytes"
+        );
+        let ended = end_noting(&mut scene, first, 300, &mut seen);
+        assert_eq!(
+            (ended.outcome, ended.endpoint, ended.decided_us),
+            (Outcome::Expired, None, deadline_us),
+            "only the deadline ends an invalidate the owner declined"
+        );
+        assert_eq!(
+            ended.admitted_us,
+            Some(submitted_us),
+            "the transport took the first INVALIDATE in the turn of its submit"
+        );
+        let answers = (seen.iter())
+            .filter(|frame| matches!(frame.kind, Kind::Invalidated | Kind::Error | Kind::PutError))
+            .count();
+        assert_eq!(
+            answers, 0,
+            "the owner answered no INVALIDATE up to that turn, with an INVALIDATED or with an error"
+        );
+        // Rounds enough to reach the second invalidate's own deadline, so an owner that never answers it fails the assertion below and not the bound.
+        let later = scene.end(behind, 500);
+        assert_eq!(
+            (later.outcome, later.admitted_us),
+            (Outcome::Acknowledged, Some(ended.decided_us)),
+            "the invalidate behind it leaves in the turn that ends it, and the owner, its log open, acknowledges it"
+        );
+        let recorded = (scene.storage).with_suffix(|log| log.next_seq());
+        assert!(
+            matches!(recorded, Ok(records) if records > 0),
+            "the open log took the removal's record: {recorded:?}"
+        );
+        scene.drain();
+    });
+}
+
+/// A put admitted while the owner's log stands required and closed is taken whole and refused at its publication. The owner reserves its storage (PUT READY), takes and acknowledges its fragments (PUT ACK) and answers PUT ERROR under `ObjectPressure`, the status of a full index; no frame ahead of that one carries a status, so none tells the client of the log. The refusal publishes nothing: behind the lift a get of the refused key is a miss. The control: with the log open, a put of the same bytes publishes, and the log takes its record.
+#[test]
+fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_as_a_full_index() {
+    let (put, sent) = sessions::put_of(20_000, 4);
+    scene(0x34B, |mut scene| {
+        scene.open(1);
+        hold_log(&scene);
+        let refusals = refused_publications(&scene);
+        let refused = scene.submit(key(2), put, &sent, 80_000);
+        let mut seen = Vec::new();
+        let terminal = end_noting(&mut scene, refused, 700, &mut seen);
+        assert_eq!(
+            (terminal.outcome, terminal.status, terminal.endpoint),
+            (Outcome::Failed, Some(Status::ObjectPressure), Some(0)),
+            "a log that cannot record the publication reads as a full index"
+        );
+        assert_eq!(
+            refused_publications(&scene) - refusals,
+            1,
+            "the owner refused the put at its publication"
+        );
+        // The one PUT BEGIN the driver sent so far carries the refused put's request field. The frames read below name that request and the put's key, and the PUT ACK and the PUT ERROR name the session and the fill serial of the PUT READY.
+        let request = scene.begins.first().copied();
+        assert_eq!(scene.begins.len(), 1, "the driver began one put");
+        let of_put =
+            |frame: &super::frame::Header| (Some(frame.request), frame.key) == (request, key(2));
+        let at = |kind: Kind| (seen.iter()).position(|frame| frame.kind == kind && of_put(frame));
+        let (ready, ack, error) = (at(Kind::PutReady), at(Kind::PutAck), at(Kind::PutError));
+        let attempt = |at: usize| (seen[at].epoch, seen[at].allocation);
+        // A failure prints each frame's kind, status, manifest total, index and fragment count; a PUT ACK's index is its receipt base.
+        let shown: Vec<_> = (seen.iter())
+            .map(|note| (note.kind, note.status, note.total, note.index, note.count))
+            .collect();
+        assert!(
+            matches!((ready, ack, error), (Some(ready), Some(ack), Some(error)) if ready < ack && ack < error),
+            "the owner reserved and took the upload ahead of its refusal: {shown:?}"
+        );
+        // A PUT ACK of this upload's manifest, between its PUT READY and its PUT ERROR, whose receipt base is its fragment count: it names the put, the PUT READY's session and fill serial, and the put's own two lengths, as the PUT READY does.
+        let lengths = |frame: &super::frame::Header| {
+            (frame.total, frame.metadata_len, frame.body_len)
+                == (sent.len() as u64, 0, sent.len() as u32)
+        };
+        let whole = |frame: &super::frame::Header| {
+            frame.kind == Kind::PutAck
+                && of_put(frame)
+                && ready.is_some_and(|ready| (frame.epoch, frame.allocation) == attempt(ready))
+                && lengths(frame)
+                && frame.index == frame.count
+        };
+        assert!(
+            (ready.zip(error)).is_some_and(|(ready, error)| {
+                lengths(&seen[ready]) && seen[ready..error].iter().any(whole)
+            }),
+            "a PUT ACK ahead of the refusal acknowledges every fragment: {shown:?}"
+        );
+        assert_eq!(
+            error.map(attempt),
+            ready.map(attempt),
+            "the refusal names the session and the fill serial of the PUT READY"
+        );
+        assert!(
+            error.is_some_and(|error| seen[..error].iter().all(|frame| frame.status == 0)),
+            "no frame ahead of the refusal carries a status: {shown:?}"
+        );
+        assert_eq!(
+            error.map(|at| seen[at].status),
+            Some(Status::ObjectPressure as u16),
+            "the refusal on the wire"
+        );
+        open_log(&scene);
+        let absent = scene.submit(key(2), Request::Get, &[], 10_000);
+        // Rounds past this get's own deadline too, so an owner that never answers it fails the assertion below and not the bound.
+        let missed = scene.end(absent, 150);
+        assert_eq!(
+            (missed.outcome, missed.endpoint),
+            (Outcome::Missing, Some(0)),
+            "the refused put left no object under its key"
+        );
+        let published = scene.submit(key(3), put, &sent, 80_000);
+        assert_eq!(scene.end(published, 700).outcome, Outcome::Published);
+        let recorded = (scene.storage).with_suffix(|log| log.next_seq());
+        assert!(
+            matches!(recorded, Ok(records) if records > 0),
+            "the open log took the publication's record: {recorded:?}"
+        );
         scene.drain();
     });
 }

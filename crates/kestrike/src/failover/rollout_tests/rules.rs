@@ -22,7 +22,7 @@ fn run_to_done(gate: &mut Gate, world: &mut World, first: Command) -> Vec<(u64, 
     pairs(&run_every(gate, world, first, 20))
 }
 
-fn pairs(admitted: &[Action]) -> Vec<(u64, u32)> {
+pub(super) fn pairs(admitted: &[Action]) -> Vec<(u64, u32)> {
     (admitted.iter())
         .map(|action| (action.host.get(), action.shard.0.get()))
         .collect()
@@ -2130,8 +2130,8 @@ fn a_transfer_is_released_only_after_a_tick_read_its_target_s_completed_lineage_
 /// The gate keeps the lineage reading where it comes ahead of the owner's exit. Host 1's report is not fresh on the
 /// tick that reads its target at the count of the target's own bump after a completed lineage recovery, so that
 /// tick holds the lineage fact alone and releases nothing. The target then restarts one attempt higher, and a
-/// fresh report of host 1 shows the action's exit `exited` for the first time: the transfer is released on that
-/// tick, on a record and an entry that show no lineage recovery.
+/// fresh report of host 1 shows the action's exit `exited` beside its planned withdrawal for the first time: the
+/// transfer is released on that tick, on a record and an entry that show no lineage recovery.
 #[test]
 fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_reported_exit() {
     use crate::failover::report::RecoveryKind::{Lineage, Restart};
@@ -2144,7 +2144,7 @@ fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_repo
     let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
     assert_eq!(action.kind, ActionKind::Transfer { target: host(3) });
     let (_, _, admitted) = action.shard;
-    let mut left = world.entries[&shard(1)];
+    let owned = world.entries[&shard(1)];
     world.hosts.get_mut(&host(1)).unwrap().fresh = false;
     world.later(1);
     served_by_target(&mut world, admitted, 2, Some(Lineage));
@@ -2154,10 +2154,7 @@ fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_repo
         (State::Verifying, None, 1)
     );
     world.later(20);
-    left.role = None;
-    left.serving = None;
-    left.exit = exit(action.id, ExitStatus::Exited);
-    world.departed.push((host(1), left));
+    world.departed.push((host(1), departed(owned, action.id)));
     world.hosts.get_mut(&host(1)).unwrap().fresh = true;
     served_by_target(&mut world, admitted, 3, Some(Restart));
     let second = tick(&mut gate, &mut world, Vec::new());
@@ -3118,48 +3115,111 @@ fn an_earlier_color_that_gains_a_shard_after_it_finished_lets_the_next_color_sta
     assert_eq!(order.first(), Some(&(3, 3)));
 }
 
-/// A gate keeps each handoff's receipt for its life, and holds at most `MAX_HOSTS` of them: once that many
-/// handoffs were admitted, a handoff under a new id is refused, while a replay of a held id still answers its first
-/// action and admits nothing.
-#[test]
-fn a_gate_at_its_bound_of_handoff_receipts_refuses_a_new_handoff_and_answers_a_replay() {
-    use crate::failover::zone_loop::directory::MAX_HOSTS;
-    let wide = |n: usize| {
-        let mut bytes = [0xA0; 16];
-        bytes[..8].copy_from_slice(&(n as u64 + 1).to_be_bytes());
-        ExitOperation::new(bytes).unwrap()
-    };
-    let command = |world: &World, n: usize| {
-        let record = &world.records[&shard(1)];
-        Command::Handoff {
-            id: wide(n),
-            shard: shard(1),
-            generation: record.generation,
-            attempts: record.attempts,
-        }
-    };
+fn receipt_id(n: usize) -> ExitOperation {
+    let mut bytes = [0xA0; 16];
+    bytes[..8].copy_from_slice(&(n as u64 + 1).to_be_bytes());
+    ExitOperation::new(bytes).unwrap()
+}
+
+fn receipt_command(world: &World, n: usize) -> Command {
+    let record = &world.records[&shard(1)];
+    Command::Handoff {
+        id: receipt_id(n),
+        shard: shard(1),
+        generation: record.generation,
+        attempts: record.attempts,
+    }
+}
+
+fn receipts(count: usize) -> (World, Gate, Action) {
     let mut world = World::new();
     let mut gate = gate();
     let mut first = None;
-    for n in 0..MAX_HOSTS {
-        let abandon = Command::Abandon { id: wide(n) };
-        let commands = vec![command(&world, n), abandon];
+    for n in 0..count {
+        let abandon = Command::Abandon { id: receipt_id(n) };
+        let commands = vec![receipt_command(&world, n), abandon];
         let outcome = tick(&mut gate, &mut world, commands);
         let [Decision::Admitted(action), Decision::Accepted] = outcome.decisions[..] else {
             panic!("handoff {n}: {:?}", outcome.decisions);
         };
         first.get_or_insert(action);
     }
-    let commands = vec![command(&world, MAX_HOSTS), command(&world, 0)];
+    (world, gate, first.expect("a count above zero"))
+}
+
+/// A gate keeps each handoff's receipt for its life, and holds at most `MAX_HOSTS` of them: once that many
+/// handoffs were admitted, a handoff under a new id is refused, while a replay of a held id still answers its first
+/// action and admits nothing.
+#[test]
+fn a_gate_at_its_bound_of_handoff_receipts_refuses_a_new_handoff_and_answers_a_replay() {
+    use crate::failover::zone_loop::directory::MAX_HOSTS;
+    let (mut world, mut gate, first) = receipts(MAX_HOSTS);
+    let commands = vec![
+        receipt_command(&world, MAX_HOSTS),
+        receipt_command(&world, 0),
+    ];
     let full = tick(&mut gate, &mut world, commands);
     assert_eq!(
         full.decisions,
         [
             Decision::Refused(Reason::Receipts),
-            Decision::Admitted(first.unwrap())
+            Decision::Admitted(first)
         ]
     );
     assert_eq!(full.admitted, []);
+}
+
+#[test]
+fn a_rebuild_adds_no_handoff_receipt_past_the_bound() {
+    use crate::failover::zone_loop::directory::MAX_HOSTS;
+    let (mut world, below, first) = receipts(MAX_HOSTS - 1);
+    let mut full = below.clone();
+    let abandon = Command::Abandon {
+        id: receipt_id(MAX_HOSTS - 1),
+    };
+    let last = vec![receipt_command(&world, MAX_HOSTS - 1), abandon];
+    let taken = tick(&mut full, &mut world, last);
+    assert!(
+        matches!(
+            taken.decisions[..],
+            [Decision::Admitted(_), Decision::Accepted]
+        ),
+        "one more handoff, admitted and abandoned, brings the second gate to the bound: {:?}",
+        taken.decisions
+    );
+    let rows = [
+        ("one below the bound", below.clone(), MAX_HOSTS - 1, Ok(())),
+        ("the bound", full, MAX_HOSTS, Err(RebuildError::Length)),
+    ];
+    for (name, mut gate, held, answer) in rows {
+        let copy = gate.rebuild([first], [], [], None, world.now_us);
+        assert_eq!(
+            (copy, gate.rebuilt()),
+            (Ok(()), true),
+            "{name}: the state is a gate with {held} receipts, and a log row that repeats one adds none"
+        );
+        let new = Action {
+            id: receipt_id(MAX_HOSTS),
+            ..first
+        };
+        let added = gate.rebuild([new], [], [], None, world.now_us);
+        assert_eq!(
+            (added, gate.rebuilt()),
+            (answer, answer.is_ok()),
+            "{name}: the command is a rebuild whose log holds one handoff under an id the gate lacks"
+        );
+    }
+    let mut gate = below;
+    let two = [MAX_HOSTS, MAX_HOSTS + 1].map(|n| Action {
+        id: receipt_id(n),
+        ..first
+    });
+    let added = gate.rebuild(two, [], [], None, world.now_us);
+    assert_eq!(
+        (added, gate.rebuilt(), gate.unreleased().count()),
+        (Err(RebuildError::Length), false, 0),
+        "one below the bound, a log with two handoffs under ids the gate lacks is refused, and neither is kept"
+    );
 }
 
 #[test]
@@ -3238,6 +3298,20 @@ fn a_retry_that_resumed_in_place_refuses_a_rollback_of_another_release_until_it_
     assert_eq!(
         (resumed.state, resumed.reason, gate.halt()),
         (State::Halted, halted, halted)
+    );
+    let mut waiting = Gate::succeeding(bounds(), &gate);
+    let again = tick(&mut waiting, &mut world.clone(), vec![Command::Resume]);
+    assert_eq!(
+        (again.decisions, waiting.halt(), waiting.rebuilt()),
+        (vec![Decision::Accepted], halted, false),
+        "a resume in the rebuild wait of a reopen reads the retry's second resume and latches the halt again"
+    );
+    let commands = vec![Command::Abandon { id: retry.id }, Command::Resume];
+    let ended = tick(&mut waiting, &mut world.clone(), commands);
+    assert_eq!(
+        (ended.decisions, waiting.halt()),
+        (vec![Decision::Accepted; 2], None),
+        "behind an abandon of the retry one resume ends the halt in the rebuild wait"
     );
     world.later(1);
     let rollback = Command::Rollback {
@@ -4186,28 +4260,159 @@ fn an_abandon_of_a_verified_action_keeps_its_verification() {
     assert_eq!(admitted_pairs(&outcome), [(1, 5)]);
 }
 
+/// Each row plays the handoff of shard 1 under operation 7 over three ticks behind its admission. The first reads
+/// the serving owner's entry with the request pending. The second reads the record the transfer's write leaves,
+/// which names the target one attempt above the admitted count while the target recovers and reports no kind: every
+/// row keeps its slot there and halts nothing. The third, past the window, reads the target at the count of its own
+/// bump behind a completed lineage recovery with a standby enrolled again, so the owner's reported exit is the one
+/// reading the release waits on. On the second and third ticks the departed owner's entry of the shard holds the
+/// row's operation and label beside the row's cause, with the authority state that cause leaves: withdrawn, with
+/// the flip requested beside a retirement trigger, and no state beside no cause. The report's decoder accepts each
+/// such entry. The last two rows put the planned cause on a second entry of the same report for the shard: behind
+/// the label's entry on another volume, where it tracks the request as draining, and ahead of it on the record's
+/// volume, where it tracks another operation's exit, with the label's entry on the other. Each row runs twice: its
+/// first tick reads the request `received`, then `draining`. A label at or past the withdrawal releases the
+/// transfer only beside the planned cause on its own entry. Under any other cause, under none and under the planned
+/// cause of another entry the action keeps its slot, and no row halts the gate.
+///
+/// The gate releases the transfer when the second entry for shard 1 records the request as `withdrawn` with the
+/// planned cause and the first entry tracks another operation's exit with no cause.
+///
+/// Behind the rows the case sweeps the cause over the same three ticks and both first reports: no cause and every
+/// label of a withdrawal's cause, each beside each label at or past the withdrawal on the departed owner's one
+/// entry of the shard, with the state that cause leaves. The planned cause alone releases the transfer. Three more
+/// plays hold the planned cause beside each of those labels on a report of the owner that is not fresh from the
+/// second tick on: each keeps its slot, since the gate takes the owner's exit from a fresh report alone.
 #[test]
 fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_withdrawal() {
-    let cases: [(&str, u8, ExitStatus, usize); 6] = [
-        ("another operation's exit", 9, ExitStatus::Exited, 1),
-        ("the request received", 7, ExitStatus::Received, 1),
-        ("the owner draining", 7, ExitStatus::Draining, 1),
-        ("withdrawn", 7, ExitStatus::Withdrawn, 0),
-        ("waiting", 7, ExitStatus::Waiting, 0),
-        ("exited", 7, ExitStatus::Exited, 0),
+    use crate::failover::report::RecoveryKind::Lineage;
+    use ExitStatus::{Draining, Exited, Received, Waiting, Withdrawn};
+    use Withdrawal::{
+        ActivationRecord, Attachment, Conflict, Exhausted, Flipped, ForceDetach, HolderVolume,
+        LaterTenure, Modification, NewerFence, Planned, PreemptAborted, RecordedHolder, Regression,
+        Report, RestartCheck, Unheld, Unverified,
+    };
+    let [planned, flipped, unverified, unheld, held, report] =
+        [Planned, Flipped, Unverified, Unheld, RecordedHolder, Report].map(Some);
+    // The planned entry of a row whose report holds two entries of the shard: its place among the two, and the
+    // exit it tracks.
+    let behind = Some((1, 7, Draining));
+    let ahead = Some((0, 9, Exited));
+    let paired = Some((1, 7, Withdrawn));
+    let cases = [
+        ("another operation's exit", 9, Exited, planned, None, 1),
+        ("the request received", 7, Received, planned, None, 1),
+        ("the owner draining", 7, Draining, planned, None, 1),
+        ("withdrawn", 7, Withdrawn, planned, None, 0),
+        ("waiting", 7, Waiting, planned, None, 0),
+        ("exited", 7, Exited, planned, None, 0),
+        ("deposed by a changed record", 7, Exited, flipped, None, 1),
+        ("a lapsed deferral", 7, Withdrawn, unverified, None, 1),
+        ("a hold with no holder", 7, Waiting, unheld, None, 1),
+        ("a hold under a recorded holder", 7, Waiting, held, None, 1),
+        ("a retirement trigger", 7, Withdrawn, report, None, 1),
+        ("no cause", 7, Exited, None, None, 1),
+        ("the pair on an entry behind", 9, Exited, None, paired, 0),
+        ("planned on an entry behind", 7, Exited, None, behind, 1),
+        ("planned on an entry ahead", 7, Exited, None, ahead, 1),
     ];
-    for (name, id, status, unreleased) in cases {
-        let mut world = World::new();
-        let mut gate = gate();
-        let command = handoff(&world, 1, 7);
-        let first = tick(&mut gate, &mut world, vec![command]);
-        world.later(20);
-        world.complete(&first.admitted[0]);
-        world.departed[0].1.exit = exit(operation(id), status);
-        world.records.get_mut(&shard(1)).unwrap().standby = Some(host(2));
-        tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(gate.unreleased().count(), unreleased, "{name}");
+    // Whether a withdrawal for the cause requests the flip: the retirement triggers do (`Cause::requests_flip`).
+    // The match names every label of the cause, so a label the report gains does not compile until it stands
+    // here, beside the list the sweep plays.
+    let flips = |cause| match cause {
+        Report | ForceDetach | Attachment | Modification | RestartCheck | Exhausted => true,
+        RecordedHolder | Unheld | Conflict | PreemptAborted | ActivationRecord | Planned => false,
+        Flipped | NewerFence | LaterTenure | Regression | Unverified | HolderVolume => false,
+    };
+    let every = [
+        Report,
+        RecordedHolder,
+        Unheld,
+        Conflict,
+        PreemptAborted,
+        ForceDetach,
+        Attachment,
+        Modification,
+        RestartCheck,
+        ActivationRecord,
+        Exhausted,
+        Planned,
+        Flipped,
+        NewerFence,
+        LaterTenure,
+        Regression,
+        Unverified,
+        HolderVolume,
+    ];
+    let past = [Withdrawn, Waiting, Exited];
+    let swept = (std::iter::once(None).chain(every.map(Some))).flat_map(|cause| {
+        let kept = usize::from(cause != planned);
+        past.map(|status| (("the sweep", 7, status, cause, None, kept), true))
+    });
+    let stale = past.map(|status| {
+        let row = ("a report that is not fresh", 7, status, planned, None, 1);
+        (row, false)
+    });
+    let rows: Vec<_> = (cases.map(|row| (row, true)).into_iter())
+        .chain(swept)
+        .chain(stale)
+        .collect();
+    // 15 named rows; 19 cause cases (18 labels and no cause) for each of 3 exit labels; 3 stale-report plays.
+    assert_eq!(rows.len(), 15 + 19 * 3 + 3);
+    let mut read = Vec::new();
+    let mut expected = Vec::new();
+    for first in [Received, Draining] {
+        for &((name, id, status, cause, beside, unreleased), fresh) in &rows {
+            let mut world = World::new();
+            let mut gate = gate();
+            let command = handoff(&world, 1, 7);
+            let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+            world.later(1);
+            world.entry(1).exit = exit(action.id, first);
+            tick(&mut gate, &mut world, Vec::new());
+            world.later(1);
+            let owned = world.entries[&shard(1)];
+            let reported = |id, status, cause: Option<Withdrawal>| VolumeEntry {
+                role: None,
+                exit: exit(operation(id), status),
+                withdrawal: cause,
+                serving: cause.map(|_| Serving::Withdrawn),
+                flip: cause.is_some_and(flips),
+                recovery: Recovery::UNAVAILABLE,
+                ..owned
+            };
+            let mut left = vec![reported(id, status, cause)];
+            if let Some((at, of, tracked)) = beside {
+                left.insert(at, reported(of, tracked, planned));
+                left[1].volume = volume("vol-0f");
+            }
+            for entry in left {
+                assert_eq!(entry.encode().err(), None, "{name}, {status:?}, {cause:?}");
+                world.departed.push((host(1), entry));
+            }
+            world.hosts.get_mut(&host(1)).unwrap().fresh = fresh;
+            // The transfer's write leaves the record as a takeover's write does: the target named one attempt up
+            // with no standby. The target recovers there and reports no kind.
+            taken_over_by_target(&mut world);
+            let target = world.entry(1);
+            target.serving = Some(Serving::Recovering);
+            target.recovery = Recovery::UNAVAILABLE;
+            assert_eq!(target.encode().err(), None, "the target's entry, {name}");
+            tick(&mut gate, &mut world, Vec::new());
+            let written = (gate.unreleased().count(), gate.halt());
+            world.later(20);
+            served_by_target(&mut world, action.shard.2, 2, Some(Lineage));
+            tick(&mut gate, &mut world, Vec::new());
+            let slot = gate.unreleased().count();
+            read.push((name, status, cause, first, written, slot, gate.halt()));
+            expected.push((name, status, cause, first, (1, None), unreleased, None));
+        }
     }
+    // Each play that reads another end than its row gives, as the pair of what it read and what the row gives.
+    let differing: Vec<_> = (read.iter().zip(&expected))
+        .filter(|(read, expected)| read != expected)
+        .collect();
+    assert_eq!(differing, []);
 }
 
 #[test]
@@ -4395,7 +4600,7 @@ fn a_rebuilt_gate_that_holds_an_action_and_its_retry_admits_no_second_retry() {
 /// A world whose hosts 1 and 2 are color A, host 2 owning shards 2 and 6, where a gate with caps of two verified
 /// release 1's canary on shard 1 and then admitted two more restarts that stand unreleased: the world and those
 /// restarts, of shards 5 and 2, in admission order.
-fn two_in_flight() -> (World, [Action; 2]) {
+pub(super) fn two_in_flight() -> (World, [Action; 2]) {
     let mut world = World::new();
     world.put(shard_record(6, 2, Some(3)));
     let mut gate = gate_with(2, 2);
@@ -4851,6 +5056,7 @@ fn a_transfer_keeps_its_owner_s_reported_exit_once_the_owner_stops_reporting_it(
     let action = first.admitted[0];
     world.later(1);
     world.entry(1).exit = exit(action.id, ExitStatus::Withdrawn);
+    world.entry(1).withdrawal = Some(Withdrawal::Planned);
     tick(&mut gate, &mut world, Vec::new());
     assert_eq!(gate.unreleased().count(), 1);
     world.later(20);
@@ -6438,4 +6644,110 @@ fn control_finished_builds_unread_fails_the_finished_release_scenario() {
         ]
     );
     assert_eq!(refusals, [None; 6]);
+}
+
+#[test]
+fn a_rebuild_counts_and_compares_the_rows_that_stay_unverified_behind_its_retry_pass() {
+    let max = crate::failover::zone_loop::directory::MAX_HOSTS;
+    let (world, action, retry) = retried();
+    let filler = |at: usize| Action {
+        id: ExitOperation::new((at as u128 + 1).to_be_bytes()).unwrap(),
+        ..action
+    };
+    let mut full = Gate::new(bounds());
+    let log: Vec<Action> = (std::iter::once(action).chain((1..max).map(filler))).collect();
+    assert_eq!(full.rebuild(log, [], [], None, world.now_us), Ok(()));
+    assert_eq!(
+        (
+            full.rebuild([retry], [], [], None, world.now_us),
+            full.unreleased().count()
+        ),
+        (Ok(()), max),
+        "a gate at one unverified row for each zone host takes the retry of a row it holds, in that row's place"
+    );
+    for log in [[action, retry], [retry, action]] {
+        let mut short = Gate::new(bounds());
+        let fillers = (1..max).map(filler);
+        assert_eq!(short.rebuild(fillers, [], [], None, world.now_us), Ok(()));
+        assert_eq!(
+            (
+                short.rebuild(log, [], [], None, world.now_us),
+                short.unreleased().count()
+            ),
+            (Ok(()), max),
+            "a gate one row below the bound takes an action and its retry of one log as one unverified row"
+        );
+    }
+    let mut world = world;
+    let mut gate = Gate::new(bounds());
+    assert_eq!(gate.rebuild([retry], [], [], None, world.now_us), Ok(()));
+    world.later(1);
+    let abandon = Command::Abandon { id: retry.id };
+    let ended = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    let mut record = world.records[&shard(1)];
+    record.attempts += 1;
+    world.put(record);
+    let newer = logged(&world, 9, 1);
+    assert_eq!(gate.rebuild([newer], [], [], None, world.now_us), Ok(()));
+    let unreleased: Vec<ExitOperation> = {
+        let later = gate.rebuild([newer, action], [], [], None, world.now_us);
+        assert_eq!(
+            later,
+            Ok(()),
+            "the action's abandoned retry replaces it, so it names no second predecessor of shard 1"
+        );
+        gate.unreleased().map(|row| row.id).collect()
+    };
+    assert_eq!(unreleased, [newer.id]);
+}
+
+#[test]
+fn a_handoff_that_the_gate_holds_by_its_retry_alone_counts_as_one_receipt() {
+    use crate::failover::zone_loop::directory::MAX_HOSTS;
+    let (parent, retry) = {
+        let mut world = World::new();
+        let mut first = gate();
+        let command = handoff(&world, 1, 7);
+        let moved = (first.tick(&world.observation(), vec![command])).admitted;
+        world.later(1);
+        world.entry(1).exit = exit(moved[0].id, resumed());
+        tick(&mut first, &mut world, Vec::new());
+        world.later(100);
+        let retry = tick(&mut first, &mut world, Vec::new()).admitted;
+        assert_eq!(
+            (retry[0].retry, retry[0].shard),
+            (1, moved[0].shard),
+            "a handoff of shard 1 resumed in place and took its retry"
+        );
+        (moved[0], retry[0])
+    };
+    let (world, mut full, _) = receipts(MAX_HOSTS);
+    assert_eq!(
+        (
+            full.rebuild([retry], [], [], None, world.now_us),
+            full.rebuilt()
+        ),
+        (Err(RebuildError::Length), false),
+        "the state is a gate at its bound of receipts, and the command a rebuild whose log holds the retry \
+         of a handoff the gate lacks"
+    );
+    let (mut world, mut short, _) = receipts(MAX_HOSTS - 1);
+    assert_eq!(
+        short.rebuild([retry], [], [], None, world.now_us),
+        Ok(()),
+        "one receipt below the bound the gate takes the retry alone"
+    );
+    let commands = vec![receipt_command(&world, MAX_HOSTS)];
+    let refused = tick(&mut short, &mut world, commands);
+    assert_eq!(
+        refused.decisions,
+        [Decision::Refused(Reason::Receipts)],
+        "the retry is its handoff's receipt, so a handoff under a new id is past the bound"
+    );
+    assert_eq!(
+        short.rebuild([retry, parent], [], [], None, world.now_us),
+        Ok(()),
+        "the row of the retry's own handoff adds no receipt at the bound"
+    );
 }

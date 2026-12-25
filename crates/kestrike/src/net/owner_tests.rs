@@ -85,6 +85,19 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     },
 };
 
+/// [`OWNER`] under a reply ring of one entry, which drops a peer's reply while it holds another. One peer may park one GET, the widest peer cap a start with joins on admits beside that ring.
+pub(super) const ONE_REPLY_RING: OwnerConfig = OwnerConfig {
+    serve: ServeConfig {
+        replies: 1,
+        ..OWNER.serve
+    },
+    follow: FollowConfig {
+        peer_followers: 1,
+        ..OWNER.follow
+    },
+    ..OWNER
+};
+
 /// [`OWNER`] at the width of 32 PUTs in flight from one principal: a table of 40 request slots, all of them the peer's share, of which each GET reserve keeps 8 from PUTs, under session and serve slots of the table's width.
 pub(crate) const WIDE_OWNER: OwnerConfig = OwnerConfig {
     caps: Caps {
@@ -3342,7 +3355,7 @@ fn same_key_rights_bound_concurrent_reads() {
     drop((lease, reader));
 }
 
-/// A bundle over two storages, a request table whose slots past the PUT cap of two number more than the volume's read records, and a read path whose span is below one fragment are each refused with the whole bundle back and the budget unchanged; the returned bundle then starts once.
+/// A bundle over two storages, a request table whose slots past the PUT cap of two number more than the volume's read records, and a read path whose span is below one fragment are each refused with the whole bundle back and the budget unchanged; the returned bundle then starts once. Over the read path of the short span and a budget that carries a charge, a reply ring below the peer cap is refused with joins on by its own refusal, ahead of the geometry's, and the budget stands as it stood.
 #[test]
 fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     let receive = pool();
@@ -3447,6 +3460,26 @@ fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
         refused.error
     );
     assert_eq!(budget.used(), 0);
+    let super::owner::Refused {
+        bundle, transport, ..
+    } = *refused;
+    let ring = OwnerConfig {
+        serve: ONE_REPLY_RING.serve,
+        ..OWNER
+    };
+    budget.charge(4096).unwrap();
+    let charged = budget;
+    let refused = Owner::start(ring, bundle, keys, transport, &receive, &mut budget)
+        .err()
+        .unwrap();
+    assert_eq!(
+        refused.error,
+        OwnerError::ParkedAnswers {
+            replies: 1,
+            peer_followers: 2
+        }
+    );
+    assert_eq!(budget, charged);
 }
 
 /// Every lookup error, read refusal and read status maps to its wire status, and a refusal a correct owner never sees counts as a defect.
@@ -3705,7 +3738,12 @@ fn close_stops_sends_and_cancels_running_reads() {
 /// Once warm, the hit path allocates nothing on the owner over the simulated link: GET admission, the receive window's preparation, lookups, reads, grants, the storage tick, its events and the sends of two whole transfers whose GETs arrive together. The link keeps its own allocations out of the count.
 #[test]
 fn the_hit_path_allocates_nothing() {
-    hit_path_allocates_nothing(super::rules::Chain::default());
+    hit_path_allocates_nothing(super::rules::Chain::default(), 2);
+}
+
+#[test]
+fn the_hit_path_of_a_lone_get_allocates_nothing() {
+    hit_path_allocates_nothing(super::rules::Chain::default(), 1);
 }
 
 /// The hit path stays allocation-free with a composed rule chain delaying, duplicating, reordering and dropping its traffic: the chain runs inside the link's own uncounted work.
@@ -3719,10 +3757,10 @@ fn the_hit_path_allocates_nothing_under_composed_rules() {
         Rule::new(Selector::Toward(1), Effect::Reorder),
         Rule::new(Selector::Kind(Kind::Ack), Effect::Drop).window(2, 1),
     ];
-    hit_path_allocates_nothing(Chain::new(rules, &[4], &MANIFEST).unwrap());
+    hit_path_allocates_nothing(Chain::new(rules, &[4], &MANIFEST).unwrap(), 2);
 }
 
-fn hit_path_allocates_nothing(rules: super::rules::Chain) {
+fn hit_path_allocates_nothing(rules: super::rules::Chain, gets: usize) {
     let object = payload(30_000, 11);
     let storage = storage(8);
     let buffers = arena(8);
@@ -3799,13 +3837,14 @@ fn hit_path_allocates_nothing(rules: super::rules::Chain) {
             let net = net.borrow();
             measured = (net.rules().captures().len(), [net.report(0), net.report(1)]);
         }
-        // Two GETs leave the client together and reach the owner as one
-        // receive window.
-        let ids = [0, 1].map(|_| {
-            client
-                .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
-                .unwrap()
-        });
+        // The GETs leave the client together: two reach the owner as one receive window, one as a lone GET.
+        let ids: Vec<_> = (0..gets)
+            .map(|_| {
+                client
+                    .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+                    .unwrap()
+            })
+            .collect();
         let windows = owner.windows();
         let mut owner_allocations = 0;
         for _ in 0..50_000 {
@@ -3822,7 +3861,7 @@ fn hit_path_allocates_nothing(rules: super::rules::Chain) {
                 Act::new(Actor::Disk(0), &mut || control.tick(64)),
             ]);
             turn += 1;
-            for id in ids {
+            for &id in &ids {
                 while let Some(fragment) = client.take(id) {
                     drop(fragment);
                 }
@@ -3835,13 +3874,14 @@ fn hit_path_allocates_nothing(rules: super::rules::Chain) {
                 break;
             }
         }
-        for id in ids {
+        for &id in &ids {
             assert_eq!(client.outcome(id), Some(Outcome::Complete), "round {round}");
             assert!(client.retire(id));
         }
-        assert!(
+        assert_eq!(
             owner.windows().prepared > windows.prepared,
-            "round {round} prepared a window"
+            gets > 1,
+            "round {round} prepared a window for two GETs alone"
         );
         allocations.push(owner_allocations);
     }
@@ -3970,7 +4010,7 @@ fn a_hello_flood_delays_no_other_peer() {
     assert!(verdict.satisfies(&[Isolation, Bytes]), "{verdict:?}");
 }
 
-/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal.
+/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal. With joins on, a reply ring below the configured peer cap is refused by a refusal whose debug rendering names both values: at a ring of one entry against a peer cap of two, at one entry below a peer cap of nine, which the follower cap of four keeps a peer from reaching, and at a ring of one entry against a peer cap of three under a follower cap of one; a ring equal to the peer cap starts, and so does the ring of one with joins off. That refusal stands behind the follower caps' and ahead of the borrowed buffer's; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's.
 #[test]
 fn every_startup_refusal_leaves_the_budget_unchanged() {
     let receive = pool();
@@ -4074,6 +4114,31 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             &receive,
             OwnerError::Requests,
         ),
+        // A ring of one entry against the base's peer cap of two, with joins on, stands in the next two rows. Without a wake allowance the follower caps' refusal comes first.
+        (
+            OwnerConfig {
+                serve: ONE_REPLY_RING.serve,
+                follow: FollowConfig {
+                    wake: 0,
+                    ..OWNER.follow
+                },
+                ..OWNER
+            },
+            &receive,
+            OwnerError::Followers,
+        ),
+        // Under the base's caps the ring's refusal comes ahead of the borrowed buffer's, and the rows behind it start from the bundle it returns.
+        (
+            OwnerConfig {
+                serve: ONE_REPLY_RING.serve,
+                ..OWNER
+            },
+            &receive,
+            OwnerError::ParkedAnswers {
+                replies: 1,
+                peer_followers: 2,
+            },
+        ),
         (OWNER, &receive, OwnerError::Borrowed),
         (
             OwnerConfig {
@@ -4135,6 +4200,52 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
     drop(started);
     let other = storage_and_bundle_charge(charge);
     assert!(matches!(other, OwnerError::Budget(_)), "{other:?}");
+    // The reply ring against the configured peer cap, each row a start over a stack of its own: the ring's width, the follower caps, and the debug rendering of the refusal the start returns, the form the host's start prints it in, or none where the owner starts.
+    let joins = |followers: u32, peer_followers: u32| FollowConfig {
+        followers,
+        peer_followers,
+        ..OWNER.follow
+    };
+    let rows = [
+        (
+            1,
+            OWNER.follow,
+            Some("ParkedAnswers { replies: 1, peer_followers: 2 }"),
+        ),
+        // The widest refused pair and the narrowest admitted one, at the base ring's width. The follower cap of four keeps a peer below the peer cap of nine, which the start reads as configured.
+        (
+            8,
+            joins(4, 9),
+            Some("ParkedAnswers { replies: 8, peer_followers: 9 }"),
+        ),
+        (8, joins(4, 8), None),
+        // Joins on at the least follower cap, with a ring two entries below the peer cap.
+        (
+            1,
+            joins(1, 3),
+            Some("ParkedAnswers { replies: 1, peer_followers: 3 }"),
+        ),
+        // Joins off under the first row's ring and peer cap: the start compares neither.
+        (1, joins(0, 2), None),
+    ];
+    for (replies, follow, refusal) in rows {
+        let config = OwnerConfig {
+            serve: ServeConfig {
+                replies,
+                ..OWNER.serve
+            },
+            follow,
+            ..OWNER
+        };
+        let printed = charged(config, 8, 1 << 26)
+            .err()
+            .map(|(error, _)| format!("{error:?}"));
+        assert_eq!(
+            printed.as_deref(),
+            refusal,
+            "a ring of {replies} under {follow:?}"
+        );
+    }
 }
 
 /// A volume handed over with a read of its own still in flight is refused `Borrowed` though every response buffer is free. The object spans three chunks, so its read delivers the first and waits for a grant of its second command: with that chunk dropped the read holds a read operation record and no buffer. A start that checked the buffers alone would start over three free records of the fixture's four and hand its serve core a read-backed count of four.
@@ -8676,6 +8787,36 @@ fn a_get_reusing_the_wire_slot_of_a_silently_cancelled_get_is_refused_busy() {
     );
 }
 
+/// A fenced owner of the scene that holds one INVALIDATE of `key(1)`: the store, the tenure's store client, which
+/// fenced every page, and the key of the entry's coverage page.
+fn held_entry(
+    scene: &mut super::put_tests::Scene<'_, '_>,
+) -> (
+    crate::storage::store::sim::Shared,
+    crate::storage::store::Client<
+        crate::storage::store::sim::Shared,
+        crate::storage::store::sim::MemLog,
+    >,
+    crate::storage::store::Key,
+) {
+    use super::put_tests::fenced_coverage;
+    use crate::storage::page_coverage::{Interval, page_of};
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{record_under, seeded_under};
+    use crate::storage::{CacheVersion, WorkBudget};
+    let store = seeded_under(scene.owner.tenure());
+    let (fencing, tenure) = fenced_coverage(&store, scene.owner.tenure());
+    scene.owner.install_coverage(fencing).unwrap();
+    let mut budget = WorkBudget::new(1 << 12);
+    let versions = Interval::new(CacheVersion(1), CacheVersion(1)).unwrap();
+    (scene.owner)
+        .invalidate_interval(&key(1), versions, 4, &mut budget)
+        .unwrap();
+    let record = record_under(scene.owner.tenure());
+    let page = Key::Page(record.shard, page_of(&key(1), record.pages));
+    (store, tenure, page)
+}
+
 /// The tenure client observes the newer coverage page version while the owner's fencing retains the earlier
 /// version. This mismatch makes the next conditional page write fail and triggers a reread.
 fn held_entry_under_a_later_page_version(
@@ -8688,22 +8829,9 @@ fn held_entry_under_a_later_page_version(
     >,
     crate::storage::store::Key,
 ) {
-    use super::put_tests::fenced_coverage;
     use crate::failover::records::CoveragePage;
-    use crate::storage::page_coverage::{Interval, page_of};
-    use crate::storage::store::Key;
-    use crate::storage::store_tests::{client, record_under, seeded_under};
-    use crate::storage::{CacheVersion, WorkBudget};
-    let store = seeded_under(scene.owner.tenure());
-    let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
-    scene.owner.install_coverage(fencing).unwrap();
-    let mut budget = WorkBudget::new(1 << 12);
-    let versions = Interval::new(CacheVersion(1), CacheVersion(1)).unwrap();
-    (scene.owner)
-        .invalidate_interval(&key(1), versions, 4, &mut budget)
-        .unwrap();
-    let record = record_under(scene.owner.tenure());
-    let page = Key::Page(record.shard, page_of(&key(1), record.pages));
+    use crate::storage::store_tests::client;
+    let (store, mut tenure, page) = held_entry(scene);
     let mut other = client(&store);
     let read = other.read::<CoveragePage>(page).unwrap();
     let rewritten = read.value().clone();
@@ -8786,6 +8914,86 @@ fn a_store_regression_observed_while_covering_withdraws_the_authority_in_that_ca
             ),
             (State::Withdrawn, Some(Cause::Regression), None, 0),
             "the later call leaves the withdrawal as the first call left it"
+        );
+        scene.polls(4);
+        assert_eq!(
+            scene.owner.report().sent,
+            sent,
+            "nothing is sent after the withdrawal"
+        );
+    });
+}
+
+/// The store shows the held entry's page saturated beside an entry under a fence one below the tenure's session, to
+/// model a lost fence write, and rejects the entry's page write for its size. The fencing reads the page again through
+/// a client that holds no mark of it and answers the regression ahead of the form check. The call returns that
+/// regression as the withdrawal, leaves the authority withdrawn for the regression with peer 0's session ended, drops
+/// the one held entry before it returns, leaves `acknowledged` empty in that call and the next, commits no write of
+/// the page, does not withdraw the client that read and keeps the owner's sent count where it was.
+#[test]
+fn a_reread_below_the_tenures_fence_while_covering_withdraws_the_authority_in_that_call() {
+    use super::put_tests::scene;
+    use crate::failover::records::{CoveragePage, Record};
+    use crate::failover::serving::{Cause, State};
+    use crate::storage::CacheVersion;
+    use crate::storage::page_coverage::{Interval, Withdraw, encode_entries, page_len};
+    use crate::storage::store::{Outcome, Regression, Store, StoreError, Write};
+    use crate::storage::store_tests::client;
+    scene(&PRINCIPALS, |mut scene| {
+        let (store, _, page) = held_entry(&mut scene);
+        let fenced = store.0.borrow().current(&page).cloned().unwrap();
+        let versions = Interval::new(CacheVersion(5), CacheVersion(9)).unwrap();
+        let planted = CoveragePage {
+            fence: scene.owner.tenure().get() - 1,
+            saturated: true,
+            entries: encode_entries(&[(key(1), versions)]),
+        };
+        let write = Write::Exact {
+            expect: fenced.version,
+            value: planted.encode(),
+        };
+        assert!(matches!(
+            store.clone().write(&page, &write),
+            Outcome::Committed(_)
+        ));
+        store.0.borrow_mut().limit = page_len(0);
+        let commits = store.0.borrow().commit_count(&page);
+        let report = scene.owner.authority_report();
+        assert_eq!(
+            (report.state, report.withdrawal),
+            (State::Serving, None),
+            "the owner serves while it holds the entry"
+        );
+        assert!(scene.owner.session_epoch(PeerId(0)).is_some());
+        assert_eq!(scene.owner.held_invalidations(), 1);
+
+        let sent = scene.owner.report().sent;
+        let mut acknowledged = Vec::new();
+        let now = scene.turn * 100;
+        let mut lane = client(&store);
+        let regression = Withdraw::Store(StoreError::Regression(Regression::Value(page)));
+        for (call, answer) in [("the call", Err(regression)), ("the next call", Ok(()))] {
+            let covered = (scene.owner).cover_pending(&mut lane, &mut acknowledged, now);
+            assert_eq!(covered, answer, "the answer of {call}");
+            assert!(!lane.withdrawn(), "the regression is the fencing's");
+            let report = scene.owner.authority_report();
+            assert_eq!(
+                (
+                    report.state,
+                    report.withdrawal,
+                    scene.owner.session_epoch(PeerId(0)),
+                    scene.owner.held_invalidations(),
+                ),
+                (State::Withdrawn, Some(Cause::Regression), None, 0),
+                "behind {call} the authority is withdrawn for the regression, peer 0's session is \
+                 ended and the held entry is dropped"
+            );
+            assert!(acknowledged.is_empty(), "{call} acknowledges nothing");
+        }
+        assert_eq!(
+            store.0.borrow().commit_count(&page),
+            commits,
+            "no write of the page commits"
         );
         scene.polls(4);
         assert_eq!(
