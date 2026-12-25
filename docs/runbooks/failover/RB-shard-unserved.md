@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` executes. |
-| Verification | The shard row reads `unserved_past` false and class `Served` on two documents in a row; or the runbook step 2 named holds the shard; or the escalation is acknowledged. |
+| Verification | The shard row reads `unserved_us` null and class `Served` on two documents in a row; or the runbook step 2 named holds the shard; or the escalation is acknowledged. |
 | Escalation | `{escalation_owner}` |
 | Entry points | `shard-unserved` (page). |
 | Evidence | The shard rows, the records read and the runbook opened, in `{evidence_store}`. |
@@ -30,6 +30,10 @@ serve. The clock starts with the first survey that reads the shard so, keeps its
 owner, and ends once 30 surveys in a row have read the shard served. A shard that serves for less than that between
 two outages adds them up. A shard that serves for 30 surveys in a row inside each bound raises no page, however long
 that lasts: its class rows ticket it.
+
+The shard can be served at the moment you read the page. The page then stands for outages that added up, or for one
+that has just ended, and the shard can go down again. Its row reads class `Served` and `unserved_past` false, and
+`unserved_us` keeps the counted time until 30 surveys in a row have read the shard served.
 
 The bound is `ZoneBounds::unserved_us` (`failover/zone_loop/config.rs`): one silent window, 63 s for a restart, three
 detach settle times for a takeover's fence, and one more silent window. At the default configuration it is 1083 s, 18
@@ -57,8 +61,9 @@ tick raise one page together. A monitor that starts behind a page hears that sha
 - **Expected invariant:** at least one row. Take every row through step 2, since one page can stand for more than one
   shard.
 - **Timeout:** none.
-- **Deviation:** no row reads true. Where the shard's row reads class `Served`, the shard is served again: go to
-  step 4. Where `tick` is below the page's status, the loop restarted and its clocks count from zero: read every row
+- **Deviation:** no row reads true. A row of class `Served` whose `unserved_us` is a number is a shard that is served at
+  this moment and was down before: record it and go to step 4. Where every row reads `unserved_us` null and class
+  `Served`, each shard has been served for 30 ticks in a row: go to step 4. Where `tick` is below the page's status, the loop restarted and its clocks count from zero: read every row
   whose class is not `Served` as a row of this step. A document of a lower `format` prints no `unserved_past`: read
   every row whose class is not `Served`, or, below format 4, every shard row.
 - **Retry or reconcile:** read the next document.
@@ -136,11 +141,13 @@ tick raise one page together. A monitor that starts behind a page hears that sha
 - **Precondition:** the runbook that step 2 named reports its outcome, or step 1 found the shard served.
 - **Target proof:** the shard's row.
 - **Action:** read the row in two documents of `status.json` whose `tick` differs.
-- **Expected invariant:** `unserved_past` reads false and `class` reads `Served` in both, and
-  `part.events.alarms.unserved` stands still between them where no other shard is past the bound. `unserved_us` keeps
-  its number until 30 ticks in a row have read the shard served, and reads null from then on.
-- **Timeout:** three tick periods.
-- **Deviation:** `unserved_past` reads true again, or `unserved_us` rises: the shard is down again. Take step 2 again.
+- **Expected invariant:** `unserved_us` reads null and `class` reads `Served` in both, and
+  `part.events.alarms.unserved` stands still between them where no other shard is past the bound. A row of class
+  `Served` whose `unserved_us` is a number has been served for fewer than 30 ticks in a row: read on until it reads
+  null.
+- **Timeout:** 32 tick periods from the first document that reads the shard served.
+- **Deviation:** `class` leaves `Served`, or `unserved_us` rises: the shard is down again and its outages add up. Take
+  step 2 again on a document that shows it down.
 - **Retry or reconcile:** read the next document.
 - **Rollback or roll-forward:** none.
 - **Evidence:** both rows.
