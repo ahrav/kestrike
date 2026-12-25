@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -320,6 +320,11 @@
   or of its retry (Deviation): the same id on another shard's entry, at another tenure or with the tenure not
   read supplies no status of this handoff. The gate's match is not that one in full: its `handled` matches `withdrawn`, `waiting` or `exited`
   under the id on any entry for the shard whose `entries.withdrawal` reads `planned`, in the owner's fresh report, without checking tenure.
+  From this step until the gate releases the handoff's action (step 4), do not stop, start or reboot the outgoing
+  owner's instance. A stop or a reboot can end that host's registration on the volume, and the target's restart then
+  finds nobody holding, refuses `unheld` and parks (`hold-no-holder`,
+  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding)): the transfer write is no takeover of the target,
+  so its restart has no unheld exit.
 - **Expected invariant:** `resumed-*` leaves the owner serving at its tenure. `withdrawn` means the owner's authority
   withdrew while the request was received or draining. Only a withdrawal for the plan (`entries.withdrawal`
   `planned`) submits the transfer write, in the same turn. Even after a refused or unknown transfer write,
@@ -543,7 +548,9 @@
   activation and leaves open which write moved the record: the grade's documentation names two writes that give that
   reading at `E + 2`, the transfer's and a takeover write of the withdrawn owner's tenure that ran no further
   (`recovered` in `failover/rollout/grade.rs`). `restart` at `E + 2` says the target's own
-  pair already held the device at `E + 1`, which a transfer's write does not leave it. Above `E + 2` the entry
+  pair already held the device at `E + 1`, or that a takeover of the target wrote `E + 1`, found nobody holding and
+  its restart took the unheld exit ([RB-blocker](RB-blocker.md#step-u2-operator-exit-of-an-unheld-reservation)
+  step U2); a transfer's write leaves neither. Above `E + 2` the entry
   reports the target's later recovery, `restart` after a completed transfer, or `lineage` where the target's
   lineage arm held after its bump and its rerun took the arm again (the paragraph below condition 6).
   Read the shard row in `status.json` on later ticks for a new standby, and that standby's entry for the shard
@@ -644,6 +651,9 @@
   shard row reads `overdue` once its exposure is past `standby_target_us`, 600 s unless `{config}` sets it; that
   bound is no bound of the gate.
 - **Deviation:** the target refuses `Local::Ended`: see [a transfer to an ended target](#a-transfer-to-an-ended-target).
+  The target refuses `unheld` and parks: the outgoing host's registration ended ahead of the target's preempt, as
+  behind a boot of that host. No code ends the park; follow
+  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding).
   The target serves at `E + 1` without its own bump: the gate grades it `Takeover`; escalate.
   The target's entry at the record's tenure reads `entries.recovery.kind` `takeover`, at `E + 1` or above: the
   target holds the shard by a takeover, not by the transfer, and the gate grades it `Takeover` and keeps the action's
@@ -655,7 +665,7 @@
   `failover/rollout/grade.rs`): by the grade, a target that took the shard over there and reports no `entries.recovery.kind`, or
   that restarted after its takeover and reports `restart` or `lineage`, halts nothing on that reading alone. That restart reads `lineage` if it completed by
   preempting the former owner's recorded holder, or `restart` if it completed with the target's own pair holding
-  at Report #1. A takeover from the owner's restarted tenure writes `E + 2`; the target's next restart bump at
+  at Report #1 or through the unheld exit. A takeover from the owner's restarted tenure writes `E + 2`; the target's next restart bump at
   `E + 3` is too late for condition 6. A takeover from the admitted tenure writes `E + 1`; the next restart bump
   is at `E + 2`, where completed `lineage` can meet condition 6. A matching exit without `entries.withdrawal`
   `planned` does not give condition 2. If the action or its retry stays unverified past `{wave_progress_us}` from its admission, escalate as for the takeover without waiting for `progress-unverified`.
@@ -734,6 +744,9 @@
   shard's action, which needs every condition of step 4, before the next handoff from the host: the gate refuses
   that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier
   handoff's admission.
+  While the host drains, do not stop, start or reboot its instance: each shard it still owns is handed off from the
+  registration it holds, as step 3 states, and the instance's stop belongs to
+  [RB-host-replacement](RB-host-replacement.md) step 4, behind the release of every handoff from it.
 - **Expected invariant:** a draining host keeps the roles it holds, and a survey that reads it `draining` starts no
   standby enrollment on it: `Zone::choose` in `failover/zone_loop/plan.rs` takes an `active` host, or a `draining`
   one only to keep the standby role its record names (`DirectoryState::Draining`). Once the production gate opens,

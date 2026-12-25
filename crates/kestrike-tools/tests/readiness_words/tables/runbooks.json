@@ -723,7 +723,7 @@
   {"case": "a_committed_hold_store_page_carries_the_store_holds_limit_wherever_a_held_exit_reaches_it",
    "document": "crates/kestrike/src/failover/restart.rs",
    "region": [],
-   "in": [".map_err(|error| Check::Lineage(Lineage::Reread(error)))?"]},
+   "in": [".map_err(|error| step(Lineage::Reread(error)))?"]},
   {"case": "a_committed_hold_store_page_carries_the_store_holds_limit_wherever_a_held_exit_reaches_it",
    "document": "crates/kestrike/src/host/exit.rs",
    "region": [],

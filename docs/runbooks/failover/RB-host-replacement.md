@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -107,6 +107,11 @@
   condition of [RB-handoff](RB-handoff.md) step 4, before the next handoff from the host: the gate refuses that
   handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's
   admission (`Gate::check`).
+  Until each handoff's action is released, do not stop, start or reboot the old host's instance: the target of a
+  handoff parks where that boot ends the old host's registration ([RB-handoff](RB-handoff.md) step 3). An unplanned
+  boot of the old host while it still owns a shard is another case: the zone loop fences that host, and where the
+  fence and its mark stand the named standby takes the shard over and opens it by itself
+  ([RB-blocker](RB-blocker.md#step-u2-operator-exit-of-an-unheld-reservation) step U2).
 - **Expected invariant:** each moved shard keeps its volume and generation.
 - **Timeout:** as that runbook.
 - **Deviation:** a shard has no standby: it cannot be handed off until the loop's enrollment names one (behind
@@ -247,6 +252,10 @@
   ended entry or a mark of the owner. With no record naming the old host owner, and the owner's latest entry on each
   such volume record a live attach with no ended entry and no mark, set the old host `retired` as
   [editing the directory file](README.md#editing-the-directory-file) states.
+  An unplanned boot of the old host ahead of this step's stop takes no act here: where the host still owned a shard,
+  the takeover fence and its mark let the named standby take it over and serve
+  ([RB-blocker](RB-blocker.md#step-u2-operator-exit-of-an-unheld-reservation) step U2). Read the shard records again
+  before the stop.
 - **Expected invariant:** the old host reads `Lost`; no shard is left without an owner, and no later read of a shard
   record names the old host owner. Its processes stay stopped: started again while a shard record still names the
   host standby, their takeover on a nomination refuses `Unfenced` where the owner's latest entry on the active
