@@ -1073,10 +1073,10 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
         if from <= 7 {
             lines = filled_late(&lines, lone, [1_000, 3_000, 2_700]);
         }
-        if from <= 9 {
+        if from <= 10 {
             lines = retried(&lines, pair, [sent + 1, sent + 2, sent + 3], sent + 4);
         }
-        if from <= 10 {
+        if from <= 11 {
             lines = ended_ahead(&lines, trio, due + 100, due + 200);
         }
         if from <= 1 {
@@ -1084,6 +1084,9 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
             lines = closed(lines, &[("fills", 1)]);
         }
         if from <= 8 {
+            lines = started_later(&lines, load.start + 4, 11);
+        }
+        if from <= 9 {
             let crowding = load.start + 5;
             lines[crowding] = with(&base[crowding], 2, number(crowding, 2) + 10);
         }
@@ -1113,6 +1116,7 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
         row(fill, UNANSWERED),
         row(slow + 1, REVERSED),
         row(lone + 2, PASSED_OVER),
+        row(load.start + 5, BACKWARD),
         "the load phase holds 5 requests in flight, above the workload file's concurrency of 4"
             .to_owned(),
         row(pair + 1, LEFT_OUT),
