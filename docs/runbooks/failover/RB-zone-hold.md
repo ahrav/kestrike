@@ -182,6 +182,11 @@ hold.
   instead write the previous content with `zone_hold` `true` at a version above both and stop.
   A run that relies on an inherited hold records its rollback as its end in its Evidence under this step,
   naming the same execution as the claim.
+  Where a run stops while it still needs the hold, as a run of [RB-zone-return](RB-zone-return.md) that has
+  started a host in step 3 of that runbook needs it before step 5's Action there clears the hold or completes
+  the return, the opposite value `false` and the record of a rollback as the run's end do not apply, on a repeat
+  of this step that wrote no flag or at any other point: leave any claim standing, and record a stop, not a
+  rollback.
 - **Evidence:** both versions, and the three things the Action records. For each write through this step, including
   a rollback, keep the compared versions and what the comparison showed, without key material. Record the document
   showing the written `directory_version` and `holds.operator` if seen, and any refusal; mark an unproved outcome
