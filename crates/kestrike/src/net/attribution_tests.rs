@@ -609,8 +609,9 @@ fn removals(scene: &Scene<'_, '_>) -> (u64, u64) {
     carried
 }
 
-/// Uploads `object`, of two fragments, under key 5 from peer 1 at `at` and turns the scene until the owner has
-/// published it. The object lives 60 s of the storage clock.
+/// Uploads `object`, of two fragments, under key 5 from peer 1 at `at`, runs 40 turns and checks that the owner
+/// published it: a PUT RESULT stands among peer 1's PUT replies, which the check takes off the link as the scene's
+/// next BEGIN requires, and key 5 is visible. The object lives 60 s of the storage clock.
 fn published_put(scene: &mut Scene<'_, '_>, at: u64, object: &[u8]) {
     let serial = ready_upload_from(scene, 1, at, 5, object);
     send_all(scene, at, serial, object, 0..2);
@@ -630,8 +631,8 @@ fn published_put(scene: &mut Scene<'_, '_>, at: u64, object: &[u8]) {
 /// both objects through the owner's turns: the report reads two evictions, the count of objects and not of their
 /// units, and no expiry. With the pins returned a second PUT publishes an object that lives 60 s, the storage
 /// clock passes that deadline, and the storage's own maintenance call sweeps the object with no owner turn
-/// behind it: the report reads two evictions and one expiry, so the fill reads the totals at the report and not
-/// in the owner's turn.
+/// behind it: the report reads two evictions and one expiry, so the fill reads the total of expiries at the
+/// report and not in the owner's turn.
 #[test]
 fn the_owner_report_carries_the_storage_s_totals_of_evictions_and_expiries() {
     scene_over(fragmentable_storage(), OWNER, &PRINCIPALS, |mut scene| {
