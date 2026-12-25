@@ -95,7 +95,7 @@ pub(crate) fn stand_in_roots(state: &Path) -> Option<Roots> {
     (super::authority::tmpfs_or_ramfs(kind) && !named)
         .then(|| Roots::named(vec![state.parent().unwrap().join("run")]))
 }
-fn private(path: &Path, bytes: &[u8]) {
+pub(crate) fn private(path: &Path, bytes: &[u8]) {
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -6949,23 +6949,26 @@ fn the_public_reads_read_the_assignment_once_for_each_admitted_binding() {
 }
 
 /// The keyed read returns the bytes of `host.key` beside the assignment that verified under them, from one read
-/// of the `assignment` file and with no write step. Behind another key in `host.key` the stored assignment does
-/// not verify and the read returns no key; behind an assignment signed under that key, the pair is that key with
-/// that assignment. A read that verified under one key and returned another, or that returned a key beside an
-/// assignment it refused, fails here.
+/// of the `host.key` file and one of the `assignment` file, and with no write step. Behind another key in
+/// `host.key` the stored assignment does not verify and the read returns no key; behind an assignment signed
+/// under that key, the pair is that key with that assignment. A read that verified the assignment in one pass
+/// and took the key from a second read of its file, or that returned a key it had kept, fails here.
 #[test]
 fn the_keyed_read_returns_the_host_key_its_assignment_verified_under_from_one_read() {
-    use super::authority::ASSIGNMENT_READS;
+    use super::authority::{ASSIGNMENT_READS, KEY_READS};
     use crate::failover::assignment::AssignmentError;
     const OTHER_KEY: [u8; 32] = [0x24; 32];
     let setup = Setup::new();
     let before = (snapshot(&setup), entry_names(&setup));
-    let reads = ASSIGNMENT_READS.get();
+    let reads = (KEY_READS.get(), ASSIGNMENT_READS.get());
     let steps = reached(|| {
         assert_eq!(setup.lock.keyed_assignment(), Ok((HOST_KEY, assignment())));
     });
     assert!(steps.is_empty(), "{steps:?}");
-    assert_eq!(ASSIGNMENT_READS.get() - reads, 1);
+    assert_eq!(
+        (KEY_READS.get() - reads.0, ASSIGNMENT_READS.get() - reads.1),
+        (1, 1)
+    );
     assert_eq!((snapshot(&setup), entry_names(&setup)), before);
     fs::remove_file(setup.state.join("host.key")).unwrap();
     private(&setup.state.join("host.key"), &OTHER_KEY);
