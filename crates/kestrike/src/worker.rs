@@ -2195,7 +2195,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// empty scratch directory beside it, named for the case and this
     /// process and removed when the fixture drops. The executable's path
     /// locates the worker and its directory for the check alone; no
-    /// decision reads it.
+    /// decision reads it. This `Scratch` stays apart from the tools
+    /// crate's checked helper: that helper is test-build code of the
+    /// tools crate, and this crate has no dependency edge to it.
     struct Scratch {
         worker: std::path::PathBuf,
         dir: std::path::PathBuf,

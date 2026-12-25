@@ -18,7 +18,7 @@ use super::owner::{CellRig, Cut, Opened, Refused, Shape, Turn};
 use super::owner_tests::{Exchange, Scratch};
 use super::phases::{
     Bench, FLOOR, PHASES, Peer, Plan, Ran, Runner, Step, Stretch, WATCH, five_phases, gate_turn,
-    gated, packet_bytes, released,
+    gated, packet_bytes,
 };
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
@@ -31,6 +31,16 @@ use crate::storage::os::{LinuxPlatform, OsCode, Platform};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, Operation, ReadEvent, ServingAuthority, Storage};
+
+/// `released` maps successful waits to `Ok(())` so tests can compare outcomes while retaining each `Cut`.
+fn released(
+    step: &mut Step,
+    word: &str,
+    clock: (&mut dyn FnMut() -> Option<u64>, u64),
+    turn: &mut dyn FnMut(),
+) -> Result<(), Cut> {
+    super::phases::released(step, word, clock, turn).map(drop)
+}
 
 pub(crate) const TAPE: &str =
     include_str!("../../../../../../../kestrike-tools/tests/measure/tape.jsonl");
@@ -82,7 +92,7 @@ pub(crate) fn plan() -> Plan {
 
 fn run_with(plan: &Plan, tape: &str, scratch: &Scratch, step_us: u64) -> (Ran, Vec<u8>) {
     let tape = Tape::parse(tape).unwrap();
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, &plan.shape, &now);
     let cap = plan.shape.bytes as usize;
@@ -354,7 +364,7 @@ fn strained<const POLLS: usize>(
         exchange,
     } = faults;
     let tape = Tape::parse(tape).unwrap();
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::<POLLS>::patient(&arena, &plan.shape, &now);
     (rig.sim.stop_refused_at, rig.refused_attach) = (refused_stop, refused_attach);
@@ -763,7 +773,7 @@ fn a_restart_of_single_extent_objects_opens_warm_and_recovers_its_hits() {
 }
 
 /// On the simulated disk, poll `WARM_TURNS` completes the warm load of `WARM_TAPE`'s checkpoint.
-const WARM_TURNS: usize = 12;
+const WARM_TURNS: usize = 11;
 
 /// When the rig's patience is one poll short of the warm load but the restart span covers it, the restart opens warm on a single attach and hits a loaded key before the span ends.
 #[test]
@@ -1650,7 +1660,7 @@ fn a_tape_short_of_the_plan_is_refused_ahead_of_the_first_zero() {
         };
         let scratch = Scratch::new();
         state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
-        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, plan.shape.bytes);
         rig.media.borrow_mut().fill(MARKER);
         let now = Cell::new(FIRST_US);
@@ -1670,7 +1680,7 @@ fn a_tape_short_of_the_plan_is_refused_ahead_of_the_first_zero() {
 fn a_failed_clock_or_refused_store_between_phases_cuts_with_every_begun_phase_closed() {
     let (plan, scratch) = (plan(), Scratch::new());
     let tape = Tape::parse(TAPE).unwrap();
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || None);
     assert_eq!(cut_of(&ran), Some("clock"));
@@ -3980,12 +3990,14 @@ fn the_ready_capture_and_the_starter_s_line_read_stop_at_their_byte_and_time_bou
 pub(crate) enum Release {
     Now,
     Stepped,
+    /// `starter` snapshots `readings` after `act` returns and releases the word when it observes a change in that clock-reading count.
+    Read,
     Closed,
 }
 
 fn starter(
     (mut release, word): (PipeWriter, PipeReader),
-    steps: &AtomicUsize,
+    (steps, readings): (&AtomicUsize, &AtomicUsize),
     act: impl Fn(&str) -> Release,
 ) -> Vec<String> {
     let (mut word, mut heard) = (word, Vec::new());
@@ -3998,15 +4010,23 @@ fn starter(
         }
         heard.push(line.clone());
         let act = act(line.trim_end());
-        let (before, until) = (steps.load(Relaxed), Instant::now() + WALL);
-        while matches!(act, Release::Stepped) && steps.load(Relaxed) == before {
+        let before = (steps.load(Relaxed), readings.load(Relaxed));
+        let until = Instant::now() + WALL;
+        let held = || match act {
+            Release::Stepped => steps.load(Relaxed) == before.0,
+            Release::Read => readings.load(Relaxed) == before.1,
+            Release::Now | Release::Closed => false,
+        };
+        while held() {
             if Instant::now() > until {
                 return heard;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
         match act {
-            Release::Now | Release::Stepped => release.write_all(line.as_bytes()).unwrap(),
+            Release::Now | Release::Stepped | Release::Read => {
+                release.write_all(line.as_bytes()).unwrap();
+            }
             Release::Closed => break,
         }
     }
@@ -4027,19 +4047,26 @@ type Stepped = Vec<(u64, usize)>;
 
 fn gated_run(plan: &Plan, act: impl Fn(&str) -> Release + Send) -> (Ran, Stepped, Vec<String>) {
     let (scratch, tape) = (Scratch::new(), Tape::parse(TAPE).unwrap());
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, &plan.shape, &now);
     let steps = rig.steps.clone();
+    let readings = AtomicUsize::new(0);
     let (ends, mut step) = gate();
     std::thread::scope(|scope| {
-        let heard = scope.spawn(|| starter(ends, &steps, act));
+        let heard = scope.spawn(|| starter(ends, (&steps, &readings), act));
+        let mut clock = walled(&now);
+        let counted = || {
+            let read = clock();
+            readings.fetch_add(1, Relaxed);
+            read
+        };
         let ran = gated(
             &mut rig,
             scratch.path(),
             plan,
             &tape,
-            walled(&now),
+            counted,
             Some(&mut step),
         );
         drop(step);
@@ -4059,7 +4086,7 @@ fn released_over(
     lends_from_us: Option<u64>,
 ) -> (Ran, String) {
     let (scratch, tape) = (Scratch::new(), Tape::parse(tape).unwrap());
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, &plan.shape, &now);
     rig.exchange = lends_from_us.map(|from_us| (from_us, Exchange::lending(HELD_TURNS)));
@@ -4128,6 +4155,37 @@ fn a_gated_run_released_ahead_makes_two_readings_a_wait_ahead_of_each_phase_s_fi
     }
 }
 
+/// The saturation-to-restart interval includes both the clean stop and any restart gate wait.
+fn stop_us(ran: &Ran) -> u64 {
+    let (_, _, phases) = form(ran.samples.text());
+    let phase = |name: &str| phases.iter().find(|phase| phase.name == name).unwrap();
+    let (saturation, restart) = (phase("saturation"), phase("restart"));
+    let between = restart.begin_us - saturation.end_us.unwrap();
+    between - ran.restart_wait_us.unwrap_or(0)
+}
+
+#[test]
+fn a_gated_run_records_the_restart_gate_s_wait_apart_from_the_clean_stop() {
+    let plan = plan();
+    let (ungated, _) = run_with(&plan, TAPE, &Scratch::new(), STEP_US);
+    assert_eq!((&ungated.cut, ungated.restart_wait_us), (&None, None));
+    let lines = PHASES.map(|word| format!("{word}\n")).concat();
+    let ahead = released_ahead(&plan, &lines);
+    let two = Some(2 * STEP_US);
+    assert_eq!((&ahead.cut, ahead.restart_wait_us), (&None, two));
+    let hold = |word: &str| match word {
+        "restart" => Release::Read,
+        _ => Release::Now,
+    };
+    let (held, _, heard) = gated_run(&plan, hold);
+    assert_eq!(held.cut, None);
+    assert_eq!(heard, PHASES.map(|word| format!("{word}\n")));
+    let waited = held.restart_wait_us.unwrap();
+    assert!(waited > 2 * STEP_US, "{waited}");
+    let stop = stop_us(&ungated);
+    assert_eq!((stop_us(&ahead), stop_us(&held)), (stop, stop));
+}
+
 #[test]
 fn a_gated_run_never_released_at_steady_is_cut_with_limit_inside_the_wait_and_stops_its_tenure() {
     let (ungated, _) = run_with(&plan(), TAPE, &Scratch::new(), STEP_US);
@@ -4177,7 +4235,7 @@ fn a_gated_run_whose_go_closes_at_saturation_is_cut_with_step_and_stops_its_tenu
 #[test]
 fn an_ungated_run_steps_its_rig_at_no_reading_between_a_phase_s_end_and_the_next_phase_s_begin() {
     let (plan, scratch, tape) = (plan(), Scratch::new(), Tape::parse(TAPE).unwrap());
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, &plan.shape, &now);
     let ran = gated(&mut rig, scratch.path(), &plan, &tape, walled(&now), None);
@@ -4196,17 +4254,19 @@ fn an_ungated_run_steps_its_rig_at_no_reading_between_a_phase_s_end_and_the_next
     assert!(rig.stepped.iter().any(within));
 }
 
+/// Each build form pins a separate SHA-256 digest for its ungated run's samples.
 #[test]
-fn an_ungated_run_on_the_stepped_clock_writes_one_fixed_samples_file() {
+fn an_ungated_run_writes_the_bytes_its_build_form_seals() {
     let (ran, _) = ran(&plan(), &Scratch::new());
     let digest = super::tools::sha256_of(ran.samples.text().as_bytes());
-    assert_eq!(
-        digest,
-        "93bc8f157f70b574303bfaa2de082d106ef96be1a6d24b3622cbfe66dceebe90"
-    );
+    let sealed = Cell::new("77426a90c28b93799ad031eb43aedfdd2bd0b601d92db7bc00b67311c64a5f6f");
+    super::binding::head_form! {
+        sealed.set("17e2c454f22ebcdea9fced962c8a586a6484c5b1ce0fdf5c59ebced83e8da18f");
+    }
+    assert_eq!(digest, sealed.get());
 }
 
-/// `UNGATED_AHEAD` pairs the line count through the restart's opening line with the SHA-256 of those newline-terminated samples.
+/// `UNGATED_AHEAD` pairs the line count through the restart's opening line with the start form's SHA-256 of those newline-terminated samples.
 const UNGATED_AHEAD: (usize, &str) = (
     82,
     "3278492e6c04f59615158710d7c0315c447cf9b692847d1b2fc4f11ab205c45e",
@@ -4240,7 +4300,7 @@ fill 6 1048576 acked
 fill 7 1048576 acked
 {"phase":"refill","end_us":N}"#;
 
-/// The test masks phase timestamps after the restart's opening line and checks each restart sample's intended time relative to `command_us`.
+/// The test masks phase timestamps after the restart's opening line and checks each restart sample's intended time relative to `command_us`. Each build form pins a separate SHA-256 digest for the lines through the restart's opening line.
 #[test]
 fn an_ungated_run_keeps_its_rows_and_the_restart_s_intended_instants() {
     let (ran, _) = ran(&plan(), &Scratch::new());
@@ -4248,7 +4308,11 @@ fn an_ungated_run_keeps_its_rows_and_the_restart_s_intended_instants() {
     let feeds = text.match_indices('\n').map(|(at, _)| at + 1);
     let (ahead, behind) = text.split_at(feeds.take(UNGATED_AHEAD.0).last().unwrap());
     assert_eq!(ahead.matches('\n').count(), UNGATED_AHEAD.0);
-    assert_eq!(super::tools::sha256_of(ahead.as_bytes()), UNGATED_AHEAD.1);
+    let sealed = Cell::new(UNGATED_AHEAD.1);
+    super::binding::head_form! {
+        sealed.set("9fd01b22cc77b6a23ffe690f081f5787eb2f662f75579d4292b1fcb820aa1ed8");
+    }
+    assert_eq!(super::tools::sha256_of(ahead.as_bytes()), sealed.get());
     let opening: Value = serde_json::from_str(ahead.lines().last().unwrap()).unwrap();
     assert_eq!(opening["phase"], "restart");
     let command_us = opening["command_us"].as_u64().unwrap();

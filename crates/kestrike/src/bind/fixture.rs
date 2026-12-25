@@ -18,7 +18,7 @@ use std::io;
 #[cfg(test)]
 use std::net::Ipv4Addr;
 #[cfg(test)]
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 #[cfg(test)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(test)]
@@ -153,7 +153,11 @@ pub(super) struct Fixture {
     live: Option<Live>,
 }
 
-/// Fixtures and lock-holding tests alive now. A child process shares the
+/// Fixtures alive now, and tests that hold a descriptor whose copy in a
+/// child would change what they observe: a lock's file, a listening socket,
+/// a stream's end. Only a start behind this count's guard, which
+/// [`spawn_quiet`] gives, waits for them; a child started any other way
+/// does not. A child process shares the
 /// parent's open file descriptions until it executes, so a lock file a test
 /// opened stays locked by that child and the test's next lock of the file
 /// would refuse; a test spawns a child only through [`spawn_quiet`], which
@@ -197,15 +201,14 @@ pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
     assert_eq!(shared(), before, "the caller's working directory");
 }
 
-/// A fixture's or a lock-holding test's membership in [`LIVE`]. [`Live::enter`] is its one constructor, so each
-/// value's drop ends a membership that `enter` began.
+/// The membership in [`LIVE`] of a fixture, or of a test that holds a lock's file, a listening socket or a stream's
+/// end. [`Live::enter`] is its one constructor, so each value's drop ends a membership that `enter` began.
 #[must_use = "the membership ends when the value drops"]
 #[cfg(test)]
 pub(crate) struct Live(());
 
 #[cfg(test)]
 impl Live {
-    #[cfg(test)]
     pub(crate) fn enter() -> Self {
         observed(Edge::Start);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
@@ -215,7 +218,6 @@ impl Live {
 
 #[cfg(test)]
 impl Drop for Live {
-    #[cfg(test)]
     fn drop(&mut self) {
         observed(Edge::End);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
@@ -362,6 +364,59 @@ pub(crate) fn status_quiet(command: &mut Command) -> io::Result<ExitStatus> {
     child?.wait()
 }
 
+/// The bind module's copy of the stand-in writer of the measurement cell's binding cases, for the case
+/// that forks a copy of the process beside the writer. The function's text is that of
+/// `storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs`, whose comment states what the
+/// call does, what the caller owes and when it panics. Two copies stand because the cell's directory
+/// also builds in a second tree, whose bind module holds no stand-in writer, and because the tree's
+/// source scans refuse a file that two modules take in.
+/// `the_fixture_module_s_stand_in_writer_has_the_text_of_the_cell_s` holds the two texts equal.
+#[cfg(test)]
+pub(super) fn written_by_a_child(
+    path: &std::path::Path,
+    text: &str,
+    run: impl FnOnce(&mut std::process::Command) -> std::io::Result<std::process::Output>,
+) {
+    let staged = path.with_added_extension("staged");
+    let mut writer = std::process::Command::new("/bin/sh");
+    writer
+        .args(["-c", r#"set -C; printf %s "$1" > "$2""#, "sh", text])
+        .arg(&staged)
+        .env_clear();
+    let ended = run(&mut writer)
+        .unwrap_or_else(|error| panic!("the writer of {}: {error}", path.display()));
+    assert!(
+        ended.status.success(),
+        "the writer of {} ended with {}: {}",
+        path.display(),
+        ended.status,
+        String::from_utf8_lossy(&ended.stderr)
+    );
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&staged, mode).unwrap();
+    std::fs::rename(&staged, path).unwrap();
+}
+
+/// Writes `text` to `path` as a file of mode 0755 through [`written_by_a_child`], whose child
+/// [`output_quiet`] starts. `beside` runs ahead of that start, so what it leaves lives beside the
+/// child from the child's start to its end.
+///
+/// `output_quiet` takes the spawn guard itself. The caller therefore holds no guard of
+/// [`spawn_quiet`], which its thread would take a second time without return, and neither the caller
+/// nor what `beside` leaves holds a membership of [`LIVE`], which the start would wait out to its
+/// bound and then panic.
+///
+/// # Panics
+///
+/// As [`written_by_a_child`] does.
+#[cfg(test)]
+pub(super) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
+    written_by_a_child(path, text, |writer| {
+        beside();
+        output_quiet(writer)
+    });
+}
+
 /// `KESTRIKE_REPLAY_TOOLS` selects the tools binary for replay. When unset, the command uses
 /// `scripts/tool.sh`.
 #[cfg(test)]
@@ -408,13 +463,12 @@ pub(crate) fn replay_tool(tool: &str, args: &[&str], output: &Path) -> Command {
     command
 }
 
-/// Owns the private trace directory from creation through the replay.
+/// `ReplayScratch` owns a private scratch directory and removes it on drop.
 #[cfg(test)]
 pub(crate) struct ReplayScratch(PathBuf);
 
 #[cfg(test)]
 impl ReplayScratch {
-    #[cfg(test)]
     pub(crate) fn create(base: &Path, name: &str) -> Self {
         Self(crate::scratch::own_dir(
             base,
@@ -423,12 +477,10 @@ impl ReplayScratch {
         ))
     }
 
-    #[cfg(test)]
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 
-    #[cfg(test)]
     pub(crate) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
         let scratch = Self::create(&temp_base(), name);
         let status = status_quiet(&mut replay_tool(tool, args, scratch.path())).unwrap();
@@ -436,7 +488,6 @@ impl ReplayScratch {
         scratch
     }
 
-    #[cfg(test)]
     pub(crate) fn trace(&self, name: &str) -> String {
         fs::read_to_string(self.path().join(format!("{name}.itf.json"))).unwrap()
     }
@@ -449,10 +500,57 @@ impl Drop for ReplayScratch {
     }
 }
 
-/// `temp_base` supplies the root for test scratch trees.
+/// `with_non_utf8_base` gives `run` a private base containing a non-UTF-8 component and removes it on return or unwind.
+#[cfg(test)]
+pub(crate) fn with_non_utf8_base(run: impl FnOnce(&Path)) {
+    use std::ffi::OsStr;
+    use std::os::unix::fs::DirBuilderExt;
+
+    let root = ReplayScratch::create(&temp_base(), "bind-paths");
+    let base = root.path().join(OsStr::from_bytes(b"base-\xff"));
+    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    run(&base);
+    fs::remove_dir_all(root.path()).unwrap();
+}
+
+/// `temp_base` uses [`disk_base`] because the state-directory checks reject tmpfs and ramfs.
 #[cfg(test)]
 pub(crate) fn temp_base() -> PathBuf {
-    crate::scratch::temp_base(euid())
+    disk_base(crate::scratch::temp_base(euid()))
+}
+
+/// When the filesystem check identifies `base` as tmpfs or ramfs, `disk_base` tries
+/// `$HOME/.tmp/kestrike-disk-scratch` and panics if that path cannot serve as a disk scratch base. Otherwise,
+/// `disk_base` returns `base`.
+///
+/// # Panics
+///
+/// When `base` requires a fallback, `disk_base` panics if `HOME` is unset or relative, `prepare_state_dir` fails,
+/// or the filesystem check identifies the fallback as tmpfs or ramfs.
+#[cfg(test)]
+pub(crate) fn disk_base(base: PathBuf) -> PathBuf {
+    use std::os::fd::AsFd;
+    let volatile = |base: &Path| {
+        let kind = File::open(base).and_then(|held| super::local_fs::type_of(held.as_fd()));
+        kind.is_ok_and(super::authority::tmpfs_or_ramfs)
+    };
+    if !volatile(&base) {
+        return base;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let fallback = home
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".tmp/kestrike-disk-scratch"));
+    let made = (fallback.clone()).filter(|fallback| {
+        super::prepare_state_dir(fallback, euid()).is_ok() && !volatile(fallback)
+    });
+    made.unwrap_or_else(|| {
+        panic!(
+            "the state-directory cases need a scratch base on a file system other than tmpfs and ramfs: {} and \
+             {fallback:?} meet none",
+            base.display()
+        )
+    })
 }
 
 #[cfg(test)]
@@ -541,14 +639,12 @@ impl Fixture {
     /// An instance with the volume's controller `nvme1` at [`BDF`] on `nvme`,
     /// one namespace of `sector`-byte sectors, beside the boot volume `nvme0`,
     /// `vfio-pci` loaded and VFIO in no-IOMMU mode.
-    #[cfg(test)]
     pub(super) fn new(sector: u32) -> Self {
         Self::under(&temp_base(), sector)
     }
 
     /// [`new`](Self::new) with the fixture's tree under `base`, for a test
     /// whose premise depends on the filesystem that holds the tree.
-    #[cfg(test)]
     pub(super) fn under(base: &Path, sector: u32) -> Self {
         let root = crate::scratch::own_dir(base, "bind-fixture", 0o700);
         let host = host_at(&root);
@@ -628,7 +724,6 @@ impl Fixture {
     }
 
     /// Adds `line` to the neighbor entries of `netdev`, as `ip neigh` prints them.
-    #[cfg(test)]
     pub(super) fn neighbor(&self, netdev: &str, line: &str) {
         let path = self.root.join("neigh").join(netdev);
         let table = fs::read_to_string(&path).unwrap_or_default();
@@ -639,7 +734,6 @@ impl Fixture {
     /// A network device `name` of function `bdf` on `ena` with an ENA PCI
     /// ID, MAC `mac` and interface flags `flags`. Its interface index is the
     /// function's PCI device number, so `0000:00:06.0` is `if6`.
-    #[cfg(test)]
     pub(super) fn netdev(&self, name: &str, bdf: &str, mac: &str, flags: u32) {
         let slot = bdf
             .rsplit(':')
@@ -673,7 +767,6 @@ impl Fixture {
     }
 
     /// Adds `name` to `proc/net/dev`, the kernel's listing of devices by their current names.
-    #[cfg(test)]
     pub(super) fn live_netdev(&self, name: &str) {
         let path = self.host.proc.join("thread-self/net/dev");
         let listing = fs::read_to_string(&path).unwrap_or_else(|_| NET_DEV_HEADER.to_owned());
@@ -681,7 +774,6 @@ impl Fixture {
     }
 
     /// The manifest approving the kernel and module of the fixture host `host`.
-    #[cfg(test)]
     pub(super) fn manifest_of(host: &Host) -> WcManifest {
         let digest = |relative: &str| sha256(&fs::read(host.root.join(relative)).unwrap());
         WcManifest {
@@ -698,7 +790,6 @@ impl Fixture {
     }
 
     /// Places `bdf` alone in IOMMU group [`group_of`]`(bdf)`, linked as sysfs links it.
-    #[cfg(test)]
     pub(super) fn group(&self, bdf: &str) {
         let group = self
             .host
@@ -709,7 +800,6 @@ impl Fixture {
         symlink(&group, self.host.pci(bdf).join("iommu_group")).unwrap();
     }
 
-    #[cfg(test)]
     pub(super) fn file(&self, relative: &str, text: &str) {
         let path = self.root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -719,7 +809,6 @@ impl Fixture {
     /// `mounts` accepts the same table format as [`mountinfo`] and writes
     /// the records to the fixture's `proc/thread-self/mountinfo` with `/` as each
     /// mount root.
-    #[cfg(test)]
     pub(super) fn mounts(&self, table: &str) {
         self.rooted_mounts(&[(table, "/")]);
     }
@@ -727,7 +816,6 @@ impl Fixture {
     /// `rooted_mounts` writes the fixture's `proc/thread-self/mountinfo` from
     /// `parts` in their order, each table's lines as records whose root is
     /// the part's root.
-    #[cfg(test)]
     pub(super) fn rooted_mounts(&self, parts: &[(&str, &str)]) {
         let mut records = String::new();
         for &(table, root) in parts {
@@ -736,7 +824,6 @@ impl Fixture {
         self.table(&records);
     }
 
-    #[cfg(test)]
     pub(super) fn root_mount(&self, id: Option<u64>) {
         let path = self.host.proc.join(super::identity::PLANTED_ROOT);
         match id {
@@ -749,7 +836,6 @@ impl Fixture {
     /// Each `.mount-id` models the configfs mount visible to path lookup: a
     /// configfs record shadows its configfs ancestors at the same mount
     /// point; among the rest, the last record is the visible one.
-    #[cfg(test)]
     pub(super) fn table(&self, records: &str) {
         use super::identity::{beneath_root, unescaped};
         self.file("proc/thread-self/mountinfo", records);
@@ -790,7 +876,6 @@ impl Fixture {
     /// `backing`: its `backing_file` names `backing`, and its node is a hard
     /// link of that file, which stands in for the kernel's record of the
     /// backing file.
-    #[cfg(test)]
     pub(super) fn loop_device(&self, name: &str, backing: &str) {
         self.file(
             &format!("sys/block/{name}/loop/backing_file"),
@@ -804,7 +889,6 @@ impl Fixture {
     }
 
     /// An NVMe controller with its node, one namespace `<name>n1` and its PCI device on `nvme`.
-    #[cfg(test)]
     pub(super) fn controller(&self, name: &str, bdf: &str, serial: &str, sector: u32) {
         let pci = self.host.pci(bdf);
         self.file(&format!("sys/bus/pci/devices/{bdf}/vendor"), "0x1d0f\n");
@@ -854,7 +938,6 @@ impl Fixture {
     /// Plants the filesystem device of regular file `node` as the sysfs
     /// device number of block device `name`, the identity the fixture host's
     /// claim compares a regular-file node against.
-    #[cfg(test)]
     fn number(&self, name: &str, node: &Path) {
         let device = fs::metadata(node).unwrap().dev();
         self.file(
@@ -863,7 +946,6 @@ impl Fixture {
         );
     }
 
-    #[cfg(test)]
     pub(super) fn partition(&self, namespace: &str, partition: &str) {
         fs::create_dir_all(
             self.host
@@ -880,14 +962,12 @@ impl Fixture {
     /// A VFIO group file the kernel refuses to open, as it does while a
     /// process holds the group or one of its devices; a directory stands in,
     /// which [`FakeKernel::open_group`] refuses with `EBUSY`.
-    #[cfg(test)]
     pub(super) fn hold(&self, group_file: &Path) {
         let _ = fs::remove_file(group_file);
         fs::create_dir_all(group_file).unwrap();
     }
 
     /// Ends [`hold`](Self::hold): the group file is the group's character device again.
-    #[cfg(test)]
     pub(super) fn unhold(&self, group_file: &Path) {
         fs::remove_dir(group_file).unwrap();
         symlink(GROUP_NODE, group_file).unwrap();
@@ -896,7 +976,6 @@ impl Fixture {
     /// A process `pid` whose leader shows a start tick, so a listing of the
     /// process table can tell it from another process under its ID. A
     /// leader with no start recorded yet gets start tick 0.
-    #[cfg(test)]
     pub(super) fn process(&self, pid: u32) {
         if fs::symlink_metadata(self.root.join(format!("proc/{pid}/task/{pid}/stat"))).is_err() {
             self.thread_started(pid, pid, 0);
@@ -904,7 +983,6 @@ impl Fixture {
     }
 
     /// A process `pid` holding a descriptor open on `target`.
-    #[cfg(test)]
     pub(super) fn open(&self, pid: u32, target: &Path) {
         self.process(pid);
         Self::hold_in(&self.root.join(format!("proc/{pid}/fd")), target);
@@ -914,7 +992,6 @@ impl Fixture {
     /// its own table, as after `unshare(CLONE_FILES)`. The process's `task`
     /// directory lists its leader too, as procfs does. A thread with no start
     /// recorded yet gets start tick 0.
-    #[cfg(test)]
     pub(super) fn open_on_thread(&self, pid: u32, tid: u32, target: &Path) {
         self.process(pid);
         fs::create_dir_all(self.root.join(format!("proc/{pid}/task/{pid}/fd"))).unwrap();
@@ -926,7 +1003,6 @@ impl Fixture {
 
     /// Records that thread `tid` of process `pid` started `ticks` clock ticks
     /// after boot, in the thread's procfs `stat` entry.
-    #[cfg(test)]
     pub(super) fn thread_started(&self, pid: u32, tid: u32, ticks: u64) {
         let fields = " 0".repeat(18);
         self.file(
@@ -936,7 +1012,6 @@ impl Fixture {
     }
 
     /// Adds a descriptor open on `target`, created empty when absent, to the table at `fd`.
-    #[cfg(test)]
     fn hold_in(fd: &Path, target: &Path) {
         if fs::symlink_metadata(target).is_err() {
             fs::create_dir_all(target.parent().unwrap()).unwrap();
@@ -950,23 +1025,19 @@ impl Fixture {
     /// Leaves [`LIVE`], so a test that holds this fixture can spawn a child
     /// process: the fixture holds files alone, and the test opens no lock
     /// while it spawns.
-    #[cfg(test)]
     pub(super) fn unlisted(mut self) -> Self {
         self.live = None;
         self
     }
 
-    #[cfg(test)]
     pub(super) fn state_dir(&self) -> PathBuf {
         self.root.join("run")
     }
 
-    #[cfg(test)]
     pub(super) fn device_locks(&self) -> PathBuf {
         self.host.under_root(Path::new(DEVICE_LOCKS))
     }
 
-    #[cfg(test)]
     pub(super) fn lock_device(&self, bdf: &str) -> DeviceLock {
         DeviceLock::acquire(&self.device_locks(), bdf).unwrap()
     }
@@ -1004,7 +1075,6 @@ impl StandInOverflow {
     /// # Panics
     ///
     /// When another guard of the calling thread lives.
-    #[cfg(test)]
     pub(crate) fn reading(path: &Path) -> Self {
         super::lock::STAND_IN_OVERFLOW.with_borrow_mut(|standing| {
             assert!(
@@ -1025,7 +1095,6 @@ impl StandInOverflow {
     /// # Panics
     ///
     /// When another guard of the calling thread lives, or when the file's creation or write fails.
-    #[cfg(test)]
     pub(crate) fn holding(dir: &Path, text: &str) -> Self {
         use std::io::Write;
         let path = dir.join("overflowuid");
@@ -1044,7 +1113,6 @@ impl StandInOverflow {
 
 #[cfg(test)]
 impl Drop for StandInOverflow {
-    #[cfg(test)]
     fn drop(&mut self) {
         drop(super::lock::STAND_IN_OVERFLOW.try_with(|standing| standing.replace(None)));
         if let Some(made) = &self.made {
@@ -1058,7 +1126,6 @@ impl Drop for StandInOverflow {
 
 #[cfg(test)]
 impl Drop for Fixture {
-    #[cfg(test)]
     fn drop(&mut self) {
         use std::io::Write;
         if std::thread::panicking()
@@ -1144,13 +1211,42 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
     fixture.file(&format!("proc/{task}/fdinfo/{fd}"), info);
 }
 
+/// `data_opened` returns `true` if an inotify watch on `path` receives `IN_OPEN` while `act` runs. The kernel
+/// queues `IN_OPEN` for data opens of the watched inode, for reading or writing; an `O_PATH` pin only takes a
+/// reference to the inode.
+///
+/// # Panics
+///
+/// `data_opened` panics if `path` contains a NUL byte, inotify initialization or watch registration fails, or a
+/// read returns an error other than `WouldBlock`.
+#[cfg(test)]
+pub(crate) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    // SAFETY: `inotify_init1` takes flags alone.
+    let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(watch >= 0, "{}", io::Error::last_os_error());
+    // SAFETY: a nonnegative result is a descriptor this call now owns.
+    let watch = unsafe { OwnedFd::from_raw_fd(watch) };
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated string that outlives the call, and `watch` is an open inotify descriptor.
+    let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+    assert!(added >= 0, "{}", io::Error::last_os_error());
+    act();
+    let mut buffer = [0u8; 4096];
+    match io::Read::read(&mut File::from(watch), &mut buffer) {
+        Ok(read) => read > 0,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
+        Err(error) => panic!("the watch's read: {error}"),
+    }
+}
+
 /// Replaces the file at `path` with a FIFO. A read of the path then waits
 /// until a test's writer opens the FIFO, so the writer changes the fixture
 /// at that read. A ring reading opens no FIFO as a record, so where the
 /// path is a ring's `fdinfo` the reading takes what the writer wrote
 /// through [`piped_record`].
 #[cfg(test)]
-pub(super) fn make_fifo(path: &Path) {
+pub(crate) fn make_fifo(path: &Path) {
     let _ = fs::remove_file(path);
     let name = CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: `name` is a NUL-terminated string that outlives the call.
@@ -1169,6 +1265,48 @@ pub(super) fn release(fifo: &Path) -> Option<File> {
         .custom_flags(libc::O_NONBLOCK)
         .open(fifo)
         .ok()
+}
+
+/// The lock requests of this process that `/proc/locks` lists on the
+/// entries of the directory `locks`: for each, the entry's name and whether
+/// the request waits.
+/// `/proc/locks` lists a waiting request behind `->`, and each request with
+/// its process ID as the fourth word from the line's end and its file's
+/// inode number as the last part of the third. A request counts where its
+/// process ID is this process's, as procfs numbers it in `/proc/self`, and
+/// its inode is an entry's. The device number is not compared: a file
+/// system can list its locks under another device number than its files
+/// read. So a request of this process on a file of another file system
+/// that holds an entry's inode number still counts. The kernel
+/// hands the list out in parts and holds no lock between two of them, so
+/// a read made while other locks of the host come and go can leave a
+/// request out: a caller that waits for a request reads again, and none
+/// takes one read for every lock that stands.
+///
+/// # Panics
+///
+/// Where `/proc/locks` or the link `/proc/self` cannot be read.
+#[cfg(test)]
+pub(super) fn lock_requests(locks: &Path) -> Vec<(String, bool)> {
+    let entries: Vec<(u64, String)> = (fs::read_dir(locks).into_iter().flatten())
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            Some((
+                entry.metadata().ok()?.ino(),
+                entry.file_name().into_string().ok()?,
+            ))
+        })
+        .collect();
+    let own = fs::read_link("/proc/self").expect("premise: procfs names this process");
+    let listed = fs::read_to_string("/proc/locks").expect("premise: procfs lists the locks");
+    let requests = listed.lines().filter_map(|line| {
+        let mut words = line.split_whitespace().rev();
+        let inode: u64 = words.nth(2)?.rsplit(':').next()?.parse().ok()?;
+        let process = words.next()?;
+        let (_, name) = entries.iter().find(|(entry, _)| *entry == inode)?;
+        (Path::new(process) == own).then(|| (name.clone(), line.contains("->")))
+    });
+    requests.collect()
 }
 
 /// What a ring reading opens for the record at `record` where a FIFO stands
@@ -1328,6 +1466,9 @@ pub(super) struct FakeKernel {
     /// An action run once, when the command line next runs and before its
     /// answer, modelling a change another actor makes while the command runs.
     pub(super) during_run: RefCell<Option<(String, Action)>>,
+    /// Each run that was started holding an open file
+    /// ([`Kernel::run_holding`]): its input, and the inode of that file.
+    pub(super) holding: RefCell<Vec<(String, u64)>>,
     /// An action run once, before the next write whose path or
     /// `<path>=<value>` ends with the pattern takes effect.
     pub(super) before_write: RefCell<Option<(&'static str, Action)>>,
@@ -1352,7 +1493,6 @@ pub(super) struct Journal {
 
 #[cfg(test)]
 impl Journal {
-    #[cfg(test)]
     fn append(&mut self, entry: &str) {
         use std::io::Write;
         self.log.write_all(format!("{entry}\n").as_bytes()).unwrap();
@@ -1393,7 +1533,6 @@ impl FakeKernel {
             .collect()
     }
 
-    #[cfg(test)]
     pub(super) fn new(host: &Host) -> Self {
         let outputs = HashMap::from([
             (
@@ -1468,6 +1607,7 @@ impl FakeKernel {
             guarded_unbinds: RefCell::new(Vec::new()),
             after_write: RefCell::new(None),
             during_run: RefCell::new(None),
+            holding: RefCell::new(Vec::new()),
             before_write: RefCell::new(None),
             journal: RefCell::new(None),
             disk: Disks::new(host),
@@ -1711,9 +1851,23 @@ impl Kernel for FakeKernel {
         self.run(program, args, input)
     }
 
+    /// The fake starts no process: it notes the run's input with the inode
+    /// of the file the run was handed, and runs the program as
+    /// [`run`](Kernel::run) does.
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        held: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        let inode = File::from(held.try_clone_to_owned()?).metadata()?.ino();
+        self.holding.borrow_mut().push((input.to_owned(), inode));
+        self.run(program, args, input)
+    }
+
     /// `-batch -` runs each input line as its own command line, after the
     /// other options, and stops at the first that fails.
-    #[cfg(test)]
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         let (options, commands): (&[&str], Vec<&str>) = match args {
             [options @ .., "-batch", "-"] => (options, input.lines().collect()),
@@ -1770,7 +1924,6 @@ impl Kernel for FakeKernel {
         Ok(stdout)
     }
 
-    #[cfg(test)]
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
         let file = path.file_name().unwrap().to_str().unwrap();
         // A `driver_override` path names its device in its parent directory;
@@ -1797,7 +1950,6 @@ impl Kernel for FakeKernel {
 #[cfg(test)]
 impl FakeKernel {
     /// The kernel's handling of one driver write.
-    #[cfg(test)]
     fn apply(&self, path: &Path, value: &str) -> io::Result<()> {
         let relative = path
             .strip_prefix(&self.host.sys)
@@ -1949,7 +2101,6 @@ pub(super) struct FakeMetadata(pub(super) Mutex<HashMap<String, String>>);
 
 #[cfg(test)]
 impl FakeMetadata {
-    #[cfg(test)]
     pub(super) fn new() -> Self {
         let base = "network/interfaces/macs/";
         let mut paths =
@@ -2080,6 +2231,20 @@ pub(super) fn listened<T: Send>(
     body: impl FnOnce() -> T + Send,
     mut judge: impl FnMut(&libc::seccomp_data) -> Option<libc::c_int>,
 ) -> T {
+    answered(filter, body, |call| judge(call).map(Err))
+}
+
+/// `answered` runs `body` under `filter` as [`listened`] does.
+/// `Some(Ok(result))` emulates a return value of `result`. `Some(Err(0))`
+/// emulates success with return value 0; `Some(Err(errno))` with positive
+/// `errno` emulates failure with that error. For `None`, the kernel runs
+/// the call.
+#[cfg(test)]
+pub(super) fn answered<T: Send>(
+    filter: &[libc::sock_filter],
+    body: impl FnOnce() -> T + Send,
+    mut judge: impl FnMut(&libc::seccomp_data) -> Option<Result<i64, libc::c_int>>,
+) -> T {
     std::thread::scope(|scope| {
         let (watch, watching) = std::sync::mpsc::channel();
         let run = scope.spawn(move || {
@@ -2111,13 +2276,14 @@ pub(super) fn listened<T: Send>(
             if unsafe { libc::ioctl(listener, receive, &raw mut report) } != 0 {
                 continue;
             }
-            let (error, flags) = match judge(&report.data) {
-                Some(errno) => (-errno, 0),
-                None => (0, proceed),
+            let (val, error, flags) = match judge(&report.data) {
+                Some(Ok(result)) => (result, 0, 0),
+                Some(Err(errno)) => (0, -errno, 0),
+                None => (0, 0, proceed),
             };
             let reply = libc::seccomp_notif_resp {
                 id: report.id,
-                val: 0,
+                val,
                 error,
                 flags,
             };

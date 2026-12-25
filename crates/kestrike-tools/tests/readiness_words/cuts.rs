@@ -366,8 +366,10 @@ fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
         Cut::Step(step) => reading.slice(step_at(reading, step)?).joined(),
         Cut::Field { step, field } => {
             let step = reading.slice(step_at(reading, step)?);
+            one_label(&step.mask, field)?;
             let span = field_span(&step.mask, field).map_err(|opened| opened.to_string())?;
-            step.slice(span).joined()
+            let end = item_end(&step.text()[span.clone()], &step.mask[span.clone()]);
+            step.slice(span.start..span.start + end).joined()
         }
         Cut::Section(heading) => {
             let start = heading_line(reading, heading)?;
@@ -439,11 +441,101 @@ fn found(at: Option<usize>) -> Result<usize, String> {
 /// `reading.mask` preserves the text's byte offsets, and `Reading::slice` applies the range that
 /// [`step_span`] returns to the text and to the mask.
 fn step_at(reading: &Reading, step: &str) -> Result<Range<usize>, String> {
-    step_span(&reading.mask, step).map_err(|opened| opened.to_string())
+    let mask = &reading.mask;
+    let span = step_span(mask, step).map_err(|opened| opened.to_string())?;
+    let shown = |line: &str| line.chars().take(60).collect::<String>();
+    let end = line_at(mask, span.end);
+    if span.end < mask.len() && !(end.starts_with("## ") || end.starts_with("### ")) {
+        return Err(format!(
+            "it ends at the line {:?}, which opens no section and no step",
+            shown(end)
+        ));
+    }
+    match mask[span.clone()].split('\n').find(|line| stray(line)) {
+        Some(line) => Err(format!(
+            "its line {:?} opens a list item with no `- ` directly ahead of its text",
+            shown(line)
+        )),
+        None => Ok(span),
+    }
+}
+
+fn stray(line: &str) -> bool {
+    let bytes = line.strip_prefix(' ').unwrap_or(line).as_bytes();
+    let digits = bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    let marker = match bytes {
+        [b'-' | b'*' | b'+', ..] => 1,
+        _ if (1..=9).contains(&digits) && matches!(bytes.get(digits), Some(b'.' | b')')) => {
+            digits + 1
+        }
+        _ => return false,
+    };
+    let plain = line.starts_with("- ") && !line[2..].starts_with([' ', '\t']);
+    matches!(bytes.get(marker), Some(b' ' | b'\t')) && !plain
 }
 
 fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
     std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1))
+}
+
+/// `item_end` returns the exclusive byte offset where the field's list-item text ends.
+/// After a run of blank lines, indentation containing a tab or at least two spaces keeps the
+/// next text line in the item. Any other indentation ends the item at the start of the run.
+/// Immediately after a text line, a line indented by zero or one space ends the item if
+/// [`markdown::interrupts`] identifies the line's position in `mask` as a block start.
+fn item_end(item: &str, mask: &str) -> usize {
+    let mut separator = None;
+    let mut fence: Option<markdown::Fence> = None;
+    let mut open = true;
+    for start in line_starts(item).skip(1) {
+        let line = line_at(item, start);
+        let masked = line_at(mask, start);
+        let text = line.trim_start_matches([' ', '\t']);
+        let lead = &line[..line.len() - text.len()];
+        let continues = lead.contains('\t') || lead.len() >= 2;
+        if let Some(opened) = &fence {
+            match markdown::closes(masked, opened) {
+                Ok(true) => fence = None,
+                Err(_) if !text.is_empty() && !continues => return start,
+                Ok(false) | Err(_) => {}
+            }
+            continue;
+        }
+        if text.is_empty() {
+            separator.get_or_insert(start);
+            open = false;
+            continue;
+        }
+        match separator.take() {
+            Some(at) if !continues => return at,
+            None if !continues && (!open || markdown::interrupts(masked)) => return start,
+            _ => {}
+        }
+        if !continues {
+            continue;
+        }
+        fence = markdown::opens(masked).ok().flatten();
+        open = fence.is_none() && !markdown::closed(masked.trim_start_matches([' ', '\t']));
+    }
+    item.len()
+}
+
+/// `one_label` holds where exactly one line of `step` opens with the bare label of `field`,
+/// `- **{field}:**`, whatever follows the label on its line. [`field_span`] counts the lines that
+/// open with the label and a blank, so a second item whose label ends its line is no second
+/// opening to it: it ends the first item's span and stands on the page as an item of the same
+/// name.
+fn one_label(step: &str, field: &str) -> Result<(), String> {
+    let label = format!("- **{field}:**");
+    let labels = line_starts(step).filter(|&start| line_at(step, start).starts_with(&label));
+    match labels.count() {
+        1 => Ok(()),
+        0 => Err("no line opens with it".to_owned()),
+        count => Err(format!("{count} lines open with it")),
+    }
 }
 
 /// `opening` is the start of the one line of `reading` that opens with `mark` at a place that

@@ -34,11 +34,14 @@ use crate::storage::{
 };
 
 /// A state directory of the case's own, removed with its entries when the case ends. Its path is absolute whatever the temporary directory's is, as the owner's zeroing and open ask of a state directory.
+/// This `Scratch` stays apart from the tools crate's checked helper: that helper is test-build code of the
+/// tools crate, and this crate has no dependency edge to it.
 pub(super) struct Scratch(PathBuf);
 
 impl Scratch {
     pub(super) fn new() -> Self {
         let base = std::path::absolute(std::env::temp_dir()).expect("a current directory");
+        let base = crate::bind::fixture::disk_base(base);
         Self(crate::scratch::own_dir(&base, "batch", 0o700))
     }
 

@@ -21,7 +21,11 @@ use kestrike_tools::classes::compiled;
 use kestrike_tools::text::{Text, strip_str};
 
 use crate::pre_push_checks::push::fresh;
-use crate::scratch_support::scratch_root;
+use crate::scratch_support::{judged, scratch_root};
+// The bound of a child of these cases. The pre-push fixture's one runner of git takes it as its own
+// bound, so the case on real git starts its children and its git under one value.
+#[cfg(target_os = "linux")]
+pub(crate) use children::LIMIT;
 use kestrike_tools::ownership;
 use references::{
     LOCAL_ONLY_MARK, OUTSIDE_MARK, WORD, guidance_length, heading_anchors, unresolved,
@@ -34,6 +38,12 @@ use workflow::{
 /// Kilo's review service loads at most this many characters of `REVIEW.md`.
 const KILO_GUIDANCE_LIMIT: usize = 10_000;
 
+/// The limit models a loader that reads the first 32 KiB of `AGENTS.md`.
+const AGENTS_SIZE_LIMIT: usize = 32 * 1024;
+
+/// The limit models a loader that keeps the first 2,000 UTF-16 code units of each line.
+const AGENTS_LINE_LIMIT: usize = 2_000;
+
 const POLICY_POSTING_BANS: [&str; 2] = [
     "Stay read-only.",
     "Return review findings without posting comments or mutating issues.",
@@ -45,37 +55,30 @@ const CONDITION: &str = "github.event.action != 'closed' && \
      github.event.pull_request.head.repo.full_name == github.repository && \
      github.event.pull_request.base.ref == github.event.repository.default_branch";
 
-/// `checked` returns `root` with every link on its path followed, once no directory of its lineage
-/// belongs to another user than this one and root or takes the writes of a group or of others. Under
-/// such a directory another account can rename a case's directory and put its own program at the
-/// path of a stand-in, which a child of the case then starts.
-///
-/// # Panics
-///
-/// `root` does not resolve, its lineage cannot be read, or a directory of it is shared.
-fn checked(root: &Path) -> PathBuf {
-    let root = fs::canonicalize(root).expect("the scratch root resolves");
-    let shared = ownership::shared_directories(&root).expect("the lineage reads");
-    assert!(
-        shared.is_empty(),
-        "another user owns or can write {shared:?}; build under a target directory of your own"
-    );
-    root
-}
+/// A directory of mode 0700 under a fresh name in [`scratch_root`]; drop removes it, the one removal.
+/// [`Tree::new`] makes it under the root as [`judged`] returns it: resolved, with no directory of its
+/// lineage that another user owns or can write. Under such a directory another account can rename a
+/// case's directory and put its own program at the path of a stand-in, which a child of the case
+/// then starts. The checked helper makes it there and gives its path up. The helper refuses a root
+/// that resolves to a path that is no UTF-8 text, so under such a root, which one case passes,
+/// [`fresh`] makes it.
+struct Tree(PathBuf);
 
-/// A directory of mode 0700 under a fresh name in [`scratch_root`]; drop removes it. [`Scratch::new`]
-/// makes it under the root as [`checked`] returns it, so no case installs a stand-in under a directory
-/// that another user owns or can write.
-struct Scratch(PathBuf);
-
-impl Scratch {
+impl Tree {
     fn new() -> Self {
         Self::under(scratch_root())
     }
 
-    /// `under` is [`Scratch::new`] with `root` in the scratch root's place.
+    /// `under` is [`Tree::new`] with `root` in the scratch root's place.
     fn under(root: &Path) -> Self {
-        Self(fresh(&checked(root), "review-workflow-"))
+        let root = judged(root);
+        if root.to_str().is_some() {
+            Self(crate::paths::tests::Scratch::within(&root, "review-workflow").released())
+        } else {
+            // The helper refuses a parent whose resolved path is no UTF-8 text, and the case on
+            // such a root needs a tree under it.
+            Self(fresh(&root, "review-workflow-"))
+        }
     }
 
     fn path(&self) -> &Path {
@@ -83,7 +86,7 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
+impl Drop for Tree {
     fn drop(&mut self) {
         let removed = fs::remove_dir_all(&self.0);
         if !std::thread::panicking() {
@@ -105,7 +108,7 @@ impl Drop for Scratch {
 #[test]
 fn a_scratch_root_under_a_directory_that_a_group_can_write_is_refused_ahead_of_any_stand_in() {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let own = Scratch::new();
+    let own = Tree::new();
     let rooted = |mode: u32| {
         let parent = own.path().join(format!("{mode:o}"));
         let root = parent.join("root");
@@ -124,7 +127,7 @@ fn a_scratch_root_under_a_directory_that_a_group_can_write_is_refused_ahead_of_a
     opened
         .set_modified(past)
         .expect("the root's modification time is set");
-    let refused = std::panic::catch_unwind(|| Scratch::under(&link)).err();
+    let refused = std::panic::catch_unwind(|| Tree::under(&link)).err();
     let said = refused.and_then(|payload| payload.downcast_ref::<String>().cloned());
     let said = said.expect("a root under a group-writable directory is refused with a sentence");
     assert!(
@@ -138,7 +141,7 @@ fn a_scratch_root_under_a_directory_that_a_group_can_write_is_refused_ahead_of_a
         "nothing is made under the refused root at any time of the call"
     );
     let (_, root, link) = rooted(0o700);
-    let taken = Scratch::under(&link);
+    let taken = Tree::under(&link);
     assert_eq!(taken.path().parent(), Some(root.as_path()));
 }
 
@@ -474,8 +477,13 @@ fn pinned(workflow: &Workflow) {
     let arguments = workflow.arguments();
     assert_eq!(
         arguments.value("--model"),
-        (Quote::Bare, "claude-opus-5-5"),
+        (Quote::Bare, "claude-opus-5-6"),
         "the whole value of --model"
+    );
+    assert_eq!(
+        arguments.value("--fallback-model"),
+        (Quote::Bare, "claude-opus-5-5"),
+        "the whole value of --fallback-model"
     );
     assert_eq!(
         arguments.value("--effort"),
@@ -486,7 +494,7 @@ fn pinned(workflow: &Workflow) {
     assert_eq!(
         action.split('\n').next(),
         Some(
-            "      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b"
+            "      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10"
         ),
         "the first line of the action's step, whole"
     );
@@ -618,9 +626,10 @@ fn commands(step: &str) -> String {
     run.join("\n")
 }
 
-const DIFF_BODY: &str = "4f8e14520422c79e0000ee80e3676704c72bd26ddfc9c85bf396b7db8ef04d8c";
+const DIFF_BODY: &str = "e11fa6a26ba025ccaf653140563c24ada301ea2aff3e8d3410d5e1e578e2d72c";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
-const FORMAT_BODY: &str = "b0f1801f1c207f8e62ae67a0c14059ead3bcc788b4f41435f1a8ff573faacd12";
+const FORMAT_BODY: &str = "81020d41601259886783ec0971a7f725ddd2d9152e3e310b82347d12414e00b9";
+const CLASS_BODY: &str = "95bc32d26e675ca7d2e651cae51355cb69266a5fe8ad4328e068c8dff4e7288f";
 const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
 
 /// The command cases search a body for the texts they name, and a guard around a command or a further
@@ -636,6 +645,7 @@ fn held_bodies(workflow: &Workflow) {
         ("Diff of the reviewed commits", DIFF_BODY),
         ("Existing review comments", COMMENTS_BODY),
         ("Rust format check", FORMAT_BODY),
+        ("Class of a failed model call", CLASS_BODY),
         ("Post review summary", SUMMARY_BODY),
     ];
     for (name, digest) in steps {
@@ -649,7 +659,7 @@ fn held_bodies(workflow: &Workflow) {
     }
 }
 
-const PROMPT: &str = "02e5a844d3f0b0d482a75bc425a1d5488009221071401570edc70a9577d0aceb";
+const PROMPT: &str = "89b1d087a22043aa429e3a0ee0cb9bbeef16d96a106bbe467681dc87c217c68c";
 
 /// The prompt cases search the prompt for the texts they name, and a further sentence keeps those
 /// texts. `held_prompt` compares the SHA-256 of the lines under the action's `prompt: |`, as the
@@ -672,7 +682,12 @@ fn held_prompt(workflow: &Workflow) {
 /// workflow diffs the merge base against the event's head with git and fails on a failed command. The
 /// event's base commit can lag the base branch, so the step reads that branch's tip once, by the
 /// branch's full name, and every base of the run's diff descends from that one id: the compare takes
-/// the merge base from it, and the step writes both ids under the review directory.
+/// the merge base from it, and the step writes the merge base under the review directory, where the
+/// format step reads it. Where the merge base is the head, the tip holds the head and the step ends
+/// ahead of its fetch, which takes `--no-recurse-submodules`. The step reads the path of git's info
+/// directory in an assignment of its own, whose failure ends it, and writes the stat, the list of
+/// the diff's paths and the patch, each with `--ignore-submodules=none` and each with `--` behind
+/// its revisions.
 #[test]
 fn diff_is_generated_by_the_workflow_from_the_base_tip_and_the_event_head() {
     generated_diff(&Workflow::read());
@@ -705,10 +720,9 @@ fn generated_diff(workflow: &Workflow) {
         body.contains(tip) && body.contains(compare) && raw.matches("gh api").count() == 2,
         "the body reads the tip of the base ref once and compares that id with the head: {raw}"
     );
-    for (id, file) in [("base_tip", "base-tip"), ("merge_base", "merge-base")] {
-        let written = format!(r#"printf '%s\n' "${id}" > "$RUNNER_TEMP/review/{file}""#);
-        assert!(body.contains(&written), "the body writes {file}: {body}");
-    }
+    // The format step reads the merge base from its file.
+    let written = r#"printf '%s\n' "$merge_base" > "$RUNNER_TEMP/review/merge-base""#;
+    assert!(body.contains(written), "the body writes merge-base: {body}");
     // The event's base commit and `GITHUB_SHA`, the default branch's commit at the event, can both lag
     // the base branch. A deeper fetch with git's own merge base would be a second way to the diff's
     // base.
@@ -727,22 +741,57 @@ fn generated_diff(workflow: &Workflow) {
         named.is_empty(),
         "the body reads a base of the event or takes another way to the merge base: {named:?}"
     );
+    // Behind a pull request's merge the base branch's tip holds the head, the merge base is the head
+    // and a diff from it is empty for a change that the run did not read.
+    let contained = "          if [ \"$merge_base\" = \"$HEAD_SHA\" ]; then\n            echo \"the base branch's tip holds the head, so the merge base is the head and the run has no change to review\" >&2\n            exit 1\n          fi\n";
+    let ended = raw.find(contained);
+    // git's fetch takes its setting for submodules from the checked-out `.gitmodules`, which is the
+    // head's, unless the command line names it.
+    let fetch = r#"git fetch --depth=1 --no-recurse-submodules origin "$merge_base""#;
+    assert!(
+        body.contains(fetch),
+        "the body fetches the merge base and no submodule: {body}"
+    );
+    assert!(
+        ended.is_some() && ended < raw.find(fetch),
+        "the body ends where the merge base is the head, ahead of its fetch: {raw}"
+    );
     // `.git/info/attributes` outranks the checked-out `.gitattributes`, so `* !diff` keeps a `-diff`
     // attribute of the pull request from hiding source lines, while git still shows a binary as a marker.
-    // An empty diff is a valid input, so the step's exit status alone judges it.
-    let attributes = r#"printf '\* !diff\\n' > "\$\(git rev-parse --git-path info\)/attributes""#;
-    assert!(compiled(attributes).is_match(&body), "{body}");
-    let diff = r#"git diff "\$merge_base" "\$HEAD_SHA" -- > "\$RUNNER_TEMP/review/pr\.diff""#;
+    // The shell passes over a failed command substitution in the word of a redirection, so the body
+    // reads the directory's path in an assignment of its own, whose failure ends the step.
+    let lookup = "          info=$(git rev-parse --git-path info)\n          printf '* !diff\\n' > \"$info/attributes\"\n";
     assert!(
-        compiled(diff).is_match(&body),
+        raw.contains(lookup) && raw.matches("git rev-parse").count() == 1,
+        "the body reads the path of git's info directory once, in an assignment of its own ahead \
+         of the attributes' write: {raw}"
+    );
+    // The head's `.gitmodules` can set `ignore = all` for a path, and git then leaves a moved gitlink
+    // out of a diff unless the command line overrides the setting.
+    let diffs = raw.matches("git diff ").count();
+    assert!(
+        diffs == raw.matches("git diff --ignore-submodules=none ").count(),
+        "each diff takes `--ignore-submodules=none`: {raw}"
+    );
+    // An empty diff from a merge base other than the head is a valid input, so the step's exit
+    // status alone judges it.
+    let patch = r#"git diff --ignore-submodules=none "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.diff""#;
+    assert!(
+        body.contains(patch),
         "the body diffs the merge base against the head: {body}"
+    );
+    // git shortens a long path in the stat, so the list of the changed files is a diff of its own.
+    // With rename detection that list would hold a renamed file's new name alone.
+    let list = r#"git diff --ignore-submodules=none --name-only --no-renames "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.files""#;
+    assert!(
+        body.contains(list),
+        "the body lists every path the diff touches, none shortened: {body}"
     );
     // Without `--` git refuses a revision that is also the name of a file in the checkout, and the
     // step would end with no diff.
-    let stat =
-        r#"git diff --stat "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.diffstat""#;
+    let stat = r#"git diff --ignore-submodules=none --stat "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.diffstat""#;
     assert!(
-        body.contains(stat) && raw.matches("git diff ").count() == 2,
+        body.contains(stat) && diffs == 3,
         "each diff ends its revisions with `--`: {raw}"
     );
     assert!(body.contains("set -euo pipefail"));
@@ -751,7 +800,21 @@ fn generated_diff(workflow: &Workflow) {
     assert!(
         workflow
             .prompt
-            .contains(&format!("{RUNNER_TEMP}/review/pr.diff"))
+            .contains(&format!("`{RUNNER_TEMP}/review/pr.diff`")),
+        "the prompt names pr.diff"
+    );
+    // The prompt names the list as the list and says how a renamed file and a quoted name stand in it.
+    let listed = format!(
+        "`{RUNNER_TEMP}/review/pr.files` lists every path the diff touches, one on each line and none \
+         shortened: a renamed file stands under both of its names, and a name with a byte outside \
+         ASCII, a control character, a double quote or a backslash stands in git's quoted form, as \
+         in the diff's headers. `{RUNNER_TEMP}/review/pr.diffstat` holds the diff's stat, which \
+         shortens a long path."
+    );
+    assert!(
+        workflow.prompt.contains(&listed),
+        "the prompt names pr.files as the list of the diff's paths and the stat as a stat: {}",
+        workflow.prompt
     );
 }
 
@@ -802,14 +865,32 @@ fn joined(call: &children::Call) -> Vec<u8> {
 }
 
 /// `diff_calls` returns the arguments of each `git` call that the diff step's body makes, in the
-/// body's order.
+/// body's order: the fetch, which names its setting for submodules, the lookup of the info
+/// directory, and the stat, the list and the patch, each with the option that outranks the head's
+/// submodule settings.
 #[cfg(target_os = "linux")]
 fn diff_calls(merge_base: &str, head: &str) -> Vec<Vec<String>> {
+    const OVERRIDE: &str = "--ignore-submodules=none";
     let calls = [
-        vec!["fetch", "--depth=1", "origin", merge_base],
+        vec![
+            "fetch",
+            "--depth=1",
+            "--no-recurse-submodules",
+            "origin",
+            merge_base,
+        ],
         vec!["rev-parse", "--git-path", "info"],
-        vec!["diff", "--stat", merge_base, head, "--"],
-        vec!["diff", merge_base, head, "--"],
+        vec!["diff", OVERRIDE, "--stat", merge_base, head, "--"],
+        vec![
+            "diff",
+            OVERRIDE,
+            "--name-only",
+            "--no-renames",
+            merge_base,
+            head,
+            "--",
+        ],
+        vec!["diff", OVERRIDE, merge_base, head, "--"],
     ];
     calls
         .into_iter()
@@ -924,7 +1005,14 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
             bytes(&format!("AUTHORIZATION: basic {auth}")),
         ),
     ]);
-    let fetched = ["fetch", "--depth=1", "origin", MERGE_BASE].map(bytes);
+    let fetched = [
+        "fetch",
+        "--depth=1",
+        "--no-recurse-submodules",
+        "origin",
+        MERGE_BASE,
+    ]
+    .map(bytes);
     assert_eq!(
         calls[0],
         Call {
@@ -944,21 +1032,16 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     assert!(!streams.contains(token), "{streams}");
     assert!(!streams.contains(auth), "{streams}");
 
-    let diff = r#"git diff "$merge_base" "$HEAD_SHA" -- > "#;
+    let diff = r#"git diff --ignore-submodules=none "$merge_base" "$HEAD_SHA" -- > "#;
     let quoting = format!("# {diff}/dev/null\n{body}");
-    let live = quoting.split('\n').filter(|line| line.starts_with(diff));
-    assert_eq!(live.count(), 1, "one line starts with {diff:?}: {quoting}");
-    let made: Vec<String> = quoting
-        .split('\n')
-        .map(|line| match line.strip_prefix(diff) {
-            Some(rest) => format!(r#"git diff "$base_tip" "$HEAD_SHA" -- > {rest}"#),
-            None => line.to_owned(),
-        })
-        .collect();
-    let (other, transcript) = fetch(&made.join("\n"), token);
+    let made = rewritten(&quoting, diff, |line| {
+        line.replacen("$merge_base", "$base_tip", 1)
+    });
+    let (other, transcript) = fetch(&made, token);
     assert_eq!(other.code, Some(0), "{}", other.stderr);
     let mut moved = expected;
-    moved[3][1] = BASE_TIP.to_owned();
+    let last = moved.len() - 1;
+    moved[last] = diff_calls(BASE_TIP, HEAD_SHA).swap_remove(last);
     assert_eq!(
         recorded(&transcript.complete()),
         moved,
@@ -1028,16 +1111,18 @@ fn left(body: &str) -> End {
     }
 }
 
-/// A failed read of the tip, a failed compare and a failed fetch each end the step with the failed
-/// call's status, before a review is posted. Each row has a stand-in fail one call of the committed
-/// body behind its answer or its record, so that call's status alone ends the body: the code host gets
-/// no further request, `git` starts no further call, and the body's line for the log stands only where
-/// both ids were read. In the last run the tip's read passes over its status with `|| true`; that body
-/// goes on to both diffs and exits 0, so the first row's expectations fail on a body that swallows the
-/// status of the read.
+/// A failed read of the tip, a failed compare, a failed fetch and a failed lookup of git's info
+/// directory each end the step with the failed call's status, before a review is posted. Each row
+/// has a stand-in fail one call of the committed body behind its answer or its record, so that
+/// call's status alone ends the body: the code host gets no further request, `git` starts no
+/// further call, and the body's line for the log stands only where both ids were read. The lookup
+/// prints its path ahead of its failure, so the row of the lookup holds only where the body ends on
+/// the lookup's status and not on a missing path: no `diff` call follows it. In the last run the
+/// tip's read passes over its status with `|| true`; that body goes on to every diff and exits 0,
+/// so the first row's expectations fail on a body that swallows the status of the read.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_failed_read_of_the_tip_a_failed_compare_or_a_failed_fetch_ends_the_diff_step() {
+fn a_failed_read_of_the_tip_a_failed_compare_fetch_or_lookup_ends_the_diff_step() {
     use children::{BASE_TIP, MERGE_BASE};
     let body = diff_body(&Workflow::read());
     let [tip, compare] = diff_requests();
@@ -1051,6 +1136,12 @@ fn a_failed_read_of_the_tip_a_failed_compare_or_a_failed_fetch_ends_the_diff_ste
             "export GIT_FAILS=fetch",
             both.clone(),
             calls[..1].to_vec(),
+            logged.clone(),
+        ),
+        (
+            "export GIT_FAILS=rev-parse",
+            both.clone(),
+            calls[..2].to_vec(),
             logged.clone(),
         ),
     ];
@@ -1075,7 +1166,7 @@ fn a_failed_read_of_the_tip_a_failed_compare_or_a_failed_fetch_ends_the_diff_ste
     assert_eq!(
         ended("export GH_FAILS=1", &swallowed),
         ran_on,
-        "a body that passes over the status of the tip's read runs on to both diffs"
+        "a body that passes over the status of the tip's read runs on to every diff"
     );
 }
 
@@ -1087,14 +1178,17 @@ fn a_failed_read_of_the_tip_a_failed_compare_or_a_failed_fetch_ends_the_diff_ste
 /// so the call is one the stand-in answers. The `git` stand-in fails a call by its switch only where
 /// `GIT_FAILS` is set and is the call's first argument: an empty first argument passes with the
 /// switch unset and fails with the switch set and empty, and a switch that names `fetch` fails a
-/// `fetch` and passes a `diff`. The `gh` stand-in counts its record only where `GH_FAILS` is set and
-/// not empty: with the stand-ins' directory alone on its `PATH`, where no `wc` stands, a call with
-/// the switch unset or set and empty passes and leaves its standard error empty, and a call with the
-/// switch set exits 1 on the failed count though the switch names a later call. The status of the
-/// count decides and its output does not: under a `wc` that prints a count and exits 1 the call
-/// exits 1, and under a `wc` that prints nothing and exits 0 it passes. No row creates or cuts a
-/// file by a redirection: the one output that a row redirects is a standard error that holds a line
-/// of the stand-in's shell, which names the stand-in by its path, and it goes to the null device.
+/// `fetch` and passes a `diff`. A `rev-parse` that the switch fails has printed its path: the row
+/// holds the answer of the failed call and its status, so a body that passes over the lookup's
+/// status goes on with a usable path, which the table's row of the lookup rests on. The `gh`
+/// stand-in counts its record only where `GH_FAILS` is set and not empty: with the stand-ins'
+/// directory alone on its `PATH`, where no `wc` stands, a call with the switch unset or set and
+/// empty passes and leaves its standard error empty, and a call with the switch set exits 1 on the
+/// failed count though the switch names a later call. The status of the count decides and its
+/// output does not: under a `wc` that prints a count and exits 1 the call exits 1, and under a `wc`
+/// that prints nothing and exits 0 it passes. No row creates or cuts a file by a redirection: the
+/// one output that a row redirects is a standard error that holds a line of the stand-in's shell,
+/// which names the stand-in by its path, and it goes to the null device.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_stand_in_exits_1_where_its_answer_or_its_count_fails_and_by_a_set_switch_alone() {
@@ -1134,6 +1228,10 @@ fn a_stand_in_exits_1_where_its_answer_or_its_count_fails_and_by_a_set_switch_al
     let (tip, base) = (format!("{BASE_TIP}\n"), format!("{MERGE_BASE}\n"));
     let parsed = ["rev-parse", "--git-path", "info"];
     let answered = format!("answer=$({info})\n[ \"$answer\" = \"$PWD/info\" ]\necho answered");
+    let printed = format!(
+        "status=0\nanswer=$(GIT_FAILS=rev-parse {info}) || status=$?\n\
+         [ \"$answer\" = \"$PWD/info\" ]\necho \"answered, status $status\""
+    );
     let rows = [
         row(format!("{read} {unwritable}"), 1, "", tip_asked, &[]),
         row(read.to_owned(), 0, &tip, tip_asked, &[]),
@@ -1141,6 +1239,7 @@ fn a_stand_in_exits_1_where_its_answer_or_its_count_fails_and_by_a_set_switch_al
         row(compare.clone(), 0, &base, compare_asked, &[]),
         row(format!("{info} {unwritable}"), 1, "", None, &parsed),
         row(answered, 0, "answered\n", None, &parsed),
+        row(printed, 0, "answered, status 1\n", None, &parsed),
         row("git ''".to_owned(), 0, "", None, &[""]),
         row("GIT_FAILS= git ''".to_owned(), 1, "", None, &[""]),
         row(
@@ -1238,6 +1337,116 @@ fn a_base_ref_whose_name_the_endpoint_could_read_as_more_than_a_name_gets_no_req
         ),
         "a name of letters, digits, `.`, `_`, `-` and `/` reaches the code host"
     );
+}
+
+/// The name of the job's first step, which compares the base branch's name with the default
+/// branch's.
+const EXACT_BASE: &str = "Exact name of the base branch";
+
+/// What a run of the first step's body leaves: the status `code` and `stderr`, with no request,
+/// no `git` call and nothing on standard output.
+#[cfg(target_os = "linux")]
+fn compared(code: i32, stderr: &str) -> End {
+    End {
+        code: Some(code),
+        requests: Vec::new(),
+        git: Vec::new(),
+        stdout: String::new(),
+        stderr: stderr.to_owned(),
+    }
+}
+
+/// An expression's `==` compares two texts without regard to case, so the job's condition passes a
+/// base branch under each spelling of the default branch's name in upper and lower case. The first
+/// step's body compares the two names as the shell's `=` does, byte for byte: under each of the
+/// fifteen spellings of `main` that hold a capital, against a default branch named `main`, it ends
+/// at exit 1 with its rule on standard error, ahead of any request and any `git` call. A body whose
+/// compare folds case exits 0 under `Main`, one that takes `MAIN` as a second name exits 0 under
+/// that spelling, and one that leaves a byte of the names out of its compare exits 0 under the
+/// spelling whose one capital stands at that byte. The last pair turns the two names: a body that
+/// takes a fixed `main` beside the default branch's name exits 0 under it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_base_branch_whose_name_differs_from_the_default_branchs_in_case_ends_the_first_step() {
+    let body = shell_text(&Workflow::read().step_named(EXACT_BASE));
+    let rule = "the base branch's name is not the default branch's name, compared byte for byte\n";
+    let mut pairs: Vec<(String, &str)> = (1..16_u32)
+        .map(|capitals| {
+            let cased = |(at, letter): (usize, char)| match (capitals >> at) & 1 {
+                1 => letter.to_ascii_uppercase(),
+                _ => letter,
+            };
+            ("main".chars().enumerate().map(cased).collect(), "main")
+        })
+        .collect();
+    pairs.push(("main".to_owned(), "Main"));
+    for (base, default) in pairs {
+        let names = format!("BASE_BRANCH={base} DEFAULT_BRANCH={default}");
+        assert_eq!(ended(&names, &body), compared(1, rule), "under `{names}`");
+    }
+}
+
+/// Under two equal names the first step's body ends at exit 0 with nothing on either stream, so
+/// the step ends no job of a pull request into the default branch. The second pair is equal and is
+/// not `main`: a body that compares the base branch's name with a fixed `main`, or with the
+/// `BASE_REF` that the harness sets, exits 1 under it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
+    let body = shell_text(&Workflow::read().step_named(EXACT_BASE));
+    for names in [
+        "BASE_BRANCH=main DEFAULT_BRANCH=main",
+        "BASE_BRANCH=Main DEFAULT_BRANCH=Main",
+    ] {
+        assert_eq!(ended(names, &body), compared(0, ""), "under `{names}`");
+    }
+}
+
+/// The compare of the base branch's name is the job's first step, so it ends the job ahead of the
+/// checkout and of every step that reads the pull request's commit or asks the code host. The
+/// step's keys are `name`, `env` and `run` alone: the job skips a step whose `if` reads false, and
+/// it goes on behind a failed step whose `continue-on-error` reads true.
+#[test]
+fn the_compare_of_the_base_branchs_name_is_the_jobs_first_step() {
+    let workflow = Workflow::read();
+    let job = workflow.job();
+    let steps = &job[workflow::only(job, "    steps:") + 1..];
+    let first = steps.iter().find(|line| line.starts_with("      - "));
+    assert_eq!(
+        first.map(|line| workflow::rstrip(line)),
+        Some(format!("      - name: {EXACT_BASE}").as_str()),
+        "the first step under `    steps:` is the compare of the base branch's name"
+    );
+    let step = workflow::lines(&workflow.step_named(EXACT_BASE));
+    let keys: Vec<&str> = step
+        .iter()
+        .map(|line| workflow::rstrip(line))
+        .filter(|line| workflow::indent(line) == 8 && !workflow::lstrip(line).starts_with('#'))
+        .collect();
+    assert_eq!(
+        keys,
+        ["        env:", "        run: |"],
+        "the keys of the first step beside its `name`"
+    );
+}
+
+/// GitHub writes an expression's value into a body's text ahead of the shell, so a branch's name
+/// in the body would be program text. The step's `env` hands the shell the base branch's name and
+/// the default branch's name of the event, each as one whole line of the step: a comment line
+/// that holds an entry's text is no such line. [`commands`] refuses a body that holds an
+/// expression.
+#[test]
+fn the_first_step_reads_both_names_from_its_environment_and_its_body_holds_no_expression() {
+    let step = Workflow::read().step_named(EXACT_BASE);
+    let lines = workflow::lines(&step);
+    let default = "${{ github.event.repository.default_branch }}";
+    for entry in [
+        format!("          BASE_BRANCH: {BASE_REF_EXPR}"),
+        format!("          DEFAULT_BRANCH: {default}"),
+    ] {
+        workflow::only(&lines, &entry);
+    }
+    commands(&step);
 }
 
 /// The stand-in's record holds each argument and each `GIT_CONFIG_` value as its bytes, a carriage
@@ -1465,7 +1674,7 @@ fn outside_utf8(own: &Path) -> PathBuf {
 }
 
 /// Cargo's spelling of the scratch root can be text where the root it resolves to is none:
-/// `target/tmp` may be a link to a directory named outside UTF-8, and [`checked`] returns the
+/// `target/tmp` may be a link to a directory named outside UTF-8, and [`judged`] returns the
 /// resolved path. Through such a link the case on real git, the two cases of the `git` stand-in that
 /// meet a path of their tree and the case of the render's environment run to their assertions: a
 /// path of the tree reaches git and each child as the file system holds it, and no case reads one as
@@ -1475,9 +1684,9 @@ fn outside_utf8(own: &Path) -> PathBuf {
 #[cfg(target_os = "linux")]
 #[test]
 fn no_case_reads_a_path_under_a_root_named_outside_utf8_as_text() {
-    let own = Scratch::new();
+    let own = Tree::new();
     let link = outside_utf8(own.path());
-    let root = checked(&link);
+    let root = judged(&link);
     assert!(
         root.to_str().is_none(),
         "the root that the link resolves to is no text"
@@ -1562,7 +1771,9 @@ fn manifests(root: &Path) -> Vec<PathBuf> {
 
 /// `cargo fmt` runs `cargo metadata`, which executes the rustc a `.cargo/config.toml` of the pull request
 /// names, so the step calls rustfmt itself on the changed files with the toolchain the lanes pin, before
-/// the action, in an environment isolated from workflow secrets.
+/// the action, in an environment isolated from workflow secrets. The list of those files is one diff
+/// that takes `--ignore-submodules=all`, so no moved and no added gitlink is listed, whatever the
+/// head's `.gitmodules` says of it.
 #[test]
 fn rust_format_check_runs_rustfmt_alone_with_the_pinned_toolchain() {
     rustfmt_alone(&Workflow::read());
@@ -1575,8 +1786,26 @@ fn rustfmt_alone(workflow: &Workflow) {
         body.contains(r#"rustup run "$STABLE" rustfmt --check --edition 2024"#),
         "the body runs rustfmt with the pinned toolchain: {body}"
     );
-    // `git diff --name-only` quotes a path outside ASCII; `-z` with `xargs -0` passes it as it is.
-    assert!(body.contains("git diff -z --name-only"));
+    // rustfmt reads a name that opens with a hyphen as an option unless `--` ends its own arguments,
+    // and `xargs` puts the changed files' names behind the command's last word.
+    assert!(
+        body.contains(r#"rustfmt --check --edition 2024 -- > "$RUNNER_TEMP/review/rustfmt.txt""#),
+        "the body ends rustfmt's own arguments with `--`: {body}"
+    );
+    // rustfmt follows a symbolic link and answers a directory with an error, so the list holds the
+    // regular files among the changed paths, by each entry's mode at the head: a symbolic link, a
+    // gitlink and a path that the head turns from a file into a gitlink stay out. git takes its
+    // handling of a gitlink in a diff from the checked-out `.gitmodules`, which is the head's,
+    // unless the command line names it. `-z` with `xargs -0` passes a name as it is, and a count of
+    // the diffs reads the body whole, since a line that starts with `#` can stand inside a quoted
+    // text that the shell expands.
+    let listed = r#"git diff -z --raw --no-renames --ignore-submodules=all --diff-filter=d "$merge_base" "$GITHUB_SHA_HEAD" -- '*.rs' | sed -z -n -E '/^:[0-7]+ 100(644|755) /{n;p;d};n' > "$RUNNER_TEMP/review/changed-rust-files""#;
+    let raw = after_run(&step);
+    assert!(
+        body.contains(listed) && raw.matches("git diff ").count() == 1,
+        "the body lists the regular Rust files that the head changes, from one diff, which takes \
+         `--ignore-submodules=all`: {raw}"
+    );
     assert!(body.contains("xargs -0"));
     assert!(!step.contains("cargo"));
     assert!(!step.contains("secrets."));
@@ -1634,7 +1863,10 @@ fn rustfmt_alone(workflow: &Workflow) {
 
 #[test]
 fn inline_findings_name_the_head_commit_and_deleted_lines() {
-    let workflow = Workflow::read();
+    anchored(&Workflow::read());
+}
+
+fn anchored(workflow: &Workflow) {
     let action = workflow.step(ACTION);
     let classify = compiled(r#"classify_inline_comments: "false""#);
     assert!(classify.is_match(&action), "{action}");
@@ -1642,17 +1874,174 @@ fn inline_findings_name_the_head_commit_and_deleted_lines() {
     assert!(workflow.prompt.contains("side LEFT"));
     // The code host's own diff of a pull request can start from an older commit of the base branch
     // than the workflow's diff, so it can refuse an old-file line of a file a landed commit changed.
-    let refused = "Where a LEFT anchor is refused, the finding anchors to the nearest line of the same \
-                   file that exists at the head commit and names the deleted line.";
-    assert!(workflow.prompt.contains(refused), "{}", workflow.prompt);
+    // It can refuse a line at the head for the same cause, and a file can have no line at the head,
+    // no other changed line or no line on either side of the diff. A finding's first anchor has one
+    // fallback, which is another line than the refused one. The summary takes a finding whose
+    // left-side anchor is refused in a file with no line at the head, one whose head-side fallback
+    // has no target, and one whose fallback anchor is refused as well, so no finding waits on a
+    // line that takes an anchor and no refusal has two places. A finding on a change that the diff
+    // shows with no line on either side, which is no finding in unchanged code and none on a file
+    // the diff leaves out, goes into the summary with no inline call, and the summary gives each
+    // finding it takes the fields of an inline comment.
+    let refused = [
+        "Where a LEFT anchor is refused, the finding anchors to the nearest line of the same file \
+         that exists at the head commit and names the deleted line.",
+        "Where a finding's first anchor is on a line that exists at the head commit and is \
+         refused, the finding anchors to the nearest other changed line of the same file at that \
+         commit and names its own line.",
+        "Where a LEFT anchor is refused and the file has no line at the head commit, as a deleted \
+         file has none, the finding goes into the summary of step 5.",
+        "So does a finding whose refused first anchor is on a line at the head commit where the \
+         file has no other changed line, and a finding whose fallback anchor is refused too.",
+        "A finding on a change that the diff shows with no line on either side, such as an empty \
+         file that the diff adds or deletes or a binary file, goes into that summary with no \
+         inline call.",
+        "The summary gives each finding it takes this way its file, its own line where it has \
+         one, named as a deleted line where it is one, and the severity, evidence, consequence \
+         and smallest fix that an inline comment carries.",
+    ];
+    let rule = refused.join(" ");
+    assert!(
+        workflow.prompt.contains(&rule),
+        "the prompt states the anchor rule, each sentence as the case holds it: {}",
+        workflow.prompt
+    );
 }
 
-/// The action restores configuration paths including `.claude/**`, `.mcp.json` and `CLAUDE.md` from the
-/// base branch and keeps the pull request's copies under `.claude-pr/`.
+/// The action restores its configuration paths from the base branch and keeps the pull request's
+/// copies under `.claude-pr/`. The prompt names each of the nine paths that the action's source
+/// lists at the commit the workflow pins, so a reader of the checkout knows which files are the base
+/// branch's and where a line of such a file at the head stands. The case holds the pin beside the
+/// list: a change of the pin fails it until the list is read again in the action's source.
 #[test]
 fn prompt_points_at_the_pr_copies_of_restored_configuration() {
-    let workflow = Workflow::read();
-    assert!(workflow.prompt.contains(".claude-pr/"));
+    restored_paths(&Workflow::read());
+}
+
+fn restored_paths(workflow: &Workflow) {
+    let restored = "except that `.claude/`, `.mcp.json`, `.claude.json`, `.gitmodules`, `.ripgreprc`, \
+                    `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.husky/` come from the base \
+                    branch; the PR's versions of those paths, when it changes them, are under \
+                    `.claude-pr/`.";
+    assert!(
+        workflow.prompt.contains(restored),
+        "the prompt names the nine restored paths: {}",
+        workflow.prompt
+    );
+    // The list is a copy of the action's own at one commit, so the case holds the commit that the
+    // action's step uses beside it: the line that starts that step, which no comment line can be.
+    let uses: Vec<&str> = workflow
+        .lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.starts_with(&format!("      - uses: {ACTION}")))
+        .collect();
+    assert_eq!(
+        uses,
+        ["      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10"],
+        "the action's pin moved: read `SENSITIVE_PATHS` of `src/github/operations/restore-config.ts` \
+         at the new commit, and bring the prompt's list and this case to it"
+    );
+}
+
+/// The execution file of a failed review holds the prompt, the model's answer, each error message
+/// and the model call's failure class.
+#[test]
+fn the_class_of_a_failed_model_call_is_printed_from_checked_scalar_values_alone() {
+    failed_class(&Workflow::read());
+}
+
+fn failed_class(workflow: &Workflow) {
+    let step = workflow.step_named("Class of a failed model call");
+    let body = after_run(&step);
+    assert!(
+        !body.contains("${{"),
+        "the body of the step holds an expression: {body}"
+    );
+    // jq's error text can quote a value of the file. Under `-s` the program's input is the list of
+    // the file's JSON documents, and the program can require exactly one.
+    let call = compiled(
+        r#"\n {12}if line=\$\(jq -rs '([^']*)' "\$file" 2>/dev/null\) && \[ -n "\$line" \]; then\n {14}class="execution_file=read \$line"\n"#,
+    );
+    let calls: Vec<&str> = call
+        .captures_iter(&body)
+        .map(|found| found.get(1).expect("the group matched").as_str())
+        .collect();
+    assert_eq!(
+        (calls.len(), body.matches("jq").count()),
+        (1, 1),
+        "the body names jq once, in a call whose error text it discards and whose output it takes \
+         as a read where jq exits 0 and printed a line: {body}"
+    );
+    let program = calls[0];
+    let reads = [
+        "api_error_status",
+        "error",
+        "error_status",
+        "is_error",
+        "num_turns",
+        "subtype",
+        "type",
+    ];
+    let named = compiled(r"\.([a-z_]+)");
+    let read: HashSet<&str> = named
+        .captures_iter(program)
+        .map(|found| found.get(1).expect("the group matched").as_str())
+        .collect();
+    assert_eq!(
+        read,
+        HashSet::from(reads),
+        "the fields the program reads by name"
+    );
+    // `\z` matches at the end of the string alone, so `word` gives `other` for a word followed by
+    // a line feed.
+    let filters = [
+        r#"def word: if type == "string" and test("^[a-z][a-z0-9_]{0,63}\\z") then . elif . == null then "none" else "other" end;"#,
+        r#"def flag: if type == "boolean" then tostring elif . == null then "none" else "other" end;"#,
+        r#"def count: if type == "number" and . >= 0 and . == floor then tostring elif . == null then "none" else "other" end;"#,
+        r#"def status: if type == "number" and . >= 100 and . <= 599 and . == floor then tostring elif . == null then "none" else "other" end;"#,
+    ];
+    let defined = filters.map(|filter| program.matches(filter).count());
+    assert_eq!(
+        (defined, program.matches("def ").count()),
+        ([1; 4], 4),
+        "the program defines the four filters the case holds, and no other: {program}"
+    );
+    let printed = program.lines().rev().find(|line| !line.trim().is_empty());
+    let printed = printed.and_then(|line| line.trim().strip_prefix("| \""));
+    let printed = printed.and_then(|line| line.strip_suffix('"'));
+    let printed = printed.expect("the program's last line prints one string");
+    let pair = compiled(r"([a-z_]+)=\\\((?:[^()]|\([^()]*\))* \| ([a-z]+)\)");
+    let pairs: Vec<(&str, &str)> = pair
+        .captures_iter(printed)
+        .map(|found| found.extract())
+        .map(|(_, [name, filter])| (name, filter))
+        .collect();
+    let expected = [
+        ("subtype", "word"),
+        ("is_error", "flag"),
+        ("num_turns", "count"),
+        ("api_error_status", "status"),
+        ("error_type", "word"),
+    ];
+    assert_eq!(
+        (pairs.as_slice(), pair.replace_all(printed, "").as_ref()),
+        (expected.as_slice(), "    "),
+        "the line the program prints holds the five pairs, each value through its filter, one \
+         space between two pairs, and nothing else: {printed}"
+    );
+    // In the C locale the ranges of the pattern are ASCII ranges.
+    let end = r#"          case "$class" in
+            *[!a-z0-9_=\ ]*) class=execution_file=unreadable ;;
+          esac
+          printf '::notice title=model-call-class::%s\n' "$class"
+          printf '### Class of the failed model call\n\n%s\n' "$class" >> "$GITHUB_STEP_SUMMARY" || true
+          exit 0"#;
+    assert!(
+        body.starts_with("          export LC_ALL=C\n") && body.trim_end().ends_with(end),
+        "the body's first line sets the C locale, and the body ends with the check of the line's \
+         characters, the two prints of `$class` and `exit 0`: {body}"
+    );
 }
 
 /// The model returns the summary as structured output, and the step `Post review summary` posts it and
@@ -1824,6 +2213,115 @@ fn length_counts_utf16_units() {
     assert_eq!(guidance_length("\u{1F600}"), 2);
 }
 
+/// `agent_rules` returns `AGENTS.md` of the checkout with its line endings as stored.
+///
+/// # Panics
+///
+/// `agent_rules` panics on a read error or invalid UTF-8.
+fn agent_rules() -> String {
+    let path = root().join("AGENTS.md");
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// `rules` returns each list item at the left margin of `text` as its size in bytes and its first
+/// words, the longest first and equal sizes in the text's order. An item is a line that starts with
+/// `- ` and the following lines that start with a space or a tab. Its first words are at most eight
+/// words of its first line behind the marker.
+fn rules(text: &str) -> Vec<(usize, String)> {
+    let mut found: Vec<(usize, String)> = Vec::new();
+    let mut open = false;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("- ") {
+            let words: Vec<&str> = line.split_whitespace().skip(1).take(8).collect();
+            found.push((line.len(), words.join(" ")));
+            open = true;
+        } else if let (true, Some((size, _))) =
+            (open && line.starts_with([' ', '\t']), found.last_mut())
+        {
+            // An item's lines are lines of `text`, so the sum stays at or below `text.len()`.
+            *size += line.len();
+        } else {
+            open = false;
+        }
+    }
+    found.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
+    found
+}
+
+/// `oversize` returns `None` when `text.len() <= limit` and a report otherwise. The report gives the
+/// size, the bytes over `limit`, up to five items of [`rules`] in descending size, each with its size
+/// and first words, and the guide that states how a change makes room.
+fn oversize(text: &str, limit: usize) -> Option<String> {
+    let over = text.len().checked_sub(limit).filter(|&over| over > 0)?;
+    let longest: Vec<String> = rules(text)
+        .iter()
+        .take(5)
+        .map(|(size, words)| format!("  {size} bytes: {words}"))
+        .collect();
+    Some(format!(
+        "AGENTS.md holds {} bytes, {over} over the {limit} bytes a loader reads. Its longest rules:\n{}\n\
+         docs/agents/writing.md states under \"Agent instructions\" how a change makes room.",
+        text.len(),
+        longest.join("\n")
+    ))
+}
+
+/// `long_lines` returns the number and length of each line of `text` longer than `limit` UTF-16 code
+/// units. Line feeds separate lines, and `long_lines` also measures the final unterminated line.
+/// `long_lines` strips one trailing carriage return, if present, before calling [`guidance_length`].
+fn long_lines(text: &str, limit: usize) -> Vec<(usize, usize)> {
+    text.split('\n')
+        .map(|line| guidance_length(line.strip_suffix('\r').unwrap_or(line)))
+        .zip(1..)
+        .filter(|(length, _)| *length > limit)
+        .map(|(length, number)| (number, length))
+        .collect()
+}
+
+/// The loader reads the first 32 KiB of `AGENTS.md`.
+#[test]
+fn the_agent_rules_fit_the_32_kib_a_loader_reads() {
+    let planted =
+        "# T\n\n- a\n- bb\n- ccc two\n  caf\u{e9}\n\tfour\n- dddd\n- eeeee\n- ffffff\n\ntail\n";
+    assert_eq!(planted.len(), 68);
+    assert_eq!(planted.chars().count(), 67);
+    assert_eq!(oversize(planted, 68), None);
+    assert_eq!(
+        oversize(planted, 67).as_deref(),
+        Some(
+            "AGENTS.md holds 68 bytes, 1 over the 67 bytes a loader reads. Its longest rules:\n  \
+             24 bytes: ccc two\n  9 bytes: ffffff\n  8 bytes: eeeee\n  7 bytes: dddd\n  5 bytes: bb\n\
+             docs/agents/writing.md states under \"Agent instructions\" how a change makes room."
+        )
+    );
+    if let Some(report) = oversize(&agent_rules(), AGENTS_SIZE_LIMIT) {
+        panic!("{report}");
+    }
+}
+
+/// The loader keeps the first 2,000 UTF-16 code units of each line of `AGENTS.md`.
+#[test]
+fn each_line_of_the_agent_rules_fits_the_2000_characters_a_loader_keeps() {
+    let at_bound = "\u{e9}".repeat(AGENTS_LINE_LIMIT);
+    assert_eq!(at_bound.len(), 2 * AGENTS_LINE_LIMIT);
+    let kept = format!("first\n{at_bound}\r\n{at_bound}\n{at_bound}");
+    assert_eq!(long_lines(&kept, AGENTS_LINE_LIMIT), []);
+    let cut = format!(
+        "first\n{at_bound}x\n{at_bound}\n\u{1F600}{}",
+        &at_bound[2..]
+    );
+    assert_eq!(
+        long_lines(&cut, AGENTS_LINE_LIMIT),
+        [(2, AGENTS_LINE_LIMIT + 1), (4, AGENTS_LINE_LIMIT + 1)]
+    );
+    let long = long_lines(&agent_rules(), AGENTS_LINE_LIMIT);
+    assert!(
+        long.is_empty(),
+        "AGENTS.md holds lines of more than {AGENTS_LINE_LIMIT} characters, counted as UTF-16 code \
+         units, each as (line, length): {long:?}. Break each at the end of a sentence."
+    );
+}
+
 #[test]
 fn guidance_references_resolve() {
     let root = root();
@@ -1844,7 +2342,7 @@ fn guidance_references_resolve() {
 
 #[test]
 fn reference_check_reports_each_broken_or_local_reference() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     directory(&root.join("scripts"));
     write(&root.join("scripts/real.py"), "");
@@ -1887,7 +2385,7 @@ fn reference_check_reports_each_broken_or_local_reference() {
 
 #[test]
 fn reference_check_reports_a_missing_chaos_path_and_a_missing_bare_root() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     directory(&root.join("scripts"));
     let doc = root.join("guide.md");
@@ -2166,7 +2664,7 @@ fn render_environment_under(root: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn reference_check_reports_a_file_where_a_reference_names_a_directory() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     write(&root.join("chaos"), "");
     directory(&root.join("scripts"));
@@ -2186,7 +2684,7 @@ fn reference_check_reports_a_file_where_a_reference_names_a_directory() {
 /// make the real closing fence open a new block, which would hide the references behind it.
 #[test]
 fn reference_check_closes_a_fence_only_on_a_matching_fence() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let doc = scratch.path().join("guide.md");
     write(
         &doc,
@@ -2204,7 +2702,7 @@ fn reference_check_closes_a_fence_only_on_a_matching_fence() {
 
 #[test]
 fn reference_check_reports_targets_outside_the_repository() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path().join("repo");
     directory(&root.join("scripts"));
     write(&root.join("scripts/real.py"), "");
@@ -2221,7 +2719,7 @@ fn reference_check_reports_targets_outside_the_repository() {
 
 #[test]
 fn reference_check_resolves_a_root_reached_through_a_symlink() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let real = scratch.path().join("real");
     directory(&real.join("scripts"));
     write(&real.join("scripts/real.py"), "");
@@ -2240,7 +2738,7 @@ fn reference_check_resolves_a_root_reached_through_a_symlink() {
 /// The reference check treats footnote text as prose and checks the links within it.
 #[test]
 fn reference_check_reads_footnotes_as_footnotes() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let doc = scratch.path().join("guide.md");
     write(
         &doc,
@@ -2259,7 +2757,7 @@ fn reference_check_reads_footnotes_as_footnotes() {
 /// lie inside the root.
 #[test]
 fn reference_check_rejects_a_target_outside_the_root() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path().join("repo");
     directory(&root.join("docs"));
     write(&scratch.path().join("outside.md"), "# Outside\n");
@@ -2279,7 +2777,7 @@ fn reference_check_rejects_a_target_outside_the_root() {
 
 #[test]
 fn reference_check_reads_an_angle_bracket_destination_with_spaces() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     write(&root.join("present guide.md"), "# There\n");
     let doc = root.join("guide.md");
@@ -2303,7 +2801,7 @@ fn reference_check_reads_an_angle_bracket_destination_with_spaces() {
 /// `Foo` headings becomes `foo-1-1`, and a third `Foo` continues its own counter to `foo-2`.
 #[test]
 fn heading_anchors_disambiguate_against_every_earlier_anchor() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let doc = scratch.path().join("guide.md");
     write(
         &doc,
@@ -2320,7 +2818,7 @@ fn heading_anchors_disambiguate_against_every_earlier_anchor() {
 /// unbalanced `(` leaves the brackets as literal text.
 #[test]
 fn heading_anchors_drop_a_link_destination_with_balanced_parentheses() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let doc = scratch.path().join("guide.md");
     write(
         &doc,
@@ -2337,7 +2835,7 @@ fn heading_anchors_drop_a_link_destination_with_balanced_parentheses() {
 /// a line or column of the first two and reports each path whose suffix holds U+16AC0 in full.
 #[test]
 fn reference_check_cuts_a_position_of_unicode_13_digits_alone() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     directory(&root.join("docs"));
     write(&root.join("docs/a.md"), "# A\n");
@@ -2357,7 +2855,7 @@ fn reference_check_cuts_a_position_of_unicode_13_digits_alone() {
 /// and a missing component lets the walk go on through the `..`.
 #[test]
 fn reference_check_refuses_a_nul_in_a_component_it_looks_up() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     write(&root.join("real.md"), "# Real\n");
     let passing = root.join("passing.md");
@@ -2372,7 +2870,7 @@ fn reference_check_refuses_a_nul_in_a_component_it_looks_up() {
 #[test]
 fn reference_check_reads_a_target_whose_name_is_no_utf8() {
     use std::os::unix::ffi::OsStrExt;
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     let named = root.join(std::ffi::OsStr::from_bytes(b"\xffname.md"));
     write(&named, "# Head\n");
@@ -2388,7 +2886,7 @@ fn reference_check_reads_a_target_whose_name_is_no_utf8() {
 /// The walk collects `*.md` entries at any depth below `docs/agents/`.
 #[test]
 fn the_guide_walk_descends_into_directories_and_not_into_links() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     let agents = root.join("docs/agents");
     directory(&agents.join("sub"));
@@ -2416,7 +2914,7 @@ fn the_guide_walk_descends_into_directories_and_not_into_links() {
 /// makes both `guidance` and `manifests` panic.
 #[test]
 fn the_guide_walk_and_the_manifest_scan_refuse_a_status_they_cannot_read() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     let long = "x".repeat(256);
     for at in ["docs/agents", "crates"] {
@@ -2435,7 +2933,7 @@ fn the_word_class_holds_the_letters_of_unicode_13_alone() {
         (word.is_match("\u{18b00}"), word.is_match("\u{1e290}")),
         (true, false)
     );
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let doc = scratch.path().join("guide.md");
     write(&doc, "## A\u{18b00}\n## B\u{1e290}\n");
     let expected = ["a\u{18b00}", "b"];
@@ -2474,7 +2972,7 @@ fn the_casing_exceptions_stand_for_the_toolchains_unicode_version() {
 /// in U+03C2, and `ΑΣ\u{301}Β` and the first sigma of `ΣΟΦΟΣ` take U+03C3.
 #[test]
 fn heading_anchors_refuse_a_title_that_unicode_13_lowercases_apart() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     for (name, title, refusal) in [
         (
             "mark.md",
@@ -2533,7 +3031,7 @@ fn heading_anchors_refuse_a_title_that_unicode_13_lowercases_apart() {
 #[test]
 fn reference_check_keeps_a_byte_outside_utf8_apart_from_its_escape() {
     use std::os::unix::ffi::OsStrExt;
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     directory(&root.join("docs/policies"));
     let byte = root.join(std::ffi::OsStr::from_bytes(b"docs/policies/\xffx.md"));
@@ -2609,7 +3107,7 @@ fn set_mode(path: &Path, mode: u32) {
 /// returns the sibling guide.
 #[test]
 fn the_guide_walk_refuses_a_start_it_cannot_read() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     let (docs, closed) = (root.join("docs"), root.join("docs/agents/closed"));
     directory(&closed);
@@ -2639,7 +3137,7 @@ fn the_guide_walk_refuses_a_start_it_cannot_read() {
 /// not search it, and the scan goes on to the later entries.
 #[test]
 fn the_manifest_scan_takes_directories_and_links_to_them() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     let crates = root.join("crates");
     for at in ["one", "empty", "closed"] {

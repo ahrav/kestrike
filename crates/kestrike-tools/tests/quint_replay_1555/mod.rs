@@ -1104,7 +1104,8 @@ impl State {
         drop(model);
         let git = |words: &[&str]| {
             let mut git = Command::new("git");
-            git.args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+            crate::git_support::unmaintained(&mut git)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
                 .arg(&tree)
                 .args(words)
                 .env_clear()

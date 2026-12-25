@@ -77,6 +77,7 @@ fn received(status: &Status) -> Status {
 
 #[test]
 fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() {
+    use crate::failover::report::alarm_tests::{fired_on_entries, window_of};
     staged_over(warm_volume_certified(0), |mut stage| {
         let link = leaked();
         let mut duties = linked_duties(&stage, link);
@@ -156,7 +157,8 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
             entry.captures,
             crate::failover::report::Captures {
                 refused: None,
-                abandoned: None
+                abandoned: None,
+                side_list: false,
             },
             "duties with no capture policy read the counts unavailable"
         );
@@ -182,6 +184,19 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
         );
         let periods = published.len();
         assert!(periods >= 2, "one status per period: {periods}");
+        // The host agent seals this entry with the status's phase and exit label. So sealed, it is an entry
+        // `owner-stalled` reads: an owner's in phase `serving`, with a served count at its tenure. Held at one
+        // count for a baseline report and the row's window it fires the row once, and one report earlier it
+        // raises nothing.
+        let sealed = VolumeEntry {
+            phase: Some(status.phase),
+            ended: status.ended,
+            ..entry
+        };
+        let window = window_of("owner-stalled");
+        let flat = vec![sealed; window + 1];
+        assert_eq!(fired_on_entries("owner-stalled", &flat), 1);
+        assert_eq!(fired_on_entries("owner-stalled", &flat[..window]), 0);
     });
 }
 
@@ -1143,7 +1158,7 @@ fn the_entry_reads_a_publication_the_capture_owes_or_the_last_step_sampled() {
 /// that count the same.
 #[test]
 fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alone() {
-    use crate::failover::report::alarm_tests::{catalog, fired_on_entries, window_of};
+    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries, window_of};
     let limit = 2 * window_of("publication-stuck") + 4;
     let stopped = owing(Refused::Cap, None, limit);
     let entries = &stopped.entries;
@@ -1158,26 +1173,18 @@ fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alon
         let flags = (entry.publication_due, entry.roll_due);
         assert_eq!(flags, (None, None), "{entry:?}");
     }
-    let catalog = catalog();
-    let mut fired = Vec::new();
-    let mut timed = Vec::new();
-    for row in catalog["rows"].as_array().expect("the catalog's rows") {
-        let id = row["id"].as_str().expect("a row's id");
-        let signal = row["signal"].as_str().expect("a row's signal");
-        if row["source"] != "report" || !signal.starts_with("entries.") {
-            continue;
-        }
-        if !row["window"]["reports"].is_u64() {
-            timed.push((id, signal));
-            continue;
-        }
-        fired.push((id, fired_on_entries(id, entries)));
-    }
+    let (counted, timed) = entry_rows();
+    let mut fired: Vec<(&str, usize)> = (counted.iter())
+        .map(|id| (id.as_str(), fired_on_entries(id, entries)))
+        .collect();
     for row in ["publication-stuck", "chain-at-cap"] {
         assert!(fired.iter().any(|(id, _)| *id == row), "{row} is judged");
     }
     fired.retain(|(_, count)| *count != 0);
     assert_eq!(fired, [("chain-at-cap", 1)]);
+    let timed: Vec<(&str, &str)> = (timed.iter())
+        .map(|(id, signal)| (id.as_str(), signal.as_str()))
+        .collect();
     assert_eq!(timed, [("store-unknown-rate", "entries.store.unknown")]);
     let unknown = entries[0].store.unknown;
     for entry in entries {

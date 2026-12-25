@@ -58,7 +58,8 @@ fn bounds_with(
 /// Each tick's part equals what that tick's survey rows give: a shard that needs a standby is counted by its
 /// state, its need and an exception row, and after its designation the next tick counts it under a named standby,
 /// its row reading `named` and the class it keeps with no owner entry. The class counts add up to the survey's shards
-/// and the rows list exactly its shards outside the served class. The test feeds the builder only through
+/// and the rows list exactly its shards outside the served class, and the tick keeps one class for each survey row,
+/// which tally to the part's class counts. The test feeds the builder only through
 /// `ZoneLoop::tick`.
 #[test]
 fn each_tick_builds_its_part_from_its_own_survey_rows() {
@@ -111,8 +112,121 @@ fn each_tick_builds_its_part_from_its_own_survey_rows() {
             .map(|row| row.shard)
             .collect();
         assert_eq!(rows, survey, "no shard of this zone reads served");
+        let mut kept = [0; CLASSES.len()];
+        for kept_class in &tick.classes {
+            let at = CLASSES.iter().position(|listed| listed == kept_class);
+            kept[at.unwrap()] += 1;
+        }
+        assert_eq!(tick.classes.len(), survey.len(), "one class a row");
+        assert_eq!(kept, tick.part.classes, "the classes the part counted");
     }
     assert_eq!(second.part.rows[0].standby, Standby::Named);
+}
+
+/// Issues, through a reconciler of the fixture's store, a replacement of `shard`'s active volume as lost: the shard
+/// then holds a replacement and reads `Cold`.
+fn replace_lost(fixture: &Fixture, shard: u32) {
+    let lost = (volume(shard), Health::Lost);
+    reconciler(&fixture.store)
+        .replacement(
+            &StandbyGate::qualified(),
+            Shard::new(shard).unwrap(),
+            lost,
+            1,
+            layout(),
+        )
+        .unwrap();
+}
+
+/// Three hosts and two shards, warmed: shard 1 holds a replacement of its lost active volume and reads `Cold`, and
+/// shard 2, with no owner entry, reads `Silent`.
+fn cold_and_silent() -> Fixture {
+    let mut fixture = Fixture::new(3, 2);
+    replace_lost(&fixture, 1);
+    warm(&mut fixture, 12);
+    fixture
+}
+
+/// The tick keeps its classes in the survey rows' order. Of two shards, the first holds a replacement of its lost
+/// active volume and reads `Cold`, and the second, with no owner entry, reads `Silent`: the classes' own order would
+/// put `Silent` first. The asserted tick stands behind a tick on which both shards read `Silent` and behind the
+/// replacement, so the part lists shard 2's older exception row ahead of shard 1's: the survey's rows read 1, 2 and
+/// the part's rows 2, 1, and the kept classes follow the survey's. Each kept class is also the class of the part's
+/// exception row for the same shard.
+#[test]
+fn a_tick_keeps_its_classes_in_the_order_of_its_survey_rows() {
+    let mut fixture = Fixture::new(3, 2);
+    warm(&mut fixture, 12);
+    let before = tick(&mut fixture, START + 200 * S);
+    assert_eq!(before.classes, [Class::Silent, Class::Silent]);
+    replace_lost(&fixture, 1);
+    let tick = tick(&mut fixture, START + 210 * S);
+    let rows = &tick.survey.status().shards;
+    let shards: Vec<u32> = rows.iter().map(|row| row.shard.get()).collect();
+    assert_eq!(shards, [1, 2]);
+    assert_eq!(tick.classes, [Class::Cold, Class::Silent]);
+    let listed: Vec<u32> = (tick.part.rows.iter()).map(|row| row.shard.get()).collect();
+    assert_eq!(listed, [2, 1], "the part lists its older row first");
+    for (row, kept) in rows.iter().zip(&tick.classes) {
+        let listed = tick
+            .part
+            .rows
+            .iter()
+            .find(|listed| listed.shard == row.shard);
+        assert_eq!(listed.map(|listed| listed.class), Some(*kept), "{row:?}");
+    }
+}
+
+/// A tick keeps one class for each row of its own survey and none of the tick before's. A loop whose first tick
+/// keeps `Cold` and `Silent` reads no directory on its next tick, which leaves both shards unread: that tick keeps
+/// `Silent` twice. The second tick's list holds a class for each of two rows of one class and for a row the tick
+/// read no records for, and shard 1's class is the unread tick's own, not the `Cold` the loop kept for it before.
+#[test]
+fn a_tick_keeps_a_class_for_each_row_of_its_own_survey_and_none_of_the_tick_before() {
+    use crate::failover::zone_loop::sources::Unreachable;
+    let mut fixture = cold_and_silent();
+    let first = tick(&mut fixture, START + 200 * S);
+    assert_eq!(first.classes, [Class::Cold, Class::Silent]);
+    let second = (fixture.zone).tick(Err(Unreachable), &mut fixture.world, START + 210 * S);
+    let rows = &second.survey.status().shards;
+    let unread: Vec<bool> = (rows.iter())
+        .map(|row| matches!(row.state, ShardState::Unobserved(_)))
+        .collect();
+    assert_eq!(unread, [true, true], "{rows:?}");
+    assert_eq!(second.classes, [Class::Silent, Class::Silent]);
+    assert_eq!(class(&second.part, Class::Silent), 2);
+}
+
+/// A tick keeps a class for every row of its survey, also for a shard whose exception row the part leaves out, and
+/// the class it keeps is that shard's own. Of two shards more than a part has rows for, none with an owner entry, the
+/// last holds a replacement of its lost active volume and reads `Cold`, and every other reads `Silent`. The rows are
+/// of one age, so the part lists them by shard: it keeps the rows it has room for, each `Silent`, and counts two
+/// omitted, the `Cold` shard among them, whose class no kept row has. The tick keeps `Silent` for every shard but the
+/// last and `Cold` for the last: a list drawn from the part's rows would hold no class of the tick's for the two
+/// shards the rows leave out, and one that filled their places from a kept row, or with the class of a shard with no
+/// owner entry, would not read `Cold`.
+#[test]
+fn a_tick_keeps_a_class_for_a_shard_whose_exception_row_the_part_leaves_out() {
+    use crate::failover::report::status::MAX_ROWS;
+    let shards = MAX_ROWS + 2;
+    let last = shards as u32;
+    let mut fixture = Fixture::new(3, last);
+    replace_lost(&fixture, last);
+    warm(&mut fixture, 12);
+    let tick = tick(&mut fixture, START + 200 * S);
+    assert_eq!(tick.survey.status().shards.len(), shards);
+    assert_eq!((tick.part.rows.len(), tick.part.omitted), (MAX_ROWS, 2));
+    let kept: Vec<(u32, Class)> = (tick.part.rows.iter())
+        .map(|row| (row.shard.get(), row.class))
+        .collect();
+    let silent: Vec<(u32, Class)> = (1..=MAX_ROWS as u32)
+        .map(|shard| (shard, Class::Silent))
+        .collect();
+    assert_eq!(kept, silent, "the part keeps the first rows by shard");
+    assert_eq!(class(&tick.part, Class::Cold), 1, "counted with no row");
+    let mut classes = vec![Class::Silent; shards];
+    classes[shards - 1] = Class::Cold;
+    assert_eq!(tick.classes, classes);
 }
 
 /// The tick passes the plan's reservation of each shard to the builder. On a warmed, roomy zone a shard whose
@@ -1428,4 +1542,388 @@ fn an_enrollment_that_starts_late_in_a_long_exposure_counts_from_its_own_start()
     assert_eq!(enrolling_past(&past), 1);
     parts.push(past);
     assert_eq!(fired_on_parts(ENROLLING_PAST, &parts), 1);
+}
+
+#[test]
+fn a_single_reach_owner_past_its_window_reads_recovering_with_its_row_through_the_tick() {
+    use super::observe::{entry, owner_of};
+    use crate::failover::report::status::ExceptionRow;
+    let mut fixture = Fixture::new(3, 1);
+    warm(&mut fixture, 12);
+    let key = Key::Shard(Shard::new(1).unwrap());
+    let reach = crate::storage::store_tests::instance_reach;
+    crate::host::duties::tests::rewrite::<ShardRecord>(&fixture.store, key, reach);
+    let mut client = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
+    let read = *client.read::<ShardRecord>(key).unwrap().value();
+    let named = entry(volume(1).as_str(), 1, read.generation.get(), read.attempts);
+    let owner = owner_of(1, 3).get();
+    let (mut ticked, mut read_at) = (Vec::new(), Vec::new());
+    crate::host::serve::record_tests::entries_across_an_expiry(|at_us, real| {
+        let published = VolumeEntry {
+            volume: named.volume,
+            shard: named.shard,
+            tenure: named.tenure,
+            ..real
+        };
+        for number in (1..=3).filter(|&n| n != owner) {
+            fixture.publish(number, &[]);
+        }
+        fixture.publish(owner, &[published]);
+        let now_us = START + 200 * S + at_us;
+        let directory = Ok(fixture.directory());
+        let part = fixture
+            .zone
+            .tick(directory, &mut fixture.world, now_us)
+            .part;
+        let classes = (class(&part, Class::Served), class(&part, Class::Recovering));
+        ticked.push(at_us);
+        read_at.push((classes, part.rows));
+    });
+    let row = |age_us| ExceptionRow {
+        shard: Shard::new(1).unwrap(),
+        class: Class::Recovering,
+        standby: Standby::Unneeded,
+        age_us,
+    };
+    assert!(ticked[1] < ticked[2], "the second refused tick is later");
+    let expected = [
+        ((1, 0), vec![]),
+        ((0, 1), vec![row(0)]),
+        ((0, 1), vec![row(ticked[2] - ticked[1])]),
+        ((1, 0), vec![]),
+    ];
+    assert_eq!(read_at, expected);
+}
+
+/// The store fails shard 2's volume read by its request index in `answered`, an earlier tick's read log.
+/// The returned keys are the tick's reads behind the failed one. The schedule counts every store request and the
+/// log counts reads, so the index names the failed read only while the tick's reads are all the store received.
+fn tick_failing_volume_2(fixture: &mut Fixture, answered: &[Key], now_us: u64) -> (Tick, Vec<Key>) {
+    use crate::storage::store::sim::Arm;
+    let companion = Key::Volume(volume(2));
+    let at = answered.iter().position(|key| *key == companion);
+    let at = at.expect("the earlier tick read shard 2's volume record");
+    for _ in 0..at {
+        fixture.store.schedule(Arm::Pass);
+    }
+    fixture.store.schedule(Arm::Unavailable);
+    let before = super::loss::reads(&fixture.world).len();
+    let asked = fixture.store.0.borrow().asked();
+    let failed = tick(fixture, now_us);
+    let reads = super::loss::reads(&fixture.world)[before..].to_vec();
+    let asked = fixture.store.0.borrow().asked() - asked;
+    assert_eq!(
+        u64::try_from(reads.len()),
+        Ok(asked),
+        "the tick's logged reads are every request the store received"
+    );
+    assert_eq!(
+        reads.get(at),
+        Some(&companion),
+        "the request that failed is shard 2's volume read: {reads:?}"
+    );
+    assert!(
+        reads[..at].contains(&Key::Shard(Shard::new(2).unwrap())),
+        "shard 2's record read stands ahead of the failed read: {reads:?}"
+    );
+    (failed, reads[at + 1..].to_vec())
+}
+
+#[test]
+fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_read_fails() {
+    use crate::failover::records::ATTEMPTS_MAX;
+    use crate::failover::report::Members;
+    use crate::failover::zone_loop::observe::Source;
+    use crate::storage::store::StoreError;
+    let bumped = |fixture: &Fixture, shard: u32, times: u32| {
+        let mut owner = super::observe::owner(&fixture.store);
+        for _ in 0..times {
+            let read = owner.read::<ShardRecord>(Key::Shard(Shard::new(shard).unwrap()));
+            owner.bump(&read.unwrap()).unwrap();
+        }
+    };
+    let attempts = |fixture: &Fixture, shard: u32| {
+        let key = Key::Shard(Shard::new(shard).unwrap());
+        let read = super::observe::owner(&fixture.store).read::<ShardRecord>(key);
+        u64::from(read.unwrap().value().attempts)
+    };
+    let known = |used: u64| Members::Known {
+        used,
+        limit: u64::from(ATTEMPTS_MAX),
+    };
+    let made = |listed: u32| {
+        let mut fixture = Fixture::new(3, 3);
+        bumped(&fixture, 2, 2);
+        bumped(&fixture, 3, 5);
+        fixture.listing = Some(super::directory::listing(3, listed));
+        warm(&mut fixture, 12);
+        fixture
+    };
+    let mut every = made(3);
+    let (one, two, three) = (
+        attempts(&every, 1),
+        attempts(&every, 2),
+        attempts(&every, 3),
+    );
+    assert!(one < two && two < three, "premise: {one}, {two}, {three}");
+    let before = super::loss::reads(&every.world).len();
+    let whole = tick(&mut every, START + 200 * S).part;
+    assert_eq!(
+        whole.budgets.attempts,
+        known(three),
+        "every shard listed: the highest attempt counter of the three records"
+    );
+    let reads = super::loss::reads(&every.world)[before..].to_vec();
+    tick(&mut every, START + 210 * S);
+    tick(&mut every, START + 220 * S);
+    let (holed, behind) = tick_failing_volume_2(&mut every, &reads, START + 230 * S);
+    assert!(!holed.part.flags.store, "the store flag reads false");
+    assert_eq!(
+        holed.part.budgets.attempts,
+        known(three),
+        "shard 3, listed behind the shard whose read failed, still reaches the budget"
+    );
+    let third = [Key::Shard(Shard::new(3).unwrap()), Key::Volume(volume(3))];
+    assert!(
+        third.iter().all(|key| behind.contains(key)),
+        "shard 3's records are read behind the failed read: {behind:?}"
+    );
+    let mut fixture = made(2);
+    let before = super::loss::reads(&fixture.world).len();
+    let listed = tick(&mut fixture, START + 210 * S).part;
+    assert!(listed.flags.store, "every store read answered");
+    assert_eq!(
+        listed.budgets.attempts,
+        known(two),
+        "shard 3 unlisted: its record, the store's highest, reaches no budget"
+    );
+    let reads = super::loss::reads(&fixture.world)[before..].to_vec();
+    let record = reads
+        .iter()
+        .position(|key| *key == Key::Shard(Shard::new(2).unwrap()));
+    let companion = reads.iter().position(|key| *key == Key::Volume(volume(2)));
+    let (record, companion) = (record.unwrap(), companion.unwrap());
+    assert!(
+        record < companion,
+        "the volume read follows its shard record's"
+    );
+    assert!(!reads.contains(&Key::Shard(Shard::new(3).unwrap())));
+    tick(&mut fixture, START + 220 * S);
+    let (failed, _) = tick_failing_volume_2(&mut fixture, &reads, START + 230 * S);
+    let row = failed.survey.status().shards[1];
+    assert_eq!(
+        (row.state, row.blocker),
+        (
+            ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
+            Some(Blocker::StoreUnavailable)
+        ),
+        "shard 2's volume read failed behind its shard record's"
+    );
+    assert!(!failed.part.flags.store, "the store flag reads false");
+    assert_eq!(
+        failed.part.budgets.attempts,
+        known(one),
+        "the shard whose companion read failed is left out of the budgets for the tick"
+    );
+    assert_eq!(
+        (failed.part.budgets.generation, failed.part.budgets.lsn),
+        (listed.budgets.generation, listed.budgets.lsn),
+        "the other two budgets stay known beside it"
+    );
+    let again = tick(&mut fixture, START + 240 * S).part;
+    assert!(again.flags.store);
+    assert_eq!(
+        again.budgets.attempts,
+        known(two),
+        "a complete tick counts the record again"
+    );
+}
+
+/// The LSN budget through `ZoneLoop::tick`, over stored shard records that each name a checkpoint and hold one
+/// suffix. Shard 1's chain ends one LSN below the edge of `budget-lsn`, `ceil(9 * (LSN_LIMIT + 1) / 10)`, shard 2's
+/// at the edge and shard 3's at `LSN_LIMIT + 1`, the end of a spent sequence. With every shard listed the budget
+/// reads `LSN_LIMIT + 1` of `LSN_LIMIT + 1` and the row fires. With shard 3 unlisted its record reaches no budget:
+/// the budget reads the edge and the row fires. On a tick whose read of shard 2's volume record fails, shard 2 is
+/// left out: the budget reads shard 1's end, one LSN below the edge, and the row stays silent. The next complete
+/// tick reads the edge again, and over the three ticks the row fires once.
+/// With every shard listed, a tick reads shard 3's records after shard 2's volume read fails, and the budget still
+/// reads `LSN_LIMIT + 1`.
+#[test]
+fn the_lsn_budget_reads_the_highest_chain_end_of_the_listed_shards_and_its_row_fires_from_the_edge()
+{
+    use crate::failover::records::{Ancestry, NamedCheckpoint, Record, Suffix};
+    use crate::failover::report::Members;
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    const ROW: &str = "budget-lsn";
+    let limit = crate::storage::LSN_LIMIT + 1;
+    let edge = (limit * 9).div_ceil(10);
+    let chained = |fixture: &Fixture, shard: u32, end: u64| {
+        let key = Key::Shard(Shard::new(shard).unwrap());
+        let read = super::observe::owner(&fixture.store).read::<ShardRecord>(key);
+        let mut record = *read.unwrap().value();
+        let generation = u32::try_from(record.generation.get()).unwrap();
+        let session = crate::net::ownership::session_of(generation, 2);
+        record.checkpoint = Some(NamedCheckpoint {
+            slot: 0,
+            session,
+            capture: 1,
+            units: 1,
+        });
+        record.cut = end - 8;
+        let suffix = Suffix {
+            session,
+            start: end - 8,
+            certified: end - 8,
+            end,
+        };
+        record.ancestry = Ancestry::new(&[suffix]).unwrap();
+        let stored = record.encode();
+        assert_eq!(ShardRecord::decode(&stored), Ok(record), "premise");
+        super::loss::overwrite(&fixture.store, key, stored);
+    };
+    let known = |used: u64| Members::Known { used, limit };
+    let made = |listed: u32| {
+        let mut fixture = Fixture::new(3, 3);
+        chained(&fixture, 1, edge - 1);
+        chained(&fixture, 2, edge);
+        chained(&fixture, 3, limit);
+        fixture.listing = Some(super::directory::listing(3, listed));
+        warm(&mut fixture, 12);
+        fixture
+    };
+    let fired = |parts: &[ZonePart]| fired_on_parts(ROW, parts);
+    let mut every = made(3);
+    let before = super::loss::reads(&every.world).len();
+    let whole = tick(&mut every, START + 200 * S).part;
+    assert_eq!(whole.budgets.lsn, known(limit), "a spent chain: ratio 1");
+    assert_eq!(fired(std::slice::from_ref(&whole)), 1, "at ratio 1");
+    let reads = super::loss::reads(&every.world)[before..].to_vec();
+    tick(&mut every, START + 210 * S);
+    tick(&mut every, START + 220 * S);
+    let (holed, behind) = tick_failing_volume_2(&mut every, &reads, START + 230 * S);
+    assert!(!holed.part.flags.store, "shard 2's volume read failed");
+    assert_eq!(
+        holed.part.budgets.lsn,
+        known(limit),
+        "shard 3, listed behind the shard whose read failed, still reaches the budget"
+    );
+    let third = [Key::Shard(Shard::new(3).unwrap()), Key::Volume(volume(3))];
+    assert!(
+        third.iter().all(|key| behind.contains(key)),
+        "shard 3's records are read behind the failed read: {behind:?}"
+    );
+    let mut fixture = made(2);
+    let before = super::loss::reads(&fixture.world).len();
+    let listed = tick(&mut fixture, START + 210 * S).part;
+    assert!(listed.flags.store, "every store read answered");
+    assert_eq!(
+        listed.budgets.lsn,
+        known(edge),
+        "shard 3 unlisted: its chain end, the store's highest, reaches no budget"
+    );
+    assert_eq!(fired(std::slice::from_ref(&listed)), 1, "at the edge");
+    let reads = super::loss::reads(&fixture.world)[before..].to_vec();
+    tick(&mut fixture, START + 220 * S);
+    let (failed, _) = tick_failing_volume_2(&mut fixture, &reads, START + 230 * S);
+    let failed = failed.part;
+    assert!(!failed.flags.store, "shard 2's volume read failed");
+    assert_eq!(
+        failed.budgets.lsn,
+        known(edge - 1),
+        "the shard whose companion read failed is left out: shard 1's end stands"
+    );
+    assert_eq!(fired(std::slice::from_ref(&failed)), 0, "one LSN below");
+    let again = tick(&mut fixture, START + 240 * S).part;
+    assert!(again.flags.store);
+    assert_eq!(again.budgets.lsn, known(edge), "a complete tick");
+    assert_eq!(
+        fired(&[listed, failed, again]),
+        1,
+        "the incomplete tick below the edge neither fires nor ends the run"
+    );
+}
+
+#[test]
+fn a_volume_that_stays_lost_fires_volume_lost_once_through_failed_volume_listings() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::report::status::health_at;
+    let mut fixture = Fixture::new(3, 2);
+    warm(&mut fixture, 12);
+    fixture.world.volume(volume(1), super::observe::error());
+    let failed = [3, 6, 7, 10, 11, 12];
+    let mut parts = Vec::new();
+    for step in 0..16 {
+        fixture.world.faults.volumes = failed.contains(&step);
+        let part = tick(&mut fixture, START + (200 + step * 10) * S).part;
+        assert_eq!(part.flags.volumes, !failed.contains(&step), "step {step}");
+        parts.push(part);
+    }
+    let lost: Vec<u32> = (parts.iter())
+        .map(|part| part.volumes[health_at(Some(Health::Lost))])
+        .collect();
+    assert_eq!(lost, [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    assert_eq!(fired_on_parts("volume-lost", &parts), 1);
+}
+
+#[test]
+fn a_failed_volume_listing_reads_the_volume_flag_alone_false() {
+    use crate::failover::report::alarm_tests::{fired_on_parts, window_of};
+    let mut unread = Fixture::new(3, 2);
+    let mut read = Fixture::new(3, 2);
+    warm(&mut unread, 12);
+    warm(&mut read, 12);
+    unread.world.faults.volumes = true;
+    let (mut failed, mut listed) = (Vec::new(), Vec::new());
+    for at in 0..window_of("volumes-unread") as u64 {
+        let now_us = START + (200 + at * 10) * S;
+        let fault = tick(&mut unread, now_us).part;
+        let clean = tick(&mut read, now_us).part;
+        let twin = Twin {
+            fault: fault.flags.volumes,
+            clean: clean.flags.volumes,
+        };
+        assert_eq!(twin, controls::volumes_unread(), "tick {at}");
+        assert_eq!(sources(&fault), [true, true, false, true], "tick {at}");
+        failed.push(fault);
+        listed.push(clean);
+    }
+    assert_eq!(fired_on_parts("volumes-unread", &failed[1..]), 0);
+    assert_eq!(fired_on_parts("volumes-unread", &failed), 1);
+    assert_eq!(fired_on_parts("volumes-unread", &listed), 0);
+    for row in ["sources-unread", "instances-unread", "volume-lost"] {
+        assert_eq!(fired_on_parts(row, &failed), 0, "{row}");
+    }
+}
+
+#[test]
+fn a_second_volume_lost_behind_a_failed_listing_fires_volume_lost_again_once_the_first_left_state_error()
+ {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::report::status::health_at;
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let warning = super::observe::condition(ListedVolumeState::InUse, VolumeStatus::Warning);
+    let lost_counts = |recovers: bool| -> (Vec<u32>, usize) {
+        let mut fixture = Fixture::new(3, 2);
+        warm(&mut fixture, 12);
+        fixture.world.volume(volume(1), super::observe::error());
+        let mut parts = Vec::new();
+        for step in 0..6 {
+            fixture.world.faults.volumes = step == 2;
+            if step == 3 {
+                fixture.world.volume(volume(2), super::observe::error());
+                if recovers {
+                    fixture.world.volume(volume(1), warning);
+                }
+            }
+            let part = tick(&mut fixture, START + (200 + step * 10) * S).part;
+            assert!(part.flags.store, "step {step}: the store reads complete");
+            parts.push(part);
+        }
+        let lost = (parts.iter())
+            .map(|part| part.volumes[health_at(Some(Health::Lost))])
+            .collect();
+        (lost, fired_on_parts("volume-lost", &parts))
+    };
+    assert_eq!(lost_counts(true), (vec![0, 1, 1, 0, 1, 1], 2));
+    assert_eq!(lost_counts(false), (vec![0, 1, 1, 1, 2, 2], 1));
 }

@@ -17,15 +17,15 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
 use super::json::{self, Object, Value};
-use super::runner::{Seam, beneath, document, git, plant, planted, snapshot};
+use super::runner::{Seam, beneath, document, git, manifests, plant, planted, snapshot};
 use super::{ADMIT, CommandLine};
-use Edit::{Append, Aside, Bytes, Link, Remove, Set, Sparse, Without, Write};
+use Edit::{Append, Aside, Bytes, Copied, Cut, Link, Remove, Set, Sparse, Without, Write};
 
 /// The checkout the fixture copies the Quint models, the binder's runner and the binder's record
 /// from.
 pub(super) const REAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const CATALOG: &str = "verification/obligations.json";
-const RECORD: &str = "binder-unlink-only-after-restores-model";
+pub(super) const RECORD: &str = "binder-unlink-only-after-restores-model";
 const E: &str = "verification/e/ledger.json";
 const B: &str = "verification/b/ledger.json";
 const F: &str = "formal/ledger.json";
@@ -35,8 +35,25 @@ const FILED: &str = "formal/records/properties/e-unlink-only-after-restores.json
 const LIST: &str = "verification/ledgers.txt";
 const MODEL: &str = "quint/binder.qnt";
 const RUNNER: &str = "crates/kestrike-tools/src/quint_check/binder.rs";
-const EXPECTED: &str = "verification/quint/expected.json";
-const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
+const JOIN_RUNNER: &str = "crates/kestrike-tools/src/quint_check/join.rs";
+const PROJECTION: &str = "crates/kestrike-tools/src/quint_check/projection.rs";
+const STEPPED: &str = "crates/kestrike-tools/src/quint_check/stepped.rs";
+/// The files of the Quint runner that give a value to what the listing states of a case under
+/// a step, for the join and the loss family: the fixture copies each beside the binder's runner.
+const STATING: [&str; 8] = [
+    "crates/kestrike-tools/src/quint_check/case.rs",
+    "crates/kestrike-tools/src/quint_check/coverage.rs",
+    JOIN_RUNNER,
+    "crates/kestrike-tools/src/quint_check/listing.rs",
+    "crates/kestrike-tools/src/quint_check/loss.rs",
+    PROJECTION,
+    "crates/kestrike-tools/src/quint_check/settings.rs",
+    STEPPED,
+];
+/// The line by which the projections' generator declares the depth of a safety case.
+const DEPTH: &str = "        depth: Some(Depth::after(&bound)),\n";
+pub(super) const EXPECTED: &str = "verification/quint/expected.json";
+pub(super) const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 /// The steps the fixture gives the recorded workflow's `quint` job, so the gate takes the job.
 pub(super) const QUINT_JOB: &str = "  quint:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh quint\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job quint --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n";
 
@@ -48,7 +65,7 @@ fn row(ledger: &str, id: &str, job: &str, record: &str) -> String {
 
 /// `write` writes `text` as the file at `path` below `top` through [`planted`], the replay
 /// runner's writer of one entry, which follows no symbolic link.
-fn write(top: &Path, path: &str, text: &str) {
+pub(super) fn write(top: &Path, path: &str, text: &str) {
     planted(top, path, Value::String(text.into()));
 }
 
@@ -59,7 +76,7 @@ fn copied(top: &Path, path: &str) {
 
 /// `fixture` writes the good checkout: every link of its three ledgers resolves, each row reads
 /// `open` and the property `unchecked`.
-fn fixture(top: &Path) {
+pub(super) fn fixture(top: &Path) {
     let Value::Object(recorded) = document(ADMIT) else {
         panic!("the recorded file holds an object");
     };
@@ -72,8 +89,11 @@ fn fixture(top: &Path) {
 /// `built` writes the good checkout over the recorded `checkout`. It reads each file it planted
 /// through [`beneath`], so a link that a recorded checkout holds leads no read of the fixture
 /// out of the scratch checkout; the checkout's own sources under [`REAL`] are read as they are.
+/// The recorded checkout's crate gets its manifest, by which the verifier roots the library
+/// that a record of a lane that runs one crate's library is read from.
 fn built(top: &Path, checkout: &Object) {
     plant(top, checkout).expect("the recorded checkout is written");
+    manifests(top).expect("the checkout's crate gets its manifest");
     for entry in fs::read_dir(Path::new(REAL).join("quint")).expect("the models list") {
         let name = entry.expect("the models list").file_name();
         let name = name.to_str().expect("a model's name is UTF-8");
@@ -83,6 +103,9 @@ fn built(top: &Path, checkout: &Object) {
     }
     copied(top, EXPECTED);
     copied(top, RUNNER);
+    for path in STATING {
+        copied(top, path);
+    }
     let planted =
         |path: &str| fs::read_to_string(beneath(top, path, true)).expect("the planted file reads");
     let read = |text: &str| json::parse(text).expect("a catalog is JSON");
@@ -204,6 +227,10 @@ enum Edit {
     /// Writes bytes that are no text.
     Bytes(&'static str, &'static [u8]),
     Append(&'static str, &'static str),
+    /// Takes the one place of a text out of a file.
+    Cut(&'static str, &'static str),
+    /// Writes the file as the checkout under [`REAL`] holds it.
+    Copied(&'static str),
     Remove(&'static str),
     /// Puts a symbolic link to the second path at the first, in the place of a file there.
     Link(&'static str, &'static str),
@@ -241,6 +268,12 @@ fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
             }
             Write(path, text) => write(top, path, &placed(text)),
             Append(path, text) => write(top, path, &(read(path) + text)),
+            Cut(path, text) => {
+                let held = read(path);
+                assert_eq!(held.matches(text).count(), 1, "{path} holds the text once");
+                write(top, path, &held.replacen(text, "", 1));
+            }
+            Copied(path) => copied(top, path),
             Bytes(path, bytes) => {
                 let listed: Vec<String> = bytes.iter().map(u8::to_string).collect();
                 planted(top, path, parsed(&format!("[{}]", listed.join(", "))));
@@ -698,6 +731,20 @@ const JOINED: &[Edit] = &[
         r#"["quint/binder.qnt", "quint/joins.qnt", "crates/kestrike-tools/src/quint_check/binder.rs"]"#,
     ),
 ];
+/// The binder's record with one test, the projection that runs its own step, on a target whose
+/// paths hold each model the record's cases read and the join family's own file of the runner.
+const JOIN_PINNED: &[Edit] = &[
+    Set(
+        CATALOG,
+        "records/4/tests",
+        r#"["join-prefix-saturation-safety"]"#,
+    ),
+    Set(
+        F,
+        "targets/0/paths",
+        r#"["quint/binder.qnt", "quint/joins.qnt", "quint/prefix.qnt", "quint/saturation.qnt", "crates/kestrike-tools/src/quint_check/join.rs"]"#,
+    ),
+];
 /// The refusals of a changed model under the held status that [`CREDIT`] writes: the head's
 /// rule at the check's commit, and the comparison with the merge base.
 const MODEL_REFUSED: &[(&str, &str, &str)] = &[
@@ -751,6 +798,21 @@ const J_TESTS: &str = r#""scripts/tool.sh verify-receipts row --ledger verificat
 const J_TESTS_OTHER: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target shared_it --test unit::one""#;
 const J_TESTS_JOB: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job quint --package replay --target lib --test unit::one""#;
 const J_TESTS_TWICE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target lib --test unit::one --test unit::one""#;
+/// The judge of the same row over exact tests with a module, which no judge of the `workspace`
+/// lane names; and its judge over the record of another job with a module that misfits the
+/// job it names, which meets the refusal of its record and not the module's.
+const J_TESTS_MODULE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --module credit_model --package replay --target lib --test unit::one""#;
+const J_JOB_MODULE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job quint --module credit_model --record unit-one""#;
+/// The judge of the same row over exact tests of the library of a package that the inventory
+/// does not list, and over one test of the library of the package it lists.
+const J_TESTS_GHOST: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package ghost --target lib --test unit::one""#;
+const J_TESTS_ONE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target lib --test unit::one""#;
+/// The judge of the same row over a record whose id opens with a slash, and over one whose id
+/// holds a slash behind a colon; and the judge of a row under an id of each form.
+const J_SLASHED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record /unit-one""#;
+const J_COLONED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit:/one""#;
+const J_ROW_CACHE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row r:/cache --job workspace --record unit-one""#;
+const J_ROW_GROUP: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row group:/one --job workspace --record unit-one""#;
 const J_PROJECT: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/project.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_PROJECT_GONE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/other.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_RENAMED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-renamed --job workspace --record unit-one""#;
@@ -867,18 +929,53 @@ const CASES: &[Case] = &[
     Case { name: "a row selects exact tests for another lane",
         falsifier: "PT1: a selection of exact tests passes for a lane whose judge reads none",
         head: &[&[Set(E, JUDGE, J_TESTS_JOB)]],
-        refused: &[("ledger-link", ROW, "its judge selects exact tests, which the rule reads for the job workspace alone")], ..ON_E },
+        refused: &[("ledger-link", ROW, "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone")], ..ON_E },
     Case { name: "a row selects one test twice",
         falsifier: "PT1: a judge outside the forms passes",
         head: &[&[Set(E, JUDGE, J_TESTS_TWICE)]],
         refused: &[("ledger-no-link", ROW, "its judge is not")], ..ON_E },
+    Case { name: "a row of the workspace lane selects exact tests with a module",
+        falsifier: "PT1: a row passes with a module that misfits its job: a module keys no record of the workspace lane, and the command row refuses the judge's words",
+        head: &[&[Set(E, JUDGE, J_TESTS_MODULE)]],
+        refused: &[("ledger-link", ROW, "row e-unit-one-holds: the job workspace takes no --module, which keys the records of another job, and its judge names the module \"credit_model\"$")], ..ON_E },
+    Case { name: "a row names another job than its record's, with a module that misfits that job",
+        falsifier: "PT1: the module's refusal stands ahead of the refusal of a record that is not of the judge's job",
+        head: &[&[Set(E, JUDGE, J_JOB_MODULE)]],
+        refused: &[("ledger-link", ROW, "row e-unit-one-holds: verification/obligations.json holds no record unit-one of the job quint, which its judge names$")], ..ON_E },
     Case { name: "an open row's mutant expects a text that ends in a space",
         falsifier: "PT1: a row passes on which the command row ends at exit 2 at every commit: the command takes no rejection by an expected text with white space at an end, and the admission holds the text to the command's own reading of its form",
         head: &[&[Set(E, "rows/1/mutant", r#"{"expect": "moved by 2 "}"#)]],
-        refused: &[("ledger-link", ROW, "the command row takes no rejection by its mutant.expect: it holds a mutant whose expected text, its mutant.expect, opens or ends with white space, which a detail's line does not keep at its ends$")], ..ON_E },
+        refused: &[("ledger-link", ROW, "the command row takes no rejection by its mutant.expect: it holds a mutant whose expected text, its mutant.expect, opens or ends with white space, which a report's line does not keep at its ends$")], ..ON_E },
     Case { name: "an open row's mutant expects a text with no white space at its ends",
         falsifier: "PT1: a row whose expected text the command takes is refused for holding a mutant",
         head: &[&[Set(E, "rows/1/mutant", r#"{"expect": "moved by 2"}"#)]], ..ON_E },
+    Case { name: "an open row's mutant expects a text that opens with a slash",
+        falsifier: "PT1: a row passes on which the command row ends at exit 2 at every commit: a rejection's detail holds the row's expected text as words of its own, and no receipt's key holds a word that opens with a slash, so the admission holds the text to the command's own reading of its form",
+        head: &[&[Set(E, "rows/1/mutant", r#"{"expect": "/src/lib.rs:6:5"}"#)]],
+        refused: &[("ledger-link", ROW, "the command row takes no rejection by its mutant.expect: it holds a mutant whose expected text, its mutant.expect, holds an absolute path, which no receipt's key holds$")], ..ON_E },
+    Case { name: "a credited row selects exact tests of the library of a package that the inventory does not list",
+        falsifier: "PT1: a row passes as credited whose exact tests the command row refuses at every commit: the lane's run reports a library by its executable's name, and the inventory lists no target for the judge's package under which it could",
+        head: &[&[Set(E, JUDGE, J_TESTS_GHOST)], ROW_CREDITED],
+        refused: &[("ledger-link", ROW, "the lane's run names no one target for the judge's ghost lib: scripts/test-inventory.json lists no target for the package ghost that it lists for no other package$")], ..ON_E },
+    Case { name: "a credited row selects exact tests of the library of a package that the inventory lists with a target of its own",
+        falsifier: "PT1: a row of a listed package's library is refused, whose own name is Cargo's to give and not the inventory's",
+        head: &[&[Set("scripts/test-inventory.json", "ordinary/other", r#"{"targets": ["other_it"]}"#), Set(E, JUDGE, J_TESTS_ONE)], ROW_CREDITED], ..ON_E },
+    Case { name: "a row's judge names its record by an id that opens with a slash",
+        falsifier: "PT1: a row passes whose judge the command row refuses at every commit: the command's words hold an absolute path, which no receipt's key holds, and the catalog holds a record of that id under the judge's job",
+        head: &[&[Set(CATALOG, "records/0/id", r#""/unit-one""#), Set(E, JUDGE, J_SLASHED)]],
+        refused: &[("ledger-no-link", ROW, "its judge holds an absolute path, /unit-one, which no receipt's key holds, so the command row gives no verdict on the row$")], ..ON_E },
+    Case { name: "a row's judge names its record by an id with a slash behind a colon",
+        falsifier: "PT1: a row passes whose judge's record the reader of a detail's absolute paths takes as a place outside the tree: that reader cuts a word at a colon",
+        head: &[&[Set(CATALOG, "records/0/id", r#""unit:/one""#), Set(E, JUDGE, J_COLONED)]],
+        refused: &[("ledger-no-link", ROW, "its judge holds an absolute path, unit:/one, which no receipt's key holds, so the command row gives no verdict on the row$")], ..ON_E },
+    Case { name: "a row stands under an id with a slash behind a colon",
+        falsifier: "PT1: a row passes under an id that the command row refuses among its words as an absolute path, so that no run of the row writes a receipt",
+        head: &[&[Set(E, "rows/1/id", r#""r:/cache""#), Set(E, JUDGE, J_ROW_CACHE)]],
+        refused: &[("ledger-no-link", "r:/cache", "its judge holds an absolute path, r:/cache, which no receipt's key holds, so the command row gives no verdict on the row$")], ..ON_E },
+    Case { name: "a row stands under an id of two words with a slash behind their colon",
+        falsifier: "PT1: a row passes under an id whose part behind a colon opens with a slash, which the command row refuses among its words",
+        head: &[&[Set(E, "rows/1/id", r#""group:/one""#), Set(E, JUDGE, J_ROW_GROUP)]],
+        refused: &[("ledger-no-link", "group:/one", "its judge holds an absolute path, group:/one, which no receipt's key holds, so the command row gives no verdict on the row$")], ..ON_E },
     Case { name: "a row's judge names a project file of the tree",
         falsifier: "PT1: a judge that names its project file is refused",
         head: &[&[Set(E, JUDGE, J_PROJECT)]], ..ON_E },
@@ -1770,7 +1867,7 @@ const CASES: &[Case] = &[
     Case { name: "a held status on a record whose one test is a run along a recipe",
         falsifier: "PT2: a held status stands on a tlc case that checks the one trace its recipe scripts",
         head: &[CREDIT, &[Set(CATALOG, "records/4/tests", r#"["binder-campaign"]"#)]],
-        refused: &[("ledger-held", P, "a tlc case that expects ok, applies no mutation, follows no recipe and names no step$")], ..ON_F },
+        refused: &[("ledger-held", P, "that names no step or a step of which the runner's listing states no scripted turn, the model's whole step, the model's own init, unreduced inputs and a depth pinned at the bound plus one$")], ..ON_F },
     Case { name: "a held status on a record whose one test is a search behind a scripted prefix",
         falsifier: "PT2: a held status stands on a tlc case that searches the states behind the one prefix its step scripts",
         tip: &[&[Set(CATALOG, "records/4/tests", r#"["suffix-handoff-safety"]"#), Set(F, "targets/0/paths/2", r#""quint/suffix.qnt""#)]],
@@ -1780,6 +1877,61 @@ const CASES: &[Case] = &[
         falsifier: "a held status is refused over a record whose one test is a tlc case that expects ok with no mutation, no recipe and no step",
         tip: &[&[Set(CATALOG, "records/4/tests", r#"["binder-unlink-only-after-restores"]"#)]],
         head: &[CREDIT_TIP], ..ON_F },
+    Case { name: "a held status on a record whose one test runs the model's whole step under a wrapper that scripts no turn",
+        falsifier: "a held status is refused over a record whose one test the runner lists under a step of no scripted turn, the model's whole step, the model's own init, unreduced inputs and a pinned depth",
+        tip: &[&[Set(CATALOG, "records/4/tests", r#"["loss-safety-init"]"#), Set(F, "targets/0/paths/2", r#""quint/loss.qnt""#)]],
+        head: &[CREDIT_TIP], ..ON_F },
+    Case { name: "a held status on a record whose one test names a projection's own step, with no prefix and no reduction",
+        falsifier: "a held status is refused over a record whose one test names the whole step of an unreduced projection, which the runner lists with no scripted turn",
+        tip: &[&[Set(CATALOG, "records/4/tests", r#"["join-prefix-saturation-safety"]"#), Set(F, "targets/0/paths/2", r#""quint/joins.qnt""#),
+            Set(F, "targets/0/paths/3", r#""quint/prefix.qnt""#), Set(F, "targets/0/paths/4", r#""quint/saturation.qnt""#)]],
+        head: &[CREDIT_TIP], ..ON_F },
+    Case { name: "a held status on a projection's own step, checked at a commit whose generator declared no depth for the case",
+        falsifier: "PT2: a check made at a commit whose runner declared the case with no depth is credited by the depth the head's runner declares, where no path of the target names the generator",
+        tip: &[JOIN_PINNED, &[Cut(PROJECTION, DEPTH)]],
+        head: &[CREDIT_TIP, &[Copied(PROJECTION)]],
+        refused: &[("ledger-held", P, "the file crates/kestrike-tools/src/quint_check/projection.rs, which states what the Quint runner declares of the step of the case \"join-prefix-saturation-safety\", at the commit")], ..ON_F },
+    Case { name: "a held status on a projection's own step, with each file that states the case's step unchanged since the check's commit",
+        falsifier: "a held status is refused over a stepped test whose generator the check's commit and the tree hold alike, on a target that names another file of the runner",
+        tip: &[JOIN_PINNED],
+        head: &[CREDIT_TIP], ..ON_F },
+    Case { name: "a held status on a projection's own step, in a checkout that lacks the file that writes the listing's statement of a step",
+        falsifier: "PT2: a file that states the step of a held property's test and that neither the check's commit nor the tree holds compares as unchanged",
+        tip: &[JOIN_PINNED, &[Remove(STEPPED)]],
+        head: &[CREDIT_TIP],
+        refused: &[("ledger-held", P, "the file crates/kestrike-tools/src/quint_check/stepped.rs, which states what the Quint runner declares of the step of the case \"join-prefix-saturation-safety\", is no file")], ..ON_F },
+    Case { name: "a held status on a test that names no step, beside a stepped test whose generator changed since the check's commit",
+        falsifier: "a held status that a test with no step earns is refused for a change of the generator of a stepped test beside it",
+        tip: &[JOIN_PINNED, &[Set(CATALOG, "records/4/tests", r#"["binder-unlink-only-after-restores", "join-prefix-saturation-safety"]"#), Cut(PROJECTION, DEPTH)]],
+        head: &[CREDIT_TIP, &[Copied(PROJECTION)]], ..ON_F },
+    Case { name: "a held status on a record whose one test is a search behind a wrapper that scripts five turns",
+        falsifier: "PT2: a held status stands on a tlc case whose step the runner lists with a script of turns ahead of the model's step",
+        tip: &[&[Set(CATALOG, "records/4/tests", r#"["loss-safety-opened"]"#), Set(F, "targets/0/paths/2", r#""quint/loss.qnt""#)]],
+        head: &[CREDIT_TIP],
+        refused: &[("ledger-held", P, "names no test that the Quint runner lists as an exhaustive check that passes")], ..ON_F },
+    Case { name: "a held status on a record whose tests search a narrower action from a start of their own, behind no turn and behind a script",
+        falsifier: "PT2: a held status stands on a tlc case that searches a narrower action from a start its own text defines, with or without a scripted prefix",
+        tip: &[&[Set(CATALOG, "records/4/tests", r#"["tenure-reclaim-serving-h3", "tenure-reclaim-takenOver-h3", "tenure-reclaim-ended-h3", "tenure-reclaim-paused-h3"]"#),
+            Set(F, "targets/0/paths/2", r#""quint/tenure.qnt""#)]],
+        head: &[CREDIT_TIP],
+        refused: &[("ledger-held", P, "names no test that the Quint runner lists as an exhaustive check that passes")], ..ON_F },
+    Case { name: "a held status on a record whose one test is a projection over a reduced source, behind a script of eight turns",
+        falsifier: "PT2: a held status stands on a tlc case with no mutation whose runner rewrites a constant of a source model and scripts a prefix",
+        tip: &[&[Set(CATALOG, "records/4/tests", r#"["join-capture-suffix-safety"]"#), Set(F, "targets/0/paths/2", r#""quint/joins.qnt""#),
+            Set(F, "targets/0/paths/3", r#""quint/capture.qnt""#), Set(F, "targets/0/paths/4", r#""quint/suffix.qnt""#)]],
+        head: &[CREDIT_TIP],
+        refused: &[("ledger-held", P, "names no test that the Quint runner lists as an exhaustive check that passes")], ..ON_F },
+    Case { name: "a held status on a record whose one test runs a narrower action of the model to no pinned depth",
+        falsifier: "PT2: a held status stands on a tlc case under an action narrower than the model's step, whose depth no declaration pins",
+        tip: &[&[Set(CATALOG, "records/4/tests", r#"["detect-declared-progress"]"#), Set(F, "targets/0/paths/2", r#""quint/detect.qnt""#),
+            Set(EXPECTED, "blocked", "{}")]],
+        head: &[CREDIT_TIP],
+        refused: &[("ledger-held", P, "names no test that the Quint runner lists as an exhaustive check that passes")], ..ON_F },
+    Case { name: "a held status on a record whose one test names a step of which the runner states nothing",
+        falsifier: "PT2: a held status stands on a tlc case whose step is a relation of the model at a site that states nothing of it",
+        tip: &[&[Set(CATALOG, "records/4/tests", r#"["tenure-takeover-NoEpochReuse"]"#), Set(F, "targets/0/paths/2", r#""quint/tenure.qnt""#)]],
+        head: &[CREDIT_TIP],
+        refused: &[("ledger-held", P, "names no test that the Quint runner lists as an exhaustive check that passes")], ..ON_F },
     Case { name: "a record whose tests hold a name that is no text of the language",
         falsifier: "PT2: one test name with a lone surrogate empties the list of tests, and the record's other cases pass",
         head: &[&[Set(CATALOG, "records/4/tests/3", r#""binder-safety\ud800""#)]],
@@ -2499,33 +2651,30 @@ fn a_tree_whose_ledgers_are_not_named_reports_as_the_tree_without_them() {
     }
 }
 
-/// The rule reads the expected outcomes through no link. Behind a link the admission itself
-/// still reads the file, and an outcome that both sides lack would compare equal, so a credit
-/// that names a case is a crash there; with no credit the rule reads no outcome and passes.
+/// Neither the admission nor the rule reads the expected outcomes through a link below the top. Behind a link
+/// at the file, the admission's own read of the declaration, which the catalog's lookup asks
+/// for over the fixture's Quint record, ends the run in the crash of an unreadable declaration
+/// that names the link: with no credit, beside a held status with and without a gate in the
+/// linked file, and beside a credited row whose record that gate would block. The rule's own refusal of
+/// the link stands behind that crash at the command line; two cases of the library hold it,
+/// `a_held_property_s_expected_outcomes_behind_a_link_are_the_rule_s_own_crash` for a held
+/// property and `a_credited_row_s_blocked_cases_behind_a_link_are_the_rule_s_own_crash` for a
+/// credited row. An outcome that both sides lack would compare equal, so a credit whose
+/// judgment reaches the outcome of a case that the working tree's file lacks is a crash of the
+/// rule; in a judgment with no base, a gate that withholds the case ends it in its refusal
+/// first.
 #[test]
 fn an_expected_outcome_file_behind_a_link_is_a_crash_beside_a_credit() {
-    const LINKED: &[&[Edit]] = &[&[Aside(EXPECTED)]];
-    let plain = ran(&Case {
-        head: LINKED,
-        ..ON_F
-    });
-    assert_eq!(difference(&ON_F, &plain), None);
-    let credited = ran(&Case {
-        head: &[CREDIT, &[Aside(EXPECTED)]],
-        ..ON_F
-    });
-    assert_eq!(credited.0, 2, "{credited:?}");
-    let reason = "unreadable verification/quint/expected.json in the working tree";
-    assert!(
-        credited.1.contains(reason) || credited.2.contains(reason),
-        "{credited:?}"
-    );
-    // The lane's blocks are read from the rule's one copy of the file, which no link leads to:
-    // behind a link, a file whose `blocked` mapping names a case of the record ends in the same
-    // crash beside a held status and beside a credited row, where a reader of the file's
-    // ordinary pathname would decide through the link that the record holds a blocked case.
     const GATE: Edit = Set(EXPECTED, BLOCKED, r#""an external gate""#);
-    let gated = [
+    let linked = [
+        Case {
+            head: &[&[Aside(EXPECTED)]],
+            ..ON_F
+        },
+        Case {
+            head: &[CREDIT, &[Aside(EXPECTED)]],
+            ..ON_F
+        },
         Case {
             head: &[&[GATE], CREDIT, &[Aside(EXPECTED)]],
             ..ON_F
@@ -2538,7 +2687,9 @@ fn an_expected_outcome_file_behind_a_link_is_a_crash_beside_a_credit() {
             ..ON_E
         },
     ];
-    for case in &gated {
+    let reason =
+        "verification/quint/expected.json: 'verification/quint/expected.json' is a symbolic link";
+    for case in &linked {
         let ended = ran(case);
         let named = ended.1.contains(reason) || ended.2.contains(reason);
         assert!(ended.0 == 2 && named, "{ended:?}");
@@ -2952,7 +3103,6 @@ fn the_fixture_reads_its_planted_files_through_no_link() {
 /// one question and hands every other to Git.
 #[test]
 fn a_question_git_cannot_answer_ends_the_run_with_a_crash() {
-    use std::os::unix::fs::PermissionsExt;
     let credited = Case {
         head: &[CREDIT],
         ..ON_F
@@ -2982,9 +3132,7 @@ fn a_question_git_cannot_answer_ends_the_run_with_a_crash() {
     apply(&top, &[CREDIT], &[("{root}", root)]);
     let stand_in = "#!/bin/sh\ncase \"$*\" in *'merge-base --is-ancestor'*) echo 'fatal: a failed read' >&2; exit 128;; esac\nPATH=/usr/bin:/bin exec git \"$@\"\n";
     let script = bin.join("git");
-    fs::write(&script, stand_in).expect("the stand-in is written");
-    let mode = fs::Permissions::from_mode(0o755);
-    fs::set_permissions(&script, mode).expect("the stand-in may run");
+    crate::stand_in::executable(&script, stand_in);
     let mut search = bin.into_os_string();
     search.push(":/usr/bin:/bin");
     let args = ["admit", "--ledger", F].map(OsString::from);

@@ -1,0 +1,965 @@
+//! The table of cases of a target that runs its own harness. Such a target declares no `#[test]`
+//! function for libtest: its root holds one table, `const CASES`, whose entries pair a case's
+//! name with the function that runs it, and the target lists and runs those names itself. A
+//! reader that asks whether such a target holds a cited case asks this table for the case
+//! itself, and not the source for the same spelling.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::classes::{SPACE, WORD, compiled};
+use crate::rust_text::code;
+
+use super::declarations::{blank, module_braces, visibility};
+use super::generated::{attributed, starts_item};
+use super::items::listed_name;
+use super::roots::LIMIT;
+
+/// The head of the table's declaration in masked code, through its name.
+static TABLE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\bconst{SPACE}+CASES\b")));
+
+/// A visibility that ends a text of masked code: the one ahead of the table's `const`, with
+/// the blanks between the two as the lexer reads them.
+static VISIBLE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"\b{}{}*\z", visibility(), blank())));
+
+/// The name that ends a text of masked code, with the `r#` of a raw identifier: the name of
+/// an inline module ahead of the brace that opens it.
+static NAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"((?:r#)?{WORD}+){SPACE}*\z")));
+
+/// A string literal that is the whole of a text: group 1 holds the marks of a raw literal, group
+/// 2 the literal's text and group 3 the marks behind its closing quote.
+static LITERAL: LazyLock<Regex> = LazyLock::new(|| compiled(r##"\A(?:r(#*))?"([^"\\]*)"(#*)\z"##));
+
+const IDENTIFIER: &str = "[A-Za-z_][A-Za-z0-9_]*";
+
+/// A name that is the whole of a text.
+static NAME: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A{IDENTIFIER}\z")));
+
+/// The head of a `const` or `static` declaration in masked code, from its visibility through
+/// its name. Group 1 holds the keyword and group 2 the name. The blanks between a visibility
+/// and the keyword are the lexer's, so the item starts at its visibility in each spelling
+/// the build reads as one.
+static DECLARED: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"(?:\b{}{}*)?\b(const|static){SPACE}+(?:mut{SPACE}+)?({IDENTIFIER})\b",
+        visibility(),
+        blank()
+    ))
+});
+
+/// The head of a string constant's declaration at the start of a text of masked code, through
+/// its `=`. Group 1 holds the constant's name. Masked code blanks the literal behind the `=`,
+/// so [`constant`] reads the right-hand side from the match's end and trims it.
+static STRING: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"\Aconst{SPACE}+({IDENTIFIER}){SPACE}*:{SPACE}*&{SPACE}*(?:'static{SPACE}+)?str{SPACE}*="
+    ))
+});
+
+/// `CALLEE` matches a plain path at the start of masked input and includes `(` so
+/// `callee.end() - 1` locates the opening delimiter.
+static CALLEE: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"\A(?:::)?{IDENTIFIER}(?:::{IDENTIFIER})*{SPACE}*\("
+    ))
+});
+
+static WORD_CASES: LazyLock<Regex> = LazyLock::new(|| compiled(r"\bCASES\b"));
+
+/// The offset behind the delimiter group that opens at `open` in masked `code`, where `open` is
+/// a `(`, a `[` or a `{`: every delimiter between counts, so the group ends at its own closer.
+/// `None` where no opener stands at `open` or the group never closes.
+fn group_end(code: &str, open: usize) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (at, byte) in code.bytes().enumerate().skip(open) {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            _ if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `parts` returns half-open byte spans in masked `code[from..to]`, splitting on `separator`
+/// at delimiter depth zero. `parts` includes the final span only if it contains a nonblank
+/// character.
+fn parts(code: &str, from: usize, to: usize, separator: u8) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let (mut depth, mut start) = (0_usize, from);
+    for (at, byte) in code.bytes().enumerate().take(to).skip(from) {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ if byte == separator && depth == 0 => {
+                found.push((start, at));
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    if !code[start..to].trim().is_empty() {
+        found.push((start, to));
+    }
+    found
+}
+
+/// The text of the string literal `written`, a cooked literal with no escape or a raw literal
+/// that closes with the marks it opens with.
+fn literal(written: &str) -> Option<&str> {
+    let found = LITERAL.captures(written)?;
+    let opened = found.get(1).map_or(0, |marks| marks.len());
+    let closed = found.get(3).map_or(0, |marks| marks.len());
+    (opened == closed).then(|| found.get(2).map_or("", |text| text.as_str()))
+}
+
+#[cfg(test)]
+thread_local! {
+    static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `Declared` records the lookup state for one `const` or `static` name.
+enum Declared<'a> {
+    /// The name's single declaration: the offsets of its item and of its keyword, and the
+    /// delimiter group open at the keyword.
+    Once {
+        item: usize,
+        at: usize,
+        group: usize,
+    },
+    Repeated,
+    Bound(Option<&'a str>),
+}
+
+/// `Constants` indexes one scope's `const` and `static` declarations by name.
+struct Constants<'a> {
+    text: &'a str,
+    masked: &'a str,
+    /// The delimiter group open at the table's `const`.
+    group: usize,
+    named: HashMap<&'a str, Declared<'a>>,
+}
+
+/// `groups_at` returns one group id for each offset: the offset of the innermost opener
+/// still open there, or a counter for depth zero that steps at each unmatched closer.
+fn groups_at(code: &str, offsets: &[usize]) -> Vec<usize> {
+    debug_assert!(offsets.is_sorted(), "the offsets ascend");
+    let mut found = Vec::with_capacity(offsets.len());
+    let mut open = Vec::new();
+    let mut outer = usize::MAX;
+    let mut wanted = offsets.iter().peekable();
+    for (at, byte) in code.bytes().enumerate() {
+        while wanted.next_if(|&&asked| asked <= at).is_some() {
+            found.push(open.last().copied().unwrap_or(outer));
+        }
+        if wanted.peek().is_none() {
+            break;
+        }
+        match byte {
+            b'(' | b'[' | b'{' => open.push(at),
+            b')' | b']' | b'}' if open.pop().is_none() => outer -= 1,
+            _ => {}
+        }
+    }
+    found.resize(offsets.len(), outer);
+    found
+}
+
+fn constant<'a>(text: &'a str, masked: &str, at: usize, name: &str) -> Option<&'a str> {
+    let head = STRING.captures(&masked[at..])?;
+    if head.get(1)?.as_str() != name {
+        return None;
+    }
+    let from = at + head.get_match().end();
+    let end = from + masked[from..].find(';')?;
+    literal(text[from..end].trim())
+}
+
+impl<'a> Constants<'a> {
+    fn read(text: &'a str, masked: &'a str, table: usize) -> Self {
+        #[cfg(test)]
+        SCANNED.with(|read| read.set(read.get() + masked.len()));
+        let mut found = Vec::new();
+        for declared in DECLARED.captures_iter(masked) {
+            if let (Some(keyword), Some(name)) = (declared.get(1), declared.get(2)) {
+                let item = declared.get_match().start();
+                found.push((name.as_str(), item, keyword.start()));
+            }
+        }
+        let slot = found.partition_point(|&(_, _, at)| at < table);
+        let mut offsets: Vec<usize> = found.iter().map(|&(_, _, at)| at).collect();
+        offsets.insert(slot, table);
+        let groups = groups_at(masked, &offsets);
+        let mut named = HashMap::new();
+        for (index, (name, item, at)) in found.into_iter().enumerate() {
+            let group = groups[index + usize::from(index >= slot)];
+            named
+                .entry(name)
+                .and_modify(|held| *held = Declared::Repeated)
+                .or_insert(Declared::Once { item, at, group });
+        }
+        Self {
+            text,
+            masked,
+            group: groups[slot],
+            named,
+        }
+    }
+
+    /// `text_of` returns the text of the string constant named `name`.
+    fn text_of(&mut self, name: &str) -> Option<&'a str> {
+        let declared = self.named.get_mut(name)?;
+        let Declared::Once { item, at, group } = *declared else {
+            return match declared {
+                Declared::Bound(text) => *text,
+                _ => None,
+            };
+        };
+        let plain = group == self.group && starts_item(&self.masked[..item]);
+        let bound = plain
+            .then(|| constant(self.text, self.masked, at, name))
+            .flatten();
+        *declared = Declared::Bound(bound);
+        bound
+    }
+}
+
+/// The table reader distinguishes a leading inner attribute from an interpreter line before
+/// scanning for `const CASES`. Rust drops an interpreter line, the first line of a file that
+/// opens with `#!`, while masked code keeps its bytes as code, so a declaration spelled on
+/// it is visible to the table reader alone.
+///
+/// # Errors
+///
+/// `interpreter_line` accepts a leading `#!` followed by zero or more spaces, tabs, or line
+/// feeds and then `[`, an inner attribute. It returns `Err` for every other leading `#!`.
+fn interpreter_line(text: &str) -> Result<(), String> {
+    let attribute = |rest: &str| rest.trim_start_matches([' ', '\t', '\n']).starts_with('[');
+    if text.strip_prefix("#!").is_some_and(|rest| !attribute(rest)) {
+        let words = "opens with an interpreter line, behind which the reader takes no table \
+                     of cases";
+        return Err(words.to_owned());
+    }
+    Ok(())
+}
+
+/// `Place` identifies the unique `const CASES` table in the source text.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    /// The names of the inline modules that enclose the table, outermost first and as
+    /// libtest lists them. A root-level table has an empty `modules` path.
+    pub modules: Vec<String>,
+    /// The span of the scope that holds the table: the text between the braces of the
+    /// innermost enclosing module, or the whole text for a root-level table.
+    pub scope: Range<usize>,
+}
+
+/// `table_place` returns where the one table `const CASES` of `text` stands: the names of the
+/// inline modules that enclose it, outermost first and as libtest lists them, and none for a
+/// table at the text's outer depth. A reader follows those modules from the root for one
+/// build and weighs each one's gate, so a table in a module that the build leaves out gives
+/// that build no case.
+///
+/// # Errors
+///
+/// A sentence that says what the reader does not read: a text with no table or with two, a
+/// table inside a function's body, a macro's input or another group that is no inline
+/// module, a module whose name no listing spells, a table whose own item carries an
+/// attribute, which can take the table out of a build and which no reader weighs, and a
+/// table whose item starts behind a token that neither ends an item nor opens a scope
+/// ([`starts_item`]), such as a qualifier that hides an attribute ahead of it.
+pub(crate) fn table_place(text: &str) -> Result<Place, String> {
+    interpreter_line(text)?;
+    let masked = code(text);
+    let mut tables = TABLE.find_iter(&masked);
+    let (Some(table), None) = (tables.next(), tables.next()) else {
+        return Err("declares no one table `const CASES`".to_owned());
+    };
+    let ahead = &masked[..table.start()];
+    let item = VISIBLE.find(ahead).map_or(ahead.len(), |seen| seen.start());
+    if attributed(&masked[..item]) {
+        let words = "declares its table `const CASES` behind an attribute of its own, which \
+                     the reader does not weigh";
+        return Err(words.to_owned());
+    }
+    if !starts_item(&masked[..item]) {
+        let words = "declares its table `const CASES` behind a token that neither ends an item \
+                     nor opens a scope, so the reader does not read the table's item whole";
+        return Err(words.to_owned());
+    }
+    let braces = module_braces(&masked);
+    let mut open = Vec::new();
+    for (at, byte) in ahead.bytes().enumerate() {
+        match byte {
+            b'{' => open.push(braces.binary_search(&at).is_ok().then_some(at)),
+            b'(' | b'[' => open.push(None),
+            b'}' | b')' | b']' => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    let unread = || "declares its table `const CASES` inside a group that is no inline module";
+    let mut modules = Vec::new();
+    let mut scope = 0..text.len();
+    for brace in open {
+        let brace = brace.ok_or_else(unread)?;
+        let named = NAMED
+            .captures(&masked[..brace])
+            .and_then(|found| found.get(1));
+        let name = named.and_then(|named| listed_name(&text[named.range()]));
+        modules.push(name.ok_or_else(unread)?);
+        scope = brace + 1..group_end(&masked, brace).ok_or_else(unread)? - 1;
+    }
+    Ok(Place { modules, scope })
+}
+
+/// `main` must contain the root `fn main` item. Its body names `CASES` once, in a
+/// statement at the body's own depth that is a call by a plain path, such as
+/// `cases::run(..)`. The table's path from the root, `<modules>::CASES` with an optional
+/// leading `&`, is one whole argument of that call, or of a call by a plain path that is
+/// itself one whole argument, at any nesting depth.
+///
+/// # Errors
+///
+/// `table_dispatch` returns an error containing the expected table path if the body fails
+/// any requirement.
+pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<(), String> {
+    let masked = code(main);
+    let segments = modules.iter().map(String::as_str).chain(["CASES"]);
+    let path = segments.collect::<Vec<_>>().join("::");
+    let unread = || {
+        format!(
+            "declares a `fn main` that passes its table to no call the reader reads: the \
+             body names `CASES` once, and `{path}`, with or without a `&`, is a whole \
+             argument of a call by a plain path that is a statement of the body, or of such \
+             a call that is a whole argument of one"
+        )
+    };
+    // The final `}` closes the function body, so its matching `{` marks the body start.
+    let mut depth = 0_usize;
+    let opened = masked.bytes().enumerate().rev().find(|&(_, byte)| {
+        depth += usize::from(byte == b'}');
+        depth -= usize::from(byte == b'{' && depth > 0);
+        byte == b'{' && depth == 0
+    });
+    let Some((open, _)) = opened.filter(|_| masked.ends_with('}')) else {
+        return Err(unread());
+    };
+    let body = open + 1..masked.len() - 1;
+    let mut named = WORD_CASES.find_iter(&masked[body.clone()]);
+    let (Some(table), None) = (named.next(), named.next()) else {
+        return Err(unread());
+    };
+    let at = body.start + table.start();
+    let holding = |spans: Vec<(usize, usize)>| {
+        let (from, to) = spans
+            .into_iter()
+            .find(|&(from, to)| from <= at && at < to)?;
+        let blank = masked[from..to].len() - masked[from..to].trim_start().len();
+        Some((from + blank, from + masked[from..to].trim_end().len()))
+    };
+    let statements = parts(&masked, body.start, body.end, b';');
+    let (mut from, mut to) = holding(statements).ok_or_else(unread)?;
+    loop {
+        let callee = CALLEE.find(&masked[from..to]).ok_or_else(unread)?;
+        let open = from + callee.end() - 1;
+        if group_end(&masked, open) != Some(to) {
+            return Err(unread());
+        }
+        let arguments = parts(&masked, open + 1, to - 1, b',');
+        (from, to) = holding(arguments).ok_or_else(unread)?;
+        let written = &masked[from..to];
+        if written.strip_prefix('&').unwrap_or(written) == path {
+            return Ok(());
+        }
+    }
+}
+
+/// `table_cases` returns the names of the cases of the one table `const CASES` that `text`
+/// declares, the root of a target that runs its own harness, in the table's order. The table
+/// is an array literal that is the complete initializer of `CASES`, with tuples as its
+/// entries, and a case's name is its tuple's first part: a string
+/// literal, cooked with no escape or raw, or the name of a string constant,
+/// `const <name>: &str = "<text>";`, that stands in the table's own scope with no attribute
+/// of its own, starts where an item may start ([`starts_item`]) and is the one `const` or
+/// `static` of that name in `text`. An entry behind an
+/// attribute is a case of some builds alone and is left out, so a citation of it finds no
+/// case.
+///
+/// # Errors
+///
+/// A sentence that says what the reader does not read: a text with no table or with two, a
+/// declaration with no array behind its `=`, an entry that is no tuple, and a first part that
+/// is neither such a literal nor such a constant's name, with that part as written. No case
+/// is taken from a table with such an entry: a name the reader cannot bind may be any case's.
+pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
+    cases_within(text, LIMIT)
+}
+
+/// `budget` limits the total charge for case names: each case is charged the size of its
+/// `String` and the bytes of its name before the name is copied.
+fn cases_within(text: &str, budget: u64) -> Result<Vec<String>, String> {
+    interpreter_line(text)?;
+    let masked = code(text);
+    let mut tables = TABLE.find_iter(&masked);
+    let (Some(table), None) = (tables.next(), tables.next()) else {
+        return Err("declares no one table `const CASES`".to_owned());
+    };
+    // The array stands behind the `=` that follows the type, outside the type's own brackets.
+    let mut depth = 0_usize;
+    let assigned = masked
+        .bytes()
+        .enumerate()
+        .skip(table.end())
+        .find(|&(_, byte)| {
+            depth += usize::from(matches!(byte, b'(' | b'[' | b'{'));
+            depth = depth.saturating_sub(usize::from(matches!(byte, b')' | b']' | b'}')));
+            depth == 0 && matches!(byte, b'=' | b';')
+        });
+    let unread = || "declares a table `const CASES` that is no array of tuples".to_owned();
+    let Some((assign, b'=')) = assigned else {
+        return Err(unread());
+    };
+    let open = assign + 1 + masked[assign + 1..].len() - masked[assign + 1..].trim_start().len();
+    if masked.as_bytes().get(open) != Some(&b'[') {
+        return Err(unread());
+    }
+    let end = group_end(&masked, open).ok_or_else(unread)?;
+    // Indexing, slicing, or calling a method can change which entries `CASES` contains.
+    if !masked[end..].trim_start().starts_with(';') {
+        return Err(unread());
+    }
+    let mut cases = Vec::new();
+    let mut constants = None;
+    let mut held = 0_u64;
+    for (from, to) in parts(&masked, open + 1, end - 1, b',') {
+        let entry = masked[from..to].trim_start();
+        let from = to - entry.len();
+        if entry.starts_with('#') {
+            continue;
+        }
+        let closed = group_end(&masked, from).filter(|_| entry.starts_with('('));
+        let Some(closed) = closed.filter(|&closed| masked[closed..to].trim().is_empty()) else {
+            return Err(unread());
+        };
+        let Some(&(start, stop)) = parts(&masked, from + 1, closed - 1, b',').first() else {
+            return Err(unread());
+        };
+        let name = text[start..stop].trim();
+        let case = literal(name).or_else(|| {
+            let read = || Constants::read(text, &masked, table.start());
+            NAME.is_match(name)
+                .then(|| constants.get_or_insert_with(read).text_of(name))
+                .flatten()
+        });
+        let Some(case) = case else {
+            return Err(format!(
+                "names a case of its table `const CASES` by `{name}`, which is neither a \
+                 string literal with no escape nor a string constant that the file declares \
+                 once, in the table's scope, with no token of its item ahead of its \
+                 visibility or its `const`, and behind no attribute"
+            ));
+        };
+        held = held.saturating_add((size_of::<String>() + case.len()) as u64);
+        if held > budget {
+            return Err(format!(
+                "declares a table `const CASES` whose cases hold more than {budget} bytes as \
+                 a list of names"
+            ));
+        }
+        cases.push(case.to_owned());
+    }
+    Ok(cases)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DECLARED, SCANNED, attributed, cases_within, compiled, starts_item, table_cases,
+        table_dispatch, table_place, visibility,
+    };
+
+    fn modules(text: &str) -> Result<Vec<String>, String> {
+        table_place(text).map(|place| place.modules)
+    }
+
+    const TABLE: &str = concat!(
+        "mod cases {\n",
+        "    // (\"in::a_comment\", f),\n",
+        "    const NOTE: &str = \"in::another_constant\";\n",
+        "    const LATE: &str = \"late::by_a_constant\";\n",
+        "    pub(super) const CASES: [Case; 4 + cfg!(extra) as usize] = [\n",
+        "        (\"first::case\", first),\n",
+        "        (\n            r#\"raw::case\"#,\n            crate::deep::raw,\n        ),\n",
+        "        (LATE, late),\n",
+        "        (\"with::a(paren, and a comma\", f),\n",
+        "        #[cfg(extra)]\n        (extra::NAME, extra::runs),\n",
+        "    ];\n",
+        "    fn first() { let _ = \"in::a_function\"; }\n",
+        "}\n",
+    );
+
+    /// A case is an entry of the table: the first part of a tuple of the array, as a literal or
+    /// as a string constant beside the table. The same spelling in a comment, in another constant
+    /// or in a function is no case, and neither is an entry behind an attribute.
+    #[test]
+    fn the_table_gives_the_first_part_of_each_tuple_of_its_array() {
+        let cases = table_cases(TABLE).unwrap();
+        let expected = [
+            "first::case",
+            "raw::case",
+            "late::by_a_constant",
+            "with::a(paren, and a comma",
+        ];
+        assert_eq!(cases, expected);
+    }
+
+    /// A table the reader does not read whole gives no case: a first part that is a path or a
+    /// literal with an escape, an entry that is no tuple, a table that is no array, and a text
+    /// with no table or with two.
+    #[test]
+    fn a_table_with_an_entry_the_reader_does_not_read_gives_no_case() {
+        let table = |entries: &str| format!("const CASES: [Case; 2] = [{entries}];\n");
+        for entries in [
+            "(\"a::b\", f), (other::NAME, g)",
+            "(\"a::b\", f), (\"c\\u{3a}:d\", g)",
+            "(\"a::b\", f), g",
+            "(\"a::b\", f), (MISSING, g)",
+            "(\"a::b\", f), (concat!(\"c\", \"::d\"), g)",
+        ] {
+            assert!(table_cases(&table(entries)).is_err(), "{entries}");
+        }
+        let twice = "const TWICE: &str = \"a\";\nconst TWICE: &str = \"b\";\n";
+        let named = format!("{twice}{}", table("(TWICE, f)"));
+        assert!(table_cases(&named).is_err());
+        for text in [
+            "",
+            "const CASES: usize = 2;\n",
+            "const CASES: [Case; 0];\n",
+            "const CASES: [Case; 1] = build();\n",
+            &format!("{}{}", table("(\"a\", f)"), table("(\"a\", f)")),
+        ] {
+            assert!(table_cases(text).is_err(), "{text}");
+        }
+        assert_eq!(table_cases(&table("")), Ok(Vec::new()));
+        assert_eq!(table_cases(&table("(\"a::b\", f),")).unwrap(), ["a::b"]);
+    }
+
+    #[test]
+    fn an_array_is_the_table_where_the_declaration_s_semicolon_follows_its_bracket() {
+        let entries = "(\"a::b\", f), (\"c::d\", g)";
+        for behind in [
+            "[..1]",
+            "[1]",
+            " [0..1]",
+            ".first_half()",
+            "\n    .reversed()",
+            " as Cases",
+        ] {
+            let text = format!("const CASES: Cases = [{entries}]{behind};\n");
+            assert!(table_cases(&text).is_err(), "{behind:?}");
+        }
+        for behind in ["", " ", "\n", " // whole\n", " /* whole */ "] {
+            let text = format!("const CASES: [Case; 2] = [{entries}]{behind};\n");
+            assert_eq!(table_cases(&text).unwrap(), ["a::b", "c::d"], "{behind:?}");
+        }
+    }
+
+    /// A constant names a case where the build can bind the name to nothing else: the one
+    /// `const` or `static` of that name in the text, a string constant in the table's own
+    /// scope with no attribute of its own, ahead of the table or behind it. A disabled
+    /// constant beside a live `static` of its name, a constant behind an attribute, a lone
+    /// `static`, a constant of another module that an import brings, one inside a function's
+    /// body and one that another scope declares again each leave the name unbound: the table
+    /// gives no case, and the sentence names the constant.
+    #[test]
+    fn a_constant_names_a_case_where_the_table_s_scope_declares_it_once_and_plainly() {
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        let plain = "pub(crate) const NAME: &'static str = \"plain::case\";\n";
+        for text in [
+            format!("{plain}{table}"),
+            format!("{table}{plain}"),
+            format!("mod cases {{\n{plain}{table}}}\n"),
+        ] {
+            assert_eq!(table_cases(&text).unwrap(), ["plain::case"], "{text}");
+        }
+        let disabled = "#[cfg(any())]\nconst NAME: &str = \"phantom::case\";\n";
+        let live = "static NAME: &str = \"actual::case\";\n";
+        for text in [
+            format!("{disabled}{live}{table}"),
+            format!("{disabled}{table}"),
+            format!("#[allow(dead_code)] {plain}{table}"),
+            format!("{live}{table}"),
+            format!("mod other {{\n{plain}}}\nuse other::NAME;\n{table}"),
+            format!("fn f() {{\n{plain}}}\n{table}"),
+            format!("{plain}{table}mod other {{\nconst NAME: usize = 2;\n}}\n"),
+        ] {
+            let words = table_cases(&text).unwrap_err();
+            assert!(words.contains("by `NAME`"), "{text}: {words}");
+        }
+    }
+
+    #[test]
+    fn an_attribute_ahead_of_a_visibility_in_any_spelling_gates_the_constant_and_the_table() {
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        for spelled in [
+            "pub(crate)",
+            "pub (crate)",
+            "pub\n(crate)",
+            "pub /* in */ (crate)",
+            "pub (in crate::cases)",
+        ] {
+            let plain = format!("{spelled} const NAME: &str = \"plain::case\";\n");
+            let read = table_cases(&format!("{plain}{table}"));
+            assert_eq!(read.unwrap(), ["plain::case"], "{spelled}");
+            let read = table_cases(&format!("#[cfg(any())] {plain}{table}"));
+            let unbound = |words: &String| words.contains("by `NAME`");
+            assert!(read.as_ref().is_err_and(unbound), "{spelled}: {read:?}");
+            let own = format!("{spelled} const CASES: [Case; 0] = [];\n");
+            assert_eq!(modules(&own), Ok(Vec::new()), "{spelled}");
+            let placed = table_place(&format!("#[cfg(any())]\n{own}"));
+            assert!(placed.is_err(), "{spelled}: {placed:?}");
+        }
+    }
+
+    /// A visibility's parentheses hold no parenthesis: `pub(crate)`, `pub(super)`,
+    /// `pub(self)` and `pub(in path)` are read at a constant and at the table, each with a
+    /// gate ahead of it. A `pub(` whose parenthesis holds a further `(` is no visibility of
+    /// the declaration behind it: the declaration's item starts behind that `(`, at its own
+    /// visibility or at its keyword, so the search for it gives up on the `pub(` there. A
+    /// pattern that takes any character but `)` reads on to the text's end for each `pub(`
+    /// that nothing closes.
+    #[test]
+    fn a_pub_whose_parenthesis_holds_a_parenthesis_is_no_visibility_of_the_declaration_behind_it() {
+        let whole = compiled(&format!(r"\A{}\z", visibility()));
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        for spelled in [
+            "pub",
+            "pub(crate)",
+            "pub(super)",
+            "pub(self)",
+            "pub(in crate::cases)",
+        ] {
+            assert!(whole.is_match(spelled), "{spelled}");
+            let plain = format!("{spelled} const NAME: &str = \"plain::case\";\n");
+            let item = DECLARED.find(&plain).map(|found| found.start());
+            assert_eq!(item, Some(0), "{spelled}");
+            let read = table_cases(&format!("{plain}{table}"));
+            assert_eq!(read.unwrap(), ["plain::case"], "{spelled}");
+            let read = table_cases(&format!("#[cfg(any())] {plain}{table}"));
+            let unbound = |words: &String| words.contains("by `NAME`");
+            assert!(read.as_ref().is_err_and(unbound), "{spelled}: {read:?}");
+            let own = format!("{spelled} const CASES: [Case; 0] = [];\n");
+            assert_eq!(modules(&own), Ok(Vec::new()), "{spelled}");
+            let placed = table_place(&format!("#[cfg(any())]\n{own}"));
+            assert!(placed.is_err(), "{spelled}: {placed:?}");
+        }
+        for (spelled, starts) in [
+            ("pub((crate)", 12),
+            ("pub(in (crate)", 15),
+            ("pub(crate()", 12),
+            ("pub( pub(crate)", 5),
+        ] {
+            assert!(!whole.is_match(spelled), "{spelled}");
+            let text = format!("{spelled} const NAME: &str = \"plain::case\";\n");
+            let item = DECLARED.find(&text).map(|found| found.start());
+            assert_eq!(item, Some(starts), "{spelled}");
+        }
+    }
+
+    /// The lexer reads U+200E and U+200F as white space, so `pub` with one of them ahead of
+    /// its parenthesis, behind it, or between a bare `pub` and the keyword is the visibility
+    /// of the declaration behind it, as with a space there. A gate ahead of that visibility
+    /// gates the constant and the table, which the build compiles out: each spelling gets
+    /// the refusal that the same text with a space gets. Without a gate the constant binds
+    /// and the table is placed, as behind `pub(crate)`, `pub (crate)`, `pub` and no
+    /// visibility.
+    #[test]
+    fn a_lexer_s_mark_in_or_behind_a_visibility_hides_no_gate_of_a_constant_or_the_table() {
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        let constant = |spelled: &str, gate: &str, case: &str| {
+            table_cases(&format!(
+                "{gate}{spelled} NAME: &str = \"{case}\";\n{table}"
+            ))
+        };
+        let own = |spelled: &str, gate: &str| {
+            modules(&format!("{gate}{spelled} CASES: [Case; 0] = [];\n"))
+        };
+        let held = |spelled: &str, spaced: &str| {
+            let refused = constant(spaced, "#[cfg(any())] ", "phantom::case");
+            let unbound = |words: &String| words.contains("by `NAME`");
+            assert!(refused.as_ref().is_err_and(unbound), "{spaced:?}");
+            let gated = constant(spelled, "#[cfg(any())] ", "phantom::case");
+            assert_eq!(gated, refused, "{spelled:?}");
+            let plain = constant(spelled, "", "plain::case");
+            assert_eq!(plain.unwrap(), ["plain::case"], "{spelled:?}");
+            let refused = own(spaced, "#[cfg(any())]\n");
+            assert!(refused.is_err(), "{spaced:?}");
+            assert_eq!(own(spelled, "#[cfg(any())]\n"), refused, "{spelled:?}");
+            assert_eq!(own(spelled, ""), Ok(Vec::new()), "{spelled:?}");
+        };
+        for mark in ["\u{200e}", "\u{200f}"] {
+            for form in [
+                "pub~(crate) const",
+                "pub(crate)~const",
+                "pub~const",
+                "pub ~~\n(in crate::cases)~ const",
+            ] {
+                held(&form.replace('~', mark), &form.replace('~', " "));
+            }
+        }
+        for spelled in [
+            "pub(crate) const",
+            "pub (crate) const",
+            "pub const",
+            "const",
+        ] {
+            held(spelled, spelled);
+        }
+    }
+
+    /// An item may start at the text's start, behind the `;` or the `}` that ends an item
+    /// and behind the `{` that opens a scope, with blanks and the scope's inner attributes
+    /// between. Behind any other token it may not: an outer attribute, for which alone
+    /// `attributed` holds, a qualifier, a visibility's open parenthesis, a bracket group
+    /// that is no attribute and a bracket that nothing opens. So a constant or a table
+    /// written behind `default` is read as no declaration at the text's own scope: the
+    /// constant binds no case and the table is not placed, gated or not.
+    #[test]
+    fn an_item_starts_behind_the_end_of_an_item_or_the_opening_of_its_scope_alone() {
+        for before in [
+            "",
+            " \n",
+            "type Case = ();\n",
+            "fn f() {}\n",
+            "mod m {\n    ",
+            "#![allow(dead_code)]\n",
+            "mod m {\n    #![allow(dead_code)]\n    #![deny(warnings)]\n",
+            "fn f() {}\n#\u{200e}!\u{200e}[allow(a[0])]\u{200f}\n",
+        ] {
+            assert!(starts_item(before), "{before:?}");
+            assert!(!attributed(before), "{before:?}");
+        }
+        for (before, outer) in [
+            ("#[cfg(any())]\n", true),
+            ("#![allow(dead_code)]\n#[cfg(any())] ", true),
+            ("#[cfg(any())]\n#![allow(dead_code)]\n", false),
+            ("#[cfg(any())]\ndefault ", false),
+            ("pub default ", false),
+            ("unsafe ", false),
+            ("pub(", false),
+            ("pub((crate) ", false),
+            ("a[0]", false),
+            ("a]", false),
+        ] {
+            assert!(!starts_item(before), "{before:?}");
+            assert_eq!(attributed(before), outer, "{before:?}");
+        }
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        for gate in ["#[cfg(any())]\n", ""] {
+            for spelled in [
+                "default const",
+                "pub default const",
+                "pub(crate) default const",
+            ] {
+                let named = format!("{gate}{spelled} NAME: &str = \"phantom::case\";\n{table}");
+                let words = table_cases(&named).unwrap_err();
+                assert!(words.contains("by `NAME`"), "{named}: {words}");
+            }
+            let own = format!("{gate}default const CASES: [Case; 0] = [];\n");
+            let words = modules(&own).unwrap_err();
+            assert!(words.contains("neither ends an item"), "{own}: {words}");
+        }
+    }
+
+    #[test]
+    fn a_root_that_opens_with_an_interpreter_line_gives_no_table_and_an_inner_attribute_does() {
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        let named = "const NAME: &str = \"plain::case\";\n";
+        let phantom = "const NAME: &str = \"phantom::case\";";
+        for first in [
+            format!("#!/usr/bin/env run {phantom}\n{table}"),
+            format!("#! {phantom}\n{table}"),
+            format!("#!/usr/bin/env run\n{named}{table}"),
+            format!("#! /* [ */ {phantom}\n{table}"),
+        ] {
+            let words = table_cases(&first).unwrap_err();
+            assert!(words.contains("an interpreter line"), "{first}: {words}");
+            assert_eq!(modules(&first), Err(words), "{first}");
+        }
+        for head in [
+            "",
+            "#![allow(dead_code)]\n",
+            "#! [allow(dead_code)]\n",
+            "#!\n[allow(dead_code)]\n",
+            "// #!/usr/bin/env run\n",
+            "\n#![allow(dead_code)]\n",
+        ] {
+            let text = format!("{head}{named}{table}");
+            assert_eq!(table_cases(&text).unwrap(), ["plain::case"], "{head:?}");
+            assert_eq!(modules(&text), Ok(Vec::new()), "{head:?}");
+        }
+    }
+
+    #[test]
+    fn the_declarations_of_a_scope_are_scanned_once_for_every_reference_of_its_table() {
+        let declared: String = (0..8)
+            .map(|n| format!("const N{n}: &str = \"case::{n}\";\n"))
+            .collect();
+        let distinct: String = (0..8).map(|n| format!("(N{n}, run), ")).collect();
+        let repeated = "(NAME, run), ".repeat(64);
+        let text = format!(
+            "{declared}const NAME: &str = \"plain::case\";\n\
+             const CASES: [Case; 72] = [{repeated}{distinct}];\n"
+        );
+        let before = SCANNED.get();
+        let cases = table_cases(&text).unwrap();
+        let scanned = SCANNED.get() - before;
+        assert_eq!(scanned, text.len(), "the bytes scanned for 72 references");
+        assert!(cases[..64].iter().all(|case| case == "plain::case"));
+        let expected: Vec<String> = (0..8).map(|n| format!("case::{n}")).collect();
+        assert_eq!(cases[64..], expected);
+        let before = SCANNED.get();
+        let literal = table_cases("const CASES: [Case; 1] = [(\"a::b\", f)];\n");
+        assert_eq!(literal.unwrap(), ["a::b"]);
+        assert_eq!(
+            SCANNED.get() - before,
+            0,
+            "a table of literals names no constant"
+        );
+    }
+
+    #[test]
+    fn the_names_of_a_table_s_cases_are_charged_against_a_budget_ahead_of_their_copy() {
+        let name = "n".repeat(1000);
+        let entries = "(NAME, run), ".repeat(16);
+        let text = format!(
+            "const NAME: &str = \"{name}\";\nconst CASES: [Case; 17] = \
+             [{entries}(\"literal::case\", run)];\n"
+        );
+        let slot = size_of::<String>();
+        let charge = (16 * (slot + name.len()) + slot + "literal::case".len()) as u64;
+        let held = cases_within(&text, charge).unwrap();
+        assert_eq!(held.len(), 17);
+        assert_eq!(held.iter().map(String::len).sum::<usize>(), 16_013);
+        let over = charge - 1;
+        let words = format!(
+            "declares a table `const CASES` whose cases hold more than {over} bytes as a \
+             list of names"
+        );
+        assert_eq!(cases_within(&text, over), Err(words));
+        assert_eq!(table_cases(&text).unwrap(), held);
+    }
+
+    #[test]
+    fn a_constant_s_name_of_a_mebibyte_binds_or_refuses_and_panics_no_reader() {
+        let long = "N".repeat(1 << 20);
+        let table = format!("const CASES: [Case; 2] = [({long}, run), (SHORT, run)];\n");
+        let short = "const SHORT: &str = \"short::case\";\n";
+        let bound = format!("const {long}: &str = \"long::case\";\n{short}{table}");
+        let read = std::panic::catch_unwind(|| table_cases(&bound));
+        assert!(read.is_ok(), "the reader panics on a name of a mebibyte");
+        assert_eq!(read.unwrap().unwrap(), ["long::case", "short::case"]);
+        let unbound = std::panic::catch_unwind(|| table_cases(&format!("{short}{table}")));
+        assert!(unbound.is_ok(), "the reader panics on an unbound name");
+        let words = unbound.unwrap().unwrap_err();
+        assert!(words.contains("by `NNNN"), "{}", &words[..80]);
+        assert!(words.ends_with("behind no attribute"), "{}", &words[..80]);
+    }
+
+    /// The table's place is the chain of inline modules around it, by the names libtest
+    /// lists, and none for a table at the text's outer depth: the way a reader follows from
+    /// the root to weigh each module's gate. A table whose own item carries an attribute,
+    /// beside or above its visibility, and a table inside a function's body or a macro's
+    /// input have no place the reader takes.
+    #[test]
+    fn the_table_s_place_is_the_chain_of_inline_modules_around_it() {
+        assert_eq!(modules(TABLE), Ok(vec!["cases".to_owned()]));
+        assert_eq!(modules("const CASES: [Case; 0] = [];\n"), Ok(Vec::new()));
+        let nested = concat!(
+            "mod before {}\n#[cfg(test)]\nmod outer {\n    fn f() {}\n    pub mod r#type {\n",
+            "        /// The cases.\n        pub(crate) const CASES: [Case; 0] = [];\n    }\n}\n",
+        );
+        let expected = vec!["outer".to_owned(), "r#type".to_owned()];
+        assert_eq!(modules(nested), Ok(expected));
+        let body =
+            "\n        /// The cases.\n        pub(crate) const CASES: [Case; 0] = [];\n    ";
+        assert_eq!(&nested[table_place(nested).unwrap().scope], body);
+        let held = "mod cases {".len()..TABLE.len() - "}\n".len();
+        assert_eq!(table_place(TABLE).unwrap().scope, held);
+        let outer = "const CASES: [Case; 0] = [];\n";
+        assert_eq!(table_place(outer).unwrap().scope, 0..outer.len());
+        for text in [
+            "#[cfg(any())]\nconst CASES: [Case; 0] = [];\n",
+            "#[cfg(any())] pub(crate) const CASES: [Case; 0] = [];\n",
+            "mod m {\n    #[cfg(all(\n        any()\n    ))]\n    pub const CASES: [Case; 0] = [];\n}\n",
+            "fn f() {\n    const CASES: [Case; 0] = [];\n}\n",
+            "keep! {\n    const CASES: [Case; 0] = [];\n}\n",
+            "",
+        ] {
+            assert!(table_place(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_main_passes_the_table_where_its_path_is_a_whole_argument_of_a_call_statement() {
+        let worker = concat!(
+            "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n",
+            "fn main() {\n",
+            "    crate::storage::INLINE_RECOVERY.with(|inline| inline.set(true));\n",
+            "    let args: Vec<String> = std::env::args().skip(1).collect();\n",
+            "    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());\n",
+            "    std::process::exit(cases::run(\n        &args,\n        &cases::CASES,\n",
+            "        &cases::IGNORED,\n        &mut out,\n        &mut err,\n    ));\n}",
+        );
+        let cases = ["cases".to_owned()];
+        assert_eq!(table_dispatch(worker, &cases), Ok(()));
+        let main = |body: &str| format!("fn main() {{\n    {body}\n}}");
+        for body in [
+            "run(&cases::CASES);",
+            "run(cases::CASES);",
+            "::harness::run(&args, &cases::CASES)",
+            "let args = args(); // &cases::CASES\n    exit(run(&args, &cases::CASES));",
+        ] {
+            assert_eq!(table_dispatch(&main(body), &cases), Ok(()), "{body}");
+        }
+        assert_eq!(table_dispatch(&main("run(&CASES);"), &[]), Ok(()));
+        for body in [
+            "",
+            "let _ = \"run(&cases::CASES)\";",
+            "run(&CASES);",
+            "run(&crate::cases::CASES);",
+            "run(&other::cases::CASES);",
+            "run(& cases::CASES);",
+            "run(&cases::CASES.len());",
+            "run(&cases::CASES[..1]);",
+            "run(&cases::CASES); run(&cases::CASES);",
+            "&cases::CASES;",
+            "let ran = run(&cases::CASES);",
+            "if false {\n        run(&cases::CASES);\n    }",
+            "let later = || run(&cases::CASES);",
+            "spawn(|| run(&cases::CASES));",
+            "runner.run(&cases::CASES);",
+            "keep!(run(&cases::CASES));",
+            "run::<Wide>(&cases::CASES);",
+            "run(&cases::CASES).unwrap();",
+            "while run(&cases::CASES) {}",
+        ] {
+            let words = table_dispatch(&main(body), &cases).unwrap_err();
+            assert!(words.contains("`cases::CASES`"), "{body}: {words}");
+        }
+        let outer = table_dispatch(&main("run(&cases::CASES);"), &[]).unwrap_err();
+        assert!(outer.contains("and `CASES`,"), "{outer}");
+    }
+}

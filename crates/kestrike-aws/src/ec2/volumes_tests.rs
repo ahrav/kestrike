@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -9,11 +10,11 @@ use kestrike::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition
 use kestrike::failover::zone_loop::sources::{ListedVolume, VolumeSource};
 
 use super::{Volumes, ZONE_VOLUMES};
-use crate::client::Client;
+use crate::client::{Client, Stage};
 use crate::config::EC2;
 use crate::ec2::LAYOUT_TAG;
 use crate::ec2::error_code;
-use crate::ec2::pages::ZoneListing;
+use crate::ec2::pages::{Refusal, ZoneListing};
 use crate::ec2::replay::{
     Answer, Delayed, Replay, ZONE, adverse, answers, assert_each_fault_unlisted, assert_paged,
     assert_zone_names, client, client_in, edited, fixture, held, listing, listing_named,
@@ -22,7 +23,7 @@ use crate::ec2::replay::{
 use crate::loopback::{
     Answer as LoopbackAnswer, Manual, Resend, origin, reply, reset, serve, silent,
 };
-use crate::wire::{Https, Wire};
+use crate::wire::{Https, LostAt, Wire};
 
 const VOLUME: &str = "vol-0a1b2c3d4e5f60718";
 const DEADLINE: Duration = Duration::from_secs(1);
@@ -768,7 +769,14 @@ fn tokens_that_differ_in_case_or_padding_are_followed_as_written() {
 
 /// A view holds every row its replies hold, whatever zone a row names:
 /// the authored pages list the same view when their volume and status rows
-/// name another zone and when they name none.
+/// name another zone and when they name none. The listing reads no zone
+/// from a row and refuses no row for its zone: the zone loop selects rows
+/// by the volume ID a record of its zone names, so a row of another zone
+/// whose volume ID no record names can add a hold and never an act, a row
+/// that carries a recorded volume's ID counts as that volume's evidence,
+/// and a refusal on a row of another zone would take the whole listing
+/// from the zone. The claim on an act is about a row a reply holds; the
+/// module's text says what a reply without the zone's own rows reads as.
 #[test]
 fn a_row_lists_whatever_zone_it_names() {
     let named = "<availabilityZone>us-east-1a</availabilityZone>";
@@ -2009,7 +2017,7 @@ fn an_unread_copy_among_two_readable_copies_of_another_layout_leaves_the_zone_un
 /// identify different layouts, even if one row also contains an
 /// unreadable item.
 #[test]
-fn a_copy_with_an_unreadable_item_that_states_another_layout_leaves_the_zone_unlisted() {
+fn a_copy_with_an_unreadable_item_conflicts_only_through_a_readable_layout_item() {
     let (first, second) = (tag(LAYOUT_TAG, "64/3/2/1"), tag(LAYOUT_TAG, "64/3/2/2"));
     let unlaid = tag("Name", "64/3/2/2");
     let short = tag(LAYOUT_TAG, "64/3/2");
@@ -2224,4 +2232,210 @@ fn a_refused_zone_listing_keeps_the_sightings_of_the_rows_it_read() {
     let (listed, taken, _) = zone_sighted(replies, 3);
     assert_eq!(listed, Err(Unlisted));
     assert_eq!(taken.first(), Some(&(volume, vec![String::new()])));
+}
+
+#[test]
+fn an_in_use_row_whose_attachment_set_does_not_decode_sights_one_empty_entry() {
+    let id = "vol-0feedface0000001";
+    let held = "i-0123456789abcdef0";
+    let row = volume_row(id, "in-use", &[held]);
+    let volume = VolumeId::new(id).unwrap();
+    let start = row.find("<attachmentSet>").unwrap();
+    let end = row.find("</attachmentSet>").unwrap() + "</attachmentSet>".len();
+    let set = &row[start..end];
+    let absent = row.replacen(set, "", 1);
+    let repeated = row.replacen(set, &format!("{set}{set}"), 1);
+    let foreign = row.replacen(set, "<attachmentSet><record/></attachmentSet>", 1);
+    for (case, broken) in [
+        ("absent", absent),
+        ("repeated", repeated),
+        ("foreign", foreign),
+    ] {
+        let mut bodies = zone_bodies();
+        bodies[0] = prepended(&bodies[0], "volumeSet", &broken);
+        let (listed, taken, _) = zone_sighted(answers(&bodies), 3);
+        assert_eq!(listed, Err(Unlisted), "{case}");
+        assert_eq!(taken, [(volume, vec![String::new()])], "{case}");
+    }
+    let stopped = volume_row(id, "available", &[held]);
+    let unlisted = stopped.replacen(set, "", 1);
+    let mut bodies = zone_bodies();
+    bodies[0] = prepended(&bodies[0], "volumeSet", &unlisted);
+    let (listed, taken, _) = zone_sighted(answers(&bodies), 3);
+    assert_eq!(listed, Err(Unlisted));
+    assert_eq!(taken, [], "a row of another state sights nothing");
+}
+
+/// The zone read of `answers` under a bound of `pages` pages gives `Unlisted`, and this is the refusal the
+/// adapter holds behind it.
+fn refused(answers: Vec<Answer>, pages: u16) -> Option<Refusal> {
+    let mut volumes = zoned(client(Replay::new(answers), "fake", DEADLINE), pages);
+    assert_eq!(volumes.volumes(ZONE), Err(Unlisted));
+    volumes.refused().cloned()
+}
+
+/// A page of a status other than 200 is held with its action, its status and the EC2 error code of its body,
+/// for the volume listing and for the status listing behind three whole volume pages.
+#[test]
+fn a_page_of_another_status_is_held_with_its_action_its_status_and_its_error_code() {
+    let denied = Answer::Reply(403, fixture("unauthorized-operation.xml"));
+    let refusal = refused(vec![denied], 3).unwrap();
+    let expected = Refusal::Status {
+        action: "DescribeVolumes",
+        status: 403,
+        code: Some("UnauthorizedOperation".to_owned()),
+    };
+    assert_eq!(refusal, expected);
+    assert_eq!(
+        refusal.to_string(),
+        "DescribeVolumes answered HTTP 403 with the code UnauthorizedOperation"
+    );
+    let mut script = answers(&zone_bodies()[..3]);
+    script.push(Answer::Reply(500, fixture("internal-error.xml")));
+    let expected = Refusal::Status {
+        action: "DescribeVolumeStatus",
+        status: 500,
+        code: Some("InternalError".to_owned()),
+    };
+    assert_eq!(refused(script, 3), Some(expected));
+}
+
+/// The held error code is at most 64 ASCII letters, digits and periods. A longer code, a code with a space, a
+/// code with an escape character and a body that is no error document are each held with no code.
+#[test]
+fn an_error_code_is_held_only_as_64_letters_digits_and_periods() {
+    let body =
+        |code: &str| fixture("unauthorized-operation.xml").replace("UnauthorizedOperation", code);
+    let uncoded = Refusal::Status {
+        action: "DescribeVolumes",
+        status: 403,
+        code: None,
+    };
+    let refused_codes = [
+        "A".repeat(65),
+        "Unauthorized Operation".to_owned(),
+        "Unauthorized\u{1b}[31m".to_owned(),
+    ];
+    for code in refused_codes {
+        let refusal = refused(vec![Answer::Reply(403, body(&code))], 3).unwrap();
+        assert_eq!(refusal, uncoded, "{code:?}");
+        assert_eq!(
+            refusal.to_string(),
+            "DescribeVolumes answered HTTP 403 with no error code"
+        );
+    }
+    let longest = "Client.A1".to_owned() + &"b".repeat(55);
+    assert_eq!(longest.len(), 64);
+    let kept = Refusal::Status {
+        action: "DescribeVolumes",
+        status: 403,
+        code: Some(longest.clone()),
+    };
+    assert_eq!(
+        refused(vec![Answer::Reply(403, body(&longest))], 3),
+        Some(kept)
+    );
+    let plain = Answer::Reply(403, "bad gateway".to_owned());
+    assert_eq!(refused(vec![plain], 3), Some(uncoded));
+}
+
+/// A lost call is held as its fault: the action, the stage the call reached and the wire's error kind.
+#[test]
+fn a_lost_call_is_held_as_its_fault() {
+    let lost = Answer::Lost(LostAt::Connect, ErrorKind::ConnectionRefused);
+    let Some(Refusal::Call(fault)) = refused(vec![lost], 3) else {
+        panic!("a lost call is held as Refusal::Call");
+    };
+    assert_eq!(
+        (fault.action, fault.stage, fault.kind),
+        (
+            "DescribeVolumes",
+            Stage::Connect,
+            ErrorKind::ConnectionRefused
+        )
+    );
+    let mut script = answers(&zone_bodies()[..3]);
+    script.push(Answer::Lost(LostAt::Exchange, ErrorKind::TimedOut));
+    let Some(Refusal::Call(fault)) = refused(script, 3) else {
+        panic!("a lost call is held as Refusal::Call");
+    };
+    assert_eq!(
+        (fault.action, fault.stage, fault.kind),
+        ("DescribeVolumeStatus", Stage::Exchange, ErrorKind::TimedOut)
+    );
+}
+
+/// An HTTP 200 outside the read's shape is held with its action: a document of another action, a document with
+/// no set of items, and a continuation token the read already followed.
+#[test]
+fn a_200_outside_the_reads_shape_is_held_with_its_action() {
+    let unusable = Some(Refusal::Reply {
+        action: "DescribeVolumes",
+    });
+    let other = ok("<DescribeInstancesResponse><volumeSet/></DescribeInstancesResponse>");
+    assert_eq!(refused(vec![other], 3), unusable);
+    let unset = fixture("describe-volumes-zone-1.xml").replace("volumeSet", "volumes");
+    assert_eq!(refused(vec![ok(&unset)], 3), unusable);
+    let mut repeated = zone_pages();
+    let second = fixture("describe-volumes-zone-2.xml")
+        .replace("eyJ2IjoyLCJjIjoiYTA0In0+/=", "eyJ2IjoyLCJjIjoiYTAyIn0+/=");
+    repeated[1] = ok(&second);
+    assert_eq!(refused(repeated, 3), unusable);
+}
+
+/// A page behind the page bound is held with its action and the bound, and the refusal's text names both.
+#[test]
+fn a_page_behind_the_bound_is_held_with_its_action_and_the_bound() {
+    let refusal = refused(zone_pages(), 2).unwrap();
+    let expected = Refusal::Pages {
+        action: "DescribeVolumes",
+        pages: 2,
+    };
+    assert_eq!(refusal, expected);
+    assert_eq!(
+        refusal.to_string(),
+        "DescribeVolumes holds a further page behind the page bound of 2"
+    );
+}
+
+/// A row the adapter refuses is held with its action and its place in reply order, counted from 1 across the
+/// pages: a row of an undocumented state, and a second row of a listed volume in another state, each placed
+/// first on the third volume page behind the four rows of the first two.
+#[test]
+fn a_refused_row_is_held_with_its_action_and_its_place_in_reply_order() {
+    let fifth = Some(Refusal::Row {
+        action: "DescribeVolumes",
+        item: 5,
+    });
+    let undocumented = volume_row("vol-00000000000000b01", "migrating", &[]);
+    assert_eq!(refused(with_third_page_row(&undocumented), 3), fifth);
+    let differing = volume_row("vol-00000000000000a02", "error", &[]);
+    assert_eq!(refused(with_third_page_row(&differing), 3), fifth);
+}
+
+/// The adapter holds a refusal from an `Unlisted` zone listing until its next zone listing starts: none before
+/// the first listing, the first failure behind a denied page, and none behind a listing that read whole.
+#[test]
+fn a_listing_that_reads_whole_holds_no_refusal() {
+    let mut script = vec![Answer::Reply(403, fixture("unauthorized-operation.xml"))];
+    script.extend(zone_pages());
+    let mut volumes = zoned(client(Replay::new(script), "fake", DEADLINE), 3);
+    assert_eq!(volumes.refused(), None);
+    assert_eq!(volumes.volumes(ZONE), Err(Unlisted));
+    assert!(matches!(
+        volumes.refused(),
+        Some(Refusal::Status { status: 403, .. })
+    ));
+    assert_eq!(volumes.volumes(ZONE).unwrap(), authored());
+    assert_eq!(volumes.refused(), None);
+}
+
+/// A read of a zone other than the listing's is held as `Refusal::Zone` and sends no request.
+#[test]
+fn a_read_of_another_zone_is_held_as_the_zone_refusal() {
+    let replay = Replay::new([]);
+    let mut volumes = zoned(client(replay.clone(), "fake", DEADLINE), 3);
+    assert_eq!(volumes.volumes(Zone(2)), Err(Unlisted));
+    assert_eq!(volumes.refused(), Some(&Refusal::Zone));
+    assert_eq!(replay.count(), 0);
 }

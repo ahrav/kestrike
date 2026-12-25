@@ -124,8 +124,8 @@ use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{Observation, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Moves, Plan, Step, Survey, complete_loss, created, hold_due, inert, need_of, next_generation,
-    owner_hold, pending,
+    Moves, Plan, Step, Survey, complete_loss, created, inert, need_of, next_generation, owner_hold,
+    pending,
 };
 use crate::failover::zone_loop::replace::admits;
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
@@ -159,6 +159,9 @@ pub enum OpenRefusal {
     /// The resend interval leaves no resend tick inside the gate's progress bound for a first copy sent on the tick
     /// after its admission.
     RetryWindow,
+    /// The open phase's gate holds a latched halt, and [`Gate::fits`] rejects the new bounds for the state retained
+    /// across a reopen.
+    Unfit(Reason),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,8 +250,11 @@ impl Deploy {
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The gate admits only after [`ZoneLoop::rebuild_deploy`] takes the controller's action log and standing moves.
-    /// The controller's record is the one source of a reopened phase's moves ([`Gate::rebuild`]).
-    /// The gate of a reopened phase inherits the halt that the earlier gate latched ([`Gate::succeeding`]).
+    /// When a phase reopens over an unhalted gate, the controller's record supplies all its moves
+    /// ([`Gate::rebuild`]).
+    /// A phase that reopens over a latched halt keeps the earlier gate in its rebuild wait, with its halt, its
+    /// wave, its rows, its recorded owners and its members ([`Gate::succeeding`]): the rebuild of that phase
+    /// takes the log and the moves, and the controller's lists of owners and members reach a new gate alone.
     ///
     /// ```compile_fail,E0599
     /// # use kestrike::failover::reconcile::StandbyGate;
@@ -271,7 +277,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// period plus one tick), rounded up to the loop's tick, reaches the gate's progress bound, so a first copy sent on
     /// the tick after its admission and delivered `Unknown` would halt before its resend. An accepted open holds one
     /// resend tick inside the bound for that copy; each copy still waits for [`Gate::deliverable`], and the bound
-    /// runs from the admission whenever the first copy leaves. A refused open leaves the phase as it stood: a
+    /// runs from the admission whenever the first copy leaves. [`OpenRefusal::Unfit`] when the open phase's gate
+    /// holds a latched halt and the state that the reopen keeps ([`Gate::succeeding`]) does not fit `bounds`
+    /// ([`Gate::fits`]). A refused open leaves the phase as it stood: a
     /// refused reopen keeps the open phase and its gate, and a refused first open leaves the phase closed.
     pub fn open_deploy(
         &mut self,
@@ -296,15 +304,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if resent.is_none_or(|resent_us| resent_us >= bounds.progress_us()) {
             return Err(OpenRefusal::RetryWindow);
         }
-        let reopened = self.deploy.take();
-        if reopened.is_some() {
-            self.survey.revoke();
+        if let Some(Err(reason)) = (self.deploy.as_ref()).map(|deploy| deploy.gate.fits(&bounds)) {
+            return Err(OpenRefusal::Unfit(reason));
         }
-        let gate = match &reopened {
-            Some(deploy) => Gate::succeeding(bounds, &deploy.gate),
-            None => Gate::new(bounds),
+        let (gate, commands) = match self.deploy.take() {
+            Some(reopened) => {
+                self.survey.revoke();
+                (Gate::succeeding(bounds, &reopened.gate), reopened.commands)
+            }
+            None => (Gate::new(bounds), Vec::new()),
         };
-        let commands = reopened.map_or_else(Vec::new, |deploy| deploy.commands);
         self.deploy = Some(Deploy {
             gate,
             started_s,
@@ -537,7 +546,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     standby.is_some_and(|standby| records.active.enrolled(standby).is_some())
                 });
                 let latching = matches!(row.state, ShardState::Replacing { .. })
-                    && records.is_some_and(hold_due);
+                    && records.is_some_and(|records| self.hold_due(records));
                 let hold = match every {
                     true => records.and_then(owner_hold),
                     false => None,
@@ -680,9 +689,10 @@ fn designating(survey: &Survey, needed: u32) -> bool {
         let Some(records) = records(view, shard) else {
             return false;
         };
+        let kept = survey.plan().kept.contains(&shard) && records.judgement.complete;
         let waits = pending(records).is_some_and(|receipt| {
             !next_generation(&records.record, receipt)
-                || !complete_loss(&records.judgement, needed)
+                || !(complete_loss(&records.judgement, needed) || kept)
                 || admits(view, &records.record, host).is_some()
         });
         let made = pending(records).and_then(|receipt| receipt.phase.volume());

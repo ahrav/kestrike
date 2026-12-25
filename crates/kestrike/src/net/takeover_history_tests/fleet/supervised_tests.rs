@@ -866,13 +866,11 @@ fn a_deposed_tenure_s_withdrawal_ends_the_child_that_ran_it_and_no_child_behind_
 }
 
 /// ONE-CORE-A-VOLUME across a replacement. On a seeded fleet H0's supervisors start a child for s1 and for s2,
-/// and s1's child exits `Rerun`. The cell's supervisors then end with its volume
-/// ([`Fleet::retire_supervisors`]): s1's holds an idle core that assigned no incarnation, an empty keeper, an
-/// empty cell and no child, and s2's stands as it stood. The next start for s1 reads no end: the log gains one
-/// start under no label, with a greater incarnation. In the lone-loss run of root 1 H0 takes the shard of the
-/// lost volume over, holds, and activates the replacement by the fresh path: the start ahead of that activation's
-/// `Starting` status carries no label, and the entry ahead of it is no end, where the displaced volume's
-/// supervisor read its held child's end there and gave the replacement's first start that child's label.
+/// and s1's child exits `Rerun`. [`Fleet::retire_supervisors`] then restarts s1's supervisor: its core is idle
+/// with `last()` at `None`, its keeper and cell are empty, its child is `None`, and s2's supervisor keeps its
+/// child. s1's next start records `ended: None` and an incarnation above the first start's.
+///
+/// In the lone-loss run of root 1, the replacement volume's first start records `ended: None`.
 #[test]
 fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end() {
     let config = Config::supervised_kill(1);
@@ -908,19 +906,70 @@ fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end()
     let report = run_shared(&Config::lost_alone(1)).expect("a run inside the limits");
     assert_eq!(starting_order(&report), None, "{}", report.summary());
     let shard = &report.shards[hosts::FAULTED];
-    let own: Vec<Supervised> = (shard.supervised.iter())
-        .filter(|entry| entry.host().get() == H0)
-        .copied()
+    let of = |host: u64| -> Vec<Supervised> {
+        (shard.supervised.iter())
+            .filter(|entry| entry.host().get() == host)
+            .copied()
+            .collect()
+    };
+    let takeovers = (report.hosts.takeovers.iter()).filter(|attempt| attempt.host == H0);
+    let refusals: Vec<&str> = takeovers
+        .filter_map(|attempt| attempt.refused.as_deref())
         .collect();
-    let starting = |entry: &Supervised| matches!(entry, Supervised::Starting { .. });
-    let fresh = own.iter().rposition(starting);
-    let fresh = fresh.unwrap_or_else(|| panic!("no Starting status of H0: {own:?}"));
-    assert!(fresh >= 2, "{own:?}");
+    assert!(!refusals.is_empty(), "{refusals:?}");
     assert!(
-        matches!(own[fresh - 1], Supervised::Start { ended: None, .. }),
+        refusals.iter().all(|refused| *refused == "Stopped"),
+        "H0's waits stop under the loss fence with no takeover: {refusals:?}"
+    );
+    let own = of(H0);
+    let [
+        Supervised::Start {
+            incarnation: standby,
+            ended: None,
+            ..
+        },
+        Supervised::Start {
+            incarnation: replaced,
+            ended: None,
+            ..
+        },
+    ] = own[..]
+    else {
+        panic!("H0's wait on the lost volume and its wait on the replacement: {own:?}");
+    };
+    assert!(replaced > standby, "{own:?}");
+    let (activated, h1) = *shard.activated.last().expect("the replacement's tenure");
+    const H1: u64 = 1002;
+    assert_eq!(h1.get(), H1, "{:?}", shard.activated);
+    assert!(
+        activated.g > shard.activated[0].0.g,
+        "{:?}",
+        shard.activated
+    );
+    let own = of(H1);
+    let fresh = own
+        .iter()
+        .rposition(|entry| matches!(entry, Supervised::Starting { .. }));
+    let fresh = fresh.unwrap_or_else(|| panic!("no Starting status of H1: {own:?}"));
+    assert!(fresh >= 1, "{own:?}");
+    let Supervised::Start {
+        incarnation: first,
+        ended: None,
+        ..
+    } = own[fresh - 1]
+    else {
+        panic!("H1's first start of the replacement: {own:?}");
+    };
+    assert!(
+        fresh < 2 || !matches!(own[fresh - 2], Supervised::End { .. }),
         "{own:?}"
     );
-    assert!(!matches!(own[fresh - 2], Supervised::End { .. }), "{own:?}");
+    let at = |incarnation: Incarnation| {
+        (shard.supervised.iter()).position(|entry| {
+            matches!(*entry, Supervised::Start { incarnation: of, .. } if of == incarnation)
+        })
+    };
+    assert!(at(first) < at(replaced), "{:?}", shard.supervised);
 }
 
 /// Control: the no-crash plant removes the kill from the scenario's script, as it removes a crash. The legal
@@ -1420,4 +1469,64 @@ fn a_newer_run_s_starting_status_follows_the_withdrawn_status_of_the_run_ahead_o
         taken(&mut fleet, 0, volume),
         [(first, Phase::Withdrawn), (next, Phase::Starting)]
     );
+}
+
+/// On the impaired-brief fleet, the agent on the stalled cell's holder observes three runs of the cell's
+/// process: the boot run serves, the restart behind the stall holds, and its successor recovers and serves.
+/// On each run's first observed turn, the agent receives `Starting` before the fleet-generated phase:
+/// `Serving`, `Held`, and `Recovering`, respectively. The restart's `Starting` status carries no exit label.
+/// The successor's first observed `Starting`, `Recovering`, and `Serving` statuses each carry `Ended::Held`.
+#[test]
+fn a_run_s_starting_status_reaches_the_agent_ahead_of_the_status_the_fleet_makes_for_the_run_that_turn()
+ {
+    let config = Config::impaired_brief(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _guards = guards(&config);
+    let mut watched = Vec::new();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        let member = fleet.cells[hosts::FAULTED].holder;
+        fleet.hosts[member].watch = Some(fleet.cells[hosts::FAULTED].placement.volume);
+        fleet.run_hosts(live, slots)?;
+        watched.clone_from(&fleet.hosts[member].watched);
+        Ok(())
+    });
+    ran.expect("a run that ends");
+    // Consecutive statuses of one run and phase count as one entry, which keeps the first one's turn and label.
+    let mut order: Vec<(u64, Run, Phase, Option<Ended>)> = Vec::new();
+    for &(turn, status) in &watched {
+        let last = order.last().map(|&(_, run, phase, _)| (run, phase));
+        if last != Some((status.run(), status.phase)) {
+            order.push((turn, status.run(), status.phase, status.ended));
+        }
+    }
+    let phases: Vec<Phase> = order.iter().map(|&(_, _, phase, _)| phase).collect();
+    let expected = [
+        Phase::Starting,
+        Phase::Serving,
+        Phase::Starting,
+        Phase::Held,
+        Phase::Starting,
+        Phase::Recovering,
+        Phase::Serving,
+    ];
+    assert_eq!(phases, expected, "{order:?}");
+    let (boot, held, successor) = (order[0].1, order[2].1, order[4].1);
+    assert!(boot.1 < held.1 && held.1 < successor.1, "{order:?}");
+    for starting in [0, 2, 4] {
+        let (announced, built) = (order[starting], order[starting + 1]);
+        assert_eq!(
+            (announced.0, announced.1),
+            (built.0, built.1),
+            "one turn holds both statuses of one run: {order:?}"
+        );
+    }
+    assert_eq!(order[6].1, successor, "{order:?}");
+    let labels: Vec<Option<Ended>> = order.iter().map(|&(.., label)| label).collect();
+    let held_label = Some(Ended::Held);
+    let expected = [
+        None, None, None, held_label, held_label, held_label, held_label,
+    ];
+    assert_eq!(labels, expected, "{order:?}");
 }

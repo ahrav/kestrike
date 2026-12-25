@@ -21,14 +21,19 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::temp_dir::make_temp_dir;
-use kestrike_tools::{json, python};
+use kestrike_tools::{git, json, python};
 
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
+mod declaration;
 mod pointer;
 mod row;
+mod row_selection;
 mod runner;
-use runner::{Seam, control, document, escaping, planting, refusing, replayed};
+pub(crate) use runner::manifests;
+use runner::{
+    Seam, control, document, escaping, manifesting, planting, refusing, replayed, scanning,
+};
 
 /// Removes its directory on drop.
 struct Removed(PathBuf);
@@ -99,6 +104,20 @@ fn an_altered_admit_verdict_fails_the_command_line_replay() {
     control(&CommandLine, "admit", ADMIT, "base-changed-unnamed");
 }
 
+#[test]
+fn the_runner_s_git_reads_maintenance_auto_as_false_over_the_repository_s_own_setting() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    let said = |words: &[&str]| {
+        let printed = runner::git(&top, words).unwrap_or_else(|failure| panic!("{failure}"));
+        String::from_utf8(printed).expect("git prints UTF-8")
+    };
+    said(&["init", "-q", "-b", "main", "--template="]);
+    said(&["config", "maintenance.auto", "true"]);
+    assert_eq!(said(&["config", "--get", "maintenance.auto"]), "false\n");
+}
+
 /// The two admit rows of a rule the tool adds hold under `script` a copy, written by hand, of
 /// the result of the row `committed`. The replay compares a run with the tool's stated result
 /// alone, so this case holds each copy to that row: its whole `script` member equals the row's.
@@ -131,6 +150,87 @@ fn a_hand_written_script_result_of_an_admit_row_is_the_committed_row_s() {
     }
 }
 
+/// How the admission's `saved-join-only` notice opens on standard error.
+const NOTICE: &str = "verify-receipts: saved-join-only: ";
+
+/// How the line of a crash opens on standard error.
+const CRASH: &str = "verify-receipts: crash: ";
+
+/// `noticed` is the admission's `saved-join-only` notice over one Quint record that no gate
+/// withholds. Its reason is what the admission read, the upload's path list, and says
+/// nothing of the artifact's files, which the admission does not read.
+fn noticed() -> String {
+    format!(
+        "{NOTICE}aggregation refuses the quint lane and credits none of its 1 records, because the path list of the evidence-quint upload names no shards directory"
+    )
+}
+
+/// `unlisted` puts `names`, each a path below the join's evidence directory, in the place of
+/// the directory of the shard runs in the path list of the `evidence-quint` upload, in the
+/// workflow of the pointer cases' fixture at `top`: names of the join's saved files, or a
+/// spelling of the directory that the admission reads as no name of it.
+fn unlisted(top: &Path, names: &[&str]) {
+    let workflow = fs::read_to_string(top.join(pointer::WORKFLOW)).expect("the workflow reads");
+    let line = |name: &&str| format!("            ${{{{ env.EVIDENCE }}}}/{name}\n");
+    let names: String = names.iter().map(line).collect();
+    let unlisted = workflow.replace(&line(&"shards"), &names);
+    assert_ne!(
+        unlisted, workflow,
+        "the fixture's upload lists the directory"
+    );
+    pointer::write(top, pointer::WORKFLOW, &unlisted);
+}
+
+/// Over the fixture's one Quint record, which no gate withholds, the admission prints the
+/// `saved-join-only` notice and lists the record under that name in its report while the path
+/// list of the workflow's `evidence-quint` upload names no shards directory, and does neither
+/// while the list names one.
+/// The checkout is the pointer cases' fixture, whose one Quint record is the binder's, with
+/// the `blocked` mapping of its Quint declaration emptied, so no gate withholds that record.
+/// Under the fixture's workflow, whose upload lists the directory, the run prints no such
+/// notice and its report lists no record. With the upload's one listed path replaced by the
+/// join's report, the run prints one notice line that counts the one record and its report
+/// lists that record, under the same exit status. Under either upload, a `blocked` mapping that
+/// names a case the declaration does not list ends the run at exit 2 with the crash line of
+/// the lane's validation and no report of the records, so the command holds the mapping to
+/// that validation whether or not the upload lists the directory.
+#[test]
+fn admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_while_the_upload_lists_no_shards_directory()
+ {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    pointer::fixture(&top);
+    let declare = |blocked: &str| {
+        let declared = declaration::declaration(&[("blocked", blocked)]);
+        pointer::write(&top, pointer::EXPECTED, &declared);
+    };
+    let admitted = || {
+        let environ = [("PATH".into(), "/usr/bin:/bin".into())];
+        let (code, stdout, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
+        let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
+        let stderr = String::from_utf8(stderr).expect("the notices are UTF-8");
+        let Ok(json::Value::Object(report)) = json::parse(&stdout) else {
+            panic!("the run prints a report: {stdout} {stderr}");
+        };
+        let listed = report.get("saved-join-only").map(json::line);
+        let said = stderr
+            .lines()
+            .filter(|line| line.starts_with(NOTICE) || line.starts_with(CRASH));
+        (code, listed, said.map(str::to_owned).collect::<Vec<_>>())
+    };
+    declare("{}");
+    assert_eq!(admitted(), (0, Some("[]".to_owned()), Vec::new()));
+    let crash = format!("{CRASH}{}", declaration::EMPTY_GATE);
+    declare(r#"{"binder-no-such-case": "an external gate"}"#);
+    assert_eq!(admitted(), (2, None, vec![crash.clone()]));
+    unlisted(&top, &["report.json"]);
+    assert_eq!(admitted(), (2, None, vec![crash]));
+    declare("{}");
+    let listed = format!(r#"["{}"]"#, pointer::RECORD);
+    assert_eq!(admitted(), (0, Some(listed), vec![noticed()]));
+}
+
 const CREDIT: &str = include_str!("credit_replay_recorded.json");
 
 #[test]
@@ -155,7 +255,7 @@ fn aggregate_rows_with_an_artifact_replay_through_the_command_line() {
 
 #[test]
 fn an_altered_aggregate_verdict_fails_the_command_line_replay() {
-    control(&CommandLine, "aggregate", CHILDREN, "stale-evidence");
+    control(&CommandLine, "aggregate", CHILDREN, "other-revision");
 }
 
 #[test]
@@ -166,6 +266,16 @@ fn the_runner_refuses_a_document_it_cannot_vouch_for_before_it_starts_the_tool()
 #[test]
 fn the_runner_plants_no_member_through_a_symbolic_link() {
     planting(&CommandLine, "aggregate", CHILDREN);
+}
+
+#[test]
+fn the_runner_writes_no_manifest_through_a_symbolic_link() {
+    manifesting(&CommandLine);
+}
+
+#[test]
+fn the_runner_fails_where_it_cannot_list_the_crates_and_passes_a_checkout_without_them() {
+    scanning(&CommandLine);
 }
 
 #[test]

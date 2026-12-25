@@ -12,12 +12,15 @@ mod abort_path;
 mod after_stop;
 mod before_stop;
 mod command_line;
+mod in_memory;
 mod kept_defects;
 mod late_reads;
 mod link_states;
 mod linked;
 mod locks;
 mod marks;
+mod open_stop;
+mod outside;
 mod plane;
 mod refusals;
 mod restore;
@@ -48,8 +51,10 @@ use kestrike_tools::json::{Text, Value};
 use kestrike_tools::python::hexdigest;
 
 use crate::host_stop_support::{
-    START, Scratch, gd2_mut, json, met, object, operator, package, rewrite, tree, value,
+    START, gd2_mut, json, met, object, operator, package, rewrite, scratch, snapshot, tree, value,
+    write,
 };
+use crate::paths::tests::Scratch;
 pub(crate) use crate::restart::{expect_child, started_again, unclaimed};
 use plane::{ALARMS, Action, CHANGES, Logged, Plane, STATUS, STOP, Shared, State};
 use steps::{Held, Plant, Plants, Step, Steps};
@@ -159,6 +164,7 @@ pub(crate) struct Case {
     pub(crate) scratch: Scratch,
     pub(crate) operator: Value,
     pub(crate) operator_text: Option<String>,
+    pub(crate) operator_at: Option<PathBuf>,
     pub(crate) package: PathBuf,
     pub(crate) evidence: PathBuf,
     pub(crate) catalog: PathBuf,
@@ -169,6 +175,7 @@ pub(crate) struct Case {
     /// What storage holds for one file in place of its bytes, read past the page cache.
     pub(crate) held: Rc<RefCell<Option<Held>>>,
     pub(crate) contended: Rc<Cell<bool>>,
+    pub(crate) kind: Rc<Cell<Option<u32>>>,
     pub(crate) delivered: &'static Delivered,
     pub(crate) output: Output,
     pub(crate) stdout: Output,
@@ -181,11 +188,11 @@ pub(crate) struct Case {
 
 impl Case {
     pub(crate) fn new(label: &str) -> Self {
-        let scratch = Scratch::new(label);
-        scratch.snapshot();
+        let scratch = scratch(label);
+        snapshot(&scratch);
         let evidence = scratch.0.join("evidence");
         fs::create_dir(&evidence).expect("the evidence directory is made");
-        let catalog = scratch.write("gamedays.json", json(&met()).as_bytes());
+        let catalog = write(&scratch, "gamedays.json", json(&met()).as_bytes());
         let o = operator();
         let texts = |key: &str| -> Vec<String> {
             match (key, object(o.clone()).get(key)) {
@@ -210,6 +217,7 @@ impl Case {
             scratch,
             operator: o,
             operator_text: None,
+            operator_at: None,
             evidence,
             catalog,
             plane: Rc::new(RefCell::new(state)),
@@ -218,6 +226,7 @@ impl Case {
             stall: Rc::new(Cell::new(false)),
             held: Rc::default(),
             contended: Rc::new(Cell::new(false)),
+            kind: Rc::default(),
             delivered: Box::leak(Box::new(Delivered::new())),
             output: Output::default(),
             stdout: Output::default(),
@@ -242,7 +251,13 @@ impl Case {
             .operator_text
             .clone()
             .unwrap_or_else(|| format!("{}\n", json(&self.operator)));
-        self.scratch.write("operator.json", text.as_bytes())
+        match &self.operator_at {
+            Some(path) => {
+                fs::write(path, text).expect("the operator file is written");
+                path.clone()
+            }
+            None => write(&self.scratch, "operator.json", text.as_bytes()),
+        }
     }
 
     pub(crate) fn plant(&self, plant: Plant) {
@@ -317,6 +332,7 @@ impl Case {
             stall: Rc::clone(&self.stall),
             held: Rc::clone(&self.held),
             contended: Rc::clone(&self.contended),
+            kind: Rc::clone(&self.kind),
         }
     }
 
@@ -513,14 +529,11 @@ impl Case {
 }
 
 impl Case {
-    /// Standard output ends with the abort's line, the target's status line when a stop request may
-    /// have left, and GD-2's restoration steps; standard error holds only the lines of an abort
-    /// path's mark that failed.
     pub(crate) fn assert_abort_lines(&self, cause: &str, guardrail: Option<&str>, detail: &str) {
         let stdout = self.stdout();
         let lines: Vec<&str> = stdout.lines().collect();
         let sent = !self.stops().is_empty();
-        let count = if sent { 3 } else { 2 };
+        let count = if sent { 4 } else { 3 };
         assert!(lines.len() >= count, "{stdout}");
         let last = &lines[lines.len() - count..];
         let shown = guardrail.map_or_else(String::new, |guardrail| format!(" ({guardrail})"));
@@ -537,8 +550,14 @@ impl Case {
             );
         }
         assert_eq!(
-            last[count - 1],
+            last[count - 2],
             format!("GD-2's restoration steps: {}", steps()),
+            "{stdout}"
+        );
+        let stop_written = self.marks().contains_key("stop");
+        assert_eq!(
+            last[count - 1],
+            restore_line(stop_written, true),
             "{stdout}"
         );
         let marks = self.marks();
@@ -552,6 +571,25 @@ impl Case {
                     || (line.starts_with(&stands) && marks.contains_key(*name))
             });
             assert!(named, "{line}");
+        }
+    }
+}
+
+pub(crate) fn restore_line(stop_written: bool, abort_written: bool) -> &'static str {
+    match (stop_written, abort_written) {
+        (false, _) => {
+            "host-stop-controller: this run counts no stop.json as written, and restore refuses \
+             evidence without one, so no restore follows these steps unless stop.json stands"
+        }
+        (true, true) => {
+            "host-stop-controller: once these steps are done, run restore --reviewed with the \
+             operator's record of them; restore without --reviewed prints that record's form, or \
+             the reason it admits no record"
+        }
+        (true, false) => {
+            "host-stop-controller: once these steps are done, run restore, which reads the marks \
+             that stand: it asks for --reviewed where the abort mark stands, and records nothing \
+             where neither that mark nor the stopped mark stands"
         }
     }
 }
@@ -706,7 +744,7 @@ pub(crate) fn killed_run(name: &str, label: &str) -> (Scratch, PathBuf) {
         let code = case.run();
         panic!("the run ended with {code}, not by the kill");
     }
-    let place = Scratch::new(&format!("{label}-child"));
+    let place = scratch(&format!("{label}-child"));
     let (status, shown) = child(name, &place.0, &[]);
     assert_eq!(status.signal(), Some(libc::SIGKILL), "{shown}");
     let named = fs::read(place.0.join("evidence")).expect("the child named it");

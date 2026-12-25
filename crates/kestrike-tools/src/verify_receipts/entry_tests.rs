@@ -81,6 +81,11 @@ fn each_command_refuses_the_arguments_it_lacks_before_it_reads_a_file() {
         ),
         (&["admit", "--job", "loom"], "the loom job needs --module"),
         (
+            &["receipt", "--job", "genmc", "--evidence", "e"],
+            "the genmc job needs --module",
+        ),
+        (&["admit", "--job", "tlc"], "the tlc job needs --module"),
+        (
             &["credit", "--job", "loom", "--evidence", "e", "--base", "b"],
             "--base names the commit admit compares the catalog with",
         ),

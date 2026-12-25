@@ -1,12 +1,14 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use kestrike::failover::loss::Phase;
 use kestrike::failover::records::{Host, VolumeId};
-use kestrike::failover::report::status::StoreAlarm;
+use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm, ZonePart};
 use kestrike::failover::retire::Target;
-use kestrike::failover::standbys::{Closed, Need};
+use kestrike::failover::standbys::{Closed, Need, Zone};
 use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use kestrike::failover::zone_loop::observe::{Completeness, Source};
@@ -17,8 +19,9 @@ use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::StoreError;
 use serde_json::{Value, json};
 
-use super::{Context, JSON, SEALED, document, line, name, publish};
+use super::{Context, JSON, SEALED, Unread, document, line, name, publish};
 use crate::fixture::Scratch;
+use crate::part::view;
 
 fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
     ShardStatus {
@@ -32,7 +35,46 @@ fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
     }
 }
 
-fn context(alarm: StoreAlarm) -> Context {
+/// A class for each row of [`status`], in the rows' order. The writer prints the classes its context holds: the third
+/// row's class, `Fresh`, is one that its state, `Replacing`, does not fix, and it stands ahead of `Silent` here and
+/// behind it in the classes' declared order, so a writer that took a row's class from its state, or that sorted its
+/// context's classes before it paired them, would print another.
+static ROWS: [Class; 6] = [
+    Class::Served,
+    Class::Recovering,
+    Class::Fresh,
+    Class::Silent,
+    Class::Silent,
+    Class::Silent,
+];
+
+/// The name the writer prints for each class, in the order of `CLASSES`.
+const NAMES: [&str; 7] = [
+    "Served",
+    "Recovering",
+    "Withdrawn",
+    "Blocked",
+    "Silent",
+    "Cold",
+    "Fresh",
+];
+
+fn part() -> ZonePart {
+    ZonePart {
+        tick: 5,
+        stale_serving: 3,
+        ..ZonePart::blank(Zone(1))
+    }
+}
+
+static RUNS: LazyLock<BTreeMap<u32, u64>> = LazyLock::new(|| {
+    (1..=64)
+        .map(|shard| (shard, u64::from(shard) + 10))
+        .collect()
+});
+
+/// A context for the six rows of [`status`].
+fn context(alarm: StoreAlarm) -> Context<'static> {
     Context {
         zone: 1,
         alarm,
@@ -41,6 +83,9 @@ fn context(alarm: StoreAlarm) -> Context {
         ended_us: 140,
         tick_us: 50,
         wall_us: 1_000,
+        classes: &ROWS,
+        unread: &RUNS,
+        fault: None,
     }
 }
 
@@ -111,55 +156,349 @@ fn status() -> ZoneStatus {
         },
         unnamed: None,
         gate: None,
+        owed: 0,
         tick: 5,
         started_us: 10,
     }
 }
 
-/// The document carries each shard's state and blocker under the zone status's own variant names, with the
-/// variant's fields beside the name, and the zone values as the survey reported them.
 #[test]
 fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     let status = status();
-    let rendered = document(&status, &context(StoreAlarm::Clear));
-    let empty = |shard: u32, state: &str| json!({ "shard": shard, "state": state, "blocker": null, "closed": null, "target": null, "exposure_us": null, "overdue": false });
-    let mut no_candidate = empty(1, "NoCandidate");
+    let rendered = document(&status, &part(), &context(StoreAlarm::Clear));
+    let empty = |shard: u32, state: &str, class: &str| json!({ "shard": shard, "state": state, "blocker": null, "closed": null, "target": null, "exposure_us": null, "overdue": false, "class": class });
+    let mut no_candidate = empty(1, "NoCandidate", "Served");
     no_candidate["blocker"] = json!("CensusFull");
     let enrolling = json!({
         "shard": 2, "state": "Enrolling", "need": "Standby", "phase": "Reserved", "host": 12, "blocker": null,
         "closed": null,
         "target": { "generation": 3, "owner": 11, "attempts": 4 }, "exposure_us": 70, "overdue": true,
+        "class": "Recovering",
     });
-    let mut replacing = empty(3, "Replacing");
+    let mut replacing = empty(3, "Replacing", "Fresh");
     replacing["phase"] = json!("Created");
     replacing["volume"] = json!("vol-0a");
-    let mut directory = empty(4, "Unobserved");
+    let mut directory = empty(4, "Unobserved", "Silent");
     directory["source"] = json!("Directory");
     directory["error"] = Value::Null;
-    let mut store = empty(5, "Unobserved");
+    directory["ticks"] = json!(14);
+    let mut store = empty(5, "Unobserved", "Silent");
     store["source"] = json!("Store");
     store["error"] = json!("Unavailable");
-    let mut succession = empty(6, "Unobserved");
+    store["ticks"] = json!(15);
+    let mut succession = empty(6, "Unobserved", "Silent");
     succession["source"] = json!("Succession");
     succession["error"] = json!("Departed(Host(13))");
+    succession["ticks"] = json!(16);
     assert_eq!(
         rendered,
         json!({
-            "format": 3, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 6, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "directory_version": 7, "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
-            "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1,
+            "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1, "owed": 0,
             "holds": { "warm_up": true, "zone_host": true, "operator": false },
             "verdicts": { "live": 1, "lost": 3, "conflict": 0, "unknown": 2 },
             "complete": { "reports": false, "instances": true, "volumes": false, "store": true },
             "unnamed_volumes": null,
             "gate": null,
             "shards": [no_candidate, enrolling, replacing, directory, store, succession],
+            "part": view(&part()),
         })
     );
-    let withdrawn = document(&status, &context(StoreAlarm::Regression));
+    assert_eq!(rendered["part"]["stale_serving"], json!(3));
+    let withdrawn = document(&status, &part(), &context(StoreAlarm::Regression));
     assert_eq!(withdrawn["client"], json!("ClientWithdrawn"));
     assert_eq!(withdrawn["store_alarm"], json!("Regression"));
+}
+
+/// A row whose store error is `Unavailable` names the context's fault behind it, and no other row's `error`
+/// changes: under a fault the `Unavailable` row reads `Unavailable(AccessDeniedException)`, a row whose store
+/// error is `Absent`, the succession row and the directory row read as they do under no fault, and under no fault
+/// the row reads `Unavailable` alone.
+#[test]
+fn an_unavailable_row_names_the_fault_its_context_holds_and_no_other_row_changes() {
+    let mut status = status();
+    status.shards[0] = row(
+        1,
+        ShardState::Unobserved(Source::Store(StoreError::Absent)),
+        None,
+    );
+    let errors = |fault| {
+        let context = Context {
+            fault,
+            ..context(StoreAlarm::Clear)
+        };
+        let rendered = document(&status, &part(), &context);
+        let rows = rendered["shards"].as_array().unwrap();
+        let errors: Vec<Value> = rows.iter().map(|row| row["error"].clone()).collect();
+        errors
+    };
+    let rest = |unavailable: &str| {
+        let departed = json!("Departed(Host(13))");
+        let absent = json!("Absent");
+        let unset = json!(null);
+        [
+            absent,
+            unset.clone(),
+            unset.clone(),
+            unset,
+            json!(unavailable),
+            departed,
+        ]
+    };
+    assert_eq!(errors(None), rest("Unavailable"));
+    assert_eq!(
+        errors(Some("AccessDeniedException")),
+        rest("Unavailable(AccessDeniedException)")
+    );
+}
+
+/// Each row's `class` is the class the context holds at the row's place, under its variant name. Seven rows of the
+/// state `Initial`, which alone fixes the class `Fresh`, under a context with one of each class, print the seven
+/// names in the classes' order: the context alone decides a row's class, and a writer that asked the row's state
+/// first would print `Fresh` seven times.
+#[test]
+fn each_row_prints_the_class_its_context_holds_for_it_by_name() {
+    let mut status = status();
+    status.shards = (1..=7)
+        .map(|shard| row(shard, ShardState::Initial, None))
+        .collect();
+    let context = Context {
+        classes: CLASSES,
+        ..context(StoreAlarm::Clear)
+    };
+    let rendered = document(&status, &part(), &context);
+    let printed: Vec<&str> = (rendered["shards"].as_array().unwrap().iter())
+        .map(|shard| shard["class"].as_str().unwrap())
+        .collect();
+    assert_eq!(printed, NAMES);
+}
+
+/// A row prints the class its context holds at the row's place, whatever state and blocker the row holds and
+/// whatever its shard's number. One row of each state the survey gives, an unread row from each source among them,
+/// under seven contexts that between them put each of the seven classes at each place: every row prints the class at
+/// its place, by name. A writer that classed a row of some state itself, an unread row as `Silent` or an impaired
+/// volume as `Blocked`, would print its own class for that row under six of the seven contexts. The rows' shards
+/// number 2 and up and then 1, each row carrying the next place's number, so a writer that looked a class up by a
+/// shard's number would print the next place's class. The seven contexts run once for each blocker and once with
+/// none, the blockers moving one place a run, so each state meets each blocker and no blocker: a writer that classed
+/// a row by its blocker, a held owner's row as `Blocked`, would print its own class for that row as well.
+#[test]
+fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
+    let host = Host::new(12).unwrap();
+    let enrolling = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Reserved,
+        host,
+    };
+    let replacing = ShardState::Replacing {
+        phase: Phase::Issued,
+    };
+    let departed = SuccessionRefusal::Departed(host);
+    let states = [
+        ShardState::Protected,
+        ShardState::Initial,
+        enrolling,
+        ShardState::NoCandidate,
+        ShardState::Closed,
+        ShardState::StandbyUnknown,
+        ShardState::StandbySilent,
+        ShardState::OwnerUnknown,
+        ShardState::VolumeImpaired,
+        ShardState::LossUnconfirmed,
+        replacing,
+        ShardState::ReplacementHeld,
+        ShardState::ReplacementExhausted,
+        ShardState::RetirementRequested,
+        ShardState::Unobserved(Source::Directory),
+        ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
+        ShardState::Unobserved(Source::Succession(departed)),
+    ];
+    let mut status = status();
+    let numbered = |place: usize| (place + 1) % states.len() + 1;
+    let blockers: Vec<Option<Blocker>> = (std::iter::once(None))
+        .chain(Blocker::ALL.map(Some))
+        .collect();
+    for run in 0..blockers.len() {
+        let blocker = |place: usize| blockers[(place + run) % blockers.len()];
+        status.shards = (states.iter().enumerate())
+            .map(|(place, state)| row(numbered(place) as u32, *state, blocker(place)))
+            .collect();
+        for turn in 0..CLASSES.len() {
+            let held = |place: usize| (place + turn) % CLASSES.len();
+            let classes: Vec<Class> = (0..states.len())
+                .map(|place| CLASSES[held(place)])
+                .collect();
+            let context = Context {
+                classes: &classes,
+                ..context(StoreAlarm::Clear)
+            };
+            let rendered = document(&status, &part(), &context);
+            let rows = rendered["shards"].as_array().unwrap();
+            assert_eq!(rows.len(), states.len());
+            for (place, (row, state)) in rows.iter().zip(&states).enumerate() {
+                let class = classes[place];
+                let blocker = blocker(place);
+                assert_eq!(row["shard"], json!(numbered(place)), "{state:?}");
+                let printed = blocker.map(|blocker| format!("{blocker:?}"));
+                assert_eq!(row["blocker"], json!(printed), "{state:?}");
+                assert_eq!(
+                    row["class"],
+                    json!(NAMES[held(place)]),
+                    "a {state:?} row with {blocker:?} under {class:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The document prints every row of its status with the class its context holds for it, past the number of
+/// exception rows a sealed zone part holds as well. Of two rows more than that number, every row holds `Silent`, a
+/// class whose shard takes an exception row, but the first row behind the bound, which alone holds `Blocked`. Rows
+/// of one age stand in a part by shard, so a part of these rows would leave that row out, and no row it kept would
+/// hold its class. The document prints as many rows as the status holds, its rows of class `Blocked` are that one
+/// shard, and every other row prints `Silent`. A writer that cut its rows at the sealed part's bound would drop the
+/// blocked row and print a whole document, and a writer that kept a class for as many rows outside `Served` as a
+/// part has room for, and printed `Served` on the rest, would print no `Blocked` row.
+#[test]
+fn a_blocked_row_past_the_sealed_part_s_row_bound_is_printed() {
+    let rows = MAX_ROWS + 2;
+    let mut status = status();
+    status.shards = (1..=rows as u32)
+        .map(|shard| row(shard, ShardState::Protected, None))
+        .collect();
+    let mut classes = vec![Class::Silent; rows];
+    classes[MAX_ROWS] = Class::Blocked;
+    let context = Context {
+        classes: &classes,
+        ..context(StoreAlarm::Clear)
+    };
+    let rendered = document(&status, &part(), &context);
+    let printed = rendered["shards"].as_array().unwrap();
+    assert_eq!(printed.len(), rows);
+    let of = |class: &str| -> Vec<&Value> {
+        (printed.iter())
+            .filter(|row| row["class"] == json!(class))
+            .map(|row| &row["shard"])
+            .collect()
+    };
+    assert_eq!(of("Blocked"), [&json!(MAX_ROWS + 1)]);
+    assert_eq!(of("Silent").len(), rows - 1);
+}
+
+/// The document pairs rows with classes by place, and panics on a context whose class count differs from the
+/// status's row count, fewer or more: such a pairing would name for a shard a class the tick counted for another.
+/// The panic is the count check's own, by its message, so a pairing that ran past a short list does not pass for it.
+#[test]
+fn a_context_with_another_count_of_classes_than_rows_is_refused() {
+    let status = status();
+    for count in [5, 7] {
+        let classes = vec![Class::Silent; count];
+        let context = Context {
+            classes: &classes,
+            ..context(StoreAlarm::Clear)
+        };
+        let refused =
+            std::panic::catch_unwind(|| document(&status, &part(), &context)).unwrap_err();
+        let message = (refused.downcast_ref::<String>().map(String::as_str))
+            .or_else(|| refused.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        assert!(
+            message.contains("the context holds one class for each row of the status"),
+            "{count} classes for six rows: {message}"
+        );
+    }
+}
+
+#[test]
+fn an_unobserved_row_counts_its_consecutive_ticks_whatever_its_source_and_a_read_ends_the_run() {
+    let unread = |source| ShardState::Unobserved(source);
+    let store = Source::Store(StoreError::Unavailable);
+    let refused = Source::Succession(SuccessionRefusal::Version);
+    let ticks: [(u64, [ShardState; 2]); 7] = [
+        (1, [unread(store), ShardState::Protected]),
+        (2, [unread(refused), unread(store)]),
+        (3, [unread(Source::Directory), unread(store)]),
+        (3, [unread(store), unread(store)]),
+        (4, [ShardState::Protected, unread(store)]),
+        (5, [unread(store), unread(store)]),
+        (1, [unread(store), unread(store)]),
+    ];
+    let expected: [&[(u32, u64)]; 7] = [
+        &[(1, 1)],
+        &[(1, 2), (2, 1)],
+        &[(1, 3), (2, 2)],
+        &[(1, 3), (2, 2)],
+        &[(2, 3)],
+        &[(1, 1), (2, 4)],
+        &[(1, 2), (2, 5)],
+    ];
+    let mut runs = Unread::default();
+    for (step, ((tick, states), expected)) in ticks.into_iter().zip(expected).enumerate() {
+        let mut status = status();
+        status.tick = tick;
+        status.shards = vec![row(1, states[0], None), row(2, states[1], None)];
+        let counted: Vec<(u32, u64)> = (runs.count(&status).iter())
+            .map(|(shard, run)| (*shard, *run))
+            .collect();
+        assert_eq!(counted, expected, "step {step}");
+    }
+}
+
+#[test]
+fn a_row_in_another_state_prints_no_ticks_and_an_unobserved_row_with_no_count_is_refused() {
+    let mut status = status();
+    status.shards.truncate(4);
+    let none = BTreeMap::new();
+    let context = Context {
+        classes: &ROWS[..4],
+        unread: &none,
+        ..context(StoreAlarm::Clear)
+    };
+    let refused = std::panic::catch_unwind(|| document(&status, &part(), &context)).unwrap_err();
+    let message = (refused.downcast_ref::<String>().map(String::as_str))
+        .or_else(|| refused.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(
+        message.contains("the context holds a count for each Unobserved row"),
+        "{message}"
+    );
+    status.shards.truncate(3);
+    let context = Context {
+        classes: &ROWS[..3],
+        ..context
+    };
+    let rendered = document(&status, &part(), &context);
+    for row in rendered["shards"].as_array().unwrap() {
+        assert_eq!(row.get("ticks"), None, "{row}");
+    }
+}
+
+#[test]
+fn a_part_of_another_zone_or_tick_than_the_status_is_refused() {
+    let status = status();
+    let other_zone = ZonePart {
+        tick: 5,
+        ..ZonePart::blank(Zone(2))
+    };
+    let other_tick = ZonePart {
+        tick: 6,
+        ..ZonePart::blank(Zone(1))
+    };
+    for part in [other_zone, other_tick] {
+        let context = context(StoreAlarm::Clear);
+        let refused = std::panic::catch_unwind(|| document(&status, &part, &context)).unwrap_err();
+        let message = (refused.downcast_ref::<String>().map(String::as_str))
+            .or_else(|| refused.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        assert!(
+            message.contains("the part is the zone part of the status's tick"),
+            "zone {} tick {}: {message}",
+            part.zone.0,
+            part.tick
+        );
+    }
 }
 
 /// A tick whose `ZoneStatus` holds no in-flight count and no verdict counts writes `null` for each, so a reader
@@ -169,12 +508,12 @@ fn absent_inflight_and_verdicts_are_null_and_zero_counts_are_counts() {
     let mut status = status();
     status.inflight = None;
     status.verdicts = None;
-    let absent = document(&status, &context(StoreAlarm::Clear));
+    let absent = document(&status, &part(), &context(StoreAlarm::Clear));
     assert_eq!(absent["inflight"], Value::Null);
     assert_eq!(absent["verdicts"], Value::Null);
     status.inflight = Some(0);
     status.verdicts = Some(VerdictCounts::default());
-    let zero = document(&status, &context(StoreAlarm::Clear));
+    let zero = document(&status, &part(), &context(StoreAlarm::Clear));
     assert_eq!(zero["inflight"], json!(0));
     assert_eq!(
         zero["verdicts"],
@@ -198,7 +537,11 @@ fn a_closed_shard_names_its_cause_and_a_shard_without_one_writes_null() {
         let mut closed = row(1, ShardState::Closed, Some(Blocker::AttachClosed));
         closed.closed = Some(cause);
         status.shards = vec![closed, row(2, ShardState::Protected, None)];
-        let rendered = document(&status, &context(StoreAlarm::Clear));
+        let context = Context {
+            classes: &ROWS[..2],
+            ..context(StoreAlarm::Clear)
+        };
+        let rendered = document(&status, &part(), &context);
         let shards = &rendered["shards"];
         assert_eq!(
             (&shards[0]["state"], &shards[0]["closed"]),
@@ -219,7 +562,7 @@ fn the_unnamed_count_is_a_count_and_null_when_the_tick_holds_none() {
         (Some(2), json!(2)),
     ] {
         status.unnamed = unnamed;
-        let document = document(&status, &context(StoreAlarm::Clear));
+        let document = document(&status, &part(), &context(StoreAlarm::Clear));
         assert_eq!(document["unnamed_volumes"], rendered, "{unnamed:?}");
     }
 }
@@ -243,7 +586,11 @@ fn a_succession_shard_names_its_refusal_as_its_error() {
             ShardState::Unobserved(Source::Succession(refusal)),
             None,
         )];
-        let rendered = document(&status, &context(StoreAlarm::Clear));
+        let context = Context {
+            classes: &ROWS[..1],
+            ..context(StoreAlarm::Clear)
+        };
+        let rendered = document(&status, &part(), &context);
         let shard = &rendered["shards"][0];
         assert_eq!(
             (&shard["state"], &shard["source"], &shard["error"]),
@@ -268,7 +615,11 @@ fn a_replacing_shard_names_its_phase_and_a_null_volume_before_one_is_created() {
     for (phase, label, volume) in phases {
         let mut status = status();
         status.shards = vec![row(1, ShardState::Replacing { phase }, None)];
-        let rendered = document(&status, &context(StoreAlarm::Clear));
+        let context = Context {
+            classes: &ROWS[..1],
+            ..context(StoreAlarm::Clear)
+        };
+        let rendered = document(&status, &part(), &context);
         let shard = &rendered["shards"][0];
         assert_eq!(
             (&shard["state"], &shard["phase"], &shard["volume"]),
@@ -287,7 +638,7 @@ fn overran_is_true_only_past_the_tick_period() {
             ended_us,
             ..context(StoreAlarm::Clear)
         };
-        let rendered = document(&status, &context);
+        let rendered = document(&status, &part(), &context);
         assert_eq!(rendered["ended_us"], json!(ended_us));
         assert_eq!(rendered["overran"], json!(overran), "ended at {ended_us}");
         assert_eq!(context.duration_us(), ended_us - 90);
@@ -300,7 +651,7 @@ fn the_line_counts_states_and_blockers_and_names_the_holds_sources_and_client() 
     assert_eq!(
         line(&status, &context(StoreAlarm::Clear)),
         "tick=5 zone=1 shards=6 states=Enrolling:1,NoCandidate:1,Replacing:1,Unobserved:3 \
-         blockers=CensusFull:1 census=2 cap=4 inflight=1 holds=warm_up,zone_host complete=instances,store \
+         blockers=CensusFull:1 census=2 cap=4 inflight=1 owed=0 holds=warm_up,zone_host complete=instances,store \
          client=Admitted"
     );
     let mut empty = status;
@@ -312,8 +663,59 @@ fn the_line_counts_states_and_blockers_and_names_the_holds_sources_and_client() 
     empty.complete = Completeness::default();
     assert_eq!(
         line(&empty, &context(StoreAlarm::Log)),
-        "tick=5 zone=1 shards=0 states=- blockers=- census=- cap=4 inflight=unread holds=- complete=- \
+        "tick=5 zone=1 shards=0 states=- blockers=- census=- cap=4 inflight=unread owed=0 holds=- complete=- \
          client=ClientWithdrawn(Log)"
+    );
+}
+
+#[test]
+fn a_tick_with_an_owed_abandon_prints_one_and_the_next_tick_with_none_prints_zero() {
+    let printed = |tick: u64, owed: usize| {
+        let base = status();
+        let status = ZoneStatus { tick, owed, ..base };
+        let part = ZonePart { tick, ..part() };
+        let context = context(StoreAlarm::Clear);
+        let document = document(&status, &part, &context);
+        let line = line(&status, &context);
+        let fields: Vec<String> = (line.split(' '))
+            .filter_map(|field| field.strip_prefix("owed="))
+            .map(str::to_owned)
+            .collect();
+        (document["owed"].clone(), fields)
+    };
+    assert_eq!(printed(5, 1), (json!(1), vec!["1".to_owned()]));
+    assert_eq!(printed(6, 0), (json!(0), vec!["0".to_owned()]));
+}
+
+#[test]
+fn a_tick_whose_survey_read_no_directory_prints_the_owed_count_its_status_holds() {
+    let base = status();
+    let status = ZoneStatus {
+        shards: vec![
+            row(4, ShardState::Unobserved(Source::Directory), None),
+            row(5, ShardState::Unobserved(Source::Directory), None),
+        ],
+        census: None,
+        inflight: None,
+        verdicts: None,
+        complete: Completeness::default(),
+        owed: 2,
+        ..base
+    };
+    let context = Context {
+        directory: None,
+        classes: &ROWS[3..5],
+        ..context(StoreAlarm::Clear)
+    };
+    let rendered = document(&status, &part(), &context);
+    for unread in ["census", "inflight", "verdicts", "directory_version"] {
+        assert_eq!(rendered[unread], Value::Null, "{unread}");
+    }
+    assert_eq!(rendered["owed"], json!(2));
+    let line = line(&status, &context);
+    assert!(
+        line.contains(" census=- cap=4 inflight=unread owed=2 holds="),
+        "{line}"
     );
 }
 
@@ -338,7 +740,7 @@ fn the_line_counts_each_blocker_and_names_every_hold_and_source() {
     assert_eq!(
         line(&status, &context(StoreAlarm::Clear)),
         "tick=5 zone=1 shards=4 states=NoCandidate:2,OwnerUnknown:1,Protected:1 \
-         blockers=CensusFull:2,OwnerNotReady:1 census=2 cap=4 inflight=1 holds=warm_up,zone_host,operator \
+         blockers=CensusFull:2,OwnerNotReady:1 census=2 cap=4 inflight=1 owed=0 holds=warm_up,zone_host,operator \
          complete=reports,instances,volumes,store client=Admitted"
     );
 }
@@ -358,6 +760,7 @@ fn every_state_is_named_by_its_variant() {
         ShardState::NoCandidate,
         ShardState::Closed,
         ShardState::StandbyUnknown,
+        ShardState::StandbySilent,
         ShardState::OwnerUnknown,
         ShardState::VolumeImpaired,
         ShardState::LossUnconfirmed,
@@ -498,12 +901,13 @@ fn the_gate_renders_its_state_and_reason_and_null_without_one() {
         ),
     ] {
         status.gate = gate;
-        let document = document(&status, &context(StoreAlarm::Clear));
+        let document = document(&status, &part(), &context(StoreAlarm::Clear));
         assert_eq!(document["gate"], rendered, "{gate:?}");
     }
 }
 
-/// The service's sources open no deploy phase and call no actuation step: the binary surveys only.
+/// The service's sources and the `verdict` command's open no deploy phase and call no actuation step: the binary
+/// surveys and reads only.
 #[test]
 fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
     let sources = [
@@ -514,6 +918,8 @@ fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
         include_str!("sources.rs"),
         include_str!("status.rs"),
         include_str!("state.rs"),
+        include_str!("verdict.rs"),
+        include_str!("process.rs"),
     ];
     for source in sources {
         for call in [

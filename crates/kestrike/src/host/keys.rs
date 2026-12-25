@@ -97,10 +97,16 @@ impl PrincipalKeys {
     /// of `principals`; then `Ring` with the refusal of [`KeyRing::load`], and behind it `Put` with the refusal
     /// of `PutPermits::load`.
     pub fn load(path: &Path, principals: &[u32], put: &[u32]) -> Result<Self, KeysError> {
-        let bytes = read(path).map_err(KeysError::File)?;
+        Self::parsed(&read(path).map_err(KeysError::File)?, principals, put)
+    }
+
+    /// The keys of a key file's `bytes` under the loader's rules over its lines, the ring's and the grant's:
+    /// [`load`](Self::load) behind its read, which a writer of a key file runs over the bytes it is about to
+    /// write.
+    pub(super) fn parsed(bytes: &[u8], principals: &[u32], put: &[u32]) -> Result<Self, KeysError> {
         // One allocation holds the keys, so no outgrown buffer of key bytes is left behind.
-        let mut keys = Vec::with_capacity(lines_of(&bytes).count());
-        for (at, line) in lines_of(&bytes).enumerate() {
+        let mut keys = Vec::with_capacity(lines_of(bytes).count());
+        for (at, line) in lines_of(bytes).enumerate() {
             let named = line.iter().position(|byte| *byte == b'=').and_then(|cut| {
                 let principal: u32 = std::str::from_utf8(&line[..cut]).ok()?.parse().ok()?;
                 Some((principal, &line[cut + 1..]))

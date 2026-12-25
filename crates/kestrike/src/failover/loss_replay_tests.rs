@@ -467,6 +467,7 @@ fn token_of(s: u64, attempt: u64) -> Result<String, String> {
         phase: Phase::Issued,
         held: false,
         released: false,
+        fence: None,
     };
     Ok(receipt.token())
 }
@@ -1136,6 +1137,18 @@ impl Replay {
                 self.serve(run, Key::Replacement(shard_of(s)?), None)?;
             }
             ("abandon", "retire", "ok") if act == "write" => self.settle_write(run)?,
+            ("replacement", "latch", _) | ("create", "hold", _) if act == "write" => {
+                if matches!(run.op.pending(), Message::Read(key) if *key == shard) {
+                    self.serve(run, shard, None)?;
+                    self.settle_write(run)?;
+                }
+            }
+            ("replacement", "receipt", "returned") | ("create", "receipt", "held") => {
+                if matches!(run.op.pending(), Message::Read(key) if *key == shard) {
+                    self.serve(run, shard, None)?;
+                    self.settle_write(run)?;
+                }
+            }
             ("retire", "retire", "retire") if act == "write" => self.settle_write(run)?,
             ("retire", "settle", "settled") => self.settle_write(run)?,
             _ => {}
@@ -2023,7 +2036,7 @@ fn negative_control_an_altered_loss_trace_fails_at_the_altered_state() {
     // A held receipt or a failed provider call conflicts with the create's recorded continuation.
     assert_eq!(
         altered(7, &|state| state[ST]["ev"]["res"] = "held".into()),
-        "read at 7: the step continues with result held"
+        "read at 7: the operation writes Replacement(Shard(1))"
     );
     assert_eq!(
         altered(10, &|state| state[ST]["ev"]["res"] = "failed".into()),

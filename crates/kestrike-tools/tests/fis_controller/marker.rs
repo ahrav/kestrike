@@ -15,7 +15,7 @@ use kestrike_tools::host_stop::{Delivered, Disk, Record};
 use kestrike_tools::json::{self, Integer, Text, Value};
 
 use crate::fis_support::steps::Steps;
-use crate::fis_support::{Scratch, listing, operator, profile, profiles, value};
+use crate::fis_support::{Folder, listing, operator, profile, profiles, value};
 
 const BOOT: &str = "0123abcd-0123-4567-89ab-0123456789ab";
 const AFTER: &str = "after the episode";
@@ -418,7 +418,7 @@ fn marker(custody: &Path, boot: PathBuf) -> Marker {
 }
 
 /// The boot identity's file of a scratch directory, or a path where none stands.
-fn boot(scratch: &Scratch, booted: bool) -> PathBuf {
+fn boot(scratch: &Folder, booted: bool) -> PathBuf {
     let path = scratch
         .path()
         .join(if booted { "boot_id" } else { "no-boot-id" });
@@ -433,7 +433,7 @@ fn boot(scratch: &Scratch, booted: bool) -> PathBuf {
 /// doubt alone is not durable; and the section's `quarantine` names the marker once it stands.
 #[test]
 fn each_marker_names_its_doubts_in_its_line() {
-    let scratch = Scratch::new("marker-lines");
+    let scratch = Folder::new("marker-lines");
     for (name, line) in LINES {
         let Row {
             note,
@@ -480,7 +480,7 @@ fn each_marker_names_its_doubts_in_its_line() {
 fn a_marker_that_cannot_be_written_returns_its_error_and_records_nothing() {
     // The scratch directory's name holds a single quote, so each error's quoted path stands
     // between double quotes.
-    let scratch = Scratch::new("marker's-refused");
+    let scratch = Folder::new("marker's-refused");
     let linked = scratch.path().join("custody-linked");
     fs::create_dir(&linked).expect("the directory is made");
     fs::write(linked.join("elsewhere"), "kept").expect("the target is written");
@@ -540,7 +540,7 @@ fn a_marker_that_cannot_be_written_returns_its_error_and_records_nothing() {
 /// An experiment to name that is no text is refused before anything is written.
 #[test]
 fn an_experiment_that_is_no_text_is_refused_before_the_write() {
-    let scratch = Scratch::new("marker-unnamed");
+    let scratch = Folder::new("marker-unnamed");
     for (value, refused) in [
         (
             Value::Array(vec![Value::Integer(Integer::from(7u64))]),
@@ -632,7 +632,7 @@ type Plant = fn(&Path, &Path);
 fn a_marker_is_removed_in_each_state_it_can_stand_in() {
     // The scratch directory's name holds a single quote, so each error's quoted path stands
     // between double quotes.
-    let scratch = Scratch::new("marker's-removal");
+    let scratch = Folder::new("marker's-removal");
     let armed: Plant = |_, path| fs::write(path, format!("{}\n", line("armed"))).expect("written");
     let durable: Plant =
         |_, path| fs::write(path, format!("{}\n", line("final-fault"))).expect("written");
@@ -746,7 +746,7 @@ fn a_marker_is_removed_in_each_state_it_can_stand_in() {
 /// succeeding is removed.
 #[test]
 fn a_failed_check_of_the_marker_removes_nothing() {
-    let scratch = Scratch::new("marker-check");
+    let scratch = Folder::new("marker-check");
     for failing in [true, false] {
         let directory = scratch.path().join(format!("check-{failing}"));
         fs::create_dir(&directory).expect("the directory is made");
@@ -798,7 +798,7 @@ const SEARCHED: &str = "skipped: the row of a link into a directory of mode 000 
 /// the failed check of a followed link stays without a case there.
 #[test]
 fn a_link_into_an_unsearchable_directory_fails_the_check() {
-    let scratch = Scratch::new("marker-locked");
+    let scratch = Folder::new("marker-locked");
     for locked in [true, false] {
         let directory = scratch.path().join(format!("locked-{locked}"));
         let closed = directory.join("closed");
@@ -847,7 +847,7 @@ fn a_link_into_an_unsearchable_directory_fails_the_check() {
 /// sync passing records `quarantine`.
 #[test]
 fn a_final_marker_whose_sync_fails_stands_unrecorded() {
-    let scratch = Scratch::new("marker-sync");
+    let scratch = Folder::new("marker-sync");
     for failing in [true, false] {
         let custody = scratch.path().join(format!("custody-{failing}"));
         fs::create_dir(&custody).expect("the directory is made");
@@ -917,7 +917,7 @@ fn the_marker_s_path_is_pure() {
 /// stat's answer. Control: with `exists` reading the entry the same marker is removed.
 #[test]
 fn a_marker_the_stat_finds_after_a_missed_lookup_is_removed() {
-    let scratch = Scratch::new("marker-unseen");
+    let scratch = Folder::new("marker-unseen");
     for unseen in [true, false] {
         let directory = scratch.path().join(format!("unseen-{unseen}"));
         fs::create_dir(&directory).expect("the directory is made");
@@ -942,7 +942,7 @@ fn a_marker_the_stat_finds_after_a_missed_lookup_is_removed() {
 /// marker is gone and the section is unchanged. Control: with the open passing the removal ends.
 #[test]
 fn a_refused_open_after_the_unlink_is_the_removal_s_error() {
-    let scratch = Scratch::new("marker-open");
+    let scratch = Folder::new("marker-open");
     for refused in [true, false] {
         let directory = scratch.path().join(format!("open-{refused}"));
         fs::create_dir(&directory).expect("the directory is made");

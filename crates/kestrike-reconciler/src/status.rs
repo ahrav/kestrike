@@ -2,13 +2,14 @@
 //! replaced whole by a rename so a reader sees one tick's complete file.
 //!
 //! - `status.json` (format [`FORMAT`]) renders the tick's `ZoneStatus`: per shard its state, blocker, closed
-//!   cause, census target, exposure and overdue flag, and per zone the census length and cap, the cap below the
+//!   cause, census target, exposure, overdue flag and class, and per zone the census length and cap, the cap below the
 //!   shard count, in-flight count, holds, verdict counts, source completeness, count of unnamed volumes, deploy gate
 //!   state and reason, tick and start time. The census length, the cap below the shard count, the in-flight count,
 //!   the verdict counts, the count of unnamed volumes and the gate are `null` on a tick whose `ZoneStatus` holds
 //!   `None` for them, and a shard's closed
 //!   cause is `null` when its `ShardStatus` holds none. Its states, blockers and closed causes are `ZoneStatus`'s
-//!   own values under their variant names; this module adds no classification. Beside them it names the zone, the tick's start and end on the loop's clock
+//!   own values under their variant names, and a shard's class is the one the status builder counted for it on the
+//!   same tick ([`Tick::classes`]), under its variant name; this module adds no classification. Beside them it names the zone, the tick's start and end on the loop's clock
 //!   and whether the tick ran longer than `tick_us`, the tick's wall-clock time, the directory version the tick
 //!   admitted, and the store client: `"Admitted"`, or `"ClientWithdrawn"` with the alarm that withdrew it.
 //! - `status.sealed` holds the tick's reconciler status: the zone part the loop's builder returned for the tick,
@@ -21,17 +22,23 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use kestrike::failover::loss::Phase;
-use kestrike::failover::report::status::StoreAlarm;
+use kestrike::failover::report::status::{Class, SCHEMA, StoreAlarm, ZonePart};
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
+use kestrike::storage::store::StoreError;
 use serde_json::{Map, Value, json};
 
+use crate::part;
 use crate::state::within;
 
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 6;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
+
+pub fn schema_line() -> String {
+    format!("status_schema={SCHEMA}")
+}
 
 /// The store client's state as the status names it: admitted while its alarm is clear, withdrawn after.
 fn client(alarm: StoreAlarm) -> &'static str {
@@ -50,6 +57,7 @@ pub fn name(state: &ShardState) -> &'static str {
         ShardState::NoCandidate => "NoCandidate",
         ShardState::Closed => "Closed",
         ShardState::StandbyUnknown => "StandbyUnknown",
+        ShardState::StandbySilent => "StandbySilent",
         ShardState::OwnerUnknown => "OwnerUnknown",
         ShardState::VolumeImpaired => "VolumeImpaired",
         ShardState::LossUnconfirmed => "LossUnconfirmed",
@@ -63,8 +71,10 @@ pub fn name(state: &ShardState) -> &'static str {
 
 /// Writes the fields `state`'s variant carries into `row`: `need`, `phase` and `host` for `Enrolling`, `phase` and
 /// `volume` for `Replacing`, `source` and `error` for `Unobserved`. The `error` of an `Unobserved` shard names the
-/// store error of source `Store` or the refusal of source `Succession`, and is `null` for source `Directory`.
-fn write_fields(state: &ShardState, row: &mut Map<String, Value>) {
+/// store error of source `Store` or the refusal of source `Succession`, and is `null` for source `Directory`. The
+/// store error `Unavailable` reads `Unavailable(<fault>)` where `fault` holds the fault that every failed store
+/// read of the tick returned. [`document`] adds an `Unobserved` row's `ticks` from its context.
+fn write_fields(state: &ShardState, fault: Option<&str>, row: &mut Map<String, Value>) {
     match *state {
         ShardState::Enrolling { need, phase, host } => {
             row.insert("need".into(), json!(format!("{need:?}")));
@@ -84,6 +94,10 @@ fn write_fields(state: &ShardState, row: &mut Map<String, Value>) {
             let (label, error) = match source {
                 Source::Directory => ("Directory", None),
                 Source::Succession(refusal) => ("Succession", Some(format!("{refusal:?}"))),
+                Source::Store(StoreError::Unavailable) => {
+                    let fault = fault.map(|fault| format!("({fault})")).unwrap_or_default();
+                    ("Store", Some(format!("Unavailable{fault}")))
+                }
                 Source::Store(error) => ("Store", Some(format!("{error:?}"))),
             };
             row.insert("source".into(), json!(label));
@@ -94,6 +108,7 @@ fn write_fields(state: &ShardState, row: &mut Map<String, Value>) {
         | ShardState::NoCandidate
         | ShardState::Closed
         | ShardState::StandbyUnknown
+        | ShardState::StandbySilent
         | ShardState::OwnerUnknown
         | ShardState::VolumeImpaired
         | ShardState::LossUnconfirmed
@@ -103,11 +118,13 @@ fn write_fields(state: &ShardState, row: &mut Map<String, Value>) {
     }
 }
 
-fn shard(status: &ShardStatus) -> Value {
+/// The keys of a row that `status` gives, with `fault` as [`Context::fault`] holds it. [`document`] adds the row's
+/// `class` from its context.
+fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     let mut row = Map::new();
     row.insert("shard".into(), json!(status.shard.get()));
     row.insert("state".into(), json!(name(&status.state)));
-    write_fields(&status.state, &mut row);
+    write_fields(&status.state, fault, &mut row);
     let blocker = status.blocker.map(|blocker| format!("{blocker:?}"));
     row.insert("blocker".into(), json!(blocker));
     let closed = status.closed.map(|closed| format!("{closed:?}"));
@@ -127,7 +144,7 @@ fn shard(status: &ShardStatus) -> Value {
 
 /// What one tick's status reports beside its `ZoneStatus`.
 #[derive(Debug, Clone, Copy)]
-pub struct Context {
+pub struct Context<'a> {
     pub zone: u16,
     /// The store client's alarm after the tick.
     pub alarm: StoreAlarm,
@@ -141,17 +158,57 @@ pub struct Context {
     pub tick_us: u64,
     /// The tick's wall-clock time, in microseconds since the Unix epoch.
     pub wall_us: u64,
+    /// One class for each row of the tick's `ZoneStatus`, in the rows' order: the class the status builder counted
+    /// for the row's shard on the tick ([`Tick::classes`]).
+    pub classes: &'a [Class],
+    /// `unread` maps each `Unobserved` shard number in the tick's `ZoneStatus` to the count [`Unread::count`]
+    /// returns for that shard.
+    pub unread: &'a BTreeMap<u32, u64>,
+    /// The fault that every failed store read of the tick returned, in the word `sources::Failed::fault` holds:
+    /// `None` for a tick with no failed store read and for one whose failed reads returned two faults. A row
+    /// reads `Unavailable` only behind a store read that failed in its tick, so the fault is that read's.
+    pub fault: Option<&'a str>,
 }
 
-impl Context {
+/// The runs of consecutive ticks on which each shard has read `Unobserved`.
+#[derive(Debug, Default)]
+pub struct Unread {
+    tick: u64,
+    runs: BTreeMap<u32, u64>,
+}
+
+impl Unread {
+    /// `count` maps each `Unobserved` shard number in `status` to its run length in ticks, including
+    /// `status.tick`. Successive statuses with the same `tick` preserve the count for each shard that remains
+    /// `Unobserved`.
+    pub fn count(&mut self, status: &ZoneStatus) -> &BTreeMap<u32, u64> {
+        let step = u64::from(status.tick != self.tick);
+        let unobserved = (status.shards.iter())
+            .filter(|row| matches!(row.state, ShardState::Unobserved(_)))
+            .map(|row| row.shard.get());
+        let runs = unobserved
+            .map(|shard| {
+                let held = self.runs.get(&shard).copied();
+                (shard, held.map_or(1, |run| run.saturating_add(step)))
+            })
+            .collect();
+        (self.tick, self.runs) = (status.tick, runs);
+        &self.runs
+    }
+}
+
+impl<'a> Context<'a> {
     /// The context of `tick` in `zone`, which started at `now_us` and ended at `ended_us` on the loop's clock, under
-    /// the tick period `tick_us`, and started at `wall_us` on the wall clock.
+    /// the tick period `tick_us`, and started at `wall_us` on the wall clock. `unread` holds the counts
+    /// [`Unread::count`] returned for the tick's status. Its `fault` is `None`; the run sets it from the tick's
+    /// failed reads.
     pub fn of(
-        tick: &Tick,
+        tick: &'a Tick,
         zone: u16,
         (now_us, ended_us): (u64, u64),
         tick_us: u64,
         wall_us: u64,
+        unread: &'a BTreeMap<u32, u64>,
     ) -> Self {
         let view = tick.survey.observation().zone.as_ref().ok();
         Self {
@@ -162,6 +219,9 @@ impl Context {
             ended_us,
             tick_us,
             wall_us,
+            classes: &tick.classes,
+            unread,
+            fault: None,
         }
     }
 
@@ -176,10 +236,40 @@ impl Context {
     }
 }
 
-/// The `status.json` document of `status` in `context`.
-pub fn document(status: &ZoneStatus, context: &Context) -> Value {
+/// The `status.json` document of `status` in `context`. Each shard's row carries as `class` the class
+/// `context.classes` holds at the row's place, under its variant name. The caller passes the status of the tick
+/// the context was made of: a row's class is its own shard's only then, and of that pairing this function checks
+/// the count alone.
+///
+/// # Panics
+///
+/// If `context.classes` and `status.shards` differ in length. Rows pair with classes by place, and [`Context::of`]
+/// holds one class for each row of its tick's own survey status.
+///
+/// `document` also panics if `part` names another zone than `context` or another tick than `status`, or if
+/// `context.unread` holds no count for an `Unobserved` row.
+pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Value {
     let alarm = context.alarm;
     let complete = status.complete;
+    assert_eq!(
+        status.shards.len(),
+        context.classes.len(),
+        "the context holds one class for each row of the status"
+    );
+    assert_eq!(
+        (part.zone.0, part.tick),
+        (context.zone, status.tick),
+        "the part is the zone part of the status's tick"
+    );
+    let rows = (status.shards.iter().zip(context.classes)).map(|(status, class)| {
+        let mut row = shard(status, context.fault);
+        if matches!(status.state, ShardState::Unobserved(_)) {
+            let ticks = context.unread.get(&status.shard.get());
+            row["ticks"] = json!(ticks.expect("the context holds a count for each Unobserved row"));
+        }
+        row["class"] = json!(format!("{class:?}"));
+        row
+    });
     let verdicts = status.verdicts.map(|verdicts| {
         json!({
             "live": verdicts.live,
@@ -207,6 +297,7 @@ pub fn document(status: &ZoneStatus, context: &Context) -> Value {
         "cap": status.cap,
         "cap_below": cap_below,
         "inflight": status.inflight,
+        "owed": status.owed,
         "holds": {
             "warm_up": status.holds.warm_up,
             "zone_host": status.holds.zone_host,
@@ -226,7 +317,8 @@ pub fn document(status: &ZoneStatus, context: &Context) -> Value {
                 "reason": reason.map(|reason| format!("{reason:?}")),
             })
         }),
-        "shards": status.shards.iter().map(shard).collect::<Vec<_>>(),
+        "shards": rows.collect::<Vec<_>>(),
+        "part": part::view(part),
     })
 }
 
@@ -272,7 +364,7 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
         _ => format!("{}({alarm:?})", client(alarm)),
     };
     format!(
-        "tick={} zone={zone} shards={} states={} blockers={} census={} cap={} inflight={} holds={} complete={} client={store_client}",
+        "tick={} zone={zone} shards={} states={} blockers={} census={} cap={} inflight={} owed={} holds={} complete={} client={store_client}",
         status.tick,
         status.shards.len(),
         listed(states.iter().map(|(name, count)| format!("{name}:{count}"))),
@@ -288,6 +380,7 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
         status
             .inflight
             .map_or("unread".to_owned(), |inflight| inflight.to_string()),
+        status.owed,
         set(&[
             ("warm_up", holds.warm_up),
             ("zone_host", holds.zone_host),
@@ -302,10 +395,15 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
     )
 }
 
+/// The name in the state directory at which [`publish`] stages the status file `name`.
+pub(crate) fn staged(name: &str) -> String {
+    format!(".{name}.staged")
+}
+
 /// `stage` writes and syncs `bytes` only to an inode it creates at the staged name of `name`, so an existing link
 /// at the staged path cannot redirect the write.
 fn stage(directory: &File, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    let staged = within(directory, &format!(".{name}.staged"));
+    let staged = within(directory, &staged(name));
     match fs::remove_file(&staged) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}

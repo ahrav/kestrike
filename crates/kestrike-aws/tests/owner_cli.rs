@@ -7,26 +7,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[path = "../../kestrike/src/scratch.rs"]
-#[allow(
-    dead_code,
-    reason = "this target makes its state directories under the system temporary directory with `own_dir` alone"
-)]
 mod scratch;
 
 #[path = "../../kestrike/src/bind/local_fs.rs"]
-#[allow(
-    dead_code,
-    reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
-)]
 mod local_fs;
 
 /// The refusing build's whole standard error.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store\n";
 
-/// An empty directory of this call's own under the system temporary directory, mode 0700. The call creates it
-/// under a name no other entry holds and removes nothing.
 fn state_directory() -> PathBuf {
-    scratch::own_dir(&std::env::temp_dir(), "owner-cli", 0o700)
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    scratch::own_dir(&scratch::temp_base(owner), "owner-cli", 0o700)
 }
 
 fn entries(directory: &Path) -> Vec<PathBuf> {
@@ -41,32 +33,55 @@ fn entries(directory: &Path) -> Vec<PathBuf> {
 mod refusal {
     use std::fs;
     use std::path::PathBuf;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
     use super::{REFUSAL, entries, state_directory};
 
+    /// The longest one refusing process may run. A refusal reads no file and waits on nothing.
+    const DEADLINE: Duration = Duration::from_secs(30);
+
     /// A default build asked to serve, to initialize or for nothing exits 2 with the refusal alone on standard
     /// error and nothing on standard output, and the empty state directory it was started in, and named, stays
-    /// empty. The case observes the process's exit, its two streams and that directory; it reads no open the
-    /// process makes.
+    /// empty. The two command lines a lab build answers, `init --config FILE` and `reset --config FILE`, are
+    /// among the invocations. The case observes the process's exit, its two streams and that directory; it
+    /// reads no open the process makes. A process still running at [`DEADLINE`] is killed and fails the case.
     #[test]
     fn a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty()
      {
         let state = state_directory();
         let named = state.to_str().unwrap();
-        let invocations: [&[&str]; 4] = [
+        let invocations: [&[&str]; 9] = [
             &["owner", "run", named],
             &["owner", "init", named],
+            &["init", "--config", named],
+            &["reset", "--config", named],
             &["run"],
+            &["--version"],
+            &["-V"],
+            &["run", "--version"],
             &[],
         ];
         for arguments in invocations {
-            let output = Command::new(env!("CARGO_BIN_EXE_kestrike-owner"))
+            let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-owner"))
                 .env_clear()
                 .current_dir(&state)
                 .args(arguments)
-                .output()
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
                 .unwrap();
+            let deadline = Instant::now() + DEADLINE;
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("{arguments:?}: the process ran past {DEADLINE:?}");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let output = child.wait_with_output().unwrap();
             assert_eq!(output.status.code(), Some(2), "{arguments:?}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),

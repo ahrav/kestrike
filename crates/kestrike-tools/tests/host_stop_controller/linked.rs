@@ -8,7 +8,7 @@ use std::path::Path;
 use super::steps::named_fd;
 use super::{CHILD, children, started_again};
 use crate::case_id;
-use crate::host_stop_support::{NO_LINK, Scratch, linked};
+use crate::host_stop_support::{NO_LINK, linked, scratch, write};
 use crate::restart::without_token;
 
 const LINKED: &str = "the_cases_pass_under_a_temporary_directory_named_through_a_link";
@@ -33,14 +33,14 @@ fn under_the_link(place: &Path) {
         fs::read_link(&link).expect("TMPDIR names a symbolic link"),
         real
     );
-    let scratch = Scratch::new("under-link");
+    let scratch = scratch("under-link");
     assert_eq!(
         scratch.0.parent(),
         Some(real.as_path()),
         "{} stands in the link's target under its resolved path",
         scratch.0.display()
     );
-    let resolved = scratch.write("named", b"");
+    let resolved = write(&scratch, "named", b"");
     let name = scratch.0.file_name().expect("the scratch has a name");
     let through = link.join(name).join("named");
     let open = File::open(&through).expect("the file opens through the link");
@@ -62,7 +62,7 @@ fn the_cases_pass_under_a_temporary_directory_named_through_a_link() {
         under_the_link(&place);
         return;
     }
-    let place = Scratch::new("linked");
+    let place = scratch("linked");
     let real = place.0.join("real");
     DirBuilder::new()
         .mode(0o700)

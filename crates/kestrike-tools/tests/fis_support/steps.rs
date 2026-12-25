@@ -74,7 +74,7 @@ impl Steps {
     }
 
     /// The steps logged, each path shown with `<d>` in place of `scratch`.
-    pub(crate) fn steps(&self, scratch: &super::Scratch) -> Vec<String> {
+    pub(crate) fn steps(&self, scratch: &super::Folder) -> Vec<String> {
         self.log
             .borrow()
             .iter()

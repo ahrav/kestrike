@@ -15,6 +15,7 @@ use regex::Regex;
 use super::admit::{Checkout, INVENTORY, crashed, quint_blocks};
 use super::checker::{Checker, CheckerJudges, checker_inputs, derive_checker_receipt};
 use super::credit::{Lane, Refused, Workspace, blocked_lines, credit};
+use super::evidence::read_committed;
 use super::fault::Fault;
 use super::lane_evidence::lane_evidence;
 use super::receipt::{COMMITTED, LaneRun, Passed, ci_of, derived};
@@ -22,7 +23,7 @@ use super::records::{MALFORMED, keyed, malformed, records_of};
 use super::report::{Output, Refusal, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
 use super::shapes::receipt_shape_gap;
-use super::shared::{Crash, dict_of, read_json, same_json, spelled};
+use super::shared::{Crash, READ_LIMIT, dict_of, read_json, same_json, spelled};
 use super::starts::{REJUDGE, Starts};
 use super::unheld::{LANE_SCRIPT, case_lines, mount_cases, passed_once, repeated};
 use super::values::said;
@@ -42,23 +43,53 @@ const ID_SHOWN: usize = 256;
 
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
 static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
+static TREE_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_TREE_PEAK_MIB=(\d+)$"));
 static PROCESSES: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]+)\)$"));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
+static LISTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"^\s*'[^']+'(?:\s+'[^']+')*\s*$"));
+const SETTINGS: [&str; 4] = [
+    "CONTRACT_CASE",
+    "LIBRARY_PEAK_MIB",
+    "LIBRARY_TREE_PEAK_MIB",
+    "UNIT_TEST_PROCESSES",
+];
+
+fn assigned(script: &str, name: &str) -> usize {
+    let words = ["export", "readonly", "declare", "local", "typeset"];
+    script
+        .lines()
+        .filter(|line| {
+            let mut rest = line.trim_start_matches([' ', '\t']);
+            while let Some(behind) = words.iter().find_map(|word| rest.strip_prefix(word)) {
+                let Some(next) = behind.strip_prefix([' ', '\t']) else {
+                    break;
+                };
+                rest = next.trim_start_matches([' ', '\t']);
+                while let Some(option) = rest.strip_prefix('-') {
+                    let end = option.find([' ', '\t']).unwrap_or(option.len());
+                    rest = option[end..].trim_start_matches([' ', '\t']);
+                }
+            }
+            rest.strip_prefix(name)
+                .is_some_and(|behind| behind.starts_with('=') || behind.starts_with("+="))
+        })
+        .count()
+}
 
 /// The workspace lane's protocol contract case, its bound on a library test process's peak and
 /// the patterns of those processes, as `scripts/rust-lane.sh` declares them.
 struct Bounds {
     contract_case: String,
     peak_mib: Integer,
+    tree_mib: Option<Integer>,
     processes: Vec<OsString>,
     script: String,
 }
 
 fn bounds(top: &Path) -> Result<Bounds, Fault> {
     let path = spelled(&top.join(LANE_SCRIPT));
-    let script = std::fs::read(&path)
-        .map_err(|error| Fault::system(&path, &error))
+    let script = read_committed(&path, READ_LIMIT)
         .and_then(|bytes| {
             String::from_utf8(bytes)
                 .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
@@ -70,6 +101,15 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
             format!("{LANE_SCRIPT} declares no {name}"),
         )
     };
+    for name in SETTINGS {
+        let lines = assigned(&script, name);
+        if lines > 1 {
+            return Err(Fault::new(
+                "AttributeError",
+                format!("{LANE_SCRIPT} assigns {name} on {lines} lines"),
+            ));
+        }
+    }
     let contract_case = CONTRACT_CASE
         .captures(&script)
         .ok_or_else(|| missing("CONTRACT_CASE"))?[1]
@@ -78,9 +118,23 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
         .captures(&script)
         .ok_or_else(|| missing("LIBRARY_PEAK_MIB"))?;
     let peak_mib = python::decimal(&peak[1]).map_err(|reason| Fault::new("ValueError", reason))?;
+    let tree_mib = TREE_MIB
+        .captures(&script)
+        .map(|tree| python::decimal(&tree[1]))
+        .transpose()
+        .map_err(|reason| Fault::new("ValueError", reason))?;
     let listed = PROCESSES
         .captures(&script)
         .ok_or_else(|| missing("UNIT_TEST_PROCESSES"))?;
+    if !LISTED.is_match(&listed[1]) {
+        return Err(Fault::new(
+            "ValueError",
+            format!(
+                "{LANE_SCRIPT} lists UNIT_TEST_PROCESSES in another form than patterns in single \
+                 quotes parted by white space"
+            ),
+        ));
+    }
     let processes = QUOTED
         .captures_iter(&listed[1])
         .map(|found| OsString::from(&found[1]))
@@ -88,6 +142,7 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
     Ok(Bounds {
         contract_case,
         peak_mib,
+        tree_mib,
         processes,
         script,
     })
@@ -532,6 +587,7 @@ fn credited(
             contract_case: &bounds.contract_case,
             processes: &processes,
             peak_mib: &bounds.peak_mib,
+            tree_mib: bounds.tree_mib.as_ref(),
             unheld_gap: &gap,
         },
     };
@@ -601,8 +657,14 @@ fn lane_refusal(refusal: Refusal) -> Refused {
     }
 }
 
-pub(super) fn admission_refusals(checkout: &Checkout<'_>) -> Result<Vec<Refused>, Fault> {
-    let (refusals, _) = checkout.admission()?;
+/// `admission_refusals` is the refusals of the admission of `checkout`, whose census stages
+/// its files under `root`: the process's temporary directory for a lane's command, and the
+/// directory that the command `row` checked for its run.
+pub(super) fn admission_refusals(
+    checkout: &Checkout<'_>,
+    root: &Path,
+) -> Result<Vec<Refused>, Fault> {
+    let (refusals, _) = checkout.admission(root)?;
     Ok(refusals.into_iter().map(lane_refusal).collect())
 }
 
@@ -677,7 +739,7 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
         let admission = if command == "receipt" {
             Vec::new()
         } else {
-            admission_refusals(&checkout)?
+            admission_refusals(&checkout, &std::env::temp_dir())?
         };
         let revision = match values
             .get("--revision")
@@ -733,6 +795,10 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
         if let Some(blocked) = &blocked {
             extra.insert("blocked", Value::Object(blocked.clone()));
         }
+        let unprotected = super::envelope::unprotected(&judged.receipt);
+        if let Some(sentence) = unprotected {
+            extra.insert("unprotected", Value::String(sentence.into()));
+        }
         if read_only {
             return Ok(Ok(emitted("credit", &judged.refusals, extra)));
         }
@@ -763,6 +829,9 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
             )
         };
         let mut lines = vec![text!("- obligations for ", lane, ": ", verdict)];
+        if let Some(sentence) = unprotected {
+            lines.push(text!("- ", lane, ": ", sentence));
+        }
         if let Some(blocked) = &blocked {
             lines.extend(blocked_lines(blocked)?);
         }

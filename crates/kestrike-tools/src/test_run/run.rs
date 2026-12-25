@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::supervise::{Supervised, Timed, supervise, timed};
-use super::{REJECTED, Stop, metadata};
+use super::{Package, REJECTED, Stop, metadata};
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
@@ -74,7 +74,9 @@ pub struct Request {
 
 #[derive(Clone, Debug)]
 pub struct Host {
-    pub uname: Text,
+    pub kernel: Text,
+    pub architecture: Text,
+    pub processors: Option<usize>,
     pub cpu: Text,
 }
 
@@ -99,7 +101,12 @@ pub struct Run<'a> {
     record: Object,
     dir: Option<PathBuf>,
     package_root: Option<Text>,
+    package_id: Option<Text>,
     locked: bool,
+    workspace: bool,
+    binary: bool,
+    top: Option<Text>,
+    executable: Option<Text>,
 }
 
 impl<'a> Run<'a> {
@@ -166,7 +173,12 @@ impl<'a> Run<'a> {
             record,
             dir: None,
             package_root: None,
+            package_id: None,
             locked: false,
+            workspace: false,
+            binary: false,
+            top: None,
+            executable: None,
         }
     }
 
@@ -181,6 +193,70 @@ impl<'a> Run<'a> {
 
     pub(super) fn is_locked(&self) -> bool {
         self.locked
+    }
+
+    /// `workspace` makes [`build`](super::build()) build the target over the workspace's packages,
+    /// `--workspace` in the place of `-p <package>`, so that Cargo gives each package the features
+    /// that the workspace's members ask of it, and take the test executable of the run's own
+    /// package among those the build names, by the `id` that [`Run::resolve`] read for it. A run
+    /// without it builds the one package, whose features no other member of the workspace reaches.
+    #[must_use]
+    pub fn workspace(mut self) -> Self {
+        self.workspace = true;
+        self
+    }
+
+    pub(super) fn is_workspace(&self) -> bool {
+        self.workspace
+    }
+
+    #[must_use]
+    pub fn binary(mut self) -> Self {
+        self.binary = true;
+        self
+    }
+
+    pub(super) fn is_binary(&self) -> bool {
+        self.binary
+    }
+
+    /// The record spells an absolute path below the working directory that [`Run::open`] read by
+    /// its relative path, the directory itself as `.`, and any other absolute path by its last
+    /// name. A relative path stands as given.
+    pub(super) fn public(&self, path: &Text) -> Text {
+        let slash = Text::from("/");
+        if !path.starts_with(&slash) {
+            return path.clone();
+        }
+        if let Some(top) = &self.top {
+            if path == top {
+                return Text::from(".");
+            }
+            let mut lead = top.clone();
+            if !lead.ends_with(&slash) {
+                lead.push_str("/");
+            }
+            if path.starts_with(&lead) {
+                let mut below = Text::new();
+                below.push_range(path, lead.as_bytes().len()..path.as_bytes().len());
+                return below;
+            }
+        }
+        path.rpartition(b'/').1
+    }
+
+    pub(crate) fn executable(&self) -> Option<&Text> {
+        self.executable.as_ref()
+    }
+
+    pub(super) fn set_executable(&mut self, spelled: Text) {
+        self.executable = Some(spelled);
+    }
+
+    /// `package_id` is Cargo's identifier of the run's package as [`Run::resolve`] read it from
+    /// `cargo metadata`, and `None` ahead of that step or where the metadata states none as a text.
+    pub(super) fn package_id(&self) -> Option<&Text> {
+        self.package_id.as_ref()
     }
 
     pub fn record(&self) -> &Object {
@@ -263,6 +339,9 @@ impl<'a> Run<'a> {
             .unwrap_or_else(|| Text::from("1"));
         let name = leg_directory(&run_id, &attempt, &self.request.lane);
         self.dir = Some(made(&self.request.artifacts, &name)?);
+        self.top = std::env::current_dir()
+            .ok()
+            .map(|here| Text::from_os(here.as_os_str()));
         let status = probe(
             self,
             "git-status",
@@ -309,7 +388,10 @@ impl<'a> Run<'a> {
             recorded.insert(Text::from_os(&name), Value::String(Text::from_os(&value)));
         }
         let mut facts = Object::new();
-        facts.insert("uname", Value::String(host.uname));
+        facts.insert("kernel", Value::String(host.kernel));
+        facts.insert("architecture", Value::String(host.architecture));
+        let processors = host.processors.map(Integer::from);
+        facts.insert("processors", processors.map_or(Value::Null, Value::Integer));
         facts.insert("cpu", Value::String(host.cpu));
         for (key, value) in [
             ("run_id", Value::String(run_id)),
@@ -328,7 +410,8 @@ impl<'a> Run<'a> {
     }
 
     /// `resolve` reads the packages through [`metadata`], sets `package_root` to the directory of the one
-    /// package named `request.package`, then probes `rustc -vV`, using `RUSTC` in place of `rustc` where
+    /// package named `request.package` and keeps that package's `id`, then probes `rustc -vV`, using
+    /// `RUSTC` in place of `rustc` where
     /// the environment sets it, and `<cargo> -V`, records the toolchain, the sorted dependencies and the
     /// package root, and saves.
     ///
@@ -340,24 +423,24 @@ impl<'a> Run<'a> {
     /// from [`metadata`] and both probes. A failed save returns a fault.
     pub fn resolve(&mut self) -> Result<(), Stop> {
         let packages = metadata(self)?;
-        let manifests: Vec<&Text> = packages
+        let named: Vec<&Package> = packages
             .iter()
             .filter(|package| package.name == self.request.package)
-            .map(|package| &package.manifest_path)
             .collect();
-        let [manifest] = manifests.as_slice() else {
+        let [package] = named.as_slice() else {
             return Err(Stop::refused(
                 REJECTED,
                 text!(
                     "cargo metadata names ",
-                    manifests.len(),
+                    named.len(),
                     " packages called ",
                     self.request.package.repr()
                 ),
             ));
         };
-        let root = dirname(manifest);
+        let root = dirname(&package.manifest_path);
         self.package_root = Some(root.clone());
+        self.package_id = package.id.clone();
         let rustc = environ::get(self.environ, "RUSTC")
             .cloned()
             .unwrap_or_else(|| OsString::from("rustc"));
@@ -395,7 +478,8 @@ impl<'a> Run<'a> {
             "dependencies",
             Value::Array(dependencies.into_iter().map(Value::String).collect()),
         );
-        self.record.insert("package_root", Value::String(root));
+        let recorded = self.public(&root);
+        self.record.insert("package_root", Value::String(recorded));
         self.save()
     }
 

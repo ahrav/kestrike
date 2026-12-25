@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use super::inputs::Launch;
 use super::ledger::{Ledger, Line, named};
 use super::ops::{Op, Outcome};
-use super::owner::{FORM, Opened};
+use super::owner::{FORM, Opened, label};
 use super::pattern::{Act, Pattern};
+use crate::storage::MetadataOutcome;
 use crate::storage::recovery::Session;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +88,7 @@ pub(crate) struct Opening {
 }
 
 impl Opening {
-    /// `parse` accepts a JSON object in serde_json's canonical member order, followed by a line feed, whose members are exactly `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run` and `session`, and optionally `launch`, a string of 32 lowercase hexadecimal digits. `ordinal` is a whole number above 0, and the record satisfies `consistent`. `fallback` is `harness` beside a cold open of `Composition::Fixture` that names an owner file and null beside every other open, except that a refused open of `Composition::Cache` carries null or one of `CACHE_FALLBACKS`.
+    /// `parse` requires the exact `serde_json::to_string` representation of an object followed by one line feed. Required members: `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run`, `session`. Optional members: `launch`, `warm_reads_peak`. `launch` must contain 32 lowercase hexadecimal digits. A cold or refused open permits `warm_reads_peak: null`, and a warm open permits an integer in `1..=u32::MAX`. `ordinal` must be a positive integer, and the record must satisfy `consistent`. A cold `Composition::Fixture` open with an owner file requires `fallback: "harness"`. A refused `Composition::Cache` open permits null or a value from `CACHE_FALLBACKS`. All other opens require `fallback: null`.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let line = text.strip_suffix('\n')?;
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -105,7 +106,16 @@ impl Opening {
             None => Some(0),
             Some(launch) => (launch.as_str()).filter(|id| Launch::formed(id)).map(|_| 1),
         };
-        if launch.map(|launch| MEMBERS + launch) != Some(object.len()) {
+        let warm = word("open") == Some("warm");
+        let peak = match object.get("warm_reads_peak") {
+            None => Some(0),
+            Some(serde_json::Value::Null) => (!warm).then_some(1),
+            Some(peak) => (peak.as_u64())
+                .filter(|peak| warm && (1..=u64::from(u32::MAX)).contains(peak))
+                .map(|_| 1),
+        };
+        let optional = launch.zip(peak).map(|(launch, peak)| launch + peak);
+        if optional.map(|optional| MEMBERS + optional) != Some(object.len()) {
             return None;
         }
         object
@@ -183,9 +193,8 @@ impl Opening {
                 (!self.owner_file, reasoned)
             }
         };
-        let accepted = self.open == Opened::Refused || self.reason_code != superseded();
         let formed = self.format_version == crate::storage::recovery::BLOCK_VERSION;
-        sessions && loaded && reasoned && accepted && formed && named(&self.run)
+        sessions && loaded && reasoned && formed && named(&self.run)
     }
 }
 
@@ -322,7 +331,6 @@ impl<'t> Takeover<'t> {
     /// # Errors
     ///
     /// `boundary` returns `Err` if both tenures name one cell or neither tenure names `cell`.
-    #[cfg(test)]
     pub(crate) fn boundary(&self, cell: Cell<'_>) -> Result<Boundary<'t>, String> {
         if self.former.cell == self.successor.cell {
             return Err("the takeover names one cell as its former and its successor".to_owned());
@@ -379,7 +387,6 @@ impl Boundary<'_> {
         })
     }
 
-    /// `late` classifies the former owner's replies by reply timing: an `Acked`, `Hit`, or `Mismatched` reply counts as late if it arrives after exclusion.
     pub(crate) fn late(&self) -> bool {
         (self.replies.iter()).any(|(_, outcome)| {
             matches!(outcome, Outcome::Acked | Outcome::Hit | Outcome::Mismatched)
@@ -406,8 +413,28 @@ pub(crate) enum Six {
 /// `Case::verdict` and `exercise::judged_under` refuse an open that `Opening::unread` reads true for with `UNREAD`.
 pub(crate) const UNREAD: &str = "the judged open's gated start's record is unread";
 
-pub(crate) fn superseded() -> String {
-    format!("{:?}", crate::failover::report::RecoveryCheck::Superseded)
+/// The fixture owner uses the label for `MetadataOutcome::StaleSession` as its return reason code.
+fn fixture_returned(code: &str) -> bool {
+    code == label(&MetadataOutcome::StaleSession)
+}
+
+/// `Order` states what the ledger shows of a refused open that rule 5 passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Order {
+    /// The ledger holds a line of a later generation than the open record's, and the open record's session
+    /// stands below that line's.
+    Shown,
+    /// Every ledger line's generation is at or below the open record's, or the open record's generation is null.
+    Unshown,
+}
+
+impl Order {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Shown => "shown",
+            Self::Unshown => "unshown",
+        }
+    }
 }
 
 /// `Opening::parse` requires `reason_code` to equal `opened()` for warm opens and cold opens with no fallback.
@@ -579,8 +606,8 @@ impl Case<'_> {
         })
     }
 
-    fn admissible(&self) -> Result<(usize, Option<Act>, Option<Act>), String> {
-        let reached = self.histories()?;
+    fn admissible(&self, arm: Arm) -> Result<(usize, Option<Act>, Option<Act>), String> {
+        let reached = self.histories(arm)?;
         if self.open.unread() {
             return Err(UNREAD.to_owned());
         }
@@ -605,7 +632,7 @@ impl Case<'_> {
         Ok(reached)
     }
 
-    fn histories(&self) -> Result<(usize, Option<Act>, Option<Act>), String> {
+    fn histories(&self, arm: Arm) -> Result<(usize, Option<Act>, Option<Act>), String> {
         let header = &self.ledger.header;
         if header.form != FORM {
             return Err("the ledger is of another form".to_owned());
@@ -660,11 +687,16 @@ impl Case<'_> {
                     "a line under a session above the judged open's, at a check of a replace"
                         .to_owned(),
                 ),
+                Event::Return | Event::Successor if arm == Arm::Control => return Err(
+                    "an open under a session below the ledger's last line's, at a control check of a return or of a successor"
+                        .to_owned(),
+                ),
                 Event::Return | Event::Successor => {}
             }
         }
-        let resumed = (self.ledger.lines[..written].iter())
-            .any(|line| Some(line.session) == self.open.session);
+        let resumed = self.open.open != Opened::Refused
+            && (self.ledger.lines[..written].iter())
+                .any(|line| Some(line.session) == self.open.session);
         let check = match self.event {
             Event::Cut => Some("cut"),
             Event::Replace => Some("replace"),
@@ -749,11 +781,15 @@ impl Case<'_> {
     ///
     /// `history` returns `verdict`'s error message for the first failing check.
     pub(crate) fn history(&self) -> Result<(), String> {
-        self.histories().map(drop)
+        self.history_under(Arm::Event)
     }
 
-    fn judged(&self) -> Result<Judged<'_>, String> {
-        let (written, next, unwritten) = self.admissible()?;
+    pub(crate) fn history_under(&self, arm: Arm) -> Result<(), String> {
+        self.histories(arm).map(drop)
+    }
+
+    fn judged(&self, arm: Arm) -> Result<Judged<'_>, String> {
+        let (written, next, unwritten) = self.admissible(arm)?;
         Ok(Judged {
             case: self,
             written,
@@ -769,7 +805,7 @@ impl Case<'_> {
     /// `successor` propagates errors from `admissible` before evaluating rule 6.
     #[cfg(test)]
     pub(crate) fn successor(&self) -> Result<Result<(), Six>, String> {
-        Ok(self.judged()?.rule_6())
+        Ok(self.judged(Arm::Event)?.rule_6())
     }
 
     #[cfg(test)]
@@ -778,7 +814,31 @@ impl Case<'_> {
     }
 
     pub(crate) fn verdict_under(&self, arm: Arm) -> Result<Option<&'static str>, String> {
-        Ok(self.judged()?.verdict(arm))
+        Ok(self.judged(arm)?.verdict(arm))
+    }
+
+    /// Rule 5 passes a refused open that `returned` reads as `Some`: an open refused under a reason code its owner
+    /// records for a start behind a later owner. The value states whether the ledger shows the order.
+    fn returned(&self) -> Option<Order> {
+        let open = self.open;
+        let said = match open.composition {
+            Composition::Fixture => fixture_returned(&open.reason_code),
+            Composition::Cache { .. } => super::binding::gated_returned(&open.reason_code),
+        };
+        if open.open != Opened::Refused || !said {
+            return None;
+        }
+        let later = |own: u64| (self.ledger.lines.iter()).any(|line| line.session >> 32 > own);
+        Some(match open.generation.is_some_and(later) {
+            true => Order::Shown,
+            false => Order::Unshown,
+        })
+    }
+
+    /// A return check reports `order` when rule 5 passes.
+    pub(crate) fn order(&self) -> Option<Order> {
+        let unanswered = self.hits().next().is_none();
+        (self.returned()).filter(|_| self.event == Event::Return && unanswered)
     }
 }
 
@@ -911,7 +971,7 @@ impl Judged<'_> {
             .map(|(rule, _)| *rule);
         if case.open.open == Opened::Refused {
             let none = case.hits().next().is_none();
-            return failed.or((case.open.reason_code != superseded() || !none).then_some("5"));
+            return failed.or((case.returned().is_none() || !none).then_some("5"));
         }
         if failed.is_some() {
             return failed;

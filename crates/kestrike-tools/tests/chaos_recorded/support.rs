@@ -13,9 +13,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::os::unix::ffi::OsStringExt as _;
-use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, symlink};
+use std::os::unix::fs::{
+    FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _, symlink,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
@@ -614,14 +616,15 @@ const GIT: [(&str, &str); 11] = [
 ];
 
 fn git(root: &Path, words: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(words)
-        .env_clear()
-        .envs(GIT)
-        .output()
-        .expect("git starts");
+    let output =
+        crate::git_support::unmaintained(&mut Command::new(crate::git_support::git_under(&GIT)))
+            .arg("-C")
+            .arg(root)
+            .args(words)
+            .env_clear()
+            .envs(GIT)
+            .output()
+            .expect("git starts");
     assert!(output.status.success(), "git {words:?}: {output:?}");
     String::from_utf8(output.stdout).expect("git prints UTF-8")
 }
@@ -660,15 +663,7 @@ impl Tree {
 
     /// `build_with` is [`Tree::build`] with `writer` for each executable file.
     pub fn build_with(document: &Document, row: &Object, writer: Writer<'_>) -> Self {
-        let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
-        let scratch = fresh(&parent, "chaos-recorded-");
-        let root = scratch.join("tree");
-        fs::create_dir(&root).expect("the tree's directory is made");
-        let mut tree = Self {
-            scratch,
-            root,
-            commit: None,
-        };
+        let mut tree = Self::empty();
         let base = document.base(text_of(row, "base"));
         for file in items_of(base, "files") {
             let file = object(file).expect("a base file is an object");
@@ -702,6 +697,18 @@ impl Tree {
             tree.edit(object(edit).expect("an edit is an object"), writer);
         }
         tree
+    }
+
+    pub fn empty() -> Self {
+        let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+        let scratch = fresh(&parent, "chaos-recorded-");
+        let root = scratch.join("tree");
+        fs::create_dir(&root).expect("the tree's directory is made");
+        Self {
+            scratch,
+            root,
+            commit: None,
+        }
     }
 
     /// `plain` accepts `.hidden` and `a/./b` because `Path::components` yields only normal
@@ -1102,21 +1109,29 @@ pub fn unruled(row: &Object, _: Part<'_>, recorded: String, _: &[u8]) -> Result<
     Ok(recorded)
 }
 
-/// `probe_words` writes `<role>` for the bytes between `; aws role ` and the next `;`, and between
-/// `assumed-role/` and the next `/`. It then writes `<instance>` for each `i-` followed by a
-/// maximal run of 8 or 17 lowercase hexadecimal digits.
+/// The identity line owed under a login whose token lacks the scope `workflow`, as each recorded
+/// stand-in's does.
+const IDENTITY: &str = "unix user <user>; aws role <role>; github login, reduced: it may not write \
+                        workflow files\n";
+
+/// `probe_words` gives [`IDENTITY`] for a recorded identity line, and a recorded refusal by a token's
+/// scopes behind the words that every refusal of that fence opens with. In any other text it writes
+/// `<role>` for the bytes between `assumed-role/` and the next `/`, and then `<instance>` for each
+/// `i-` followed by a maximal run of 8 or 17 lowercase hexadecimal digits.
 pub fn probe_words(recorded: &[u8]) -> Vec<u8> {
-    let leads: [(&[u8], u8); 2] = [(b"; aws role ", b';'), (b"assumed-role/", b'/')];
+    if recorded.starts_with(b"unix user ") {
+        return IDENTITY.into();
+    }
+    if let Some(scopes) = recorded.strip_prefix(b"the token lacks the scope workflow") {
+        let lead = b"the token may not write workflow files: it lacks the scope workflow";
+        return [&lead[..], scopes].concat();
+    }
+    let lead = b"assumed-role/";
     let mut named = Vec::with_capacity(recorded.len());
     let mut rest = recorded;
-    loop {
-        let name = |(lead, end): (&[u8], u8)| {
-            let at = rest.windows(lead.len()).position(|bytes| bytes == lead)?;
-            let start = at + lead.len();
-            let length = rest[start..].iter().position(|byte| *byte == end)?;
-            Some((start, length))
-        };
-        let Some((start, length)) = leads.into_iter().filter_map(name).min() else {
+    while let Some(at) = rest.windows(lead.len()).position(|bytes| bytes == lead) {
+        let start = at + lead.len();
+        let Some(length) = rest[start..].iter().position(|byte| *byte == b'/') else {
             break;
         };
         named.extend_from_slice(&rest[..start]);
@@ -1213,4 +1228,38 @@ pub fn replayed(
         faults.join("\n")
     );
     executed
+}
+
+/// `regular` opens `path` once and returns an error if its final component is a symbolic link.
+/// The nonblocking open lets `regular` reject a FIFO even before a writer connects. It reads
+/// regular files of at most `bound` bytes and returns an error for a longer file and for every
+/// other file type.
+pub fn regular(path: &Path, bound: u64) -> io::Result<Vec<u8>> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("the entry is no regular file"));
+    }
+    capped(file, bound)
+}
+
+/// `capped` uses the first byte beyond `bound` to detect oversized input.
+pub fn capped(reader: impl io::Read, bound: u64) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    reader
+        .take(bound.saturating_add(1))
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > bound {
+        let error = format!("the file holds more than {bound} bytes");
+        return Err(io::Error::other(error));
+    }
+    Ok(data)
+}
+
+/// An entry that already stands at `path`, a symbolic link included, makes `created` fail with
+/// `AlreadyExists` and leaves that entry and any file it links to unchanged.
+pub fn created(path: &Path, data: &[u8]) -> io::Result<()> {
+    fs::File::create_new(path)?.write_all(data)
 }

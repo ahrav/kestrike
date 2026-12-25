@@ -33,8 +33,9 @@ pub const RUNNER_TEMP: &str = "/home/runner/work/_temp";
 pub const ACTION: &str = "anthropics/claude-code-action@";
 
 /// The flags of the review action's arguments, in the order of the block that passes them.
-pub const FLAGS: [&str; 7] = [
+pub const FLAGS: [&str; 8] = [
     "--model",
+    "--fallback-model",
     "--effort",
     "--allowedTools",
     "--json-schema",
@@ -50,7 +51,7 @@ const PLAIN: &str = "[A-Za-z0-9._-]+";
 /// key lines, each step's first line and key lines, and the entries of each step's `env` and `with`.
 /// The six-space lines outside the frame are the text of the job's condition and the entries of its
 /// `permissions` and `env`, which [`Workflow::condition`] and [`Workflow::job_mapping`] read.
-pub const FRAME: [&str; 54] = [
+pub const FRAME: [&str; 65] = [
     "name: claude-code-review",
     "on:",
     "  pull_request_target:",
@@ -68,6 +69,11 @@ pub const FRAME: [&str; 54] = [
     "    permissions:",
     "    env:",
     "    steps:",
+    "      - name: Exact name of the base branch",
+    "        env:",
+    "          BASE_BRANCH: ${{ github.event.pull_request.base.ref }}",
+    "          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}",
+    "        run: |",
     "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
     "        with:",
     "          ref: ${{ github.event.pull_request.head.sha }}",
@@ -90,7 +96,7 @@ pub const FRAME: [&str; 54] = [
     "        run: |",
     "        env:",
     "          GITHUB_SHA_HEAD: ${{ github.event.pull_request.head.sha }}",
-    "      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b",
+    "      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10",
     "        id: review",
     "        with:",
     "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
@@ -99,6 +105,12 @@ pub const FRAME: [&str; 54] = [
     "          classify_inline_comments: \"false\"",
     "          prompt: |",
     "          claude_args: |",
+    "      - name: Class of a failed model call",
+    "        if: failure() && steps.review.outcome == 'failure'",
+    "        continue-on-error: true",
+    "        env:",
+    "          EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}",
+    "        run: |",
     "      - name: Post review summary",
     "        env:",
     "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
@@ -507,7 +519,7 @@ impl Workflow {
 
     /// `arguments` reads the block under the line `          claude_args: |` of the review action's
     /// `with:` mapping: each nonblank line of that line's [`scalar`], with its indentation cut. The
-    /// action reads the block as one text of shell words, and a word outside the block's seven lines
+    /// action reads the block as one text of shell words, and a word outside the block's eight lines
     /// can add to a list or replace a value.
     ///
     /// # Panics

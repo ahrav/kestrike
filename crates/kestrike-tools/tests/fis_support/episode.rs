@@ -26,7 +26,7 @@ use super::case::{Case, Handle};
 use super::clock::{Clock, Post};
 use super::plane::Plane;
 use super::starts::Started;
-use super::{Scratch, VOLUME, hardware_manifest, member, operator, profiles, tree, value};
+use super::{Folder, VOLUME, hardware_manifest, member, operator, profiles, tree, value};
 
 /// The plane's clock at the run's start, in seconds.
 pub(crate) const T0: f64 = 1000.0;
@@ -141,7 +141,7 @@ pub(crate) fn start(value: Option<&str>, takes: f64) -> Reply {
 
 /// One episode's inputs and plane.
 pub(crate) struct Scene {
-    pub(crate) scratch: Scratch,
+    pub(crate) scratch: Folder,
     pub(crate) profiles: Value,
     pub(crate) contract: Value,
     pub(crate) name: Text,
@@ -221,7 +221,7 @@ impl Scene {
     /// `duration_seconds` at 1, calls of 60 s, a poll of 0.05 s, and the mappings file binding the
     /// contract's volume. The plane's clock stands at [`T0`] and moves 1 ms at each reading.
     pub(crate) fn new(label: &str, profile: &str) -> Self {
-        let scratch = Scratch::new(label);
+        let scratch = Folder::new(label);
         let mappings = scratch.file(
             "mappings",
             format!("format=4\nnvme.volume={VOLUME}\nnvme.bdf=0000:00:1f.0\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n").as_bytes(),

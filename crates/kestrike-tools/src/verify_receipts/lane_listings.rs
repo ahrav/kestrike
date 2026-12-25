@@ -9,7 +9,9 @@ use super::lane::{Arch, LaneRoot};
 use super::values::{items, member, members};
 use super::witnesses::{LibtestRoot, libtest_root};
 use crate::json::Value;
-use crate::selector::{self, Day, Registry, custom_harnesses, judge_ordinary, judge_registry};
+use crate::selector::{
+    self, Day, Registry, custom_harnesses, judge_ordinary, judge_registry, runs_custom_harness,
+};
 use crate::text::Text;
 
 fn judged(error: selector::Error) -> Fault {
@@ -89,7 +91,7 @@ pub fn libtest_roots(
             continue;
         };
         for (target, _) in members(required)?.iter() {
-            if custom.contains(target) {
+            if runs_custom_harness(&custom, target) {
                 continue;
             }
             let (krate, target) = (name(krate)?, name(target)?);

@@ -184,8 +184,8 @@ pub(crate) fn bounds() -> SuffixBounds {
             oldest_ns: 1 << 40,
             uncertified: 16,
         },
-        step: 2,
-        margin: 1,
+        step: 6,
+        margin: 5,
     }
 }
 
@@ -1111,30 +1111,17 @@ fn a_drop_queued_before_a_takeover_runs_after_it_and_leaves_the_shard_recoverabl
     use crate::failover::restart::tests::{Stored, shard_now, store as records_of};
     use crate::failover::takeover::tests::{
         Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, d_host, designate_fresh_host,
-        fence_page_zero, shard_record, stored_c, taken, takeover_of, with_c_and_b,
+        fence_owner, fence_page_zero, shard_record, stored_c, taken, takeover_of, with_c_and_b,
     };
-    use crate::storage::store::{Outcome, Store, Write};
     let shared = records_of(shard_record(), with_c_and_b());
     fence_page_zero(&shared);
-    // The reconciler ends B's attach, which keeps B's pair recorded.
+    fence_owner(&shared);
     let key = Key::Volume(volume_id());
     let item = shared.0.borrow().current(&key).cloned().unwrap();
-    let mut ended = VolumeRecord::decode(&item.value).unwrap();
-    let at = ended.live(b_host()).unwrap();
-    let entry = ended
-        .events
-        .iter_mut()
-        .find(|event| event.seq == at)
-        .unwrap();
-    entry.kind = EventKind::Ended;
-    let write = Write::Exact {
-        expect: item.version,
-        value: ended.encode(),
-    };
-    assert!(matches!(
-        Store::write(&mut shared.clone(), &key, &write),
-        Outcome::Committed(_)
-    ));
+    let ended = VolumeRecord::decode(&item.value).unwrap();
+    let (at, entry) = ended.latest_entry(b_host()).unwrap();
+    assert_eq!(entry.kind, EventKind::Ended);
+    assert!(ended.pinned(b_host(), at).is_some());
     // A's poll read the record, and A queued the drop of B's ended pair under A's session.
     let viewed = client(&shared).read::<VolumeRecord>(key).unwrap();
     let session = crate::net::ownership::session_of(shard_record().generation.get() as u32, 8);
@@ -1174,6 +1161,7 @@ fn a_drop_queued_before_a_takeover_runs_after_it_and_leaves_the_shard_recoverabl
     assert_eq!(after.fence, ended.fence);
     // The shard stays recoverable: after A and C are lost, a fresh host takes it over from C's tenure.
     let d_record = designate_fresh_host(&shared);
+    fence_owner(&shared);
     let mut d_card = Card::new(d_record.pair(), &reservation);
     takeover_of(&shared, d_host())
         .run(&mut client(&shared), &Stored(Ok(d_record)), &mut d_card)
@@ -1238,13 +1226,15 @@ fn a_transfer_runs_on_the_lane_thread_and_returns_its_gate() {
 }
 
 /// One [`Job::Transfer`] to C on a threaded lane over `shared` after an acknowledged bump, with `arm` scheduled for
-/// the lane's first request: the completion's result and the `(write, key)` of each request the lane issued.
+/// the lane's first request: the completion's result, the `(write, key)` of each request the lane issued, and the
+/// store the job ran over, a copy of `shared` taken behind the bump.
 fn transfer_on_lane(
     shared: &Shared,
     arm: Option<Arm>,
 ) -> (
     Result<crate::storage::store::Transferred, StoreError>,
     Vec<(bool, Key)>,
+    Locked,
 ) {
     use crate::failover::reconcile::StandbyGate;
     use crate::failover::takeover::tests::c_host;
@@ -1274,7 +1264,7 @@ fn transfer_on_lane(
     let keys = (store.requests().into_iter())
         .map(|request| (request.write, request.key))
         .collect();
-    (transferred, keys)
+    (transferred, keys, store)
 }
 
 /// ENDED-GRANTS-NOTHING on the lane thread: a [`Job::Transfer`] whose volume read fails returns that read's error,
@@ -1302,12 +1292,210 @@ fn a_transfer_whose_enrollment_read_fails_or_finds_no_pair_on_the_active_volume_
         (elsewhere, None, StoreError::Stale(Stale::Target)),
     ];
     for (shared, arm, refused) in rows {
-        let (transferred, keys) = transfer_on_lane(&shared, arm);
+        let (transferred, keys, _) = transfer_on_lane(&shared, arm);
         assert_eq!(transferred.err(), Some(refused), "{refused:?}");
         assert_eq!(
             keys,
             [(false, Key::Volume(volume_id()))],
             "{refused:?}: one volume read and no shard write"
+        );
+    }
+}
+
+#[test]
+fn a_transfer_refuses_an_owner_behind_a_detach_or_a_force_detach_with_no_mark() {
+    use crate::failover::records::{ERA, EventKind};
+    use crate::failover::retire::Stale;
+    use crate::failover::takeover::tests::{c_host, instance_of, shard_record, with_c};
+    let owner = crate::failover::restart::tests::host();
+    for kind in [EventKind::Detach, EventKind::Force] {
+        for bound in [false, true] {
+            let mut held = with_c();
+            let at = held.live(owner).unwrap();
+            let entry = held.events.iter_mut().find(|event| event.seq == at);
+            entry.unwrap().instance = bound.then(|| instance_of(owner));
+            held.push(kind, owner, ERA).unwrap();
+            assert!(held.enrolled(c_host()).is_some() && held.records_pair_of(owner));
+            assert!(!held.ended(owner) || held.deposed(owner).is_none());
+            let shared = crate::failover::restart::tests::store(shard_record(), held);
+            let (refused, keys, _) = transfer_on_lane(&shared, None);
+            let stale = Some(StoreError::Stale(Stale::Target));
+            assert_eq!(refused.err(), stale, "{kind:?}, bound {bound}");
+            assert_eq!(
+                keys,
+                [(false, Key::Volume(volume_id()))],
+                "{kind:?}: no shard write"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_transfer_refuses_while_the_owner_s_entry_reads_ended_and_commits_once_the_fence_marks_it() {
+    use crate::failover::records::EventKind;
+    use crate::failover::retire::Stale;
+    use crate::failover::takeover::tests::{
+        c_host, fence_owner, instance_of, shard_record, volume_now, with_c,
+    };
+    let owner = crate::failover::restart::tests::host();
+    let mut ended = with_c();
+    let at = ended.live(owner).unwrap();
+    let entry = ended
+        .events
+        .iter_mut()
+        .find(|event| event.seq == at)
+        .unwrap();
+    (entry.kind, entry.instance) = (EventKind::Ended, Some(instance_of(owner)));
+    let deposing = crate::failover::restart::tests::store(shard_record(), ended);
+    let (refused, keys, _) = transfer_on_lane(&deposing, None);
+    assert_eq!(refused.err(), Some(StoreError::Stale(Stale::Target)));
+    assert_eq!(keys, [(false, Key::Volume(volume_id()))], "no shard write");
+    let marked = crate::failover::restart::tests::store(shard_record(), with_c());
+    fence_owner(&marked);
+    assert!(volume_now(&marked).deposed(owner).is_some());
+    let (transferred, _, _) = transfer_on_lane(&marked, None);
+    let committed = transferred.expect("the transfer behind the mark");
+    assert_eq!(committed.committed().value().owner, c_host());
+}
+
+#[test]
+fn a_transfer_over_a_volume_record_that_reads_retired_or_deleted_writes_nothing() {
+    use crate::failover::records::VolumeState;
+    use crate::failover::restart::tests::shard_now;
+    use crate::failover::retire::Stale;
+    use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
+    use crate::host::{Role, role};
+    let rows = [
+        (VolumeState::Active, Role::Restart),
+        (VolumeState::Retired, Role::Retired),
+        (VolumeState::Deleted, Role::Retired),
+    ];
+    for (state, by_the_role_read) in rows {
+        let held = || VolumeRecord { state, ..with_c() };
+        assert!(held().enrolled(c_host()).is_some());
+        let shared = crate::failover::restart::tests::store(shard_record(), held());
+        let (transferred, issued, store) = transfer_on_lane(&shared, None);
+        let certified = shard_now(&shared);
+        let left = locked_client(&store)
+            .read::<ShardRecord>(Key::Shard(shard()))
+            .unwrap()
+            .into_value();
+        let volume_read = (false, Key::Volume(volume_id()));
+        if state == VolumeState::Active {
+            assert!(transferred.is_ok(), "{transferred:?}");
+            assert_eq!(issued, [volume_read, (true, Key::Shard(shard()))]);
+            assert_eq!((left.owner, left.standby), (c_host(), None));
+        } else {
+            let refused = Some(StoreError::Stale(Stale::Target));
+            assert_eq!(transferred.err(), refused, "{state:?}");
+            assert_eq!(issued, [volume_read], "{state:?}: no shard write");
+            assert_eq!(left, certified, "{state:?}: the owner and its standby stay");
+        }
+        let owned = ShardRecord {
+            owner: c_host(),
+            standby: None,
+            ..certified
+        };
+        let target = crate::failover::restart::tests::store(owned, held());
+        let read_role = role(&mut client(&target), shard(), &holder_of(c_host()));
+        assert_eq!(read_role, Ok(by_the_role_read), "{state:?}: C named owner");
+    }
+}
+
+/// HOLD-UNDER-NAMED-SHARD at a planned transfer: a shard's step acts on no volume that another shard's record owns.
+/// Where another shard's name landed on the active volume's record behind C's enrollment, a [`Job::Transfer`] to C
+/// refuses `Stale(Target)` behind its one volume read and issues no shard write: the shard record the job ran over
+/// keeps the owner, the attempts and the standby of the record its read certified. C's role read over that store
+/// returns `Retired` all the same, in its volume read and its shard read with no write, so C runs no sequence and
+/// sends the volume no command. With no shard named on the record, or with the shard's own, the same transfer
+/// commits C owner at the next `E` with no standby, and C reads the restart role.
+#[test]
+fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_and_its_target_reads_retired()
+ {
+    use crate::failover::restart::tests::shard_now;
+    use crate::failover::retire::Stale;
+    use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
+    use crate::host::{Role, role};
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let rows = [
+        (None, true, Role::Restart),
+        (Some(shard()), true, Role::Restart),
+        (Some(another), false, Role::Retired),
+    ];
+    for (named, commits, by_the_role_read) in rows {
+        let shared = crate::failover::restart::tests::store(shard_record(), with_c());
+        if named.is_some() {
+            let mut writer = client(&shared);
+            let held = writer
+                .read::<VolumeRecord>(Key::Volume(volume_id()))
+                .unwrap();
+            let next = VolumeRecord {
+                shard: named,
+                ..held.value().clone()
+            };
+            writer.replace(&held, next).unwrap();
+        }
+        let stored = client(&shared)
+            .read::<VolumeRecord>(Key::Volume(volume_id()))
+            .unwrap();
+        assert_eq!(stored.value().shard, named, "the name the record holds");
+        let (transferred, issued, store) = transfer_on_lane(&shared, None);
+        // The job ran over a copy of `shared` taken behind the owner's bump, so `shared` still holds the record the
+        // job's read certified: the owner that bumped, with C its standby.
+        let certified = shard_now(&shared);
+        assert_eq!(
+            (certified.standby, certified.attempts),
+            (Some(c_host()), shard_record().attempts + 1),
+            "naming {named:?}: the certified record"
+        );
+        let keys = |from: usize| -> Vec<(bool, Key)> {
+            (store.requests()[from..].iter())
+                .map(|request| (request.write, request.key))
+                .collect()
+        };
+        let volume_read = (false, Key::Volume(volume_id()));
+        let left = locked_client(&store)
+            .read::<ShardRecord>(Key::Shard(shard()))
+            .unwrap()
+            .into_value();
+        match commits {
+            true => {
+                assert!(transferred.is_ok(), "naming {named:?}: {transferred:?}");
+                assert_eq!(
+                    issued,
+                    [volume_read, (true, Key::Shard(shard()))],
+                    "naming {named:?}: the transfer"
+                );
+                assert_eq!(
+                    (left.owner, left.standby, left.attempts, left.active),
+                    (c_host(), None, certified.attempts + 1, volume_id()),
+                    "naming {named:?}: C is committed owner at the next E"
+                );
+            }
+            false => {
+                assert_eq!(
+                    transferred.err(),
+                    Some(StoreError::Stale(Stale::Target)),
+                    "naming {named:?}"
+                );
+                assert_eq!(
+                    issued,
+                    [volume_read],
+                    "naming {named:?}: one volume read and no shard write"
+                );
+                assert_eq!(
+                    left, certified,
+                    "naming {named:?}: the record keeps its owner, its standby and its attempts"
+                );
+            }
+        }
+        let before = store.requests().len();
+        let read_role = role(&mut locked_client(&store), shard(), &holder_of(c_host()));
+        assert_eq!(read_role, Ok(by_the_role_read), "naming {named:?}");
+        assert_eq!(
+            keys(before),
+            [volume_read, (false, Key::Shard(shard()))],
+            "naming {named:?}: the role read"
         );
     }
 }

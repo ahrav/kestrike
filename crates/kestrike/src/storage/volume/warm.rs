@@ -14,14 +14,9 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - READ-ONLY-PREFIX: under `Labeled::Shared` the warm bootstrap's commands to the medium are reads: the two root
-//!   probes, of slot A and then slot B, and
-//!   then the slot reader's reads, each inside the records layout's slots or delta region; it stages no root write
-//!   and reads no other unit of the root area and not the activation unit, so the prefix and the predecessor's
-//!   recovery evidence stay as they were through every outcome of the attempt. The probes are the root gate
-//!   (ROOT-GATE in the `metadata` module): a root pair of another encoding version ends the attempt `ForeignFormat`
-//!   before any slot read, a whole root of another version beside a slot whose probe failed ends it `SlotUnreadable`,
-//!   and every other pair goes on to the load. Past the gate the warm load admits a checkpoint unit by its shard,
+//! - READ-ONLY-PREFIX: Under `Labeled::Shared`, the warm bootstrap probes slot A, then slot B. The slot reader confines reads to the records layout's slots or delta region. On a sealed area, a `Saved` or `Limit` warm-load refusal can trigger the cold root reads specified by ROOT-GATE in `metadata`, including reads of slot B candidates, and a confirming read of slot A's first block. These reads exhaust the bootstrap's medium commands, preserving the prefix and the predecessor's recovery evidence on every outcome.
+//!   ROOT-GATE judges the two probes: a root pair of another encoding version ends the attempt `ForeignFormat` before any slot read, a whole root of another version beside a slot whose probe failed ends it `SlotUnreadable`, and every other pair goes on to the load.
+//!   Past the gate the warm load admits a checkpoint unit by its shard,
 //!   session, capture and unit index and a delta block by its shard, session and LSN, each under its crc, so a unit
 //!   that lies at another layout's position fails as damage: on a volume whose root pair does not show its format, a
 //!   named checkpoint with a data unit refuses `Unloadable(StaleWrite)`, and a one-unit checkpoint with no missing
@@ -36,8 +31,9 @@
 //! - ONE-CONTRACT: a checkpoint carries no clock contract; its portable expiry pairs convert under the shard's
 //!   configured [`ClockContract`], which the writer and the recovering host share and whose scale the attach checks the
 //!   clock against, so the conversion's contract comparison holds by construction and `Recovery` applies the local
-//!   rate and uncertainty bounds. The shared contract is a deployment precondition the warm path does not check: no
-//!   record carries the writer's scale, so attach compares the clock with the local configuration alone.
+//!   rate and uncertainty bounds. Deployment must configure the writer and recovering host with the same
+//!   [`ClockContract`]. A RESET root carries its writer's clock contract, and the warm attach compares the clock
+//!   with the scale in the recovering host's [`ClockContract`].
 //! - BOUNDED (read): a read is staged only under a window's reserved helper charge, a destination job under the
 //!   decode's guard bytes, and the reader's decode and replay estimate and [`warm_bytes`] are charged to the volume's
 //!   budget, a budget of exactly the warm envelope that attach charged to the caller's engine budget (empty for a cold
@@ -130,7 +126,7 @@ use super::super::layout::record_len;
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::owner::{Pool, Storage};
-use super::super::portable::recovery::{Recovery, Withheld};
+use super::super::portable::recovery::{Recovery, Withheld, absent};
 use super::super::portable::{ClockContract, ClockReason, PortableExpiry, Reading};
 use super::super::prefetch::hint_read;
 use super::super::publish::{Pair, PublishError, publish_restored};
@@ -191,6 +187,11 @@ impl WarmSource {
     pub fn layout(&self) -> &Layout {
         &self.layout
     }
+
+    /// The checkpoint the source names, the one a warm load from it reads.
+    pub(crate) fn named(&self) -> NamedCheckpoint {
+        self.named
+    }
 }
 
 /// The inputs of a warm read, which attach computes once from the storage and the driver: the limits the decode checks
@@ -238,15 +239,18 @@ impl Planned {
                 .ok()?;
         let touched =
             (u64::from(source.named.units) * IO_UNIT as u64).div_ceil(read_len) as usize + 1;
+        let units = (source.named.units, source.layout.slot_units);
+        let windows =
+            touched + super::super::recovery::checkpoint::split_reads(units.0, units.1, touched);
         let lanes = storage.recovery.helpers.max(1) as usize;
         let groups = storage
             .index()
             .map_or(1, |index| groups_of(&index.geometry).1);
         let load = (
             limits.n_max,
-            (touched + 1)
+            (windows + 1)
                 .checked_mul(destinations)?
-                .checked_add(touched - 1)?,
+                .checked_add(windows - 1)?,
             destinations,
         );
         let shared = storage
@@ -456,6 +460,7 @@ thread_local! {
     /// A planted defect for a negative control: a conversion this thread runs restores an entry whose pair is
     /// [`PortableExpiry::ABSENT`] as a member that never expires, though its units may hold a later fill's record.
     pub(crate) static RETAIN_ABSENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static KEPT_PAIRS_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A whole withdrawal runs just before a stage's pool-gate try-lock.
     pub(super) static WITHDRAW_BEFORE_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A withdrawal's compare-and-swap lands inside the commit's hold, after its admission read.
@@ -604,14 +609,6 @@ fn live_only(pair: (u64, u32)) -> bool {
         return false;
     }
     absent(pair)
-}
-
-/// Whether `pair` is [`PortableExpiry::ABSENT`].
-fn absent((deadline_ns, lifetime_ms): (u64, u32)) -> bool {
-    PortableExpiry {
-        deadline_ns,
-        lifetime_ms,
-    } == PortableExpiry::ABSENT
 }
 
 /// A destination's publication pairs, each restored entry's `(fingerprint, allocation)`, in publication order.
@@ -1219,7 +1216,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The attempt ends `Unloadable` with the guard's refusal when `verdict` refuses, `Unreadable` when a unit or a
     /// suffix block went unread, including when `load.refused_by_final_set()` and `suffix.missed > 0`, `OtherEncoding` when a suffix block at or above its suffix's certified end verifies
     /// under the other block-write encoding, `StaleWrite` when the suffix history is damaged or the slot's damage left no entry,
-    /// `Unrestorable` when the slot decode or the suffix withheld an entry or the recovery clock's verdict refuses, and `Memory` when the
+    /// `Unrestorable` when the slot decode or the suffix withheld an entry or the recovery clock's verdict refuses a load that may hold a present pair, and `Memory` when the
     /// volume's engine budget cannot hold [`warm_bytes`] beside the reader's charge; `MetadataFailed` when the storage
     /// has no index or pool, or the stage starts a helper pool and the start fails. A load whose failed units lose
     /// entries installs the rest and keeps its damage as the loss record, which the recovery report carries.
@@ -1244,6 +1241,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // unit 0 holds only counts, so its damage loses no entry.
         let failed = |damage: &Damage| damage.failed.iter().any(|&unit| unit > 0);
         let lost = load.damage.as_ref().is_some_and(failed) && load.slot_found == 0;
+        let holed = load.damage.as_ref().is_some_and(failed);
         let loss = load.damage.as_ref().map(Damage::cause);
         let suffix = &load.suffix;
         let overlong = (suffix.overlong > 0).then_some(LoadCause::Saved);
@@ -1279,7 +1277,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let sample = self.recovery_sample();
         let clock = Recovery::new(&contracts, &self.storage.clock, &sample.1, sample.0).verdict();
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
-        let refused = refused.or(clock.is_err().then_some(clocked));
+        // `convert` omits an absent pair at every clock reading, so the clock's refusal applies only to a load that
+        // may hold a present pair: in an entry the replay kept or dropped, or on a damaged unit.
+        let judges = || {
+            let paired = || load.shards.iter().flatten().any(Chunk::paired);
+            #[cfg(test)]
+            if KEPT_PAIRS_ALONE.with(std::cell::Cell::get) {
+                let pairs = (load.shards.iter().flatten()).flat_map(Chunk::placed);
+                let pairs = pairs.map(|(_, entry, _)| (entry.deadline_ns, entry.lifetime_ms));
+                return clock.is_err() && !pairs.into_iter().all(absent);
+            }
+            clock.is_err() && (holed || suffix.paired > 0 || paired())
+        };
+        let refused = refused.or_else(|| judges().then_some(clocked));
         if let Some((refusal, cause)) = refused {
             let reason = match (cause, clock) {
                 (Some(LoadCause::Clock), Err(withheld)) => ClockReason::of(withheld, &sample.1),

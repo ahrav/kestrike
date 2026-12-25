@@ -20,7 +20,7 @@ use super::super::profile::{
 };
 use super::checks::{IdentityPart, recorded_identity};
 use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
-use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts, namespace_handle};
+use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts, identify_pages, namespace_handle};
 use super::limits::{LimitsError, NamespaceFacts};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, NvmeBinding};
 use crate::native::{ArenaRegistration, Environment, Watchdog, registration_tests};
@@ -47,6 +47,9 @@ fn binding(bdf: &str) -> NvmeBinding {
     }
 }
 
+/// Scripts the controller and puts `bdf` into the process's set of attached addresses, as an attach does ahead of
+/// its connect. The entry stays until the case's driver or the case takes it out, so `bdf` follows the rule
+/// [`recorded_attach`] states: no other case of the process uses it.
 pub(super) fn script(bdf: &str, serial: &str, lbads: u32) {
     script_controller(serial, lbads);
     assert!(attached().insert(bdf.to_owned()));
@@ -143,32 +146,16 @@ impl Recorded {
 
 /// The Identify namespace page and `NamespaceFacts` both use `2^lbads` bytes per logical block.
 /// `NamespaceFacts.sectors` counts complete logical blocks in `sectors * 512` bytes.
+///
+/// Puts `bdf` into the process's set of attached addresses and panics where it stands there already;
+/// [`recorded_attach`] states the rule for `bdf`.
 fn script_recorded(bdf: &str, live: &Recorded, sectors: u64) {
     let fields = Fields {
         serial: live.serial,
         ..live.fields
     };
     let pages = facts_sized(fields, sectors);
-    let controller = *pages.identify.raw().controller();
-    let namespace = *pages.identify.raw().namespace();
-    // SAFETY: both bindings are plain integer, array, bitfield and union fields of exactly `IDENTIFY_LEN` bytes, so
-    // every byte pattern is a valid value, and the reads are unaligned.
-    let (controller, namespace) = unsafe {
-        (
-            Box::new(
-                controller
-                    .as_ptr()
-                    .cast::<spdk_sys::spdk_nvme_ctrlr_data>()
-                    .read_unaligned(),
-            ),
-            Box::new(
-                namespace
-                    .as_ptr()
-                    .cast::<spdk_sys::spdk_nvme_ns_data>()
-                    .read_unaligned(),
-            ),
-        )
-    };
+    let (controller, namespace) = identify_pages(pages.identify.raw());
     let sector_size = 1 << fields.lbads;
     let mut namespace_facts = NamespaceFacts {
         sector_size,
@@ -220,7 +207,7 @@ pub(super) fn configure_binding<'l>(
             config,
             Some(limits),
             Some(own()),
-            registration,
+            (registration, None),
         )
     }
 }
@@ -630,7 +617,7 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                     .iter()
                     .any(|call| order.contains(call))
                 || (field && order.contains(&Call::NamespaceData))
-                || order != [&walked[..], &[Call::Detach]].concat()
+                || order != [&walked[..], &ROLLBACK].concat()
                 || SCRIPT.with_borrow(|script| script.lookups != looked_up)
                 || SCRIPT.with_borrow(|script| script.cursors != cursors)
                 || attached().contains(&bdf)
@@ -840,19 +827,31 @@ fn the_running_driver_holds_its_address_s_device_lock_until_detach() {
     DeviceLock::acquire(&locks, bdf).expect("detach released the lock");
 }
 
-/// The fixture mirrors the kernel's bind-time `driver` symlink of `bdf`.
+/// The fixture mirrors the kernel's bind-time `driver` symlink of `bdf`, and the device's `vendor` and `device`
+/// files with the pair the fixtures record unless a case records another ([`stamp_pci`]).
 pub(crate) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
     let pci = host.pci(bdf);
     std::fs::create_dir_all(&pci).unwrap();
     let target = host.sys.join("bus/pci/drivers").join(driver);
     std::fs::create_dir_all(&target).unwrap();
     std::os::unix::fs::symlink(target, pci.join("driver")).unwrap();
+    stamp_pci(host, bdf, (0x1d0f, 0x8061));
+}
+
+/// Writes the `vendor` and `device` files of `bdf` with `pair`, as the kernel shows a device's PCI identity: the
+/// pair an attach holds to the recorded one ahead of its connect.
+pub(crate) fn stamp_pci(host: &crate::bind::Host, bdf: &str, pair: (u16, u16)) {
+    let pci = host.pci(bdf);
+    std::fs::write(pci.join("vendor"), format!("{:#06x}\n", pair.0)).unwrap();
+    std::fs::write(pci.join("device"), format!("{:#06x}\n", pair.1)).unwrap();
 }
 
 fn recorded_setup(recorded: &Recorded, bdf: &str) -> crate::bind::authority_tests::Setup {
     recorded_in(crate::bind::authority_tests::Setup::new(), recorded, bdf)
 }
 
+/// The owner's setup and the scripted controller of `RECORDED[row]` at `bdf`. It holds `bdf` in the process's set
+/// of attached addresses as [`recorded_attach`] does, and `bdf` follows the rule stated there.
 pub(crate) fn recorded_owner_attach(row: usize, bdf: &str) -> crate::bind::authority_tests::Setup {
     let recorded = RECORDED[row];
     let setup = recorded_in(crate::bind::authority_tests::owner_setup(), &recorded, bdf);
@@ -876,6 +875,7 @@ fn recorded_in(
     nvme.sector_size = 1 << recorded.fields.lbads;
     mappings.write(&setup.state.join("mappings")).unwrap();
     bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    stamp_pci(setup.host(), bdf, recorded.pci);
     setup
 }
 
@@ -888,8 +888,38 @@ pub(crate) enum Live {
     Nmic1,
     NoQpair,
     DetachRefused,
+    Unconnected,
 }
 
+pub(crate) fn grant_transfer(max_transfer: u32) {
+    SCRIPT.with_borrow_mut(|script| {
+        let facts = script.facts.as_mut().expect("scripted namespace facts");
+        facts.max_transfer = max_transfer;
+    });
+}
+
+pub(crate) fn granted_transfer() -> Option<u32> {
+    SCRIPT.with_borrow(|script| script.facts.map(|facts| facts.max_transfer))
+}
+
+/// [`recorded_attach`] of the first recorded row as it stands, with a controller whose Get Features reads back the
+/// host identifier of the pair that the assignment tests' record holds. `bdf` follows the rule stated there.
+pub(crate) fn recorded_serving_attach(bdf: &str) -> crate::bind::authority_tests::Setup {
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let pair = crate::failover::assignment_tests::record().pair();
+    SCRIPT.with_borrow_mut(|script| script.feature_host_id = pair.exhid.bytes());
+    setup
+}
+
+/// The setup and the scripted controller of `RECORDED[row]` at `bdf`, as `live` alters it.
+///
+/// While it scripts, the fixture holds `bdf` in the process's set of attached addresses: `script_recorded` puts it
+/// there and this function takes it out before it returns. The attach the case then makes puts it there again, for
+/// as long as the case's driver holds the controller. The set is one for the process, and the cases of a test
+/// target run on threads of one process: each has a script and a state directory of its own and shares the set. So
+/// `bdf` is an address that no other case running in the same process uses. A case whose body runs in a child
+/// process has that process's set to itself, and one case may attach its own address more than once. Nothing checks
+/// the rule: two cases of one process on one address fail where their spans meet, and pass where they do not.
 pub(crate) fn recorded_attach(
     row: usize,
     live: Live,
@@ -898,7 +928,9 @@ pub(crate) fn recorded_attach(
     let recorded = RECORDED[row];
     let setup = recorded_setup(&recorded, bdf);
     let scripted = match live {
-        Live::Recorded | Live::DetachRefused | Live::Nmic1 | Live::NoQpair => recorded,
+        Live::Recorded | Live::DetachRefused | Live::Nmic1 | Live::NoQpair | Live::Unconnected => {
+            recorded
+        }
         Live::Serial(serial) => Recorded { serial, ..recorded },
         Live::VolatileCache => Recorded {
             fields: Fields {
@@ -930,6 +962,9 @@ pub(crate) fn recorded_attach(
         SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
     }
     assert!(attached().remove(bdf));
+    if let Live::Unconnected = live {
+        SCRIPT.with_borrow_mut(|script| script.controller = None);
+    }
     setup
 }
 
@@ -980,15 +1015,21 @@ const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMech
 
 const SINGLE_REACH: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::SingleReach);
 
-pub(super) const EARLY_DETACH: [Call; 7] = [
+pub(super) const EARLY_DETACH: [Call; 10] = [
     Call::ControllerData,
     Call::Pci,
     Call::ActiveNamespace,
     Call::Namespace,
     Call::NamespaceData,
     Call::NamespaceFacts,
+    Call::Disconnect,
+    Call::Admin,
+    Call::Registers,
     Call::Detach,
 ];
+
+pub(super) const ROLLBACK: [Call; 4] =
+    [Call::Disconnect, Call::Admin, Call::Registers, Call::Detach];
 
 fn local_verdicts(recorded: &Recorded) -> [SupplyVerdict; 4] {
     let durable = ACCEPTED[0];
@@ -1665,7 +1706,7 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
             };
             let order = calls();
             let calls = match name {
-                "capture" => &[&EARLY_DETACH[..5], &[Call::Detach]].concat(),
+                "capture" => &[&EARLY_DETACH[..5], &ROLLBACK].concat(),
                 _ => &EARLY_DETACH[..],
             };
             if !expected || order != calls || attached().contains(&bdf) {
@@ -1717,7 +1758,7 @@ fn attach_refuses_a_held_device_lock_before_connecting() {
 fn attach_refuses_a_device_lock_directory_open_to_its_group_before_connecting() {
     use std::os::unix::fs::PermissionsExt;
     let setup = crate::bind::authority_tests::Setup::new();
-    let bdf = "0000:ab:1f.5";
+    let bdf = "0000:ae:02.3";
     let mut mappings = setup.lock.mappings().unwrap();
     mappings.nvme.as_mut().unwrap().bdf = bdf.into();
     mappings.write(&setup.state.join("mappings")).unwrap();
@@ -2598,6 +2639,9 @@ fn an_nvme_attach_walks_the_active_list_to_a_namespace_behind_two_others() {
             Call::Namespace,
             Call::NamespaceData,
             Call::NamespaceFacts,
+            Call::Disconnect,
+            Call::Admin,
+            Call::Registers,
             Call::Detach,
         ],
         "one walk call for each of the IDs 2, 5 and 9, then the lookup"
@@ -2798,6 +2842,10 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
             "SpdkAttachError::Limits error=SectorSize(3)".to_owned(),
         ),
         (
+            SpdkAttachError::Limits(LimitsError::Boundary(100)),
+            "SpdkAttachError::Limits error=Boundary(100)".to_owned(),
+        ),
+        (
             SpdkAttachError::Geometry,
             "SpdkAttachError::Geometry".to_owned(),
         ),
@@ -2855,6 +2903,34 @@ fn attach_refusal(setup: &crate::bind::authority_tests::Setup) -> Option<SpdkAtt
         crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
     )
     .err()
+}
+
+#[test]
+fn a_test_s_write_of_its_identify_fixtures_during_a_paused_call_leaves_the_attach_as_an_unpaused_one()
+ {
+    let attach = |bdf: &'static str, paused: Option<super::disk_tests::Paused>| {
+        std::thread::spawn(move || {
+            let setup = recorded_attach(0, Live::Recorded, bdf);
+            if let Some(paused) = paused {
+                Scripted::entering(Call::Pci, paused);
+            }
+            (attach_refusal(&setup), calls())
+        })
+    };
+    let plain = attach("0000:ae:0d.0", None).join().unwrap();
+    let (pause, paused) = super::disk_tests::pause();
+    let attaching = attach("0000:ae:0d.1", Some(paused));
+    pause.entered();
+    SCRIPT.with_borrow_mut(|script| {
+        script.controller = None;
+        script.namespace_data = None;
+    });
+    assert_eq!(calls(), [], "this thread's script logged no call");
+    pause.resume();
+    let (refusal, log) = attaching.join().unwrap();
+    assert_eq!((&refusal, &log), (&plain.0, &plain.1));
+    let at = log.iter().position(|call| *call == Call::Pci).unwrap();
+    assert!(log[at + 1..].contains(&Call::NamespaceData), "{log:?}");
 }
 
 #[test]
@@ -3430,6 +3506,8 @@ fn a_mapped_attach_handed_the_claim_of_another_address_refuses_binding_before_an
         bdf: "0000:ab:1f.6".into(),
         ..session.clone()
     };
+    // The claim holds the pair the host shows at its address, so the other address shows a function too.
+    bind_driver(&host, &other.bdf, crate::bind::VFIO);
     let claim = DeviceClaim::acquire(&host, &other).unwrap();
     let held = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), bdf).unwrap();
     SCRIPT.take();
@@ -3478,6 +3556,8 @@ fn a_mapped_attach_handed_a_claim_of_another_lock_directory_refuses_binding_befo
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    // The claim holds the pair its own host shows at the address.
+    bind_driver(elsewhere.host(), bdf, crate::bind::VFIO);
     let claim = DeviceClaim::acquire(elsewhere.host(), &session).unwrap();
     let held = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), bdf).unwrap();
     SCRIPT.take();

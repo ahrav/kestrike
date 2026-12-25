@@ -215,7 +215,7 @@ fn body(line: &Text) -> &[u8] {
 
 /// The length of the opening of `body` where it opens with `test TEST ... ` or
 /// `test TEST - should panic ... ` for the ID `test`, which libtest writes ahead of a test's outcome.
-pub(crate) fn opening(body: &[u8], test: &[u8]) -> Option<usize> {
+fn opening(body: &[u8], test: &[u8]) -> Option<usize> {
     let rest = body.strip_prefix(b"test ")?.strip_prefix(test)?;
     let rest = rest.strip_prefix(b" - should panic").unwrap_or(rest);
     let rest = rest.strip_prefix(b" ... ")?;

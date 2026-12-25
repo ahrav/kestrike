@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-configuration-refuses-invalid-sizes",
+  "kind": "contract-change",
+  "changed": "The obligation record b-configuration-refuses-invalid-sizes gains the rows the hosted configuration's checks refuse beside those it named, and no clause that stood in it changes. Its transition names the rows: a base port and a peer's base port whose last source port is past the port numbers, a hugepage directory by its encoding and a relative one, a dataplane batch whose retained state the burst cannot form, packet buffers whose room the native code does not take, the session policy's bootstrap retry interval, backoff ceiling and silence floor at their bounds, and both byte limits at zero. Its invariant names the field each of them is refused by and whose check refuses it: the request driver's own bound on its session policy, the bring-up's own predicates, and the unit's own bounds for a relative hugepage directory and for both byte limits at zero. The record's three cases and its control are the ones it named: the rows stand in the one table those cases walk.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-configuration-refuses-invalid-sizes",
+    "reason": "The invariant states, for each row the table holds, the field its refusal names and the owner of the check that refuses it, so that the record names every bound the configuration's cases walk. Each added refusal is made ahead of any native step by a check its owning module states and its own stage also runs, or by a bound of the unit that no validator holds."
+  }
+}

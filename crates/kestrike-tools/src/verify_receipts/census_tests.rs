@@ -39,9 +39,10 @@ const SUPERVISES: &str = "trap '' PIPE\n\
 
 const EMPTY: &str = "echo '{\"refusals\": [], \"reported\": []}'\n";
 
-/// `census` judges a catalog of one record that fails the shape check against an inventory, and
+/// `census` judges a catalog of one record that fails the shape check against an inventory, with
+/// `root` as the directory under which the census stages, and
 /// returns each refusal as `<code> <record> <reason>` with the reported value, or the fault.
-fn census(starts: &Starts) -> Result<(Vec<String>, String), String> {
+fn census(starts: &Starts, root: &Path) -> Result<(Vec<String>, String), String> {
     let catalog = json::parse(r#"{"baseline": 3, "records": [{"id": "unshaped"}]}"#).unwrap();
     let inventory = json::parse(r#"{"baseline": 3}"#).unwrap();
     let shown = |(refusals, reported): (Vec<super::Refusal>, _)| {
@@ -51,7 +52,7 @@ fn census(starts: &Starts) -> Result<(Vec<String>, String), String> {
         });
         (lines.collect(), json::line(&reported))
     };
-    judged(starts, &catalog, &inventory, &[])
+    judged(starts, root, &catalog, &inventory, &[])
         .map(shown)
         .map_err(|fault| fault.to_string())
 }
@@ -72,16 +73,23 @@ fn absent(path: &Path) -> bool {
 }
 
 /// The supervisor gets the census's limits and the classifier's command with one file for each
-/// input, both in one new directory under the temporary directory. The staged catalog holds the
+/// input, both in one new directory under the root that the census is given, a directory of
+/// the case's own and not the process's temporary directory. The staged catalog holds the
 /// shape-valid records alone, and the directory is gone once the census returns.
 #[test]
 fn the_census_starts_the_classifier_under_its_limits_on_two_staged_files_it_removes() {
     let scratch = Scratch::new("census-start");
+    let root = scratch.0.join("root");
+    fs::create_dir(&root).expect("the root is made");
+    assert_ne!(root, std::env::temp_dir());
     let copies =
         "cp \"${9#--catalog=}\" \"$0.catalog\"; cp \"${10#--inventory=}\" \"$0.inventory\"\n";
     let document = "echo '{\"refusals\": [], \"reported\": [\"kernel\"]}'\n";
     let starts = stand_in(&scratch, &format!("{WORDS}{copies}{document}"));
-    assert_eq!(census(&starts), Ok((vec![], "[\"kernel\"]".to_owned())));
+    assert_eq!(
+        census(&starts, &root),
+        Ok((vec![], "[\"kernel\"]".to_owned()))
+    );
     let (words, staged) = started(&scratch.0);
     let word = |option: &str| format!("--{option}={}", staged.join(option).display());
     let (catalog, inventory) = (word("catalog") + ".json", word("inventory") + ".json");
@@ -99,7 +107,7 @@ fn the_census_starts_the_classifier_under_its_limits_on_two_staged_files_it_remo
     ];
     assert_eq!(words, expected);
     assert_eq!((CENSUS.seconds(), CENSUS.bytes()), (60, 1 << 20));
-    assert_eq!(staged.parent(), Some(std::env::temp_dir().as_path()));
+    assert_eq!(staged.parent(), Some(root.as_path()));
     let name = staged.file_name().expect("a name").to_string_lossy();
     assert!(name.starts_with("classify-atomics-"), "{name}");
     let copy = |name: &str| fs::read_to_string(scratch.0.join(name)).expect("a copy");
@@ -181,7 +189,10 @@ fn the_census_judges_the_exit_with_its_document_and_removes_its_files_at_each_en
     ];
     for (body, expected) in rows {
         let scratch = Scratch::new("census-exits");
-        let found = census(&stand_in(&scratch, &format!("{WORDS}{body}")));
+        let found = census(
+            &stand_in(&scratch, &format!("{WORDS}{body}")),
+            &std::env::temp_dir(),
+        );
         let (words, staged) = started(&scratch.0);
         let command = words[6..].join(" ");
         let expected = expected.map_err(|sentence| sentence.replace("<command>", &command));
@@ -280,7 +291,7 @@ fn role_of_a_census() {
         _ => {}
     }
     let starts = Starts::of(Path::new("/bin/sh"), &scratch.join("supervisor"));
-    let result = census(&starts);
+    let result = census(&starts, &std::env::temp_dir());
     let (hup, int, term) = (
         action(libc::SIGHUP),
         action(libc::SIGINT),

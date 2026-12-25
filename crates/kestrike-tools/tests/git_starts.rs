@@ -69,6 +69,8 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/mutants_diff/process.rs", "supervise"),
     ("src/tools/native_install/cleared.rs", "cleared"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
+    // `ran` starts a fence row's two strings with the tool's environment, unchanged.
+    ("src/tools/probe_fence.rs", "ran"),
     ("src/tools/reach_measure/hold.rs", "held"),
     ("src/tools/suite_with_selection/runner.rs", "entered"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
@@ -119,7 +121,7 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/measure_judge.rs", "launch"),
     ("src/tools/measure_trace/linux/evidence.rs", "head"),
     ("src/tools/measure_trace/linux/evidence.rs", "tree"),
-    ("src/tools/measure_trace/linux/trace.rs", "run"),
+    ("src/tools/measure_trace/linux/trace.rs", "traced"),
     ("src/verify_receipts/starts.rs", "run"),
 ];
 

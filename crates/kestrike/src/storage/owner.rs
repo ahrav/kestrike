@@ -144,6 +144,7 @@ pub(super) struct Pool {
     /// commit, so an attempt that ends before its commit leaves it set for
     /// the storage's life. The close service reads it without the gate.
     pub(super) warm_hold: AtomicBool,
+    pub(super) failed_writes: super::failed_writes::FailedWrites,
 }
 
 impl Pool {
@@ -220,6 +221,8 @@ pub struct Storage<P: Platform> {
     pub(super) read_ahead: u8,
     /// Table slots that volume's metadata commands may hold at once.
     pub(super) metadata_commands: u32,
+    /// `write_join` limits bytes per joined write command; 0 disables joining.
+    pub(super) write_join: u32,
     /// Resubmits of a failed metadata write before the volume records `MetadataFailed`.
     pub(super) metadata_retries: u32,
     /// The recovery helpers' bounds for that volume's load attempts.
@@ -991,6 +994,15 @@ impl Pool {
         unsafe { self.image.tables.watermarks(&self.control) }
     }
 
+    /// A hold preserves the clean reserve plus space for the largest record. When maintenance is configured, it also keeps placeable units at or above the low watermark; otherwise it keeps the largest record's units placeable.
+    pub(super) fn hold_floor(&self) -> super::extent::HoldFloor {
+        super::extent::HoldFloor {
+            free_units: self.image.reserve_units + self.image.largest_units,
+            placeable_units: (self.watermarks())
+                .map_or(self.image.largest_units, |marks| marks.low_units),
+        }
+    }
+
     /// The volume's pending removal mark.
     pub(super) fn pending_mark(&self) -> &PendingMark {
         // SAFETY: as for `try_lock`; the record holds only atomics.
@@ -1048,6 +1060,12 @@ impl Pool {
     #[inline(always)]
     pub(super) fn prefetch_record_read(&self, slot: usize) {
         hint_read(self.records().as_ptr().wrapping_add(slot).cast());
+    }
+
+    #[inline(always)]
+    pub(super) fn prefetch_columns_read(&self, slot: usize) {
+        hint_read(self.generations().as_ptr().wrapping_add(slot).cast());
+        hint_read(self.versions().as_ptr().wrapping_add(slot).cast());
     }
 
     /// Write hints for the record lines of the placement window

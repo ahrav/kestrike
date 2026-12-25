@@ -436,7 +436,7 @@ pub(super) fn line_value(
     }
 }
 
-/// The most seconds a recovery figure of `RECORD` states: 2^32. [`line_value`] refuses a figure above it, so the record states null there, and the checker of a record refuses one that states more (`judged`'s read of the two figures): the two read this one bound, so the checker refuses no figure that a run's record states.
+/// The most seconds a recovery figure of `RECORD` states: 2^32. [`line_value`] refuses a figure above it, so the record states null there, and the checker of a record refuses one that states more (`judged`'s read of the two figures): the two read this one bound, so the checker refuses no figure that a run's record states. The checker also refuses a figure that is no whole count of microseconds, and no figure of this module is one: [`restated`] states a decimal of at most [`PLACES`] places below [`TIED_FROM`], and [`line_value`] an integer up to this bound, each the double nearest to a whole count of microseconds, and that count over 10^6 rounds to the same double.
 pub(crate) const MOST_S: u64 = 1 << 32;
 
 /// The bound of [`restated`]: 2^33. From it on two decimals of six places can read as one double that lies exactly between them. On such a tie, where the two are the shortest decimals that read as that double, the one this check states and the one the record's writer states differ in their last digit where the lower of the two decimals ends in an even digit, and are one decimal where it ends in an odd one: of `8589934592.007812` and `8589934592.007813` the check's formatter states the second and the writer the first, and of `8589934592.023437` and `8589934592.023438` both state the second.

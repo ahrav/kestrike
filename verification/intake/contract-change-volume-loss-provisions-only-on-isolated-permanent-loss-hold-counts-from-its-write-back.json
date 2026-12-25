@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-volume-loss-provisions-only-on-isolated-permanent-loss-hold-counts-from-its-write-back",
+  "kind": "contract-change",
+  "changed": "The invariant of volume-loss-provisions-only-on-isolated-permanent-loss states from when a hold over a created replacement counts: from the commit of the shard record's write-back behind the receipt's hold (HOLD-BARRIER). It had the write-back follow the hold and said nothing of one that loses its version condition, which the three steps dropped. Such a write-back is made again over a fresh read, four times at most in one step (Reconciler::bar_hold), and one that finds the shard record at the hold's generation returns ReconcileError::HoldLost, since the flip committed first. The steps run in the zone-loop and fleet worlds; the shipped reconciler surveys only.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "volume-loss-provisions-only-on-isolated-permanent-loss",
+    "reason": "The invariant states the change in \"from whose commit the hold counts\" and in \"returns HoldLost with no provider call, the flip standing\". failover::reconcile_tests::every_hold_whose_write_back_loses_to_the_parked_flip_returns_hold_lost parks a flip at its shard commit and releases it at the write-back of latch, of replacement and of create_replacement, each over an unheld and over a held receipt. failover::reconcile_tests::a_latch_whose_shard_write_back_loses_its_condition_writes_it_back_again counts the second write-back, and failover::reconcile_tests::a_latch_whose_every_write_back_loses_its_condition_ends_at_its_bound_with_retry the four rounds."
+  }
+}

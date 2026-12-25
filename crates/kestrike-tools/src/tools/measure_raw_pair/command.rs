@@ -1,36 +1,69 @@
 //! `measure-raw-pair plan --workload FILE` prints the plan the raw cases run by, and
-//! `measure-raw-pair lines --workload FILE --volume FILE --wire FILE [--record FILE]` checks the two raw
-//! samples files against the tape and prints a `MEASURE` line for each of the kind's seven rows that has a
-//! value.
+//! `measure-raw-pair lines --workload FILE --volume FILE --wire FILE --reference FILE [--record FILE]
+//! --sustained-bits-per-s N --peak-bits-per-s N --share N/D --rule NAME` checks
+//! the two raw samples files against the tape and against the run's reference, and prints a `MEASURE` line
+//! for each of the kind's seven rows that has a value.
 //!
-//! `run` returns the exit status: 0 once the plan or the lines are written whole, 1 for an input refused or
-//! unread and for a record that is not created, 2 for a usage fault or a target other than 64-bit Linux on
-//! x86-64 or aarch64, 3 where the plan, the lines or the record are not written whole: standard output is not
-//! duplicated, or a write to it or to the record, or the record's sync, returns an error. A run that exits 1
+//! `run` first catches SIGXFSZ for the process, so a write that a soft file size limit stops returns an error
+//! in the place of ending the run by the signal. It returns the exit status: 0 once the plan or the lines are
+//! written whole, 1 for an input refused or unread and for a record that is not created, 2 for a usage fault,
+//! a target other than 64-bit Linux on x86-64 or aarch64 or a SIGXFSZ that cannot be caught, 3 where the
+//! plan, the lines or the record are not written whole: standard output is not
+//! duplicated, or a write to it or to the record, or the record's sync, returns an error. Standard error is
+//! best effort: a sentence that it does not take is passed over and changes no status. A run that exits 1
 //! or 2 leaves standard output empty and creates no record.
 //! A workload whose open part holds more rows than a part of a raw samples file may is a refused input, for
 //! every word: no raw case's file of it would be read.
+//! For `lines`, a samples file whose header lacks `install_patches` or `commit_patches`, states `null` for
+//! the first or states two digests that differ is a refused input as well, named with both members as it
+//! states them: no line is printed from a writer that linked another patch set than the one its build read.
+//! So is a pair whose two files state two patch sets: both name one commit, and one commit holds one patch
+//! set.
+//! A header's `commit_patches` is what the writer's build read: the digest of the patch directory of the
+//! checkout the writer was built in, which is the commit's only where that checkout held the commit's
+//! patches. So `lines` takes a reference, a file of one line that names a commit and the digest of that
+//! commit's patch set, taken from the commit's objects ahead of the samples, and refuses a pair that names
+//! another commit or states another patch set, also where the two files agree with each other: agreement of
+//! the two headers is no reference. A run that derives lines states the reference's commit and digest in one
+//! sentence on standard error and, with `--record`, in the record's last member.
+//!
+//! `lines` writes in this order: on standard error the derivation's sentences and the reference; the record;
+//! the lines on standard output; and last, on standard error, its observations, the arrival's form of the
+//! volume's open part and the slot time of the wire's rate parts. An observation so takes no room ahead of a
+//! line where both streams share one bounded file. Where the two are one regular file under an offset each,
+//! [`Behind::output`] writes the lines behind what standard error holds and [`Behind`] an observation behind
+//! what standard output holds, so that file holds the sentences ahead, the lines and the observations in
+//! turn. Both go by one comparison of the two streams, made once behind the run's reads and through the
+//! streams' own descriptors: where it could not be made, the lines are not written, at exit 3, since they
+//! could stand over a sentence. Where an offset of such a file is not read or not moved, the write is not
+//! made: a sentence or an observation is passed over, and lines that are not written are exit 3.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Write};
-use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use super::allowance::Given;
+use super::behind::Behind;
 use super::raw::{Opened, Which};
 use super::schedule::{self, Schedule};
-use super::{NAME, derive, plan, record};
-use crate::measure::input;
+use super::{NAME, arrival, derive, plan, record};
 use crate::measure::workload::Workload;
+use crate::measure::{input, sha256};
+use crate::stream::{block_file_size_signal, catch_file_size_signal};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
+/// The bytes of a reference file, which is read up to that many: a commit of 40 digits, one space, a patch
+/// set's digest of 64 digits and one line feed.
+const REFERENCE_BYTES: u64 = 106;
 /// What a raw case adds to the samples path it is given for the file's second name, which the file holds until
 /// the case's verdict has passed. [`samples`] refuses a path under it.
 pub(super) const PENDING: &str = ".pending";
 
 pub const USAGE: &str = "usage: measure-raw-pair plan --workload FILE
-       measure-raw-pair lines --workload FILE --volume FILE --wire FILE [--record FILE]
+       measure-raw-pair lines --workload FILE --volume FILE --wire FILE --reference FILE [--record FILE]
+                              --sustained-bits-per-s N --peak-bits-per-s N --share N/D --rule NAME
 plan prints the figures of the workload file that the raw cases of the cache crate's test build run by, one
 line each: object_bytes, metadata_bytes, population_objects, volume_gib, concurrency, steady_s, saturation_s
 and raw_flush, each name and its values separated by single spaces.
@@ -38,10 +71,14 @@ lines reads the raw samples file of the volume and of the wire, builds the tape 
 workload file, in memory and whole, about 30 bytes for each row of the tape, since the tape's digest is
 taken of all of it, and refuses a file unless: each of its lines is one value of the form, with its
 members in the form's order and no white space around it; its header names the workload's kind, its digest,
-one of its seeds and a commit of 40 lowercase hexadecimal digits; both headers name one seed and one commit;
-its facts follow the derivation and end with the SHA-256 of the plan that plan prints for the workload and
-the SHA-256 of the tape of the workload and the header's seed, so a file that a raw case ran by another
-plan or by another tape is refused; the workload asks for no flush and for no span of the volume above 95
+one of its seeds and a commit of 40 lowercase hexadecimal digits; both headers name one seed and one commit
+and state one patch set; its facts follow the derivation and end with the SHA-256 of the plan that plan
+prints for the workload and the SHA-256 of the tape of the workload and the header's seed, so a file that
+a raw case ran by another plan or by another tape is refused; ahead of those two its facts state
+install_patches, the SHA-256 on the Patches line of the build record of the native install that the
+file's writer linked, or null where that install gave none, and commit_patches, the SHA-256 of the patch
+directory of the checkout that writer was built in, each 64 lowercase hexadecimal digits, and the two are one
+digest; the workload asks for no flush and for no span of the volume above 95
 GiB, which the raw volume case refuses, and holds no object of more than 64 DATA datagrams or of more than
 255 commands at the volume's stated block and transfer, which the raw cases refuse as well, also where the
 header's facts are those the sizes give; the workload's concurrency objects of the longest class take, at
@@ -88,25 +125,86 @@ latency row prints no line where more than one in a thousand of the operations i
 of the transport, ended otherwise; a sentence on standard error names, for each side, the count that ended
 otherwise and the count read. A throughput line is the smaller of the volume's and the wire's
 body bytes a second at depth concurrency, with low and high the least and greatest of ten equal parts: the
-file whose part counts fewer bytes gives all three figures, and the volume's where both count the same. A
-rate and its ten parts are taken over a rate part's first saturation_s, the span in which the raw cases
-hold the part at its depth: a row that ends at or behind that span's end counts for no rate. The bound on a
+file whose part counts fewer bytes gives all three figures, and the volume's where both count the same.
+Each of the three prints as the smaller of that figure and the row's cap, whichever file's part is the
+slower: the cap is the wire's limit at the client class's sustained rate, which the paragraph on the four
+values below derives, and a sentence on standard error names a row with a figure above it, with the three
+figures and the cap. A
+rate and its ten parts are taken over a rate part's first saturation_s, the span in which the turns begin
+on which the raw cases
+start the part's rows: the volume's case holds the part at its depth there. On the wire the depth is a
+target and an upper bound that the pinger refills toward: a send that the transport refuses leaves that
+turn below it, for a fill and for a hit, and a part of hits starts toward the depth again on the first
+turn on which no receipt waits. A row that ends at or behind that span's end counts for no rate. The
+bound on a
 throughput line holds by record size for each raw rate part a throughput row reads, the volume's and the
 wire's at depth concurrency: where a record size of positive weight has no row that started inside that
 span, or more than one in a thousand of the rows of one record size that started inside it ended otherwise,
 the row prints no line, and a sentence on standard error names the part and, for each record size, the
 count that ended otherwise and the count that started there. A record size is a body size: the classes
-that hold one body size are one record size, whose rows and weights are taken together. Above a
+that hold one body size are one record size, whose rows and weights are taken together. A throughput row
+also prints no line where the lost exchanges of the wire's part hit or fill, its rate parts at depth
+concurrency, held more than 0.05 of the part's slot time: the slot time is the part's depth times its
+saturation_s, and each lost row holds the wire case's loss time of 1000000 microseconds from its start, cut
+at the span's end. A part at the bound gives its line, and the sentence on standard error names the slot
+time the lost exchanges held and the slot time allowed. The wire's parts hit-1 and fill-1 state their share
+in the record and withhold no line, at a concurrency of 1 as well. Above a
 saturation_s of 111 the 33554432 rows of a part, and not the raw cases' reserve of 300000 rows a second,
 bound the rate a part can hold: 33554432 rows divided by saturation_s. A row that is not ok counts for no
 line, and a sentence on standard error counts such rows for each file. A line has no value where a class
 the line counts on the volume has no counting row on the wire, where more than one in a thousand of its
 operations on a side ended otherwise, where the volume's counting rows of the line
 are too few for a value with both ranks of the interval, where a rate part at depth concurrency does not
-hold the bound by record size, or where a part at depth concurrency holds no
+hold the bound by record size, where the lost exchanges of the wire's part hit or fill held more of its
+slot time than the bound allows, or where a part at depth concurrency holds no
 counting row that ends inside its saturation_s: no line is printed for it, and one sentence on standard
 error names the cause. Exit 0 says that each line with a value is written whole, and not that seven lines
 are.
+Behind those sentences, the record and the lines on standard output, lines states on standard error the
+arrival's form of the volume's open part, one
+sentence that says what the figures are and one for each body size of the workload, the classes of one
+body size taken together. The part's rows are walked in the order they started, each against the greatest
+end of the rows before it: a read arrived beside a request in flight where it starts below that end, behind
+a gap shorter than 250 microseconds with none in flight where it starts fewer than 250 microseconds at or
+behind it, idle behind 250 microseconds or more with none in flight from there on, and first or with an
+unknown predecessor where no row stands before it. Every row is a request in the walk, a write and a row
+that did not end ok among them, and beside is read from requests and not from commands, so a large read
+counts as holding between two of its commands. None in flight says that no sampled request, a row of the
+part, was in flight, and the first sentence says so. The held read of a run that held one is no row and
+stands in
+no form: for such a file the first sentence says that each form is of the rows alone and that none says the
+volume was idle. The first sentence says the same of a page command of the case where the open part began
+behind a page reading that is unanswered or out-of-sequence: that command may have stood unanswered beside
+the part's rows. A volume's file whose failed page lines hold no state is read for its rows and no reading
+is read from it, also where its run's opening reading did not return: for such a file whose open part's
+open reading is a failed line the first sentence says that those lines were not read and that a page
+command may have stood unanswered beside the part's rows. For each form the sentence gives the count of the
+reads that
+ended ok and the nearest-rank median of their end less their start in microseconds, then the idle share of
+the successful reads whose form is known, a successful read being a read that ended ok, as a decimal of
+three places rounded down, ahead of the count of those reads, or the words that no form is known, the
+count of the reads that
+ended otherwise, and the lag of a start behind its intended time at its median, its 99th percentile and its
+greatest value over the reads of either outcome; the record's lag_us also takes the writes and can stand
+above that greatest value. A figure that no row gives reads none. The figures are an observation: they
+enter no line and no record, and nothing compares them with another file's. They are ranked in lists of 16
+bytes for each read of the part, which can hold up to twice their rows while they grow.
+Behind the arrival's form lines states, for each of the wire's four rate parts in the file's order, the slot
+time its rows occupied: one sentence that gives the sum, over the part's rows of either outcome, of the
+microseconds each row was in flight inside the part's first saturation_s, a row cut at that span's two ends,
+and the part's slot time there as its depth times the span's microseconds. On the wire the depth is a target
+and an upper bound, and the figure shows how far a part held it. It is an observation: it enters no line and
+no record, and no bound and no refusal reads it.
+The arrival's form and the slot time are the run's observations, and they stand last on standard error,
+behind the record and the lines: where both streams share one bounded file they take no room that a line
+needs. Where the two streams are one regular file under an offset each, the lines are written behind what
+standard error holds there and the observations behind what standard output holds there, so that file holds
+the sentences ahead of the lines, the lines and the observations in turn. The sentences ahead of the lines
+are those on a line with no value, on each file's rows and arm, and the reference. Where an offset of such
+a file is not read or not moved, the write is not made: a sentence or an observation is passed over, and
+lines that are not written are exit 3. Where the two streams are not compared, since the status of one is
+not read, a run that reaches the write of its lines does not write them, at exit 3, and the sentences and the
+observations are written where standard error's own offset stands.
 lines reads no verdict of a raw case: it judges the two files it is given, and a samples file holds no mark
 of whether its case passed. A raw case writes its samples file under the path it is given with the suffix
 .pending and gives the file that path as its last act, behind every check of its verdict, by a link that
@@ -120,6 +218,119 @@ that fails or is stopped while it settles the name can leave the file at the pat
 files of cases that exited 0, and no other.
 On the wire that case is the pinger; that the responder passed as well is read from the responder's own
 status, which no samples file shows.
+lines prints no line of record from a file whose writer linked a native install of another patch set than
+the one its build read: it refuses a file whose facts lack install_patches or commit_patches, state null for
+install_patches, the mark of an install that gave no patch set, or state two digests that differ, with
+exit 1, standard output empty and no record created, whichever of the two files it is, so no line is
+printed from the other file either. A member of another form than 64 lowercase hexadecimal digits is
+refused the same way, also where both members hold one text. The sentence on standard error names the file
+and both members as the file states them. It refuses a pair whose two files state two patch sets, with
+both paths and both digests: both files name one commit, and one commit holds one patch set. A raw case
+takes the two from constants of its executable's build, which read the install's build record and the
+patch directory of the checkout it ran in, and reads no file for them at its run. The tool links no install:
+it holds a file to what its header states.
+--reference FILE is required. FILE holds one line of 106 bytes and no other byte: a commit of 40 lowercase
+hexadecimal digits, one space, the SHA-256 of that commit's patch set, 64 lowercase hexadecimal digits, and a
+line feed. lines refuses, with exit 1, standard output empty and no record created, a reference that is
+absent, unread, longer or of another form, and a pair of samples files that names another commit than the
+reference's or states another patch set than its digest, also where the two files agree with each other:
+the sentence on standard error names both paths, the commit and the patch set they state, and the
+reference's commit and digest. A writer's commit_patches is the digest of the patches its checkout held, so
+two files of one checkout with an uncommitted patch agree with each other and not with the commit they
+name. The digest of a reference is taken from the commit's objects, ahead of the samples and never from the
+files of a build tree, by the rule the build and native-install patches share. On a host with a clone:
+git --no-replace-objects ls-tree COMMIT crates/spdk-sys/native/patches/ lists the commit's patches, each
+line as 100644 blob, an object's id and the path; git --no-replace-objects cat-file blob ID writes each
+object's bytes into a file of its name under NEW/crates/spdk-sys/native/patches, for a new directory NEW;
+bash scripts/tool.sh native-install patches NEW/crates/spdk-sys/native then prints the digest. An entry
+that is listed otherwise, a link or a directory among them, has no reference by this recipe, which reads
+no attribute, no replacement object and no file of a work tree. The tool
+checks no signature: a reference is as good as the party that wrote it, and the order that issues a run
+names the commit, the digest and the SHA-256 of the reference file ahead of the run. A run that derives
+lines states the reference in one sentence on standard error, behind the sentences of its files, and with
+--record in the record's last member, reference, an object of commit and patches.
+A volume's file names the arm of its run in its facts, between large_commands and the two patch sets, and
+lines reads the file by the arm it names. held_read_offset_bytes, the byte at the end of the workload's
+span, is a run of the raw volume case under KESTRIKE_RAW_HELD_READ=1, which held one read of one block
+there in flight through its open part: behind the open part its file holds one line of the held reads by
+outcome, one or more, which are no rows and count for no line. reads_only, as true and behind the held
+read's member where both stand, is a run under KESTRIKE_RAW_READS_ONLY=1, which wrote nothing: its file
+holds the parts open, read-1 and read alone and in its open part the open section's rows of a key of the
+population alone, so fill-latency-p99 and fill-throughput print no line for it. The record names the arm:
+it holds the header as written and, in the open part of a run that held a read, the held reads by outcome
+under held_read. No line carries a mark of the arm, so for such a file the first sentence on standard error
+names it. A file that states neither is the default run's.
+A volume's file holds the raw volume case's two readings of the volume's statistics page at every part, the
+open reading's lines ahead of the part's opening line and the close reading's behind its closing line, or a
+page line at none, as a file written ahead of those readings does: lines refuses a file that holds a page
+line at some parts alone. A reading that returned a page is three lines: its counters, reads and writes
+apart, with the case's clock at the request and at the return and the driver's sequence number of the
+reading, and the bins of each of the page's two histograms, 64 at the most. A reading that gave no page is
+one line with its state, one word of unanswered, out-of-sequence, unasked, lost and failed, and its reason
+in words. Behind a reading that did not return or came out of sequence the case
+asks no further page, and
+one line ahead of each later part's open reading states its look at whether the unanswered page command had
+ended. lines holds these lines to their form, their stamps to the case's order, by which a reading that
+returned a page stands outside every part's span and returned less than a second behind its request, the
+case's bound of a reading, and the first stamp behind an unanswered reading, its part's begin behind an open
+reading or the next part's look behind a close reading, stands at least a second behind the stamp ahead of
+that reading, since the case writes that state only that long behind the reading's request, so that an
+unanswered close reading's part ends a second or more below the last microsecond a stamp holds; each stamp
+is held as its line is read, so a stamp out of its order is refused at the line that holds it; and the
+readings and the looks to the case's latch,
+which it tells by the state and by no word of a reason: behind a reading that is unanswered or
+out-of-sequence each reading is unasked and each later part holds its look, no look reads not ended behind
+one that read ended, and no reading is lost: the case ends its run at a reading that finds the device lost
+and writes no line of that part, so lines refuses a file that holds that state and prints no line from
+it. It
+compares two readings in the sequence number alone: the driver numbers each reading it publishes upward, a
+failed one among them, so lines refuses a returned page whose number does not rise above that of the
+returned page before it in the file by more than the count of the failed readings between the two. A
+reading that gave no page holds no number of its own, and the file's first returned page is held to no
+count. A file whose failed lines hold
+no state, as the case wrote them ahead of that
+member, is taken for its rows: lines holds its page lines to their form and reads no reading and no look
+from it, and a file that holds failed lines of both forms is refused. No line of such a file names the
+reading behind which the case asked no further page, so lines holds its looks to what needs no state: it
+refuses a look behind a close reading that returned a page and, from the file's first look on, a later part
+with no look, a look that reads not ended behind one that read ended and a reading that returned a page.
+The wire's file holds no page line.
+Each line of a rate part of the wire's file, its opening line and its closing line, holds one member more
+behind its stamp: counters, an object of client and owner, the allowance counters of the pinger's port and of
+the responder's as the raw wire case read them ahead of the part's begin and behind its end, outside the
+part's clocks. Each port's member is its five counts in the port's order, bw_in_allowance_exceeded,
+bw_out_allowance_exceeded, pps_allowance_exceeded, conntrack_allowance_exceeded and
+linklocal_allowance_exceeded, or null. The client's member is null where its port's read gave none. The
+owner's member on an opening line is null where the responder answered that its read gave none: an opening
+ask with no answer within the pinger's wait of a second ends the run ahead of the part, so no line of the
+part stands. The owner's member on a closing line is null where the read gave none or no answer of the
+responder was taken within that wait. lines refuses a wire's file whose rate part lacks the member on
+either line, or
+holds it there in another form, with exit 1. A wire's file that a raw wire case wrote ahead of the member
+is refused so, as a file whose rate part lacks it. The open part's lines
+and the volume's hold no such member, and a file that holds one there is refused as well.
+--sustained-bits-per-s N, --peak-bits-per-s N, --share N/D and --rule NAME are the four values an order
+passes for the kind's value rules, each required: the client class's sustained rate and its peak rate in
+bits a second, each a whole number of 1 or more, the peak rate no lower than the sustained rate; the share
+by which a part's tenths may differ, as two
+whole numbers with D of 1 or more; and the rule's name, a text of one byte or more that does not begin with
+two hyphens, which the record
+states and the tool does not read. A number is at most 18446744073709551615 and is written in digits alone,
+with no sign and no leading zero,
+so the record states it as it was given. An order takes the four from the revision of the kind's value
+rules that it names by its SHA-256; that file is no input of lines, and the tool holds no literal of a
+value or of a term derived from one. A call that lacks one of the four, gives one in another form or gives
+a peak rate under the sustained rate is a
+usage fault. From the two rates and the workload's sizes and weights lines computes, for hits and for
+fills, the cap, the peak's term and the threshold, in body bytes a second. One exchange of each class, each
+class at its weight, carries the mix's body bytes; on the wire a hit costs, toward the client, its body and
+metadata bytes and 234 bytes for each of its DATA datagrams, 192 of the datagram's header and 42 of the
+Ethernet, IPv4 and UDP headers, with no frame check, preamble or gap, and a fill costs, toward the owner,
+the same and 234 bytes more for its request. A DATA datagram carries at most 8192 bytes of an object, so an
+object takes its body and metadata bytes over 8192, rounded up, DATA datagrams, counted for each class
+ahead of its weight. A rate of N bits a second carries N times the mix's body bytes
+over 8 times its bytes on the wire: at the sustained rate that quotient is the cap, at the peak rate the
+peak's term, and half the peak's term is the threshold.
 --record FILE creates FILE, which holds no entry, with the mode 0644 at most, so that no group and no other
 account is given write on it whatever the umask, and with one JSON object: both headers and, for each part and
 each operation of the part, the counts by outcome, the median, p90 and p99 in microseconds and the rate of
@@ -127,9 +338,54 @@ a rate part, with null for a quantile or a rate that no counting row gives; for 
 hits the large object's counts, median and p99; and for each operation of either file's open part the
 counts, the median, p90 and p99 of each class, of the device and of the transport: the wire's medians there
 are the ones the latency lines add; and for either file's open part, under lag_us, the largest start of a
-row behind its intended send in microseconds, the device's and the transport's apart. The record holds no
-line's low and high, and none of the counts by record size that the bound on a throughput line reads: a
-line that the bound withholds is named with them on standard error alone. FILE is synced ahead of the
+row behind its intended send in microseconds, the device's and the transport's apart; and for each rate
+part of the wire, under lost_share, the share of its slot time that its lost exchanges held, a number of
+three decimals rounded up; and for each part of the volume, under page_open and page_close, its two
+readings of the statistics page as the file's page lines state them, the stamps, the sequence number, the
+counters and the bins of one that returned a page and failed with the reason in words of one that gave
+none, which a file that holds no page line states of every reading, and under page_look the case's look
+where the part holds one. For a volume's file whose failed page lines hold no state the record states
+each reading as failed under one reason of the tool's and no look, and names the file under page_lines, as
+stateless, between the volume's header and its parts.
+The record holds the page's readings as the case took them: no difference of two, no
+queue length and no age of a page. For each rate part of the wire the record holds the readings the
+regime's rule reads, the
+parts hit-1 and fill-1 as hit and fill: under counters the two snapshots as the file holds them, begin and
+end, and under differences each count's rise between them, null for a count where either snapshot holds
+none of the port or the count stands lower at the end than at the begin, so the rise of a count that is
+missing or was
+reset is written as missing and never as zero; under tenths_bytes_per_s the ten tenth rates of the part's
+first saturation_s in the window's order, or null where no counting row ends there; under cap_bytes_per_s
+the cap of the part's direction; under regime the part's word, baseline or peak, or null; and under reasons,
+in words, each reason for which the part names none. The rate of a part stands in the record as its rows
+give it, with no cap. Under allowance the record states the four values as given, the name under rule, the
+two rates under sustained_bits_per_s and peak_bits_per_s and the share under share as its two numbers, and
+under hit and under fill the cap as cap_bytes_per_s, the peak's term as peak_bytes_per_s, which is the body
+bytes a second that the peak rate carries and not that rate over 8, and the threshold as
+threshold_bytes_per_s, each
+rounded down to a whole byte a second: figures to read, which no test of the regime takes.
+The regime's word of hit and of fill is named from the part's own readings and never from its rate against
+the cap. D is the rise of the client port's bandwidth counter of the part's direction between its two
+snapshots, bw_in_allowance_exceeded for hit and bw_out_allowance_exceeded for fill, and R is the part's
+rate. The part names no regime where the peak rate is at or under twice the sustained rate, since the
+threshold then does not stand above the cap and the rule tells no regime apart, where it has no rate, where
+either reading of that counter is missing or
+the later stands lower than the earlier, where D is 0, where the greatest and the least tenth differ by
+more than the share of R, or where the least tenth stands under the threshold and the greatest at or above
+it. Otherwise it names baseline where the greatest tenth stands under the threshold and peak where the
+least stands at or above it. The tenths t and the rate R are the derivation's whole bytes a second, each
+rounded down. Of the threshold and of the share no term is rounded ahead of a test: a tenth t stands at or
+above the threshold
+where 16 times the mix's bytes on the wire times t is at least the peak rate times the mix's body bytes,
+and the tenths differ by more than the share N/D where D times their difference is more than N times R, so
+tenths that differ by the share itself take a word. hit-1 and fill-1 are controls and take no word: with
+one exchange in flight a control's depth, and not the allowance, can hold its rate, and its record says so
+and says in words where its rate stands above the cap, which refutes nothing. The cap judges a throughput
+line whatever the word or its absence. The record holds no line's low and high as such: the least and the
+greatest of a wire part's ten tenths are the low and the high of a line that the wire's part gives, ahead
+of the cap. It holds none of the counts by record size that the bound on a throughput line reads: a
+line that a bound withholds is named with its counts or its slot times on standard error alone. FILE is
+synced ahead of the
 lines.
 A workload file is read up to 1 MiB, and one whose open part, requests_per_second times steady_s, holds more
 than 33554432 rows is refused: a part of a raw samples file holds no more. A workload whose tape holds more
@@ -137,10 +393,13 @@ than 33554432 rows in a section is refused as well: requests_per_second times th
 restart_span_s in its open section, or population_objects in each of its two others. The tool holds the
 tape's text whole where it builds the tape again, and at that count the text of the rows is under 3 GB:
 33554432 rows of at most 28, 34 and 27 bytes in the load, the open and the saturation section, in a buffer
-that grows by doubling. Exit 0 once the output is written
+that grows by doubling. The tool first catches SIGXFSZ, so a write that a soft file size limit stops returns
+its error and no signal ends the run: standard error is best effort, and a sentence that it does not take is
+passed over and changes no exit. Exit 0 once the output is written
 whole. Exit 1 for an input refused or unread and for a record that is not created, a path that holds an
 entry among the causes, with standard output empty and no record created. Exit 2 for a usage fault or a
-target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments. Exit 3 where the duplication of
+target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments, and where SIGXFSZ cannot be
+caught, with one sentence on standard error and ahead of every read. Exit 3 where the duplication of
 standard output, a write of the plan, of the lines or of the record, or the record's sync returns an error:
 the record is written ahead of the lines, so FILE can then stand, whole or in part, and a second run takes
 another path.";
@@ -151,8 +410,43 @@ pub enum Word {
     Lines {
         volume: PathBuf,
         wire: PathBuf,
+        reference: PathBuf,
+        given: Given,
         record: Option<PathBuf>,
     },
+}
+
+/// What the order of a run states of the build its two writers were to come from: a commit and the digest
+/// of that commit's patch set, taken from the commit's objects by the rule the binding crate's build and
+/// the word `native-install patches` share. The tool checks no signature of it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reference {
+    commit: String,
+    patches: String,
+}
+
+impl Reference {
+    /// Reads the bytes of a reference file: one line of a commit of 40 lowercase hexadecimal digits, one
+    /// space, a patch set's digest of 64 lowercase hexadecimal digits and a line feed, and no other byte.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the form for any other content.
+    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        let form = "holds no reference: one line of a commit of 40 lowercase hexadecimal digits, one space \
+                    and a patch set's digest of 64 lowercase hexadecimal digits";
+        let line = std::str::from_utf8(bytes).ok();
+        let line = line.and_then(|text| text.strip_suffix('\n')).ok_or(form)?;
+        let (commit, patches) = line.split_once(' ').ok_or(form)?;
+        let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+        if commit.len() != 40 || !commit.bytes().all(digit) || !sha256::is_hex(patches) {
+            return Err(form.to_owned());
+        }
+        Ok(Self {
+            commit: commit.to_owned(),
+            patches: patches.to_owned(),
+        })
+    }
 }
 
 /// The workload `bytes` hold, where a raw case's file of it would be read: the workload reader takes the bytes,
@@ -169,6 +463,63 @@ fn admitted(bytes: &[u8]) -> Result<Workload, String> {
     Ok(workload)
 }
 
+/// The whole number `text` writes in digits alone, with no sign and no leading zero: the one text its number
+/// writes again.
+fn written(text: &str) -> Option<u64> {
+    let number: u64 = text.parse().ok()?;
+    (number.to_string() == text).then_some(number)
+}
+
+/// The four values an order passes `lines` for the kind's value rules, from the values of their flags.
+///
+/// # Errors
+///
+/// A flag that is missing, a rate that is no whole number of 1 or more, a peak rate under the sustained rate,
+/// a share that is not two whole numbers around one `/` with the second of 1 or more, a number in another
+/// form than its digits or above `u64::MAX`, and a name of no byte or of bytes that are no UTF-8 text, each
+/// as its sentence. A value that begins with two hyphens reaches no sentence of these: the flags' reader
+/// refuses it ahead of this function, as a flag that takes a value, and so a rule's name begins with none.
+fn given([sustained, peak, share, rule]: [Option<&OsString>; 4]) -> Result<Given, String> {
+    fn text<'a>(value: Option<&'a OsString>, flag: &str) -> Result<&'a str, String> {
+        let value = value.ok_or(format!("{flag} is missing"))?;
+        value
+            .to_str()
+            .ok_or(format!("{flag} takes a text of UTF-8 bytes"))
+    }
+    let rate = |value: Option<&OsString>, flag: &str| {
+        let bits = written(text(value, flag)?).filter(|bits| *bits > 0);
+        bits.ok_or(format!(
+            "{flag} takes a whole number of 1 or more, in digits alone"
+        ))
+    };
+    let (sustained_bits, peak_bits) = (
+        rate(sustained, "--sustained-bits-per-s")?,
+        rate(peak, "--peak-bits-per-s")?,
+    );
+    // A swapped pair is refused here, ahead of a cap computed from the wrong rate; an equal pair is taken.
+    if peak_bits < sustained_bits {
+        return Err(format!(
+            "--peak-bits-per-s takes a rate no lower than the sustained rate, and {peak_bits} stands under \
+             {sustained_bits}"
+        ));
+    }
+    let parts = text(share, "--share")?.split_once('/');
+    let parts = parts.and_then(|(share, of)| written(share).zip(written(of)));
+    let share = parts.filter(|(_, of)| *of > 0).ok_or(
+        "--share takes two whole numbers around one /, in digits alone, the second of 1 or more",
+    )?;
+    let rule = text(rule, "--rule")?;
+    if rule.is_empty() {
+        return Err("--rule takes a name of one byte or more".to_owned());
+    }
+    Ok(Given {
+        sustained_bits,
+        peak_bits,
+        share,
+        rule: rule.to_owned(),
+    })
+}
+
 pub fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
     let path = |value: Option<&OsString>, flag: &str| {
         value.map(PathBuf::from).ok_or(format!("{flag} is missing"))
@@ -179,26 +530,53 @@ pub fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
             Ok((Word::Plan, path(workload, "--workload")?))
         }
         Some((word, rest)) if word == "lines" => {
-            let names = ["--workload", "--volume", "--wire", "--record"];
-            let [workload, volume, wire, record] = input::flags(rest, names)?;
+            let names = [
+                "--workload",
+                "--volume",
+                "--wire",
+                "--reference",
+                "--record",
+                "--sustained-bits-per-s",
+                "--peak-bits-per-s",
+                "--share",
+                "--rule",
+            ];
+            let [
+                workload,
+                volume,
+                wire,
+                reference,
+                record,
+                sustained,
+                peak,
+                share,
+                rule,
+            ] = input::flags(rest, names)?;
+            let (volume, wire) = (path(volume, "--volume")?, path(wire, "--wire")?);
+            let reference = path(reference, "--reference")?;
+            let workload = path(workload, "--workload")?;
             let word = Word::Lines {
-                volume: path(volume, "--volume")?,
-                wire: path(wire, "--wire")?,
+                volume,
+                wire,
+                reference,
+                given: given([sustained, peak, share, rule])?,
                 record: record.map(PathBuf::from),
             };
-            Ok((word, path(workload, "--workload")?))
+            Ok((word, workload))
         }
         Some((word, _)) => Err(format!("unknown word {word:?}")),
         None => Err("the word is missing".to_owned()),
     }
 }
 
-/// What `lines` writes: the lines' text, the sentences for standard error and, where the run asks for it, the
-/// record's text.
+/// What `lines` writes: the lines' text, the sentences for standard error ahead of the record and the lines,
+/// `notes`, which end with the reference, the observations for standard error behind the lines, `observed`,
+/// and, where the run asks for it, the record's text.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Output {
     pub lines: String,
     pub notes: Vec<String>,
+    pub observed: Vec<String>,
     pub record: Option<String>,
 }
 
@@ -224,16 +602,22 @@ fn samples(path: &Path) -> io::Result<File> {
     }
 }
 
-/// Reads the volume's and the wire's samples files against `workload` and derives the output, with the record
-/// where `record` asks for it.
+/// Reads the volume's and the wire's samples files against `workload` and against `reference`, and derives
+/// the output under the four values `given`, with the record where `record` asks for it. The output's notes
+/// are the derivation's sentences and, last, the reference, which the record's last member states as well.
+/// Its observations are the arrival's form of the volume's open part and, behind it, the slot time that the
+/// rows of each of the wire's rate parts occupied, which stand in no line and no record.
 ///
 /// # Errors
 ///
-/// A file that is unread or refused, with its path, and two headers of two seeds or of two commits.
+/// A file that is unread or refused, with its path, two headers of two seeds, of two commits or of two
+/// patch sets, and a pair that names another commit than the reference's or states another patch set.
 pub fn judged(
     workload: &Workload,
     volume: &Path,
     wire: &Path,
+    reference: &Reference,
+    given: &Given,
     record: bool,
 ) -> Result<Output, String> {
     let opened = |which: Which, path: &Path| {
@@ -255,6 +639,24 @@ pub fn judged(
             "{volume:?} names the commit {built} and {wire:?} the commit {other}"
         ));
     }
+    // Both files name one commit, and a checkout of one commit holds one patch directory: two patch sets
+    // under one commit show two checkouts, of which one at the least held other patches than the commit's.
+    if device.patches() != transport.patches() {
+        let (built, other) = (device.patches(), transport.patches());
+        return Err(format!(
+            "{volume:?} states the patch set {built} and {wire:?} the patch set {other}"
+        ));
+    }
+    // The two files agree with each other, which shows one checkout and no commit: a file states the
+    // patches its writer's checkout held. The reference states the commit's own.
+    let Reference { commit, patches } = reference;
+    if device.commit() != commit || device.patches() != patches {
+        let (built, stated) = (device.commit(), device.patches());
+        return Err(format!(
+            "{volume:?} and {wire:?} name the commit {built} and state the patch set {stated}, and the \
+             reference names the commit {commit} with the patch set {patches}"
+        ));
+    }
     let schedule = Schedule::of(workload, seed);
     let schedule = schedule.map_err(|unbuilt| format!("the tape of the seed {seed}: {unbuilt}"))?;
     let device = device.read(&schedule);
@@ -264,38 +666,58 @@ pub fn judged(
     // Both files are read: the schedule's rows are dropped ahead of the lists the derivation and the record
     // build.
     drop(schedule);
-    let verdict = derive::derive(workload, &device, &transport);
+    let verdict = derive::derive(workload, &device, &transport, given);
+    let mut notes = verdict.notes().to_vec();
+    notes.push(format!(
+        "reference: the commit {commit} with the patch set {patches}"
+    ));
+    let mut observed = arrival::notes(
+        workload.object_bytes(),
+        device.open(),
+        device.held_read().is_some(),
+        device.open_unread(),
+    );
+    observed.extend(derive::occupancy(workload, &transport));
     Ok(Output {
         lines: verdict.text(),
-        notes: verdict.notes().to_vec(),
-        record: record.then(|| record::text(workload, &device, &transport)),
+        notes,
+        observed,
+        record: record
+            .then(|| record::text(workload, &device, &transport, given, (commit, patches))),
     })
 }
 
-/// What a run writes: the text for standard output, the sentences for standard error and, for `lines` with
-/// `--record`, the record's path and text.
-pub type Written = (String, Vec<String>, Option<(PathBuf, String)>);
+/// What a run writes: the text for standard output, the sentences for standard error, those ahead of the
+/// record and the text and those behind them, and, for `lines` with `--record`, the record's path and text.
+pub type Written = (String, [Vec<String>; 2], Option<(PathBuf, String)>);
 
 /// Reads the arguments and the inputs for the target `os` and `arch` and derives what the run writes.
 ///
 /// # Errors
 ///
 /// The exit status with its sentence: 2 for a usage fault or another target, 1 for an input unread or refused,
-/// a workload whose open part holds more rows than a part may among them.
+/// a workload whose open part holds more rows than a part may and a reference of another form among them.
 pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, String)> {
     let (word, path) = input::admit(os, arch, args, arguments).map_err(|reason| (2, reason))?;
     let workload = input::file(&path, FILE_MAX_BYTES).and_then(|bytes| admitted(&bytes));
     let workload = workload.map_err(|reason| (1, format!("{path:?}: {reason}")))?;
     match word {
-        Word::Plan => Ok((plan::text(&workload), Vec::new(), None)),
+        Word::Plan => Ok((plan::text(&workload), [Vec::new(), Vec::new()], None)),
         Word::Lines {
             volume,
             wire,
+            reference,
+            given,
             record,
         } => {
+            let stated = input::file(&reference, REFERENCE_BYTES);
+            let stated = stated.and_then(|bytes| Reference::read(&bytes));
+            let stated = stated.map_err(|reason| (1, format!("{reference:?}: {reason}")))?;
             let asked = record.is_some();
-            let output = judged(&workload, &volume, &wire, asked).map_err(|reason| (1, reason))?;
-            Ok((output.lines, output.notes, record.zip(output.record)))
+            let output = judged(&workload, &volume, &wire, &stated, &given, asked);
+            let output = output.map_err(|reason| (1, reason))?;
+            let sentences = [output.notes, output.observed];
+            Ok((output.lines, sentences, record.zip(output.record)))
         }
     }
 }
@@ -336,35 +758,55 @@ fn stored(path: &Path, mut file: File, text: &str) -> Result<(), (u8, String)> {
     })
 }
 
+/// `run` first catches SIGXFSZ for the process, so a write that a soft file size limit stops returns an
+/// error in the place of ending the run by the signal: a sentence that standard error does not take is
+/// passed over, and a record or lines not written whole are exit 3. The handler stays installed for the
+/// process behind the return, a usage fault among the returns. Descriptors 1 and 2 keep naming the same
+/// open files from the call to its return, since the command compares its two standard streams once: a
+/// caller that gives a stream another file meanwhile starts the tool in a child.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
-    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    let out = |text: &str| {
-        let out = io::stdout().as_fd().try_clone_to_owned()?;
-        File::from(out).write_all(text.as_bytes())
-    };
-    ran(decided(os, arch, args), out, &mut io::stderr())
+    entered(args, catch_file_size_signal)
 }
 
-/// Writes what a run decided and returns its exit status: the sentences go to `err`, then the record is
-/// created where the run names one, and the text goes through `out` last. A record that is not created ends
-/// the run at status 1, and one that is not written whole or not synced at status 3, each ahead of `out`, so
-/// standard output stays empty.
+/// `entered` is [`run`] with `catch` as the step that installs the SIGXFSZ handler. Where `catch` fails,
+/// `entered` blocks SIGXFSZ in the calling thread, writes one sentence on standard error and returns 2,
+/// ahead of every read and of every other write. With the signal blocked, that sentence's write returns
+/// its error where standard error is a file at its soft file size limit, and the run still returns 2.
+/// Where the block fails as well, `entered` writes nothing and returns 2: a write under the action SIGXFSZ
+/// had at the tool's start could end the run by the signal, and standard error is best effort.
+/// A run that goes on writes its text through [`Behind::output`] and its sentences through [`Behind`], so
+/// one regular file that a caller opened once for each stream holds the sentences ahead of the text, the
+/// text and the observations in turn. The two streams are compared once, behind the run's reads and ahead
+/// of its first write, through their own descriptors, so the comparison and the text's write take no
+/// descriptor of such a file.
+pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
+    let mut err = io::stderr();
+    if let Err(error) = catch() {
+        if block_file_size_signal().is_ok() {
+            let _ = writeln!(err, "{NAME}: SIGXFSZ cannot be caught: {error}");
+        }
+        return 2;
+    }
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let decided = decided(os, arch, args);
+    let mut err = Behind::new(err);
+    let out = err.output();
+    ran(decided, out, &mut err)
+}
+
+/// Writes what a run decided and returns its exit status: the sentences ahead go to `err`, then the record
+/// is created where the run names one, then the text goes through `out`, and the sentences behind, a run's
+/// observations, go to `err` last, so none of them takes room ahead of the text where both streams share one
+/// bounded file. A record that is not created ends the run at status 1, and one that is not written whole
+/// or not synced at status 3, each ahead of `out`, so standard output stays empty; the observations then
+/// stand behind that failure's sentence, as they stand behind the sentence of a text not written whole.
 fn ran(
     decided: Result<Written, (u8, String)>,
     out: impl FnOnce(&str) -> io::Result<()>,
     err: &mut impl Write,
 ) -> u8 {
-    let written = decided.and_then(|(text, notes, record)| {
-        for note in &notes {
-            let _ = writeln!(err, "{NAME}: {note}");
-        }
-        match &record {
-            Some((path, record)) => recorded(path, record).map(|()| text),
-            None => Ok(text),
-        }
-    });
-    let text = match written {
-        Ok(text) => text,
+    let (text, [notes, observed], record) = match decided {
+        Ok(written) => written,
         Err((status, reason)) => {
             let _ = writeln!(err, "{NAME}: {reason}");
             if status == 2 {
@@ -373,13 +815,25 @@ fn ran(
             return status;
         }
     };
-    match out(&text) {
-        Ok(()) => 0,
-        Err(error) => {
-            let _ = writeln!(err, "{NAME}: the output is not written whole: {error}");
-            3
-        }
+    for note in &notes {
+        let _ = writeln!(err, "{NAME}: {note}");
     }
+    let recorded = match &record {
+        Some((path, record)) => recorded(path, record),
+        None => Ok(()),
+    };
+    let unwritten = |error| (3, format!("the output is not written whole: {error}"));
+    let status = match recorded.and_then(|()| out(&text).map_err(unwritten)) {
+        Ok(()) => 0,
+        Err((status, reason)) => {
+            let _ = writeln!(err, "{NAME}: {reason}");
+            status
+        }
+    };
+    for note in &observed {
+        let _ = writeln!(err, "{NAME}: {note}");
+    }
+    status
 }
 
 #[cfg(test)]

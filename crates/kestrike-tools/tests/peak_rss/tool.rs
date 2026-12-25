@@ -1,7 +1,7 @@
 //! The tests invoke `peak-rss` by the built binary's path, as the workspace runner does. They read
 //! `rust-lane.sh` and `tool.sh` as text to check the lane's patterns and the launcher's binary path.
 
-use super::{LIMIT, Scratch, bounded};
+use super::{LIMIT, bounded, scratch};
 use crate::weaken_orderings::{BINARY, top};
 use std::{
     fs::{self, File},
@@ -12,7 +12,8 @@ use std::{
 };
 
 const USAGE: &[u8] =
-    b"usage: peak-rss run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY\n";
+    b"usage: peak-rss run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | \
+                       own RECORD NAME BOUND_MIB TREE_BOUND_MIB | holds DIRECTORY\n";
 
 fn script(name: &str) -> String {
     fs::read_to_string(top().join("scripts").join(name)).expect("the script reads")
@@ -59,25 +60,37 @@ fn each_pattern_the_lane_passes_is_one_the_check_compiles() {
         .split(' ')
         .map(|quoted| quoted.trim_matches('\''))
         .collect();
-    assert_eq!(patterns.len(), 4, "{listed}");
+    assert_eq!(patterns.len(), 5, "{listed}");
     let compiler = "peak-rss check \"$EVIDENCE/$name-peak.txt\" cargo \"$COMPILER_PEAK_MIB\"";
     assert!(lane.contains(compiler), "{compiler}");
     patterns.push("cargo");
-    let scratch = Scratch::new("peak-tool");
+    let scratch = scratch("peak-tool");
     let record = scratch.0.join("peak-rss.txt");
     let names = [
         "kestrike-0a1b",
         "net_unit-6a7b",
         "failover_unit-8c9d",
         "storage_unit-0e1f",
+        "cell_unit-2a3b",
         "cargo",
     ];
+    let own = "peak-rss own \"$EVIDENCE/peak-rss.txt\" \"$process\" \"$LIBRARY_PEAK_MIB\" \\";
+    assert!(lane.contains(own), "{own}");
     for (pattern, name) in patterns.iter().zip(names) {
-        fs::write(&record, format!("{name}\texit 0\t1024\n")).unwrap();
         let path = record.to_str().unwrap();
-        let out = bounded(started(&top(), &["check", path, pattern, "1"]), LIMIT);
+        let (row, words, tree) = if *pattern == "cargo" {
+            ("\n", vec!["check", path, pattern, "1"], "")
+        } else {
+            (
+                "\t512\n",
+                vec!["own", path, pattern, "1", "1"],
+                ", and the largest process of its tree at 1 MiB resident, within that tree's bound of 1 MiB",
+            )
+        };
+        fs::write(&record, format!("{name}\texit 0\t1024{row}")).unwrap();
+        let out = bounded(started(&top(), &words), LIMIT);
         let line = format!(
-            "the library's test process {name} (exit 0) peaked at 1 MiB resident, within its bound of 1 MiB\n"
+            "the library's test process {name} (exit 0) peaked at 1 MiB resident, within its bound of 1 MiB{tree}\n"
         );
         assert_eq!(
             ended(&out),
@@ -92,7 +105,7 @@ fn each_pattern_the_lane_passes_is_one_the_check_compiles() {
 
 #[test]
 fn each_command_ends_alike_under_a_top_that_does_not_exist() {
-    let scratch = Scratch::new("peak-tool");
+    let scratch = scratch("peak-tool");
     let base = scratch.0.canonicalize().unwrap();
     fs::write(base.join("peak-rss.txt"), "cargo\texit 0\t1024\n").unwrap();
     let missing = base.join("no-such-top");
@@ -134,8 +147,14 @@ fn each_command_ends_alike_under_a_top_that_does_not_exist() {
 }
 
 #[test]
-fn a_word_list_outside_the_three_commands_is_the_usage_line_and_exit_2() {
-    for words in [&[][..], &["-h"], &["holds", "a", "b"]] {
+fn a_word_list_outside_the_four_commands_is_the_usage_line_and_exit_2() {
+    for words in [
+        &[][..],
+        &["-h"],
+        &["holds", "a", "b"],
+        &["own", "r", "n", "1"],
+        &["own", "r", "n", "1", "2", "3"],
+    ] {
         let out = bounded(started(&top(), words), LIMIT);
         assert_eq!(ended(&out), (Some(2), &b""[..], USAGE), "{words:?}");
     }
@@ -146,7 +165,7 @@ fn a_word_list_outside_the_three_commands_is_the_usage_line_and_exit_2() {
 /// process; the control's limit leaves room for the line, which `check` then appends with exit 0.
 #[test]
 fn check_past_the_file_size_limit_of_its_output_exits_120_and_leaves_the_file_as_it_was() {
-    let scratch = Scratch::new("peak-tool");
+    let scratch = scratch("peak-tool");
     let record = scratch.0.join("peak-rss.txt");
     fs::write(&record, "cargo\texit 0\t1024\n").unwrap();
     let length = 4096;

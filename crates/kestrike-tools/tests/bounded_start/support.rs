@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -16,39 +16,30 @@ use std::time::{Duration, Instant};
 use kestrike_tools::bounded_start::{Bounds, Ended, start};
 use kestrike_tools::json::Integer;
 use kestrike_tools::process::Interrupt;
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::paths::tests::Scratch;
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 use crate::restart::{Start, started_again};
 
 /// The longest wait of a case for a process it watches.
 pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 
-/// `Scratch` removes its directory on drop.
-pub(super) struct Scratch(PathBuf);
+/// `Stage` holds one case's scratch directory.
+pub(super) struct Stage(Scratch);
 
-impl Scratch {
-    /// `new` makes a directory of mode 0700 under the scratch root and keeps the path that the
-    /// kernel gives for an open descriptor of it, so a link in the root's path stands resolved.
+impl Stage {
+    /// `new` creates the directory under the scratch root.
     pub(super) fn new() -> Self {
-        let made = make_temp_dir("bounded-start-", crate::scratch_support::scratch_root())
-            .expect("the scratch directory is made");
-        let opened = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(&made)
-            .expect("the scratch directory opens");
-        let place = fs::read_link(format!("/proc/self/fd/{}", opened.as_raw_fd()))
-            .expect("the kernel names the scratch directory");
-        Self(place)
+        let root = crate::scratch_support::scratch_root();
+        Self(Scratch::within(root, "bounded-start"))
     }
 
     pub(super) fn path(&self) -> &Path {
-        &self.0
+        &self.0.0
     }
 
     pub(super) fn stand_in(&self, name: &str, body: &str) -> PathBuf {
-        let path = self.0.join(name);
+        let path = self.0.0.join(name);
         crate::restart::executable(&path, &format!("#!/bin/sh\n{body}"));
         path
     }
@@ -65,7 +56,7 @@ impl Scratch {
     }
 
     pub(super) fn fifo(&self, name: &str) -> PathBuf {
-        let path = self.0.join(name);
+        let path = self.0.0.join(name);
         let made = Command::new("/usr/bin/mkfifo")
             .args(["-m", "600"])
             .arg(&path)
@@ -75,12 +66,6 @@ impl Scratch {
             .expect("mkfifo starts");
         assert!(made.success(), "the FIFO {} is made", path.display());
         path
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -524,7 +509,7 @@ fn a_started_role_supervises_the_start_its_request_names() {
 /// it, through `wrapper` when nonempty, in `scratch`, with `scratch` first on `PATH` so the tool
 /// `scan-research-artifacts` starts the stand-in `git` there, with `scratch` as the value of
 /// [`SCRATCH`], and with both output streams piped.
-pub(super) fn tool(scratch: &Scratch, wrapper: &[&str], words: &[&str]) -> Command {
+pub(super) fn tool(scratch: &Stage, wrapper: &[&str], words: &[&str]) -> Command {
     let mut path = scratch.path().as_os_str().to_owned();
     if let Some(host) = std::env::var_os("PATH") {
         path.push(":");
@@ -550,6 +535,6 @@ pub(super) fn tool(scratch: &Scratch, wrapper: &[&str], words: &[&str]) -> Comma
     command
 }
 
-pub(super) fn supervisor(scratch: &Scratch, wrapper: &[&str], args: &[&str]) -> Command {
+pub(super) fn supervisor(scratch: &Stage, wrapper: &[&str], args: &[&str]) -> Command {
     tool(scratch, wrapper, &[&["bounded-start"], args].concat())
 }

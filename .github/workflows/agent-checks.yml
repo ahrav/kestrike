@@ -1160,6 +1160,7 @@ jobs:
             ${{ steps.prepare.outputs.path }}/credit.json
             ${{ steps.prepare.outputs.path }}/pins.txt
             ${{ steps.prepare.outputs.path }}/quint-shards.json
+            ${{ steps.prepare.outputs.path }}/shards
           retention-days: ${{ job.status == 'success' && 14 || 90 }}
           if-no-files-found: error
       - name: Raw shards of a refused judgment
