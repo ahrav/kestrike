@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-takeover-reservation-provider-premises-second",
+  "kind": "contract-change",
+  "changed": "The invariant of takeover-reservation-provider-premises. RETENTION states its condition: the predecessor's reservation and registration survive the control-plane detach while another instance stays attached to the volume, as the named standby's does through the fence. A third exercise is recorded: three forced detaches of an io2 volume's one attachment under a holder that writes once a second, with the last acknowledged write, the first error and the first omitting listing of each, and with no reservation and no registrant left once the last attachment had gone. That holder stopped at its first error, no Report was read while it held and the graceful leg is not recorded, so EXCLUSION and RETENTION stay unverified.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "takeover-reservation-provider-premises",
+    "reason": "The invariant states the change in the clauses that begin \"RETENTION\" and \"a third exercise\". The exercise ran on a device outside the tree, and no case of the tree makes it."
+  }
+}
