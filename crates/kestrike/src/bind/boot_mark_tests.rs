@@ -12,7 +12,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::authority_tests::states;
@@ -235,8 +235,8 @@ fn an_admission_refuses_every_mark_it_cannot_tell_stale_and_leaves_it_standing()
 
 /// REFUSED-BY-BOOT and CREATE-ONLY across two boots: an admission removes another boot's mark behind a look,
 /// a rename aside, a look there and a synced unlink, and admits. The lay that follows writes and syncs its
-/// file ahead of its link and syncs the directory behind it, the mark holds the boot's id in a file closed to
-/// group and others with one name, and no other entry is made. The boot's next admission is refused by that
+/// file ahead of its link and syncs the directory behind it, the mark holds the boot's id in a file of mode
+/// 0600 with one name, and no other entry is made. The boot's next admission is refused by that
 /// mark, and the next boot's admission removes it. A lay that links ahead of its file's sync, or an
 /// admission that leaves a stale mark for the lay to meet, fails it.
 #[test]
@@ -265,7 +265,7 @@ fn another_boot_s_mark_is_removed_and_the_running_boot_s_mark_refuses_its_next_s
     assert_eq!(steps(&reached), lay);
     let meta = fs::symlink_metadata(state.mark()).unwrap();
     assert!(meta.is_file());
-    assert_eq!((meta.mode() & 0o177, meta.nlink()), (0, 1));
+    assert_eq!((meta.mode() & 0o7777, meta.nlink()), (0o600, 1));
     assert_eq!(
         state.entries(),
         [(MARK.to_owned(), meta.ino(), Some(BOOT.as_bytes().to_vec()))]
@@ -505,4 +505,46 @@ fn a_stale_mark_rewritten_in_place_behind_the_admission_s_read_stands() {
         );
         fs::remove_file(state.mark()).unwrap();
     }
+}
+
+/// CREATE-ONLY under a process mask that takes the owner's own bits: the mark's mode is set on the file itself,
+/// so a lay under the mask 0777 leaves a mark of mode 0600, which the next boot's admission reads as stale and
+/// removes. The mask is the process's, so the case runs in a child of its own. A lay that leaves the mode to
+/// the mask fails it: the mark has no mode bit, as the plain file made beside it shows, and its owner's
+/// admission in the next boot cannot read it.
+#[test]
+fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads() {
+    crate::exact_child::run(
+        "bind::boot_mark_tests::a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads",
+        std::time::Duration::from_secs(60),
+        || {
+            let state = State::new();
+            let plain = state.dir.join("plain");
+            // SAFETY: `umask` reads no memory, and the child runs this one test, so no other sees the changed mask.
+            let before = unsafe { libc::umask(0o777) };
+            let made = (fs::OpenOptions::new().write(true).create_new(true))
+                .mode(0o600)
+                .open(&plain)
+                .and_then(|file| file.metadata())
+                .map(|meta| meta.mode() & 0o7777);
+            let laid = state.lock.lay_boot_mark(BOOT);
+            // SAFETY: `umask` takes `before` by value and restores the mask in effect before `umask(0o777)`.
+            unsafe { libc::umask(before) };
+            assert_eq!(
+                made.ok(),
+                Some(0),
+                "premise: a plain create of mode 0600 under the mask 0777 has no mode bit"
+            );
+            fs::remove_file(&plain).unwrap();
+            drop(laid.expect("a lay under the mask"));
+            let mode = fs::symlink_metadata(state.mark()).unwrap().mode() & 0o7777;
+            assert_eq!(mode, 0o600, "the mark's mode");
+            assert_eq!(
+                told(state.lock.admit_boot(Some(EARLIER))),
+                "ok",
+                "the next boot's admission reads the mark and removes it"
+            );
+            assert_eq!(state.entries(), []);
+        },
+    );
 }

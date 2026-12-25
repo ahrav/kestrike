@@ -43,9 +43,9 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, Permissions};
 use std::io::{self, Write};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, PermissionsExt};
 
 use super::binder::formed_boot_id;
 use super::held_directory::HeldDirectory;
@@ -280,12 +280,15 @@ impl OwnerLock {
     }
 
     /// Lays a mark that holds `boot`, the running boot's id, and syncs the directory behind it (CREATE-ONLY).
-    /// The file has mode 0600 less what the process's mask takes.
+    /// The file's mode is 0600, set on the file itself ahead of its first byte: the process's mask, and a
+    /// default ACL of the directory in the mask's place, take nothing from it, so the mark's owner reads it in
+    /// a later boot.
     ///
     /// # Errors
     ///
     /// With nothing linked: [`BootMarkRefusal::Unformed`] for a `boot` that is no boot's id, and
-    /// [`BootMarkRefusal::Step`] for a file that could not be created, written, synced or linked.
+    /// [`BootMarkRefusal::Step`] for a file that could not be created, given its mode, written, synced or
+    /// linked.
     /// [`BootMarkRefusal::Taken`] where the name links an entry, which stands as it stood. `Step` for a
     /// directory sync that failed behind the link: the lay then removes its own mark, and where that fails
     /// too the mark stands, which refuses the boot's later starts.
@@ -295,6 +298,8 @@ impl OwnerLock {
         }
         let directory = self.directory();
         let file = step(RecordStep::Create, || directory.unnamed()).map_err(at("creation"))?;
+        file.set_permissions(Permissions::from_mode(0o600))
+            .map_err(at("mode"))?;
         StepWriter(&file)
             .write_all(boot.as_bytes())
             .map_err(at("write"))?;
