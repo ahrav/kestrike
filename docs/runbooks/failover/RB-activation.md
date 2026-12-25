@@ -159,8 +159,8 @@ refuses. Where they would, it ends with
 status 1 and removes nothing, and its line names the entry and the step that lets a reset run; a reset that
 stopped behind such an entry's removal would otherwise leave a store the open takes for a first run beside
 the volume's local records. For each of the first six that step is the operator's removal of the named
-entry. No owner is started
-over the store from that removal until a `reset` has ended with status 0: with the entry gone the open can
+entry. No owner is started over the store from that removal, or from the move of the entry at the
+watermark's displaced name, until a `reset` has ended with status 0: with the entry gone the open can
 take the store for a first run, and a `reset` that ends with status 1 can leave local records beside it.
 For a second name of the watermark's file the line asks for the removal of the watermark's other names,
 which `find -samefile` lists on its mount. Of those names `reset` reads the ones in the store directory and
