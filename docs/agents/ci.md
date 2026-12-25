@@ -3806,7 +3806,8 @@ order of their ids, each member and each item on a line of its own with two
 spaces a level, a record's members in the order the record holds them, each
 code point above U+007E as an escape, and one final line feed. It holds
 texts, lists, maps, `true`, `false` and `null`, and no number. The form is the writing of
-`json::indented_in_order` of `crates/kestrike-tools/src/json.rs` for the file's document.
+`json::indented_in_order` of `crates/kestrike-tools/src/json.rs` for the file's document with its
+records in that order, and that one line feed behind it.
 
 `check` holds the order and the layout byte for byte, by its rule `catalog_form` of
 `crates/kestrike-tools/src/selector/catalog_form.rs`:
@@ -3816,6 +3817,9 @@ its refusal prints one line of `jq`,
 and says to run it with `HOME` set, for that one call, to a directory that holds no `.jq`, and
 otherwise neither to run it nor to install its output: a definition of `sort_by/1` in such a file
 replaces the built-in while `jq` exits 0, and the line can then drop a record.
+The refusal also names the tree that the check read: it says to run the line in that tree and in
+no other, on its catalog as the check read it, and to run `check` in the reader's own tree first
+where that tree is gone or is not the reader's, or its catalog has changed since.
 Run that line only where the refusal of that same file prints it: write its
 output into a separate new file that takes the catalog's place once `jq` has
 exited 0, never onto its own input and with no option that sorts keys, and
@@ -5403,9 +5407,11 @@ scratch root from `crates/kestrike-tools/tests/scratch_support.rs`. Run the
 game-day row's command by hand for changes to these helpers.
 The cases of two more rows reach the checked scratch helper in
 `crates/kestrike-tools/tests/paths/`: the judges' row and the TLC row. No row's
-lists name that directory, and it is no input of the tools build, so on a ref line with a
-comparison base a change of `tests/paths/scratch.rs` alone runs none of the five rows (these
-two, the links row, the host stop row and the game-day row) at a push, nor the contract check.
+lists name that directory, and the hook's list of the tools build's inputs holds no path under it,
+so on a ref line with a comparison base a change of `tests/paths/scratch.rs` alone selects none of
+the five rows (these two, the links row, the host stop row and the game-day row) at a push, nor
+the contract check; where this clone lacks the remote's commit, the plan adds the judges' row and
+the contract check whatever the paths.
 After such a change
 run by hand `cargo test -p kestrike-tools --lib -- paths::tests:: chaos_`, the `paths::` cases of
 the `tools` executable and those rows' commands. The case above lists the helper's module file,
