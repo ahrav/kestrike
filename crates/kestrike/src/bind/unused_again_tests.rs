@@ -632,6 +632,9 @@ type Listing = &'static [(&'static str, u32)];
 const RINGS: Listing = &[(RING_ROUND, 2 * ROUNDS)];
 /// A try's walk ends on a listing.
 const WALK: Listing = &[(WALK_ROUND, ROUNDS)];
+/// A try's second ring reading alone ends on a listing: the walk's first
+/// round lists one new process and its later rounds none.
+const SECOND_RINGS: Listing = &[(WALK_ROUND, 1), (RING_ROUND, ROUNDS)];
 
 fn listing_tries(
     fixture: &Rc<Fixture>,
@@ -648,13 +651,19 @@ fn listing_tries(
 #[test]
 fn a_listing_in_the_first_try_alone_is_retried_behind_one_pause_and_granted_as_a_check_with_no_start()
  {
-    let rows: [(&str, Listing); 3] = [
+    assert_eq!(
+        LISTING_PAUSE,
+        Duration::from_secs(10),
+        "the pause the tool's help states"
+    );
+    let rows: [(&str, Listing); 4] = [
         ("rings-listing", RINGS),
         ("processes-listing", WALK),
         (
             "rings-listing",
             &[(RING_ROUND, ROUNDS), (WALK_ROUND, ROUNDS)],
         ),
+        ("rings-listing", SECOND_RINGS),
     ];
     for (label, listing) in rows {
         let fixture = Rc::new(Fixture::new(4096));
@@ -725,7 +734,7 @@ fn a_mixed_run_of_causes_refuses_after_four_tries_and_pauses_behind_a_listing_al
     // The next uevent waits here, behind the second try's own loop reading.
     steps.push_back((NEXT_TRY, Box::new(|| ())));
     steps.push_back(uevent());
-    steps.extend(entering(&fixture, RING_ROUND, 2 * ROUNDS, &ran));
+    steps.extend(entering(&fixture, WALK_ROUND, ROUNDS, &ran));
     steps.push_back((NEXT_TRY, Box::new(move || flag.set(true))));
     let (again, pauses, answer) = paused(&fixture, steps);
     assert_eq!(
@@ -733,8 +742,8 @@ fn a_mixed_run_of_causes_refuses_after_four_tries_and_pauses_behind_a_listing_al
         (
             vec!["loops", "rings-listing", "loops"],
             vec![(2, LISTING_PAUSE)],
-            Err(IdentityError::Unverifiable("rings-listing")),
-            4 * ROUNDS,
+            Err(IdentityError::Unverifiable("processes-listing")),
+            3 * ROUNDS,
             false
         ),
         "(retries, pauses, answer, rounds that listed a new process, a fifth try began)"
@@ -762,26 +771,58 @@ fn a_try_with_a_listing_and_a_moved_count_is_retried_as_a_listing() {
 
 #[test]
 fn a_use_found_in_a_try_whose_listing_never_settled_is_in_use_with_no_retry() {
-    let uses: [(&str, Start, Listing); 4] = [
+    let character = |fixture: &Fixture| {
+        let node = fixture.host.dev.join("ng1n1");
+        fs::write(&node, "").unwrap();
+        fixture.file("sys/class/nvme/nvme1/ng1n1/dev", "241:1\n");
+        node
+    };
+    let uses: [(&str, Box<dyn Fn(&Fixture)>, Listing); 8] = [
         (
             "a mount",
-            |fixture| fixture.mounts(&format!("{STOCK}/dev/nvme1n1 /mnt xfs rw 0 0\n")),
+            Box::new(|fixture| fixture.mounts(&format!("{STOCK}/dev/nvme1n1 /mnt xfs rw 0 0\n"))),
             RINGS,
         ),
         (
             "a loop device",
-            |fixture| fixture.loop_device("loop0", "/dev/nvme1n1"),
+            Box::new(|fixture| fixture.loop_device("loop0", "/dev/nvme1n1")),
             RINGS,
         ),
         (
             "an open descriptor, which the walk finds",
-            |fixture| fixture.open(4242, &fixture.host.dev.join(NAMESPACE)),
+            Box::new(|fixture| fixture.open(4242, &fixture.host.dev.join(NAMESPACE))),
             RINGS,
         ),
         (
             "a registered file, which a ring reading finds",
-            |fixture| hold_ring(fixture, "4242", 5, &ring_info(&[NAMESPACE])),
+            Box::new(|fixture| hold_ring(fixture, "4242", 5, &ring_info(&[NAMESPACE]))),
             WALK,
+        ),
+        (
+            "an open character node, which the walk finds",
+            Box::new(move |fixture| {
+                let node = character(fixture);
+                fixture.open(4242, &node);
+            }),
+            RINGS,
+        ),
+        (
+            "an open descriptor, which only a walk that ends on a listing finds",
+            Box::new(|fixture| fixture.open(4242, &fixture.host.dev.join(NAMESPACE))),
+            WALK,
+        ),
+        (
+            "a registered file, which only ring readings that end on a listing find",
+            Box::new(|fixture| hold_ring(fixture, "4242", 5, &ring_info(&[NAMESPACE]))),
+            RINGS,
+        ),
+        (
+            "a registered character node, which only ring readings that end on a listing find",
+            Box::new(move |fixture| {
+                character(fixture);
+                hold_ring(fixture, "4242", 5, &ring_info(&["ng1n1"]));
+            }),
+            RINGS,
         ),
     ];
     for (name, start, listing) in uses {
@@ -895,6 +936,28 @@ fn every_other_cause_of_a_process_reading_refuses_after_one_try_with_no_pause() 
             "(retries, pauses, answer, whether a second try began)"
         );
     }
+}
+
+#[test]
+fn another_cause_behind_a_reading_that_ended_on_a_listing_refuses_under_its_own_label() {
+    let fixture = Rc::new(Fixture::new(4096));
+    fixture.process(56);
+    let table = fixture.host.proc.join("56/fd");
+    fs::create_dir_all(&table).unwrap();
+    std::os::unix::fs::symlink("3", table.join("3")).unwrap();
+    let ran = Rc::new(Cell::new(0));
+    let steps = entering(&fixture, RING_ROUND, ROUNDS, &ran);
+    let (again, pauses, answer) = paused(&fixture, steps.into());
+    assert_eq!(
+        (again, pauses, answer.map(drop), ran.get()),
+        (
+            Vec::new(),
+            Pauses::new(),
+            Err(IdentityError::Unverifiable("processes-unread")),
+            ROUNDS
+        ),
+        "(retries, pauses, answer, rounds of the first ring reading that listed a new process)"
+    );
 }
 
 /// `Moving`, `Descriptors` and `Walker` have no row in the case above, so

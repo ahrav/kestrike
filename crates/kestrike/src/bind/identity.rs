@@ -29,6 +29,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::panic;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -905,8 +906,9 @@ impl Host {
     ///
     /// A process reading that returns [`Unanswered::Listing`] contributes
     /// an empty list. The try completes the remaining readings and returns
-    /// [`Try::Listing`] if its use judgment finds no use. [`Try::Listing`]
-    /// takes precedence over [`Try::Moved`].
+    /// [`Try::Listing`] if its use judgment finds no use and that reading
+    /// matched no name and no node of the namespace. A match returns
+    /// `InUse`. [`Try::Listing`] takes precedence over [`Try::Moved`].
     ///
     /// # Errors
     ///
@@ -1072,13 +1074,24 @@ impl Host {
             // is in the first.
             let characters_named = character_names(namespace);
             let unsettled = Cell::new(None);
+            // A reading that ends on a listing returns none of its matches,
+            // so each match is kept here as well.
+            let matched = AtomicBool::new(false);
+            let kept = |found: bool| {
+                if found {
+                    matched.store(true, Ordering::Relaxed);
+                }
+                found
+            };
             let rings = || {
                 let read = self.registered_through(
                     |name| {
-                        devices.iter().any(|device| device == name)
-                            || (characters_named.as_ref()).is_some_and(|(controller, generic)| {
-                                controller == name || generic == name
-                            })
+                        kept(
+                            devices.iter().any(|device| device == name)
+                                || (characters_named.as_ref()).is_some_and(
+                                    |(controller, generic)| controller == name || generic == name,
+                                ),
+                        )
                     },
                     closing,
                 );
@@ -1086,7 +1099,7 @@ impl Host {
             };
             let mut registered = rings()?;
             let open = self.opened_through(
-                |node| nodes.contains(&node) || characters.contains(&node),
+                |node| kept(nodes.contains(&node) || characters.contains(&node)),
                 closing,
             );
             let open = listed(open, walk_label, &unsettled)?;
@@ -1179,6 +1192,12 @@ impl Host {
                 return Err(IdentityError::InUse(namespace.to_owned()));
             }
             if let Some(label) = unsettled.get() {
+                // The next try can miss this use: a ring that its process
+                // closes and keeps registered or mapped has no entry under
+                // `proc`.
+                if matched.load(Ordering::Relaxed) {
+                    return Err(IdentityError::InUse(namespace.to_owned()));
+                }
                 return Ok(Try::Listing(label));
             }
             // A uevent between the two loop readings can report a loop
