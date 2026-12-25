@@ -640,4 +640,30 @@ mod cases {
         written(&file);
         assert_eq!(fs::read_dir(&place).unwrap().count(), 1);
     }
+
+    /// An install adds to the executable's count of forks what a start with a working directory
+    /// and no hook adds, where a start behind an empty hook adds one.
+    #[cfg(target_env = "gnu")]
+    #[test]
+    fn an_install_forks_as_a_start_with_no_hook_does() {
+        const CASE: &str = "restart::writer::cases::an_install_forks_as_a_start_with_no_hook_does";
+        const AT: &str = "KESTRIKE_TOOLS_WRITER_UNFORKED";
+        let Some(place) = started_again(AT) else {
+            return restarted(CASE, AT, "unforked", &[]);
+        };
+        let forks = |start: &mut dyn FnMut()| {
+            let before = crate::FORKS.load(std::sync::atomic::Ordering::Relaxed);
+            start();
+            crate::FORKS.load(std::sync::atomic::Ordering::Relaxed) - before
+        };
+        let (mut plain, mut hooked) = (Command::new("/bin/true"), Command::new("/bin/true"));
+        plain.current_dir(&place);
+        // SAFETY: the hook runs nothing in the child.
+        unsafe { hooked.pre_exec(|| Ok(())) };
+        let unhooked = forks(&mut || assert!(plain.status().unwrap().success()));
+        let behind = forks(&mut || assert!(hooked.status().unwrap().success()));
+        let installed = forks(&mut || executable(&place.join("stand-in"), TEXT));
+        assert_eq!((behind, installed), (1, unhooked));
+        written(&place.join("stand-in"));
+    }
 }
