@@ -4,9 +4,9 @@
   "fence": "ks-fleet-object-storage-is-unreachable",
   "identity": {
     "command": "bash scripts/tool.sh chaos-reach-probe identity",
-    "output": "unix user tsw; aws role <role>; github app installation (ahrav/kestrike)"
+    "output": "unix user <user>; aws role <role>; github app installation on one repository, reduced: it may not write workflow files"
   },
   "output": "aws: [ERROR]: An error occurred (AccessDenied) when calling the ListBuckets operation: User: arn:aws:sts::<account>:assumed-role/<role>/<instance> is not authorized to perform: s3:ListAllMyBuckets because no identity-based policy allows the s3:ListAllMyBuckets action\naws exit 254\n",
-  "ran": "2026-12-17T20:51:36Z",
+  "ran": "2026-12-25T01:06:59Z",
   "refused": true
 }

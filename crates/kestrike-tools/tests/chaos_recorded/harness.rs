@@ -27,8 +27,8 @@ use kestrike_tools::environ::Environ;
 use kestrike_tools::json::Object;
 
 use super::support::{
-    Outcome, Tree, document, found, items_of, object, replayed, snapshot, string, text_of, unnamed,
-    unruled as adapted, with_exit, with_text,
+    Outcome, Part, Tree, document, found, items_of, object, replayed, snapshot, string, text_of,
+    unnamed, unruled as adapted, with_exit, with_text,
 };
 use crate::restart::{Holder, Start as Token, bounded, install_beside, started_again};
 
@@ -201,10 +201,12 @@ fn a_stand_in_starts_beside_a_fork_during_its_write_and_is_busy_where_this_proce
 #[test]
 fn an_altered_answer_and_a_removed_refusal_make_the_replay_fail() {
     type Run = fn(&Tree, &Object) -> Outcome;
-    let cases: [(&str, Run, &str, &str, &str, &str); 2] = [
+    type Owed = fn(&Object, Part<'_>, String, &[u8]) -> Result<String, String>;
+    let cases: [(&str, Run, Owed, &str, &str, &str, &str); 2] = [
         (
             "neutral_run_recorded.json",
             swept,
+            adapted,
             "dry-run-of-ks-upload-no-fault",
             "would sweep upload ",
             "would sweep cluster-broad ",
@@ -213,36 +215,32 @@ fn an_altered_answer_and_a_removed_refusal_make_the_replay_fail() {
         (
             "neutral_probe_recorded.json",
             probed,
+            unnamed,
             "token-scope-lacks-workflow",
             "the token lacks the scope",
             "the token holds the scope",
             "aws-no-probe",
         ),
     ];
-    for (name, run, answered, from, to, refusing) in cases {
+    for (name, run, owed, answered, from, to, refusing) in cases {
         let (document, _) = document(name);
         let row = |id: &str| {
             let row = document.rows().find(|row| text_of(row, "id") == id);
             row.unwrap_or_else(|| panic!("{name} holds the row {id}"))
         };
         let answer = row(answered);
-        assert_eq!(found(&document, answer, &run, &adapted), [""; 0], "{name}");
+        assert_eq!(found(&document, answer, &run, &owed), [""; 0], "{name}");
         let line = text_of(answer, "stdout").replace(from, to);
         assert_ne!(line, text_of(answer, "stdout"));
-        let differences = found(
-            &document,
-            &with_text(answer, "stdout", &line),
-            &run,
-            &adapted,
-        );
+        let differences = found(&document, &with_text(answer, "stdout", &line), &run, &owed);
         assert!(
             differences.iter().any(|one| one.starts_with("stdout: ")),
             "{name}: {differences:?}"
         );
         let refused = row(refusing);
-        assert_eq!(found(&document, refused, &run, &adapted), [""; 0], "{name}");
+        assert_eq!(found(&document, refused, &run, &owed), [""; 0], "{name}");
         let silent = with_exit(&with_text(refused, "stderr", ""), 0);
-        let differences = found(&document, &silent, &run, &adapted);
+        let differences = found(&document, &silent, &run, &owed);
         assert!(
             differences.iter().any(|one| one.starts_with("stderr: ")),
             "{name}: {differences:?}"

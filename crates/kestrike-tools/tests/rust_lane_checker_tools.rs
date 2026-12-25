@@ -369,7 +369,12 @@ fn fetches(directory: &Path) -> Vec<Fetch> {
 /// cannot be copied, read or parsed, if the declaration lacks `java` or `jar` objects with UTF-8
 /// string `url` fields, if a file under `root` or the stand-ins cannot be written, and where
 /// [`Lane::run`] or [`fetches`] panics, or where the record of [`TAR`] cannot be read.
-fn tlc_install(lane: &Lane, java: JavaDigest, token: Option<&str>) -> Install {
+fn tlc_install(
+    lane: &Lane,
+    java: JavaDigest,
+    token: Option<&str>,
+    inherited: &[(&str, &str)],
+) -> Install {
     let root = lane.path("root");
     DirBuilder::new()
         .mode(0o700)
@@ -411,6 +416,7 @@ fn tlc_install(lane: &Lane, java: JavaDigest, token: Option<&str>) -> Install {
     command
         .env("HOME", HOME)
         .envs(homes())
+        .envs(inherited.iter().copied())
         .env("STUB_FETCHES", lane.path("fetches"))
         .env("STUB_UNPACKS", lane.path("unpacks"));
     match token {
@@ -438,7 +444,7 @@ fn a_tlc_install_matching_its_declared_digests_is_cached() {
         entry,
         unpacks,
         ..
-    } = tlc_install(&lane, JavaDigest::Whole, Some(TOKEN));
+    } = tlc_install(&lane, JavaDigest::Whole, Some(TOKEN), &[]);
     assert_eq!(step.code, Some(0), "{}", shown(&lane, &step));
     assert!(kind(&entry).is_dir());
     assert!(kind(&entry.join("tla2tools.jar")).is_file());
@@ -448,6 +454,58 @@ fn a_tlc_install_matching_its_declared_digests_is_cached() {
     assert_eq!(unpacks, Some(unpack(&entry)));
 }
 
+/// Bash turns on each option that an exported `SHELLOPTS` names and runs the file that `BASH_ENV`
+/// names ahead of the script, and under `xtrace` it writes expanded command arguments to standard
+/// error. The trace line on the lane's own standard error shows that the lane started with tracing
+/// on, and the header [`CURL`] received shows that the install expanded the token.
+#[test]
+fn a_tlc_install_under_an_inherited_xtrace_writes_its_token_to_no_evidence_file() {
+    for name in ["SHELLOPTS", "BASH_ENV"] {
+        let lane = Lane::new();
+        let startup = lane.path("startup.sh");
+        created(&startup, "set -x\n");
+        let startup = startup.to_str().expect("a scratch path is UTF-8");
+        let value = if name == "SHELLOPTS" {
+            "xtrace"
+        } else {
+            startup
+        };
+        let Install { step, calls, .. } =
+            tlc_install(&lane, JavaDigest::Whole, Some(TOKEN), &[(name, value)]);
+        assert_eq!(step.code, Some(0), "{name}: {}", shown(&lane, &step));
+        assert!(
+            step.stderr
+                .lines()
+                .any(|line| line.starts_with("+ ") && line.contains(":xtrace:")),
+            "{name}: the lane started with tracing off: {}",
+            step.stderr
+        );
+        let header = format!("Authorization: Bearer {TOKEN}\n");
+        assert!(
+            calls.iter().any(|call| call.headers == [header.clone()]),
+            "{name}: the install sent no token"
+        );
+        assert!(
+            !step.stdout.contains(TOKEN) && !step.stderr.contains(TOKEN),
+            "{name}: {}",
+            shown(&lane, &step)
+        );
+        let evidence = lane.path("evidence");
+        let logs = listed(&evidence);
+        for log in ["tlctools.txt", "fetch.txt"] {
+            assert!(logs.iter().any(|found| found == log), "{name}: {logs:?}");
+        }
+        for log in logs {
+            let text = lane.bytes(&evidence.join(&log));
+            let text = String::from_utf8_lossy(&text);
+            assert!(
+                !text.contains(TOKEN),
+                "{name}: {log} in the evidence holds the token: {text}"
+            );
+        }
+    }
+}
+
 /// The control arm passes `Authorization: Bearer {TOKEN}` to [`CURL`] as the argument after `-H`,
 /// so [`CURL`]'s recorded arguments hold the token.
 #[test]
@@ -455,7 +513,7 @@ fn the_tlc_jar_fetch_reads_its_token_from_a_header_file_and_the_jdk_fetch_sends_
     let lane = Lane::new();
     let Install {
         step, calls, urls, ..
-    } = tlc_install(&lane, JavaDigest::Whole, Some(TOKEN));
+    } = tlc_install(&lane, JavaDigest::Whole, Some(TOKEN), &[]);
     assert_eq!(step.code, Some(0), "{}", shown(&lane, &step));
     assert_eq!(calls.len(), 2);
     let by_output: BTreeMap<String, &Fetch> = calls
@@ -524,7 +582,7 @@ fn a_tlc_install_without_a_token_refuses_the_jar_fetch() {
     let lane = Lane::new();
     let Install {
         step, entry, calls, ..
-    } = tlc_install(&lane, JavaDigest::Whole, None);
+    } = tlc_install(&lane, JavaDigest::Whole, None, &[]);
     assert_eq!(step.code, Some(1), "{}", shown(&lane, &step));
     let failure = lane.read("evidence/failure.txt");
     assert!(failure.contains("GH_TOKEN"), "{failure}");
@@ -534,7 +592,7 @@ fn a_tlc_install_without_a_token_refuses_the_jar_fetch() {
     let control = Lane::new();
     let Install {
         step, entry, calls, ..
-    } = tlc_install(&control, JavaDigest::Whole, Some(TOKEN));
+    } = tlc_install(&control, JavaDigest::Whole, Some(TOKEN), &[]);
     assert_eq!(step.code, Some(0), "{}", shown(&control, &step));
     assert_eq!(calls.len(), 2);
     assert!(kind(&entry).is_dir());
@@ -552,7 +610,7 @@ fn a_malformed_tlc_digest_refuses_the_install() {
         calls,
         unpacks,
         ..
-    } = tlc_install(&lane, JavaDigest::Cut, Some(TOKEN));
+    } = tlc_install(&lane, JavaDigest::Cut, Some(TOKEN), &[]);
     assert_eq!(step.code, Some(1), "{}", shown(&lane, &step));
     let failure = lane.read("evidence/failure.txt");
     let reason = "a TLC tool archive differs from its declared digest";
@@ -577,7 +635,7 @@ fn a_malformed_tlc_digest_refuses_the_install() {
         entry,
         unpacks,
         ..
-    } = tlc_install(&control, JavaDigest::Whole, Some(TOKEN));
+    } = tlc_install(&control, JavaDigest::Whole, Some(TOKEN), &[]);
     assert_eq!(step.code, Some(0), "{}", shown(&control, &step));
     assert!(kind(&entry).is_dir());
     assert_eq!(unpacks, Some(unpack(&entry)));

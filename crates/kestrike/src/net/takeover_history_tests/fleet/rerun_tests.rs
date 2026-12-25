@@ -151,6 +151,9 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
 #[test]
 fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take_its_host_s_shards()
 {
+    use crate::failover::report::{
+        RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
+    };
     let report = run(&unknown_restarts(124)).expect("a run inside the limits");
     let drawn = report.cycles.kinds.iter();
     let restarts = drawn.filter(|(kind, _)| *kind == Kind::RestartUnknown);
@@ -163,6 +166,30 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
     assert_eq!(held, [6]);
     let blockers = &shard(&report, 6).blockers;
     assert_eq!(*blockers, ["Bump"], "the run records the hold once");
+    // The script arms the bump of that restart, H1003's as member 2 of the layout, with an unknown reply to a write
+    // that does not commit.
+    let arms: Vec<_> = (report.cycles.script.iter())
+        .filter_map(|(action, reach, _)| match action {
+            super::faults::Action::RestartArm(arm) => Some((arm, reach)),
+            _ => None,
+        })
+        .collect();
+    let uncommitted = crate::storage::store::sim::Arm::Timeout { commit: false };
+    let member = super::faults::Reach::Listed(vec![2]);
+    assert_eq!(arms, [(&uncommitted, &member)]);
+    // H1003's report starts the run's one held entry, of s6, with the recovery of a restart whose bump refused as a
+    // hold under the store class of an unknown reply: the reply the restart met, where the script holds the one asked.
+    let unknown = (
+        Some(RecoveryKind::Restart),
+        Some(RecoveryOutcome::Refused),
+        Some(RecoveryCheck::Bump),
+        Some(RecoveryNext::Hold),
+        Some(StoreClass::Unknown),
+    );
+    let held: Vec<_> = (report.hosts.held.iter().zip(&report.hosts.held_recovery))
+        .map(|(&(_, host, shard), recovery)| (host, shard, *recovery))
+        .collect();
+    assert_eq!(held, [(1003, 6, unknown)]);
     // H1006 takes s6 over on attempt 6, right after H1003's boot tenure on attempt 5, and serves it again on
     // attempt 7.
     assert_eq!(tenures(&report, 6), [(10, 1003), (12, 1006), (14, 1006)]);

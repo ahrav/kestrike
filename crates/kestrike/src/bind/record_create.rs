@@ -123,7 +123,7 @@ impl Mappings {
     ) -> Result<File, (io::Error, Option<File>)> {
         let published = Self::published_in(directory, name, bytes, true, None, unreplaced);
         let file = published.map_err(|error| (error, None))?;
-        match Self::settled(directory, name, &file) {
+        match Self::settled(directory, directory.links(name, &file)) {
             Ok(()) => Ok(file),
             Err(error) => Err((error, Some(file))),
         }
