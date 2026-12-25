@@ -31,7 +31,8 @@ impl Drop for Pending {
 }
 
 /// A `sleep` of `seconds`, under a [`Pending`] guard, with the process descriptor `of_child` opens for it.
-/// `SIGTERM` has its default action in the sleeper, whatever disposition this process inherited. The spawn
+/// `SIGTERM` has its default action in the sleeper and is not blocked there, whatever disposition and signal
+/// mask this process inherited. The spawn
 /// stands behind the fixture's guard, since a child shares this process's open files until it executes.
 fn sleeper(seconds: &str) -> (Pending, OwnedFd) {
     let mut command = Command::new("sleep");
@@ -40,12 +41,17 @@ fn sleeper(seconds: &str) -> (Pending, OwnedFd) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    let term = crate::net::serving::only(libc::SIGTERM);
     // SAFETY: the closure runs in the forked child ahead of `exec` and makes
-    // one `signal` call, which is async-signal-safe and changes the child's
-    // disposition of `SIGTERM` alone.
+    // two calls, `signal` and `sigprocmask`, which are async-signal-safe and
+    // change the child's disposition and mask of `SIGTERM` alone. `term` is
+    // a `sigset_t` the closure owns, which `sigprocmask` reads, and the null
+    // third word asks for no earlier mask.
     unsafe {
-        command.pre_exec(|| {
-            if libc::signal(libc::SIGTERM, libc::SIG_DFL) == libc::SIG_ERR {
+        command.pre_exec(move || {
+            if libc::signal(libc::SIGTERM, libc::SIG_DFL) == libc::SIG_ERR
+                || libc::sigprocmask(libc::SIG_UNBLOCK, &raw const term, std::ptr::null_mut()) != 0
+            {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
