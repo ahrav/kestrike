@@ -2,6 +2,8 @@ use super::*;
 
 const THIRD: [u8; 32] = [0x33; 32];
 const STEP_US: u64 = 20;
+const HOUR_US: u64 = 3_600_000_000;
+const LIFE_US: u64 = 2 * HOUR_US;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Shown {
@@ -173,7 +175,7 @@ fn a_successor_that_takes_the_halted_gate_s_record_holds_stale_on_the_restarted_
     let first = vec![(OLD, current), (NEW, current)];
     let (gate, mut world) = halted_on_the_third_restart(first, Reason::Digest);
     world.hosts.get_mut(&host(2)).unwrap().fresh = false;
-    let mut successor = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0).unwrap());
+    let mut successor = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
     successor
         .rebuild(gate.logged(), [], gate.handover(), world.now_us)
         .unwrap();
@@ -257,4 +259,97 @@ fn a_resume_beside_a_refused_start_holds_stale_where_the_offending_host_holds_no
     let fresh = run(&mut gate, &mut world, vec![], 1, World::complete);
     assert_eq!(fresh.last(), (State::Halted, Some(Reason::Digest)));
     assert_eq!(fresh.restarts(), []);
+}
+
+fn bounded(life_us: u64) -> Gate {
+    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0, life_us).unwrap());
+    gate.rebuild([], [], None, 0).unwrap();
+    gate
+}
+
+fn back(release: Release, authorization: Authorization) -> Command {
+    Command::Rollback {
+        release,
+        authorization,
+    }
+}
+
+#[test]
+fn an_authorization_is_taken_up_to_the_longest_life_above_the_clock_and_refused_beyond_it() {
+    let now_us = World::new().now_us + STEP_US;
+    let wall_us = 1_798_000_000_000_000;
+    let refused = Decision::Refused(Reason::Authorization);
+    let rows = [
+        (
+            "an hour above the clock",
+            now_us + HOUR_US,
+            Decision::Accepted,
+        ),
+        ("the longest life", now_us + LIFE_US, Decision::Accepted),
+        ("one past the longest life", now_us + LIFE_US + 1, refused),
+        ("18 an hour above a wall clock", wall_us + HOUR_US, refused),
+        ("19 the largest end", u64::MAX, refused),
+    ];
+    for (row, until_us, decision) in rows {
+        for send in [under, back] {
+            let (mut gate, mut world) = (bounded(LIFE_US), World::new());
+            let command = send(release(1, NEW), granted(A, NEW, until_us));
+            let shown = run(&mut gate, &mut world, vec![command], 2, World::complete);
+            assert_eq!(world.now_us, now_us + STEP_US, "{row}");
+            assert_eq!(shown.decisions, [decision], "{row}");
+            if decision == refused {
+                assert_eq!(
+                    shown.pairs,
+                    [(1, State::Idle, Some(Reason::NoWave))],
+                    "{row}"
+                );
+                assert_eq!(shown.restarts(), [], "{row}");
+                continue;
+            }
+            assert_eq!(shown.restarts(), [(1, 1), (1, 5)], "{row}");
+            world.complete(&shown.actions[1]);
+            world.later(until_us - world.now_us - 1);
+            let last = tick(&mut gate, &mut world, vec![]);
+            assert_eq!(admitted_pairs(&last), [(2, 2)], "{row}");
+            world.later(1);
+            let ended = tick(&mut gate, &mut world, vec![]);
+            assert_eq!(
+                (ended.state, ended.reason),
+                (State::Held, Some(Reason::Authorization)),
+                "{row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_renewal_beyond_the_longest_life_is_refused_and_leaves_the_authorization_the_gate_holds() {
+    let (mut gate, mut world) = (bounded(LIFE_US), World::new());
+    let first = under(release(1, NEW), granted(A, NEW, world.now_us + HOUR_US));
+    let shown = run(&mut gate, &mut world, vec![first], 1, World::complete);
+    assert_eq!(shown.decisions, [Decision::Accepted]);
+    let held = gate.installed().map(|(_, granted)| granted.until_us);
+    let far = under(
+        release(1, NEW),
+        granted(A, NEW, world.now_us + STEP_US + LIFE_US + 1),
+    );
+    let refused = run(&mut gate, &mut world, vec![far], 1, World::complete);
+    assert_eq!(
+        refused.decisions,
+        [Decision::Refused(Reason::Authorization)]
+    );
+    assert_eq!(gate.installed().map(|(_, granted)| granted.until_us), held);
+    let near = world.now_us + STEP_US + LIFE_US;
+    let renewed = run(
+        &mut gate,
+        &mut world,
+        vec![under(release(1, NEW), granted(A, NEW, near))],
+        1,
+        World::complete,
+    );
+    assert_eq!(renewed.decisions, [Decision::Accepted]);
+    assert_eq!(
+        gate.installed().map(|(_, granted)| granted.until_us),
+        Some(near)
+    );
 }

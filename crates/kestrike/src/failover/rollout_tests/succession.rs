@@ -377,7 +377,7 @@ impl Run {
 }
 
 fn run(shape: Shape, steps: &[Timed]) -> Option<String> {
-    let bounds = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 30).unwrap();
+    let bounds = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 30, u64::MAX).unwrap();
     let mut world = World::new();
     world.put(shard_record(6, 2, Some(3)));
     let extra = match shape.crowded {

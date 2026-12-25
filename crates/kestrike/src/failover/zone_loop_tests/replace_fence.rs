@@ -2632,7 +2632,7 @@ fn a_named_spare_whose_host_stands_under_a_move_leaves_both_calls_to_two_attach_
     }
     let (_, attacher) = cell.shard(3).spare.expect("a spare named within 20 ticks");
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
     assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
     let moved = vec![(attacher, MoveId::new([7; 16]))];

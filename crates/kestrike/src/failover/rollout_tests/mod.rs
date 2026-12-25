@@ -455,7 +455,7 @@ impl World {
 }
 
 pub(crate) fn bounds() -> Bounds {
-    Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0).unwrap()
+    Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap()
 }
 
 pub(crate) fn release(id: u64, target: [u8; 32]) -> Release {

@@ -440,6 +440,7 @@ pub enum Reason {
     /// The authorization names another wave or target or has expired, the release's color order lacks the wave's
     /// color or repeats a color, or the release id is already bound to another target or, for the installed release,
     /// to another descriptor.
+    /// The gate also refuses an authorization whose `until_us` lies more than `authorization_us` above its clock.
     Authorization,
     /// An earlier color of the release lacks full evidence, or the release is installed and that color awaits
     /// the tick that publishes `Done` for it.
@@ -723,6 +724,7 @@ pub struct Bounds {
     hold_alarm_us: u64,
     retry_us: u64,
     spacing_us: u64,
+    authorization_us: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -734,15 +736,18 @@ pub enum BoundsError {
     Progress,
     HoldAlarm,
     Retry,
+    Authorization,
 }
 
 impl Bounds {
     /// The host cap, the handoff cap, the observation window, the progress bound, the hold-alarm bound, the retry
     /// backoff and the spacing, each time in microseconds.
+    /// `authorization_us` is the longest life of an authorization, counted from the gate's clock to its `until_us`.
     ///
     /// # Errors
     ///
     /// The first refused bound in parameter order.
+    #[expect(clippy::too_many_arguments)]
     pub fn new(
         hosts: u32,
         handoffs: u32,
@@ -751,6 +756,7 @@ impl Bounds {
         hold_alarm_us: u64,
         retry_us: u64,
         spacing_us: u64,
+        authorization_us: u64,
     ) -> Result<Self, BoundsError> {
         let hosts = NonZeroU32::new(hosts).ok_or(BoundsError::Hosts)?;
         let handoffs = NonZeroU32::new(handoffs).ok_or(BoundsError::Handoffs)?;
@@ -759,6 +765,7 @@ impl Bounds {
             (progress_us > window_us, BoundsError::Progress),
             (hold_alarm_us > 0, BoundsError::HoldAlarm),
             (retry_us > 0, BoundsError::Retry),
+            (authorization_us > 0, BoundsError::Authorization),
         ];
         if let Some((_, error)) = checks.into_iter().find(|(holds, _)| !holds) {
             return Err(error);
@@ -771,6 +778,7 @@ impl Bounds {
             hold_alarm_us,
             retry_us,
             spacing_us,
+            authorization_us,
         })
     }
 
@@ -1409,7 +1417,7 @@ impl Handover {
     }
 
     pub(crate) fn owning(kept: impl IntoIterator<Item = Kept>) -> Self {
-        let bounds = Bounds::new(1, 1, 1, 2, 1, 1, 0).expect("the bounds are valid");
+        let bounds = Bounds::new(1, 1, 1, 2, 1, 1, 0, u64::MAX).expect("the bounds are valid");
         let mut gate = Gate::new(bounds);
         gate.seeded = true;
         for row in kept {
@@ -3137,10 +3145,11 @@ impl Gate {
         let wave = authorization.wave;
         let held =
             (self.wave.as_ref()).is_none_or(|started| started.authorization.wave.zone == wave.zone);
+        let life = authorization.until_us.saturating_sub(observation.now_us);
         let current = held
             && wave.zone == observation.zone
             && authorization.target == release.target
-            && observation.now_us < authorization.until_us;
+            && (1..=self.bounds.authorization_us).contains(&life);
         let colors = &release.colors;
         let repeated = (1..colors.len()).any(|at| colors[..at].contains(&colors[at]));
         let Some(order) = colors.iter().position(|&color| color == wave.color) else {
