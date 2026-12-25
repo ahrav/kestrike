@@ -12399,6 +12399,59 @@ const STALLED_NATIVE: &str = "KESTRIKE_CELL_CASE_STALLED_NATIVE";
 const NATIVE_PARSES: usize = 400;
 const NATIVE_PORTS: usize = 2000;
 const REFUSED_PORT: &str = "ETHDEV: Cannot get port ID to NULL for none\n";
+const FORWARDED_PORT: &str = "ETHDEV: Cannot get port ID to NULL for forwarded\n";
+const QUEUED_LINES: usize = 4096;
+const DROPPED_LINES: usize = 7;
+
+fn refused_port(name: &std::ffi::CStr) -> bool {
+    // SAFETY: the name is NUL-terminated, and the lookup returns at its check of the null port pointer.
+    unsafe { spdk_sys::rte_eth_dev_get_port_by_name(name.as_ptr(), std::ptr::null_mut()) < 0 }
+}
+
+/// Returns whether `/proc` shows any thread of this process in `write` on descriptor 2.
+fn an_error_write_blocks() -> bool {
+    let call = format!("{} 0x2 ", libc::SYS_write);
+    let tasks = std::fs::read_dir("/proc/self/task").unwrap();
+    tasks.flatten().any(|task| {
+        let read = std::fs::read_to_string(task.path().join("syscall"));
+        read.is_ok_and(|text| text.starts_with(&call))
+    })
+}
+
+fn forwarded_outside_a_hold(lines: usize) -> bool {
+    use super::binding::HeldLog;
+    use std::time::{Duration, Instant};
+    // SAFETY: this thread is the child's one caller of SPDK and DPDK.
+    let installed = unsafe { HeldLog::begin() }.is_some();
+    let limit = Instant::now() + Duration::from_secs(10);
+    let paused = || {
+        std::thread::sleep(Duration::from_millis(1));
+        Instant::now() < limit
+    };
+    let forward =
+        |lines: usize| std::thread::spawn(move || (0..lines).all(|_| refused_port(c"forwarded")));
+    let first = forward(1);
+    while !an_error_write_blocks() && paused() {}
+    let blocked = an_error_write_blocks();
+    let rest = forward(lines - 1);
+    while !(first.is_finished() && rest.is_finished()) && paused() {}
+    // SAFETY: the first hold installed the callback and the stream.
+    let again = unsafe { HeldLog::begin() }.is_some();
+    installed && blocked && again
+}
+
+/// Returns `text` without the forwarded lines and the queue's count line, then the number of forwarded lines and the count.
+fn without_the_forwards(text: &str) -> (String, usize, usize) {
+    const COUNTED: &str = "spdk-sys: the queue of DPDK's log lines dropped ";
+    let forwarded = text.matches(FORWARDED_PORT).count();
+    let text = text.replace(FORWARDED_PORT, "");
+    let Some((ahead, behind)) = text.split_once(COUNTED) else {
+        return (text, forwarded, 0);
+    };
+    let (count, behind) = behind.split_once(" lines\n").expect("the count's end");
+    let dropped = count.parse().expect("the count of dropped lines");
+    (format!("{ahead}{behind}"), forwarded, dropped)
+}
 
 /// For the `openssl` row, OpenSSL queues two errors in order: a system error for the include of a name
 /// that is absent from `/proc/self`, then a parse error for the section header's missing closing `]`.
@@ -12442,9 +12495,15 @@ fn stalled_native_child(root: &Path) {
     let text = c"traddr".as_ptr();
     // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
     let mut parse = || unsafe { spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, text) } != 0;
-    let none = c"none".as_ptr();
-    // SAFETY: the name is NUL-terminated, and the lookup returns at its check of the null port pointer.
-    let port = || unsafe { spdk_sys::rte_eth_dev_get_port_by_name(none, std::ptr::null_mut()) } < 0;
+    let port = || refused_port(c"none");
+    let forwards = match row.as_str() {
+        "forward" => 1,
+        "overflow" => 1 + QUEUED_LINES + DROPPED_LINES,
+        _ => 0,
+    };
+    if forwards > 0 {
+        put("forwarded", &forwarded_outside_a_hold(forwards).to_string());
+    }
     if row == "unwind" {
         std::panic::set_hook(Box::new(|_| {}));
     }
@@ -12453,7 +12512,7 @@ fn stalled_native_child(root: &Path) {
         super::commands::owner_held(&base, 1, |lock| {
             taken(state, 1, boot, false).unwrap();
             let logged = match row.as_str() {
-                "dpdk" => std::iter::repeat_with(port)
+                "dpdk" | "forward" | "overflow" => std::iter::repeat_with(port)
                     .take(NATIVE_PORTS)
                     .all(|refused| refused),
                 "openssl" => {
@@ -12686,6 +12745,22 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
             "",
             "1",
         ),
+        (
+            "forward",
+            ["true", "true true"],
+            Ok(Some((0, true))),
+            false,
+            "",
+            "0",
+        ),
+        (
+            "overflow",
+            ["true", "true true"],
+            Ok(Some((0, true))),
+            false,
+            "",
+            "0",
+        ),
     ];
     for (row, marks, end, mark, told, exit) in rows {
         let scratch = Scratch::new();
@@ -12713,7 +12788,12 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
             }
             Ok(())
         };
-        let signalled = row != "openssl";
+        let forwards = match row {
+            "forward" => Some((1, 0)),
+            "overflow" => Some((1 + QUEUED_LINES, DROPPED_LINES)),
+            _ => None,
+        };
+        let signalled = row != "openssl" && forwards.is_none();
         // The signalled path frees one 4096-byte page and waits for the child to block on another
         // write before it signals. The `openssl` row's drain can fit in that page, and its child then
         // ends without blocking again, so the row reads its failed end record unsignalled.
@@ -12728,6 +12808,12 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
         assert!(ended.success(), "{row}: {ended}");
         let behind = state::read(root, "ended").unwrap();
         assert_eq!(behind, Some(format!("{exit} true")), "{row}: {ended}");
+        let (text, forwarded, dropped) = without_the_forwards(&text);
+        if let Some(expected) = forwards {
+            let premise = state::read(root, "forwarded").unwrap();
+            assert_eq!(premise.as_deref(), Some("true"), "{row}: the premise");
+            assert_eq!((forwarded, dropped), expected, "{row}: the forwards");
+        }
         let banner = "owner serving until 18446744073709551615.999999999s or SIGTERM\n";
         let queued = format!("{banner}{told}");
         let native = text.strip_prefix(&*queued);
@@ -12766,7 +12852,7 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
         let refused =
             refused.and_then(|count| count.strip_suffix(" lines\n")?.parse::<usize>().ok());
         let logged = match row {
-            "dpdk" => {
+            "dpdk" | "forward" | "overflow" => {
                 assert!(
                     held.iter().all(|line| *line == REFUSED_PORT),
                     "{row}: {held:?}"
