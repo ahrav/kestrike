@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -631,7 +631,25 @@
   unit in that run, shows a start only where that run left the unit stopped and the unit reads `active`,
   `activating`, `reloading` or `deactivating` then. A start that lands between the record and that later read
   and leaves the unit in none of those states at the read, and a start that lands behind the read, are caught
-  by no read of this step ahead of that start and by no read of that run's Action. For every
+  by no read of this step ahead of that start and by no read of that run's Action. Ahead of
+  each start that a responder issues in this step, behind the read of step R1's evidence that stands ahead of
+  that start, read whether another reconciler of `{zone_name}` runs. One reconciler runs in a zone at a time
+  ([RB-activation](RB-activation.md) step 2), and nothing that is built refuses a second one: the state
+  directory's lock refuses a second run on the same directory alone. Read the deployment's record of the
+  zone's reconciler units, which names each unit and its host, and on each such host other than this unit's
+  own read that unit's state: `systemctl is-active kestrike-reconciler` prints `inactive` or `failed` for a
+  unit that does not run. Where another reconciler of the zone runs, start nothing: this unit stays as it is,
+  and which of the two serves the zone is `{escalation_owner}`'s to rule, with the record and each unit's
+  state. Where the read shows no answer, because the deployment's record cannot be read or names no unit of
+  the zone, because a host it names cannot be reached, or because a unit's state reads anything else than
+  `inactive` or `failed` and does not show a running service either, start nothing and escalate to
+  `{escalation_owner}` with what was read: a read with no answer shows no absence of a second reconciler. A
+  restart that the service manager makes by itself takes no such read, and this step issues none. Two
+  reconcilers that run in one zone show today in what they seal and in no alarm: each seals one status a tick
+  under the `writer` of its configuration and the boot nonce of its start, so under two writer numbers they
+  show as two writer hosts that each seal the zone's part at every tick, and under one writer number as two
+  boots of that writer whose sequences advance in turn. Under one writer number the two share one series,
+  which hides a silenced one: `status-absent` does not fire while the other still seals. For every
   unit not under the hold, by exit status:
   - The exit status is read by the unit's state (`systemctl status kestrike-reconciler`):
     - `Unit kestrike-reconciler.service could not be found`: no unit is installed on this host, and this step
