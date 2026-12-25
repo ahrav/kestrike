@@ -1,9 +1,10 @@
 use std::cell::RefCell;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use super::super::source::LIVE;
+use super::super::top::{ALTERNATES, unredirected};
 use super::{RECORDS, Reading, judged, listed};
 use crate::paths::tests::Scratch;
 use crate::tools::no_python::{SETS, STORED, WHOLE};
@@ -41,14 +42,8 @@ impl Tree {
                 "GIT_CEILING_DIRECTORIES",
                 self.top().parent().expect("a parent"),
             );
-        for name in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_COMMON_DIR",
-        ] {
-            git.env_remove(name);
-        }
+        unredirected(&mut git);
+        git.env_remove(ALTERNATES);
         git
     }
 
@@ -64,11 +59,10 @@ impl Tree {
             .to_owned()
     }
 
-    fn write(&self, path: &str, text: &str) -> PathBuf {
+    fn write(&self, path: &str, text: &str) {
         let file = self.top().join(path);
         fs::create_dir_all(file.parent().expect("a parent")).expect("the directory is made");
         fs::write(&file, text).expect("the file is written");
-        file
     }
 
     fn commit(&self) -> String {
@@ -128,6 +122,9 @@ fn a_committed_file_above_the_bound_is_refused_with_its_bytes_unread() {
     assert!(!starts.borrow().contains(&read), "{starts:?}");
     let moved = judged(&start, tree.top(), Reading::Moved, size - 1);
     assert_eq!(moved, Err(above));
+    let moved = judged(&start, tree.top(), Reading::Moved, size);
+    let moved = moved.expect("a working-tree file of the bound's size is read");
+    assert_eq!(moved.faults, 0, "{:?}", moved.lines);
 }
 
 #[test]

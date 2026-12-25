@@ -10,9 +10,9 @@ use std::process::Stdio;
 
 use super::NAME;
 use super::judge::{Reading, judged};
-use super::top::{CEILING, LEVEL, apart, ceiling};
+use super::top::{ALTERNATES, CEILING, LEVEL, apart, ceiling, unredirected};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word};
-use crate::git::{REPOSITORY_VARIABLES, caller_environ, git_spawned};
+use crate::git::{caller_environ, git_spawned};
 #[cfg(target_os = "linux")]
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};
@@ -98,10 +98,8 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
                 .stdin(input)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            for name in REPOSITORY_VARIABLES {
-                git.env_remove(name);
-            }
-            git.env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
+            unredirected(git);
+            git.env_remove(ALTERNATES);
             if let Some(ceiling) = &ceiling {
                 git.env(CEILING, ceiling);
             }
