@@ -33,20 +33,17 @@ pub(super) struct Run {
     pub(super) requests_after: usize,
     pub(super) last_read: Option<(u64, bool)>,
     pub(super) outage_end: u64,
-    pub(super) start_held: bool,
     pub(super) moved: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
 struct Stepping {
-    enroll: bool,
     write_latency: u64,
     outage: u64,
     moved: bool,
 }
 
 const STEPPED: Stepping = Stepping {
-    enroll: true,
     write_latency: 0,
     outage: 0,
     moved: false,
@@ -89,9 +86,7 @@ fn bring_up_stepped(
     tenure.authority = tenure
         .authority
         .labeled(crate::host::recover::labeled(read.value()));
-    tenure.enrolled = stepping
-        .enroll
-        .then_some(crate::host::recover::Enrollment::planted(read));
+    tenure.enrolled = Some(crate::host::recover::Enrollment::planted(read));
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
     world.timed.write_latency.set(stepping.write_latency);
@@ -112,30 +107,7 @@ fn bring_up_stepped(
     );
     let mut owner = match started {
         Ok(owner) => owner,
-        Err(unbrought) => {
-            let crate::host::serve::Unbrought { exit, custody, .. } = *unbrought;
-            let crate::host::serve::Custody::Owner(owner) = custody else {
-                panic!("the start ended {exit:?}")
-            };
-            return Run {
-                rising: Rising::Short(exit),
-                outcome: owner.volume_metadata_outcome(),
-                format: owner.volume_format_id(),
-                label: shard_now(&world.store).1.label,
-                writes: control.accepted(Operation::Write),
-                readiness: owner.readiness(),
-                live_on_commit: false,
-                from_commit: Vec::new(),
-                commits_after: 0,
-                unanswered_after: 0,
-                write_requests: world.timed.writes.get() - requested,
-                requests_after: 0,
-                last_read: None,
-                outage_end: 0,
-                start_held: true,
-                moved: None,
-            };
-        }
+        Err(unbrought) => panic!("the start ended {:?}", unbrought.exit),
     };
     let outage = stepping.outage;
     let moved = stepping.moved;
@@ -218,7 +190,6 @@ fn rise_moving(
                 requests_after: commits_at.map_or(0, |_| world.timed.writes.get() - requests_at),
                 last_read: world.timed.reads.borrow().last().copied(),
                 outage_end: world.timed.outage.get().1,
-                start_held: false,
                 from_commit,
                 write_requests: world.timed.writes.get(),
                 moved: moved_at.map(|(at, sent)| (commits() - at, world.timed.writes.get() - sent)),
@@ -369,26 +340,6 @@ fn a_refused_or_unanswered_pending_write_holds_with_no_device_write() {
         let rerun = bring_up_after(&device, (None, 1), &[]);
         enrolled(&rerun);
     }
-}
-
-#[test]
-fn a_stepped_bring_up_with_no_enrolled_read_holds_before_any_device_write() {
-    let stepping = Stepping {
-        enroll: false,
-        ..STEPPED
-    };
-    let device = media(MEDIA);
-    let run = unchanged(&device, || {
-        bring_up_stepped(&device, (None, 0), &[], stepping)
-    });
-    assert!(held_short(&run), "{run:?}");
-    assert!(run.start_held, "the start itself holds the tenure");
-    assert_eq!(run.label, None, "no label write reaches the store");
-    assert_eq!(
-        run.outcome,
-        MetadataOutcome::Bootstrapping,
-        "premise: a caller that hands the start a store handle and no read is held before the first poll"
-    );
 }
 
 #[test]
@@ -612,82 +563,111 @@ fn a_bring_up_enrolls_no_read_of_another_tenure_and_holds_before_any_device_writ
     );
 }
 
-#[test]
-fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
+/// What a start that returned short of its attach left behind.
+#[derive(Debug, PartialEq, Eq)]
+struct Unstarted {
+    held: bool,
+    driver: bool,
+    issued: bool,
+    commands: usize,
+    unchanged: bool,
+    requests: usize,
+    label: Option<Label>,
+    enrolled: bool,
+}
+
+fn unstarted(state: Option<LabelState>, handle: bool, read: bool) -> (Unstarted, Option<Label>) {
     let (own_roots, id) = formatted();
-    for state in [Some(LabelState::Pending), Some(LabelState::Committed), None] {
-        let held = state.and_then(|state| label(state, id));
-        let device = match state {
-            Some(_) => cut_with(&own_roots, None),
-            None => media(MEDIA),
-        };
-        let world = World::new();
-        crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
-            label: held,
-            attempts: 1,
-            ..record
-        });
-        let arena = arena_with(16, 9);
-        let (disk, control) = sim_attached(config_for(7), Rc::clone(&device), facts(BUFFER));
-        let mut tenure: Tenure<'_, _, _> =
-            tenure_over(&world, &arena, disk, &control, own(), false);
-        let (_, named) = shard_now(&world.store);
-        tenure.authority = tenure
-            .authority
-            .labeled(crate::host::recover::labeled(&named));
-        tenure.enrolled = Some(crate::host::recover::Enrollment::planted(
+    let held = state.and_then(|state| label(state, id));
+    let device = match state {
+        Some(_) => cut_with(&own_roots, None),
+        None => media(MEDIA),
+    };
+    let world = World::new();
+    crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
+        label: held,
+        attempts: 1,
+        ..record
+    });
+    let arena = arena_with(16, 9);
+    let (disk, control) = sim_attached(config_for(7), Rc::clone(&device), facts(BUFFER));
+    let mut tenure: Tenure<'_, _, _> = tenure_over(&world, &arena, disk, &control, own(), false);
+    let (_, named) = shard_now(&world.store);
+    tenure.authority = tenure
+        .authority
+        .labeled(crate::host::recover::labeled(&named));
+    tenure.enrolled = read.then(|| {
+        crate::host::recover::Enrollment::planted(
             crate::storage::store_tests::client(&world.store)
                 .read::<ShardRecord>(key())
                 .expect("the tenure's record"),
-        ));
-        let requests = world.timed.writes.get();
-        let mut client = world.client();
-        let mut renewal = Renewal::new(&mut client);
-        let storage = storage(1);
-        let wire = Wire::new();
-        let receive = wire.pool();
-        let mut budget = EngineBudget::new(1 << 26);
-        let gate = HostGate::qualified();
-        let before = device.borrow().clone();
-        let started = start_up(
-            &gate,
-            tenure,
-            attachment(&storage),
-            endpoint(&wire, &receive),
-            &mut budget,
-            None,
-        );
-        let start_held = started.is_err();
-        let rising = match started {
-            Err(unbrought) => Rising::Short(unbrought.exit.clone()),
-            Ok(mut owner) => {
-                inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world)).rising
-            }
-        };
-        assert!(start_held, "{state:?}: the start itself holds the tenure");
-        assert!(
-            matches!(rising, Rising::Short(Exit::Held { .. })),
-            "{state:?}: {rising:?}"
-        );
-        assert_eq!(
-            control.accepted(Operation::Write),
-            0,
-            "{state:?}: no device write"
-        );
-        assert!(
-            *device.borrow() == before,
-            "{state:?}: the device is unchanged"
-        );
-        assert_eq!(
-            world.timed.writes.get(),
-            requests,
-            "{state:?}: the store receives no write request"
-        );
-        assert_eq!(
-            shard_now(&world.store).1.label,
-            held,
-            "{state:?}: the label stands"
-        );
+        )
+    });
+    let requests = world.timed.writes.get();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = HostGate::qualified();
+    let before = device.borrow().clone();
+    let started = start_up(
+        &gate,
+        tenure,
+        attachment(&storage),
+        endpoint(&wire, &receive),
+        &mut budget,
+        handle.then_some(&mut renewal),
+    );
+    let unbrought = started.map(drop).expect_err("the start holds the tenure");
+    let left = Unstarted {
+        held: matches!(unbrought.exit, Exit::Held { .. }),
+        driver: matches!(
+            unbrought.custody,
+            crate::host::serve::Custody::Driver { .. }
+        ),
+        issued: storage.is_issued(),
+        commands: control.accepted(Operation::Read) + control.accepted(Operation::Write),
+        unchanged: *device.borrow() == before,
+        requests: world.timed.writes.get() - requests,
+        label: shard_now(&world.store).1.label,
+        enrolled: renewal.enrolled().is_some(),
+    };
+    (left, held)
+}
+
+fn held_ahead_of_the_attach(state: Option<LabelState>, handle: bool, read: bool) {
+    let (left, label) = unstarted(state, handle, read);
+    assert_eq!(
+        left,
+        Unstarted {
+            held: true,
+            driver: true,
+            issued: false,
+            commands: 0,
+            unchanged: true,
+            requests: 0,
+            label,
+            enrolled: false,
+        },
+        "{state:?}, a store handle {handle}, an enrolled read {read}: the start holds with the driver in its custody, the facade unissued, no device command and no store write"
+    );
+}
+
+#[test]
+fn a_stepped_bring_up_with_no_enrolled_read_holds_before_any_device_write() {
+    for state in [None, Some(LabelState::Pending), Some(LabelState::Committed)] {
+        held_ahead_of_the_attach(state, true, false);
+    }
+}
+
+#[test]
+fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
+    for state in [Some(LabelState::Pending), Some(LabelState::Committed), None] {
+        for read in [true, false] {
+            held_ahead_of_the_attach(state, false, read);
+        }
     }
 }
 
