@@ -2576,7 +2576,7 @@ fn a_refused_clock_opens_absent_pairs_and_refuses_each_place_of_a_present_pair()
     use super::super::super::recovery::checkpoint::{Damage, UnitDamage};
     type Build = fn(&Storage<TestPlatform>, Vec<CaptureEntry>) -> SlotLoad;
     type Case = (&'static str, &'static [bool], Build, (bool, bool));
-    let cases: [Case; 8] = [
+    let cases: [Case; 9] = [
         ("every pair absent", &[true, true], handed, (false, false)),
         (
             "a failed counts unit among whole data units",
@@ -2632,6 +2632,22 @@ fn a_refused_clock_opens_absent_pairs_and_refuses_each_place_of_a_present_pair()
                 load.damage = Some(Damage {
                     first: UnitDamage::Chunk { unit: 2 },
                     failed: vec![2],
+                    unread: Vec::new(),
+                    other: false,
+                });
+                load
+            },
+            (true, false),
+        ),
+        (
+            "a failed counts unit and a failed data unit among whole entries",
+            &[true, true],
+            |storage, entries| {
+                let mut load = handed(storage, entries);
+                load.slot_found = 2;
+                load.damage = Some(Damage {
+                    first: UnitDamage::Chunk { unit: 0 },
+                    failed: vec![0, 2],
                     unread: Vec::new(),
                     other: false,
                 });
@@ -2951,7 +2967,8 @@ fn a_warm_loaded_volume_captures_the_entries_it_restored() {
 
 /// A pool gate another holder keeps at the hold, an install or the commit, and a capture lock another holder keeps at
 /// an install, leave the stage, the lane cursors and the tables as they were for the tick; once released the load
-/// opens. A poisoned capture lock ends the install `MetadataFailed` with no slot installed.
+/// opens. The install's try of a held capture lock raises the pool's count of lost tries by one, and a held pool gate
+/// raises none. A poisoned capture lock ends the install `MetadataFailed` with no slot installed and no count raised.
 #[test]
 fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_it() {
     let (store, entries, writer) = written(3);
@@ -2966,6 +2983,7 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
             let pool = storage.live_pool().unwrap();
             let before = (units(storage), resident(storage));
             let cursors = progress(volume);
+            let lost = storage.capture_lost();
             if capture {
                 let held = pool.capture_lock().unwrap();
                 volume.warm_step();
@@ -2976,6 +2994,11 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
                 held.release();
             }
             assert_eq!(stage(volume), Some(at), "{at:?} {capture}");
+            assert_eq!(
+                storage.capture_lost() - lost,
+                usize::from(capture),
+                "{at:?} {capture}: the tries of the capture lock that the step lost"
+            );
             assert_eq!(
                 (units(storage), resident(storage)),
                 before,
@@ -3000,9 +3023,15 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
         }));
         assert!(poisoned.is_err());
         let before = units(storage);
+        let lost = storage.capture_lost();
         volume.warm_step();
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
         assert_eq!((units(storage), resident(storage)), (before, 0));
+        assert_eq!(
+            storage.capture_lost(),
+            lost,
+            "a poisoned lock is no lost try"
+        );
     });
 }
 
