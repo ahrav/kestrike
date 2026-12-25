@@ -117,23 +117,53 @@ pub(super) struct Checked {
     limit_us: u64,
 }
 
-fn located(path: &Path) -> std::io::Result<PathBuf> {
+fn standing(path: &Path) -> &Path {
     let named = |level: &&Path| match (level.parent(), level.file_name()) {
         (Some(parent), Some(name)) => fs::symlink_metadata(parent.join(name)).is_ok(),
         _ => fs::symlink_metadata(level).is_ok(),
     };
-    let standing = path.ancestors().find(named).unwrap_or(Path::new("/"));
+    path.ancestors().find(named).unwrap_or(Path::new("/"))
+}
+
+fn located(path: &Path) -> std::io::Result<PathBuf> {
+    let standing = standing(path);
     let below = path.strip_prefix(standing).unwrap_or(Path::new(""));
     Ok(fs::canonicalize(standing)?.join(below))
+}
+
+fn reserved(state: &Path, entry: &Path) -> bool {
+    let first = (entry.strip_prefix(state).ok()).and_then(|below| below.components().next());
+    (first.and_then(|first| first.as_os_str().to_str()))
+        .is_some_and(|name| name.strip_suffix(".tmp").unwrap_or(name) == COMPOSED)
+}
+
+fn crosses(state: &Path, path: &Path, links: usize) -> std::io::Result<bool> {
+    let levels: Vec<&Path> = path.ancestors().collect();
+    for level in levels.into_iter().rev() {
+        let (Some(parent), Some(name)) = (level.parent(), level.file_name()) else {
+            continue;
+        };
+        let holder = fs::canonicalize(parent)?;
+        let entry = holder.join(name);
+        if reserved(state, &entry) {
+            return Ok(true);
+        }
+        if fs::symlink_metadata(&entry)?.file_type().is_symlink() {
+            let fewer = links.checked_sub(1);
+            let fewer = fewer.ok_or_else(|| std::io::Error::from_raw_os_error(libc::ELOOP))?;
+            if crosses(state, &holder.join(fs::read_link(&entry)?), fewer)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn composed_at(state: &Path, path: &Path) -> bool {
     let Ok(at) = located(path) else {
         return true;
     };
-    let first = (at.strip_prefix(state).ok()).and_then(|below| below.components().next());
-    (first.and_then(|first| first.as_os_str().to_str()))
-        .is_some_and(|name| name.strip_suffix(".tmp").unwrap_or(name) == COMPOSED)
+    reserved(state, &at) || crosses(state, standing(path), 40).unwrap_or(true)
 }
 
 fn free_pages(count: &Path) -> Option<u64> {

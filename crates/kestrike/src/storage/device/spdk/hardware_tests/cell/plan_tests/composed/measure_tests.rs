@@ -84,6 +84,34 @@ fn the_input_check_takes_a_composed_file_and_refuses_a_plain_file_a_step_gate_an
     );
 }
 
+#[test]
+fn the_input_check_refuses_an_input_that_crosses_a_link_at_the_composed_file_s_name() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let [state, outside, plain, alias] =
+        ["state", "outside", "plain", "alias"].map(|name| scratch.path().join(name));
+    std::fs::create_dir(&state).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("composed.json"), WORKLOAD).unwrap();
+    let check = |through: &std::path::Path| {
+        let workload = through.join("composed.json");
+        let changed = given(&whole, &[("WORKLOAD", workload.to_str().unwrap())]);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).map(drop))
+    };
+    std::os::unix::fs::symlink(&outside, &plain).unwrap();
+    assert_eq!(check(&plain), Ok(()), "the control: an unreserved link");
+    for name in [COMPOSED.to_owned(), format!("{COMPOSED}.tmp")] {
+        let link = state.join(&name);
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        std::os::unix::fs::symlink(format!("state/{name}"), &alias).unwrap();
+        let refused = Err("KESTRIKE_CELL_WORKLOAD".to_owned());
+        assert_eq!(check(&link), refused, "through the link at {name}");
+        assert_eq!(check(&alias), refused, "through a link to {name}");
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_file(&alias).unwrap();
+    }
+}
+
 /// `checked` treats a dangling link at `cell-record.tmp` as occupied because publication needs that staging name.
 #[test]
 fn the_input_check_refuses_an_entry_at_the_samples_or_the_record_s_staging_name_and_leaves_it() {
