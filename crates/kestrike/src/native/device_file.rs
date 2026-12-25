@@ -63,7 +63,7 @@ impl std::fmt::Display for Unopened {
     }
 }
 
-/// A span of a file that holds a function's memory region: `size` bytes from `at`.
+/// A span of a file that holds a function's memory region: `size` bytes from `at`. `at + size` fits a `u64`, which [`DeviceFile::open`] holds a region to, so the place of every access inside the region does too.
 #[derive(Debug)]
 struct Region {
     file: File,
@@ -108,7 +108,7 @@ impl DeviceFile {
     ///
     /// # Errors
     ///
-    /// [`Unopened`] at the first step that does not pass, in this order: the bind module's guard of the group (`Busy` where it reads another holder), the container's open, the container set on the group, the no-IOMMU driver set on the container, the device file, then the first region's place, which must be readable and writable. Every descriptor opened by then is dropped.
+    /// [`Unopened`] at the first step that does not pass, in this order: the bind module's guard of the group (`Busy` where it reads another holder), the container's open, the container set on the group, the no-IOMMU driver set on the container, the device file, then the first region's place, which must be readable and writable and must end inside a `u64`. Every descriptor opened by then is dropped.
     pub(crate) fn open(host: &Host, kernel: &impl Kernel, bdf: &str) -> Result<Self, Unopened> {
         let group = host.guard_group(kernel, bdf).map_err(|error| match error {
             GroupError::InUse => Unopened::Busy,
@@ -158,6 +158,24 @@ impl DeviceFile {
         })
     }
 
+    /// The device file over the ordinary file at `path`, whose bytes stand for the function's first memory region: the file-backed device file of the unit cases. The group and the container are further handles of that file.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of opening `path`, of reading its length or of a further handle.
+    #[cfg(test)]
+    pub(crate) fn file_backed(path: &std::path::Path) -> io::Result<Self> {
+        let file = File::options().read(true).write(true).open(path)?;
+        let (group, container) = (file.try_clone()?, file.try_clone()?);
+        let size = file.metadata()?.len();
+        let region = Region { file, at: 0, size };
+        Ok(Self {
+            region,
+            group,
+            container,
+        })
+    }
+
     /// Reads the four bytes at `offset` of the function's first memory region, little-endian.
     ///
     /// # Errors
@@ -187,7 +205,7 @@ impl DeviceFile {
     }
 }
 
-/// The result of a request that answers a negative number for a failure.
+/// The result of a request that answers a negative number for a failure, and zero or a new descriptor's number for a success.
 fn answered(result: libc::c_int) -> io::Result<()> {
     if result < 0 {
         return Err(io::Error::last_os_error());

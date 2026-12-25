@@ -8,16 +8,16 @@
 //! | 2 | the function's shape: no function-level reset | the bit reads set |
 //! | 3 | the function's device file, opened through its group | a busy group, a refused request |
 //! | 4 | the command register | all zeroes, all ones, memory decoding clear, bus mastering set |
-//! | 5 | the controller's capabilities, configuration and status | all ones |
-//! | 6 | where the enable bit reads set: ready awaited where it reads clear, the bit written clear, the status polled until ready reads clear | a wait passes its count of reads |
-//! | 7 | the certificate: configuration and status by [`disable_proven`], then the command register | a mismatch, an invalid read |
+//! | 5 | the low word of the controller's capabilities, which holds its timeout, and its configuration and status | all ones, a failed read |
+//! | 6 | where the enable bit reads set: ready awaited where it reads clear, the bit written clear, the status polled until ready reads clear | a wait passes its count of reads, an invalid or failed read, a failed write |
+//! | 7 | the certificate: configuration and status by [`disable_proven`], then the command register | a mismatch, an invalid or failed read |
 //! | 8 | every descriptor of the function closed | a close fails |
 //! | 9 | the mark removed by the caller's `lift`, which takes the [`Certificate`] by value | the removal fails |
 //!
-//! - ORDER: no step runs ahead of the one above it, and a refused step runs none below it. A refusal therefore leaves the mark, since `lift` is the last step and the one place a [`Certificate`] goes.
+//! - ORDER: no step runs ahead of the one above it, and a refused step runs none below it. A refusal of steps 1 to 8 therefore leaves the mark, since `lift` is the last step and the one place a [`Certificate`] goes. A refusal of step 9 is the removal's own failure, and what stands at the mark's name behind it is the removal's to answer.
 //! - ONE-WRITE: the proof writes one register, once: the controller's configuration with its enable bit clear, at step 6, and only where that bit read set. It writes nothing to the function's configuration space, and nothing behind a refusal.
 //! - READ-BACK: the certificate is a read-back in every branch. Where the controller already reads disabled, step 6 writes nothing and step 7 still reads. The kernel's own acts at the open of the device file, its clear of bus mastering and its try of a reset, are no act of the proof and prove nothing here: step 4 reads the command register behind them and step 7 reads it again.
-//! - BOUNDED-WAITS: each of the two waits of step 6 is at most [`READS`] reads of the status, [`INTERVAL`] apart, and fewer where the controller's own timeout (the field of its capabilities, in units of 500 ms) is shorter. A wait that passes its count is refused. A restart must fit the owner's restart grace, so no wait takes the controller's whole timeout: a controller that needs longer than the count to drop ready is refused where the specification would let a host wait on, which refuses one start more and admits none.
+//! - BOUNDED-WAITS: each of the two waits of step 6 is at most [`READS`] reads of the status, [`INTERVAL`] apart, and fewer where the controller's own timeout (the field of its capabilities, in units of 500 ms) is shorter. A wait that passes its count is refused, and so is a timeout that leaves a wait no read, ahead of the write. A restart must fit the owner's restart grace, so no wait takes more than [`READS`] reads, also where the controller's own timeout is longer: a controller that needs longer than the count to drop ready is refused where the specification would let a host wait on, which refuses one start more and admits none.
 //! - CERTIFICATE: a [`Certificate`] is made by step 7 alone. It has no public constructor, is neither `Clone` nor `Copy`, and the mark's removal takes it by value, so no word, option or environment value stands in for the proof.
 //!
 //! What the proof covers and what it leaves:
@@ -37,7 +37,7 @@ use super::certify::disable_proven;
 use crate::bind::{Host, Kernel};
 use crate::native::{BUS_MASTER, Command, DeviceFile, MEMORY, Unopened};
 
-/// Controller Capabilities, eight bytes read as two words, and the place of its timeout field in the low word.
+/// Controller Capabilities, whose low word holds the timeout field, at [`TIMEOUT_SHIFT`].
 const CAPABILITIES: u64 = 0x00;
 const TIMEOUT_SHIFT: u32 = 24;
 /// The unit of the timeout field.
@@ -54,7 +54,7 @@ const INTERVAL: Duration = Duration::from_millis(10);
 
 /// The steps of the proof, by their numbers in the module's table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Step {
+enum Step {
     Function = 1,
     Shape,
     DeviceFile,
@@ -143,7 +143,8 @@ pub(crate) trait Config {
 
 /// The controller's registers. The one write is the configuration's.
 pub(crate) trait Registers {
-    fn capabilities(&self) -> io::Result<u64>;
+    /// The low word of the controller's capabilities, which holds its timeout.
+    fn capabilities(&self) -> io::Result<u32>;
     fn configuration(&self) -> io::Result<u32>;
     fn status(&self) -> io::Result<u32>;
     fn configure(&self, configuration: u32) -> io::Result<()>;
@@ -157,7 +158,7 @@ pub(crate) trait Registers {
 ///
 /// # Errors
 ///
-/// [`Refusal`] at the first step that does not pass. `lift` was not called, so the mark stands, unless the refusal names [`Step::Mark`], where `lift` itself failed. The proof's one write, the controller's disable, has been made where the refusal is the second wait of [`Step::Disable`] or a later step and the enable bit read set; no write follows a refusal.
+/// [`Refusal`] at the first step that does not pass. `lift` was not called, so the mark stands, unless the refusal is step 9's, where `lift` itself failed and answers for the mark. The proof's one write, the controller's disable, has been made where the refusal is the second wait of step 6 or a later step and the enable bit read set; no write follows a refusal.
 pub(crate) fn admitted<C: Controller>(
     controller: &C,
     mut pause: impl FnMut(Duration),
@@ -194,17 +195,11 @@ fn certified(
         Ok(value) => Ok(value),
         Err(error) => Err(Refusal::at(step, format!("the {what}: {error}"))),
     };
-    let capabilities = match registers.capabilities() {
-        Ok(u64::MAX) => Err(Refusal::at(
-            Step::Registers,
-            "the capabilities read all ones",
-        )),
-        Ok(capabilities) => Ok(capabilities),
-        Err(error) => Err(Refusal::at(
-            Step::Registers,
-            format!("the capabilities: {error}"),
-        )),
-    }?;
+    let capabilities = read(
+        Step::Registers,
+        "capabilities' low word",
+        registers.capabilities(),
+    )?;
     let configuration = read(Step::Registers, "configuration", registers.configuration())?;
     let status = read(Step::Registers, "status", registers.status())?;
     if configuration & enable != 0 {
@@ -274,7 +269,7 @@ fn quiet_command(config: &impl Config) -> Result<u16, String> {
 }
 
 /// The reads one wait takes: [`READS`], or as many as fit the controller's own timeout where that is shorter.
-fn reads_within(capabilities: u64) -> u32 {
+fn reads_within(capabilities: u32) -> u32 {
     let field = (capabilities >> TIMEOUT_SHIFT) as u8;
     let timeout = TIMEOUT_UNIT * u32::from(field);
     let fit = timeout.as_millis() / INTERVAL.as_millis();
@@ -327,11 +322,8 @@ impl Config for Command {
 }
 
 impl Registers for DeviceFile {
-    /// The low word, then the high word: the capabilities are read as two words, the width every read of this route has.
-    fn capabilities(&self) -> io::Result<u64> {
-        let low = self.read_u32(CAPABILITIES)?;
-        let high = self.read_u32(CAPABILITIES + 4)?;
-        Ok(u64::from(high) << 32 | u64::from(low))
+    fn capabilities(&self) -> io::Result<u32> {
+        self.read_u32(CAPABILITIES)
     }
 
     fn configuration(&self) -> io::Result<u32> {

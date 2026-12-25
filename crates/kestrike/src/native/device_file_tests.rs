@@ -1,10 +1,10 @@
-//! The placement of a device file's accesses inside the function's first memory region, over an ordinary file that stands in for the device file.
+//! The placement of a device file's accesses inside the function's first memory region, over an ordinary file that stands in for the device file, and the rule that reads a request's answer.
 
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
-use super::Region;
+use super::{Region, answered};
 
 /// A scratch file of `bytes` and a region of `size` bytes from `at` over it.
 fn region(bytes: &[u8], at: u64, size: u64) -> (Region, PathBuf) {
@@ -47,4 +47,11 @@ fn an_access_that_would_end_past_the_region_is_refused_and_writes_nothing() {
     assert_eq!(kinds, [Err(ErrorKind::InvalidInput); 6]);
     assert_eq!(last.unwrap(), 0xaaaa_aaaa, "the region's last four bytes");
     assert_eq!(bytes, [0xaa; 64]);
+}
+
+/// A request failed where it answered a negative number and no other: the group's request for a device file answers the new descriptor's number, so a rule that took every nonzero answer for a failure would leave that descriptor with no owner, and one that let a negative answer through would hand it on as a descriptor.
+#[test]
+fn a_request_failed_where_it_answered_a_negative_number_and_no_other() {
+    let answers = [-1, i32::MIN, 0, 7, i32::MAX].map(|answer| answered(answer).is_ok());
+    assert_eq!(answers, [false, false, true, true, true]);
 }

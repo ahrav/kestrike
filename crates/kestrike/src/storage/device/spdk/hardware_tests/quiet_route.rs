@@ -9,7 +9,7 @@
 //!     cargo test -p kestrike --lib storage::device::spdk::hardware_tests::quiet_route -- --ignored --nocapture
 //! ```
 //!
-//! It prints the function's shape, its command register ahead of the first open, and for each of two opens the command register and the controller's capabilities, configuration and status behind the open, then the command register behind the close. A stop at any line leaves every descriptor closed with the process and nothing written by the case.
+//! It prints the function's shape, its command register ahead of the first open, and for each of two opens the command register and the low word of the controller's capabilities, its configuration and its status behind the open, then the command register behind the close. A stop at any line leaves every descriptor closed with the process and nothing written by the case.
 
 use super::super::quiet::{Config, Controller, OnHost, Registers};
 use crate::bind::{Host, SysfsKernel};
@@ -38,7 +38,7 @@ fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close(
         let configuration = registers.configuration();
         let status = registers.status();
         eprintln!(
-            "behind {open}: command {command:x?}, capabilities {capabilities:x?}, configuration {configuration:x?}, status {status:x?}"
+            "behind {open}: command {command:x?}, capabilities' low word {capabilities:x?}, configuration {configuration:x?}, status {status:x?}"
         );
         let closed = registers.close();
         eprintln!("behind the close: command {:x?}", config.command());
@@ -50,8 +50,8 @@ fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close(
         );
         assert_ne!(
             capabilities.unwrap(),
-            u64::MAX,
-            "the capabilities behind {open}"
+            u32::MAX,
+            "the capabilities' low word behind {open}"
         );
         assert_ne!(
             configuration.unwrap(),

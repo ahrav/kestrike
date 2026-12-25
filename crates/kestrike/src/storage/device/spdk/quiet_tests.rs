@@ -2,9 +2,9 @@
 //!
 //! The function is the file-backed function of the PCI cases: a `config` file whose command register the cases read behind the proof. The registers are a script on a scripted clock: the proof's `pause` advances the clock, the status answers by the clock, and every call the proof makes is written to one order log. The device file's open does to the function what the kernel does at that open, by the case's script: it leaves the command register the case names.
 //!
-//! Each refusal case asserts the step and the words of the refusal, that the mark stands with its bytes, each write of the controller's configuration, and the function's command register behind the proof, which the proof must leave as the open left it. The mark is a file the case's `lift` removes by its bytes, as the caller's removal does. The passing cases hold the order log to the module's table.
+//! Each refusal case asserts the step and the words of the refusal, that the mark stands with its bytes, each write of the controller's configuration, and the function's command register behind the proof, which the proof must leave as the open left it. The mark is a file the case's `lift` removes by its bytes, as the caller's removal does. The passing cases hold the order log to the module's table and the certificate to its read-backs.
 //!
-//! The control runs a refusal's check over a planted proof that certifies with nothing read: the mark is lifted and the check fails.
+//! The control runs a refusal's check over a planted proof that certifies with nothing read: the mark is lifted and the check fails. One case holds the device file's own registers to the controller's offsets, over an ordinary file.
 
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -13,18 +13,22 @@ use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::{Certificate, Config, Controller, INTERVAL, READS, Refusal, Registers, Step, admitted};
+use super::{Certificate, Config, Controller, Refusal, Registers, Step, admitted};
 use crate::native::pci_tests::Dir;
-use crate::native::{BUS_MASTER, Command, MEMORY, Unopened};
+use crate::native::{BUS_MASTER, Command, DeviceFile, Unopened};
 
 /// A killed owner's function: memory decoding, bus mastering and interrupt disable.
 const LEFT: u16 = 0x0406;
-/// The capabilities, the configuration and the status a controller of the kind read with no driver bound: a timeout field of 255, enabled, ready.
-const CAPABILITIES: u64 = 0x0000_0020_ff01_003f;
+/// The function behind an open that cleared bus mastering.
+const OPENED: u16 = 0x0402;
+/// The low word of the capabilities, the configuration and the status a controller of the kind read with no driver bound: a timeout field of 255, enabled, ready.
+const CAPABILITIES: u32 = 0xff01_003f;
 const ENABLED: u32 = 0x0046_4001;
 const READY: u32 = 0x0000_0009;
 /// The low bit of the configuration is its enable bit and the low bit of the status its ready bit.
 const BIT: u32 = 1;
+/// The configuration the disable writes over [`ENABLED`]: the enable bit clear and every other bit as it read.
+const DISABLED: u32 = 0x0046_4000;
 /// The bytes the cases' mark holds: a boot's id.
 const BOOT: &str = "0f2c7e9a-5b1d-4c3e-8a6f-9d0b1c2e3f4a";
 
@@ -35,8 +39,27 @@ enum Register {
     Status,
 }
 
+/// What a planted read answers in place of the controller's value.
+#[derive(Debug, Clone, Copy)]
+enum Planted {
+    Reads(u32),
+    Fails,
+}
+
+/// One of the two closes of step 8.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    DeviceFile,
+    Config,
+}
+
 /// What a device file's open answers where it does not return: `Unopened` is not `Clone`, so a scene holds the maker of its answer.
 type Answer = fn() -> Unopened;
+
+/// The error of a planted failure.
+fn failed() -> io::Error {
+    io::ErrorKind::BrokenPipe.into()
+}
 
 /// One case's function and controller, and what its doubles answer.
 #[derive(Clone)]
@@ -44,22 +67,27 @@ struct Scene {
     /// The command register ahead of the proof, and whether the function advertises function-level reset.
     command: u16,
     flr: bool,
+    /// Whether the function's `config` is gone ahead of the proof.
+    unconfigured: bool,
     /// What the device file's open answers, where it does not return.
     unopened: Option<Answer>,
     /// The command register the open of the device file leaves.
     behind_open: u16,
-    capabilities: u64,
+    capabilities: u32,
     configuration: u32,
     status: u32,
     /// The scripted time from which ready reads set on an enabled controller whose status starts with it clear.
     ready_at: Option<Duration>,
     /// How long behind the disable's write ready still reads set. `None` is a controller that never drops it.
     drops_ready: Option<Duration>,
-    /// The `n`th read of a register, counted from 0, answers this value in place of the controller's.
-    planted: Vec<(Register, usize, u64)>,
+    /// The `n`th read of a register, counted from 0, answers this in place of the controller's value.
+    planted: Vec<(Register, usize, Planted)>,
     /// The command register is set to this ahead of the `n`th read of the configuration, counted from 0.
     recommanded: Option<(usize, u16)>,
-    close_fails: bool,
+    /// Whether the write of the configuration fails.
+    write_fails: bool,
+    /// The close that fails.
+    close_fails: Option<Closing>,
     lift_fails: bool,
 }
 
@@ -69,8 +97,9 @@ impl Scene {
         Self {
             command: LEFT,
             flr: false,
+            unconfigured: false,
             unopened: None,
-            behind_open: LEFT & !BUS_MASTER,
+            behind_open: OPENED,
             capabilities: CAPABILITIES,
             configuration: ENABLED,
             status: READY,
@@ -78,7 +107,8 @@ impl Scene {
             drops_ready: Some(Duration::from_millis(25)),
             planted: Vec::new(),
             recommanded: None,
-            close_fails: false,
+            write_fails: false,
+            close_fails: None,
             lift_fails: false,
         }
     }
@@ -113,8 +143,11 @@ impl Controller for Double {
 
     fn config(&self) -> io::Result<Opened> {
         self.seen.note("config: open");
-        let command = Command::file_backed(&self.dir.0)?;
-        Ok(Opened(command, Rc::clone(&self.seen)))
+        Ok(Opened {
+            command: Command::file_backed(&self.dir.0)?,
+            seen: Rc::clone(&self.seen),
+            close_fails: self.scene.close_fails == Some(Closing::Config),
+        })
     }
 
     /// The open leaves the command register the scene names, as the kernel's acts at that open leave one of their own. A refused open leaves the function as it stood.
@@ -134,22 +167,30 @@ impl Controller for Double {
 }
 
 /// The file-backed function's `config`, with each call written to the order log.
-struct Opened(Command, Rc<Seen>);
+struct Opened {
+    command: Command,
+    seen: Rc<Seen>,
+    close_fails: bool,
+}
 
 impl Config for Opened {
     fn flr(&self) -> io::Result<bool> {
-        self.1.note("config: shape");
-        self.0.flr()
+        self.seen.note("config: shape");
+        self.command.flr()
     }
 
     fn command(&self) -> io::Result<u16> {
-        self.1.note("config: command");
-        self.0.command()
+        self.seen.note("config: command");
+        self.command.command()
     }
 
     fn close(self) -> io::Result<()> {
-        self.1.note("config: close");
-        self.0.close()
+        self.seen.note("config: close");
+        let closed = self.command.close();
+        match self.close_fails {
+            true => Err(failed()),
+            false => closed,
+        }
     }
 }
 
@@ -163,16 +204,17 @@ struct Scripted {
 }
 
 impl Scripted {
-    /// Counts one read of `register` and gives the value planted for it, where the scene plants one.
-    fn read(&self, register: Register) -> Option<u64> {
+    /// Counts one read of `register` and answers it: the scene's plant for this read where it holds one, and the controller's `value` where not.
+    fn read(&self, register: Register, value: u32) -> io::Result<u32> {
         let mut reads = self.seen.reads.borrow_mut();
         let nth = reads.iter().filter(|read| **read == register).count();
         reads.push(register);
-        let planted = self.scene.planted.iter();
-        let found = planted
-            .clone()
-            .find(|(of, at, _)| (*of, *at) == (register, nth));
-        found.map(|(_, _, value)| *value)
+        let mut planted = self.scene.planted.iter();
+        match planted.find(|(of, at, _)| (*of, *at) == (register, nth)) {
+            Some((_, _, Planted::Reads(value))) => Ok(*value),
+            Some((_, _, Planted::Fails)) => Err(failed()),
+            None => Ok(value),
+        }
     }
 
     /// The ready bit by the scripted clock: behind the disable's write it stays set for the scene's span, and ahead of it an enabled controller whose status started clear sets it at the scene's time.
@@ -187,10 +229,9 @@ impl Scripted {
 }
 
 impl Registers for Scripted {
-    fn capabilities(&self) -> io::Result<u64> {
+    fn capabilities(&self) -> io::Result<u32> {
         self.seen.note("registers: capabilities");
-        let planted = self.read(Register::Capabilities);
-        Ok(planted.unwrap_or(self.scene.capabilities))
+        self.read(Register::Capabilities, self.scene.capabilities)
     }
 
     fn configuration(&self) -> io::Result<u32> {
@@ -201,19 +242,20 @@ impl Registers for Scripted {
         if let Some((_, command)) = self.scene.recommanded.filter(|(at, _)| *at == nth) {
             self.function.set_command(command);
         }
-        let planted = self.read(Register::Configuration);
-        Ok(planted.map_or(self.configuration.get(), |value| value as u32))
+        self.read(Register::Configuration, self.configuration.get())
     }
 
     fn status(&self) -> io::Result<u32> {
         self.seen.note("registers: status");
-        let planted = self.read(Register::Status);
         let status = (self.scene.status & !BIT) | u32::from(self.ready());
-        Ok(planted.map_or(status, |value| value as u32))
+        self.read(Register::Status, status)
     }
 
     fn configure(&self, configuration: u32) -> io::Result<()> {
         self.seen.note("registers: configuration written");
+        if self.scene.write_fails {
+            return Err(failed());
+        }
         self.seen.writes.borrow_mut().push(configuration);
         self.seen.written_at.set(Some(self.seen.clock.get()));
         self.configuration.set(configuration);
@@ -223,8 +265,8 @@ impl Registers for Scripted {
     fn close(self) -> io::Result<()> {
         self.seen.note("device file: close");
         match self.scene.close_fails {
-            true => Err(io::ErrorKind::Interrupted.into()),
-            false => Ok(()),
+            Some(Closing::DeviceFile) => Err(failed()),
+            _ => Ok(()),
         }
     }
 }
@@ -254,7 +296,7 @@ fn certified_unread(
     let certificate = Certificate {
         configuration: 0,
         status: 0,
-        command: MEMORY,
+        command: OPENED,
     };
     lift(certificate).map_err(|error| Refusal::at(Step::Mark, error))
 }
@@ -264,14 +306,14 @@ fn certified_unread(
 struct Left {
     /// The refusal's step and words, or `None` for a proof that returned `Ok`.
     refused: Option<(Step, String)>,
-    /// The refusal's line.
-    said: Option<String>,
+    /// The certificate the removal was handed, as it prints.
+    certificate: Option<String>,
     /// Whether the mark stands with the bytes it was given.
     mark: bool,
     /// Each write of the controller's configuration.
     writes: Vec<u32>,
-    /// The function's command register behind the proof.
-    command: u16,
+    /// The function's command register behind the proof, or `None` where its `config` is gone.
+    command: Option<u16>,
     /// The scripted time the proof's pauses took.
     waited: Duration,
     /// Every call the proof made of its controller, in order, with the mark's removal.
@@ -280,10 +322,12 @@ struct Left {
 
 /// Runs `prove` over `scene` with a mark that holds [`BOOT`], and reads what it left.
 fn left_by(scene: Scene, prove: Proof) -> Left {
-    let capabilities = Some(scene.flr);
-    let dir = Dir::new(scene.command, capabilities);
+    let dir = Dir::new(scene.command, Some(scene.flr));
     let mark = dir.0.join("mark");
     fs::write(&mark, BOOT).unwrap();
+    if scene.unconfigured {
+        fs::remove_file(dir.0.join("config")).unwrap();
+    }
     let seen = Rc::new(Seen::default());
     let lift_fails = scene.lift_fails;
     let double = Double {
@@ -292,10 +336,12 @@ fn left_by(scene: Scene, prove: Proof) -> Left {
         seen: Rc::clone(&seen),
     };
     let mut pause = |interval| seen.clock.set(seen.clock.get() + interval);
-    let mut lift = |_: Certificate| {
+    let mut certificate = None;
+    let mut lift = |handed: Certificate| {
         seen.note("mark: removal");
+        certificate = Some(format!("{handed:?}"));
         if lift_fails {
-            return Err(io::ErrorKind::PermissionDenied.into());
+            return Err(failed());
         }
         match fs::read(&mark)? == BOOT.as_bytes() {
             true => fs::remove_file(&mark),
@@ -304,41 +350,40 @@ fn left_by(scene: Scene, prove: Proof) -> Left {
     };
     let refused = prove(&double, &mut pause, &mut lift).err();
     Left {
-        said: refused.as_ref().map(Refusal::to_string),
         refused: refused.map(|refusal| (refusal.step, refusal.why)),
+        certificate,
         mark: fs::read(&mark).is_ok_and(|held| held == BOOT.as_bytes()),
         writes: seen.writes.borrow().clone(),
-        command: double.dir.command(),
+        command: double.dir.command_read(),
         waited: seen.clock.get(),
         log: seen.log.borrow().clone(),
     }
 }
 
-/// The check of a refusal: `prove` over `scene` ends at `step` with the words `why`, the mark stands, the controller's configuration was written `writes` and nothing else, and the function's command register reads `command`.
-fn refuses_by(prove: Proof, scene: Scene, (step, why): (Step, &str), writes: &[u32], command: u16) {
+/// The check of a refusal: `prove` over `scene` ends at `step` with the words `why`, the mark stands, the removal was not called, the controller's configuration was written `writes` and nothing else, and the function's command register reads `command`. It returns what the proof left, for what a case holds beside these.
+fn refuses_by(
+    prove: Proof,
+    scene: Scene,
+    (step, why): (Step, &str),
+    writes: &[u32],
+    command: u16,
+) -> Left {
     let left = left_by(scene, prove);
     assert!(left.mark, "the mark was lifted: {:?}", left.refused);
-    let refused = left
-        .refused
-        .as_ref()
-        .map(|(step, why)| (*step, why.as_str()));
+    let refused = left.refused.as_ref();
+    let refused = refused.map(|(step, why)| (*step, why.as_str()));
     assert_eq!(refused, Some((step, why)), "the refusal");
     assert_eq!(left.writes, writes, "the writes of the configuration");
-    assert_eq!(
-        left.command, command,
-        "the command register behind the proof"
-    );
-    assert_ne!(left.log.last(), Some(&"mark: removal"), "the last call");
+    assert_eq!(left.command, Some(command), "the command register");
+    assert_eq!(left.certificate, None, "the removal was called");
+    left
 }
 
 /// [`refuses_by`] the proof under test, over a function whose open left the scene's command register.
-fn refuses(scene: Scene, refusal: (Step, &str), writes: &[u32]) {
+fn refuses(scene: Scene, refusal: (Step, &str), writes: &[u32]) -> Left {
     let command = scene.behind_open;
-    refuses_by(proved, scene, refusal, writes, command);
+    refuses_by(proved, scene, refusal, writes, command)
 }
-
-/// The configuration the disable writes over [`ENABLED`]: the enable bit clear and every other bit as it read.
-const DISABLED: u32 = ENABLED & !BIT;
 
 /// The calls of a proof over a killed owner's controller that drops ready 25 ms behind the disable, in the order of the module's table: the steps' numbers stand beside their calls.
 const ORDER: [&str; 17] = [
@@ -361,7 +406,15 @@ const ORDER: [&str; 17] = [
     "mark: removal",                    // 9
 ];
 
-/// A killed owner's controller, enabled and ready, is disabled by one write and certified by read-backs, in the table's order: the mark is removed last, behind the closes, and the function's command register is left as the open left it.
+/// The certificate of a proof over [`Scene::killed`], as it prints: the configuration with its enable bit clear, the status with its ready bit clear, and the command register the open left.
+fn read_backs() -> Option<String> {
+    let (configuration, status, command) = (DISABLED, READY & !BIT, OPENED);
+    Some(format!(
+        "Certificate {{ configuration: {configuration}, status: {status}, command: {command} }}"
+    ))
+}
+
+/// A killed owner's controller, enabled and ready, is disabled by one write and certified by read-backs, in the table's order: the mark is removed last, behind the closes, with a certificate that holds the read-backs, and the function's command register is left as the open left it.
 #[test]
 fn the_proof_disables_an_enabled_controller_in_the_table_s_order_and_lifts_the_mark_last() {
     let left = left_by(Scene::killed(), proved);
@@ -371,11 +424,11 @@ fn the_proof_disables_an_enabled_controller_in_the_table_s_order_and_lifts_the_m
     }
     let expected = Left {
         refused: None,
-        said: None,
+        certificate: read_backs(),
         mark: false,
         writes: vec![DISABLED],
-        command: LEFT & !BUS_MASTER,
-        waited: 3 * INTERVAL,
+        command: Some(OPENED),
+        waited: Duration::from_millis(30),
         log: ORDER.to_vec(),
     };
     assert_eq!(left, expected);
@@ -386,7 +439,7 @@ fn the_proof_disables_an_enabled_controller_in_the_table_s_order_and_lifts_the_m
 fn a_controller_that_reads_disabled_is_certified_by_read_backs_with_nothing_written() {
     let scene = Scene {
         configuration: DISABLED,
-        status: 0,
+        status: READY & !BIT,
         ..Scene::killed()
     };
     let left = left_by(scene, proved);
@@ -394,10 +447,10 @@ fn a_controller_that_reads_disabled_is_certified_by_read_backs_with_nothing_writ
     log.drain(7..11);
     let expected = Left {
         refused: None,
-        said: None,
+        certificate: read_backs(),
         mark: false,
         writes: Vec::new(),
-        command: LEFT & !BUS_MASTER,
+        command: Some(OPENED),
         waited: Duration::ZERO,
         log,
     };
@@ -408,7 +461,7 @@ fn a_controller_that_reads_disabled_is_certified_by_read_backs_with_nothing_writ
 #[test]
 fn ready_is_awaited_ahead_of_the_disable_where_an_enabled_controller_reads_it_clear() {
     let scene = Scene {
-        status: 0,
+        status: READY & !BIT,
         ready_at: Some(Duration::from_millis(30)),
         ..Scene::killed()
     };
@@ -417,14 +470,28 @@ fn ready_is_awaited_ahead_of_the_disable_where_an_enabled_controller_reads_it_cl
     log.splice(7..7, ["registers: status"; 3]);
     let expected = Left {
         refused: None,
-        said: None,
+        certificate: read_backs(),
         mark: false,
         writes: vec![DISABLED],
-        command: LEFT & !BUS_MASTER,
-        waited: 6 * INTERVAL,
+        command: Some(OPENED),
+        waited: Duration::from_millis(60),
         log,
     };
     assert_eq!(left, expected);
+}
+
+/// Step 1: a function whose `config` cannot be opened is refused at its open, with no other call made.
+#[test]
+fn a_function_whose_config_cannot_be_opened_is_refused_at_its_open() {
+    let scene = Scene {
+        unconfigured: true,
+        ..Scene::killed()
+    };
+    let left = left_by(scene, proved);
+    let why = "No such file or directory (os error 2)".to_owned();
+    assert_eq!(left.refused, Some((Step::Function, why)));
+    assert_eq!((left.mark, left.certificate), (true, None));
+    assert_eq!(left.log, ["config: open"]);
 }
 
 /// Step 2: a function whose function-level-reset bit reads set is refused at its shape, ahead of the device file's open, so the function stands as the dead owner left it.
@@ -435,94 +502,95 @@ fn a_function_with_function_level_reset_is_refused_at_its_shape() {
         ..Scene::killed()
     };
     let refusal = (Step::Shape, "the function-level-reset bit reads set");
-    refuses_by(proved, scene.clone(), refusal, &[], LEFT);
-    let log = left_by(scene, proved).log;
-    assert_eq!(log, ["config: open", "config: shape"]);
+    let left = refuses_by(proved, scene, refusal, &[], LEFT);
+    assert_eq!(left.log, ["config: open", "config: shape"]);
 }
 
 /// Step 3: a group that another holder has and a request the kernel refuses both end the proof at the device file, with no register read.
 #[test]
 fn a_busy_group_and_a_refused_request_are_refused_at_the_device_file() {
-    let refused = || Unopened::Refused("set-iommu", Some(io::ErrorKind::PermissionDenied.into()));
+    let refused = || Unopened::Refused("set-iommu", Some(failed()));
     let cases: [(Answer, &str); 2] = [
         (|| Unopened::Busy, "the group has another holder"),
-        (refused, "set-iommu was refused: permission denied"),
+        (refused, "set-iommu was refused: broken pipe"),
     ];
     for (unopened, why) in cases {
         let scene = Scene {
             unopened: Some(unopened),
             ..Scene::killed()
         };
-        refuses_by(proved, scene.clone(), (Step::DeviceFile, why), &[], LEFT);
-        let log = left_by(scene, proved).log;
-        assert_eq!(log.last(), Some(&"device file: open"), "{why}");
+        let left = refuses_by(proved, scene, (Step::DeviceFile, why), &[], LEFT);
+        assert_eq!(left.log.last(), Some(&"device file: open"), "{why}");
     }
 }
 
-/// Step 4: behind an open that returned, a command register of all zeroes, of all ones, with memory decoding clear or with bus mastering still set is refused ahead of every register of the controller, in a line that names the step by its number in the table and by its words.
+/// Step 4: behind an open that returned, a command register of all zeroes, of all ones, with memory decoding clear or with bus mastering still set is refused ahead of every register of the controller.
 #[test]
 fn a_command_register_that_is_invalid_or_not_quiet_behind_the_open_is_refused() {
     for (behind_open, why) in [
         (0, "the command register reads all zeroes"),
         (u16::MAX, "the command register reads all ones"),
-        (LEFT & !BUS_MASTER & !MEMORY, "memory decoding reads clear"),
+        (0x0400, "memory decoding reads clear"),
         (LEFT, "bus mastering reads set"),
     ] {
         let scene = Scene {
             behind_open,
             ..Scene::killed()
         };
-        refuses(scene.clone(), (Step::Command, why), &[]);
-        let left = left_by(scene, proved);
+        let left = refuses(scene, (Step::Command, why), &[]);
         assert_eq!(left.log.last(), Some(&"config: command"), "{why}");
-        let line = format!("step 4 (the command register): {why}");
-        assert_eq!(left.said, Some(line));
     }
 }
 
-/// Step 5: the open returned, the kernel's reset behind it, and a register of the controller reads all ones: the open showed nothing, and the proof is refused at the invalid read with nothing written.
+/// Step 5: the open returned, the kernel's reset behind it, and a register of the controller reads all ones or cannot be read: the open showed nothing, and the proof is refused at that read with nothing written.
 #[test]
 fn registers_that_read_invalid_behind_an_open_that_returned_are_refused() {
-    for (register, value, why) in [
+    let ones = Planted::Reads(u32::MAX);
+    for (register, planted, why) in [
         (
             Register::Capabilities,
-            u64::MAX,
-            "the capabilities read all ones",
+            ones,
+            "the capabilities' low word reads all ones",
         ),
         (
             Register::Configuration,
-            u64::from(u32::MAX),
+            ones,
             "the configuration reads all ones",
         ),
+        (Register::Status, ones, "the status reads all ones"),
         (
-            Register::Status,
-            u64::from(u32::MAX),
-            "the status reads all ones",
+            Register::Capabilities,
+            Planted::Fails,
+            "the capabilities' low word: broken pipe",
         ),
+        (
+            Register::Configuration,
+            Planted::Fails,
+            "the configuration: broken pipe",
+        ),
+        (Register::Status, Planted::Fails, "the status: broken pipe"),
     ] {
         let scene = Scene {
-            planted: vec![(register, 0, value)],
+            planted: vec![(register, 0, planted)],
             ..Scene::killed()
         };
         refuses(scene, (Step::Registers, why), &[]);
     }
 }
 
-/// Step 6, the first wait: an enabled controller whose ready never sets is refused when the wait has taken its count of reads, [`READS`] reads [`INTERVAL`] apart on the scripted clock, with nothing written.
+/// Step 6, the first wait: an enabled controller whose ready never sets is refused when the wait has taken its count of reads, 1,000 reads 10 ms apart on the scripted clock, with nothing written.
 #[test]
 fn a_ready_that_never_sets_is_refused_at_the_wait_s_count_with_nothing_written() {
     let scene = Scene {
-        status: 0,
+        status: READY & !BIT,
         ..Scene::killed()
     };
     let why = "ready stayed clear through 1000 reads of the status";
-    refuses(scene.clone(), (Step::Disable, why), &[]);
-    let left = left_by(scene, proved);
-    assert_eq!(left.waited, READS * INTERVAL);
+    let left = refuses(scene, (Step::Disable, why), &[]);
     assert_eq!(left.waited, Duration::from_secs(10));
 }
 
-/// Step 6, the second wait: a controller that never drops ready behind the disable is refused when the wait has taken its count, with the disable its one write and no write behind the refusal.
+/// Step 6, the second wait: a controller that never drops ready behind the disable is refused when the wait has taken its count, with the disable its one write and no call behind the wait's last read.
 #[test]
 fn a_ready_that_never_drops_is_refused_at_the_wait_s_count_behind_the_one_write() {
     let scene = Scene {
@@ -530,8 +598,7 @@ fn a_ready_that_never_drops_is_refused_at_the_wait_s_count_behind_the_one_write(
         ..Scene::killed()
     };
     let why = "ready stayed set through 1000 reads of the status";
-    refuses(scene.clone(), (Step::Disable, why), &[DISABLED]);
-    let left = left_by(scene, proved);
+    let left = refuses(scene, (Step::Disable, why), &[DISABLED]);
     assert_eq!(left.waited, Duration::from_secs(10));
     assert_eq!(left.log.last(), Some(&"registers: status"));
 }
@@ -539,15 +606,15 @@ fn a_ready_that_never_drops_is_refused_at_the_wait_s_count_behind_the_one_write(
 /// Step 6: a wait is held to the controller's own timeout where that is shorter than the count. A timeout field of 1 is 500 ms, 50 reads, and a controller that drops ready at 510 ms is refused; a field of 0 leaves no read, and the proof is refused ahead of its write.
 #[test]
 fn a_wait_is_held_to_the_controller_s_own_timeout_where_that_is_shorter() {
-    let timeout = |field: u64| (CAPABILITIES & !(0xff << 24)) | (field << 24);
+    let timeout = |field: u32| (CAPABILITIES & 0x00ff_ffff) | (field << 24);
     let scene = Scene {
         capabilities: timeout(1),
         drops_ready: Some(Duration::from_millis(510)),
         ..Scene::killed()
     };
     let why = "ready stayed set through 50 reads of the status";
-    refuses(scene.clone(), (Step::Disable, why), &[DISABLED]);
-    assert_eq!(left_by(scene, proved).waited, Duration::from_millis(500));
+    let left = refuses(scene, (Step::Disable, why), &[DISABLED]);
+    assert_eq!(left.waited, Duration::from_millis(500));
     let scene = Scene {
         capabilities: timeout(0),
         ..Scene::killed()
@@ -556,48 +623,61 @@ fn a_wait_is_held_to_the_controller_s_own_timeout_where_that_is_shorter() {
     refuses(scene, (Step::Disable, why), &[]);
 }
 
-/// Step 6: an invalid status inside a wait is refused there, and the wait reads no further.
+/// Step 6: a status that reads all ones or cannot be read inside a wait is refused there, and the wait reads no further; a write of the disable that fails is refused with no poll behind it. A failed access is no value: the proof takes none of them for a register that reads clear.
 #[test]
-fn a_status_that_reads_invalid_inside_a_wait_is_refused() {
+fn an_invalid_or_failed_access_inside_the_disable_is_refused_where_it_is_made() {
+    for (planted, why) in [
+        (Planted::Reads(u32::MAX), "the status reads all ones"),
+        (Planted::Fails, "the status: broken pipe"),
+    ] {
+        let scene = Scene {
+            planted: vec![(Register::Status, 2, planted)],
+            drops_ready: None,
+            ..Scene::killed()
+        };
+        let left = refuses(scene, (Step::Disable, why), &[DISABLED]);
+        assert_eq!(left.waited, Duration::from_millis(20), "{why}");
+    }
     let scene = Scene {
-        planted: vec![(Register::Status, 2, u64::from(u32::MAX))],
-        drops_ready: None,
+        write_fails: true,
         ..Scene::killed()
     };
-    refuses(
-        scene.clone(),
-        (Step::Disable, "the status reads all ones"),
-        &[DISABLED],
-    );
-    assert_eq!(left_by(scene, proved).waited, 2 * INTERVAL);
+    let why = "the disable's write: broken pipe";
+    let left = refuses(scene, (Step::Disable, why), &[]);
+    assert_eq!(left.log.last(), Some(&"registers: configuration written"));
 }
 
-/// Step 7: behind a wait that passed, a configuration that reads enabled again, a status that reads ready again, an invalid read of either, and a command register that shows bus mastering set are each refused at the certificate. The disable is the one write, and the mark stands.
+/// Step 7: behind a wait that passed, a configuration that reads enabled again, a status that reads ready again, an invalid or failed read of either, and a command register that shows bus mastering set are each refused at the certificate. The disable is the one write, and the mark stands.
 #[test]
 fn a_certificate_that_reads_a_mismatch_or_an_invalid_register_is_refused() {
-    let ones = u64::from(u32::MAX);
     let mismatch = |configuration: u32, status: u32| {
         format!(
             "configuration {configuration:#010x} and status {status:#010x} do not read disabled"
         )
     };
-    let settled = READY & !BIT;
+    let (ones, settled) = (Planted::Reads(u32::MAX), READY & !BIT);
+    let (configuration, status) = (Register::Configuration, Register::Status);
     for (planted, why) in [
         (
-            (Register::Configuration, 1, u64::from(ENABLED)),
+            (configuration, 1, Planted::Reads(ENABLED)),
             mismatch(ENABLED, settled),
         ),
         (
-            (Register::Status, 4, u64::from(READY)),
+            (status, 4, Planted::Reads(READY)),
             mismatch(DISABLED, READY),
         ),
         (
-            (Register::Configuration, 1, ones),
+            (configuration, 1, ones),
             "the configuration reads all ones".to_owned(),
         ),
+        ((status, 4, ones), "the status reads all ones".to_owned()),
         (
-            (Register::Status, 4, ones),
-            "the status reads all ones".to_owned(),
+            (configuration, 1, Planted::Fails),
+            "the configuration: broken pipe".to_owned(),
+        ),
+        (
+            (status, 4, Planted::Fails),
+            "the status: broken pipe".to_owned(),
         ),
     ] {
         let scene = Scene {
@@ -614,23 +694,25 @@ fn a_certificate_that_reads_a_mismatch_or_an_invalid_register_is_refused() {
     refuses_by(proved, scene, refusal, &[DISABLED], LEFT);
 }
 
-/// Step 8: a close of the function's descriptors that fails is refused behind a certificate that was read, with both closes made and the mark standing.
+/// Step 8: a close that fails, the device file's or `config`'s, is refused behind a certificate that was read, with both closes made and the mark standing.
 #[test]
-fn a_close_that_fails_is_refused_with_the_mark_standing() {
-    let scene = Scene {
-        close_fails: true,
-        ..Scene::killed()
-    };
-    let refusal = (Step::Close, "operation interrupted");
-    refuses(scene.clone(), refusal, &[DISABLED]);
-    let log = left_by(scene, proved).log;
-    assert_eq!(
-        log[log.len() - 2..],
-        ["device file: close", "config: close"]
-    );
+fn a_close_that_fails_is_refused_with_both_closes_made_and_the_mark_standing() {
+    for closing in [Closing::DeviceFile, Closing::Config] {
+        let scene = Scene {
+            close_fails: Some(closing),
+            ..Scene::killed()
+        };
+        let left = refuses(scene, (Step::Close, "broken pipe"), &[DISABLED]);
+        let closes = &left.log[left.log.len() - 2..];
+        assert_eq!(
+            closes,
+            ["device file: close", "config: close"],
+            "{closing:?}"
+        );
+    }
 }
 
-/// Step 9: a removal of the mark that fails is the proof's refusal, behind every other step, and the mark stands.
+/// Step 9: a removal of the mark that fails is the proof's refusal, behind every other step, with the certificate handed over.
 #[test]
 fn a_removal_that_fails_is_the_proof_s_refusal() {
     let scene = Scene {
@@ -638,9 +720,62 @@ fn a_removal_that_fails_is_the_proof_s_refusal() {
         ..Scene::killed()
     };
     let left = left_by(scene, proved);
-    let refused = Some((Step::Mark, "permission denied".to_owned()));
+    let refused = Some((Step::Mark, "broken pipe".to_owned()));
     assert_eq!((left.refused, left.mark), (refused, true));
+    assert_eq!(left.certificate, read_backs());
     assert_eq!(left.log, ORDER);
+}
+
+/// A refusal's line names its step by its number in the module's table and by its words, ahead of what the step read: the nine lines, each written out.
+#[test]
+fn a_refusal_s_line_names_each_step_by_its_number_in_the_table_and_its_words() {
+    let lines = [
+        (
+            Step::Function,
+            "step 1 (the function's open by its config): x",
+        ),
+        (Step::Shape, "step 2 (the function's shape): x"),
+        (Step::DeviceFile, "step 3 (the function's device file): x"),
+        (Step::Command, "step 4 (the command register): x"),
+        (Step::Registers, "step 5 (the controller's registers): x"),
+        (Step::Disable, "step 6 (the controller's disable): x"),
+        (Step::Certificate, "step 7 (the certificate): x"),
+        (
+            Step::Close,
+            "step 8 (the close of the function's descriptors): x",
+        ),
+        (Step::Mark, "step 9 (the mark's removal): x"),
+    ];
+    for (step, line) in lines {
+        assert_eq!(Refusal::at(step, "x").to_string(), line);
+    }
+}
+
+/// The device file's own registers lie at the controller's offsets: the low word of the capabilities at 0x00, the configuration at 0x14 and the status at 0x1c, each read by its value over an ordinary file of eight distinct words, and the one write lands in the configuration's four bytes and no other.
+#[test]
+fn the_device_file_s_registers_lie_at_the_controller_s_offsets_and_its_write_is_the_configuration_s()
+ {
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "quiet-registers", 0o700);
+    let path = dir.join("region");
+    let words: Vec<u32> = (1..=8).map(|word| 0x1111_1111 * word).collect();
+    let region: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    fs::write(&path, &region).unwrap();
+    let registers = DeviceFile::file_backed(&path).unwrap();
+    let read = (
+        registers.capabilities().unwrap(),
+        registers.configuration().unwrap(),
+        registers.status().unwrap(),
+    );
+    registers.configure(DISABLED).unwrap();
+    let closed = Registers::close(registers);
+    let written = fs::read(&path).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(read, (0x1111_1111, 0x6666_6666, 0x8888_8888));
+    let mut expected = region;
+    expected[0x14..0x18].copy_from_slice(&[0x00, 0x40, 0x46, 0x00]);
+    assert_eq!(written, expected);
+    closed.unwrap();
 }
 
 /// The control of the refusal cases: the planted proof that certifies with nothing read goes to the mark's removal over a function whose bus mastering reads set, and the check of that refusal fails at its first assertion.

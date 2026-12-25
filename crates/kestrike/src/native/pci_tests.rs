@@ -48,7 +48,7 @@ impl Dir {
     }
 
     /// The command register, or `None` where the fixture's `config` cannot be read: for a reader that must not unwind, as a drop.
-    pub(super) fn command_read(&self) -> Option<u16> {
+    pub(crate) fn command_read(&self) -> Option<u16> {
         command_at(&self.0)
     }
 
