@@ -1000,6 +1000,24 @@
     A line that names a kept staging entry and holds that text as its cause arrives here as well, ahead of any
     move of the staging entry. The line shows neither a cover nor its absence. Restore nothing and run no `init`;
     keep the unit stopped and escalate to `{escalation_owner}` with the journal's line.
+  - 4 with `kept the staging entry "<name>" in <directory>: <cause>`, where the line names neither the
+    watermark's mount, which the two branches above take, nor a format version of the `watermark`: the open's
+    sweep found an entry at the watermark's staging name, or under another spelling of it, that it could not
+    show to be the service's own whole or empty leftover, and left that entry and the `watermark` as they
+    stood ([the reconciler guide](../../agents/reconciler.md#commands)). The line ends with its act,
+    `with the service stopped, move each kept staging entry aside by hand`. Keep the unit stopped and take the
+    entry through the reads, the move and the sync of the item on a kept staging entry in
+    [RB-bind-volume](RB-bind-volume.md) step 3's Deviation, under that item's guard with
+    `kestrike-reconciler` as its one unit, and with three holds. `dir` is the `state` of `{config}`, the
+    directory the unit's configuration names, set as one shell-quoted word, and never the directory the line
+    prints, which shows each byte outside UTF-8 as a replacement character. The entry's name comes from that
+    item's listing of `dir`, which keeps each byte, and never from the text between the line's quotation
+    marks. A listing whose status reads anything else than `0`, or whose count reads anything else than `1`,
+    moves nothing and ends in that item's escalation, to `{escalation_owner}` with the journal's line. Put no
+    file in the place of `watermark` and none under a staging name. Start the unit only behind the move's
+    sync, which exits 0, and that item's hand-back of the unit; a start that exits 4 with a kept line again
+    returns here with the new line. A line `removed the staging entry "<name>" in <directory>: <proof>` of
+    the same run reports an entry the sweep removed and asks no act.
   - 4 with `another process holds the directory's lock` (`StateError::Busy` in
     `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
     the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`

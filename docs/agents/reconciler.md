@@ -50,7 +50,18 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   and the open refuses with that line. With the service stopped, the operator
   moves that entry aside by hand and puts no staging entry in the place of
   `watermark`; a missing or damaged `watermark` is restored as
-  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. A
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. The
+  move follows the item on a kept staging entry in
+  [RB-bind-volume](../runbooks/failover/RB-bind-volume.md) step 3, as
+  [RB-control-plane](../runbooks/failover/RB-control-plane.md) step 3 enters
+  it: the directory is the `state` of the unit's configuration and not the
+  directory the line prints, the entry's name comes from that item's listing,
+  which keeps each byte, and a listing that counts another number of entries
+  than one ends in escalation with nothing moved. Each open also prints one
+  line on standard error for each `watermark.tmp` it removed,
+  `removed the staging entry "watermark.tmp" in <directory>: a file of user <uid> with one name, empty`,
+  or with `<n> bytes that its record's proof accepts` in the place of
+  `empty`; that line reports a removal and asks no act. A
   line whose cause is the `watermark`'s mount gives no such step
   ([State directory](#state-directory)). A line that names a format version
   of the `watermark` names a file whose header another build wrote: run that
