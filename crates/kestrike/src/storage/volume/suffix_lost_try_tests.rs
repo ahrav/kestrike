@@ -1,8 +1,10 @@
 //! The lane's tries of the capture mutex that a store step and a suffix open lose, over the suffix fixtures of
 //! [`super`]. A try that finds the mutex held is counted once under its kind, and the step or the open goes on as
 //! it does for any try that fails: behind such a try, an end the store committed stands above the log's until a
-//! later step's try lands, and an open whose try was lost leaves the log closed for its repeat. A try over a free
-//! or a poisoned mutex counts nothing.
+//! later step's apply lands, and an open whose try was lost leaves the log as it was for its repeat, which makes
+//! each try again. A try over a free or a poisoned mutex counts nothing. In these histories each write of the
+//! store commits and each appended block is written ahead of the step, so the next step with the mutex free
+//! brings the log's ends to the store's.
 
 use std::cell::RefCell;
 use std::rc::Rc;

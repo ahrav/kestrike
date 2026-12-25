@@ -1066,7 +1066,7 @@ impl SuffixBounds {
 /// `open_suffix` reuses the last suffix's reservation when its session matches `possible.tenure`'s session.
 /// When the last suffix is absent or belongs to another session, `open_suffix` requests a reservation at [`suffix_start`] only if `SuffixLog::place` places a previously unopened log there (`PlacedBeforeReserved`).
 /// If `storage.with_suffix(|log| log.place(start))` returns `Ok(false)`, or fails because the capture mutex is held or poisoned or the storage is finalizing, `open_suffix` returns `Ok((read, false))` before issuing the reservation request. `read` is the last committed read.
-/// The placement and the write of the log behind the committed reservation are each one try of the capture mutex. A try that finds the mutex held is counted in `lost`, under `placement` or `open`, and reads as a log not placed or not opened: the open takes no second try, and a repeat whose try lands places or opens the log.
+/// The placement and the write of the log behind the committed reservation are each one try of the capture mutex. A try that finds the mutex held is counted in `lost`, under `placement` or `open`, and the open goes on as it does for a log not placed or not opened: it takes no second try and leaves the log as it was, and a repeat makes each try again.
 /// The reservation spans up to `bounds.step` blocks through `LSN_LIMIT` inclusive.
 /// `open_suffix` returns its result beside its decision that the record leaves no LSN for a suffix of the tenure.
 /// On success, the result holds the last committed read and a flag that is `true` exactly when this call opened the log.
@@ -1212,9 +1212,10 @@ pub struct SuffixDue {
 
 /// The tries of the capture mutex that a store job of the lane lost, each kind counted apart. A try counts where it
 /// found the mutex held by another taker; a call that found the mutex poisoned or the storage in finalization
-/// counts in no member. The first four members are a step's tries, of which one step makes the sample and then the
-/// continuation or the certification and the extension, and the last two an open's; a job makes each of its tries
-/// at most once. [`suffix_step`] and [`open_suffix`] raise the member of each try they lose by one.
+/// counts in no member. The first four members are a step's tries, of which one step makes the sample and then
+/// either the continuation or, each where it is due, the certification and the extension, and the last two an
+/// open's; a job makes each of its tries at most once. [`suffix_step`] and [`open_suffix`] raise the member of each
+/// try they lose by one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(test, serde(deny_unknown_fields))]
@@ -1282,11 +1283,13 @@ struct Sampled {
 /// The sample and each apply behind a commit are one try of the capture mutex apiece, and the step takes no
 /// second try. A try that finds the mutex held is counted in `lost` under its kind: a lost sample returns `read`
 /// with `None` for the signals, and behind a lost apply the step goes on and returns as it does behind a landed
-/// one. A committed end whose apply lost its try misses the log until a later step's try lands. The log's ends
+/// one. A committed end whose apply lost its try misses the log until a later step's apply lands. The log's ends
 /// then stand at or below the store's, so no path admits past what the store records: a stale end costs a fill or
-/// a logical removal refused that the store's record would take, a publication's signal one step late, and the
-/// later step's write of that end to the store again. No time bounds the wait, since the next step's try is
-/// again one try.
+/// a logical removal refused that the store's record would take, a publication's signal at least one step late,
+/// and a later step's write to the store again. A later step works from its own sample: it writes to the store the
+/// ends that sample makes due, which repeat or pass the stale ones, and its apply raises the log's certified end no
+/// further than the log's durable prefix, so behind a lost continuation that end stays below the cut the store
+/// holds until the cut's blocks are written. No time bounds the wait, since each later try is again one try.
 ///
 /// Behind the test of the pair and ahead of every change of the log and every store request, the step returns
 /// `WriteRefused::Layout` with `None` for the signals where `storage.admits_layout(possible.layout())` is `false`,
