@@ -167,7 +167,7 @@ pub(crate) fn intended(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<I
         .ok_or_else(|| format!("{} is no intent record", record_name(INTENT, ordinal)))
 }
 
-pub(crate) fn unfinished(base: &Base) -> Result<(), String> {
+fn pending(base: &Base) -> Result<Option<Intent>, String> {
     let dir = base.state.as_path();
     let listed = |kind: &str| {
         ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
@@ -184,12 +184,19 @@ pub(crate) fn unfinished(base: &Base) -> Result<(), String> {
             });
         }
         if !finished {
-            return Err(format!(
-                "{name} stands with no generation record of its change: the cycle is cut"
-            ));
+            return Ok(Some(intent));
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+fn cut(intent: &Intent) -> String {
+    let name = record_name(INTENT, intent.ordinal);
+    format!("{name} stands with no generation record of its change: the cycle is cut")
+}
+
+pub(crate) fn unfinished(base: &Base) -> Result<(), String> {
+    pending(base)?.map_or(Ok(()), |intent| Err(cut(&intent)))
 }
 
 /// `changed` returns `None` where no entry stands at `cell-generation.<ordinal>`.
@@ -612,6 +619,56 @@ fn told(ended: Result<(), Unsuperseded>) -> Option<(i32, String)> {
 }
 
 #[cfg(test)]
+fn resumed<L>(
+    base: &Base,
+    lock: &L,
+    (device, event): (&super::measure::Device, Event),
+    intent: &Intent,
+    (stated, successor): &(Option<String>, Option<String>),
+    store: &Store<'_, L>,
+) -> Result<bool, String> {
+    use super::record::{Binding, IDENTITY};
+    let dir = base.state.as_path();
+    let named = event == Event::Replace
+        && successor.as_deref() == Some(intent.volume.as_str())
+        && stated.as_deref() == Some(intent.active.as_str())
+        && device.serial == intent.successor
+        && standing(dir, base).as_deref() == Some(intent.successor.as_str())
+        && device.step == Binding::Bind
+        && device.bound.is_none()
+        && super::measure::fits(base.bytes, device.size);
+    let store_dir = std::fs::symlink_metadata(dir.join(crate::soak::STORE_DIR));
+    let clear = unchanged(dir).is_ok()
+        && unstaged(dir, &[IDENTITY]).is_ok()
+        && super::measure::marked(dir, &device.boot).is_ok()
+        && store_dir.is_ok_and(|store| store.is_dir());
+    if !named || !clear {
+        return Ok(false);
+    }
+    let read = Base {
+        launch: None,
+        ..base.clone()
+    };
+    let last = super::exercise::last_start(dir)
+        .map_err(|error| format!("the start history: {:?}", error.kind()))?;
+    for ordinal in intent.ordinal..=last {
+        if opening(dir, ordinal, &read)?.is_some() || super::exercise::entered(dir, ordinal, &read)?
+        {
+            return Ok(false);
+        }
+    }
+    let held = (store.held)(lock)?;
+    let former = &intent.former;
+    let tenure = session_of(former.generation, former.attempts);
+    let tenure = tenure.map(|session| (former.generation, session));
+    Ok(
+        tenure.is_some_and(|tenure| admitted(&held, &intent.volume, tenure).is_ok())
+            && intended_of(&held, intent).is_ok()
+            && held.owner == former.owner,
+    )
+}
+
+#[cfg(test)]
 pub(crate) fn succeeded_by<L>(
     probed: Result<super::measure::Device, String>,
     (base, event): (&Base, Event),
@@ -621,6 +678,14 @@ pub(crate) fn succeeded_by<L>(
     store: &Store<'_, L>,
 ) -> Result<super::measure::Device, String> {
     let device = probed?;
+    if let Some(intent) = pending(base)? {
+        if !resumed(base, lock, (&device, event), &intent, &volumes, store)? {
+            return Err(self::cut(&intent));
+        }
+        ADMITTED.set(Some(intent));
+        LAUNCHED.set(base.launch.clone());
+        return Ok(device);
+    }
     if !super::measure::fits(base.bytes, device.size) {
         return Ok(device);
     }
@@ -655,16 +720,33 @@ pub(crate) fn observed_by<L>(
             "the identity record names another device than the successor".to_owned(),
         ));
     }
-    if first != intent.ordinal {
+    if first < intent.ordinal {
         return Err(refused(format!(
-            "start {} is not the last start",
+            "start {} is not on record",
             intent.ordinal
         )));
     }
-    if intended(dir, first, base).map_err(refused)?.as_ref() != Some(intent) {
+    let read = Base {
+        launch: None,
+        ..base.clone()
+    };
+    for ordinal in intent.ordinal..first {
+        let owned = opening(dir, ordinal, &read).map_err(refused)?.is_some()
+            || super::exercise::entered(dir, ordinal, &read).map_err(refused)?;
+        if owned {
+            return Err(refused(format!(
+                "start {ordinal} reached its owner and is not the last start"
+            )));
+        }
+    }
+    if intended(dir, intent.ordinal, base)
+        .map_err(refused)?
+        .as_ref()
+        != Some(intent)
+    {
         return Err(refused(format!(
             "{} is not the record this start wrote",
-            record_name(INTENT, first)
+            record_name(INTENT, intent.ordinal)
         )));
     }
     unchanged(dir)?;

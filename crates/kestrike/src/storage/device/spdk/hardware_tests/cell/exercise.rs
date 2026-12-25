@@ -69,9 +69,12 @@ the generation and attempts of that open record's session. The store's client re
 open can seed a missing watermark and sweep staging files of the store. Ahead of the replacement's first
 record start publishes cell-intent.<ordinal>: the run, the cycle, both serials, the successor's volume, and
 the former's generation, owner, attempts, active volume and label. While such a record stands with no
-cell-generation record of its two serials, each later start, fill and check exits 2; stop reads neither
-record. That cuts the cycle, and no command resumes the change: a start whose bind is refused behind the
-intent record and ahead of the generation record cuts the cycle. A start whose bind is refused behind the
+cell-generation record of its two serials, each fill and check exits 2; stop reads neither record. A later
+start goes on under that intent, with no new record ahead of its bind, where the event is replace, the
+device and the identity record are the intent's successor, the two cache names are the intent's, no start
+from the intent's ordinal on left an open record or a tenure record, as behind a refused bind, and the
+shard record still names the intent's former generation, owner, attempts, active volume and label. Each
+other start under such an intent exits 2, and that cuts the cycle. A start whose bind is refused behind the
 generation record leaves its start record alone, and the next start opens the successor one ordinal later,
 under the intent's successor volume where the kind states a serial.
 A kind with a stated serial, nvme and hdd of a directly attached disk, observes the loss. Each of its starts
@@ -84,7 +87,8 @@ included: it is no reading of zero bytes and no sight of the former disk's absen
 record labelled reads refused OtherDevice. Where the first owner's start exits other than 1, prints no
 refused open or fails its unwind, start ends with that exit. Else start takes both locks again and exits 2
 with the generation unchanged unless the state directory is the one that start held, that start is the
-last, its intent record stands as written, its open record is of that start's launch and reads refused
+last and no start from the intent's ordinal to it reached an owner, its intent record stands as written,
+its open record is of that start's launch and reads refused
 BlankDevice, its end record reads status 1, its tenure record stands, no mappings record and no custody
 mark of this boot stands, and the shard record names the intent's generation, active volume and label and
 the attempts of that open record's session. It hands the

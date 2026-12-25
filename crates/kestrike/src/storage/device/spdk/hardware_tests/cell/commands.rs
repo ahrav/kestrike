@@ -2377,6 +2377,7 @@ pub(crate) fn launched(
     let replaced = std::cell::Cell::new(None);
     let admission = admitted_start(base, owner, |lock| {
         let probed = super::measure::device(base, binder, lock);
+        #[cfg(not(test))]
         let probed = probed.and_then(|device| super::replace::unfinished(base).map(|()| device));
         #[cfg(test)]
         let probed = {

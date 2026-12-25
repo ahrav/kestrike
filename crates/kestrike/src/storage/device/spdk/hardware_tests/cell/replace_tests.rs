@@ -808,7 +808,8 @@ fn an_open_that_reads_no_lost_disk_or_a_store_that_moved_leaves_the_generation()
     let later = lost(&blank(), Some(Ended::Failed));
     let third = start_record(&later.stood.base, 3, BOOT, (1, None, None), true);
     publish(later.stood.dir(), &record_name("start", 3), &third);
-    assert_eq!(later.refused(held(1, 2)), "start 2 is not the last start");
+    let why = later.refused(held(1, 2));
+    assert_eq!(why, "start 2 reached its owner and is not the last start");
 
     let marked = lost(&blank(), Some(Ended::Failed));
     publish(marked.stood.dir(), UNSTOPPED, BOOT);
@@ -1244,6 +1245,120 @@ fn a_second_check_of_one_start_of_a_replace_is_refused_and_a_start_with_no_owner
 }
 
 #[test]
+fn a_start_behind_a_first_pass_that_reached_no_owner_goes_on_under_the_standing_intent() {
+    let volumes = (Some(VOLUME_A), Some(VOLUME_B));
+    let admitted_once = || {
+        let stood = clean();
+        let b = device(&stood.base, B);
+        let ran = run_on(&stood, Event::Replace, &b, volumes, held(1, 1));
+        assert_eq!(ran.cut, None);
+        let admitted = admitted_now().expect("the successor is admitted");
+        let alone = start_record(&stood.base, 2, BOOT, (1, None, None), true);
+        publish(stood.dir(), &record_name("start", 2), &alone);
+        (stood, b, admitted)
+    };
+    let cut = "cell-intent.2 stands with no generation record of its change: the cycle is cut";
+
+    let (stood, b, admitted) = admitted_once();
+    assert_eq!(unfinished(&stood.base), Err(cut.to_owned()));
+    let standing = listed(stood.dir());
+    let ran = run_on(&stood, Event::Replace, &b, volumes, held(1, 1));
+    assert_eq!(
+        (ran.answered, ran.cut, ran.calls),
+        (Ok(b.clone()), None, (1, 0))
+    );
+    assert_eq!(admitted_now(), Some(admitted.clone()));
+    assert_eq!(
+        listed(stood.dir()),
+        standing,
+        "the next pass writes nothing ahead of its bind"
+    );
+
+    started(stood.dir(), &stood.base, 3, &blank(), Some(Ended::Failed));
+    let resumed = Lost { stood, admitted };
+    let (ended, stepped) = resumed.observed(held(1, 2), Some(7_000_001));
+    assert_eq!(ended, Ok(()));
+    assert_eq!(stepped.2.as_deref(), Some("BlankDevice"));
+    let (dir, base) = (resumed.stood.dir(), &resumed.stood.base);
+    let made = changed(dir, 4, base)
+        .unwrap()
+        .expect("the generation record");
+    let first = match made.report {
+        Report::Open { ordinal, .. } => ordinal,
+        Report::Harness => 0,
+    };
+    assert_eq!(
+        first, 3,
+        "the report names the start that read the lost disk"
+    );
+    assert_eq!(unfinished(base), Ok(()));
+
+    type Moved = fn(&Stood, &mut Device, &mut Held) -> Volumes<'static>;
+    let moved: [(&str, Moved); 10] = [
+        ("a tenure record", |stood, _, _| {
+            let tenure = tenure_record(&stood.base, 2);
+            publish(stood.dir(), &record_name("tenure", 2), &tenure);
+            (Some(VOLUME_A), Some(VOLUME_B))
+        }),
+        ("an open record", |stood, _, _| {
+            let open = open_record(&stood.base, 2, &blank());
+            publish(stood.dir(), &record_name("open", 2), &open);
+            (Some(VOLUME_A), Some(VOLUME_B))
+        }),
+        ("other attempts", |_, _, held| {
+            held.attempts = 2;
+            (Some(VOLUME_A), Some(VOLUME_B))
+        }),
+        ("another generation", |_, _, held| {
+            held.generation = 2;
+            (Some(VOLUME_A), Some(VOLUME_B))
+        }),
+        ("another label", |_, _, held| {
+            held.label = Some("0b".repeat(16));
+            (Some(VOLUME_A), Some(VOLUME_B))
+        }),
+        ("another owner", |_, _, held| {
+            held.owner = 2;
+            (Some(VOLUME_A), Some(VOLUME_B))
+        }),
+        ("another device", |_, device, _| {
+            device.serial = "vol0c".to_owned();
+            (Some(VOLUME_A), Some(VOLUME_B))
+        }),
+        ("a mappings record", |_, device, _| {
+            device.step = Binding::Reuse;
+            (Some(VOLUME_A), Some(VOLUME_B))
+        }),
+        ("another successor name", |_, _, _| {
+            (Some(VOLUME_A), Some("vol-0c"))
+        }),
+        ("no successor name", |_, _, _| (Some(VOLUME_A), None)),
+    ];
+    for (what, moved) in moved {
+        let (stood, mut b, _) = admitted_once();
+        let mut before = held(1, 1);
+        let volumes = moved(&stood, &mut b, &mut before);
+        let standing = listed(stood.dir());
+        let ran = run_on(&stood, Event::Replace, &b, volumes, before);
+        assert_eq!(
+            (ran.answered, ran.cut),
+            (Err(cut.to_owned()), None),
+            "{what}"
+        );
+        assert_eq!(ran.calls.1, 0, "{what}: no step");
+        assert_eq!(admitted_now(), None, "{what}");
+        assert_eq!(listed(stood.dir()), standing, "{what}: nothing is written");
+    }
+    let (stood, b, _) = admitted_once();
+    let ran = run_on(&stood, Event::Plain, &b, volumes, held(1, 1));
+    assert_eq!(
+        (ran.answered, ran.cut),
+        (Err(cut.to_owned()), None),
+        "another event"
+    );
+}
+
+#[test]
 fn an_observed_change_names_the_start_that_read_the_lost_disk() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
@@ -1629,6 +1744,7 @@ fn start_hands_its_probe_to_the_act_under_its_locks_and_check_reads_the_record_a
     let probe = concat!(
         "letadmission=admitted_start(base,owner,|lock|{",
         "letprobed=super::measure::device(base,binder,lock);",
+        "#[cfg(not(test))]",
         "letprobed=probed.and_then(|device|super::replace::unfinished(base).map(|()|device));",
         "#[cfg(test)]letprobed={",
         "let(given,volume)=((base,exercise.event),binder.stated_volume());",
