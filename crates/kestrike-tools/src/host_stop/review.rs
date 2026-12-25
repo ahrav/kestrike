@@ -2,7 +2,7 @@
 //! SHA-256 of `abort.json`'s bytes and by the steps digest that ends the abort's detail, and a
 //! `stopped.json` tied to its request by holding `stop.json`'s value whole.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
@@ -287,13 +287,37 @@ pub fn kept_outside(evidence: &Path, files: &[(&Path, &str)]) -> Result<(), Refu
                  layout; keep it outside"
             )
         })?;
+        need(!leads_through(path, [&root, &named])?, || {
+            sentence!(
+                *what,
+                " is named by a path that leads through an entry of the evidence directory, \
+                 where the judge admits no entry outside its layout; name it by a path that \
+                 stays outside"
+            )
+        })?;
     }
     Ok(())
 }
 
+/// `leads_through` returns `Ok(true)` when a proper prefix of `path`, cut at a slash and made
+/// absolute and normalized by its text, names an entry below one of `tops`.
+fn leads_through(path: &Path, tops: [&Path; 2]) -> Result<bool, Refusal> {
+    let bytes = path.as_os_str().as_bytes();
+    for at in (1..bytes.len()).filter(|at| bytes[*at] == b'/') {
+        let prefix = spelled(Path::new(OsStr::from_bytes(&bytes[..at])))?;
+        if tops
+            .iter()
+            .any(|top| prefix != *top && prefix.starts_with(top))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `package_placed` returns `Ok(())` for a `package` whose path as written names `package.json`
 /// directly under `evidence`, and for one written outside `evidence` whose links lead to that
-/// file. Every other `package` passes through [`kept_outside`].
+/// file. Both cases require `leads_through` to return `Ok(false)` for the path as written.
 ///
 /// # Errors
 ///
@@ -310,7 +334,8 @@ pub fn package_placed(evidence: &Path, package: &Path) -> Result<(), Refusal> {
             .any(|top| path == top.join("package.json"))
     };
     let within = written.starts_with(&root) || written.starts_with(&named);
-    if copy(&written) || (!within && copy(&reached)) {
+    let through = leads_through(package, [&root, &named])?;
+    if !through && (copy(&written) || (!within && copy(&reached))) {
         return Ok(());
     }
     kept_outside(evidence, &[(package, what)])

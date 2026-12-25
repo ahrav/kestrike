@@ -3438,7 +3438,10 @@ that is `DIR` itself included, in either of two forms: as its path is written
 and made absolute by its text, which a link inside `DIR` that leads out of it
 has, or once the path is resolved with its links. Of these a `--package`
 path passes where it is written as `DIR/package.json`, or is written outside
-`DIR` and leads to that file. The judge admits no file
+`DIR` and leads to that file. It also refuses one of those paths that, as
+written, leads through an entry below `DIR` and out of it again by `..`:
+each prefix of the path that ends ahead of a slash is made absolute by its
+text and compared, and the entry it names is one the judge refuses. The judge admits no file
 outside its layout there. It
 aborts on the judge's pre-stop reach conditions (`roles_reach`) and on an
 alarm that is not
@@ -3485,7 +3488,8 @@ the end of `detail` because the layout fixes the mark's four keys. After an
 abort, `restore` needs the operator's reviewed record of those steps, the text
 with that digest whatever the catalog holds when `restore` runs,
 kept outside `DIR` since the judge admits no file outside its layout,
-in both of the forms the run's inputs are compared in,
+in both of the forms the run's inputs are compared in, and named by a path
+that leads through no entry below `DIR`,
 and keeps its digest in `restoration.json`. A `restore` of an abort with no
 `--reviewed` ends its refusal with the form of that record,
 `{"abort_sha256": ..., "steps": ..., "reviewer": "<the reviewer's name>", "time": <the POSIX second the steps were done, from the abort's time T to the start of the restore that reads this record>}`,

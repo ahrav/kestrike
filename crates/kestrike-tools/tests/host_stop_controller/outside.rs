@@ -12,6 +12,9 @@ use crate::host_stop_support::linked;
 
 const INSIDE: &str = " lies inside the evidence directory, where the judge admits no file outside \
                       its layout; keep it outside";
+const THROUGH: &str = " is named by a path that leads through an entry of the evidence directory, \
+                       where the judge admits no entry outside its layout; name it by a path \
+                       that stays outside";
 
 pub(crate) fn refused_with_no_call(case: &mut Case, starts: &str, ends: &str) {
     case.write_operator();
@@ -163,6 +166,47 @@ fn a_package_inside_the_evidence_directory_is_refused_unless_it_is_the_directory
     fs::copy(&case.package, case.evidence.join("filled.json")).expect("the package is copied");
     case.package = link.join("filled.json");
     refused_with_no_call(&mut case, "the package", INSIDE);
+}
+
+#[test]
+fn an_input_named_through_an_entry_of_the_evidence_directory_and_out_again_is_refused() {
+    let deep = |case: &Case| {
+        let deep = case.scratch.0.join("away/deep");
+        fs::create_dir_all(&deep).expect("the directories are made");
+        deep
+    };
+    let mut case = Case::new("operator-through");
+    let entry = case.evidence.join("kept");
+    if !linked(&deep(&case), &entry) {
+        return;
+    }
+    let snapshot = case.scratch.0.join("snapshot");
+    snapshot_at(&mut case, &snapshot);
+    case.operator_at = Some(entry.join("../../operator.json"));
+    refused_with_no_call(&mut case, "the operator file", THROUGH);
+    assert!(case.scratch.0.join("operator.json").is_file());
+
+    let mut case = Case::new("snapshot-through");
+    let entry = case.evidence.join("kept");
+    assert!(linked(&deep(&case), &entry));
+    snapshot_at(&mut case, &entry.join("../../snapshot"));
+    refused_with_no_call(&mut case, "the snapshot", THROUGH);
+
+    let mut case = Case::new("package-through");
+    let entry = case.evidence.join("kept");
+    assert!(linked(&case.evidence, &entry));
+    case.package = entry.join("..").join(COPY);
+    refused_with_no_call(&mut case, "the package", INSIDE);
+
+    let mut case = Case::new("record-through");
+    let (path, review) = case.aborted_run();
+    super::restoring::write_json(&path, &review);
+    let entry = case.evidence.join("kept");
+    assert!(linked(&deep(&case), &entry));
+    let named = entry.join("../../reviewed.json");
+    case.assert_restore_refused(Some(&named), &format!("the reviewed record{THROUGH}"));
+    fs::remove_file(&entry).expect("the link is removed");
+    assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
 }
 
 #[test]
