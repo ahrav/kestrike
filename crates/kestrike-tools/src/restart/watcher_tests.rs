@@ -2222,6 +2222,12 @@ extern "C" fn noted(_signal: libc::c_int) {
 fn a_startup_wait_that_signals_interrupt_ends_at_its_bound() {
     const NAME: &str = "a_startup_wait_that_signals_interrupt_ends_at_its_bound";
     if started_again(START).is_some() {
+        struct Stopping<'a>(&'a AtomicBool);
+        impl Drop for Stopping<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
         // SAFETY: All-zero bytes form a valid `sigaction`.
         let (installed, waiting) = unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
@@ -2231,23 +2237,22 @@ fn a_startup_wait_that_signals_interrupt_ends_at_its_bound() {
         };
         assert_eq!(installed, 0, "{}", io::Error::last_os_error());
         let [far, _near] = pair().expect("the silent socket is made");
-        let done = std::sync::Arc::new(AtomicBool::new(false));
-        let interrupting = std::thread::spawn({
-            let done = std::sync::Arc::clone(&done);
-            move || {
+        let done = AtomicBool::new(false);
+        let (answer, took) = std::thread::scope(|scope| {
+            scope.spawn(|| {
                 let begun = Instant::now();
                 while !done.load(Ordering::SeqCst) && begun.elapsed() < Duration::from_secs(3) {
-                    // SAFETY: `waiting` must identify a live thread when `pthread_kill` runs.
+                    // SAFETY: The waiting thread runs the scope, which joins this sender on
+                    // return and on unwind, so `waiting` names a live thread.
                     unsafe { libc::pthread_kill(waiting, libc::SIGUSR1) };
                     std::thread::sleep(Duration::from_millis(20));
                 }
-            }
+            });
+            let _stopping = Stopping(&done);
+            let begun = Instant::now();
+            let answer = answered(&far, 300);
+            (answer, begun.elapsed())
         });
-        let begun = Instant::now();
-        let answer = answered(&far, 300);
-        let took = begun.elapsed();
-        done.store(true, Ordering::SeqCst);
-        interrupting.join().expect("the interrupting thread ends");
         assert_eq!(answer, None, "a silent socket answered");
         assert!(
             NOTED.load(Ordering::SeqCst) > 0,
@@ -2567,6 +2572,88 @@ fn each_raw_call_of_the_watcher_and_of_its_cases_passes_six_full_words() {
     assert_eq!(narrow_calls("plant", whole), Vec::<String>::new());
     let named = "let prctl = libc::prctl;\nlet names = [\"syscall(1)\", \"try_clone()\"];";
     assert_eq!(narrow_calls("plant", named), Vec::<String>::new());
+}
+
+/// `prepare` gives the body of the function that `text` registers as the prepare handler of its
+/// one call of `pthread_atfork`: the body's tokens other than brackets, joined by one space. It
+/// gives a line that says what is missing where `text` holds no such call or no such body.
+fn prepare(text: &str) -> String {
+    let tokens = rust_tokens::read(text).expect("the source lexes");
+    let entries = tokens.entries();
+    let word = |at: usize| entries.get(at).map_or("", |entry| &text[entry.range()]);
+    let calls: Vec<usize> = (0..entries.len())
+        .filter(|at| word(*at) == "pthread_atfork")
+        .collect();
+    // Each group stands ahead of its contents: `pthread_atfork`, `(..)`, `Some`, `(..)`, the name.
+    let [call] = calls[..] else {
+        return format!("{} calls of pthread_atfork", calls.len());
+    };
+    let name = word(call + 4);
+    let defined = (0..entries.len()).find(|at| word(*at) == "fn" && word(at + 1) == name);
+    let Some(body) = defined
+        .map(|at| at + 3)
+        .filter(|at| word(*at).starts_with('{'))
+    else {
+        return format!("no body of a prepare handler named {name:?}");
+    };
+    let leaves: Vec<&str> = entries[body + 1..]
+        .iter()
+        .take_while(|entry| entry.range().start < entries[body].range().end)
+        .filter(|entry| !matches!(entry.kind(), Kind::Group { .. }))
+        .map(|entry| &text[entry.range()])
+        .collect();
+    leaves.join(" ")
+}
+
+/// The prepare handler that `arrange` registers reads the process's id and stores it, and does
+/// nothing else: a handler that waits on an initializer or takes the allocator's locks hangs a
+/// `fork` that a signal handler makes on a thread it interrupted there. The case reads the
+/// handler's body from the source's tokens and turns down a body that also trims.
+///
+/// The trim is claimed in normal context, by `claim_where_due` with the times the case supplies
+/// and a trimmer that counts. No process claims but the one `arrange` ran in, with its handlers
+/// registered, behind its first `fork`, and the clock is read for no other. The first call
+/// starts the clock and claims nothing; one claim falls due two seconds behind it and one more
+/// two seconds behind each claim, with no second claim at one time.
+#[test]
+fn the_prepare_handler_stores_the_forker_alone_and_a_trim_is_claimed_once_when_due() {
+    const STORE: &str = "FORKER . store unsafe libc :: getpid , Ordering :: SeqCst ;";
+    assert_eq!(prepare(include_str!("watcher.rs")), STORE);
+    let registered = "libc::pthread_atfork(Some(entering), None, Some(forked));";
+    let stores = "extern \"C\" fn entering() { \
+                  FORKER.store(unsafe { libc::getpid() }, Ordering::SeqCst); }";
+    let trims = "extern \"C\" fn entering() { let own = unsafe { libc::getpid() }; \
+                 FORKER.store(own, Ordering::SeqCst); \
+                 if own == OWNER.load(Ordering::SeqCst) { trim(); } }";
+    assert_eq!(prepare(&format!("{registered}\n{stores}")), STORE);
+    assert_ne!(prepare(&format!("{registered}\n{trims}")), STORE);
+    assert_eq!(prepare(stores), "0 calls of pthread_atfork");
+
+    #[cfg(target_env = "gnu")]
+    {
+        let (claimed, count) = (
+            std::sync::atomic::AtomicU64::new(0),
+            std::cell::Cell::new(0),
+        );
+        let unread = || -> u64 { panic!("the clock is read for a process that may not trim") };
+        let trim = || count.set(count.get() + 1);
+        for (handled, ids) in [(false, [7, 7, 7]), (true, [7, 7, 8]), (true, [7, 0, 7])] {
+            super::claim_where_due(handled, ids, &claimed, unread, trim);
+        }
+        assert_eq!((claimed.load(Ordering::SeqCst), count.get()), (0, 0));
+        let rows = [
+            (1, 0),
+            (2_000, 0),
+            (2_001, 1),
+            (2_001, 1),
+            (4_000, 1),
+            (4_001, 2),
+        ];
+        for (now, trimmed) in rows {
+            super::claim_where_due(true, [7, 7, 7], &claimed, || now, trim);
+            assert_eq!(count.get(), trimmed, "at {now} ms");
+        }
+    }
 }
 
 #[test]

@@ -705,10 +705,10 @@ pub(crate) fn release<'a>(
 /// For `Custody::Owner`, [`release_from`] closes the owner at the first reading of `now` and polls it at each later
 /// reading while blockers remain. If a reading reaches or exceeds the first poll reading plus 1_000_000 (saturating
 /// at `u64::MAX`), [`release_from`] panics before polling.
-pub(super) fn release_from<'a>(
-    custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
+pub(super) fn release_from<'a, D: crate::storage::Disk>(
+    custody: Custody<'_, 'a, '_, TestPlatform, D, Mux<'a>>,
     mut now: impl FnMut() -> u64,
-) -> Reserving {
+) -> D {
     match custody {
         Custody::Driver { disk, .. } => disk,
         Custody::Volume { volume, .. } => {
@@ -828,8 +828,8 @@ fn unbrought_reading(
     (exit, kind, outcome)
 }
 
-pub(crate) fn custody_reading<'a>(
-    custody: &Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
+pub(crate) fn custody_reading<'a, D: crate::storage::Disk>(
+    custody: &Custody<'_, 'a, '_, TestPlatform, D, Mux<'a>>,
 ) -> (&'static str, Option<MetadataOutcome>) {
     match custody {
         Custody::Driver { .. } => ("driver", None),
@@ -2438,6 +2438,22 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
         };
         assert_eq!(held.load, Some(load), "{block:?}");
     }
+}
+
+/// The control: under the plant `held-credit` of the agent's cases the gauge credits the final held entry of a
+/// restart whose bump was not sent and of a held load, so the case above reads the held load's owned role produced
+/// in the first report it checks and fails on its comparison of the gauge, whose left side is the gauge that
+/// report sealed. The expected text opens with that comparison's label, the first report behind the hand-over, so
+/// a failure at a later report alone does not pass.
+#[test]
+#[should_panic(
+    expected = "Unreadable, 1000 us after the hand-over\n  left: Known { used: 0, limit: 1 }\n right: Known { used: 1, limit: 1 }"
+)]
+fn the_control_that_credits_a_final_held_entry_fails_the_held_load_case() {
+    crate::host::agent::tests::planted(
+        "held-credit",
+        a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenure,
+    );
 }
 
 fn falls_back_with_no_final_status(held: &HeldLoad, refusal: crate::storage::LoadRefusal) {

@@ -1271,14 +1271,14 @@ impl Replay {
                 requested: 0,
                 settle: 1,
             };
-            reconciler.mark_deposed(&gate, &witness, &[], &listings, timing)
+            reconciler.mark_deposed(&gate, &witness, &[], &listings, timing, || Ok(Vec::new()))
         } else {
             let lookup = Some(takeover_tests::instance_of(host(h)));
             let instance = takeover_tests::instance_of(standby);
-            let peers = [crate::failover::attachments::Peer {
-                host: standby,
-                instance,
-            }];
+            let peers = [0, 1, 2].map(|h| crate::failover::attachments::Peer {
+                host: host(h),
+                instance: takeover_tests::instance_of(host(h)),
+            });
             let shown = [instance.as_str().to_owned()];
             reconciler.end_deposed(&gate, &witness, lookup, &peers, &shown)
         };

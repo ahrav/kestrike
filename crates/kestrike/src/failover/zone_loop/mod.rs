@@ -92,6 +92,7 @@ pub struct ZoneLoop<S, L> {
     actuated: u64,
     requests: actuate::Requests,
     clean: reclaim::Clean,
+    doubts: reclaim::Doubts,
     confirmed: reclaim::Confirmed,
     /// The loop's last create of each shard's replacement, which spaces its creates.
     creates: replace::Creates,
@@ -153,11 +154,6 @@ pub struct Tick {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    #[cfg(test)]
-    pub(crate) fn bounds(&self) -> &ZoneBounds {
-        &self.bounds
-    }
-
     /// An observation admits the loop's first directory snapshot of the bounds' zone.
     pub fn new(reconciler: Reconciler<S, L>, bounds: ZoneBounds) -> Self {
         let volumes = VolumeMemory::new(&bounds);
@@ -183,6 +179,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             actuated: 0,
             requests: actuate::Requests::new(),
             clean: reclaim::Clean::new(),
+            doubts: reclaim::Doubts::default(),
             confirmed: reclaim::Confirmed::new(),
             creates: replace::Creates::new(),
             called: replace::Called::new(),

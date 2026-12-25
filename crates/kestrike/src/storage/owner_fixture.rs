@@ -1252,6 +1252,10 @@ pub(crate) fn held_pair(storage: &Storage<TestPlatform>, slot: usize) -> (u64, u
     (pair.deadline_ns, pair.lifetime_ms)
 }
 
+pub(crate) fn clock_width(storage: &Storage<TestPlatform>) -> u64 {
+    storage.clock.max_uncertainty_ns
+}
+
 /// What [`Recovery::deadline`](super::portable::recovery::Recovery::deadline) and
 /// [`Recovery::retained`](super::portable::recovery::Recovery::retained) answer for `pair` under `storage`'s clock
 /// contract, a checkpoint root of that contract, `reading` and the monotonic sample `before`.

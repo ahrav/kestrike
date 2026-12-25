@@ -58,6 +58,23 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   staging entry beside such a `watermark` stays in place for that build, which
   opens the directory with it, and only an entry that build keeps as well is
   moved aside.
+  An entry at `watermark.displaced` beside such a `watermark` stays in place
+  for that build as well: this build cannot show what that `watermark` holds,
+  so the comparison below is made under the build that wrote it.
+  A crash inside the conversion of a `watermark` of the third format, or a
+  file another party put at `watermark` while the conversion ran, can leave
+  an entry at `watermark.displaced`. No open reads or removes it, and an open
+  whose conversion finds it refuses with a line that names it. With the
+  service stopped, the operator compares it with `watermark` and moves it
+  aside by hand only where `watermark` is the file the service last wrote
+  and holds every mark the service raised. Where that is not shown, since a
+  file another party put at `watermark` can stand there with the
+  conversion's file beside it, the operator keeps both files, leaves the
+  service stopped and escalates. Step W1 of
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md), under
+  "A lost watermark file", applies only where it is established apart from
+  this entry that the service did not last write `watermark`: that the file
+  was lost or replaced.
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
   client over it and starts a
@@ -616,8 +633,8 @@ deploy controller served goes back to `Controller::Absent` only while the
 controller's record holds no standing move. A loop under
 `Controller::Serves` gives no host a new role and flips no replacement
 until its controller has opened the deploy phase and rebuilt it from its
-action log, its standing moves, its record of the gate's kept owners and the
-whole last `ZoneLoop::members` reading (SERVED in
+action log, its standing moves and the
+whole last `ZoneLoop::handover` reading (SERVED in
 `crates/kestrike/src/failover/zone_loop/deploy.rs`). The change that gives
 the service a deploy controller adds the field to the file.
 `calls_per_tick` must be above `enroll_inflight_max` (the defaults are 8
@@ -960,6 +977,10 @@ the first, the next publish of a tick whose seal succeeded removes the
 second, and the next open of the directory, by `init` or by `run`, removes
 the third or refuses the directory with exit 4, as [Commands](#commands)
 states for every open. A start reads neither of the first two.
+A run that ends inside the conversion of a `watermark` of the third format
+can leave `watermark.displaced`: no open reads or removes it, the conversion
+of a later open refuses over it with exit 4, and the paragraph under
+[Commands](#commands) states when the operator may move it aside.
 
 The service writes `watermark` in place, and a write in place changes the
 bytes under every hard link of the file. `run` therefore refuses a
@@ -1422,8 +1443,16 @@ in it. A tick whose reads all answered prints no such line.
   call that ended before its first request byte, at the credential read or
   at the connect; or `Transport`, a call that may have reached the store
   and ended at its 1 s deadline, in transport, or with a 5xx or another
-  reply the client cannot use. `Unsent` and `Transport` name no further
-  cause. The tick's duration gives one bound: a tick shorter than one
+  reply the client cannot use. Where a call of the tick ended before a
+  complete reply, the line ends with the first such call, as
+  `; the first call that ended before a complete reply: Fault { action: "GetItem", stage: <stage>, step: <step>, kind: <kind>, elapsed: <time> }`,
+  whose `stage`, `step` and `kind` read as at a start
+  ([Name service and network path](#name-service-and-network-path)); a
+  reply that carries an error code is a complete reply and adds no such
+  words. A tick whose store client counted such a call beside no failed
+  store read prints
+  `tick <n>: store calls that ended before a complete reply: <count>; the first: Fault { ... }`
+  in the line's place. The tick's duration gives one bound: a tick shorter than one
   second for each read the line counts rules out that every counted read
   ran to its deadline. A longer tick shows neither a silent store nor a
   slow one, and the count holds the failed reads of every fault.
@@ -1434,7 +1463,8 @@ in it. A tick whose reads all answered prints no such line.
   `the listing failed and names no cause`. A listing that returned its
   rows and that the loop's read then refused prints no line.
 
-A line holds a key, an action and a fault, and no record value and no
+A line holds a key, an action, a fault and, for the store, the first lost
+call's action, stage, step, I/O kind and time, and no record value and no
 reply body. The loop's decisions read a failed store read as `Unavailable`
 and a failed listing as `Unlisted`, with or without the line. `status.json`
 carries the store's fault in the `error` of each row that reads
@@ -1512,7 +1542,7 @@ further page:
 | `<action> answered HTTP <status> with no error code` | A reply of another status whose body holds no EC2 error code of at most 64 letters, digits and periods. |
 | `<action> answered HTTP 200 with a reply the listing cannot use` | The body is no one document of the action, holds no set of items, or carries a continuation token that is malformed or already followed. |
 | `<action> holds a further page behind the page bound of <pages>` | The `pages` stop: the action needs more pages than the `pages` the command loaded. |
-| `item <n> of <action> is a row the listing cannot read, or one that differs from an earlier row of its volume or instance` | The `<n>`th row of the action's replies, counted from 1 across its pages: a volume ID, a state, a status, a size or a tag set outside the forms the listing reads, or a second row that names the volume in another form. |
+| `item <n> of <action> is a row the listing cannot read, or one that differs from an earlier row of its volume or instance` | The `<n>`th row of the action's replies, counted from 1 across its pages: a volume ID, a state, a status, a size or a tag set outside the forms the listing reads, in a volume row or a volume status row a zone field that is present and is not the configured zone's name, or a second row that names the volume in another form. |
 
 `<action>` is `DescribeVolumes` or `DescribeVolumeStatus`, `<time>` is the
 time from the start of that page's request, and `<kind>` is the operating
@@ -1906,22 +1936,35 @@ What a failure of the name service or of the path reads as:
   - `lookup`: the lookup of the name. `TimedOut`: it had no answer
     inside the call's second. `Uncategorized`: the name did not resolve,
     by a missing resolver file, an unreachable name server or a negative
-    answer.
+    answer. `WouldBlock`: the lookup did not start, since the unit's task
+    limit let no lookup thread start or lookups that had not returned
+    held the client's four lookup threads.
   - `connect`: the TCP connect to a resolved address. `TimedOut`,
     `ConnectionRefused` and `NetworkUnreachable` name the connect's own
     end.
   - `handshake`: the TLS handshake. `TimedOut`: the peer stalled.
-    `InvalidData`: the peer answered with something other than TLS, or
-    presented a certificate the run refuses for another cause than its
-    issuer. `UnexpectedEof`: the peer closed the connection.
+    `InvalidData`: the peer answered with something other than TLS.
+    `UnexpectedEof`: the peer closed the connection.
   - `unknown-issuer`: the TLS handshake ended at a certificate that no
-    trust anchor of the build signs. Its `kind` reads `InvalidData`.
+    trust anchor of the build signs. Its `kind` reads `InvalidData`, as
+    does that of each cause below.
+  - `expired`, `not-valid-yet`: the TLS handshake ended at a certificate
+    whose dates do not hold the host's wall clock. A host whose clock is
+    wrong reads a sound certificate so.
+  - `not-valid-for-name`: the certificate names another host than the
+    endpoint. `bad-certificate`: it fails another check.
+  - `alert-<code>`: the peer ended the handshake with the fatal alert of
+    that code in the TLS alert registry. 40, `handshake_failure`, is a
+    peer that accepted no set of the parameters the run offered, as one
+    that shares no cipher suite with it.
 
   A line with `stage: Connect` and no `step` names no part of the setup:
   the call ended before its lookup, or at a setup error that carries no
   step. A `TimedOut` names the step in which the call's one deadline ran
   out, and the steps ahead of it drew on the same deadline.
-- Under a run nothing is printed for a failed read. The status line
+- Under a run the tick's line of the store's failed reads ends with its
+  first call that ended before a complete reply, with the same `stage`,
+  `step` and `kind` ([Failed reads](#failed-reads)). The status line
   leaves the source out of `complete=`, the shards whose reads failed
   read `Unobserved` with the blocker `StoreUnavailable`. A tick that
   lasts longer than `tick_us`, by a lookup wait or by any other cause,

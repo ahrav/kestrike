@@ -343,6 +343,7 @@ use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView, active_in,
     debtor,
 };
+use crate::failover::zone_loop::reclaim::rows_of;
 use crate::failover::zone_loop::replace::Unissued;
 use crate::failover::zone_loop::silent::Named;
 use crate::failover::zone_loop::sources::{
@@ -755,7 +756,8 @@ pub(crate) fn nominated(
 }
 
 fn reported(bounds: &ZoneBounds, view: &HostView, record: &ShardRecord, elapsed_us: u64) -> bool {
-    let bound_us = bounds.silent_us().saturating_sub(view.held_us);
+    let bound_us = bounds.silent_us();
+    let elapsed_us = elapsed_us.saturating_add(view.held_us);
     let report = view.report.as_ref();
     let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
     entries.any(|entry| nominates(entry, record, bound_us, elapsed_us))
@@ -827,7 +829,7 @@ pub(super) fn displaced(
     (other && tenure && named()).then_some(slot.host)
 }
 
-fn owner_serves(view: &ZoneView, records: &ShardRecords) -> bool {
+pub(super) fn owner_serves(view: &ZoneView, records: &ShardRecords) -> bool {
     let owner = records.record.owner;
     let live = |view: &HostView| view.entry.host == owner && view.verdict == HostEvidence::Live;
     Zone::owner_entry(records).is_some_and(serving) && view.hosts.iter().any(live)
@@ -1205,11 +1207,23 @@ impl<'a> Zone<'a> {
         match bind_listed(volume, &rows, Some(listing)) {
             Ok(filled) => bound(&filled, row.instance),
             Err(ReconcileError::RowUnlisted) => true,
-            Err(_) => {
-                let owner = records.record.owner;
-                Closed::reserving(volume, owner, host, self.bounds.bounds()).is_none()
-            }
+            Err(_) => self.closed(records, host).is_none(),
         }
+    }
+
+    fn candidate(&self, host: Host) -> (Host, Option<InstanceId>) {
+        let row = self.view.directory.host(host);
+        (host, row.map(|row| row.instance))
+    }
+
+    fn closed(&self, records: &ShardRecords, host: Host) -> Option<Closed> {
+        let (record, volume) = (&records.record, &records.active);
+        Closed::reserving(volume, record, self.candidate(host), self.bounds.bounds())
+    }
+
+    fn attaches(&self, records: &ShardRecords, host: Host) -> Attach {
+        let (record, volume) = (&records.record, &records.active);
+        Attach::reserving(volume, record, self.candidate(host), self.bounds.bounds())
     }
 
     /// BIND-LISTED for the `End` of `host`, over every directory row, which `ZoneLoop::end` hands
@@ -1248,7 +1262,8 @@ impl<'a> Zone<'a> {
 
     /// Only the owner reaches the device of an `Instance` or `Attached` record ([`standbys::need`]). A `Shared` record
     /// needs a live named standby attached to the active volume whose reports show its process waiting
-    /// (SILENT-STANDBY).
+    /// (SILENT-STANDBY). When the survey reads the active volume's listing whole, that listing must include the
+    /// standby host's directory instance (LISTED-STANDBY).
     fn protected(&self, records: &ShardRecords) -> bool {
         let record = &records.record;
         record.reach != Reach::Shared
@@ -1257,7 +1272,23 @@ impl<'a> Zone<'a> {
                     && !standbys::standby_ended(record, &records.active, standby)
                     && !unfinished(records, standby)
                     && self.silent(records).is_none()
+                    && self.omitted(records).is_none()
             })
+    }
+
+    fn resumes(&self, records: &ShardRecords) -> bool {
+        self.verdict(records.record.owner) == HostEvidence::Live || self.omitted(records).is_none()
+    }
+
+    fn omitted(&self, records: &ShardRecords) -> Option<Host> {
+        let record = &records.record;
+        let attached = |standby: Host| {
+            self.verdict(standby) == HostEvidence::Live
+                && !standbys::standby_ended(record, &records.active, standby)
+                && !unfinished(records, standby)
+        };
+        let standby = record.standby.filter(|_| record.reach == Reach::Shared)?;
+        (attached(standby) && self.listed(records, standby) == Some(false)).then_some(standby)
     }
 
     /// SILENT-STANDBY: the record's standby where its shard is in the context's silent set.
@@ -1343,7 +1374,7 @@ impl<'a> Zone<'a> {
         let enrolling = |host| {
             volume.enrolled(host).is_none()
                 && reservable(volume)
-                && Closed::reserving(volume, record.owner, host, self.bounds.bounds()).is_none()
+                && self.closed(records, host).is_none()
                 && !waited(host)
         };
         let idle = |host: Host| {
@@ -1642,9 +1673,28 @@ impl<'a> Zone<'a> {
         let host_side = self.host_side(records, owner);
         let need = match need_of(records, |host| self.lost(host)) {
             Some(need) => need,
-            None if self.displaced(records).is_some() => Need::Standby,
+            None if self.displaced(records).is_some() && self.resumes(records) => Need::Standby,
             None if self.silent(records).is_some() => Need::Standby,
             None => {
+                // LISTED-STANDBY: a whole listing that omits the standby host's directory instance gives the shard
+                // its `Attach` step while the active volume's health is known.
+                let omitted = (!protected).then(|| self.omitted(records)).flatten();
+                if let Some(host) = omitted {
+                    let need = Need::Standby;
+                    let phase = EnrollPhase::Recorded;
+                    let step = Step::Attach {
+                        shard,
+                        host,
+                        target: Target::of(record),
+                    };
+                    let (blocker, work) = match judged.health {
+                        None => (Some(Blocker::ControlPlaneUnavailable), Work::Idle),
+                        Some(_) => (host_side, Work::InFlight(need, step)),
+                    };
+                    let state = ShardState::Enrolling { need, phase, host };
+                    let (plan, _, silent) = done(state, blocker);
+                    return (plan, work, silent);
+                }
                 return match protected {
                     true => done(
                         ShardState::Protected,
@@ -1762,9 +1812,7 @@ impl<'a> Zone<'a> {
                     target,
                 };
                 (EnrollPhase::Enrolled, None, Some(step))
-            } else if let Some(bound) =
-                Closed::reserving(volume, record.owner, host, self.bounds.bounds())
-            {
+            } else if let Some(bound) = self.closed(records, host) {
                 let blocker = Some(Blocker::AttachClosed);
                 return (ShardState::Closed, blocker, Work::Idle, Some(bound));
             } else if volume.live(host).is_some() {
@@ -1901,21 +1949,14 @@ impl<'a> Zone<'a> {
         if hosts.is_empty() {
             return Err(none(Blocker::PerHostCap));
         }
-        let pair_bounds = self.bounds.bounds();
         let first = hosts.iter().map(|view| view.entry.host).min();
         let candidates = hosts.len();
         let open = (hosts.into_iter())
-            .map(|view| {
-                (
-                    view,
-                    Attach::reserving(&records.active, record.owner, view.entry.host, pair_bounds),
-                )
-            })
+            .map(|view| (view, self.attaches(records, view.entry.host)))
             .filter(|(_, attach)| *attach != Attach::Closed);
         let mut attachable: Vec<(&HostView, Attach)> = presized(candidates, open);
         if attachable.is_empty() {
-            let closed = |host| Closed::reserving(&records.active, record.owner, host, pair_bounds);
-            let bound = first.and_then(closed);
+            let bound = first.and_then(|host| self.closed(records, host));
             return Err((ShardState::Closed, Blocker::AttachClosed, bound));
         }
         let listing = self.view.listing(record.active);
@@ -2114,12 +2155,7 @@ impl<'a> Zone<'a> {
                 !self.moving.holds(slot.host)
                     && !self.holds_device(slot.host, records)
                     && !view.is_some_and(|view| Self::unwithdrawn(view, records))
-                    && Attach::reserving(
-                        &freed.active,
-                        record.owner,
-                        slot.host,
-                        self.bounds.bounds(),
-                    ) == Attach::Open
+                    && self.attaches(&freed, slot.host) == Attach::Open
                     && view.is_some_and(|view| self.opens(view, listing))
             }
             None => matches!(
@@ -2145,17 +2181,18 @@ impl<'a> Zone<'a> {
         };
         let live = self.verdict(standby) == HostEvidence::Live;
         let deposes = live && self.nominated(record, standby);
-        let runs = deposes || volume.live(owner).is_none();
+        if !deposes && volume.live(owner).is_some() {
+            return Vec::new();
+        }
         let others: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         let others = others
             .into_iter()
-            .filter(|&host| runs && host != owner && host != standby);
+            .filter(|&host| host != owner && host != standby);
         let hosts: Vec<Host> = core::iter::once(owner).chain(others).collect();
-        let held = hosts.iter().any(|&host| self.unmarkable(records, host));
         hosts
             .into_iter()
             .filter(|host| !ends.contains(host))
-            .filter_map(|host| self.fence(records, (standby, host), (deposes, held)))
+            .filter_map(|host| self.fence(records, (standby, host), deposes))
             .collect()
     }
 
@@ -2175,22 +2212,24 @@ impl<'a> Zone<'a> {
         let held = pending(records).is_some_and(|receipt| receipt.held);
         for host in hosts.filter(|&host| record.standby != Some(host)) {
             let Some((seq, entry)) = volume.latest_entry(host) else {
+                self.awaited.push(Step::ReleaseAttach { shard, host });
                 continue;
             };
             let shown = entry.instance.and_then(|bound| self.shows(records, bound));
             let relisted = volume.marked(host).is_some() && shown == Some(true);
             let releases = volume.pinned(host, seq).is_some() && shown == Some(false);
+            let fenced = reconcile::takeover_fenced(volume, record.owner, host);
             if entry.kind == EventKind::Attach {
-                if nominated && (held || !self.defers(records, host)) {
+                if held || !self.defers(records, host) {
                     self.awaited.push(Step::End {
                         shard,
                         host,
                         fenced: true,
                     });
                 }
-            } else if relisted || (!volume.fenced(host) && shown == Some(true)) {
+            } else if relisted || (!fenced && shown == Some(true)) {
                 self.awaited.push(Step::Detach { shard, host });
-            } else if !volume.fenced(host) && (held || !(releases && self.defers(records, host))) {
+            } else if !fenced && (held || !(releases && self.defers(records, host))) {
                 self.awaited.push(Step::ReleaseAttach { shard, host });
             }
         }
@@ -2213,43 +2252,19 @@ impl<'a> Zone<'a> {
         self.refused.push(end(true));
     }
 
-    fn bindable(&self, records: &ShardRecords, (host, entry): (Host, &AttachmentEvent)) -> bool {
-        let volume = &records.active;
-        let listing = self.view.listing(volume.volume);
-        let listing = listing.unwrap_or(reconcile::UNREAD);
-        let another = |row| reconcile::of_another(volume, &self.peers, listing, host, row);
-        let free = |row: InstanceId| !reconcile::bound(volume, row) && !another(row);
-        let row = self.view.directory.host(host).map(|row| row.instance);
-        entry.instance.is_some() || row.is_some_and(free)
-    }
-
-    fn unmarkable(&self, records: &ShardRecords, host: Host) -> bool {
-        let volume = &records.active;
-        let Some((_, event)) = volume.latest(host) else {
-            return false;
-        };
-        let shared = || reconcile::owner_shares_instance(volume, host, &self.peers);
-        match event.kind {
-            EventKind::Attach => {
-                let unpaired = host == records.record.owner && volume.enrolled(host).is_none();
-                !self.bindable(records, (host, event)) || unpaired || shared()
-            }
-            EventKind::Ended => event.instance.is_none() || shared(),
-            EventKind::Detach | EventKind::Force => !volume.fenced(host),
-            EventKind::Gone => false,
-        }
-    }
-
     fn fence(
         &mut self,
         records: &ShardRecords,
         (standby, host): (Host, Host),
-        (deposes, held): (bool, bool),
+        deposes: bool,
     ) -> Option<Step> {
         let record = &records.record;
         let volume = &records.active;
         let shard = record.shard;
-        let (seq, event) = volume.latest(host)?;
+        let Some((seq, event)) = volume.latest(host) else {
+            self.deferred.push(Step::ReleaseAttach { shard, host });
+            return None;
+        };
         let (view, peers) = (self.view, &self.peers);
         let shared = || reconcile::owner_shares_instance(volume, host, peers);
         if let Some((_, instance)) = volume.deposed(host) {
@@ -2263,13 +2278,15 @@ impl<'a> Zone<'a> {
                 false => None,
             };
         }
-        let listed = || view.directory.host(host);
+        let row = self.candidate(host);
         let listing = view.listing(record.active).unwrap_or(reconcile::UNREAD);
-        let binds = self.bindable(records, (host, event));
-        let own = event.instance.or_else(|| listed().map(|row| row.instance));
+        let binds = reconcile::bindable(volume, row, peers, listing);
+        let barred = || reconcile::set_barred(volume, (record.owner, standby), row, peers, listing);
+        let own = event.instance.or(row.1);
         let full = || !reconcile::mark_room(volume, (standby, host), own, peers, listing);
         let attached = || reconcile::standby_listed(volume, standby, own, peers, listing);
         let awaits = self.defers(records, host);
+        let fenced = reconcile::takeover_fenced(volume, record.owner, host);
         let end = Step::End {
             shard,
             host,
@@ -2291,7 +2308,7 @@ impl<'a> Zone<'a> {
                 None
             }
             EventKind::Attach if deposes && !attached() => None,
-            EventKind::Attach if deposes && binds && held => None,
+            EventKind::Attach if deposes && binds && barred() => None,
             EventKind::Attach if deposes && binds => Some(end),
             EventKind::Attach if deposes => {
                 self.refuse_end(shard, host);
@@ -2315,11 +2332,11 @@ impl<'a> Zone<'a> {
                     None => None,
                 }
             }
-            EventKind::Ended if event.instance.is_none() => {
+            EventKind::Ended if event.instance.is_none() || host == record.owner => {
                 self.deferred.push(Step::ReleaseAttach { shard, host });
                 None
             }
-            EventKind::Detach | EventKind::Force if !volume.fenced(host) => {
+            EventKind::Detach | EventKind::Force | EventKind::Gone if !fenced => {
                 self.deferred.push(Step::ReleaseAttach { shard, host });
                 None
             }
@@ -2347,7 +2364,8 @@ impl<'a> Zone<'a> {
                 continue;
             };
             let detach = Step::Detach { shard, host };
-            if !planned.contains(&detach) && self.shows(records, instance) == Some(true) {
+            let sighted = rows_of(self.view, volume.volume).any(|id| id == instance.as_str());
+            if !planned.contains(&detach) && sighted {
                 self.relisted.push(detach);
             }
         }
@@ -3414,7 +3432,8 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 }
                 let shard = records.record.shard;
                 let fenced = zone.fences(records, &ends);
-                zone.sightings(records, &fenced);
+                let planned: &[Step] = if holds.warm_up { &[] } else { &fenced };
+                zone.sightings(records, planned);
                 let end = |host: Host, fenced: bool| Step::End {
                     shard,
                     host,
@@ -3451,6 +3470,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     }
     if holds.warm_up {
         return Plan {
+            relisted: zone.relisted,
             awaited: zone.awaited,
             ..idle(holds, shards, inflight)
         };
@@ -3463,8 +3483,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         match work {
             Work::InFlight(_, Step::Designate { .. }) | Work::Start(_) if withheld => {}
             // UNITS: a slot that asked and found no unit free takes no attach record and no attach request.
-            Work::InFlight(_, Step::RecordAttach { .. } | Step::Attach { .. })
-                if shards[at].unit == Unit::Waiting => {}
+            Work::InFlight(_, Step::RecordAttach { host, .. } | Step::Attach { host, .. })
+                if shards[at].unit == Unit::Waiting
+                    && census
+                        .slot(shards[at].shard)
+                        .is_some_and(|slot| slot.host == host) => {}
             Work::InFlight(need, step) => flight.push((need, step)),
             Work::Start(start) => queue.push((at, start)),
             Work::Idle => {}

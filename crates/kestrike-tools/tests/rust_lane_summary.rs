@@ -161,7 +161,7 @@ fn committed_checkout_under(
         ][..],
     ] {
         let mut command = lane.command("git");
-        command
+        crate::git_support::unmaintained(&mut command)
             .args(words)
             .current_dir(&root)
             .envs(runner.iter().copied());
@@ -233,7 +233,9 @@ fn count(summary: &str, line: &str) -> usize {
 #[track_caller]
 fn git_in(lane: &Lane, cwd: &Path, words: &[&str], runner: &[(&str, &Path)]) -> String {
     let mut command = lane.command("git");
-    command.args(words).current_dir(cwd);
+    crate::git_support::unmaintained(&mut command)
+        .args(words)
+        .current_dir(cwd);
     scrubbed(&mut command);
     command
         .envs(runner.iter().copied())
