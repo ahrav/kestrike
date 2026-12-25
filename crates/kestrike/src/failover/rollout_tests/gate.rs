@@ -996,7 +996,7 @@ fn a_wave_onto_a_build_one_link_version_ahead_and_its_rollback_verify_where_the_
         }
         let first = tick(&mut gate, &mut world, vec![command(release)]);
         assert_eq!(first.decisions, [Decision::Accepted], "{what}");
-        let action = first.admitted[0].clone();
+        let action = first.admitted[0];
         assert_eq!(action.host, host(1), "{what}");
         world.later(20);
         world.complete(&action);

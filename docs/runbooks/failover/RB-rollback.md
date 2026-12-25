@@ -303,7 +303,7 @@ free of a `0x8005` root.
   If either read is incomplete or unavailable, if the record does not match the release id, target digest and
   whole format list entry by entry, or if the record does not show that every listed set matched its artifact
   in every format family, stop with the current artifact in place and send no `Rollback`.
-  Where the earlier artifact's `Link` row reads no version that a reported build's `Link` row writes, the gate's format check passes that family on the restart order alone (`rollout::compatible`): on each host the agent restarts onto the earlier artifact behind that host's last owner process, as [RB-wave](RB-wave.md) step 1 states for a wave, and until it has restarted the host's report names the later digest and the gate verifies none of that host's restarts (`built` in `failover/rollout/grade.rs`).
+  Where the earlier artifact's `Link` row reads no version that a reported build's `Link` row writes, the gate's format check passes that family on the restart order alone (`rollout::compatible`): on each host the agent restarts onto the earlier artifact behind that host's last owner process, as [RB-wave](RB-wave.md) step 1 states for a wave, and until it has restarted the host's report names the later digest and the gate verifies none of that host's restarts, since a restart verifies on the digest that its host's report names.
   Then read the two lists of the precondition. Where either list cannot be read, the procedure ends
   here with the current artifact in place: a list that was not read shows no build's writes. Where a build of the
   first list declares writes of
