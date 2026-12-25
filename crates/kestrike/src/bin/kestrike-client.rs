@@ -558,7 +558,14 @@
 //! and a stop sent behind `READY` reaches it.
 //! A start ignores SIGXFSZ from ahead of its output streams and its locks:
 //! a write of a line or of a record that meets the process's file size
-//! limit fails as a write, and the start ends by its exit status. A
+//! limit fails as a write, and the start ends by its exit status. The
+//! threads that write a start's `READY` line and its last lines block
+//! SIGXFSZ, SIGPIPE and SIGTTOU on themselves ahead of what they write: a
+//! line to a pipe whose reader closed fails as a write, and a line of a
+//! start that runs as a background job goes to its terminal under the
+//! terminal's `TOSTOP`, so the write of a line neither ends nor stops the
+//! process. A line whose thread cannot block the three is not written,
+//! and a `READY` line that is not written leaves ready unreported. A
 //! `check`, and every step whose words are refused, blocks SIGXFSZ on its
 //! thread ahead of what it writes: a `RESULT` line or a usage line that
 //! meets that limit fails as a write, and the step exits 1 or 2. A `stop`
