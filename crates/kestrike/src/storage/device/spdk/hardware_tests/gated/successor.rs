@@ -510,11 +510,11 @@ impl Taking {
                 "the second listing lies ahead of this host's reading or more than 900 s behind it";
             return Err(("mark", why.to_owned()));
         }
-        let standby = holder.host;
+        let (standby, former) = (holder.host, target.owner);
         let shown = &words.listings[0].rows;
-        let ended = (steps.deposition(gate, shard, target, standby, &peers)).and_then(|witness| {
-            steps.end_deposed(gate, &witness, Some(words.former), &peers, shown)
-        });
+        let ended = (steps.deposition(gate, shard, target, standby, former, &peers)).and_then(
+            |witness| steps.end_deposed(gate, &witness, Some(words.former), &peers, shown),
+        );
         self.act("end", ended)?;
         if self.unmarked.get() {
             return Ok(());
@@ -527,7 +527,7 @@ impl Taking {
             requested: words.detached_us,
             settle: SETTLE_US,
         };
-        let marked = (steps.deposition(gate, shard, target, standby, &peers))
+        let marked = (steps.deposition(gate, shard, target, standby, former, &peers))
             .and_then(|witness| steps.mark_deposed(gate, &witness, &peers, &listings, timing));
         self.act("mark", marked)
     }

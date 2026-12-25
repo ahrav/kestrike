@@ -299,7 +299,7 @@ impl<'c> Fleet<'c> {
         });
         let peers: Vec<Peer> = rows.collect();
         let target = crate::failover::retire::Target::of(record);
-        let witness = steps.deposition(&gate, record.shard, target, standby, &peers);
+        let witness = steps.deposition(&gate, record.shard, target, standby, record.owner, &peers);
         let witness = witness.expect("the fence's witness of the outgoing owner");
         let read = steps.read::<VolumeRecord>(Key::Volume(record.active));
         let read = read.expect("the active volume's record");

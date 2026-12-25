@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -452,7 +452,7 @@
   no failure of the raise and no observation: open its procedure. `RestartHeld`, a restart of the shard held on an
   attempt bump of unknown outcome: [RB-unknown-write](RB-unknown-write.md), whose entry conditions name the blocker.
   `RecordedHolderHold`, an owner entry that withdrew for a recorded holder or holds on a restart refused
-  `recorded-holder` outside its lineage arm: [a recorded-holder hold](RB-blocker.md#a-recorded-holder-hold).
+  `recorded-holder` outside its lineage arm, or `unfenced`: [a recorded-holder hold](RB-blocker.md#a-recorded-holder-hold).
   `SelfSuspect`, a named standby that suspects itself while the owner reads other than live or reports itself
   unhealthy: [a host that suspects itself](RB-blocker.md#a-host-that-suspects-itself). `DeviceFailureHold`, an
   owner entry held on its device: [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold). `QuorumUnreachable`

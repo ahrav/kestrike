@@ -310,12 +310,21 @@ pub(crate) fn staged_fresh_on<R>(
     make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
+    staged_fresh_reading(store, (make, TRUSTED), body)
+}
+
+/// [`staged_fresh_on`] whose volume clock supplies `reading` from bring-up on.
+pub(crate) fn staged_fresh_reading<R>(
+    store: Shared,
+    (make, reading): (fn() -> Storage<TestPlatform>, Reading),
+    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+) -> R {
     let media = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
     staged_as(
         Role::Fresh,
         shared_table(Vec::new()),
         (store, media),
-        (make, 0, TRUSTED),
+        (make, 0, reading),
         |staged| live(staged, body),
     )
 }
