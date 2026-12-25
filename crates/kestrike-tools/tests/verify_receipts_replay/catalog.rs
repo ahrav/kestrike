@@ -237,6 +237,14 @@ fn credit_refuses_a_catalog_with_no_records_under_a_null_record_and_admits_an_em
         "\"the catalog holds no records\"".to_owned(),
     );
     assert_eq!(malformed(&report), [refused]);
+    let Some(Value::Array(refusals)) = report.get("refusals") else {
+        panic!("the report lists its refusals: {report:?}");
+    };
+    let first = refusals.first().map(json::line).unwrap_or_default();
+    assert!(
+        first.contains("malformed-record"),
+        "the first refusal: {first}"
+    );
 
     bare.insert("records", Value::Array(Vec::new()));
     let (code, report) = credited(&checkout(&bare, &[]), "workspace");

@@ -304,8 +304,9 @@ pub(crate) fn quint_gates(declared: &Value) -> Result<Object, Fault> {
     })
 }
 
-/// `quint_blocks` maps the id of each Quint record of `catalog` whose tests or controls the
-/// Quint declaration's `blocked` mapping names to those cases and the external gate of each.
+/// `quint_blocks` maps the id of each Quint record of `catalog` that [`check_shape`] admits under
+/// `fuzz` and whose tests or controls the Quint declaration's `blocked` mapping names to those
+/// cases and the external gate of each.
 /// A record's cases stand under its id: where several records of one id cite a blocked case,
 /// the id maps to the cases of the last of them in the catalog's order, and a record that
 /// cites no blocked case changes no mapping. Each call reads the declaration at its path under
@@ -358,10 +359,10 @@ fn cited(record: &Value) -> Result<HashSet<Text>, Fault> {
 
 /// `withheld` is the ids that the mapping `blocked` of [`quint_gates`] withholds among
 /// `records`: the id of each Quint record that cites a blocked case, by a test or by a
-/// control's test as [`cited`] reads them. Over the same mapping and records these are the ids
-/// under which [`quint_blocks`] holds a mapping. `withheld` borrows the records and the
-/// mapping, compares each record's names in the owned set that [`cited`] makes of them,
-/// returns ids of its own and copies no gate's text.
+/// control's test as [`cited`] reads them. Over the same mapping, and records that [`check_shape`]
+/// admits, these are the ids under which [`quint_blocks`] holds a mapping. `withheld` borrows the
+/// records and the mapping, compares each record's names in the owned set that [`cited`] makes of
+/// them, returns ids of its own and copies no gate's text.
 ///
 /// # Errors
 ///
@@ -386,7 +387,9 @@ fn withheld<'a>(
 }
 
 /// `quint_withheld` reads the declaration under `top` independently of [`quint_blocks`] and
-/// returns the IDs of Quint records in `catalog` that an external gate withholds.
+/// returns the IDs of Quint records in `catalog` that an external gate withholds. It reads every
+/// record and applies no shape rule, where [`quint_blocks`] reads the records that
+/// [`check_shape`] admits.
 ///
 /// # Errors
 ///

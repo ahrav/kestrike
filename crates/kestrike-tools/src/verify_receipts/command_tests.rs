@@ -568,7 +568,8 @@ fn a_fault_of_the_lane_s_settings_stops_the_credit_of_the_workspace_lane_alone()
         fs::write(top.0.join(super::INVENTORY), inventory).expect("the inventory is written");
         let evidence = Scratch::new("verify-receipts-settings-evidence");
         let judges = Rejudges {
-            checkout: Ok(Checkout {
+            top: &top.0,
+            checkout: OnceCell::from(Ok(Checkout {
                 top: &top.0,
                 quint: Runner::new(Starts::own(&top.0)),
                 declaration: QuintDeclaration::new(&top.0),
@@ -576,7 +577,7 @@ fn a_fault_of_the_lane_s_settings_stops_the_credit_of_the_workspace_lane_alone()
                 inventory: json::parse(inventory).unwrap(),
                 fuzz: vec![Text::from("fuzz")],
                 qualified: Vec::new(),
-            }),
+            })),
             starts: Starts::own(&top.0),
         };
         let receipt = json::parse("{}").unwrap();
