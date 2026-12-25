@@ -590,6 +590,11 @@ impl Owner for Local {
         Ok(recorded.map(|(nvme, _)| nvme.serial().to_owned()))
     }
 
+    #[cfg(test)]
+    fn stated_volume(&self) -> Option<String> {
+        Some(self.stated.volume.clone())
+    }
+
     fn release_within(
         &self,
         lock: OwnerLock,

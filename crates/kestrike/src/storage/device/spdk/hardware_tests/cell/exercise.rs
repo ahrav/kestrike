@@ -55,6 +55,32 @@ successor.
 check publishes its report cell-check.<ordinal> ahead of RESULT: the run, the cycle, the judged ordinal, the
 arm that judged it (event or control), the RESULT object and the count of filled keys that missed behind a
 start with no clean stop on record; a check whose report cannot be published exits 1 and prints no RESULT.
+Under the event replace, a start in the test build makes the cycle's one generation change where the identity
+record is of this run, cycle and size and names another serial than the device's. It makes the change ahead of
+its bind, under the lifecycle lock and the owner lock. It exits 2, adding no entry and changing no record's
+bytes, unless each of these holds: no cell-generation record stands, and no entry at the staging name of the
+identity record or of this start's cell-generation record; the probe reads no mappings record and no custody
+mark of this boot; the last start's open record reads warm or cold and its end record reads status 0; the
+device's kind states its volume ahead of the bind, as nvme and hdd do; the state directory holds the store
+directory; and the store's shard record states single reach, this host as owner, a committed label, another
+active volume than the device's and the generation and attempts of that open record's session. start then plays
+one report of the loss to the store's successor step, an opened BlankDevice report over the shard record's own
+tenure and label. No reader of the former device made that report. The step writes the shard record at the next
+generation, the device's volume record and its attach event, and start writes none of the three. A step that
+retains the tenure is exit 2. A step that ends in an error is exit 1, and its writes may stand. Behind the step
+start publishes cell-generation.<ordinal> under its own ordinal: the run, the cycle, each device's serial with
+the generation, owner and attempts the shard record named for it, report harness and observed false. It then
+replaces the identity record with the device's and goes on as every start does; a failure of either write is
+exit 1. Where a start ends between the step and the identity record's replacement, each later start on the new
+device exits 2 and the store refuses the former device's owner. A state directory takes one change. Under
+another event and in the measure binary, start refuses such a device as a state directory of another identity.
+A build of the start form refuses the change itself with exit 2.
+A check of a replace reads cell-generation.<ordinal> of the judged start and the open record of the start before
+it, ahead of its connect, and exits 2 where either stands and is refused. In the event arm it reads check:4
+where rules 1 to 4 hold and that record is absent, its former generation is not that open record's generation
+or its successor generation is not the judged open's. It reads check:4 as well where a key's first read answers
+a hit and the ledger holds no fill of that key under the judged open's session: the new disk did not start
+empty. The control arm reads both records and judges neither reading.
 A check of a return judges the last start as the return of an owner behind a later one. The event is the
 caller's statement that a later owner took the volume, and rule 5 rests on that statement: it passes a refused
 open that answers no key with a hit and whose reason code is its owner's code of such a start, and it fails
@@ -615,7 +641,8 @@ pub(crate) const SCAN_ENTRIES: usize = 16_384;
 
 /// `START_RESERVE` budgets 64 state-directory entries for one start and the commands behind it: the identity
 /// record, the start record and its staging name, the mappings file, the owner's `OWNER_RESERVE`, one
-/// `FILL_RESERVE` and one `CHECK_RESERVE`.
+/// `FILL_RESERVE` and one `CHECK_RESERVE`. A start that changes the generation adds the generation record, its
+/// staging name and the identity record's staging name.
 pub(crate) const START_RESERVE: usize = 64;
 /// `FILL_RESERVE` budgets 8 state-directory entries for `fill`: the ledger, the pattern record and that record's
 /// staging name.
@@ -896,7 +923,12 @@ pub(crate) fn tenure_record(base: &Base, ordinal: u64) -> String {
     format!("{value}\n")
 }
 
-fn held(dir: &Path, kind: &str, ordinal: u64, base: &Base) -> Result<Option<Value>, String> {
+pub(crate) fn held(
+    dir: &Path,
+    kind: &str,
+    ordinal: u64,
+    base: &Base,
+) -> Result<Option<Value>, String> {
     let name = record_name(kind, ordinal);
     let Some(text) =
         state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?
@@ -1536,6 +1568,7 @@ pub(crate) fn judged_under(
     }
     let mut answers = Vec::with_capacity(keys);
     let mut unanswered = 0;
+    let mut unemptied = false;
     let matched =
         matches!(open.composition, Composition::Cache { .. }).then(|| issued(pattern, &ledger));
     let (mut first_us, mut last_us) = (None::<Option<u64>>, None);
@@ -1587,6 +1620,8 @@ pub(crate) fn judged_under(
         for key in 0..pattern.keys {
             answers.push(read(call, key)?);
         }
+        unemptied = (scene.event, arm) == (Event::Replace, Arm::Event)
+            && super::replace::unemptied(open, &ledger, &answers);
         if !scene.clean {
             let missed = |key: usize| fills[key].is_some() && answers[key] == Answer::Miss;
             unanswered = (0..keys).filter(|&key| missed(key)).count() as u64;
@@ -1627,6 +1662,7 @@ pub(crate) fn judged_under(
         boundary: None,
     };
     let failed = case.verdict_under(arm)?;
+    let failed = failed.or(unemptied.then_some("4"));
     let timed = open.open == Opened::Warm || admitted;
     let refilled = (fills.iter().zip(&answers))
         .all(|(fill, answer)| fill.is_none() || timed_hit(answer, *fill).is_some());

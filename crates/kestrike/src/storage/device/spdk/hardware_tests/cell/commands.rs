@@ -285,6 +285,12 @@ pub(crate) trait Owner: Steps {
 
     fn recorded_serial(&self) -> Result<Option<String>, String>;
 
+    /// `stated_volume` returns the volume name the bind will record when the kind can supply it in advance.
+    #[cfg(test)]
+    fn stated_volume(&self) -> Option<String> {
+        None
+    }
+
     /// `release_under` releases the device of `serial` under `lock`, which the caller holds, and checks the standing
     /// record against `whole` when given, as [`Steps::release`] does, with `left` as that release takes it.
     fn release_under(
@@ -2359,9 +2365,25 @@ pub(crate) fn launched(
         Ok(cycle) => cycle,
         Err(exit) => return exit,
     };
+    #[cfg(test)]
+    let replaced = std::cell::Cell::new(None);
     let admission = admitted_start(base, owner, |lock| {
-        super::measure::device(base, binder, lock)
+        let probed = super::measure::device(base, binder, lock);
+        #[cfg(test)]
+        let probed = {
+            let (given, volume) = ((base, exercise.event), binder.stated_volume());
+            super::replace::succeeded(probed, given, volume, lock, &replaced)
+        };
+        probed
     });
+    #[cfg(test)]
+    if let Some((exit, reason)) = replaced.take() {
+        return if exit == 1 {
+            failed(&reason)
+        } else {
+            usage(&reason)
+        };
+    }
     let (device, lock, ordinal) = match admission {
         Ok(admitted) => admitted,
         Err((1, reason)) => return failed(&reason),
@@ -3340,6 +3362,10 @@ pub(crate) fn checked<'p, C: Call>(
         (Opened::Refused, Ok(Some((_, false)))) | (_, Ok(None)) => {}
     }
     let peered = peer.as_ref().map(beside);
+    let changed = match super::replace::recorded(exercise, last, &opening) {
+        Ok(changed) => changed,
+        Err(reason) => return usage(&reason),
+    };
     let (ledger, mut book, strayed) = match ledgered(exercise, &pattern, &opening, peered) {
         Ok(read) => read,
         Err((2, reason)) => return usage(&reason),
@@ -3375,6 +3401,7 @@ pub(crate) fn checked<'p, C: Call>(
     let read = kept.is_some().then(|| ledger.clone());
     match super::exercise::judged_under(&scene, (ledger, &mut book), call, clock, exercise.arm) {
         Ok((result, unanswered)) => {
+            let result = super::replace::ruled(result, changed);
             let report = check_report(exercise, last, &result, unanswered);
             let published = match publisher {
                 Some(publish) => {
