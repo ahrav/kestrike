@@ -48,8 +48,11 @@
 //! - The gates come from the lab constructors alone, over the qualification of the assignment that verified
 //!   under the locked state directory's host key; a default build compiles none of this module.
 //! - The admission of its places holds the state directory, and the store's directory where one stands, by a
-//!   descriptor each and reads no entry of the store; the store's records are read through the file store's
-//!   client alone, behind the gates.
+//!   descriptor each and reads no entry of the store. The open of the file store's client (`lab_client`),
+//!   behind the gates, sweeps the store's staging entries, loads the shard record and loads the watermark,
+//!   or writes a first one, itself: these stand ahead of the client and of its tally, on a start that
+//!   reaches no incarnation as well, and one that fails ends the start short, with status 1. Every record
+//!   the incarnation reads or writes goes through that one client.
 //! - The dataplane's values and the endpoint's caps come from the judged plan, each by one call, and the
 //!   serving values from the plan as well. Nothing of them is read from the configuration a second time.
 //! - The library writes each open's line, once, to the handoff in front of standard output; the binary formats
