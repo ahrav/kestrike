@@ -1602,9 +1602,9 @@ fn held(seed: u8, active: bool) -> PeerRow {
     }
 }
 
-/// A row's record holds each value of the handle's row in the member of its name, and marks each absent value. With an active session the five members under `active_present` hold the session's nonce, shard and tenure, and the fault reads absent and zero; with none they read absent and zero, and the fault reads present with its shard. The admission, the fault, the state and the active session are each read from their own value: a session that serves reads beside a fault and no admission, no session beside no fault and no admission, and an admission beside a failed opening and no session. Each state has a number of its own above zero, and so has each of the two admissions.
+/// A row's record holds each value of the handle's row in the member of its name, and marks each absent value. With an active session the five members under `active_present` hold the session's nonce, shard and tenure, and the fault reads absent and zero; with none they read absent and zero, and the fault reads present with its shard. The admission, the fault, the state and the active session are each read from their own value: a session that serves reads beside a fault, no admission and a failed opening, no session beside no fault and no admission, and an admission beside a failed opening and no session. Each state has a number of its own above zero, and so has each of the two admissions.
 ///
-/// The case rejects a record that exchanges two members of one width, the admission and the session's presence among them, whose numbers are the same two; one that writes a present value's member where the value is absent; one presence member for the fault and the session together; an admission, a fault's presence or a state read from another of the four; and two states under one number.
+/// The case rejects a record that exchanges two members of one width, the admission and the session's presence among them, whose numbers are the same two; one that writes a present value's member where the value is absent; one presence member for the fault and the session together; an admission, a fault's presence, a state or a session's presence read from another of the four; and two states under one number.
 #[test]
 fn a_row_s_record_holds_each_value_in_the_member_of_its_name() {
     let with_session = abi::PeerRow {
@@ -1637,16 +1637,21 @@ fn a_row_s_record_holds_each_value_in_the_member_of_its_name() {
         tenure_host: [0; 16],
     };
     assert_eq!(calls::row(&held(7, false)), without);
-    // No one of the admission, the fault, the state and the active session follows from another: a session that serves beside a fault and no admission, no session with nothing else, and an admission beside a failed opening and no session.
+    // No one of the admission, the fault, the state and the active session follows from another: a session that serves beside a fault, no admission and a failed opening, no session with nothing else, and an admission beside a failed opening and no session.
     let faulted = PeerRow {
         admitted: false,
         fault: Shard::new(10),
+        session: SessionObserved {
+            state: SessionState::Failed,
+            ..held(7, true).session
+        },
         ..held(7, true)
     };
     let beside_a_fault = abi::PeerRow {
         admitted: abi::admitted(false),
         fault_present: PRESENT,
         fault: 10,
+        state: abi::session_state(SessionState::Failed),
         ..with_session
     };
     assert_eq!(calls::row(&faulted), beside_a_fault);
@@ -1809,6 +1814,8 @@ fn every_refused_argument_of_the_rows_call_writes_no_row_and_no_count() {
         slot: u32::MAX,
         generation: handle.generation,
     };
+    let unreported = started(proven());
+    let rowless = handle_of(unreported);
     let refused = [
         ("another size of a row", peers(handle, ROW + 1, at, 2, word)),
         ("a size of zero", peers(handle, 0, at, 2, word)),
@@ -1832,13 +1839,6 @@ fn every_refused_argument_of_the_rows_call_writes_no_row_and_no_count() {
             "a token that names nothing",
             peers(nothing, ROW, at, 2, word),
         ),
-    ];
-    for (argument, code) in refused {
-        assert_eq!(code, REFUSED, "{argument}");
-    }
-    let bare = started(proven());
-    let rowless = handle_of(bare);
-    let misplaced = [
         (
             "a null array beside a capacity, with no row held",
             peers(rowless, ROW, std::ptr::null_mut(), 1, word),
@@ -1848,10 +1848,10 @@ fn every_refused_argument_of_the_rows_call_writes_no_row_and_no_count() {
             peers(rowless, ROW, at.wrapping_byte_add(4), 1, word),
         ),
     ];
-    for (argument, code) in misplaced {
+    for (argument, code) in refused {
         assert_eq!(code, REFUSED, "{argument}");
     }
-    assert_eq!(stop(bare, &mut sentinel::<StopReport>()), OK);
+    assert_eq!(stop(unreported, &mut sentinel::<StopReport>()), OK);
     assert_eq!((count, rows), (untouched, [stood; 2]));
     assert_eq!(peers(handle, ROW, at, 2, word), OK);
     assert_eq!((count, rows[0].active_present), (1, PRESENT));

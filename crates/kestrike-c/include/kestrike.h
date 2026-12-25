@@ -890,7 +890,7 @@ int32_t kestrike_counters(kestrike_handle_token handle, uint32_t size,
  * call, and keeps no pointer of the array. It writes the rows while it
  * holds the lock of the polling thread's report, which each turn of that
  * thread takes: a caller passes an array whose pages it has written, so
- * the copy takes no page fault under that lock. The rows stay readable
+ * the copy first touches no page under that lock. The rows stay readable
  * behind a stop.
  */
 int32_t kestrike_counters_peers(kestrike_handle_token handle, uint32_t size,
