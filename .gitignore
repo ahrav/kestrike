@@ -1,5 +1,11 @@
 /target
 target/
+# The target directories that the protocol contract case and the lab step are
+# given, the checkout's own with `-contract` or `-lab` appended, and the
+# evidence directory a lane started at the top writes by default.
+target-contract/
+target-lab/
+/evidence/
 **/*.rs.bk
 /crates/kestrike/fuzz/Cargo.lock
 

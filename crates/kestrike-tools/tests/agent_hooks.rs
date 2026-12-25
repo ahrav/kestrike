@@ -468,6 +468,37 @@ fn a_directory_named_target_is_ignored_at_every_depth_by_the_one_line() {
     assert_eq!(done.code, Some(1), "{done}");
 }
 
+/// A checkout ignores the directories that a lane's commands make in it when a caller starts them
+/// by hand: the target directory given to the protocol contract case and the one given to the lab
+/// step, the checkout's own with `-contract` or `-lab` appended, wherever Cargo's working
+/// directory puts a relative name, and the evidence directory a lane started at the top writes by
+/// default. A directory named `evidence` below the top is no lane's default and stays reported.
+#[test]
+fn the_directories_a_lane_s_commands_make_by_hand_are_ignored() {
+    let repo = Repo::new("lane");
+    fs::copy(top().join(".gitignore"), repo.path.join(".gitignore")).expect("the rules are copied");
+    let mut wrong = Vec::new();
+    for (name, code) in [
+        ("target-contract/debug/deps", 0),
+        ("target-lab/debug/deps", 0),
+        ("crates/kestrike/target-contract/debug/deps", 0),
+        ("evidence/replay.txt", 0),
+        ("chaos/evidence/replay.txt", 1),
+    ] {
+        let done = run(repo
+            .command("git")
+            .args(["check-ignore", "--quiet", "--", name]));
+        if done.code != Some(code) {
+            wrong.push(format!("{name}, expected {code}: {done}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "paths that check-ignore reports otherwise:\n{}",
+        wrong.join("\n")
+    );
+}
+
 #[test]
 fn full_scan_includes_parent_directories() {
     let repo = Repo::new("nested");
