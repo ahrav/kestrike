@@ -304,6 +304,11 @@ pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
     stale_mark(state, boot).map(drop)
 }
 
+/// `carried` is a start's read of the stop mark ahead of its owner. Here it carries no mark: every reading is [`marked`]'s, so a mark of the running boot refuses the start, and the answer holds no standing line.
+pub(crate) fn carried(state: &Path, boot: &str) -> Result<Option<String>, String> {
+    marked(state, boot).map(|()| None)
+}
+
 /// Whether the stop mark holds the well-formed `boot`: the mark that a killed owner of this boot leaves, and that an unproven stop of this boot writes. [`marked`] refuses it, and the read of the mark ahead of an environment, [`binding::quiet`], lifts it behind its proof alone. A mark that cannot be read is no mark of this boot here, and `marked` answers for it.
 pub(crate) fn marked_now(state: &Path, boot: &str) -> bool {
     let held = state::read_bounded(state, UNSTOPPED, BOOT_BYTES);
@@ -764,7 +769,41 @@ impl Steps for Binder {
     }
 }
 
+/// `device` is the probe of a command that refuses a stop mark of the running boot: [`device_by`] with [`marked`] as its read of the mark.
 pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Result<Device, String> {
+    device_by(inputs, kind, lock, marked)
+}
+
+/// `device_started` is a start's probe. It carries a well-formed mark of the running boot to the owner's read ([`carried`]), and under such a mark it answers the reuse of the standing binding alone: any other step is refused by the mark's standing line, so no bind runs under the mark.
+pub(crate) fn device_started(
+    inputs: &Base,
+    kind: &dyn Reads,
+    lock: &OwnerLock,
+) -> Result<Device, String> {
+    let under = std::cell::RefCell::new(None);
+    let read = |state: &Path, boot: &str| {
+        *under.borrow_mut() = carried(state, boot)?;
+        Ok(())
+    };
+    let device = device_by(inputs, kind, lock, read)?;
+    reused_under(under.into_inner(), device)
+}
+
+/// `reused_under` holds a start's admitted `device` to the rule of a mark of the running boot, which `standing` carries as its refusal's line: under such a mark the start goes on with the reuse of the standing binding alone, so no bind runs under it.
+pub(crate) fn reused_under(standing: Option<String>, device: Device) -> Result<Device, String> {
+    match standing {
+        Some(standing) if device.step != Binding::Reuse => Err(standing),
+        _ => Ok(device),
+    }
+}
+
+/// `device_by` probes the run's device under the owner lock, with `read` as its read of the stop mark, made in the directory the command holds ahead of the device's discovery.
+pub(crate) fn device_by(
+    inputs: &Base,
+    kind: &dyn Reads,
+    lock: &OwnerLock,
+    read: impl FnOnce(&Path, &str) -> Result<(), String>,
+) -> Result<Device, String> {
     let host = kind.host();
     let namespace = (inputs.device.file_name())
         .and_then(|name| name.to_str())
@@ -776,7 +815,7 @@ pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Resul
         Some(_) => inputs.state.clone(),
         None => binding::held_state(lock),
     };
-    marked(&state, &boot)?;
+    read(&state, &boot)?;
     let held = kind.held(lock, (&instance, &boot))?;
     let named = host.sys().join("block").join(&namespace);
     if let Some((nvme, true)) = &held {
@@ -1246,16 +1285,31 @@ pub(crate) fn approved(
     manifest.as_ref().map_err(unread)
 }
 
+/// `bind` is the bind step of a command that refuses a stop mark of the running boot: [`bind_by`] with [`device`] as its second probe.
 pub(crate) fn bind(
+    device: &Device,
+    manifest: &Manifest,
+    binder: &dyn Steps,
+    lock: OwnerLock,
+    clock: (&mut dyn FnMut() -> Option<u64>, u64),
+    inputs: &Base,
+) -> Result<Recorded, (String, Standing)> {
+    let probe = |lock: &OwnerLock| self::device(inputs, binder, lock);
+    bind_by(device, manifest, binder, lock, clock, inputs, probe)
+}
+
+/// `bind_by` probes the device again with `probe`, the probe of the command's admission, holds the answer to the admitted `device`, and then makes the admitted step: the reuse of the standing binding, or a bind.
+pub(crate) fn bind_by(
     device: &Device,
     manifest: &Manifest,
     binder: &dyn Steps,
     lock: OwnerLock,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
     inputs: &Base,
+    probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
 ) -> Result<Recorded, (String, Standing)> {
     let standing = standing_of(device.step);
-    let again = self::device(inputs, binder, &lock);
+    let again = probe(&lock);
     let again = again.map_err(|why| (why, standing.clone()))?;
     if again != *device {
         let why = "the device changed behind its admission".to_owned();
