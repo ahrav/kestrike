@@ -4,7 +4,8 @@ use super::{Failure, check_command, judge, judge_test};
 use crate::genmc::refusal::Code;
 use crate::json::{Integer, Value};
 use crate::rc11::reads::Reads;
-use crate::rc11::test_support::{Top, declaration, field, tests};
+use crate::rc11::test_support::{Top, declaration, declaration_of, field, tests};
+use crate::rc11::{AARCH64, RC11};
 
 const SOMETIMES: &str = "L2a-park-fence-dropped";
 const NEVER: &str = "L1-both-fences";
@@ -334,9 +335,16 @@ fn judged(top: &Top, host: bool) -> Result<usize, String> {
         &fs::read_to_string(top.path.join(crate::rc11::EXPECTED)).expect("reads"),
     )
     .expect("parses");
-    judge(&top.path, &top.evidence, &expected, host, &mut Reads::new())
-        .map(|results| results.len())
-        .map_err(|failure| failure.to_string())
+    judge(
+        &top.path,
+        &RC11,
+        &top.evidence,
+        &expected,
+        host,
+        &mut Reads::new(),
+    )
+    .map(|results| results.len())
+    .map_err(|failure| failure.to_string())
 }
 
 #[test]
@@ -514,7 +522,7 @@ fn a_command_other_than_the_declared_one_is_refused_on_the_host_and_away_from_it
             .collect::<Vec<_>>()
     };
     let check = |argv: &[String], host: bool| {
-        check_command(&top.path, name, &expected, &record, argv, host)
+        check_command(&top.path, &RC11, name, &expected, &record, argv, host)
     };
     let held = argv(&[&base, &display, &[&litmus]]);
     assert_eq!(
@@ -582,5 +590,113 @@ fn a_command_other_than_the_declared_one_is_refused_on_the_host_and_away_from_it
     assert!(
         refused.ends_with("ran under another graph directory or checkout than the tests before it"),
         "{refused}"
+    );
+}
+
+const K0: &str = "K0-clock-writer-fenced";
+
+#[test]
+fn a_run_of_the_aarch64_set_is_credited_with_the_outcomes_its_own_declaration_states() {
+    let top = Top::of(&AARCH64, "rc11-aarch64-judge");
+    top.evidence_for(&|_, text| text);
+    let expected = declaration_of(&AARCH64);
+    let judge_in = |set| {
+        judge(
+            &top.path,
+            set,
+            &top.evidence,
+            &expected,
+            true,
+            &mut Reads::new(),
+        )
+    };
+    let outcomes: Vec<(String, String)> = judge_in(&AARCH64)
+        .unwrap_or_else(|failure| panic!("{failure}"))
+        .into_iter()
+        .map(|(name, judged)| (name, judged.outcome))
+        .collect();
+    let wanted = [
+        (K0, "Never"),
+        ("K1-clock-writer-fence-dropped", "Sometimes"),
+        ("K2-clock-opening-barrier-dropped", "Sometimes"),
+        ("K3-clock-closing-barrier-dropped", "Sometimes"),
+        ("K4-clock-even-store-plain", "Sometimes"),
+        ("K5-clock-writer-load-fence", "Sometimes"),
+        ("K6-clock-writer-fenced-two-updates", "Never"),
+    ]
+    .map(|(name, outcome)| (name.to_owned(), outcome.to_owned()));
+    assert_eq!(outcomes, wanted);
+    let other = judge_in(&RC11).expect_err("the litmus files stand in another directory");
+    assert!(
+        other.to_string().starts_with(&format!(
+            "relation defect: {K0} has no readable litmus program: "
+        )),
+        "{other}"
+    );
+    top.evidence_for(&|name, text| match name {
+        K0 => text.replace("Never 0 3", "Sometimes 1 3"),
+        _ => text,
+    });
+    assert_eq!(
+        judge_in(&AARCH64)
+            .expect_err("the base reaches its condition")
+            .to_string(),
+        format!("{K0} observation counts differ from its witnesses")
+    );
+}
+
+#[test]
+fn a_command_of_the_aarch64_set_is_held_to_that_set_s_options_and_litmus_directory() {
+    let top = Top::of(&AARCH64, "rc11-aarch64-command");
+    let expected = declaration_of(&AARCH64);
+    let record = crate::json::parse("{\"binary\": {\"path\": \"/bin/herd7\"}}").expect("parses");
+    let litmus = top.litmus(K0).display().to_string();
+    let argv = |model: &str, file: &str| {
+        [
+            "/bin/herd7",
+            "-model",
+            model,
+            "-speedcheck",
+            "false",
+            "-show",
+            "prop",
+            "-o",
+            "/e/graphs",
+            file,
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    };
+    let check = |set, argv: &[String], host| {
+        check_command(&top.path, set, K0, &expected, &record, argv, host)
+            .map_err(|failure| failure.to_string())
+    };
+    assert_eq!(
+        check(&AARCH64, &argv("aarch64.cat", &litmus), true),
+        Ok((
+            "/e/graphs".to_owned(),
+            super::path_parts(&top.path.display().to_string())
+        ))
+    );
+    let declared_command =
+        format!("not herd7 -model aarch64.cat -speedcheck false -show prop -o DIR {K0}.litmus");
+    let away = |set: &str| format!("/srv/checkout/verification/{set}/litmus/{K0}.litmus");
+    for (set, argv, host) in [
+        (&AARCH64, argv("rc11.cat", &litmus), true),
+        (&AARCH64, argv("aarch64.cat", &away("rc11")), false),
+        (&RC11, argv("aarch64.cat", &away("aarch64")), false),
+    ] {
+        let words = check(set, &argv, host).expect_err("refused");
+        assert!(
+            words.starts_with(&format!("{K0} ran [")) && words.ends_with(&declared_command),
+            "{words}"
+        );
+    }
+    assert_eq!(
+        check(&AARCH64, &argv("aarch64.cat", &away("aarch64")), false),
+        Ok((
+            "/e/graphs".to_owned(),
+            ["/", "srv", "checkout"].map(str::to_owned).to_vec()
+        ))
     );
 }

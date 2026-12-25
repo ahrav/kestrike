@@ -4,6 +4,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use super::command;
 use crate::environ::Environ;
 use crate::python::hexdigest;
+use crate::rc11::AARCH64;
 use crate::rc11::test_support::{Top, checkout};
 
 fn ran(top: &std::path::Path, args: &[&str], environ: &Environ) -> (u8, String, String) {
@@ -516,5 +517,79 @@ fn judge_on_an_identity_json_it_cannot_read_exits_2_with_the_error_and_writes_no
     assert!(
         receipt.contains(&format!("\"identity.json\": \"{}\"", hexdigest(&bytes))),
         "{receipt}"
+    );
+}
+
+#[test]
+fn the_set_option_selects_the_declaration_every_command_reads() {
+    let none = Environ::new();
+    assert_eq!(
+        ran(&checkout(), &["--set", "aarch64", "options"], &none),
+        (
+            0,
+            "-model\naarch64.cat\n-speedcheck\nfalse\n".to_owned(),
+            String::new()
+        )
+    );
+    assert_eq!(
+        ran(&checkout(), &["options", "--set=rc11"], &none).1,
+        "-model\nrc11.cat\n-speedcheck\nfalse\n"
+    );
+    for refused in ["x86", "", "RC11", "aarch64.cat"] {
+        let (code, out, err) = ran(&checkout(), &["--set", refused, "options"], &none);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        assert!(
+            err.ends_with(&format!(
+                "judge-rc11: error: argument --set: invalid choice: '{refused}' (choose from \
+                 'rc11', 'aarch64')\n"
+            )),
+            "{err}"
+        );
+    }
+    let top = Top::of(&AARCH64, "rc11-command-set");
+    top.evidence_for(&|_, text| text);
+    let evidence = top.evidence.display().to_string();
+    let judge = |set: &[&str]| {
+        let revision = "0".repeat(40);
+        let mut args = set.to_vec();
+        args.extend(["judge", "--evidence", &evidence, "--revision", &revision]);
+        ran(&top.path, &args, &none)
+    };
+    let (code, out, err) = judge(&["--set", "aarch64"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(
+        out.starts_with("{\"code\": 0, \"credited\": true, \"reason\": null, \"tests\": {\"K0-clock-writer-fenced\": {"),
+        "{out}"
+    );
+    let receipt = fs::read_to_string(top.evidence.join("receipt.json")).expect("reads");
+    assert!(receipt.contains("\"module\": \"aarch64\""), "{receipt}");
+    fs::remove_file(top.evidence.join("report.json")).expect("removes");
+    fs::remove_file(top.evidence.join("receipt.json")).expect("removes");
+    let (code, out, err) = judge(&[]);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert!(
+        err.starts_with("judge-rc11: [Errno 2] No such file or directory: ")
+            && err.ends_with("/top/verification/rc11/expected.json'\n"),
+        "{err}"
+    );
+    let derived = ran(
+        &top.path,
+        &[
+            "derive",
+            "--set",
+            "aarch64",
+            "--evidence",
+            &evidence,
+            "--revision",
+            "r",
+        ],
+        &none,
+    );
+    assert_eq!((derived.0, derived.2.as_str()), (0, ""));
+    assert!(
+        derived.1.contains("\"module\": \"aarch64\"")
+            && derived.1.contains("\"report\": {\"code\": 0,"),
+        "{}",
+        derived.1
     );
 }

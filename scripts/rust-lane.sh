@@ -486,11 +486,17 @@ on_error() {
   fail "rust-lane.sh failed at line $1: ${2%%$'\n'*}"
 }
 
+RC11_SETS=(rc11 aarch64)
+
 # Clear prior results before installing the trap so an interrupted run cannot inherit credit from an earlier run.
 EARLIER=()
 case ${1:-} in
   quint) ;;
-  rc11 | verus) EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
+  rc11)
+    EARLIER=("$RECORD" receipt.json credit.json failure.txt)
+    for set in "${RC11_SETS[@]:1}"; do EARLIER+=("$set/$RECORD" "$set/receipt.json"); done
+    ;;
+  verus) EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
   kani | genmc) [ -z "${2:-}" ] || EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
   loom) [ -z "${2:-}" ] || EARLIER=("$RECORD" failure.txt) ;;
   *) [ -z "$RECORD" ] || EARLIER=("$RECORD" failure.txt) ;;
@@ -2016,31 +2022,43 @@ herdtools() {
 # library directory, so every herd7 call runs from an empty directory with
 # HERDLIB unset and absolute paths.
 rc11() {
-  local herd test name code options argv work root=$PWD
+  local herd set held log test name code options argv work root=$PWD
+  local -a chosen
   herdtools
   herd=$(command -v herd7) || fail "herd7 is not installed"
   unset HERDLIB
   work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rc11.XXXXXX")
   cd "$work"
-  step identity bash "$root/scripts/tool.sh" judge-rc11 identity --herd7 "$herd" --libdir "$(herd7 -libdir)" \
-    --evidence "$EVIDENCE"
-  mapfile -t options < <(bash "$root/scripts/tool.sh" judge-rc11 options)
-  mkdir -p "$EVIDENCE/graphs"
-  # The judge reads herd-<test>.argv, so the record and the run share one array.
-  for test in "$root"/verification/rc11/litmus/*.litmus; do
-    name=$(basename "$test" .litmus)
-    argv=("$herd" "${options[@]}" -show prop -o "$EVIDENCE/graphs" "$test")
-    printf '%s\n' "${argv[@]}" > "$EVIDENCE/herd-$name.argv"
-    code=0
-    deadline 1m "${argv[@]}" > "$EVIDENCE/herd-$name.txt" 2>&1 || code=$?
-    printf '%s\n' "$code" > "$EVIDENCE/herd-$name.exit"
+  for set in "${RC11_SETS[@]}"; do
+    held=$EVIDENCE log=identity chosen=()
+    [ "$set" = "${RC11_SETS[0]}" ] || held=$EVIDENCE/$set log=identity-$set chosen=(--set "$set")
+    step "$log" bash "$root/scripts/tool.sh" judge-rc11 "${chosen[@]}" identity --herd7 "$herd" \
+      --libdir "$(herd7 -libdir)" --evidence "$held"
+    mapfile -t options < <(bash "$root/scripts/tool.sh" judge-rc11 "${chosen[@]}" options)
+    mkdir -p "$held/graphs"
+    # The judge reads herd-<test>.argv, so the record and the run share one array.
+    for test in "$root/verification/$set/litmus"/*.litmus; do
+      name=$(basename "$test" .litmus)
+      argv=("$herd" "${options[@]}" -show prop -o "$held/graphs" "$test")
+      printf '%s\n' "${argv[@]}" > "$held/herd-$name.argv"
+      code=0
+      deadline 1m "${argv[@]}" > "$held/herd-$name.txt" 2>&1 || code=$?
+      printf '%s\n' "$code" > "$held/herd-$name.exit"
+    done
   done
   cd "$root"
   lock_check
-  code=0
-  bash scripts/tool.sh judge-rc11 judge --evidence "$EVIDENCE" > /dev/null || code=$?
-  printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the RC11 judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
+  for set in "${RC11_SETS[@]}"; do
+    held=$EVIDENCE name=RC11 chosen=()
+    [ "$set" = "${RC11_SETS[0]}" ] || held=$EVIDENCE/$set name=$set chosen=(--set "$set")
+    code=0
+    bash scripts/tool.sh judge-rc11 "${chosen[@]}" judge --evidence "$held" > /dev/null || code=$?
+    printf '%s\n' "$code" > "$held/exit.txt"
+    [ "$code" -eq 0 ] || {
+      printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+      fail "the $name judgment refused: $(bash scripts/tool.sh json-field "$held/report.json" reason)"
+    }
+  done
 }
 
 kani_toolchain() {

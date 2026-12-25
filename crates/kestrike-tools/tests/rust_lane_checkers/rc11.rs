@@ -50,7 +50,7 @@ fn built(lane: &Lane) {
 fn herd_library(lane: &Lane) -> PathBuf {
     let library = lane.path("herdlib");
     made(&library);
-    for name in ["rc11.cat", "stdlib.cat"] {
+    for name in ["rc11.cat", "aarch64.cat", "stdlib.cat"] {
         written(&library.join(name), "let x = 0\n");
     }
     library
@@ -119,24 +119,32 @@ fn each_recorded_rc11_command_is_the_command_herd7_received() {
         Duration::from_secs(60),
     );
     assert_eq!(step.code, Some(1), "{}", step.stderr);
-    let tests = stems(&checkout("verification/rc11/litmus"), ".litmus");
-    let declared = parsed(&checkout("verification/rc11/expected.json"));
-    let Value::Object(declared) = member(&declared, "tests") else {
-        panic!("the declaration's tests are an object");
-    };
-    assert_eq!(tests.len(), declared.len());
-    assert_eq!(stems(&received, ".argv"), tests);
-    for name in &tests {
-        let recorded = lane.read(&format!("evidence/herd-{name}.argv"));
-        let recorded: Vec<&str> = recorded.lines().collect();
-        let sent = read_file(&received.join(format!("{name}.argv")));
-        assert_eq!(recorded, sent.lines().collect::<Vec<_>>(), "{name}");
-        assert_eq!(
-            recorded.get(1..5),
-            Some(["-model", "rc11.cat", "-speedcheck", "false"].as_slice()),
-            "{name}"
-        );
+    let mut ran = Vec::new();
+    for (set, held, model) in [
+        ("rc11", "evidence", "rc11.cat"),
+        ("aarch64", "evidence/aarch64", "aarch64.cat"),
+    ] {
+        let tests = stems(&checkout(&format!("verification/{set}/litmus")), ".litmus");
+        let declared = parsed(&checkout(&format!("verification/{set}/expected.json")));
+        let Value::Object(declared) = member(&declared, "tests") else {
+            panic!("the declaration's tests are an object");
+        };
+        assert_eq!(tests.len(), declared.len(), "{set}");
+        for name in &tests {
+            let recorded = lane.read(&format!("{held}/herd-{name}.argv"));
+            let recorded: Vec<&str> = recorded.lines().collect();
+            let sent = read_file(&received.join(format!("{name}.argv")));
+            assert_eq!(recorded, sent.lines().collect::<Vec<_>>(), "{name}");
+            assert_eq!(
+                recorded.get(1..5),
+                Some(["-model", model, "-speedcheck", "false"].as_slice()),
+                "{name}"
+            );
+        }
+        ran.extend(tests);
     }
+    ran.sort();
+    assert_eq!(stems(&received, ".argv"), ran);
 }
 
 /// `checker_lane` runs the rc11 lane in a fixture tree with a stand-in `herd7` that runs `resolve`

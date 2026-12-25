@@ -16,9 +16,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::Set;
 use super::judgment::read_json;
 use super::reads::{Reads, exists, listing, os_words};
-use super::{EXPECTED, LITMUS};
 use crate::classes::SPACE;
 use crate::environ::Environ;
 use crate::genmc::is_file;
@@ -51,12 +51,13 @@ static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
 /// and of [`member`] for the declaration.
 pub fn identity(
     top: &Path,
+    set: &Set,
     herd7: &OsStr,
     libdir: &OsStr,
     evidence: &OsStr,
     environ: &Environ,
 ) -> Result<Vec<u8>, Error> {
-    let expected = read_json(&mut Reads::new(), &top.join(EXPECTED))?;
+    let expected = read_json(&mut Reads::new(), &top.join(set.expected))?;
     if crate::environ::get(environ, "HERDLIB").is_some_and(|set| !set.is_empty()) {
         return Err(tool_failure(
             "HERDLIB is set, so herd7 could load a model file outside its library directory"
@@ -67,7 +68,7 @@ pub fn identity(
     let binary = Reads::new().digest(Path::new(herd7)).map_err(Error::Os)?;
     let model = text(member(&expected, "model")?, "the declared model")?;
     let closure = closure(Path::new(libdir), model)?;
-    let tests = litmus_digests(top, &mut Reads::new())?;
+    let tests = litmus_digests(top, set, &mut Reads::new())?;
     let mut shadowing: Vec<Value> = Vec::new();
     for (name, _) in closure.iter() {
         let Some(os) = name.to_os() else {
@@ -221,8 +222,8 @@ pub fn closure(libdir: &Path, model: &Text) -> Result<Object, Error> {
 ///
 /// `litmus_digests` returns [`Error::Os`] for a failed listing or read, a directory of that name
 /// included.
-pub fn litmus_digests(top: &Path, reads: &mut Reads) -> Result<Object, Error> {
-    let directory = top.join(LITMUS);
+pub fn litmus_digests(top: &Path, set: &Set, reads: &mut Reads) -> Result<Object, Error> {
+    let directory = top.join(set.litmus);
     let mut digests = Object::new();
     for name in litmus_names(&directory)? {
         let stem = name.as_bytes().strip_suffix(b".litmus").unwrap_or_default();
