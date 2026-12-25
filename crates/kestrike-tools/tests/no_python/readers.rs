@@ -616,7 +616,7 @@ fn a_record_with_a_long_run_of_spaces_is_refused_within_the_tool_s_memory() {
     assert!(
         run.stderr.starts_with(&shown),
         "{}",
-        &run.stderr[..200.min(run.stderr.len())]
+        String::from_utf8_lossy(&run.stderr.as_bytes()[..200.min(run.stderr.len())])
     );
     let more = line.len() - 1 - 1024;
     assert!(run.stderr.ends_with(&format!("' and {more} more bytes\n")));
@@ -1071,15 +1071,14 @@ fn a_history_that_deepens_between_the_two_listings_of_a_range_gives_it_no_verdic
     repo.git(&["clone", "-q", "--no-local", source, path]);
     let depth = ["fetch", "-q", "--depth", "1", "origin", "base:base"];
     repo.git(&[&["-C", path], &depth[..]].concat());
-    let script = format!(
-        r#"cd '{path}' || exit 2
+    let script = r#"cd ../deepens || exit 2
     case "$1 $2" in
-        "rev-parse --is-shallow-repository") git "$@" && git fetch -q --unshallow origin;;
+        "rev-parse --is-shallow-repository")
+            git "$@" && git -c maintenance.auto=false fetch -q --unshallow origin;;
         *) exec git "$@";;
-    esac"#
-    );
+    esac"#;
     let started = Cell::new(0);
-    let start = scripted(&repo, &script, &started);
+    let start = scripted(&repo, script, &started);
     let changed = format!(
         "git rev-list --first-parent --parents: the list of the range {base}..{tip} changed \
          while the history of its base was read, so the range has no verdict: run again"
@@ -1088,8 +1087,8 @@ fn a_history_that_deepens_between_the_two_listings_of_a_range_gives_it_no_verdic
         ranged(&start, &tip, &base, usize::MAX, &mut { FOUND }),
         Err(changed)
     );
-    let settled = format!("cd '{path}' && exec git \"$@\"");
-    let start = scripted(&repo, &settled, &started);
+    let settled = r#"cd ../deepens && exec git "$@""#;
+    let start = scripted(&repo, settled, &started);
     assert_eq!(
         ranged(&start, &tip, &base, usize::MAX, &mut { FOUND }),
         Ok(vec![(tip.clone(), Vec::new())])
@@ -1132,7 +1131,7 @@ fn a_long_reply_of_another_form_on_a_shallow_base_s_ends_is_refused_within_the_t
         (run.code, run.stdout.as_str()),
         (Some(2), ""),
         "{}",
-        &run.stderr[..200.min(run.stderr.len())]
+        String::from_utf8_lossy(&run.stderr.as_bytes()[..200.min(run.stderr.len())])
     );
     let form = "no-python: git rev-list --max-parents=0: a line has another form\n";
     assert_eq!(run.stderr, form);
