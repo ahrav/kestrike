@@ -11,6 +11,7 @@
 //! id: five groups of 8, 4, 4, 4 and 12 lowercase hexadecimal digits, joined by hyphens.
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 
@@ -462,4 +463,46 @@ fn a_mark_that_reaches_the_name_behind_a_removal_s_look_is_put_back() {
     );
     assert_ne!(stands[0].1, stale, "the other writer's file");
     assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "Current");
+}
+
+/// REFUSED-BY-BOOT at a removal's second read: a writer changes the stale mark's bytes in place behind the
+/// admission's read, here at the removal's first rename, so the inode stays the one the admission read and the
+/// look at the process's name finds the removal's own file. The second read finds the running boot's id, or an
+/// id with a byte behind it, and the entry is renamed back, the directory is synced and the admission refuses
+/// as `Current`, or as `Malformed`: the mark stands at its name by its inode with the bytes the writer left, and
+/// no entry stands at the process's name. A removal that unlinks the file it read by its inode alone fails it.
+#[test]
+fn a_stale_mark_rewritten_in_place_behind_the_admission_s_read_stands() {
+    /// At the first rename of the run, writes `bytes` over the start of the file at `mark`, which it neither
+    /// truncates nor replaces.
+    fn rewriting(mark: PathBuf, bytes: &'static str) -> impl FnMut(RecordStep) + 'static {
+        let mut written = false;
+        move |step| {
+            if step == RecordStep::Rename && !written {
+                written = true;
+                let mut file = fs::OpenOptions::new().write(true).open(&mark).unwrap();
+                file.write_all(bytes.as_bytes()).unwrap();
+            }
+        }
+    }
+    let state = State::new();
+    let rewritten = [
+        (BOOT, "Current"),
+        ("f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f\n", "Malformed"),
+    ];
+    for (bytes, refusal) in rewritten {
+        fs::write(state.mark(), EARLIER).unwrap();
+        let stale = inode(&state.mark());
+        let (answer, reached) = scripted_run(&[], rewriting(state.mark(), bytes), || {
+            state.lock.admit_boot(Some(BOOT))
+        });
+        assert_eq!(told(answer), refusal, "{bytes:?}");
+        assert_eq!(steps(&reached), RETURN, "{bytes:?}");
+        assert_eq!(
+            state.entries(),
+            [(MARK.to_owned(), stale, Some(bytes.as_bytes().to_vec()))],
+            "{bytes:?}: the same file at the mark's name, and no entry at the process's"
+        );
+        fs::remove_file(state.mark()).unwrap();
+    }
 }

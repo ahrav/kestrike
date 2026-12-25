@@ -23,7 +23,9 @@
 //!   one an admission read as stale, and never unlinks the mark's name. Behind a look at the name it renames
 //!   the entry to a name of its own process, with no entry replaced, and unlinks it there only where it is
 //!   that file. An entry of another writer that reached the mark's name between the look and the rename is
-//!   renamed back, with no entry replaced, and the removal refuses.
+//!   renamed back, with no entry replaced, and the removal refuses. An admission's removal also reads its
+//!   file a second time, at the process's name, and renames the entry back and refuses where the bytes are
+//!   stale no longer.
 //!
 //! Each of the three acts in the locked state directory, through the lock's held descriptor of it. The cell's
 //! commands write the same record by the directory's path, and a removal does not rest on every writer of the
@@ -31,7 +33,8 @@
 //! entry that reaches the mark's name between a removal's look and its rename is absent from that name between
 //! the two renames; a process that ends between them leaves the entry at the process's name; an entry that
 //! stands at the process's name refuses the removal; and a stale mark whose bytes a writer changes in place
-//! behind the admission's read is removed as the admission read it. No writer of the mark does that: each
+//! behind the admission's second read is removed as that read found it. No writer of the mark changes its
+//! bytes in place: each
 //! replaces the entry, and the soak refuses a receipt under the mark's name, or under a name that opens with
 //! it, in the state directory whose lock it holds.
 //!
@@ -41,7 +44,8 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
+use std::os::unix::fs::FileExt;
 
 use super::binder::formed_boot_id;
 use super::held_directory::HeldDirectory;
@@ -55,7 +59,7 @@ pub const BOOT_MARK_NAME: &str = "cell-unstopped";
 
 /// The most bytes of a mark an admission reads: one more than a boot's id holds. A longer entry holds no
 /// boot's id, so a mark reads as stale only where the whole entry is one id.
-const READ_BYTES: u64 = 37;
+const READ_BYTES: usize = 37;
 
 /// The boot a mark holds, as the running boot's id reads it (REFUSED-BY-BOOT).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,12 +178,43 @@ fn links(directory: &HeldDirectory, name: &OsStr, file: &File) -> io::Result<Opt
     }
 }
 
+/// The first [`READ_BYTES`] bytes of `file`, read from its start whatever its offset.
+fn held(file: &File) -> io::Result<Vec<u8>> {
+    let mut held = [0; READ_BYTES];
+    let mut read = 0;
+    while read < READ_BYTES {
+        match file.read_at(&mut held[read..], read as u64) {
+            Ok(0) => break,
+            Ok(count) => read += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(held[..read].to_vec())
+}
+
+/// The refusal of a mark by the boot it holds, and `None` for a stale mark (REFUSED-BY-BOOT).
+fn refused(standing: MarkedBoot) -> Option<BootMarkRefusal> {
+    match standing {
+        MarkedBoot::Current => Some(BootMarkRefusal::Current),
+        MarkedBoot::Malformed => Some(BootMarkRefusal::Malformed),
+        MarkedBoot::Unbooted => Some(BootMarkRefusal::Unbooted),
+        MarkedBoot::Stale => None,
+    }
+}
+
 /// Removes the mark's entry of `directory` while it is `file` and syncs the directory (REMOVES-ITS-FILE). A
-/// name that links nothing counts as removed behind the directory's sync.
-fn removed(directory: &HeldDirectory, file: &File) -> Result<(), BootMarkRefusal> {
-    let gone = || Mappings::sync_in(directory).map_err(at("directory sync"));
+/// name that links nothing counts as removed behind the directory's sync. `stale` is the running boot's id
+/// beside which an admission read `file` as stale: the removal then reads `file` a second time, behind its
+/// look at the process's name, and unlinks the entry only where those bytes are stale still.
+fn removed(
+    directory: &HeldDirectory,
+    file: &File,
+    stale: Option<&str>,
+) -> Result<(), BootMarkRefusal> {
+    let synced = || Mappings::sync_in(directory).map_err(at("directory sync"));
     match links(directory, name(), file).map_err(at("look"))? {
-        None => return gone(),
+        None => return synced(),
         Some(false) => return Err(BootMarkRefusal::Displaced),
         Some(true) => {}
     }
@@ -188,21 +223,30 @@ fn removed(directory: &HeldDirectory, file: &File) -> Result<(), BootMarkRefusal
         directory.rename_noreplace(name(), &aside)
     }) {
         Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return gone(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return synced(),
         Err(error) => return Err(BootMarkRefusal::Step("rename aside", error)),
     }
-    let taken = links(directory, &aside, file);
-    if let Ok(Some(true)) = taken {
+    // What keeps the entry the removal took aside: another file than the removal's, a look that failed, or
+    // bytes that an admission's second read finds stale no longer.
+    let kept = match links(directory, &aside, file) {
+        Ok(Some(true)) => stale.and_then(|boot| match held(file) {
+            Ok(held) => refused(MarkedBoot::of(&held, boot)),
+            Err(error) => Some(BootMarkRefusal::Step("read", error)),
+        }),
+        Ok(_) => Some(BootMarkRefusal::Displaced),
+        Err(error) => Some(BootMarkRefusal::Step("look", error)),
+    };
+    let Some(kept) = kept else {
         return Mappings::remove_in(directory, &aside).map_err(at("removal"));
-    }
+    };
+    // The entry goes back to the mark's name, with no entry replaced, and the directory is synced ahead of
+    // the refusal: a failed return or sync is reported in the place of what kept the entry.
     step(RecordStep::Rename, || {
         directory.rename_noreplace(&aside, name())
     })
     .map_err(at("return"))?;
-    gone()?;
-    taken
-        .map_err(at("look"))
-        .and(Err(BootMarkRefusal::Displaced))
+    synced()?;
+    Err(kept)
 }
 
 impl OwnerLock {
@@ -216,7 +260,9 @@ impl OwnerLock {
     /// [`BootMarkRefusal::Current`], [`BootMarkRefusal::Malformed`] or [`BootMarkRefusal::Unbooted`] by the
     /// mark's [`MarkedBoot`]; and [`BootMarkRefusal::Step`] for an entry that is no regular file or does not
     /// read. For a stale mark, the refusals of its removal: [`BootMarkRefusal::Displaced`] where the name
-    /// links another file than the one read, which stays, and `Step` for a step that failed, behind which
+    /// links another file than the one read, which stays; `Current`, `Malformed` or `Unbooted` where the
+    /// file, read a second time at the process's name, is stale no longer, with the entry back at the mark's
+    /// name; and `Step` for a step that failed, behind which
     /// the stale mark stands at its name, stands at the process's name or is gone.
     pub fn admit_boot(&self, boot: Option<&str>) -> Result<(), BootMarkRefusal> {
         let directory = self.directory();
@@ -225,17 +271,11 @@ impl OwnerLock {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(BootMarkRefusal::Step("read", error)),
         };
-        let mut held = Vec::new();
-        (&file)
-            .take(READ_BYTES)
-            .read_to_end(&mut held)
-            .map_err(at("read"))?;
+        let held = held(&file).map_err(at("read"))?;
         let boot = boot.ok_or(BootMarkRefusal::Unread)?;
-        match MarkedBoot::of(&held, boot) {
-            MarkedBoot::Current => Err(BootMarkRefusal::Current),
-            MarkedBoot::Malformed => Err(BootMarkRefusal::Malformed),
-            MarkedBoot::Unbooted => Err(BootMarkRefusal::Unbooted),
-            MarkedBoot::Stale => removed(directory, &file),
+        match refused(MarkedBoot::of(&held, boot)) {
+            Some(refusal) => Err(refusal),
+            None => removed(directory, &file, Some(boot)),
         }
     }
 
@@ -268,7 +308,7 @@ impl OwnerLock {
         match Mappings::sync_in(directory) {
             Ok(()) => Ok(BootMark(file)),
             Err(error) => {
-                let _ = removed(directory, &file);
+                let _ = removed(directory, &file, None);
                 Err(BootMarkRefusal::Step("directory sync", error))
             }
         }
@@ -283,6 +323,6 @@ impl OwnerLock {
     /// [`BootMarkRefusal::Step`] for a step that failed, behind which the mark stands at its name, stands
     /// at the process's name or is gone.
     pub fn lift_boot_mark(&self, laid: BootMark) -> Result<(), BootMarkRefusal> {
-        removed(self.directory(), &laid.0)
+        removed(self.directory(), &laid.0, None)
     }
 }
