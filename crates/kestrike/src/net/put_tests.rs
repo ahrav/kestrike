@@ -11342,15 +11342,17 @@ fn an_invalidated_a_full_reply_ring_refuses_is_sent_behind_it_and_a_resend_is_ac
     });
 }
 
-/// The admission's bound counts held and kept pairs together, and the report's gauge reads their sum. At a reply ring of one the owner keeps two INVALIDATED of peer 1 beside 62 held local pairs: the gauge reads 64 of 64, and a new pair is declined `Contended` and changes neither list nor the coverage. One poll sends the ring's INVALIDATED and the ring takes a kept one: the gauge reads 63 of 64 and the pair is admitted. The declined pair names the fixture's resident key, so the refusal shows what it removed: the key stays visible behind the refusal and is gone once the pair is admitted.
+/// The admission's bound counts held and kept pairs together, and the report's gauge reads their sum. At a reply ring of one the owner keeps two INVALIDATED of peer 1 beside 62 held local pairs: the gauge reads 64 of 64, and a new pair is declined `Contended` and changes neither list nor the coverage. One poll sends the ring's INVALIDATED and the ring takes a kept one: the gauge reads 63 of 64 and the pair is admitted. The declined pair names the fixture's resident key, so the refusal shows what it removed: the key stays visible behind the refusal and is gone once the pair is admitted. The sum is one for every asker: with sends toward peer 1 blocked, a wire INVALIDATE of peer 0, which has no answer kept, changes neither list, the gauge nor the coverage and draws no answer, and peer 0's next INVALIDATE is held once a place is free.
 #[test]
 fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
+    use super::link::Faults;
     use super::owner_entry_tests::{active, entry, viewed};
     use crate::failover::report::{Gauge, Observed};
     use crate::storage::{CacheVersion, InvalidateError};
     let bound = super::owner::INVALIDATIONS;
     scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
         viewed(&mut scene, active());
+        scene.reopen(0);
         scene.reopen(1);
         let (_, asked) = keep_answers(&mut scene, 3);
         // Key 1 is the object the fixture published; no pair of the fill names it, so it is resident at the refusal.
@@ -11389,6 +11391,36 @@ fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
             coverage.admits(&key(next), CacheVersion(1)),
             "nor the coverage"
         );
+        // Peer 0 has no answer kept and asks for a pair no row names. Sends toward peer 1 stay blocked while its frame is taken, so no ring takes a kept answer and the sum stands at the bound.
+        let blocked = Faults {
+            would_block: 100,
+            ..Faults::default()
+        };
+        scene.nets[1].borrow_mut().set_faults(0, blocked);
+        let wire = local.next().unwrap();
+        let one = |header: &mut Header| {
+            header.allocation = 1;
+            header.offset = 1;
+        };
+        let asked_at_the_bound = scene.frame(0, Kind::Invalidate, request(1, 1), wire, one);
+        scene.inject(0, &asked_at_the_bound);
+        scene.turns(4);
+        assert_eq!(
+            read(&scene),
+            (bound - 2, 2, gauge(bound)),
+            "another peer's INVALIDATE changed nothing"
+        );
+        let coverage = scene.owner.coverage_mut().unwrap();
+        assert!(
+            coverage.admits(&key(wire), CacheVersion(1)),
+            "nor the coverage"
+        );
+        assert_eq!(
+            scene.sent_of(0, Kind::Invalidated).len(),
+            0,
+            "a declined INVALIDATE draws nothing"
+        );
+        scene.nets[1].borrow_mut().set_faults(0, Faults::default());
         scene.turns(1);
         assert_eq!(
             read(&scene),
@@ -11401,6 +11433,17 @@ fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
         );
         assert!(!scene.visible(next), "the admitted pair's removal ran");
         assert_eq!(read(&scene), (bound - 1, 1, gauge(bound)));
+        // One more poll frees the last kept answer's place; peer 0's next INVALIDATE of the same pair is then held, so the refusal above was the bound's and no fault of its session.
+        scene.turns(1);
+        assert_eq!(read(&scene), (bound - 1, 0, gauge(bound - 1)));
+        let asked_with_room = scene.frame(0, Kind::Invalidate, request(2, 1), wire, one);
+        scene.inject(0, &asked_with_room);
+        scene.turns(4);
+        assert_eq!(
+            read(&scene),
+            (bound, 0, gauge(bound)),
+            "peer 0's pair is held once a place is free"
+        );
     });
 }
 
