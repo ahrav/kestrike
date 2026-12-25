@@ -23,7 +23,7 @@ use kestrike::host::config::Config;
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::Plan;
 use kestrike::native::{
-    Cause, DataplaneError, Ended, EnvError, Held, RegistrationError, RegistrationStep,
+    Cause, DataplaneError, Ended, EnvError, Held, PortError, RegistrationError, RegistrationStep,
     ReleaseReport, ReleaseStage, StartError,
 };
 use kestrike::storage::{BufferConfigError, CpuSet};
@@ -644,10 +644,11 @@ fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_t
 /// release ran through the port's stop left none, whether its body ran or a stage behind the port's attach
 /// refused. A held release leaves a device in reach where it is held at the caller's stop, at the port's
 /// stop or at the registration's undo, and where its undo ran with no port's stop ahead of it; it leaves
-/// none where it is held behind the undo with the port's stop in it. A rule that moves the boundary off the
-/// environment's stage, that keeps the process behind an environment that started nothing, that reads a
-/// release that ran to its end as proof, that reads the undo alone as proof, or that reads a held release as
-/// none fails it.
+/// none where it is held behind the undo with the port's stop in it, at the port's close as at the caller's
+/// detach. A rule that moves the boundary off the environment's stage, that keeps the process behind an
+/// environment that started nothing, that reads a release that ran to its end as proof, that reads the undo
+/// alone as proof, that asks a held release for the port's close in the undo's place, or that reads a held
+/// release as none fails it.
 #[test]
 fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_its_stops_are_proven()
  {
@@ -718,7 +719,7 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
         retained: false,
     };
     let unpooled = StartError::Config(BufferConfigError::NoPools);
-    let rows: [(&str, Start, bool); 17] = [
+    let rows: [(&str, Start, bool); 18] = [
         (
             "the claim",
             refused(StartError::CallerClaim(words()), whole(&[])),
@@ -815,6 +816,11 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
                 &down[..6],
             )),
             true,
+        ),
+        (
+            "held at the port's close",
+            ran(held(PortClose, Cause::Port(PortError::State), &down[..7])),
+            false,
         ),
         (
             "held at the caller's detach",
