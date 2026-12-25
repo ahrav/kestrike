@@ -2318,7 +2318,11 @@ held whole, so a file of such a parent that the comparison does not read keeps n
 range from its verdict. These sentences hold for a commit whose list gains no row. For a commit
 whose list holds a row that its first parent's list lacks, the tool reads one file more of that
 parent, in the range or outside it: the file at the row's path, whole and by the rule, a Rust source
-where the path names one, as the sentences above on a row that enters state. A
+where the path names one, as the sentences above on a row that enters state. For that read the tool
+lists the parent's tree once more, and holds that listing to 16,777,216 bytes: a parent whose
+listing takes more, or for whose listing the memory is refused, gives the range no verdict. The
+cap is on that one listing: the listing of a tree that the tool judges, and the listing of a first
+parent for its port list and its shell files, have none. A
 commit that a merge brings in behind its second parent is outside the range. Two kinds of change get no run of the step: a
 pull request from a fork, which the job's condition leaves out, and a push to `main` whose run GitHub
 replaces while it waits behind a running one of the workflow's concurrency group; the run of the later

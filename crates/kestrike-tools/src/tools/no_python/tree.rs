@@ -66,6 +66,10 @@ const REAP: Duration = Duration::from_secs(5);
 /// fault lines that one run holds.
 pub const FOUND: u64 = 1 << 27;
 
+/// [`LISTING`] caps the bytes of the listing of a first parent's tree that [`started`] reads
+/// for the rows that a commit's list gains.
+pub const LISTING: u64 = 1 << 24;
+
 /// `Start` starts `git` with the arguments it is given in the entry's environment and working
 /// directory, with pipes as standard output and standard error. Standard input is a pipe where
 /// the flag is set and the null device otherwise.
@@ -834,29 +838,50 @@ pub fn compared(
     batched(start, listed, STALL, false)
 }
 
-/// `started` returns the starting lines that `tree` holds in the files at `paths`, each with
-/// its path, in the listing's order. `paths` holds each path once, ascending. The range check
-/// asks it of a commit's first parent for
-/// the paths of the rows that the commit's list gains: it lists the whole tree, asks Git for
-/// the regular files at those paths alone and reads each as [`read`] reads a file of a tree it
-/// judges, so a line counts where the rule takes it as a starting line in that file. It reads
-/// no other file of the tree. The lines it returns are a list it charges to `spare`, the room
-/// of the lists read from port lists, as it keeps each line: the line's two buffers with their
-/// bytes and [`RECORD`] each, as a row's are charged, and then its slot as [`kept`] asks for
-/// it.
+/// `started` is [`started_of`] with [`LISTING`] as the cap on the listing's bytes: the range
+/// check asks it of a commit's first parent for the paths of the rows that the commit's list
+/// gains.
 ///
 /// # Errors
 ///
-/// `started` returns an error in each case that [`read_within`] lists, with [`STALL`] as
-/// `limit`, where the files read are those at `paths` alone, and [`full`] where `spare` does
-/// not hold the lines.
+/// `started` returns the errors of [`started_of`].
 pub fn started(
     start: Start<'_>,
     tree: Tree<'_>,
     paths: &[&[u8]],
     spare: &mut usize,
 ) -> Result<Vec<Line>, String> {
-    let mut listed = entered_within(start, tree, STALL)?;
+    started_of(start, tree, paths, LISTING, spare)
+}
+
+/// `started_of` returns the starting lines that `tree` holds in the files at `paths`, each with
+/// its path, in the listing's order. `paths` holds each path once, ascending. It lists the
+/// whole tree, asks Git for the regular files at those paths alone and reads each as [`read`]
+/// reads a file of a tree it judges, so a line counts where the rule takes it as a starting
+/// line in that file. It reads no other file of the tree. The listing is held under a cap of
+/// `most` bytes, and a tree whose listing takes more gives an error and no lines. The cap
+/// bounds this function's listing alone: [`compared`] and [`read`] list a tree with none. The
+/// lines it returns are a list it charges to `spare`, the room of the lists read from port
+/// lists, as it keeps each line: the line's two buffers with their bytes and [`RECORD`] each,
+/// as a row's are charged, and then its slot as [`kept`] asks for it.
+///
+/// # Errors
+///
+/// `started_of` returns an error in each case that [`read_within`] lists, with [`STALL`] as
+/// `limit`, where the files read are those at `paths` alone, the error of [`output_of`] where
+/// the listing takes more than `most` bytes or the memory for it is refused, and [`full`] where
+/// `spare` does not hold the lines.
+pub fn started_of(
+    start: Start<'_>,
+    tree: Tree<'_>,
+    paths: &[&[u8]],
+    most: u64,
+    spare: &mut usize,
+) -> Result<Vec<Line>, String> {
+    let args = listing(tree)?;
+    let records = held_within(start, &args, STALL, Some(most))?;
+    let listed = entries(&records, tree);
+    let mut listed = listed.map_err(|sentence| format!("{}: {sentence}", command(&args)))?;
     listed.retain(|(path, _)| paths.binary_search(&path.as_slice()).is_ok());
     let held = batched(start, listed, STALL, true)?;
     let mut lines = Vec::new();

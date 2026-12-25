@@ -1461,6 +1461,49 @@ fn a_row_beyond_those_that_enter_draws_its_fault_in_the_exact_room_of_a_commit_s
     assert_eq!(since(most - 1), (Err(LISTS_FULL.to_owned()), 0));
 }
 
+/// The listing of a first parent's tree, which the range check asks for a row that enters, is
+/// held under a cap in bytes. The first parent holds the starting line once in a workflow. The
+/// bytes of its listing are counted here in the output of Git itself, by the command that the
+/// read names in its refusal: under a cap of exactly those bytes the read gives the parent's
+/// one starting line, and under a cap of one byte less it gives no lines and ends with the
+/// standing sentence of an output above its bound, written by hand. A read that lists the tree
+/// with no cap gives the line under both, and one that refuses a listing at its cap gives it
+/// under neither. A run's cap is 16,777,216 bytes.
+#[test]
+fn the_listing_of_a_first_parent_for_a_row_that_enters_is_held_under_a_cap_in_bytes() {
+    use std::process::Stdio;
+
+    use kestrike_tools::tools::no_python::{LISTING, Tree, started_of};
+
+    let repo = passing("no-python-range-listing-cap");
+    added(&repo, WORKFLOW, &started(1));
+    let parent = repo.commit(NOTHING);
+    let start = |args: &[&str], piped: bool| {
+        let input = if piped { Stdio::piped() } else { Stdio::null() };
+        let mut git = repo.command("git");
+        git.args(args).stdin(input);
+        git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    };
+    let words = ["ls-tree", "-r", "-t", "-z", "--full-tree", parent.as_str()];
+    let listing = repo.command("git").args(words).output();
+    let bytes = listing.expect("Git lists the tree").stdout.len() as u64;
+    let read = |most: u64| {
+        let paths = [WORKFLOW.as_bytes()];
+        started_of(&start, Tree::Commit(&parent), &paths, most, &mut {
+            usize::MAX
+        })
+    };
+    let line = (WORKFLOW.as_bytes().to_vec(), START.as_bytes().to_vec());
+    assert_eq!(read(bytes), Ok(vec![line]));
+    let above = format!(
+        "git ls-tree -r -t -z --full-tree {parent}: Git wrote more than {} bytes to standard \
+         output and is stopped",
+        bytes - 1
+    );
+    assert_eq!(read(bytes - 1), Err(above));
+    assert_eq!(LISTING, 16_777_216);
+}
+
 /// A line that a literal's text makes a starting line waits in a row as every starting line
 /// does, and its row enters by the same comparison: the first parent holds the line in a Rust
 /// source and lists it not, and the commit that lists it passes the hosted step. A comparison

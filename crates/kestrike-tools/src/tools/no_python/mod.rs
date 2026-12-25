@@ -41,6 +41,7 @@ pub use tree::{
     Entry, FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, entered, is_object_id, judged,
     output, output_of, output_within, read, read_within, rows, verdict,
 };
+pub use tree::{LISTING, started_of};
 use tree::{STALL, full};
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
