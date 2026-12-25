@@ -1633,8 +1633,12 @@ fn a_fence_detach_drops_reclaim_s_kept_listing_of_its_instance() {
     cell.zone
         .keep_clean((lost.active, seq + 100), shard(1), other);
     cell.zone.fence_sent(&witness, owner, cell.now_us);
-    assert!(!cell.zone.clean.contains_key(&(lost.active, seq)));
-    assert!(cell.zone.clean.contains_key(&(lost.active, seq + 100)));
+    assert!(!cell.zone.clean.contains_key(&(shard(1), lost.active, seq)));
+    assert!(
+        cell.zone
+            .clean
+            .contains_key(&(shard(1), lost.active, seq + 100))
+    );
     let sent = cell.zone.detached.get(&(lost.active, owner)).copied();
     assert!(sent.is_some_and(|sent| sent.returned_us.is_none()));
 }
