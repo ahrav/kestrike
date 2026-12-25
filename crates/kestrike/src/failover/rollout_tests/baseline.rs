@@ -2901,6 +2901,7 @@ fn a_verifying_handoff_leaves_a_recorded_owner_that_names_its_source_host_at_ano
         generation: record.generation,
         attempts: record.attempts - 1,
         marked: false,
+        taken: None,
     };
     let mut gate = Gate::new(bounds());
     let rebuilt = gate.rebuild([row], [], [earlier], None, world.now_us);

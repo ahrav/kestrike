@@ -819,6 +819,7 @@ fn a_resume_and_a_reopen_end_a_length_refusal_for_the_recorded_owners_of_a_halte
             generation: record.generation,
             attempts: record.attempts,
             marked: true,
+            taken: None,
         }
     };
     let mut world = World::new();
@@ -1354,6 +1355,7 @@ fn a_halted_gate_past_both_bounds_keeps_them_on_a_reopen_and_a_gate_in_a_new_pro
             generation: record.generation,
             attempts: record.attempts,
             marked: true,
+            taken: None,
         }
     };
     let mut world = naming(MAX_HOSTS + 1);
@@ -3352,6 +3354,7 @@ fn a_handoff_from_a_tenure_read_beside_an_older_kept_baseline_verifies_with_no_t
             generation: earlier.generation,
             attempts: earlier.attempts + 1,
             marked: true,
+            taken: None,
         };
         let held: Vec<Kept> = (replaced.kept())
             .filter(|kept| kept.shard == shard(1))
@@ -3416,6 +3419,7 @@ fn a_first_rebuild_compares_the_handed_owner_behind_ticks_of_the_same_gate() {
         generation: first.generation,
         attempts: first.attempts,
         marked: false,
+        taken: None,
     };
     let mut gate = Gate::new(bounds());
     tick(&mut gate, &mut world, Vec::new());
@@ -3647,5 +3651,94 @@ fn a_restart_that_a_rebuild_ended_is_read_once_for_its_host_s_takeover() {
         (again.decisions, gate.halt()),
         (vec![Decision::Accepted], None),
         "tick 4: one further resume ends that halt, with the report unchanged"
+    );
+}
+
+#[test]
+fn a_gate_built_anew_counts_an_omitted_shard_under_the_host_its_predecessor_read_by_a_takeover() {
+    let mut world = World::new();
+    world.records.remove(&shard(3));
+    world.records.remove(&shard(4));
+    let mut kept_gate = gate();
+    let command = handoff(&world, 1, 7);
+    let moved = tick(&mut kept_gate, &mut world, vec![command]).admitted;
+    assert_eq!(
+        pairs(&moved),
+        [(1, 1)],
+        "tick 1: the handoff of shard 1 from host 1 to host 3 is admitted and sent"
+    );
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut kept_gate, &mut world, Vec::new());
+    assert_eq!(read(&halted), ALARMED, "tick 2: the store alarm latches");
+    world.inputs.store_alarm = false;
+    world.omitted.push(shard(1));
+    world.later(1);
+    let abandon = Command::Abandon { id: moved[0].id };
+    tick(&mut kept_gate, &mut world, vec![abandon]);
+    world.omitted.clear();
+    named_owner(&mut world, 3, 1);
+    world.later(1);
+    tick(&mut kept_gate, &mut world, Vec::new());
+    world.omitted.push(shard(1));
+    for _ in 0..2 {
+        world.later(1);
+        tick(&mut kept_gate, &mut world, vec![Command::Resume]);
+    }
+    assert_eq!(
+        (kept_gate.halt(), recorded(&kept_gate)),
+        (None, vec![(host(1), true)]),
+        "ticks 3 to 7: the view omits shard 1 and an abandon ends the handoff; the view lists shard 1 \
+         under host 3, a takeover that the store halt notes; the view omits it again, and two resumes \
+         end the store halt and the noted takeover. Host 1 stays the kept baseline"
+    );
+    let mut anew = reopened(&kept_gate, bounds(), world.now_us);
+    let first_b = Release {
+        colors: vec![B, A],
+        ..release(1, NEW)
+    };
+    let Command::Start {
+        release,
+        authorization,
+    } = start(B, first_b)
+    else {
+        unreachable!("start builds a Start")
+    };
+    let rollback = Command::Rollback {
+        release,
+        authorization,
+    };
+    world.later(1);
+    let owed = vec![(
+        B,
+        vec![Member {
+            shard: shard(1),
+            owner: host(3),
+            complete: false,
+        }],
+    )];
+    let waiting = (State::Held, Some(Reason::Inventory));
+    let installs = [&mut kept_gate, &mut anew].map(|gate| {
+        let outcome = tick(gate, &mut world.clone(), vec![rollback.clone()]);
+        let members = gate.members().map_or(Vec::new(), |owed| owed.colors);
+        (read(&outcome), outcome.decisions, members)
+    });
+    let expected = (waiting, vec![Decision::Accepted], owed);
+    assert_eq!(
+        installs,
+        [expected.clone(), expected],
+        "tick 8: a rollback of color B, whose hosts own no listed shard, on the gate that read the \
+         takeover and on a gate built anew from that gate's recorded owners. Each counts shard 1 as a \
+         member under host 3 and waits for a view that lists it"
+    );
+    world.omitted.clear();
+    world.later(1);
+    let listed =
+        [&mut kept_gate, &mut anew].map(|gate| read(&tick(gate, &mut world.clone(), Vec::new())));
+    assert_eq!(
+        listed,
+        [TAKEOVER, TAKEOVER],
+        "tick 9: the view lists shard 1 under host 3, and each gate compares it with host 1, the kept \
+         baseline from ahead of the takeover"
     );
 }

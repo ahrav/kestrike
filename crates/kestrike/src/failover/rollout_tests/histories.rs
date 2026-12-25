@@ -43,7 +43,7 @@ const STEPS: [Step; 21] = [
 ];
 
 #[rustfmt::skip]
-const ROOTS: [&[Step]; 7] = [
+const ROOTS: [&[Step]; 8] = [
     &[Alarm, Hide, Tick, SourceWrites, Show, Tick, Hide, Resume, ReopenKeeping],
     &[Alarm, Hide, Tick, SourceWrites, Show, Tick],
     &[Alarm, Hide, Tick, ReopenDropping, TargetTakes, TargetServes],
@@ -51,6 +51,7 @@ const ROOTS: [&[Step]; 7] = [
     &[SourceRefuses, Tick, ReopenKeeping, TargetTakes],
     &[Alarm, SourceWrites, Tick, ReopenDropping],
     &[Alarm, Hide, Abandon, TargetTakes, Show, Tick, Hide],
+    &[Alarm, Hide, Abandon, TargetTakes, Show, Tick, Hide, Resume, Resume],
 ];
 
 const SOURCE: u64 = 1;

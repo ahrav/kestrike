@@ -1382,7 +1382,7 @@ enum Head {
 }
 
 /// A recorded owner as a rebuild stages it: the owner's tenure, and whether the baseline is kept.
-type Baseline = ((Host, ShardGeneration, u32), bool);
+type Baseline = ((Host, ShardGeneration, u32), bool, Option<Host>);
 
 /// [`Gate::begin`] snapshots the gate's engagement and the identity of each watched row before grading. The halt
 /// check counts a snapshot row while it stands unverified or verified ([`Gate::acted`]), so it reads blockers and
@@ -1463,6 +1463,7 @@ pub struct Kept {
     pub generation: ShardGeneration,
     pub attempts: u32,
     pub marked: bool,
+    pub taken: Option<Host>,
 }
 
 pub const MAX_KEPT: usize = 2 * MAX_SLOTS;
@@ -1646,13 +1647,13 @@ impl Gate {
                 if !restored.is_empty() || !moves.is_empty() {
                     self.moves.values_mut().for_each(Move::lapse);
                 }
-                for (shard, (before, marked)) in kept {
+                for (shard, (before, marked, taken)) in kept {
                     self.owners.insert(shard, before);
                     if marked {
                         self.kept.entry(shard).or_insert(None);
                     }
                     if let Some(read) = self.kept.get_mut(&shard).filter(|_| !self.seeded) {
-                        *read = None;
+                        *read = taken;
                     }
                 }
                 for (host, id) in moves {
@@ -1753,12 +1754,12 @@ impl Gate {
                 return Err(RebuildError::Kept(kept.shard));
             }
             let tenure = (kept.owner, kept.generation, kept.attempts);
-            let named = listed.insert(kept.shard, (tenure, kept.marked));
-            if let Some((before, marked)) = named {
-                if before != tenure {
+            let named = listed.insert(kept.shard, (tenure, kept.marked, kept.taken));
+            if let Some((before, marked, taken)) = named {
+                if before != tenure || taken != kept.taken {
                     return Err(RebuildError::Kept(kept.shard));
                 }
-                listed.insert(kept.shard, (tenure, marked || kept.marked));
+                listed.insert(kept.shard, (tenure, marked || kept.marked, taken));
             }
         }
         if self.seeded {
@@ -1769,7 +1770,7 @@ impl Gate {
             let held = (self.owners.get(&shard).copied()).filter(|_| self.seeded);
             listed
                 .entry(shard)
-                .or_insert((held.unwrap_or(before), true))
+                .or_insert((held.unwrap_or(before), true, None))
                 .1 = true;
         }
         let added = (listed.keys())
@@ -2504,6 +2505,7 @@ impl Gate {
             generation,
             attempts,
             marked: self.kept.contains_key(&shard),
+            taken: self.kept.get(&shard).copied().flatten(),
         })
     }
 

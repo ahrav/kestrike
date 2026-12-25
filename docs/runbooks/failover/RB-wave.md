@@ -107,7 +107,7 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   reads `ZoneLoop::kept` behind each tick and hands the rows of its last read to the successor. Each row names
   a shard's recorded owner and whether it is kept (`Kept::marked`): the kept owners, and unmarked the owner of
   each shard the last tick listed, so the successor's tick that first omits such a shard keeps the owner its
-  predecessor read. That read and
+  predecessor read. A kept row also names the host that the gate's last listing read as the shard's owner by a takeover no latch has compared (`Kept::taken`), under which the successor counts the shard as a member while its view omits it. That read and
   that hand-over are `TBD - BLOCKS EXECUTION` (O-12). `ZoneLoop::kept` reads nothing until the phase's gate
   has rebuilt, so the controller keeps its last record across an open and a failed rebuild. The rows seed a
   gate's first successful rebuild: they replace what the gate's own ticks read, and a handed row stands over the
