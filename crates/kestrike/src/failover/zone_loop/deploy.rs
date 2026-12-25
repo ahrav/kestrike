@@ -236,16 +236,20 @@ impl Deploy {
         if !standing {
             return false;
         }
-        let report = (view.hosts.iter())
-            .find(|host| host.entry.host == action.host)
-            .and_then(|host| host.report.as_deref());
-        let answered = report.is_some_and(|report| {
-            (report.entries.iter()).any(|entry| {
-                entry.shard == shard && entry.exit.is_some_and(|exit| exit.operation == action.id)
-            })
-        });
-        !answered
+        !answered(view, action)
     }
+}
+
+fn answered(view: &ZoneView, action: &Action) -> bool {
+    let (shard, ..) = action.shard;
+    let report = (view.hosts.iter())
+        .find(|host| host.entry.host == action.host)
+        .and_then(|host| host.report.as_deref());
+    report.is_some_and(|report| {
+        (report.entries.iter()).any(|entry| {
+            entry.shard == shard && entry.exit.is_some_and(|exit| exit.operation == action.id)
+        })
+    })
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -750,10 +754,10 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeS
     let (Some(deploy), Ok(view)) = (deploy, observation.zone.as_ref()) else {
         return BTreeSet::new();
     };
-    let lost = |host| {
-        (view.hosts.iter())
-            .any(|view| view.entry.host == host && view.verdict == HostEvidence::Lost)
+    let reads = |host, verdict| {
+        (view.hosts.iter()).any(|view| view.entry.host == host && view.verdict == verdict)
     };
+    let lost = |host| reads(host, HostEvidence::Lost);
     (deploy.gate.unreleased())
         .filter(|action| matches!(action.kind, ActionKind::Transfer { .. }))
         .filter_map(|action| {
@@ -763,8 +767,11 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeS
             let standing = record.owner == action.host
                 && record.generation == generation
                 && record.attempts == attempts;
-            let fresh = need_of(records, lost) == Some(Need::Fresh);
-            (standing && !fresh).then_some(shard)
+            let need = need_of(records, lost);
+            let undelivered = need == Some(Need::Standby)
+                && reads(action.host, HostEvidence::Live)
+                && !answered(view, action);
+            (standing && need != Some(Need::Fresh) && !undelivered).then_some(shard)
         })
         .collect()
 }

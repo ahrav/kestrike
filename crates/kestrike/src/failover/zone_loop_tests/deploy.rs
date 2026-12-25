@@ -529,6 +529,70 @@ fn an_unreleased_transfer_withholds_the_shard_s_census_steps_until_its_slot_ends
 }
 
 #[test]
+fn a_transfer_whose_target_is_lost_ahead_of_its_first_copy_sends_none_and_leaves_the_shard_s_census_steps_to_the_plan()
+ {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    let command = zone.handoff(7);
+    zone.fixture.zone.command(command).unwrap();
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 0));
+    let admitted = zone.record();
+    zone.instance_state(TARGET, InstanceState::Terminated);
+    zone.silent.push(TARGET);
+    let mut planned = Vec::new();
+    for _ in 0..70 {
+        planned.push(census_steps(&zone.step()));
+    }
+    assert_eq!(zone.requests().len(), 0, "no copy leaves for a lost target");
+    assert_eq!(planned.iter().sum::<usize>(), 1, "{planned:?}");
+    let census = super::actuate::census_of(&zone.fixture.store).unwrap();
+    let reserved = census.slot(record_shard()).unwrap().host;
+    assert!(reserved != host(TARGET) && reserved != admitted.owner);
+    let halted = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(
+        (halted.state, halted.reason),
+        (State::Halted, Some(Reason::ProgressUnverified))
+    );
+    assert_eq!(zone.unreleased(), 1, "the halt keeps the action");
+    assert_eq!(zone.record(), admitted, "the owner serves on at its tenure");
+    let id = ExitOperation::new([7; 16]).unwrap();
+    zone.fixture.zone.command(Command::Abandon { id }).unwrap();
+    zone.step();
+    assert_eq!(zone.unreleased(), 0);
+}
+
+#[test]
+fn an_exit_the_owner_reports_ahead_of_the_designation_holds_the_shard_again() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
+    let command = zone.handoff(7);
+    zone.fixture.zone.command(command).unwrap();
+    zone.step();
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 1));
+    zone.instance_state(TARGET, InstanceState::Terminated);
+    zone.silent.push(TARGET);
+    let mut ticks = 0;
+    while census_steps(&zone.survey()) == 0 {
+        zone.step();
+        ticks += 1;
+        assert!(ticks < 30, "the plan takes the shard's census step");
+    }
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    let mut withheld = Vec::new();
+    for _ in 0..30 {
+        withheld.push(census_steps(&zone.step()));
+    }
+    assert_eq!(withheld.iter().sum::<usize>(), 0, "{withheld:?}");
+    assert_eq!(zone.record().standby, Some(host(TARGET)));
+    assert_eq!(zone.unreleased(), 1);
+}
+
+#[test]
 fn the_zone_status_carries_no_gate_until_the_phase_opens() {
     let mut zone = Zone::new();
     let closed = zone.step();
@@ -2655,7 +2719,11 @@ fn actuate_refuses_a_survey_taken_before_a_successful_rebuild_of_the_gate() {
     let refused = cell.zone.actuate(&gate, &planned, cell.now_us, world);
     assert_eq!(refused.err(), Some(Discard::Superseded));
     assert_eq!(stored(&cell), before);
-    let held = surveyed_over(&mut cell, None);
+    let exiting = Exit {
+        operation: row.id,
+        status: ExitStatus::Received,
+    };
+    let held = surveyed_over(&mut cell, Some((2, exiting)));
     assert!(!reserves(&held), "{:?}", held.plan().steps);
     let world = &mut cell.fixture.world;
     let admitted = cell.zone.actuate(&gate, &held, cell.now_us, world);
@@ -4215,8 +4283,15 @@ fn an_unreleased_transfer_whose_owner_and_target_both_read_lost_holds_no_shard()
     let survey = read_lost(&mut zone, TARGET);
     assert_eq!(
         held_on(&zone, &survey),
+        BTreeSet::new(),
+        "a live owner that reports no exit of the transfer leaves its shard to the plan"
+    );
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    let survey = zone.step();
+    assert_eq!(
+        held_on(&zone, &survey),
         BTreeSet::from([record.shard]),
-        "a live owner's transfer holds its shard while its target reads lost"
+        "a live owner's transfer holds its shard while the owner reports its exit and its target reads lost"
     );
     let survey = read_lost(&mut zone, OWNER);
     let standing = zone.record();
@@ -4303,8 +4378,15 @@ fn an_unreleased_transfer_whose_owner_reads_lost_beside_an_unenrolled_target_hol
     let survey = zone.step();
     assert_eq!(
         held_on(&zone, &survey),
+        BTreeSet::new(),
+        "a live owner that reports no exit of the transfer leaves its shard to the plan"
+    );
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    let survey = zone.step();
+    assert_eq!(
+        held_on(&zone, &survey),
         BTreeSet::from([record.shard]),
-        "a live owner's transfer holds its shard while its target's pair is unenrolled"
+        "a live owner's transfer holds its shard while the owner reports its exit and its target's pair is unenrolled"
     );
     let survey = read_lost(&mut zone, OWNER);
     let standing = zone.record();
