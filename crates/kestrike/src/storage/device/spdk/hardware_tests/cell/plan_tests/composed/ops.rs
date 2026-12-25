@@ -282,8 +282,10 @@ impl<'c, 's, O: Ops> Counted<'c, 's, O> {
             let Some(held) = self.flights.iter().position(|flight| flight.id == id) else {
                 continue;
             };
-            let flight = self.flights.swap_remove(held);
+            let mut flight = self.flights.swap_remove(held);
             let (word, key) = (flight.word, flight.request.key);
+            self.sequence += 1;
+            flight.sequence = self.sequence;
             self.tally.restarted = self.tally.restarted.saturating_add(1);
             match self.ops.start(id, flight.request) {
                 None => self.flights.push(flight),

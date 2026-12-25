@@ -426,3 +426,47 @@ fn an_invalidation_that_ends_in_error_at_its_start_revokes_no_write_of_its_key()
         );
     }
 }
+
+#[test]
+fn an_error_of_a_restarted_fill_cuts_the_load_behind_an_invalidation_accepted_ahead_of_the_restart()
+{
+    let rows = [fill(1, 1), row(Op::Invalidate, 1, 1)];
+    for failed in [
+        Answer::Now(Outcome::Error),
+        Answer::Later(1, Outcome::Error),
+    ] {
+        let answers: [(u64, &[Answer]); 1] = [(
+            1,
+            &[
+                Answer::Now(Outcome::Refused),
+                Answer::Later(1, Outcome::Acked),
+                failed,
+            ],
+        )];
+        let ran = looped(&rows, &answers, true);
+        let cut = ran.ran.as_ref().err().map(|cut| cut.what.as_str());
+        assert_eq!(cut, Some("load: fill of key 1 error"), "{:?}", ran.log);
+        assert_eq!(ran.tally.restarted, 1, "{:?}", ran.log);
+        assert_eq!(ran.tally.refused.get("revoked"), None);
+        let starts = (ran.log.iter()).filter(|event| *event == "start fill 1 v1 c0");
+        assert_eq!(starts.count(), 2, "{:?}", ran.log);
+    }
+
+    let rows = [fill(1, 1), fill(2, 1), row(Op::Invalidate, 1, 1)];
+    let behind: [(u64, &[Answer]); 1] = [(
+        1,
+        &[
+            Answer::Now(Outcome::Refused),
+            Answer::Later(2, Outcome::Error),
+            Answer::Later(1, Outcome::Acked),
+        ],
+    )];
+    let ran = looped(&rows, &behind, true);
+    assert_eq!(ran.ran.as_ref().err(), None);
+    assert_eq!(
+        ran.tally.refused.get("revoked"),
+        Some(&1),
+        "an invalidation accepted behind the restart revokes the restarted fill"
+    );
+    assert_eq!(ran.tally.restarted, 2);
+}
