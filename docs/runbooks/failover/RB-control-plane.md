@@ -232,7 +232,8 @@
   in one reply first; the two change times and then the resolution of the path; the read of `pages`; the two
   change times and then the resolution of the path once more; and the same reply again last. The readings
   ahead of the read decide whether the file is opened: where they do not show `{config}` unchanged since that
-  start, or a run of `verdict` refused `{config}`, read no content of it, since what stands at that path is
+  start, where a step of the wall clock between them cannot be ruled out, or where a run of `verdict`
+  refused `{config}`, read no content of it, since what stands at that path is
   then not known to be the configuration the unit loaded. The readings behind the read decide whether the
   value counts, and no reading ahead of it stands in for them: a change of `{config}` between a reading of
   the times and the read of the value passes that reading, and a change with a restart of the unit between
@@ -445,7 +446,7 @@
   read behind the entry it holds. A parent's change moves with every entry made or removed in it, so this
   rule stops on an unrelated change as well. Neither reading shows a mount made over a component, or taken
   off one, since the
-  start: where the host's records do not rule one out, or a reading fails, `{config}` is not shown
+  start: where the host's change record does not rule one out, or a reading fails, `{config}` is not shown
   unchanged, and each place that takes a value of `{config}` by this comparison takes its stop. Take the start
   once ahead of the document read before the run and once behind the last document this comparison uses,
   each time together with the unit's state and `InvocationID` in one reply, as step 1's rule for both steps
@@ -581,13 +582,14 @@
   print the second before it. The two change times show nothing of the path above the name, as in the
   comparison with the start: a parent directory that was replaced behind the run, or a link put into a
   component, leads the same path to another file whose two changes read old. So read the resolution of the
-  path as well, behind the two change times, by that comparison's two commands, `sudo namei -l -- {config}`
+  path as well, behind the two change times, by that comparison's two commands and in its order,
+  `sudo namei -l -- {config}`
   and `sudo stat -c '%Z' --` on each parent directory of the path: read behind the change times, the
   parents' changes also show a directory that was put back between the two readings. Hold `{config}` to
   have changed after the
   run as well where a component is a symbolic link, the name included, where a parent directory's change
   reads at or above that reading less 1, where one of these readings fails, where a change is one that a
-  file server stamped and so no reading of the host's clock, and where the host's records do
+  file server stamped and so no reading of the host's clock, and where the host's change record does
   not rule out a mount made over a component, or taken off one, since that reading. A file that its group
   or others could read was open to them: the report that step 3's case of a readable key file owes goes to
   `{escalation_security}` and `{key_custodian}`, with the owner and mode as found. The `stat` shows the file
