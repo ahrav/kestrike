@@ -1418,6 +1418,9 @@ const ARMED: &str = "armed";
 const PIPE_CASE: &str = "run::tests::a_run_whose_standard_output_is_an_unread_pipe_ends_on_its_stop_request_with_its_status";
 /// The case whose child's standard output is a regular file at its soft size limit.
 const LIMIT_CASE: &str = "run::tests::a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritten_status";
+/// The case whose child raises its own stop request inside the run's end.
+const TERM_CASE: &str =
+    "run::tests::a_stop_request_inside_the_run_s_end_sets_its_flag_and_the_run_returns_its_status";
 /// The case whose child answers a lab word with its standard error a regular file at its soft size limit.
 const UNPROTECTED_CASE: &str = "run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal";
 
@@ -1640,6 +1643,58 @@ fn a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritt
     }
     let reports = supervised(LIMIT_CASE, None);
     assert!(reports.iter().any(|said| said == "ended 8"), "{reports:?}");
+}
+
+/// A sink of standard error that raises the process's stop request at its first write, as a SIGTERM that
+/// lands while the run's end drains its last line, and keeps what it is given.
+struct Raising(Kept, bool);
+
+impl Write for Raising {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if !std::mem::replace(&mut self.1, true) {
+            // SAFETY: raises one signal on the calling thread of this one-case child.
+            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        }
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// A run of a lab host in a child whose stop request is raised by the write of the run's last line, inside
+/// the run's end: the run returns its status, 1 at the assignment's read, and the line stands written.
+fn termed() {
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-term");
+    let (host, mut direct) = (Host::system(), Vec::new());
+    let err = Kept::default();
+    let handoffs = || Lines::over(io::sink(), Raising(err.clone(), false));
+    let start = Start {
+        host: &host,
+        identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
+        metadata: &Unread,
+        cpus: &plan::recovery_cpus,
+        err: &mut direct,
+        lines: &handoffs,
+    };
+    let status = start.run(&words(&line(&config, "1", "none")));
+    let lines = err.text();
+    assert!(
+        status == 1 && lines.starts_with(UNSTARTED),
+        "{status}: {lines}"
+    );
+    removed([files, state]);
+}
+
+/// DRAINED, the stop guard: a stop request that lands while the run's end drains its last line sets the
+/// guard's flag, and the run returns its status behind the line ([`termed`]). A run that drops its guard
+/// ahead of its end is ended by the signal there: its child is credited with nothing and fails the case.
+#[test]
+fn a_stop_request_inside_the_run_s_end_sets_its_flag_and_the_run_returns_its_status() {
+    let deadline = Duration::from_secs(60);
+    child::run_through(alone, TERM_CASE, deadline, termed);
 }
 
 /// A lab word answered in a process that set no signal's action, with its standard error a regular file at

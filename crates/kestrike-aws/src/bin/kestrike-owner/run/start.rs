@@ -46,7 +46,9 @@
 //!   caller behind a held release.
 //! - DRAINED: the run's end offers its last line to the handoff in front of standard error and ends both
 //!   handoffs behind a bounded wait for their drain threads, standard output's first, so a line a handoff
-//!   took is written before the process ends, the open's line among them. An end whose lines were not all
+//!   took is written before the process ends, the open's line among them. The stop guard stands from ahead
+//!   of the bind until behind that drain, so a stop request inside the run's end sets its flag and ends no
+//!   process ahead of its lines and its status. An end whose lines were not all
 //!   written whole says so by its status, and by one line on standard error that names standard output's
 //!   last tally, which stands behind that handoff's end, where standard error still takes a line.
 
@@ -273,6 +275,8 @@ struct Planned<'p> {
     caps: OwnerConfig,
     /// The recovery CPUs and the owner's CPU they leave out.
     cpus: (CpuSet, u32),
+    /// The stop guard, which stands until the run's last line is drained.
+    stop: &'p LabStop,
 }
 
 impl Start<'_> {
@@ -330,6 +334,11 @@ impl Start<'_> {
             Ok(lines) => lines,
             Err(error) => return self.ended(End::Failed, format!("the output streams: {error}")),
         };
+        // The guard stands ahead of the first custody of a device and until the run's last line is drained.
+        let stop = match LabStop::install() {
+            Ok(stop) => stop,
+            Err(error) => return finished(End::Failed, format!("SIGTERM: {error}"), lines),
+        };
         let planned = Planned {
             words: &words,
             config: &config,
@@ -338,14 +347,17 @@ impl Start<'_> {
             storage: &storage,
             caps,
             cpus,
+            stop: &stop,
         };
         let (end, line) = self.started(&planned, &lines);
-        finished(end, line, lines)
+        let status = finished(end, line, lines);
+        drop(stop);
+        status
     }
 
     /// The start behind the handoffs, in ORDER, to the run's end and its last line (ONE-CPU,
     /// MARK-BEFORE-MEMORY, KEPT-IN-REACH): the thread's bind to the owner's CPU, the dataplane's values, the
-    /// stop guard, the owner lock, and under the mark's rule the mappings, held to the host's pair, the
+    /// owner lock, and under the mark's rule the mappings, held to the host's pair, the
     /// verified assignment and its admitted binding, the qualification and both lab gates, the file store's
     /// client, and the dataplane with the incarnation as its body. An end ahead of the dataplane is
     /// [`End::Failed`] with what failed, or [`End::Marked`]. The owner's CPU of the plan's sample is the CPU
@@ -359,6 +371,7 @@ impl Start<'_> {
             storage,
             caps,
             cpus: (cpus, owner),
+            stop,
         } = *planned;
         let failed = |what: String| (End::Failed, what);
         let bound = CpuSet::from_cpus(&[owner as usize]).map(|one| one.apply_current());
@@ -377,11 +390,6 @@ impl Start<'_> {
         let dataplane = match plan.dataplane() {
             Ok(dataplane) => dataplane,
             Err(error) => return failed(error),
-        };
-        // The guard stands ahead of the first custody of a device and until the last release has ended.
-        let stop = match LabStop::install() {
-            Ok(stop) => stop,
-            Err(error) => return failed(format!("SIGTERM: {error}")),
         };
         let mut lock = match OwnerLock::acquire(&config.state) {
             Ok(lock) => lock,

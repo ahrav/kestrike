@@ -14,9 +14,10 @@
 //!    (`Plan::of`: the wire's ports and client addresses, the storage's sizing, the arena's pools, the capture
 //!    policy), with the storage and the endpoint's caps the plan gives over it. A refusal of any ends the run
 //!    with status 2 and the refusal, ahead of the owner lock and of the first device, store or port.
-//! 3. The two handoffs in front of the process's streams are made. The start then binds its thread to the
-//!    owner's CPU, which it sampled once beside the recovery CPUs, installs the stop guard and takes the
-//!    state directory's owner lock. An end here is status 1.
+//! 3. The two handoffs in front of the process's streams are made and the stop guard is installed, which
+//!    stands until the run's last line is drained. The start then binds its thread to the owner's CPU,
+//!    which it sampled once beside the recovery CPUs, and takes the state directory's owner lock. An end
+//!    here is status 1.
 //! 4. Under the lock it reads the mark of the boot. A mark of the running boot, or one it cannot read or tell
 //!    stale, ends the run with status 10, with no hugepage taken and no device touched; a mark of another
 //!    boot is removed, and a removal that fails ends the run with status 10 as well. On a host its
