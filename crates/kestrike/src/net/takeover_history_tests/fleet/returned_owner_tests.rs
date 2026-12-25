@@ -222,9 +222,16 @@ fn a_raise_inside_the_end_s_requests_is_taken_over_at_the_mark_with_no_new_nomin
 
 #[test]
 fn an_owner_whose_restart_commits_ahead_of_the_end_s_requests_serves_and_no_fence_follows() {
-    let nominated = Trigger::When(|fleet| fleet.log.addressed > 0);
-    let ran = ran(vec![silent(6), kill(nominated)], |_, _| {});
+    let nominated = Trigger::When(|fleet| fleet.log.addressed == 10);
+    let ran = ran(vec![silent(17), kill(nominated)], |_, _| {});
     ran.keeps_its_owner(&[BOOT, RAISED], "a restart ahead of the End");
+    let shard = ran.before.shard.get();
+    let attempts = ran.report.hosts.takeovers.iter();
+    let attempts = attempts.filter(|of| of.shard == shard && of.round < 20);
+    assert!(
+        attempts.map(|of| of.round).max() >= Some(17),
+        "an attempt within four rounds of the End's tick"
+    );
     let recovered = ran.report.shards[AT].recoveries.last();
     let recovered = recovered.expect("the restart's recovery");
     assert_eq!(recovered.host.get(), H3);
