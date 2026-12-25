@@ -4,6 +4,8 @@
 use crate::failover::records::{ERA, EventKind, Host, MAX_EVENTS};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::Step;
+use crate::net::takeover_history_tests::fleet::degraded::Deadlines;
+use crate::net::takeover_history_tests::fleet::reconcile::Stepped;
 use crate::storage::store::Key;
 
 use super::actuate::{Cell, plant_volume};
@@ -11,7 +13,7 @@ use super::directory::instance;
 use super::observe::volume;
 use super::takeover_fence::{
     FRESH_US, TICKS, alarmed, attachments, detach_calls, fenced_cell, first_at, free_host,
-    nominated_tick, run,
+    nominated_tick, owner_step, run,
 };
 use super::takeover_set::{attach, marked_owner};
 use super::world::DetachFault;
@@ -24,6 +26,7 @@ enum Wait {
     StandbyUnlisted,
     NoRoom,
     NothingToBind,
+    GoneRelisted,
     SharedInstance,
     Stray,
     BudgetSpent,
@@ -35,13 +38,14 @@ enum Wait {
     PointListingUnreadable,
 }
 
-const LIVE: [Wait; 12] = [
+const LIVE: [Wait; 13] = [
     Wait::ListingUnread,
     Wait::ListingLate,
     Wait::InstancesUnread,
     Wait::StandbyUnlisted,
     Wait::NoRoom,
     Wait::NothingToBind,
+    Wait::GoneRelisted,
     Wait::SharedInstance,
     Wait::Stray,
     Wait::BudgetSpent,
@@ -138,6 +142,17 @@ impl Case {
                     record.events.retain(|entry| entry.host != planted(78));
                     if held {
                         record.push(EventKind::Ended, planted(78), ERA).unwrap();
+                        let entry = record.events.last_mut().unwrap();
+                        entry.instance = Some(instance(host.get()));
+                    }
+                });
+            }
+            Wait::GoneRelisted => {
+                self.bind((!held).then_some(host));
+                plant_volume(&self.cell, 1, |record| {
+                    record.events.retain(|entry| entry.host != planted(80));
+                    if held {
+                        record.push(EventKind::Gone, planted(80), ERA).unwrap();
                         let entry = record.events.last_mut().unwrap();
                         entry.instance = Some(instance(host.get()));
                     }
@@ -243,6 +258,50 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
             );
             case.cell.clean();
         }
+    }
+}
+
+#[test]
+fn the_fleet_s_judge_derives_each_overdue_line_that_the_loop_adds_for_each_displaced_host() {
+    let live = LIVE.map(|wait| (false, wait));
+    let ended = ENDED.map(|wait| (true, wait));
+    for second in [false, true] {
+        let mut lines = 0;
+        for (ended, wait) in live.into_iter().chain(ended) {
+            let row = format!("{wait:?}, ended {ended}, second host {second}");
+            let mut case = Case::new(second, ended);
+            case.hold(wait, true);
+            case.cell.restart();
+            let mut judge = Deadlines::default();
+            let config = case.bounds.config();
+            let periods = (
+                config.tick_us,
+                case.bounds.fence_us(),
+                case.bounds.silent_us(),
+            );
+            let past = case.cell.now_us + periods.1 + 4 * periods.0;
+            while case.cell.now_us <= past {
+                let at = case.cell.now_us;
+                let (survey, outcomes) = nominated_tick(&mut case.cell, case.standby, FRESH_US);
+                let rows: Vec<Stepped> = (outcomes.iter())
+                    .map(|of| Stepped {
+                        round: 0,
+                        actor: 0,
+                        step: of.step,
+                        verdict: of.verdict,
+                    })
+                    .collect();
+                let planned = survey.plan().steps.len() + survey.plan().unrun().count();
+                let added: Vec<Step> = outcomes[planned..].iter().map(|of| of.step).collect();
+                let due = judge.overdue(&survey, &rows[..planned], at, periods);
+                assert_eq!(due, added, "{row}, at {at}");
+                let own = outcomes[planned..]
+                    .iter()
+                    .filter(|of| owner_step(case.host)(of));
+                lines += own.count();
+            }
+        }
+        assert!(lines > 0, "second host {second}: no added line");
     }
 }
 
@@ -576,6 +635,7 @@ fn a_second_shard_that_names_the_volume_counts_its_own_bound() {
         let named = cell.shard(1).standby;
         named.is_some_and(|host| cell.volume(1).enrolled(host).is_some())
     });
+    cell.fixture.owners_serve = false;
     let record = cell.shard(1);
     let owner = record.owner;
     cell.drops = false;
@@ -833,7 +893,7 @@ fn an_end_waits_where_a_listing_of_the_same_tick_holds_an_identifier_that_is_no_
         .find(|of| Some(of.step) == end.map(|at| steps[at]));
     assert_eq!(
         run.unwrap().verdict,
-        Verdict::Wait(Reason::Unlisted),
+        Verdict::Wait(Reason::Moved),
         "{outcomes:?}"
     );
     assert!(case.cell.volume(1).live(third).is_some());

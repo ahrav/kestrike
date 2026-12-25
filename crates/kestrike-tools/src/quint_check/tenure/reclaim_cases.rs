@@ -64,12 +64,13 @@ pub(in crate::quint_check) fn stepped(case: &Case) -> Option<Stepped> {
         let wrapper = format!("{RECLAIM_INIT}{}", prefixed(prefix, None));
         f.extra.starts_with(&wrapper)
     };
-    let (_, prefix, _) = RECLAIM_ROOTS
-        .iter()
-        .find(|(_, prefix, _)| carried(prefix))?;
+    let (_, taken_over, _) = root(&*RECLAIM_ROOTS, &f.name, "takenOver").ok()?;
+    let fourth_attach = [taken_over.as_slice(), &r_attach("h4", 4)].concat();
+    let rooted = RECLAIM_ROOTS.iter().map(|(_, prefix, _)| prefix.clone());
+    let prefix = rooted.chain([fourth_attach]).find(carried)?;
     Some(Stepped {
         step: "prefixed".into(),
-        turns: prefix.clone(),
+        turns: prefix,
         action: RECLAIM_STEP.into(),
         model_init: false,
         reduced: false,

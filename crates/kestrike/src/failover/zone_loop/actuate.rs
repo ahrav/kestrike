@@ -246,9 +246,11 @@ use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, closed_by_takeover, complete_loss, created, displaced, drained,
     listed_layout, next_generation, peers, pending, unissuable,
 };
-use crate::failover::zone_loop::reclaim::serves;
+use crate::failover::zone_loop::reclaim::{Fresh, serves};
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
-use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
+use crate::failover::zone_loop::sources::{
+    AttachRefusal, AttachReply, Attacher, LoopClock, RequestSink,
+};
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
@@ -873,9 +875,10 @@ pub(super) struct Tick<'a> {
     pub(super) surveyed_us: u64,
     pub(super) started_us: u64,
     pub(super) ended: BTreeSet<(Shard, Host)>,
-    pub(super) fresh: BTreeMap<VolumeId, Vec<String>>,
+    pub(super) fresh: Fresh,
     pub(super) named: BTreeSet<Shard>,
     pub(super) settling: BTreeSet<Shard>,
+    pub(super) fenced: BTreeSet<Shard>,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
     pub(super) silent: &'a BTreeSet<Shard>,
 }
@@ -928,7 +931,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         survey: &Survey,
         now_us: u64,
-        effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink),
+        effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink + LoopClock),
     ) -> Result<Vec<Outcome>, Discard> {
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
         self.actuated = survey.status().tick;
@@ -952,6 +955,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fresh: BTreeMap::new(),
             named: BTreeSet::new(),
             settling: BTreeSet::new(),
+            fenced: BTreeSet::new(),
             silent: survey.silent(),
         };
         let config = self.bounds.config();
@@ -968,7 +972,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let steps = &survey.plan().steps;
         let admitted = self.keep_refusals(view, &*effects);
         self.keep_rejections(view);
-        self.keep_stages(&tick);
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         let listed = (&self.volumes, self.ticks, &self.rejected, &self.owed);
         let due: BTreeSet<Shard> = (view.shards.iter())
@@ -1024,12 +1027,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 _ => budget.calls == 0,
             };
             let (left, calls) = (budget.writes, budget.calls);
+            let holds = matches!(step, Step::Replace { .. })
+                && records(view, shard).is_some_and(|held| self.hold_due(held));
             let behind = |(&(of, host), &first): (&(Shard, Host), &usize)| {
                 let own = lane(&step).is_none_or(|(_, own)| own == host);
                 of == shard && own && first < at
             };
-            let held =
-                stopped.get(&shard).is_some_and(|&first| first < at) || overdue.iter().any(behind);
+            let stops = stopped.get(&shard).is_some_and(|&first| first < at);
+            let held = !holds && (stops || overdue.iter().any(behind));
             let ran = !held && !spent;
             let (verdict, reply, reclaim, replaced) = if held {
                 (Verdict::Wait(Reason::Moved), None, None, None)
@@ -1110,7 +1115,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
         }
         self.unplanned_barriers(gate, &tick);
-        self.held_barriers(gate, &tick);
+        let unheld = self.held_barriers(gate, &tick);
         // `ZoneLoop::leftovers` can spend calls reserved for `Replace` to detach a retired displaced volume's
         // attachments.
         budget.kept = 0;
@@ -1121,7 +1126,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.unissued.remove(&shard);
         }
         self.deploy(survey, now_us, effects);
-        let mut lines = Vec::new();
+        let mut lines: Vec<Outcome> = unheld;
         for (step, reason) in survey.plan().unrun() {
             let verdict = match reason {
                 Some(reason) => Verdict::Alarm(reason),
@@ -2064,7 +2069,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         view: &ZoneView,
         (shard, host, target): (Shard, Host, Target),
-        (now_us, fresh): (u64, &mut BTreeMap<VolumeId, Vec<String>>),
+        (now_us, fresh): (u64, &mut Fresh),
         budget: &mut Budget,
         effects: &mut (impl Attacher + ControlPlane),
     ) -> (Verdict, Option<AttachReply>) {

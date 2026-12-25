@@ -912,14 +912,22 @@ fn end_of(host: Host, fenced: bool) -> Step {
 
 #[test]
 fn a_draining_or_lost_third_host_ends_as_reclaim_where_the_fence_s_end_alarms_foreign() {
-    for (row, drained, lost) in [
-        ("attached", false, false),
-        ("draining", true, false),
-        ("lost", false, true),
+    for (row, drained, lost, paired) in [
+        ("attached", false, false, true),
+        ("draining, paired", true, false, true),
+        ("lost, paired", false, true, true),
+        ("draining", true, false, false),
+        ("lost", false, true, false),
     ] {
         let (mut cell, _, standby) = marked_owner();
         let third = free_host(&cell, &[]);
         attach(&mut cell, third);
+        if !paired {
+            cell.unenrolled.push(third.get());
+            plant_volume(&cell, 1, |held| {
+                held.pairs.retain(|pair| pair.host != third)
+            });
+        }
         let stray = instance(9).as_str().to_owned();
         attachments(&mut cell).push(stray.clone());
         if drained {
@@ -939,7 +947,7 @@ fn a_draining_or_lost_third_host_ends_as_reclaim_where_the_fence_s_end_alarms_fo
         let fenced = (end_of(third, true), Verdict::Alarm(Reason::Foreign));
         let reclaimed = (end_of(third, false), Verdict::Advance);
         let split = seen.iter().position(|held| *held != fenced);
-        match (drained, lost) {
+        match (drained && !paired, lost && !paired) {
             (false, false) => assert!(!seen.is_empty() && split.is_none(), "{row}: {seen:?}"),
             (true, _) => assert_eq!(seen, [reclaimed], "{row}"),
             (_, true) => {
@@ -948,11 +956,7 @@ fn a_draining_or_lost_third_host_ends_as_reclaim_where_the_fence_s_end_alarms_fo
                 assert_eq!(seen[split..], [reclaimed], "{row}");
             }
         }
-        assert_eq!(
-            cell.volume(1).live(third).is_none(),
-            drained || lost,
-            "{row}"
-        );
+        assert_eq!(cell.volume(1).live(third).is_none(), !paired, "{row}");
         attachments(&mut cell).retain(|id| *id != stray);
         run(&mut cell, Some(standby), TICKS, |cell| {
             cell.volume(1).fenced(third)

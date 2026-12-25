@@ -155,6 +155,27 @@ fn the_reclaim_wrapper_states_its_root_s_prefix_a_narrower_action_and_a_start_of
         stated("tenure-reclaim-paused-h3"),
         member("prefixed", &paused, "reclaimStep", own)
     );
+    let roots: [(&str, &[&str]); 4] = [
+        ("serving", &[]),
+        ("takenOver", &taken_over),
+        ("ended", &ended),
+        ("paused", &paused),
+    ];
+    for (root, prefix) in roots {
+        let name = format!("tenure-reclaim-{root}-h4");
+        let four_hosts = member("prefixed", prefix, "reclaimStep", own);
+        assert_eq!(stated(&name), four_hosts, "{name}");
+    }
+    let attach = [
+        r#"recordAttach("h4")"#,
+        "attachRequest(4, true)",
+        "enroll(4)",
+    ];
+    let attached = [&taken_over[..], &attach].concat();
+    assert_eq!(
+        stated("tenure-reach-witnessFourthAttach"),
+        member("prefixed", &attached, "reclaimStep", [false; 3])
+    );
 }
 
 /// The detect family's command states the step it passes for a search whose case defines

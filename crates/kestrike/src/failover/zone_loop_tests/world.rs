@@ -14,7 +14,7 @@ use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::evidence::{Instance, VolumeCondition};
 use crate::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, InstanceSource, ListedVolume,
-    ReportSource, RequestSink, Unreachable, VolumeSource, Witness,
+    LoopClock, ReportSource, RequestSink, Unreachable, VolumeSource, Witness,
 };
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Item, Key, Outcome, Store, Unavailable, Write};
@@ -134,6 +134,13 @@ pub(crate) struct World {
     pub(crate) requests: Vec<(Host, [u8; REQUEST_LEN])>,
     /// The replies of the next deliveries, oldest first; a delivery past the queue reads `Delivered`.
     pub(crate) deliveries: std::collections::VecDeque<Delivery>,
+    pub(crate) clock: Rc<std::cell::Cell<Option<u64>>>,
+}
+
+impl LoopClock for World {
+    fn read_us(&mut self) -> Option<u64> {
+        self.clock.get()
+    }
 }
 
 impl RequestSink for World {
@@ -158,6 +165,7 @@ impl World {
             provider: Provisioner::default(),
             requests: Vec::new(),
             deliveries: std::collections::VecDeque::new(),
+            clock: Rc::new(std::cell::Cell::new(Some(0))),
         }
     }
 

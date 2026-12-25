@@ -42,6 +42,7 @@
 //! [`Takeover::nominated`] builds the sequence from the witness this standby's detector minted when it revalidated
 //! a published nomination, while the witness names this shard and `now` lies before its expiry, and
 //! [`Takeover::next`] names the one step after a refusal: this host's same-host restart or nothing.
+//! [`Takeover::at_mark`] builds the sequence for a target whose owner the takeover fence has marked.
 //!
 //! Invariants:
 //!

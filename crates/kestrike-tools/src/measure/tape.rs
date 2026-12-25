@@ -3,14 +3,12 @@
 
 use std::io::{self, Write};
 
-use super::workload::{
-    Composition, DURATION_MAX_S, POPULATION_MAX, RATE_MAX, SEED_LIMIT, Share, Workload,
-};
+use super::workload::{DURATION_MAX_S, POPULATION_MAX, RATE_MAX, SEED_LIMIT, Workload};
 
 pub const FORM: u64 = 1;
 
 /// Stream `c` counts from `c * 2^STREAM_BITS` modulo 2^64. The first assertion keeps every index a
-/// tape draws below 2^STREAM_BITS, so the streams 1 to 5 occupy disjoint counter ranges. The
+/// tape draws below 2^STREAM_BITS, so the streams 1 to 4 occupy disjoint counter ranges. The
 /// second assertion keeps every valid seed below the first counter of stream 1.
 const STREAM_BITS: u32 = 40;
 const _: () = assert!(POPULATION_MAX + RATE_MAX * DURATION_MAX_S <= 1 << STREAM_BITS);
@@ -65,20 +63,6 @@ fn offset_us(i: u64, rate: u64) -> u64 {
     u64::try_from(u128::from(i) * 1_000_000 / u128::from(rate)).expect("the offset fits in u64")
 }
 
-fn mutation(composition: &Composition, seed: u64, i: u64) -> Option<(&'static str, u64)> {
-    let (invalidate, replace) = (composition.invalidate_share(), composition.replace_share());
-    let scale = invalidate.denominator().max(replace.denominator());
-    let part = |share: Share| share.numerator() * (scale / share.denominator());
-    let point = draw(seed, 5, i) % scale;
-    if point < part(invalidate) {
-        Some(("invalidate", 1))
-    } else if point < part(invalidate) + part(replace) {
-        Some(("replace", i + 2))
-    } else {
-        None
-    }
-}
-
 /// On [`TapeError::Write`], `out` may hold a partial tape.
 pub fn write(workload: &Workload, seed: u64, out: &mut impl Write) -> Result<(), TapeError> {
     if !workload.seeds().contains(&seed) {
@@ -104,23 +88,16 @@ pub fn write(workload: &Workload, seed: u64, out: &mut impl Write) -> Result<(),
         out,
         "{{\"section\":\"open\",\"rows\":{rows},\"rate\":{rate}}}"
     )?;
-    let composition = workload.composition();
     let mut misses = 0;
     for i in 0..rows {
-        let miss = draw(seed, 1, i) % share.denominator() < share.numerator();
-        let key = if miss {
+        let key = if draw(seed, 1, i) % share.denominator() < share.numerator() {
             misses += 1;
             population + misses - 1
         } else {
             draw(seed, 2, i) % population
         };
         let (offset, class) = (offset_us(i, rate), class_of(seed, key));
-        let mutation = match (&composition, miss) {
-            (Some(composition), false) => mutation(composition, seed, i),
-            _ => None,
-        };
-        let (op, version) = mutation.unwrap_or(("get", 1));
-        writeln!(out, "[{offset},\"{op}\",{key},{class},{version}]")?;
+        writeln!(out, "[{offset},\"get\",{key},{class},1]")?;
     }
     writeln!(out, "{{\"section\":\"saturation\",\"rows\":{population}}}")?;
     for i in 0..population {

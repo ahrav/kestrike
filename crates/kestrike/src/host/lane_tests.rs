@@ -1303,6 +1303,34 @@ fn a_transfer_whose_enrollment_read_fails_or_finds_no_pair_on_the_active_volume_
 }
 
 #[test]
+fn a_transfer_refuses_an_owner_behind_a_detach_or_a_force_detach_with_no_mark() {
+    use crate::failover::records::{ERA, EventKind};
+    use crate::failover::retire::Stale;
+    use crate::failover::takeover::tests::{c_host, instance_of, shard_record, with_c};
+    let owner = crate::failover::restart::tests::host();
+    for kind in [EventKind::Detach, EventKind::Force] {
+        for bound in [false, true] {
+            let mut held = with_c();
+            let at = held.live(owner).unwrap();
+            let entry = held.events.iter_mut().find(|event| event.seq == at);
+            entry.unwrap().instance = bound.then(|| instance_of(owner));
+            held.push(kind, owner, ERA).unwrap();
+            assert!(held.enrolled(c_host()).is_some() && held.records_pair_of(owner));
+            assert!(!held.ended(owner) || held.deposed(owner).is_none());
+            let shared = crate::failover::restart::tests::store(shard_record(), held);
+            let (refused, keys, _) = transfer_on_lane(&shared, None);
+            let stale = Some(StoreError::Stale(Stale::Target));
+            assert_eq!(refused.err(), stale, "{kind:?}, bound {bound}");
+            assert_eq!(
+                keys,
+                [(false, Key::Volume(volume_id()))],
+                "{kind:?}: no shard write"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_transfer_refuses_while_the_owner_s_entry_reads_ended_and_commits_once_the_fence_marks_it() {
     use crate::failover::records::EventKind;
     use crate::failover::retire::Stale;
@@ -1328,6 +1356,50 @@ fn a_transfer_refuses_while_the_owner_s_entry_reads_ended_and_commits_once_the_f
     let (transferred, _, _) = transfer_on_lane(&marked, None);
     let committed = transferred.expect("the transfer behind the mark");
     assert_eq!(committed.committed().value().owner, c_host());
+}
+
+#[test]
+fn a_transfer_over_a_volume_record_that_reads_retired_or_deleted_writes_nothing() {
+    use crate::failover::records::VolumeState;
+    use crate::failover::restart::tests::shard_now;
+    use crate::failover::retire::Stale;
+    use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
+    use crate::host::{Role, role};
+    let rows = [
+        (VolumeState::Active, Role::Restart),
+        (VolumeState::Retired, Role::Retired),
+        (VolumeState::Deleted, Role::Retired),
+    ];
+    for (state, by_the_role_read) in rows {
+        let held = || VolumeRecord { state, ..with_c() };
+        assert!(held().enrolled(c_host()).is_some());
+        let shared = crate::failover::restart::tests::store(shard_record(), held());
+        let (transferred, issued, store) = transfer_on_lane(&shared, None);
+        let certified = shard_now(&shared);
+        let left = locked_client(&store)
+            .read::<ShardRecord>(Key::Shard(shard()))
+            .unwrap()
+            .into_value();
+        let volume_read = (false, Key::Volume(volume_id()));
+        if state == VolumeState::Active {
+            assert!(transferred.is_ok(), "{transferred:?}");
+            assert_eq!(issued, [volume_read, (true, Key::Shard(shard()))]);
+            assert_eq!((left.owner, left.standby), (c_host(), None));
+        } else {
+            let refused = Some(StoreError::Stale(Stale::Target));
+            assert_eq!(transferred.err(), refused, "{state:?}");
+            assert_eq!(issued, [volume_read], "{state:?}: no shard write");
+            assert_eq!(left, certified, "{state:?}: the owner and its standby stay");
+        }
+        let owned = ShardRecord {
+            owner: c_host(),
+            standby: None,
+            ..certified
+        };
+        let target = crate::failover::restart::tests::store(owned, held());
+        let read_role = role(&mut client(&target), shard(), &holder_of(c_host()));
+        assert_eq!(read_role, Ok(by_the_role_read), "{state:?}: C named owner");
+    }
 }
 
 /// HOLD-UNDER-NAMED-SHARD at a planned transfer: a shard's step acts on no volume that another shard's record owns.
