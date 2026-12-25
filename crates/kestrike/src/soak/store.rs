@@ -2376,8 +2376,19 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
             )
         })
     };
+    let pinned_unlink =
+        |directory: &crate::bind::HeldDirectory, name: &std::ffi::OsStr, pinned: &File| {
+            step(RecordStep::Unlink, || {
+                match directory.links(name, pinned)? {
+                    true => directory.unlink(name),
+                    false => Err(io::Error::other(
+                        "its name links another file than the one pinned",
+                    )),
+                }
+            })
+        };
     let unlinked = |name: &std::ffi::OsString| {
-        step(RecordStep::Unlink, || held.unlink_pinned(name, &judged[name])).map_err(|error| {
+        pinned_unlink(&held, name, &judged[name]).map_err(|error| {
             format!(
                 "soak store: the entry {name:?} is not removed, and a further reset removes it and the entries behind it: {error}"
             )
@@ -2400,7 +2411,11 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         None => "the store directory is empty".to_owned(),
     };
     let gone = |name: &std::ffi::OsString| {
-        Mappings::remove_pinned_in(state, name, &judged_local[name]).map_err(|error| {
+        let removed = match pinned_unlink(state, name, &judged_local[name]) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Mappings::sync_in(state),
+        };
+        removed.map_err(|error| {
             format!(
                 "local records: the entry {name:?} is not removed or its removal is unconfirmed, and {stands}; a further reset removes what stands and proves nothing of a removal whose sync failed, which the next mount of the file system shows: {error}"
             )

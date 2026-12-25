@@ -474,16 +474,6 @@ impl HeldDirectory {
         Ok(())
     }
 
-    #[cfg(any(test, kestrike_lab))]
-    pub(crate) fn unlink_pinned(&self, name: &OsStr, pinned: &File) -> io::Result<()> {
-        match self.links(name, pinned)? {
-            true => self.unlink(name),
-            false => Err(io::Error::other(
-                "its name links another file than the one pinned",
-            )),
-        }
-    }
-
     /// `rename` replaces an entry at `to`. Both names resolve in the held directory.
     ///
     /// # Errors

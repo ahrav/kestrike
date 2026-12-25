@@ -1948,24 +1948,7 @@ impl Mappings {
     /// `remove_in` returns the unlink's error, other than `NotFound`, with the entry in place. It returns the
     /// error of the directory's open or sync, `NotFound` included, with the entry unlinked or absent.
     pub(crate) fn remove_in(directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
-        Self::removed(directory, || directory.unlink(name))
-    }
-
-    /// `remove_pinned_in` removes `name` only if `name` refers to the file held by `pinned`.
-    #[cfg(any(test, kestrike_lab))]
-    pub(crate) fn remove_pinned_in(
-        directory: &HeldDirectory,
-        name: &OsStr,
-        pinned: &File,
-    ) -> io::Result<()> {
-        Self::removed(directory, || directory.unlink_pinned(name, pinned))
-    }
-
-    fn removed(
-        directory: &HeldDirectory,
-        unlink: impl FnOnce() -> io::Result<()>,
-    ) -> io::Result<()> {
-        match step(RecordStep::Unlink, unlink) {
+        match step(RecordStep::Unlink, || directory.unlink(name)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
