@@ -5,8 +5,10 @@
 //! - SLOT-PER-PASS: a tenure writes a checkpoint slot once. The slot that a Publish leaves unnamed stays quarantined
 //!   to the tenure's end, and a start with no free slot is refused, so the layout holds one slot for each pass that
 //!   the tenure is planned for.
-//! - SIDE-LIST-COVERS-POOL: the policy's side list holds an entry for every pool slot, since `Duties::capturing`
-//!   refuses a smaller one.
+//! - POLICY-COVERS-POOL: the policy admits a member and a side-list entry for every pool slot, so a full pool starts a
+//!   pass, and the removals of a pass cannot end it at the side list's bound.
+//! - MAINTAINED: the volume carries watermarks, since the owner's maintenance, which frees the fill record of each
+//!   ended PUT, does nothing over a volume with none.
 
 use super::super::cell::ops::{Class, SHARDS};
 use super::super::cell::owner::{ENGINE_BUDGET, Shape};
@@ -17,7 +19,7 @@ use crate::net::{BUFFERS_PER_READ, OwnerConfig};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     CaptureConfig, CapturePolicy, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, PlacementConfig, Storage,
-    StorageConfig, work_bound,
+    StorageConfig, VolumeWatermarks, work_bound,
 };
 
 /// The shape record of a tenure at a concurrency of 8, in working values. Its 16 read operations take 20 response
@@ -40,9 +42,10 @@ pub(super) struct Plan {
 
 impl Plan {
     /// Plans a tenure of `shape` that acknowledges at most `fills` fills and publishes at most `passes` checkpoints.
-    /// The pool holds a slot for each key, one for each PUT in flight and one for the object that PUT replaces, and a
-    /// spare. The journal holds one block for each fill, since the log may seal a block behind every record, and the
-    /// margins of the suffix bounds.
+    /// Passes run from the first serving turn, so both counts take in the load ahead of a measured span. The pool
+    /// holds a slot for each key, one for each PUT in flight and one for the object that PUT replaces, and a spare.
+    /// The journal holds one block for each fill, since the log may seal a block behind every record, and the margins
+    /// of the suffix bounds.
     ///
     /// # Errors
     ///
@@ -77,6 +80,9 @@ impl Plan {
         })
     }
 
+    /// The storage of one tenure. Its watermarks allow one largest object retired for each PUT in flight, and keep the
+    /// free units that the owner's start asks for those PUTs beside that allowance.
+    ///
     /// # Errors
     ///
     /// The text names the refusal of the shape's payload under the layout, of a configuration, or of the storage's
@@ -98,7 +104,7 @@ impl Plan {
         }
         let concurrency = shape.concurrency as usize;
         let largest = |bytes: fn(&Class) -> usize| shape.classes.iter().map(bytes).max();
-        let config = StorageConfig {
+        let mut config = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
             body_cap: largest(|class| class.body).unwrap_or(0),
@@ -108,8 +114,15 @@ impl Plan {
             reader_limit: 2,
             volume,
         };
-        let validated =
-            (config.validate()).map_err(|error| format!("storage config: {error:?}"))?;
+        let refused = |error| format!("storage config: {error:?}");
+        let bare = config.validate().map_err(refused)?;
+        let in_flight = u64::from(shape.concurrency) * bare.largest_geometry().units(0);
+        config.volume.maintenance = Some(VolumeWatermarks {
+            low_units: config.volume.reserve_units + 2 * in_flight,
+            min_free_slots: 1,
+            retired_units: in_flight,
+        });
+        let validated = config.validate().map_err(refused)?;
         let limits = [slots; SHARDS];
         let fills = [concurrency; SHARDS];
         let index = IndexConfig {

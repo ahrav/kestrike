@@ -44,7 +44,7 @@ use crate::failover::report::{Captures, RecoveryStatus};
 use crate::failover::restart::LocalSource;
 use crate::host::duties::{Periods, Records};
 use crate::host::fencer::Fencer;
-use crate::host::recover::{Reached, Recovery, Sources};
+use crate::host::recover::{Reached, Recovery, Role, Sources};
 use crate::host::serve::{Attachment, Custody, Endpoint, Served};
 use crate::host::{Duties, Exit, HostGate, Inputs, Lane};
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -168,14 +168,14 @@ pub(super) fn capturing<'l, S: Store, L: WatermarkLog>(
         .map_err(|refused| format!("capturing: {:?}", refused.cause))
 }
 
-/// Creates the shard and the volume record of a tenure's start. The tenure acknowledges no invalidation, so it writes
-/// no coverage entry, and one page suffices for any population: each page more is one more fence write at the open.
-/// The page's cap takes the intervals of one key.
+/// Creates the shard and the volume record of a tenure's start, and returns the reach the shard record states. The
+/// tenure acknowledges no invalidation, so it writes no coverage entry, and one page suffices for any population:
+/// each page more is one more fence write at the open. The page's cap takes the intervals of one key.
 fn seed<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     (shard, holder, namespace): (Shard, &Holder, Namespace),
     layout: Layout,
-) -> Result<(), Cut> {
+) -> Result<Reached, Cut> {
     let page_cap = u32::try_from(page_len(INTERVALS)).expect("a page of a few entries");
     let record = ShardRecord {
         shard,
@@ -215,10 +215,11 @@ fn seed<S: Store, L: WatermarkLog>(
         }],
         shard: None,
     };
+    let reached = Reached::of(&record, Execution::new([0; EXECUTION]));
     client
         .create_shard(record)
         .and_then(|_| client.create(Key::Volume(holder.volume), volume))
-        .map(drop)
+        .map(|_| reached)
         .map_err(|error| Cut::new(format!("store: {error:?}")))
 }
 
@@ -258,10 +259,7 @@ where
     };
     let inputs = Inputs::new(shard, holder, bounds, limits, INTERVALS)
         .ok_or_else(|| Cut::new("limits: they disagree with the bounds"))?;
-    seed(&mut client, (shard, &holder, namespace), plan.layout)?;
-    let (role, volume, record) = crate::host::survey(&mut client, shard, &holder)
-        .map_err(|error| Cut::new(format!("survey: {error:?}")))?;
-    let peers = crate::host::inputs::peers(&holder, &volume, |_| None).unwrap_or_default();
+    let reached = seed(&mut client, (shard, &holder, namespace), plan.layout)?;
     let windows = config.put.puts * config.put.window;
     let packets = owner_tests::packet_arena(windows + CONTROL_BUFFERS, PACKET_LEN);
     let receive = PacketPool::new(&packets, PoolKind::PacketReceive, CONTROL_BUFFERS)
@@ -284,7 +282,7 @@ where
         let held = LocalSource::local(lock).map(|record| record.pair());
         let driver = match held {
             Ok(held) if held == pair => rig.borrow_mut().driver().map_err(Cut::from),
-            _ => Err(Cut::new("the local record holds another pair")),
+            other => Err(Cut::new(format!("the local record: {other:?}"))),
         };
         match driver {
             Ok(disk) => Ok((adapter.wrap(disk), pair)),
@@ -302,8 +300,8 @@ where
     let started = turns.now();
     let recovered = crate::host::recover(
         &gate,
-        (role, Reached::of(&record, Execution::new([0; EXECUTION]))),
-        (&inputs, &peers),
+        (Role::Fresh, reached),
+        (&inputs, &[]),
         Sources {
             client: &mut client,
             local: &mut local,
@@ -316,7 +314,7 @@ where
     );
     let tenure = match recovered {
         Recovery::Tenure(tenure) => tenure,
-        Recovery::Waits => return Err(Cut::new(format!("recover: the role {role:?}"))),
+        Recovery::Waits => return Err(Cut::new("recover: the fresh role waits")),
         Recovery::Ended(ended) => {
             let (exit, refusal, barred) = (&ended.exit, ended.refusal, barred.take());
             let what = format!("recover: {exit:?} {refusal:?} {barred:?}");

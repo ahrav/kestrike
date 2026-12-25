@@ -56,7 +56,7 @@ impl<'a> Adapter<'a, Sim<'a>> for Doubled {
 
 /// While the tenure serves, the owner's report names a new checkpoint of the tenure's session twice, and the tenure
 /// then ends clean. The case calls no capture and no Publish: with no capture policy the report names none, and the
-/// case ends at `WAIT` with none seen.
+/// case ends at `WAIT` with none seen. The pool stays empty, so each pass publishes a cut with no entry.
 ///
 /// The first serving turn arms the scripted store's refusal of a write on this thread, the owner's. A lane that ran
 /// its jobs here would take it at the open's Confirm. It stands armed at the tenure's end, so every store write of
@@ -106,6 +106,10 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
     println!("the duties' refused and abandoned captures: {counts:?}; the checkpoints: {named:?}");
     assert_eq!(ended, Ok(Exit::Stopped));
     assert_eq!(named.len(), 2, "the tenure's checkpoints in the report");
+    assert!(
+        matches!(counts, Some((Some(_), Some(_)))),
+        "the duties hold no capture policy: {counts:?}"
+    );
     assert_eq!(
         armed,
         Some(Fault::WriteRefused),

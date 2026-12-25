@@ -12,16 +12,18 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::poll::Holder;
 use crate::failover::records::{VolumeId, delta_blocks};
 use crate::host::HostGate;
-use crate::storage::IO_UNIT;
+use crate::storage::{IO_UNIT, WorkBudget};
 
 /// The sizes are those the kind's workload states: 64 GiB, 600,000 objects of four classes at equal weights, a
 /// concurrency of 8, and 1,000 requests a second over 300 s with a miss share of 0.05, whose 15,000 misses fill keys
-/// beside the population. The case states them, since the start tree holds no file of that workload.
+/// beside the population. The case states them, since the start tree holds no file of that workload. It plans the
+/// misses' fills twice, for a second span.
 ///
-/// The plan holds a journal block for each fill and a checkpoint slot for each of 128 passes, and its payload holds
-/// every object. Its storage carries no sequence arena, the duties run captures under its policy, which on the
-/// measured tree refuse a side list below the pool's slots, and its endpoint admits eight PUTs or eight GETs of one
-/// client at once.
+/// The plan holds a journal block for each fill beside the suffix bounds' margins, a checkpoint slot for each of 128
+/// passes, a pool slot for each key and for two objects of each PUT in flight, and payload for every object. Its
+/// storage carries no sequence arena and runs the maintenance that the owner's turn asks of it. The duties run
+/// captures under its policy, which admits a full pool. Its endpoint admits eight PUTs or eight GETs of one client at
+/// once.
 #[test]
 fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_the_duties_admit() {
     const POPULATION: u64 = 600_000;
@@ -41,10 +43,17 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
         record: Some(Record::parse(RECORD.as_bytes()).unwrap()),
         cpus: None,
     };
-    let plan = Plan::new(&shape, shape.keys, PASSES).unwrap();
+    let fills = shape.keys + MISSES;
+    let plan = Plan::new(&shape, fills, PASSES).unwrap();
     assert_eq!(plan.layout.check_floor(), Ok(()));
     assert_eq!(plan.layout.slots, PASSES);
-    assert!(delta_blocks(&plan.layout) >= shape.keys);
+    // Two reserved steps of 64 blocks with a margin of 32 each, and 64 uncertified blocks.
+    assert!(delta_blocks(&plan.layout) >= fills + 256);
+    let entries = plan.layout.entries as usize;
+    assert!(entries as u64 >= shape.keys + 2 * 8);
+    let policy = plan.policy(0).unwrap();
+    let admitted = policy.n_max().min(policy.side_cap().entries);
+    assert!(admitted >= entries, "{admitted} of {entries} pool slots");
     // The classes' mean of 68,291.5 bytes, and two units an object for its header and its last unit's rest.
     let payload = shape.payload(&plan.layout).unwrap() as u64;
     assert!(payload / shape.keys >= 68_292 + 2 * IO_UNIT as u64);
@@ -54,6 +63,8 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
 
     let storage = plan.storage().unwrap();
     assert!(!storage.has_sequence_arena());
+    let maintained = storage.maintain(&mut WorkBudget::new(config.maintain_work));
+    assert!(maintained.is_ok(), "{maintained:?}");
     let setup = owner_setup();
     let (client, (_, host, _)) = crate::soak::gated_client(&setup.lock).unwrap();
     let binding = crate::failover::fresh::tests::local_record()
