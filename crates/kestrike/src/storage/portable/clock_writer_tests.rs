@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::clock_writer::{
-    ClockWriter, Facts, FileOwner, RECORD_MAX, RECORD_SPACING_NS, RecordRefusal, STAT_MAX,
+    ClockWriter, Facts, FileId, FileOwner, RECORD_MAX, RECORD_SPACING_NS, RecordRefusal, STAT_MAX,
     SegmentFile, Writer, WriterRecord, living_start,
 };
 
@@ -154,7 +154,10 @@ struct Scripted {
     processes: BTreeMap<u32, Option<Vec<u8>>>,
     open: Option<u32>,
     record_reads: usize,
+    named: Option<FileId>,
 }
+
+const RECORD_FILE: FileId = FileId { dev: 24, ino: 77 };
 
 const fn owned(uid: u32, mode: u32) -> FileOwner {
     FileOwner {
@@ -178,6 +181,7 @@ impl Scripted {
             processes: BTreeMap::from([(221_650, Some(STAT.as_bytes().to_vec()))]),
             open: None,
             record_reads: 0,
+            named: Some(RECORD_FILE),
         }
     }
 }
@@ -193,10 +197,18 @@ impl Facts for Scripted {
         Some(self.now)
     }
 
-    fn record(&mut self, bytes: &mut [u8; RECORD_MAX]) -> Option<(FileOwner, Option<usize>)> {
+    fn record(
+        &mut self,
+        bytes: &mut [u8; RECORD_MAX],
+    ) -> Option<(FileOwner, FileId, Option<usize>)> {
         self.record_reads += 1;
         let (owner, text) = self.record.as_ref()?;
-        Some((*owner, text.as_ref().map(|text| filled(bytes, text))))
+        let len = text.as_ref().map(|text| filled(bytes, text));
+        Some((*owner, self.named?, len))
+    }
+
+    fn record_named(&mut self) -> Option<FileId> {
+        self.named
     }
 
     fn boot(&mut self, bytes: &mut [u8; 37]) -> Option<usize> {
@@ -458,6 +470,20 @@ fn a_process_that_ended_is_reported_gone_until_the_record_is_read_again() {
         (facts.record_reads, writer.standing()),
         (2, ClockWriter::Unseen)
     );
+}
+
+#[test]
+fn a_record_that_is_withdrawn_or_replaced_ends_the_admission_of_a_living_process() {
+    for named in [None, Some(FileId { dev: 24, ino: 78 })] {
+        let mut facts = Scripted::passing();
+        let mut writer = judge();
+        assert!(writer.ordered(&mut facts));
+        assert!(writer.ordered(&mut facts));
+        facts.named = named;
+        assert!(!writer.ordered(&mut facts), "{named:?}");
+        assert_eq!(writer.standing(), ClockWriter::NoRecord, "{named:?}");
+        assert_eq!(facts.open, None, "{named:?}: the descriptor is closed");
+    }
 }
 
 #[test]

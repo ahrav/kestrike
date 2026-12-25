@@ -79,19 +79,15 @@ impl Tree {
     fn descriptor(&self, pid: u32, number: u32, target: &Path, flags: &str) {
         let dir = self.proc.join(pid.to_string());
         symlink(target, dir.join("fd").join(number.to_string())).unwrap();
-        let text = format!("pos:\t0\nflags:\t{flags}\nmnt_id:\t26\nino:\t9\n");
+        let ino = std::fs::metadata(target).unwrap().ino();
+        let text = format!("pos:\t0\nflags:\t{flags}\nmnt_id:\t26\nino:\t{ino}\n");
         std::fs::write(dir.join("fdinfo").join(number.to_string()), text).unwrap();
     }
 
     fn record(&self) -> Result<WriterRecord, String> {
-        let unpaused = |_| panic!("a mapping that stands is found at the first look");
-        inspect_writer(
-            &self.proc,
-            DAEMON,
-            &self.segment,
-            || Duration::ZERO,
-            unpaused,
-        )
+        let clock = Cell::new(Duration::ZERO);
+        let waits = |time| clock.set(clock.get() + time);
+        inspect_writer(&self.proc, DAEMON, &self.segment, || clock.get(), waits)
     }
 
     fn expected(&self) -> WriterRecord {
@@ -134,18 +130,25 @@ fn a_process_that_maps_the_segment_shared_and_writable_gets_its_record() {
 #[test]
 fn a_mapping_counts_only_when_shared_writable_and_of_the_segment_s_device_and_inode() {
     let tree = Tree::new();
-    assert!(maps_writable(&tree.mapping("rw-s"), tree.dev, tree.ino));
-    assert!(maps_writable(&tree.mapping("-w-s"), tree.dev, tree.ino));
+    let writable = |maps: &str, dev: u64, ino: u64| maps_writable(maps.as_bytes(), dev, ino);
+    assert!(writable(&tree.mapping("rw-s"), tree.dev, tree.ino));
+    assert!(writable(&tree.mapping("-w-s"), tree.dev, tree.ino));
     for perms in ["r--s", "rw-p", "r-xp", "---s"] {
         assert!(
-            !maps_writable(&tree.mapping(perms), tree.dev, tree.ino),
+            !writable(&tree.mapping(perms), tree.dev, tree.ino),
             "{perms}"
         );
     }
     let shared = tree.mapping("rw-s");
-    assert!(!maps_writable(&shared, tree.dev, tree.ino + 1));
-    assert!(!maps_writable(&shared, tree.dev + 1, tree.ino));
-    assert!(!maps_writable("", tree.dev, tree.ino));
+    assert!(!writable(&shared, tree.dev, tree.ino + 1));
+    assert!(!writable(&shared, tree.dev + 1, tree.ino));
+    assert!(!writable("", tree.dev, tree.ino));
+    let mut named = b"aaaac0000000-aaaac0001000 r--p 00000000 103:01 77 /srv/caf\xE9\n".to_vec();
+    named.extend(shared.as_bytes());
+    assert!(
+        std::str::from_utf8(&named).is_err() && maps_writable(&named, tree.dev, tree.ino),
+        "a mapped file whose name is no UTF-8 hides no line behind it"
+    );
 }
 
 #[test]
@@ -264,7 +267,7 @@ fn a_segment_replaced_by_another_file_during_the_wait_is_recorded_by_the_file_th
 #[test]
 fn another_writer_of_the_segment_refuses_the_record() {
     type Lay = fn(&Tree);
-    let writers: [(&str, Lay); 4] = [
+    let writers: [(&str, Lay); 5] = [
         ("a shared writable mapping", |tree| {
             tree.process(OTHER, &tree.mapping("rw-s"));
         }),
@@ -279,7 +282,17 @@ fn another_writer_of_the_segment_refuses_the_record() {
         ("a descriptor whose flags are not stated", |tree| {
             tree.process(OTHER, "");
             tree.descriptor(OTHER, 7, &tree.segment, "0100000");
-            std::fs::write(tree.proc.join("5000/fdinfo/7"), "pos:\t0\n").unwrap();
+            let text = format!("pos:\t0\nino:\t{}\n", tree.ino);
+            std::fs::write(tree.proc.join("5000/fdinfo/7"), text).unwrap();
+        }),
+        ("a descriptor whose inode is not stated", |tree| {
+            tree.process(OTHER, "");
+            tree.descriptor(OTHER, 7, &tree.segment, "0100000");
+            std::fs::write(
+                tree.proc.join("5000/fdinfo/7"),
+                "pos:\t0\nflags:\t0100000\n",
+            )
+            .unwrap();
         }),
     ];
     for (name, lay) in writers {
@@ -298,19 +311,27 @@ fn a_process_that_ended_during_the_scan_is_skipped_and_an_unread_one_refuses_the
     tree.process(DAEMON, &tree.mapping("rw-s"));
     let other = tree.process(OTHER, "");
     tree.descriptor(OTHER, 7, &tree.segment, "0100002");
-    std::fs::remove_file(other.join("fdinfo/7")).unwrap();
+    std::fs::remove_file(other.join("fd/7")).unwrap();
     assert_eq!(
         other_writer(&tree.proc, DAEMON, tree.dev, tree.ino),
         Ok(None),
-        "a descriptor closed between its listing and its flags"
+        "a descriptor closed between its flags and its status"
     );
-    std::fs::remove_file(other.join("fd/7")).unwrap();
-    symlink(tree.root.join("absent"), other.join("fd/8")).unwrap();
+    std::fs::remove_file(other.join("fdinfo/7")).unwrap();
+    let looped = other.join("fd/8");
+    symlink(&looped, &looped).unwrap();
+    let elsewhere = format!("pos:\t0\nflags:\t0100002\nino:\t{}\n", tree.ino + 1);
+    std::fs::write(other.join("fdinfo/8"), elsewhere).unwrap();
+    assert!(
+        std::fs::metadata(&looped).is_err(),
+        "premise: the descriptor's status is not read"
+    );
     assert_eq!(
         other_writer(&tree.proc, DAEMON, tree.dev, tree.ino),
-        Ok(None)
+        Ok(None),
+        "a descriptor of another inode is judged by its fdinfo alone"
     );
-    std::fs::remove_dir_all(other.join("fd")).unwrap();
+    std::fs::remove_dir_all(other.join("fdinfo")).unwrap();
     assert_eq!(
         other_writer(&tree.proc, DAEMON, tree.dev, tree.ino),
         Ok(None)
@@ -327,9 +348,46 @@ fn a_process_that_ended_during_the_scan_is_skipped_and_an_unread_one_refuses_the
     assert!(sentence.contains("5000/maps is not read"), "{sentence}");
     std::fs::remove_dir(other.join("maps")).unwrap();
     std::fs::write(other.join("maps"), "").unwrap();
-    std::fs::write(other.join("fd"), "").unwrap();
+    std::fs::write(other.join("fdinfo"), "").unwrap();
     let sentence = tree.record().expect_err("descriptors that are not listed");
-    assert!(sentence.contains("5000/fd is not read"), "{sentence}");
+    assert!(sentence.contains("5000/fdinfo is not read"), "{sentence}");
+}
+
+#[test]
+fn a_look_that_fails_is_taken_again_until_it_passes_or_the_wait_ends() {
+    let tree = Tree::new();
+    tree.process(DAEMON, &tree.mapping("rw-s"));
+    let other = tree.process(OTHER, "");
+    tree.descriptor(OTHER, 7, &tree.segment, "0100002");
+    let pauses = Cell::new(0_u32);
+    let closes = |_| {
+        pauses.set(pauses.get() + 1);
+        if pauses.get() == 3 {
+            std::fs::remove_file(other.join("fdinfo/7")).unwrap();
+        }
+    };
+    let given = inspect_writer(
+        &tree.proc,
+        DAEMON,
+        &tree.segment,
+        || PAUSE * pauses.get(),
+        closes,
+    );
+    assert_eq!((given, pauses.get()), (Ok(tree.expected()), 3));
+
+    tree.descriptor(OTHER, 9, &tree.segment, "0100001");
+    pauses.set(0);
+    let counts = |_| pauses.set(pauses.get() + 1);
+    let sentence = inspect_writer(
+        &tree.proc,
+        DAEMON,
+        &tree.segment,
+        || PAUSE * pauses.get(),
+        counts,
+    )
+    .expect_err("a writer that stays");
+    assert_eq!(PAUSE * pauses.get(), MAPPING_WAIT);
+    assert!(sentence.contains("process 5000 "), "{sentence}");
 }
 
 #[test]

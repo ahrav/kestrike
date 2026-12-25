@@ -94,6 +94,15 @@ pub(super) struct Fake {
     ticking: Option<Rc<Cell<u64>>>,
     slept: u64,
     stall_ns: u64,
+    jitter: VecDeque<u64>,
+    empty_table: bool,
+    calls: Vec<Call>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Call {
+    Check,
+    Read(u64),
 }
 
 fn slot(clock: ClockId) -> usize {
@@ -138,6 +147,7 @@ impl Host for Fake {
     fn segment(&mut self, at: u64, bytes: &mut [u8]) -> Option<usize> {
         self.segment_reads += 1;
         self.reads.push((at, bytes.len()));
+        self.calls.push(Call::Read(at));
         if at == HEADER_LEN as u64
             && let Some(now) = &self.ticking
         {
@@ -166,7 +176,10 @@ impl Host for Fake {
             return Some(match clock {
                 ClockId::Realtime => REAL + now.get().saturating_sub(MONO),
                 ClockId::Monotonic => now.get(),
-                ClockId::Boottime => now.get() + BOOT_OFFSET + self.slept,
+                ClockId::Boottime => {
+                    now.set(now.get() + self.jitter.pop_front().unwrap_or(0));
+                    now.get() + BOOT_OFFSET + self.slept
+                }
             });
         }
         let at = slot(clock);
@@ -177,11 +190,16 @@ impl Host for Fake {
     }
 
     fn writer_stores_ordered(&mut self) -> bool {
+        self.calls.push(Call::Check);
         self.answers.pop_front().unwrap_or(!self.unordered)
     }
 
     fn writer(&self) -> ClockWriter {
         self.recorded.unwrap_or(ClockWriter::Target)
+    }
+
+    fn admits_none(&self) -> bool {
+        self.empty_table
     }
 
     fn opened(&self) -> bool {
@@ -1060,7 +1078,7 @@ fn a_big_endian_daemon_header_reads_as_rewriting() {
 
 /// On AArch64, `UnorderedWriter` confirms a daemon update after reader construction because `verdict` checks `NoWriterUpdate` before `UnorderedWriter`.
 #[test]
-#[ignore = "needs a bounded-clock daemon writing the protocol v2 segment at /var/run/clockbound/shm0 and the hypervisor clock device at /dev/vmclock0"]
+#[ignore = "needs a synchronized bounded-clock daemon writing the protocol v2 segment at /var/run/clockbound/shm0 and the hypervisor clock device at /dev/vmclock0"]
 fn the_host_daemon_segment_reads_trusted_within_its_bound() {
     use std::path::Path;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1118,7 +1136,7 @@ fn the_host_daemon_segment_reads_trusted_within_its_bound() {
 }
 
 #[test]
-#[ignore = "needs the ordered build of the bounded-clock daemon at work, its record at /run/kestrike-clock-writer and the hypervisor clock device at /dev/vmclock0"]
+#[ignore = "needs the ordered build of the bounded-clock daemon at work and synchronized, its record at /run/kestrike-clock-writer and the hypervisor clock device at /dev/vmclock0"]
 fn the_host_s_ordered_daemon_reads_trusted_once_its_digest_is_admitted() {
     use std::fs::File;
     use std::path::Path;
@@ -1148,6 +1166,68 @@ fn the_host_s_ordered_daemon_reads_trusted_once_its_digest_is_admitted() {
     let width = reading.latest - reading.earliest;
     eprintln!("clockbound: trusted width {width} ns behind an admitted writer");
     assert!(width <= 10_000_000, "a width of {width} ns");
+}
+
+#[test]
+#[ignore = "needs the ordered build of the bounded-clock daemon at work and synchronized, its record at /run/kestrike-clock-writer, the hypervisor clock device at /dev/vmclock0 and a kill of the daemon inside 60 s"]
+fn one_reader_sees_trust_none_and_trust_behind_another_process_across_a_restart_of_the_host_s_daemon()
+ {
+    use std::fs::File;
+    use std::path::Path;
+    use std::time::Instant;
+
+    use super::clock::PhysicalClock;
+    use super::clock_writer::WriterRecord;
+    use super::segment_v2::{DEFAULT_MARKER, DEFAULT_SEGMENT, DEFAULT_WRITER_RECORD, SegmentV2};
+
+    const ORDERED: &[u8; 64] = b"3833149cd3c218ab343adfa8c2c942a22690153d7fa0d399d06ffe15ee948dbd";
+    let files = (
+        File::open(DEFAULT_SEGMENT).ok(),
+        File::open(DEFAULT_MARKER).ok(),
+    );
+    let record = Path::new(DEFAULT_WRITER_RECORD);
+    let recorded = || {
+        let line = std::fs::read(record).ok()?;
+        Some(WriterRecord::parse(&line)?.pid)
+    };
+    let mut reader = SegmentV2::recorded(files, record, 0, &[*ORDERED], 4, 1_000_000);
+    let began = Instant::now();
+    let mut first = None;
+    let mut lost = false;
+    let mut second = None;
+    while began.elapsed() < Duration::from_secs(60) && second.is_none() {
+        let trusted = reader.read().trust == Trust::Trusted;
+        let writer = reader.writer();
+        match (first, lost, trusted) {
+            (None, _, true) => {
+                first = recorded();
+                eprintln!(
+                    "clockbound: trusted behind process {first:?} at {:?}",
+                    began.elapsed()
+                );
+            }
+            (Some(_), false, false) => {
+                lost = true;
+                eprintln!(
+                    "clockbound: untrusted, writer {writer}, at {:?}",
+                    began.elapsed()
+                );
+            }
+            (Some(before), true, true) if recorded().is_some_and(|pid| pid != before) => {
+                second = recorded();
+                eprintln!(
+                    "clockbound: trusted behind process {second:?} at {:?}",
+                    began.elapsed()
+                );
+            }
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        first.is_some() && lost && second.is_some(),
+        "trust behind {first:?}, lost {lost}, trust again behind {second:?}"
+    );
 }
 
 /// The module states that the snapshot is the last consistent header and body any attempt read. A body between two
@@ -1692,6 +1772,42 @@ fn a_trusted_sample_is_held_for_100_ms_on_a_recorded_host_and_an_untrusted_verdi
 }
 
 #[test]
+fn the_floor_rises_behind_an_admission_whose_own_brackets_were_too_wide() {
+    let (mut reader, now) = trusting();
+    reader.host_mut().unordered = true;
+    now.set(MONO + 200 * MS);
+    assert_eq!(cause(reader.read()), Some(Untrusted::UnorderedWriter));
+    reader.host_mut().unordered = false;
+    reader.host_mut().jitter.extend([LIMIT + 1; 3]);
+    now.set(MONO + 400 * MS);
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::NoWriterUpdate),
+        "the body the earlier process wrote, judged by the bracket behind three that were too wide"
+    );
+    reader.host_mut().current = Some(image(update(8, MONO + 450 * MS)));
+    now.set(MONO + 500 * MS);
+    assert_eq!(cause(reader.read()), None);
+}
+
+#[test]
+fn an_attempt_checks_the_writer_ahead_of_its_first_read_and_behind_its_last() {
+    let (mut reader, _now) = recorded(SYNCED);
+    assert!(matches!(reader.attempt(), Attempt::Fresh(4, _)));
+    let body = HEADER_LEN as u64;
+    assert_eq!(
+        reader.host_mut().calls,
+        [
+            Call::Check,
+            Call::Read(0),
+            Call::Read(body),
+            Call::Read(0),
+            Call::Check
+        ]
+    );
+}
+
+#[test]
 fn a_held_sample_is_judged_by_each_reading_s_own_clocks() {
     let (mut reader, now) = recorded(SYNCED);
     assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
@@ -1949,6 +2065,63 @@ fn the_start_s_wait_ends_at_once_for_a_living_writer_outside_the_table() {
 }
 
 #[test]
+fn the_start_s_wait_ends_at_once_where_no_wait_changes_the_reading() {
+    let thirty = Duration::from_secs(30);
+    let empty = |_, now: &Rc<Cell<u64>>| Fake {
+        recorded: Some(ClockWriter::NoRecord),
+        unordered: true,
+        empty_table: true,
+        ..ticking(update(6, MONO), now)
+    };
+    let (mut reader, pauses, opens) = waited(empty, thirty, true);
+    assert_eq!((pauses, opens), (Vec::new(), 1));
+    assert_eq!(cause(reader.read()), Some(Untrusted::UnorderedWriter));
+
+    for (fields, expected) in [
+        (
+            Fields {
+                version: 3,
+                ..update(6, MONO)
+            },
+            Untrusted::Unsupported,
+        ),
+        (
+            Fields {
+                support: 0,
+                ..update(6, MONO)
+            },
+            Untrusted::DisruptionSupportOff,
+        ),
+    ] {
+        for recorded in [None, Some(ClockWriter::Admitted)] {
+            let hosts = |_, now: &Rc<Cell<u64>>| Fake {
+                recorded,
+                ..ticking(fields, now)
+            };
+            let (mut reader, pauses, _) = waited(hosts, thirty, true);
+            assert_eq!(pauses, Vec::new(), "{expected:?} on {recorded:?}");
+            assert_eq!(cause(reader.read()), Some(expected));
+        }
+    }
+
+    let unknown = |_, now: &Rc<Cell<u64>>| {
+        ticking(
+            Fields {
+                status: 0,
+                ..update(6, MONO)
+            },
+            now,
+        )
+    };
+    let (_, pauses, _) = waited(unknown, Duration::from_millis(30), true);
+    assert_eq!(
+        pauses,
+        vec![SHORT; 3],
+        "a status a daemon leaves behind its start"
+    );
+}
+
+#[test]
 fn the_start_s_wait_opens_again_while_an_input_is_absent() {
     let hosts = |open: u32, now: &Rc<Cell<u64>>| {
         let present = ticking(update(6, MONO + 250 * MS), now);
@@ -2017,7 +2190,7 @@ fn a_live_writer_s_bodies_are_adopted_whole_and_its_recorded_process_s_end_refus
         sha256: DIGEST,
     };
     std::fs::write(&record, format!("{line}\n")).unwrap();
-    std::fs::set_permissions(&record, private).unwrap();
+    std::fs::set_permissions(&record, private.clone()).unwrap();
     let files = (
         Some(std::fs::File::open(&segment).unwrap()),
         Some(std::fs::File::open(&marker).unwrap()),
@@ -2081,6 +2254,22 @@ fn a_live_writer_s_bodies_are_adopted_whole_and_its_recorded_process_s_end_refus
     assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
     assert_eq!(reader.writer(), ClockWriter::Admitted);
     publish(4);
+    let reading = reader.read();
+    assert_eq!(reading.trust, Trust::Trusted, "{reading:?}");
+
+    std::fs::remove_file(&record).unwrap();
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(cause(reader.read()), Some(Untrusted::UnorderedWriter));
+    assert_eq!(reader.writer(), ClockWriter::NoRecord, "a withdrawn record");
+    std::fs::write(&record, format!("{line}\n")).unwrap();
+    std::fs::set_permissions(&record, private).unwrap();
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::NoWriterUpdate),
+        "admitted again behind the body it holds"
+    );
+    publish(6);
     let reading = reader.read();
     assert_eq!(reading.trust, Trust::Trusted, "{reading:?}");
 

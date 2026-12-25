@@ -310,6 +310,7 @@ mod clock_probe {
         /// device gives beside it.
         pub(super) inputs: SegmentV2Inputs,
         pub(super) writer: ClockWriter,
+        pub(super) settled: bool,
     }
 
     /// The reading a run stands on with its two observations, the count of readings it took, and the time from the
@@ -386,7 +387,7 @@ mod clock_probe {
         while wait.ordered
             && wait.opened
             && !stands(&taken.observed.reading)
-            && taken.observed.writer != ClockWriter::Unaudited
+            && !taken.observed.settled
             && taken.waited < bound
         {
             pause(PAUSE.min(bound - taken.waited));
@@ -421,6 +422,7 @@ mod clock_probe {
             reading,
             inputs,
             writer,
+            settled,
         } = &taken.observed;
         let read_1 = if inputs.snapshot {
             "readable"
@@ -450,7 +452,7 @@ mod clock_probe {
         } else {
             taken.waited.as_millis()
         };
-        let blocked = wait.bound.is_none() && wait.ordered && wait.opened;
+        let blocked = wait.bound.is_none() && wait.ordered && wait.opened && !settled;
         let verdict = if blocked { "blocked " } else { "" };
         let recorded = match writer {
             ClockWriter::Target => String::new(),
@@ -644,6 +646,7 @@ mod clock_probe {
                 reading,
                 inputs: reader.inputs(),
                 writer: reader.writer(),
+                settled: reader.settled(&reading),
             }
         };
         let taken = take(&wait, observe, elapsed, pause);
@@ -1119,6 +1122,7 @@ mod clock_probe_tests {
             reading,
             inputs: PASSING,
             writer: ClockWriter::Target,
+            settled: false,
         }
     }
 
@@ -1134,6 +1138,7 @@ mod clock_probe_tests {
                 reading,
                 inputs,
                 writer: ClockWriter::Target,
+                settled: false,
             },
             readings: 1,
             waited: Duration::ZERO,
@@ -1205,6 +1210,7 @@ mod clock_probe_tests {
                     reading,
                     inputs: PASSING,
                     writer,
+                    settled: false,
                 },
                 readings: 1,
                 waited: Duration::ZERO,
@@ -1240,9 +1246,9 @@ mod clock_probe_tests {
     }
 
     #[test]
-    fn a_wait_ends_at_once_for_a_living_writer_outside_the_table() {
+    fn a_wait_ends_at_once_behind_a_reading_that_no_wait_changes() {
         let wait = waiting(Duration::from_millis(35));
-        let run = |writer: ClockWriter| {
+        let run = |settled: bool| {
             let clock = Cell::new(Duration::ZERO);
             let pauses = Cell::new(0);
             let taken = take(
@@ -1250,7 +1256,8 @@ mod clock_probe_tests {
                 || Observed {
                     reading: Reading::untrusted(Untrusted::UnorderedWriter),
                     inputs: PASSING,
-                    writer,
+                    writer: ClockWriter::Unaudited,
+                    settled,
                 },
                 || clock.get(),
                 |pause| {
@@ -1258,16 +1265,29 @@ mod clock_probe_tests {
                     clock.set(clock.get() + pause);
                 },
             );
-            (taken.readings, pauses.get())
+            (taken.readings, pauses.get(), report(&taken, &wait).1)
         };
-        assert_eq!(run(ClockWriter::Unaudited), (1, 0));
-        for writer in [
-            ClockWriter::NoRecord,
-            ClockWriter::Unseen,
-            ClockWriter::Gone,
-        ] {
-            assert_eq!(run(writer), (5, 4), "{writer:?} waits to the bound");
-        }
+        assert_eq!(run(true), (1, 0, 1));
+        assert_eq!(run(false), (5, 4, 1), "a reading a wait can change");
+        let unbounded = Wait {
+            bound: None,
+            ..wait
+        };
+        let line = |settled: bool| {
+            let observed = Observed {
+                settled,
+                ..passing(trusted(WIDTH))
+            };
+            let taken = Taken {
+                observed,
+                readings: 1,
+                waited: Duration::ZERO,
+                late: false,
+            };
+            report(&taken, &unbounded).0
+        };
+        assert!(line(false).contains("\nread=3 blocked trust=trusted "));
+        assert!(line(true).contains("\nread=3 trust=trusted "));
     }
 
     /// Reads 1 and 2 are judged by themselves: a trusted reading inside the width ends 1 where the segment gave no
@@ -1515,6 +1535,7 @@ mod clock_probe_tests {
             reading: Reading::untrusted(Untrusted::NoSnapshot),
             inputs: inputs(false, MarkerRead::Unjudged),
             writer: ClockWriter::Target,
+            settled: false,
         };
         let retry = passing(trusted(WIDTH));
         let clock = Cell::new(Duration::ZERO);
@@ -1671,22 +1692,14 @@ mod clock_probe_tests {
     /// of which follows the first reading, the report holds the first line alone.
     #[test]
     fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_and_aarch64() {
-        let waited: &[Duration] = &[PAUSE, PAUSE, PAUSE / 2];
+        let (waited, counts): (&[Duration], &str) = if host_settles() {
+            (&[], "readings=1 waited-ms=0")
+        } else {
+            (&[PAUSE, PAUSE, PAUSE / 2], "readings=4 waited-ms=25")
+        };
         for (arch, marker, opened, expected, counts) in [
-            (
-                "x86_64",
-                "/dev/null",
-                "both-opened",
-                waited,
-                "readings=4 waited-ms=25",
-            ),
-            (
-                "aarch64",
-                "/dev/null",
-                "both-opened",
-                waited,
-                "readings=4 waited-ms=25",
-            ),
+            ("x86_64", "/dev/null", "both-opened", waited, counts),
+            ("aarch64", "/dev/null", "both-opened", waited, counts),
             (
                 "riscv64",
                 "/dev/null",
@@ -1748,6 +1761,10 @@ mod clock_probe_tests {
                 )
             );
         }
+    }
+
+    fn host_settles() -> bool {
+        cfg!(target_arch = "aarch64") && kestrike::storage::portable::AUDITED_WRITERS.is_empty()
     }
 
     /// The host architecture determines the expected `writer` suffix even when a test supplies a different `Standing.arch`. AArch64 hosts require the suffix; `writerless` strips it before comparison.
@@ -2003,7 +2020,8 @@ mod clock_probe_tests {
                     |_| panic!("one reading is followed by no pause"),
                 )
                 .unwrap();
-                let blocked = bound == "no-wait-bound" && opened == "both-opened";
+                let blocked =
+                    bound == "no-wait-bound" && opened == "both-opened" && !host_settles();
                 let verdict = if blocked { "blocked " } else { "" };
                 assert_eq!(
                     writerless(&String::from_utf8(out).unwrap()),
@@ -2160,7 +2178,11 @@ mod clock_probe_tests {
                 );
                 assert_eq!(status, u8::from(!inside || blocked), "{out}");
             } else {
-                let verdict = if blocked { "blocked " } else { "" };
+                let verdict = if blocked && !host_settles() {
+                    "blocked "
+                } else {
+                    ""
+                };
                 assert_eq!(
                     writerless(&format!("{}\n", lines[3])),
                     format!(

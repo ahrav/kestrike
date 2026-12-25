@@ -18,25 +18,35 @@ use super::clock_writer::{WriterRecord, living_start};
 pub const MAPPING_WAIT: Duration = Duration::from_secs(10);
 const PAUSE: Duration = Duration::from_millis(100);
 
-pub(crate) fn maps_writable(maps: &str, dev: u64, ino: u64) -> bool {
+fn fields(line: &[u8]) -> impl Iterator<Item = &[u8]> {
+    line.split(u8::is_ascii_whitespace)
+        .filter(|field| !field.is_empty())
+}
+
+fn number(field: &[u8], radix: u32) -> Option<u64> {
+    u64::from_str_radix(std::str::from_utf8(field).ok()?, radix).ok()
+}
+
+pub(crate) fn maps_writable(maps: &[u8], dev: u64, ino: u64) -> bool {
     let major = ((dev >> 32) & 0xffff_f000) | ((dev >> 8) & 0xfff);
     let minor = ((dev >> 12) & 0xffff_ff00) | (dev & 0xff);
-    maps.lines().any(|line| {
-        let mut fields = line.split_ascii_whitespace();
+    maps.split(|byte| *byte == b'\n').any(|line| {
+        let mut fields = fields(line);
         let (Some(perms), Some(device), Some(inode)) =
             (fields.nth(1), fields.nth(1), fields.next())
         else {
             return false;
         };
-        let numbers = device.split_once(':').and_then(|(major, minor)| {
-            let major = u64::from_str_radix(major, 16).ok()?;
-            Some((major, u64::from_str_radix(minor, 16).ok()?))
-        });
-        let perms = perms.as_bytes();
+        let mut numbers = device.split(|byte| *byte == b':');
+        let device = (
+            numbers.next().and_then(|major| number(major, 16)),
+            numbers.next().and_then(|minor| number(minor, 16)),
+            numbers.next(),
+        );
         perms.get(1) == Some(&b'w')
             && perms.get(3) == Some(&b's')
-            && numbers == Some((major, minor))
-            && inode.parse() == Ok(ino)
+            && device == (Some(major), Some(minor), None)
+            && number(inode, 10) == Some(ino)
     })
 }
 
@@ -44,12 +54,17 @@ fn gone(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
-fn writable_descriptor(fdinfo: &str) -> Option<bool> {
-    let flags = fdinfo
-        .lines()
-        .find_map(|line| line.strip_prefix("flags:"))?;
-    let flags = u32::from_str_radix(flags.trim(), 8).ok()?;
-    Some(flags & libc::O_ACCMODE as u32 != libc::O_RDONLY as u32)
+fn stated(fdinfo: &[u8], name: &[u8], radix: u32) -> Option<u64> {
+    let mut stated = fdinfo
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| line.strip_prefix(name));
+    let value = stated.next()?;
+    if stated.next().is_some() {
+        return None;
+    }
+    let mut value = fields(value);
+    let number = number(value.next()?, radix)?;
+    value.next().is_none().then_some(number)
 }
 
 pub(crate) fn other_writer(
@@ -71,13 +86,13 @@ pub(crate) fn other_writer(
         }
         let process = entry.path();
         let maps = process.join("maps");
-        match std::fs::read_to_string(&maps) {
+        match std::fs::read(&maps) {
             Ok(maps) if maps_writable(&maps, dev, ino) => return Ok(Some(other)),
             Ok(_) => {}
             Err(error) if gone(&error) => continue,
             Err(error) => return Err(unread(&maps, error)),
         }
-        let descriptors = process.join("fd");
+        let descriptors = process.join("fdinfo");
         let listed = match std::fs::read_dir(&descriptors) {
             Ok(listed) => listed,
             Err(error) if gone(&error) => continue,
@@ -89,23 +104,28 @@ pub(crate) fn other_writer(
                 Err(error) if gone(&error) => break,
                 Err(error) => return Err(unread(&descriptors, error)),
             };
-            let same = match std::fs::metadata(descriptor.path()) {
-                Ok(meta) => meta.dev() == dev && meta.ino() == ino,
-                Err(error) if gone(&error) => false,
-                Err(error) => return Err(unread(&descriptor.path(), error)),
+            let fdinfo = descriptor.path();
+            let text = match std::fs::read(&fdinfo) {
+                Ok(text) => text,
+                Err(error) if gone(&error) => continue,
+                Err(error) => return Err(unread(&fdinfo, error)),
             };
-            if !same {
+            let stated_ino = stated(&text, b"ino:", 10)
+                .ok_or_else(|| format!("{} states no inode", fdinfo.display()))?;
+            if stated_ino != ino {
                 continue;
             }
-            let fdinfo = process.join("fdinfo").join(descriptor.file_name());
-            match std::fs::read_to_string(&fdinfo) {
-                Ok(text) => match writable_descriptor(&text) {
-                    Some(true) => return Ok(Some(other)),
-                    Some(false) => {}
-                    None => return Err(format!("{} states no flags", fdinfo.display())),
-                },
-                Err(error) if gone(&error) => {}
-                Err(error) => return Err(unread(&fdinfo, error)),
+            let open = process.join("fd").join(descriptor.file_name());
+            match std::fs::metadata(&open) {
+                Ok(meta) if meta.dev() == dev && meta.ino() == ino => {}
+                Ok(_) => continue,
+                Err(error) if gone(&error) => continue,
+                Err(error) => return Err(unread(&open, error)),
+            }
+            let flags = stated(&text, b"flags:", 8)
+                .ok_or_else(|| format!("{} states no flags", fdinfo.display()))?;
+            if flags & libc::O_ACCMODE as u64 != libc::O_RDONLY as u64 {
+                return Ok(Some(other));
             }
         }
     }
@@ -116,17 +136,15 @@ fn within(process: &File, name: &str) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}/{name}", process.as_raw_fd()))
 }
 
-fn start_of(process: &File) -> Result<u64, String> {
-    let line = std::fs::read(within(process, "stat"))
-        .map_err(|error| format!("the process's stat is not read: {error}"))?;
-    living_start(&line).ok_or_else(|| "the process has ended".to_owned())
-}
-
-fn effective_user(status: &str) -> Option<u32> {
-    let ids = status.lines().find_map(|line| line.strip_prefix("Uid:"))?;
-    let mut ids = ids.split_ascii_whitespace();
-    let effective = ids.nth(1)?;
-    (ids.count() == 2).then(|| effective.parse().ok()).flatten()
+fn effective_user(status: &[u8]) -> Option<u32> {
+    let mut stated = status
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"Uid:"));
+    let ids: Vec<&[u8]> = fields(stated.next()?).collect();
+    if stated.next().is_some() || ids.len() != 4 {
+        return None;
+    }
+    u32::try_from(number(ids[1], 10)?).ok()
 }
 
 fn digest_of(executable: &Path) -> io::Result<[u8; 64]> {
@@ -154,55 +172,59 @@ fn digest_of(executable: &Path) -> io::Result<[u8; 64]> {
     Ok(text)
 }
 
-pub fn inspect_writer(
-    proc: &Path,
-    pid: u32,
-    segment: &Path,
-    mut elapsed: impl FnMut() -> Duration,
-    mut pause: impl FnMut(Duration),
-) -> Result<WriterRecord, String> {
-    let process = File::open(proc.join(pid.to_string()))
-        .map_err(|error| format!("process {pid} is not opened: {error}"))?;
-    let look = |process: &File| -> Result<Result<(u64, u64), String>, String> {
-        let maps = std::fs::read_to_string(within(process, "maps"))
-            .map_err(|error| format!("the process's mappings are not read: {error}"))?;
-        Ok(match File::open(segment).and_then(|file| file.metadata()) {
+enum Unmet {
+    Ended(String),
+    Retry(String),
+}
+
+fn look(proc: &Path, process: &File, pid: u32, segment: &Path) -> Result<WriterRecord, Unmet> {
+    let retry = |sentence: String| Unmet::Retry(sentence);
+    let start_of = |process: &File| {
+        let line = std::fs::read(within(process, "stat"))
+            .map_err(|error| Unmet::Ended(format!("the process's stat is not read: {error}")))?;
+        living_start(&line).ok_or_else(|| Unmet::Ended("the process has ended".to_owned()))
+    };
+    let mapped = |process: &File| -> Result<(u64, u64), Unmet> {
+        let maps = std::fs::read(within(process, "maps"))
+            .map_err(|error| retry(format!("the process's mappings are not read: {error}")))?;
+        match File::open(segment).and_then(|file| file.metadata()) {
             Ok(meta) if maps_writable(&maps, meta.dev(), meta.ino()) => {
                 Ok((meta.dev(), meta.ino()))
             }
-            Ok(_) => Err(format!(
+            Ok(_) => Err(retry(format!(
                 "process {pid} maps no shared writable mapping of the segment {segment:?}"
-            )),
-            Err(error) => Err(format!("the segment {segment:?} is not read: {error}")),
-        })
-    };
-    let (dev, ino) = loop {
-        match look(&process)? {
-            Ok(mapped) => break mapped,
-            Err(missing) if elapsed() >= MAPPING_WAIT => return Err(missing),
-            Err(_) => pause(PAUSE),
+            ))),
+            Err(error) => Err(retry(format!(
+                "the segment {segment:?} is not read: {error}"
+            ))),
         }
     };
-    let start = start_of(&process)?;
-    let status = std::fs::read_to_string(within(&process, "status"))
-        .map_err(|error| format!("the process's status is not read: {error}"))?;
-    let euid = effective_user(&status).ok_or("the process's status states no effective user")?;
-    let sha256 = digest_of(&within(&process, "exe"))
-        .map_err(|error| format!("the process's executable is not read: {error}"))?;
-    if start_of(&process)? != start || look(&process)? != Ok((dev, ino)) {
-        return Err("the process or the segment changed while the executable was read".to_owned());
-    }
-    if let Some(other) = other_writer(proc, pid, dev, ino)? {
-        return Err(format!(
-            "process {other} maps the segment writable or holds a writable descriptor of it"
+    let start = start_of(process)?;
+    let (dev, ino) = mapped(process)?;
+    let status = std::fs::read(within(process, "status"))
+        .map_err(|error| retry(format!("the process's status is not read: {error}")))?;
+    let euid = effective_user(&status)
+        .ok_or_else(|| retry("the process's status states no effective user".to_owned()))?;
+    let sha256 = digest_of(&within(process, "exe"))
+        .map_err(|error| retry(format!("the process's executable is not read: {error}")))?;
+    if start_of(process)? != start || mapped(process)? != (dev, ino) {
+        return Err(retry(
+            "the process or the segment changed while the executable was read".to_owned(),
         ));
     }
+    if let Some(other) = other_writer(proc, pid, dev, ino).map_err(retry)? {
+        return Err(retry(format!(
+            "process {other} maps the segment writable or holds a writable descriptor of it"
+        )));
+    }
     let boot = std::fs::read(proc.join("sys/kernel/random/boot_id"))
-        .map_err(|error| format!("the boot id is not read: {error}"))?;
+        .map_err(|error| retry(format!("the boot id is not read: {error}")))?;
     let boot = boot
         .strip_suffix(b"\n")
         .and_then(|boot| boot.try_into().ok())
-        .ok_or("the boot id has another form than 36 bytes and a line feed")?;
+        .ok_or_else(|| {
+            retry("the boot id has another form than 36 bytes and a line feed".to_owned())
+        })?;
     let record = WriterRecord {
         boot,
         pid,
@@ -214,7 +236,26 @@ pub fn inspect_writer(
     };
     let line = format!("{record}\n");
     if WriterRecord::parse(line.as_bytes()) != Some(record) {
-        return Err("the record does not read back as written".to_owned());
+        return Err(retry("the record does not read back as written".to_owned()));
     }
     Ok(record)
+}
+
+pub fn inspect_writer(
+    proc: &Path,
+    pid: u32,
+    segment: &Path,
+    mut elapsed: impl FnMut() -> Duration,
+    mut pause: impl FnMut(Duration),
+) -> Result<WriterRecord, String> {
+    let process = File::open(proc.join(pid.to_string()))
+        .map_err(|error| format!("process {pid} is not opened: {error}"))?;
+    loop {
+        match look(proc, &process, pid, segment) {
+            Ok(record) => return Ok(record),
+            Err(Unmet::Ended(sentence)) => return Err(sentence),
+            Err(Unmet::Retry(sentence)) if elapsed() >= MAPPING_WAIT => return Err(sentence),
+            Err(Unmet::Retry(_)) => pause(PAUSE),
+        }
+    }
 }

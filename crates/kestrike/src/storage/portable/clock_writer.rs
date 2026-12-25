@@ -9,7 +9,7 @@
 //! - `/proc/<pid>/stat` opens, its state field is neither `Z` nor `X`, and its start time equals the record's;
 //! - the record's digest matches the `sha256` field of an entry in [`AUDITED_WRITERS`].
 //!
-//! The digest is checked last, so [`ClockWriter::Unaudited`] names a living process whose record passes every other clause. Admission keeps the descriptor of the process's `stat` file open. The kernel binds that descriptor to the process: a read through it fails once the process is reaped, whichever process holds the number afterwards, and returns state `Z` or `X` between the process's exit and its reaping. Each later call of [`Writer::ordered`] reads the state and the start time through that descriptor and the segment file's owner and mode through the segment's descriptor. A call whose check fails closes the `stat` descriptor. While no process is admitted, [`Writer::ordered`] reads the record at most once in [`RECORD_SPACING_NS`] of the monotonic clock.
+//! The digest is checked last, so [`ClockWriter::Unaudited`] names a living process whose record passes every other clause. Admission keeps the descriptor of the process's `stat` file open. The kernel binds that descriptor to the process: a read through it fails once the process is reaped, whichever process holds the number afterwards, and returns state `Z` or `X` between the process's exit and its reaping. Each later call of [`Writer::ordered`] reads the state and the start time through that descriptor and the segment file's owner and mode through the segment's descriptor, and compares the device and inode numbers of the file at the record's path with those of the record it admitted. A call whose check fails closes the `stat` descriptor. While no process is admitted, [`Writer::ordered`] reads the record at most once in [`RECORD_SPACING_NS`] of the monotonic clock.
 //!
 //! The kernel prints the start time of a `stat` line in the time namespace of the reading process. The start-time clause therefore requires the inspector that writes a record and the reader that checks it to run in the daemon's time namespace. A process that replaces its executable keeps its process id and its start time, so an import of a call that replaces the executable disqualifies it in the audit.
 //!
@@ -246,9 +246,19 @@ pub(crate) struct SegmentFile {
     pub(crate) owner: FileOwner,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileId {
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
+}
+
 pub(crate) trait Facts {
     fn monotonic(&mut self) -> Option<u64>;
-    fn record(&mut self, bytes: &mut [u8; RECORD_MAX]) -> Option<(FileOwner, Option<usize>)>;
+    fn record(
+        &mut self,
+        bytes: &mut [u8; RECORD_MAX],
+    ) -> Option<(FileOwner, FileId, Option<usize>)>;
+    fn record_named(&mut self) -> Option<FileId>;
     fn boot(&mut self, bytes: &mut [u8; BOOT_LEN + 1]) -> Option<usize>;
     fn segment(&mut self) -> Option<SegmentFile>;
     fn open(&mut self, pid: u32) -> bool;
@@ -260,6 +270,7 @@ pub(crate) trait Facts {
 struct Admitted {
     start: u64,
     euid: u32,
+    record: FileId,
 }
 
 pub(crate) struct Writer {
@@ -296,6 +307,10 @@ impl Writer {
 
     pub(crate) fn standing(&self) -> ClockWriter {
         self.standing
+    }
+
+    pub(crate) fn admits_none(&self) -> bool {
+        self.audited.is_empty()
     }
 
     pub(crate) fn ordered(&mut self, facts: &mut impl Facts) -> bool {
@@ -337,6 +352,9 @@ impl Writer {
         if living(facts) != Some(admitted.start) {
             return Err(ClockWriter::Gone);
         }
+        if facts.record_named() != Some(admitted.record) {
+            return Err(ClockWriter::NoRecord);
+        }
         match facts.segment() {
             Some(segment) if segment.owner.sole_writer(admitted.euid) => Ok(()),
             _ => Err(ClockWriter::RecordRefused(RecordRefusal::SegmentOwner)),
@@ -346,7 +364,7 @@ impl Writer {
     fn admit(&self, facts: &mut impl Facts) -> Result<Admitted, ClockWriter> {
         let refused = ClockWriter::RecordRefused;
         let mut bytes = [0; RECORD_MAX];
-        let (owner, len) = facts.record(&mut bytes).ok_or(ClockWriter::NoRecord)?;
+        let (owner, file, len) = facts.record(&mut bytes).ok_or(ClockWriter::NoRecord)?;
         if !owner.sole_writer(self.owner) {
             return Err(refused(RecordRefusal::Owner));
         }
@@ -381,6 +399,7 @@ impl Writer {
         Ok(Admitted {
             start: record.start,
             euid: record.euid,
+            record: file,
         })
     }
 }
@@ -405,15 +424,33 @@ impl Facts for LinuxFacts<'_> {
         clock_ticks(libc::CLOCK_MONOTONIC)
     }
 
-    fn record(&mut self, bytes: &mut [u8; RECORD_MAX]) -> Option<(FileOwner, Option<usize>)> {
+    fn record(
+        &mut self,
+        bytes: &mut [u8; RECORD_MAX],
+    ) -> Option<(FileOwner, FileId, Option<usize>)> {
+        use std::os::unix::fs::MetadataExt;
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
             .open(self.record)
             .ok()?;
-        let owner = owner_of(&file.metadata().ok()?);
+        let meta = file.metadata().ok()?;
+        let owner = owner_of(&meta);
+        let id = FileId {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        };
         let len = owner.regular.then(|| read_at(&file, bytes, 0)).flatten();
-        Some((owner, len))
+        Some((owner, id, len))
+    }
+
+    fn record_named(&mut self) -> Option<FileId> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(self.record).ok()?;
+        Some(FileId {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
     }
 
     fn boot(&mut self, bytes: &mut [u8; BOOT_LEN + 1]) -> Option<usize> {
