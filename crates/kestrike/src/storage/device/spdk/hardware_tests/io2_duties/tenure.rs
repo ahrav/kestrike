@@ -367,8 +367,8 @@ where
                 Custody::Owner(owner) => Some(owner.open_reason()),
                 Custody::Driver { .. } | Custody::Volume { .. } => None,
             };
-            let (exit, cause) = (&unbrought.exit, &unbrought.cause);
-            let what = format!("bring-up: {exit:?} {cause:?} {open:?}");
+            // The exit of a refused setup step or attach is a fault that holds the refusal's text.
+            let what = format!("bring-up: {:?} {open:?}", unbrought.exit);
             rig.borrow_mut().contain(unbrought);
             return Err(Cut::unproven(what));
         }
