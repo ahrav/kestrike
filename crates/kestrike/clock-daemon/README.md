@@ -166,8 +166,8 @@ that process reads no record at its next sample; it removes whatever stands at t
 directory with its files included. It then removes a segment file whose size is not the segment's 80 bytes. A daemon that ended
 between its write of the header and its write of the body leaves such a file, and the next daemon maps the
 file as it finds it: the unit would read active, the record would stand and every reading would read
-`Missing`. A whole file is kept, with its inode. Last, it starts the daemon only where a file of chronyd's
-configuration holds the line `maxclockerror 50`. Without the line the unit fails and tries again each
+`Missing`. A whole file is kept, with its inode. Last, it starts the daemon only where chronyd's
+configuration holds the line `maxclockerror 50` and no `refclock PHC` line. Where one of the two fails the unit fails and tries again each
 second, no record stands and a reader trusts nothing. Its runtime directory `/run/kestrike-clock` has the mode
 0750 and the group `kestrike`, and is kept across restarts. Set `Group=` to the group that holds the users
 of the owners' processes and nobody else: `flock` needs no right to write, so a directory that everyone may
@@ -179,6 +179,11 @@ published bound is too narrow between two updates of chronyd, and a reader trust
 hold the time. The unit reads the line as text. A running chronyd keeps the value it started with, so step 5
 below restarts chronyd behind the line, and `RB-activation` step 12 reads that chronyd started behind the
 file's last change.
+
+This unit serves hosts whose chronyd follows the network. chronyd takes the hardware clock of the network
+card as free of error, and the daemon adds that clock's own error only where it is started with
+`--phc-ref-id` and `--phc-interface`. A host whose chronyd follows the card's clock needs those two
+arguments and a unit of its own, which this directory does not hold.
 
 `kestrike-clock-record.service` makes the record. It is bound to the daemon's unit, starts behind it and
 ends with it. It asks the inspector once a second until the record stands, writes the record under a new
@@ -226,7 +231,9 @@ synchronized, past the 30 s of a start's wait. A host of an owner runs this daem
    each removal: the record that a container holds is the one of its own start, and a segment file that
    the daemon's unit made anew is reached through the directory alone. A withdrawal of the record while the
    daemon lives therefore does not reach a container that holds the file: stop the container ahead of the
-   withdrawal and start it behind the new record. The record's directory is `/run`, which holds the runtime
+   withdrawal and start it behind the new record. A container whose user namespace maps the host's root or
+   the daemon's user to another number reads a sound record as `record-refused:owner` or
+   `record-refused:segment-owner`: its reader needs both numbers as the host holds them. The record's directory is `/run`, which holds the runtime
    files of every service of the host, so it is not mounted for the record.
 9. Run `kestrike-inspect clock-probe` as the owner's user, as `RB-activation` step 12 states it. Read 3
    ends in `writer=admitted` behind a record that the reader took.

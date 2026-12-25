@@ -20,6 +20,8 @@ ExecStartPre=+/bin/rm -rf /run/kestrike-clock-writer
 ExecStartPre=/bin/sh -c 'f=/run/kestrike-clock/shm0; [ ! -e "$$f" ] || [ "$$(stat -c %%s "$$f")" = 80 ] || rm -f "$$f"'
 # The daemon's bound grows from chronyd's root dispersion, so chronyd's maxclockerror must equal --max-drift-rate below.
 ExecStartPre=/bin/grep -rqsx "maxclockerror 50" /etc/chrony.conf /etc/chrony.d
+# The daemon adds the error of the network card's hardware clock only when started with --phc-ref-id and --phc-interface.
+ExecStartPre=/bin/sh -c '! grep -rqsE "^[[:space:]]*refclock[[:space:]]+PHC" /etc/chrony.conf /etc/chrony.d /run/chrony.d'
 ExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50
 Restart=always
 RestartSec=1

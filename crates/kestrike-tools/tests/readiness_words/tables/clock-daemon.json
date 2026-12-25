@@ -9,9 +9,10 @@
     "\nRuntimeDirectory=kestrike-clock\nRuntimeDirectoryMode=0750\nRuntimeDirectoryPreserve=yes\n",
     "\nExecStartPre=+/bin/chmod a+r /dev/vmclock0\nExecStartPre=+/bin/rm -rf /run/kestrike-clock-writer\n",
     "\nExecStartPre=/bin/sh -c 'f=/run/kestrike-clock/shm0; [ ! -e \"$$f\" ] || [ \"$$(stat -c %%s \"$$f\")\" = 80 ] || rm -f \"$$f\"'\n",
-    "\nExecStartPre=/bin/grep -rqsx \"maxclockerror 50\" /etc/chrony.conf /etc/chrony.d\nExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50\nRestart=always\nRestartSec=1\n"
+    "\nExecStartPre=/bin/grep -rqsx \"maxclockerror 50\" /etc/chrony.conf /etc/chrony.d\n",
+    "\nExecStartPre=/bin/sh -c '! grep -rqsE \"^[[:space:]]*refclock[[:space:]]+PHC\" /etc/chrony.conf /etc/chrony.d /run/chrony.d'\nExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50\nRestart=always\nRestartSec=1\n"
    ],
-   "count": {"ExecStartPre=": 4, "ExecStart=": 1}
+   "count": {"ExecStartPre=": 5, "ExecStart=": 1}
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
