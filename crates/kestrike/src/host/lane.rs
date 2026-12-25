@@ -43,7 +43,8 @@ use super::gate::HostGate;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::evidence::Pair;
 use crate::failover::flip::volume_state;
-use crate::failover::reconcile::StandbyGate;
+use crate::failover::loss::Receipt;
+use crate::failover::reconcile::{StandbyGate, flip_pends};
 use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::retire::{Stale, Target};
 use crate::net::ownership::Shard;
@@ -384,13 +385,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let skips = false;
             let enrolled = match skips {
                 true => Ok(()),
-                false => (client.read::<VolumeRecord>(Key::Volume(read.value().active))).and_then(
-                    |volume| {
-                        transferable(read.value(), volume.value(), target)
-                            .then_some(())
-                            .ok_or(StoreError::Stale(Stale::Target))
-                    },
-                ),
+                false => admits_transfer(client, read.value(), target),
             };
             let transferred =
                 enrolled.and_then(|()| client.transfer(&gate, &read, &outgoing, target));
@@ -420,6 +415,31 @@ pub(crate) fn transferable(record: &ShardRecord, held: &VolumeRecord, target: Ho
     let active = volume_state(record, held) == Ok(VolumeState::Active);
     let mut owned = (held.pairs.iter()).filter(|recorded| recorded.host == record.owner);
     active && held.enrolled(target).is_some() && owned.any(|recorded| held.preemptable(recorded))
+}
+
+/// The transfer job's own reads behind `record`, the shard record its write conditions on: the active volume's
+/// record, which [`transferable`] judges, then, where `record` names a spare, the replacement receipt.
+/// ONE-FENCE: while that receipt records the spare as created at the next generation, a loss attempt can detach
+/// `target`, so the transfer refuses.
+pub(crate) fn admits_transfer<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    record: &ShardRecord,
+    target: Host,
+) -> Result<(), StoreError> {
+    let refused = StoreError::Stale(Stale::Target);
+    let volume = client.read::<VolumeRecord>(Key::Volume(record.active))?;
+    if !transferable(record, volume.value(), target) {
+        return Err(refused);
+    }
+    if record.spare.is_none() {
+        return Ok(());
+    }
+    match client.read::<Receipt>(Key::Replacement(record.shard)) {
+        Err(StoreError::Absent) => Ok(()),
+        Ok(receipt) if !flip_pends(record, receipt.value()) => Ok(()),
+        Ok(_) => Err(refused),
+        Err(error) => Err(error),
+    }
 }
 
 /// [`Job::Publish`] carries the inputs for [`checkpoint::publish`] to the lane thread.

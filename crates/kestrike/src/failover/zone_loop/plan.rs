@@ -2910,6 +2910,15 @@ pub(crate) fn resumes(records: &ShardRecords) -> bool {
     unheld && healthy && !flip_awaits(records)
 }
 
+/// Whether the shard's replacement serves the need that its own end of the named standby's attach left: a pending
+/// receipt stops every enrollment of the shard until it resumes ([`resumes`]).
+pub(crate) fn attempt_serves(records: &ShardRecords) -> bool {
+    let latest = |host| records.active.latest_entry(host);
+    let standby = records.record.standby.and_then(latest);
+    let ended = standby.is_some_and(|(_, entry)| entry.kind == EventKind::Ended);
+    ended && pending(records).is_some() && !resumes(records)
+}
+
 /// The host of the attach event of the volume `records`' pending receipt records as created, as its replacement or
 /// spare record shows it. The flip names that host the shard's owner, so the plan counts it as holding a role
 /// while that record reads short of retired (`retired`).

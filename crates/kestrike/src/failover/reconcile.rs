@@ -1707,7 +1707,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let held = read.value();
         if let Some(fenced) = fenced {
-            self.stands_down(held, fenced.witness)?;
+            self.stands_down(tenure, held, fenced.witness)?;
         }
         nameable(held, tenure.shard)?;
         let (_, event) = held
@@ -2241,7 +2241,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(witness.volume))?;
         let held = read.value();
-        self.stands_down(held, witness)?;
+        self.stands_down(record.value(), held, witness)?;
         nameable(held, witness.shard)?;
         if held.deposed(host) == Some((seq, instance)) {
             return Ok(());
@@ -3512,19 +3512,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     fn stands_down(
         &mut self,
+        tenure: &ShardRecord,
         held: &VolumeRecord,
         witness: &Deposition,
     ) -> Result<(), ReconcileError> {
-        let owner = witness.target.owner;
-        if witness.host != owner && held.deposed(owner).is_some() {
-            return Ok(());
-        }
-        let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
-        let tenure = read.value();
-        if !deposes(tenure, witness) {
-            return Err(ReconcileError::Stale);
-        }
-        if tenure.spare.is_none() {
+        let behind = witness.host != tenure.owner && held.deposed(tenure.owner).is_some();
+        if behind || tenure.spare.is_none() {
             return Ok(());
         }
         let lapsed = witness.lapsed;

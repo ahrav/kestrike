@@ -1898,6 +1898,77 @@ fn a_transfer_to_a_target_whose_entry_ended_writes_nothing_and_restarts_once() {
     }
 }
 
+/// Records the shard record's spare as created by a replacement of the next generation.
+fn await_flip(store: &crate::storage::store::sim::Shared) {
+    use crate::failover::loss::{Decision, Health, Phase, Receipt, decide};
+    use crate::storage::store::{Key, Store, Write};
+    let record = record_of(store);
+    let lost = decide(&record, (record.active, Health::Lost), 0);
+    let Decision::Provision(request) = lost else {
+        panic!("{lost:?}");
+    };
+    let (spare, _) = record.spare.expect("the fixture's spare");
+    let receipt = Receipt {
+        request,
+        layout: crate::failover::sim::layout(),
+        attempt: 1,
+        phase: Phase::Created(spare),
+        held: false,
+        released: false,
+        fence: None,
+    };
+    let write = Write::Create(crate::failover::records::Record::encode(&receipt));
+    let written = Store::write(&mut store.clone(), &Key::Replacement(record.shard), &write);
+    let committed = matches!(written, crate::storage::store::Outcome::Committed(_));
+    assert!(committed, "{written:?}");
+}
+
+#[test]
+fn a_transfer_beside_a_spare_that_awaits_its_flip_writes_nothing_and_restarts_once() {
+    use crate::failover::planned::State;
+    use crate::failover::report::{ExitStatus, Restart};
+    let before = record_of(&warm().0);
+    for at in [Ended::Before, Ended::Sealed, Ended::AtWithdrawal] {
+        let volume = warm();
+        let store = volume.0.clone();
+        match at {
+            Ended::Before => await_flip(&store),
+            Ended::Sealed => {}
+            Ended::AtWithdrawal => {
+                let store = store.clone();
+                let awaits: Box<dyn FnOnce()> = Box::new(move || await_flip(&store));
+                AT_BOUNDARY.with(|cell| *cell.borrow_mut() = Some(awaits));
+            }
+        }
+        let mut sealed = false;
+        let left = requested_with(
+            (volume, transfer_request, at_open),
+            Answer::Commit,
+            Built::BOTH,
+            super::roll_tests::deadline(),
+            |_| {},
+            |slot| {
+                let state = slot.as_mut().unwrap().planned_state();
+                if at == Ended::Sealed && !sealed && state == Some(State::Sealed) {
+                    await_flip(&store);
+                    sealed = true;
+                }
+            },
+        );
+        AT_BOUNDARY.with(|cell| cell.borrow_mut().take());
+        assert_eq!(sealed, at == Ended::Sealed, "{at:?}");
+        let held = (left.record.owner, left.record.attempts);
+        assert_eq!(held, (before.owner, before.attempts + 1), "{at:?}");
+        assert_eq!(
+            left.exit,
+            Exit::Rerun(crate::host::Rerun::Planned),
+            "{at:?}"
+        );
+        let refused = ExitStatus::Restarting(Restart::TransferRefused);
+        assert_eq!(left.status, Some(refused), "{at:?}");
+    }
+}
+
 /// A request whose capped deadline passes while it waits for its first view resumes `deadline` before any drain
 /// stage: no machine starts, no drain stage stops a fill, and `E` stays. A second call of [`super::Duties::rolling`]
 /// on the live duties keeps the tenure's ledger, so the same request delivered again binds `Repeat`, and a fresh

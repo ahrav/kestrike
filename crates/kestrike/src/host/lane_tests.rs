@@ -1216,6 +1216,7 @@ fn a_transfer_runs_on_the_lane_thread_and_returns_its_gate() {
         keys,
         [
             (false, Key::Volume(volume_id())),
+            (false, Key::Replacement(shard())),
             (true, Key::Shard(shard()))
         ]
     );
@@ -1383,7 +1384,9 @@ fn a_transfer_over_a_volume_record_that_reads_retired_or_deleted_writes_nothing(
         let volume_read = (false, Key::Volume(volume_id()));
         if state == VolumeState::Active {
             assert!(transferred.is_ok(), "{transferred:?}");
-            assert_eq!(issued, [volume_read, (true, Key::Shard(shard()))]);
+            let receipt_read = (false, Key::Replacement(shard()));
+            let written = (true, Key::Shard(shard()));
+            assert_eq!(issued, [volume_read, receipt_read, written]);
             assert_eq!((left.owner, left.standby), (c_host(), None));
         } else {
             let refused = Some(StoreError::Stale(Stale::Target));
@@ -1461,9 +1464,10 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_an
         match commits {
             true => {
                 assert!(transferred.is_ok(), "naming {named:?}: {transferred:?}");
+                let receipt_read = (false, Key::Replacement(shard()));
                 assert_eq!(
                     issued,
-                    [volume_read, (true, Key::Shard(shard()))],
+                    [volume_read, receipt_read, (true, Key::Shard(shard()))],
                     "naming {named:?}: the transfer"
                 );
                 assert_eq!(

@@ -53,7 +53,9 @@ use crate::failover::reconcile::{
     Deposition, Displacement, Leftovers, Listing, ReconcileError, Settle, StandbyGate, UNREAD,
     bound as bound_instance, end_binds, mark_successor, shows_marked, unrecorded as foreign,
 };
-use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{
+    AttachmentEvent, EventKind, Host, ShardRecord, VolumeId, VolumeRecord,
+};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
@@ -393,6 +395,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             self.attempts
                 .insert(held.shard, Attempted { attempt, fence });
+            let volume = records.record.active;
+            match fence {
+                // Beside an awaiting flip only the takeover fence's pair stands, behind the owner's mark or a lapse.
+                AttemptFence::Awaits => {
+                    let own = |(at, _): &(VolumeId, u32)| *at == volume;
+                    (self.clean).retain(|entry, kept| !own(entry) || kept.attempt.is_some());
+                }
+                AttemptFence::Over(at) if at == now_us => {
+                    let ended = |event: &&AttachmentEvent| event.kind == EventKind::Ended;
+                    for entry in records.active.events.iter().filter(ended) {
+                        self.clean.remove(&(volume, entry.seq));
+                        let requested = self.request(volume, entry.seq, held.shard, now_us);
+                        requested.returned_us = Some(now_us.saturating_add(tick_us));
+                    }
+                }
+                AttemptFence::Over(_) | AttemptFence::Unnamed => {}
+            }
         }
     }
 
@@ -895,9 +914,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             },
             None => requested,
         };
-        // ATTEMPT-OVER: beside an awaiting flip the takeover fence's release runs behind the owner's mark or a lapse.
-        let over = self.attempt_over(shard);
-        let requested = requested.max(over.unwrap_or_default());
         let at = tick.surveyed_us;
         if at.saturating_sub(requested) < settle_us {
             return (self.fencing(tick, fenced, entry, Reason::Settling), None);
@@ -927,10 +943,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if fenced && shows_marked(held, survey.iter().chain(sighted)) {
             self.clean.remove(&(volume, seq));
             return (self.fencing(tick, fenced, entry, Reason::Moved), None);
-        }
-        if let Some(reason) = over.err().filter(|_| !fenced) {
-            self.clean.remove(&(volume, seq));
-            return (Verdict::Wait(reason), None);
         }
         let marks = |listings: &[&[String]]| {
             let set = record.standby.map(|standby| (standby, host));

@@ -1374,8 +1374,7 @@ fn a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_
         let fence = steps
             .deposition(&gate, shard(), target, c_host(), target.owner, &[])
             .unwrap();
-        let reads = [Arm::Pass; 3].into_iter();
-        for arm in reads.chain([Arm::Pass, Arm::Timeout { commit }]) {
+        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Timeout { commit }] {
             store.schedule(arm);
         }
         let owner_s = Some(instance_of(shard_record().owner));
@@ -1529,7 +1528,7 @@ fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_refuse
         let fence =
             (steps.deposition(&gate, shard(), target, c_host(), target.owner, &[])).unwrap();
         let lost = Arm::Timeout { commit: false };
-        for arm in [Arm::Pass; 5].into_iter().chain([lost]) {
+        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, lost] {
             st.schedule(arm);
         }
         let owner_s = Some(instance_of(shard_record().owner));
