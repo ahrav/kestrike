@@ -29536,6 +29536,30 @@
         }
       ],
       "reference": "the zone double, store double and provider double of failover::zone_loop::tests; the production reconciler binary surveys only (D12) and no build but the test build and a build under the lab cfg constructs StandbyGate, so this record credits the mechanism and not its activation; the controls are oracle self-checks: abandon_breach, flip_breach_of and early each name a planted breach, and the provider double records a create under a token no committed receipt version shows issued; the crash case's control is its own run without the crash; a restarted loop holds no memory of a displaced or rejected volume, so this record credits their retries for a surviving loop only; the probe step planted its defects in the step, its plan, the observer and the reconciler steps under it on aarch64, one at a time in a scratch worktree, and the replace-isolated-lost-volume change's body gives the recall for each property, each defect no test caught before the probe with the test that now fails on it, and the two that stay; those mutations are not in the tree; the attach-host cases lose the second shard's volume 300 ticks behind the stage they take the host at"
+    },
+    {
+      "id": "zone-volume-listing-gives-no-listing-for-a-row-of-another-zone",
+      "property": "O5.125; a-zone-listing-holds-rows-of-its-own-zone-alone",
+      "transition": "VolumeSource::volumes of the EC2 adapter kestrike_aws::ec2::Volumes built with for_zone: a zone read whose DescribeVolumes or DescribeVolumeStatus reply holds a row that names an availability zone other than the one the listing is configured with, and the zone loop's reading of a volume's absence from what that read returns",
+      "invariant": "a zone read gives Unlisted where a volume row or a status row of its replies holds an availabilityZone field whose text is not exactly the listing's name, and the adapter holds that row as Refusal::Row with its action and its place in reply order; the check stands behind the row's sighting, so the rows read ahead of the refusal and the refused volume row itself still count as sightings; a row with no zone field lists, and a reply of the zone's own rows lists every row; so a reply that holds another zone's rows where the zone's own should stand is no answer to the zone loop, which takes a volume's absence from a whole listing alone",
+      "job": "workspace",
+      "tests": [
+        "ec2::volumes::tests::another_zone_s_rows_without_a_recorded_volume_are_no_listing",
+        "ec2::volumes::tests::a_reply_whose_rows_name_another_zone_is_unlisted",
+        "ec2::volumes::tests::a_row_of_another_zone_among_the_zone_s_own_leaves_the_zone_unlisted",
+        "ec2::volumes::tests::a_status_row_of_another_zone_leaves_the_zone_unlisted",
+        "ec2::volumes::tests::a_zone_field_that_reads_other_than_the_listing_s_name_leaves_the_zone_unlisted",
+        "ec2::volumes::tests::a_listing_refused_for_a_row_of_another_zone_keeps_the_sightings_it_read",
+        "ec2::volumes::tests::a_row_with_no_zone_field_lists",
+        "ec2::volumes::tests::a_zone_listing_joins_every_volume_page_with_its_status_as_reported"
+      ],
+      "controls": [
+        {
+          "test": "failover::zone_loop::tests::replace::a_debt_ends_on_the_second_of_two_whole_listings_a_settle_time_apart_with_no_row_of_its_volume",
+          "violation": "two whole listings with no row of the volume"
+        }
+      ],
+      "reference": "the authored reply pages under crates/kestrike-aws/src/ec2/fixtures, three of DescribeVolumes and two of DescribeVolumeStatus, which the cases rename, cut and replay through the adapter's scripted wire: the case of the authored pages writes their view out row by row, the two cases that expect a view compare with the adapter's read of the authored pages, and each request count and sighting is written out from the pages, as is the place of the refused row in the three cases that read the refusal the adapter holds (Volumes::refused), which the reconciler's verdict command prints behind an incomplete read and its service counts among a tick's failed reads, in cases of their own crate; crates/kestrike-aws/src/ec2/pages.rs ZoneListing::check_row for the check and crates/kestrike-aws/src/ec2/volumes.rs Volumes::zone_listing for its place behind the sighting; failover/zone_loop/plan.rs lists_attached and Debt::absent for the loop's reading, which the control runs over the zone double: a whole listing with no row of a debt's volume, twice a settle time apart, ends the debt, and a failed listing starts no such pair and completes none, so the control shows what a whole listing in the place of the refusal ends, and it passes with the adapter's check and without it; on the tree without the check the six cases of a row of another zone fail where they read the verdict, the first of them on a whole view of five volumes without the sixth, and the case of a row with no zone field and the case of the authored pages pass on both trees; LIMITS: no reply of another zone's rows is on record and no case runs against EC2; the check reads the rows a reply holds, so a reply that omits a volume and holds no row of another zone lists whole, and the loop's rule of two listings a settle time apart is what stands behind such a reply; for as long as a reply holds a row of another zone the zone has no listing, as when the control plane is unavailable; the instance listing, Instances, reads no zone from a row; the control runs on the zone double and the cases on the adapter, and no case joins the two crates"
     }
   ]
 }
