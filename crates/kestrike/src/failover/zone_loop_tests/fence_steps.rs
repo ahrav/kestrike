@@ -601,9 +601,10 @@ fn an_owners_end_reads_the_newest_listing_an_earlier_step_of_the_call_read() {
         let outcomes = cell.actuate(&survey);
         cell.after_actuate();
         let ended = verdict(&outcomes, end);
-        let expected = match shows && read {
-            true => Verdict::Advance,
-            false => Verdict::Wait(Reason::Moved),
+        let expected = match (shows, read) {
+            (true, true) => Verdict::Advance,
+            (false, _) => Verdict::Wait(Reason::Moved),
+            (_, false) => Verdict::Wait(Reason::Unlisted),
         };
         assert_eq!(ended, Some(expected), "{case}");
         let live = cell.volume(1).live(owner).is_some();
