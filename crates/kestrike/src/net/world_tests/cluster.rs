@@ -18,13 +18,14 @@
 //! state; a hot key's operations take more candidate slots. A shape may
 //! give the generator's pause candidate slots beside those operations. A
 //! selected pause issues nothing and spends none of the budget, and the
-//! phase then offers no operation and no pause until the clock moves, so
-//! the events due later run before the phase's next operation, as a
-//! client's think time lets its earlier requests run on before its next
-//! one. No listed profile gives the pause a slot. The clock moves only
-//! when nothing is runnable, so a phase that keeps an operation valid, as
-//! a profile that cancels does while a GET is undecided, then issues its
-//! whole budget before the clock moves. A device fault
+//! phase then offers no operation and no pause until the clock moves or
+//! nothing is due, so the events due later run before the phase's next
+//! operation, as a client's think time lets its earlier requests run on
+//! before its next one. No listed profile gives the pause a slot. The
+//! clock moves only when nothing is runnable, so with no slot it stands
+//! still for as long as the phase offers an operation, which a profile
+//! that cancels does while a GET is undecided, outside the wait behind a
+//! refused operation. A device fault
 //! makes a write or read command report an I/O error after it moved no
 //! byte, or, as a torn write or a partial read, after it moved a prefix of
 //! whole sectors, so the upload that wrote it ends unpublished and the GET
