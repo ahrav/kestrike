@@ -151,7 +151,7 @@ pub(super) fn requested(owner: Host) -> impl Fn(&Outcome) -> bool {
     }
 }
 
-fn verdict_of(survey: &Survey, host: Host) -> HostEvidence {
+pub(super) fn verdict_of(survey: &Survey, host: Host) -> HostEvidence {
     let zone = survey.observation().zone.as_ref().ok().unwrap();
     let view = zone.hosts.iter().find(|view| view.entry.host == host);
     view.unwrap().verdict
@@ -1072,7 +1072,14 @@ fn a_completed_takeover_in_the_standbys_report_starts_no_fence() {
 
 #[test]
 fn an_attempt_of_unknown_outcome_in_the_standbys_report_starts_no_fence() {
-    no_fence_on(|entry| (entry.recovery.outcome, entry.recovery.check) = (None, None));
+    no_fence_on(|entry| {
+        entry.recovery.outcome = None;
+        let check = entry.recovery.check;
+        assert_eq!(
+            check,
+            Some(crate::failover::report::RecoveryCheck::Unfenced)
+        );
+    });
 }
 
 #[test]
@@ -3323,33 +3330,57 @@ fn a_receipt_past_the_next_generation_leaves_the_owner_s_end_to_the_takeover_fen
 
 #[test]
 fn a_fence_whose_volume_listing_stays_unread_behind_the_end_alarms_fence_at_the_bound() {
-    for sent in [0, 1] {
+    for (sent, late) in [(0, false), (1, false), (1, true)] {
+        let row = format!("{sent} detaches, late {late}");
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby;
         let (fence_us, tick_us) = (cell.bounds.fence_us(), cell.bounds.config().tick_us);
+        if late {
+            (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 64]);
+        }
         cell.lose(owner.get());
         run(&mut cell, standby, TICKS, |cell| {
             let latest = cell.volume(1).latest(owner).map(|(_, entry)| entry.kind);
             latest == Some(EventKind::Ended) && detach_calls(cell, owner) == sent
         });
         assert_eq!(detach_calls(&cell, owner), sent, "premise: the detaches");
-        cell.fixture.world.faults.volumes = true;
         let from = cell.now_us;
+        if late {
+            let ahead = run(&mut cell, standby, TICKS, |cell| {
+                cell.now_us >= from + fence_us - 4 * tick_us
+            });
+            assert_eq!(
+                first_at(&ahead, alarmed(owner, Reason::Fence)),
+                None,
+                "{row}"
+            );
+        }
+        let (unread, calls) = (cell.now_us, detach_calls(&cell, owner));
+        cell.fixture.world.faults.volumes = true;
         let seen = run(&mut cell, standby, TICKS, |cell| {
-            cell.now_us > from + fence_us + 4 * tick_us
+            cell.now_us > from + fence_us + 8 * tick_us
         });
         let alarm = first_at(&seen, alarmed(owner, Reason::Fence)).expect("the fence's alarm");
         assert!(
             alarm + tick_us >= from + fence_us && alarm <= from + fence_us + 2 * tick_us,
-            "{sent} detaches: the alarm at {alarm}, the listing unread from {from}"
+            "{row}: the alarm at {alarm}, the fence from {from}, the listing unread from {unread}"
         );
-        assert_eq!(detach_calls(&cell, owner), sent, "no detach unlisted");
-        assert!(!marked(&cell.volume(1), owner), "no mark unlisted");
+        for (at, outcomes) in seen.iter().filter(|(at, _)| *at >= alarm) {
+            let alarms = outcomes.iter().any(alarmed(owner, Reason::Fence));
+            assert!(alarms, "{row}: silent at {at} behind the alarm at {alarm}");
+        }
+        assert_eq!(
+            detach_calls(&cell, owner),
+            calls,
+            "{row}: no detach unlisted"
+        );
+        assert!(!marked(&cell.volume(1), owner), "{row}: no mark unlisted");
         cell.fixture.world.faults.volumes = false;
+        cell.fixture.world.faults.detach.clear();
         run(&mut cell, standby, TICKS, |cell| {
             marked(&cell.volume(1), owner)
         });
-        assert!(marked(&cell.volume(1), owner), "{sent} detaches: no mark");
+        assert!(marked(&cell.volume(1), owner), "{row}: no mark");
         cell.clean();
     }
 }
@@ -3604,6 +3635,17 @@ fn a_nominated_end_that_any_cause_holds_back_alarms_fence_at_the_bound_and_goes_
             }
         });
         assert!(named, "{row}: the cause keeps its own verdict");
+        for _ in 0..5 {
+            let (at, _, outcomes) = held.tick(true);
+            assert!(
+                outcomes.iter().any(overdue_end(owner)),
+                "{row}: silent at {at} behind the alarm"
+            );
+            if cause == Cause::StandbyUnlisted {
+                cause.set(&mut held.cell, true);
+            }
+        }
+        assert_eq!(held.paged(), 1, "{row}: one firing of fence-overdue");
         assert_eq!(held.cell.volume(1), before, "{row}: no volume write");
         assert_eq!(detach_calls(&held.cell, owner), 0, "{row}");
         cause.set(&mut held.cell, false);
