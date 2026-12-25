@@ -6972,9 +6972,11 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
     let at = |lsn: u64| region + lsn * IO_UNIT as u64;
     let failed = Fault::Status(DeviceStatus::Kernel(-5));
     let short = Fault::Short { units: 0 };
+    let lied = Fault::CorruptSuccess;
     let saved = Some(LoadCause::Saved);
     let cases = [
         (blocks + 1, vec![], (1, 0, 1), saved),
+        (blocks + 1, vec![(at(2), lied)], (2, 1, 1), saved),
         (blocks + 1, vec![(at(1), failed)], (2, 1, 1), saved),
         (blocks + 1, vec![(at(1), short)], (2, 1, 1), saved),
         (
@@ -7016,12 +7018,17 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
             );
             let starts = slot_starts(control);
             let read = |lsn: u64| starts.iter().filter(|&&start| start == at(lsn)).count();
+            let lies = faults.iter().filter(|(_, fault)| *fault == lied).count();
             assert!(
                 (0..blocks).all(|lsn| {
-                    let hole = lsn == 0 && faults.iter().all(|(start, _)| *start != at(0));
-                    read(lsn) == 1 + usize::from(hole)
+                    let returned = faults.iter().all(|(start, _)| *start != at(0));
+                    let again = match lsn {
+                        0 => returned,
+                        _ => faults.len() == lies,
+                    };
+                    read(lsn) == 1 + usize::from(again)
                 }),
-                "case {case}: each block is read alone, the block of a first hole that its read returned twice: {starts:?}"
+                "case {case}: each block is read alone; the block of a first hole that its read returned is read twice, and so is each block behind that tail where no read failed: {starts:?}"
             );
             let refusal = LoadRefusal::Unreadable;
             assert_eq!(
@@ -7034,6 +7041,10 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
                 (warm.suffix_unread, warm.suffix_missed, warm.suffix_overlong),
                 counts,
                 "case {case}: unread, missed and overlong"
+            );
+            assert_eq!(
+                warm.disputed_blocks, lies as u64,
+                "case {case}: the blocks whose two reads returned other bytes"
             );
             assert_eq!(warm.cause, cause, "case {case}");
             let printed = match cause {

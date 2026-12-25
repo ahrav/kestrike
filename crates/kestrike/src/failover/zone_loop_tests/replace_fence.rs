@@ -1633,8 +1633,12 @@ fn a_fence_detach_drops_reclaim_s_kept_listing_of_its_instance() {
     cell.zone
         .keep_clean((lost.active, seq + 100), shard(1), other);
     cell.zone.fence_sent(&witness, owner, cell.now_us);
-    assert!(!cell.zone.clean.contains_key(&(lost.active, seq)));
-    assert!(cell.zone.clean.contains_key(&(lost.active, seq + 100)));
+    assert!(!cell.zone.clean.contains_key(&(shard(1), lost.active, seq)));
+    assert!(
+        cell.zone
+            .clean
+            .contains_key(&(shard(1), lost.active, seq + 100))
+    );
     let sent = cell.zone.detached.get(&(lost.active, owner)).copied();
     assert!(sent.is_some_and(|sent| sent.returned_us.is_none()));
 }
@@ -1744,6 +1748,36 @@ fn a_fence_designates_only_on_a_tick_whose_survey_lists_the_displaced_volume_cle
         }
     }
     assert!(designated, "the flip's own tick designates");
+    generation_once(&cell, &lost);
+}
+
+#[test]
+fn a_flip_on_kept_loss_evidence_designates_on_its_own_tick() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let first = turn(&mut cell);
+    assert!(!first.detaches.is_empty());
+    cell.fixture.world.volume(lost.active, in_use());
+    let mut designated = None;
+    for _ in 0..FLIP_TICKS {
+        let survey = cell.survey();
+        let view = survey.observation().zone.as_ref().unwrap();
+        let read = crate::failover::zone_loop::actuate::records(view, shard(1)).unwrap();
+        let fresh = crate::failover::zone_loop::plan::complete_loss(&read.judgement, 1);
+        assert!(!fresh, "the survey reads the loss");
+        let designates = cell.zone.designates(&survey);
+        cell.actuate(&survey);
+        let behind = cell.zone.designates(&survey);
+        cell.after_actuate();
+        if flipped(&cell, &lost) {
+            designated = Some((designates, behind));
+            break;
+        }
+    }
+    assert_eq!(
+        designated,
+        Some((true, true)),
+        "ahead of the flip, behind it"
+    );
     generation_once(&cell, &lost);
 }
 
@@ -3300,7 +3334,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
     let witness = witness.unwrap();
     let owner = instance(lost.owner.get()).as_str().to_owned();
     let waiting = BTreeSet::new();
-    let tick = |fresh: BTreeMap<VolumeId, Vec<String>>| Tick {
+    let tick = |fresh: BTreeMap<VolumeId, Vec<Vec<String>>>| Tick {
         view,
         ordered: view.shards.iter().collect(),
         now_us: cell.now_us,
@@ -3310,6 +3344,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
         fresh,
         named: BTreeSet::new(),
         settling: BTreeSet::new(),
+        fenced: BTreeSet::new(),
         silent: &waiting,
     };
     let mut clean = tick(BTreeMap::new());
@@ -3321,7 +3356,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
         matches!(waited, Read::Stop(verdict) if verdict == settling),
         "{waited:?}"
     );
-    let mut sighted = tick(BTreeMap::from([(lost.active, vec![owner])]));
+    let mut sighted = tick(BTreeMap::from([(lost.active, vec![vec![owner]])]));
     let listed = cell
         .zone
         .fence(&mut sighted, &witness, &mut cell.fixture.world);
@@ -3590,22 +3625,26 @@ fn kept_loss_evidence_beside_an_impaired_volume_latches_under_an_operator_hold_a
 fn kept_loss_evidence_ends_with_its_owner_and_stands_across_a_write_back_of_the_version_alone() {
     use super::super::observe::error;
     use crate::failover::records::ShardRecord;
-    for changed in [false, true] {
+    for change in ["a write-back", "a takeover", "a restart of the owner"] {
         let Fenced { mut cell, lost, .. } = fenced_zone();
         let first = turn(&mut cell);
-        assert!(!first.detaches.is_empty(), "{changed}");
+        assert!(!first.detaches.is_empty(), "{change}");
         cell.fixture.world.volume(lost.active, in_use());
         let mut other = super::super::actuate::owner(cell.store());
         let read = other.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
-        match changed {
-            true => {
+        match change {
+            "a takeover" => {
                 let successor = read.value().standby.expect("a named standby");
                 let target = Target::of(read.value());
                 other.take_over(&read, target, successor).unwrap();
             }
-            false => drop(other.replace(&read, *read.value()).unwrap()),
+            "a restart of the owner" => {
+                other.bump(&read).unwrap();
+                assert_eq!(cell.shard(1).owner, lost.owner);
+            }
+            _ => drop(other.replace(&read, *read.value()).unwrap()),
         }
-        if !changed {
+        if change == "a write-back" {
             turns_to_flip(&mut cell, &lost);
             generation_once(&cell, &lost);
             continue;
@@ -3614,9 +3653,9 @@ fn kept_loss_evidence_ends_with_its_owner_and_stands_across_a_write_back_of_the_
         while cell.now_us < through {
             let waited = turn(&mut cell);
             let fence = Some(Verdict::Alarm(Reason::Fence));
-            assert_eq!(verdict(&waited), fence, "{}", waited.at);
-            assert_eq!(waited.detaches, [], "{}", waited.at);
-            assert!(!flipped(&cell, &lost), "{}", waited.at);
+            assert_eq!(verdict(&waited), fence, "{change} {}", waited.at);
+            assert_eq!(waited.detaches, [], "{change} {}", waited.at);
+            assert!(!flipped(&cell, &lost), "{change} {}", waited.at);
         }
         cell.fixture.world.volume(lost.active, error());
         turns_to_flip(&mut cell, &lost);
@@ -3876,6 +3915,15 @@ fn a_spare_host_lost_behind_the_detach_on_kept_evidence_never_waits_unconfirmed_
 
 #[test]
 fn a_hold_latched_inside_the_fence_s_detach_batch_stops_the_rest_of_the_batch() {
+    held_inside_the_batch(true);
+}
+
+#[test]
+fn a_hold_whose_receipt_write_alone_landed_inside_the_batch_stops_the_rest_of_it() {
+    held_inside_the_batch(false);
+}
+
+fn held_inside_the_batch(barred: bool) {
     use super::super::world::ListingHook;
     use crate::failover::reconcile::Reconciler;
     let (mut cell, lost) = lost_zone();
@@ -3893,9 +3941,19 @@ fn a_hold_latched_inside_the_fence_s_detach_batch_stops_the_rest_of_the_batch() 
     let request = receipt(&cell, 1).unwrap().request;
     let store = cell.store().clone();
     let latch: Box<dyn FnOnce()> = Box::new(move || {
-        let client = super::super::actuate::reconciler_client(&store);
-        let held = Reconciler::new(client).latch(&StandbyGate::qualified(), request);
-        assert!(held.unwrap().value().held);
+        let mut client = super::super::actuate::reconciler_client(&store);
+        if barred {
+            let held = Reconciler::new(client).latch(&StandbyGate::qualified(), request);
+            assert!(held.unwrap().value().held);
+            return;
+        }
+        let key = Key::Replacement(request.shard);
+        let read = client.read::<crate::failover::loss::Receipt>(key).unwrap();
+        let held = crate::failover::loss::Receipt {
+            held: true,
+            ..read.value().clone()
+        };
+        client.replace(&read, held).unwrap();
     });
     cell.fixture.world.faults.detached = Some(ListingHook(lost.active, latch));
     let fenced = turn(&mut cell);
@@ -3935,13 +3993,13 @@ fn a_version_moved_ahead_of_the_step_s_read_takes_its_origin_from_the_next_surve
 
 #[test]
 fn with_the_mark_s_writer_held_the_fence_stores_a_receipt_of_format_one() {
-    crate::failover::loss::MARK_WRITER.set(false);
+    let writer_held = crate::failover::loss::WriterHeld::set();
     let Fenced { mut cell, lost, .. } = fenced_zone();
     let first = turn(&mut cell);
     let held = receipt(&cell, 1).unwrap();
     let key = Key::Replacement(shard(1));
     let stored = cell.store().0.borrow().current(&key).cloned().unwrap();
-    crate::failover::loss::MARK_WRITER.set(true);
+    drop(writer_held);
     assert!(!first.detaches.is_empty());
     assert_eq!(held.fence, None, "the held writer stores no mark");
     assert_eq!(stored.value.len(), crate::failover::loss::RECEIPT_LEN);

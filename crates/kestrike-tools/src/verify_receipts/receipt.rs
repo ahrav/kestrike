@@ -17,7 +17,7 @@ use super::evidence::{named, opened, read_committed, read_open};
 use super::fault::Fault;
 use super::fuzz::{Logs, count, fuzz_completion_through};
 use super::lane_evidence::lane_evidence;
-use super::shared::{READ_LIMIT, dict_of, positive, read_json, same_json};
+use super::shared::{NUMBER_BYTES, READ_LIMIT, dict_of, json_of, positive, read_json, same_json};
 use super::values::{holds, listed, member};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::text::{newlines, text};
@@ -669,9 +669,12 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
     let (job, module) = (lane.job, lane.module);
     let fuzz = declared_lanes(lane.inventory, false)?.contains(job);
     let report_path = named(evidence, "report.json");
-    let report = match ownership::status(&report_path)? {
+    // The saved report is read once, through the record of the evidence's reads: the receipt
+    // takes the report's verdict and module from the bytes whose digest it binds.
+    let mut held = Held::new(evidence);
+    let report = match held.bytes("report.json")? {
         None => None,
-        Some(_) => match read_json(&report_path)? {
+        Some(bytes) => match json_of(&report_path, &bytes, NUMBER_BYTES, json::try_parse)? {
             Value::Object(report) => Some(report),
             Value::Null => None,
             _ => {
@@ -682,7 +685,6 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
             }
         },
     };
-    let mut held = Held::new(evidence);
     if let Some(record) = held.bytes(COMMIT_RECORD)?
         && let Some(stated) = other_commit(&record, lane.revision.as_bytes())
     {

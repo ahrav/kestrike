@@ -241,6 +241,7 @@ fn the_digest_changes_with_every_part_of_a_report() {
                 actor: 6,
                 step: Step::Detach { shard, host },
                 verdict: Verdict::Wait(Reason::Settling),
+                sent: false,
             });
         }),
     ];
@@ -319,6 +320,7 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v110-a-takeover-waits-for-the-fence-mark-and-a-successor-of-a-hold-carries-the-held-label",
         b"fleet-v110-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
         b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
+        b"fleet-v112-a-tenure-s-suffix-step-of-six-blocks-and-a-recovery-read-of-four-blocks-where-the-host-share-admits-it",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -3246,10 +3248,11 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
     );
     use crate::storage::page_coverage::SHRINKS;
     use crate::storage::warm_sim::{
-        FLOORLESS, HOLD_SKIPS_RESTORE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT, RETAIN_ABSENT,
+        FLOORLESS, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT,
+        RETAIN_ABSENT,
     };
     type Control = std::thread::LocalKey<std::cell::Cell<bool>>;
-    let controls: [(&Control, &str); 7] = [
+    let controls: [(&Control, &str); 8] = [
         (&SHRINKS, "the coverage merge's SHRINKS is armed"),
         (
             &HOLD_SKIPS_RESTORE,
@@ -3257,6 +3260,10 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
         ),
         (&REFUSE_ABSENT, "the warm load's REFUSE_ABSENT is armed"),
         (&RETAIN_ABSENT, "the warm load's RETAIN_ABSENT is armed"),
+        (
+            &KEPT_PAIRS_ALONE,
+            "the warm load's KEPT_PAIRS_ALONE is armed",
+        ),
         (&OVER_RESERVE, "the warm load's OVER_RESERVE is armed"),
         (&NO_QUEUE, "the suffix's NO_QUEUE is armed"),
         (&FLOORLESS, "the suffix's FLOORLESS is armed"),
@@ -5122,6 +5129,9 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         let at_the_bound = fleet.end_due();
         fleet.hosts[member].stopped = crashed - reconcile::LOSS_ROUNDS - 1;
         let past_the_bound = fleet.end_due();
+        fleet.recon.retired = vec![other.get()];
+        let retired = fleet.end_due();
+        fleet.recon.retired.clear();
         fleet.hosts[member].stopped = crashed;
         fleet.hosts[member].up = hosts::Up::Running;
         let running = fleet.end_due();
@@ -5138,12 +5148,12 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         commit_volume(fleet, &holding(EventKind::Ended));
         let ended = (fleet.end_due(), fleet.unwinding());
         fleet.hosts[member].up = hosts::Up::Running;
-        let bound = (at_the_bound, past_the_bound);
+        let bound = (at_the_bound, past_the_bound, retired);
         due = Some((unbumped, down, bound, running, paused, standby, ended));
         Ok(())
     });
     assert!(ran.is_ok(), "{ran:?}");
-    let (down, bound, ended) = ((true, false), (true, false), (false, true));
+    let (down, bound, ended) = ((true, false), (true, false, true), (false, true));
     let expected = (false, down, bound, false, false, false, ended);
     assert_eq!(due, Some(expected));
 }
@@ -6543,7 +6553,11 @@ fn an_end_on_the_surveyed_volume_is_logged_after_the_shard_s_active_volume_moved
         let placement = fleet.cells[hosts::ATTACH_CELL].placement;
         let shard = placement.shard;
         let mut survey = fleet.survey_turn(0);
-        survey.edit().plan.steps.push(Step::End { shard, host: h1 });
+        survey.edit().plan.steps.push(Step::End {
+            shard,
+            host: h1,
+            fenced: false,
+        });
         let other = VolumeId::new("vol-0f00000000000000f").expect("a volume ID");
         let mut store = fleet.store.clone();
         let flip = move || {
@@ -6598,6 +6612,7 @@ fn an_end_that_commits_with_an_unknown_reply_is_logged_and_a_lost_one_is_not() {
         let end = Step::End {
             shard: placement.shard,
             host: h1,
+            fenced: false,
         };
         let mut survey = fleet.survey_turn(0);
         survey.edit().plan.steps.push(end);
@@ -6807,12 +6822,12 @@ fn a_write_the_store_forces_over_another_client_s_end_lists_nothing() {
 const UNLISTED_HORIZON: u64 = 900;
 
 /// Control: with s2's serving duties built with no control plane (`Plant::Unlisted`), the owner's polls stay
-/// unobserved, its reclaim drops no pair, and the loop never detaches or releases H1. Every shard settles while the
+/// unobserved. The takeover fence detaches H1 while preserving its recorded pair. Every shard settles while the
 /// reclaim of H1 stays due, so the run does not end: past the settle bound it stalls at the host scenario's settle
 /// under a horizon of [`UNLISTED_HORIZON`] rounds, inside which the unplanted run ends. The control reads the stalled
 /// fleet: the plant fired, every shard settled inside the bound and the phase ran past it, a reclaim is due, a
-/// committed version ends H1's attach and none drops its pair, and the loop logged its `End` of H1 and neither a
-/// `Detach` nor a `ReleaseAttach` of it.
+/// committed version ends H1's attach and none drops its pair, and the loop logged its `End` and then its `Detach`
+/// of H1.
 #[test]
 fn control_s2_s_duties_without_a_control_plane_leave_the_third_attach_unreclaimed() {
     use super::reconcile::{REPAIR_SETTLE_ROUNDS, Reclaim};
@@ -6860,7 +6875,7 @@ fn control_s2_s_duties_without_a_control_plane_leave_the_third_attach_unreclaime
     assert!(since - phase.started > REPAIR_SETTLE_ROUNDS, "{phase:?}");
     assert!(unwinding, "the reclaim of H1 is due");
     assert!(ended && !dropped, "H1's attach ended and its pair stayed");
-    assert_eq!(phases, [Reclaim::End]);
+    assert_eq!(phases, [Reclaim::End, Reclaim::Detach]);
 }
 
 /// A tenure's control plane lists what the fleet published last: a listed volume's attachments, `Unlisted` for a
