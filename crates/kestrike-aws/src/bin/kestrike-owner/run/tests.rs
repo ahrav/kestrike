@@ -106,15 +106,19 @@ fn the_usage_text_and_the_statuses_are_one_table() {
         End::Stopped,
         End::Failed,
         End::Refused,
+        End::Rerun,
+        End::Held,
+        End::Deposed,
+        End::Fault,
         End::Waits,
+        End::Unwritten,
         End::Cycle,
         End::Marked,
     ];
-    assert_eq!(
-        named.map(End::status),
-        [0, 1, 2, 7, 9, 10],
-        "a stop, a start that ended short, a refusal, a waiting role, a cycle's end and a mark of the boot"
-    );
+    let numbers = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    assert_eq!(named.map(End::status), numbers, "each end by its number");
+    let listed: Vec<End> = ENDS.iter().map(|(end, ..)| *end).collect();
+    assert_eq!(listed, named, "each row holds the end of its number");
     for (at, (end, status, _)) in ENDS.iter().enumerate() {
         assert_eq!(end.status(), *status);
         let again = ENDS.iter().skip(at + 1).any(|(other, ..)| other == end);
