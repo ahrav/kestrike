@@ -16,10 +16,11 @@
 //! when a given other owner's record names one of the devices, before it
 //! restores anything.
 //!
-//! THE RELEASE'S RECORD: a successful release reports the SHA-256 of exactly
-//! the bytes it decoded under the owner lock, taken in the call that decoded
-//! them, and of no earlier and no later read of the record
-//! (`Binder::release_digested`).
+//! THE RELEASE'S RECORD: a successful release reports, to its caller inside
+//! the crate (`Binder::release_digested`), the SHA-256 of exactly the bytes
+//! it decoded under the owner lock, taken in the call that decoded them, and
+//! of no earlier and no later read of the record. `release`, `release_kept`
+//! and `kestrike-bind` report no digest.
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
@@ -127,11 +128,12 @@ pub struct DeviceState {
 
 /// The outcome of a release that removed its record.
 ///
-/// THE RELEASE'S RECORD: a release returns this outcome with the SHA-256 of
-/// the record it consumed (`Binder::release_digested`): the digest, as 64
-/// lowercase hexadecimal digits, of exactly the bytes the release decoded
-/// under the owner lock, taken in the call that decoded them, and of no
-/// earlier and no later read of the record.
+/// THE RELEASE'S RECORD: inside the crate, `Binder::release_digested` returns
+/// this outcome with the SHA-256 of the record the release consumed: the
+/// digest, as 64 lowercase hexadecimal digits, of exactly the bytes the
+/// release decoded under the owner lock, taken in the call that decoded
+/// them, and of no earlier and no later read of the record. `release_kept`
+/// returns the outcome without the digest, and `release` returns neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Released {
     /// Every recorded device is bound to its recorded driver with its

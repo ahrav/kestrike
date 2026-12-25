@@ -7478,20 +7478,26 @@ const EARLIER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000000";
 const EARLIER_RECORD_SHA256: &str =
     "55a598b99f3995ff88b86e0da04ac57858527cdd35d454042fbdb0f6e0e94a45";
 
-/// THE RELEASE'S RECORD: a release returns the SHA-256 of exactly the bytes it decoded under the owner lock.
-/// Another record stands under the record's name until the step that reads it under the lock, so a release
-/// that reported the digest of a read ahead of that step would return the other record's, and one that
-/// reported the digest of the decoded record written again would return that of other bytes than the file
-/// held.
+/// THE RELEASE'S RECORD: a release returns the SHA-256 of exactly the bytes it decoded under the owner lock,
+/// and of no earlier and no later read. Another record stands under the record's name until the step that
+/// reads it under the lock, and a copy of that other record is renamed over the name once the locked read has
+/// pinned its file. So a release that reported the digest of a read ahead of that step, or of a second read
+/// by the name behind the pin, would return the other record's, and one that reported the digest of the
+/// decoded record written again would return that of other bytes than the file held.
 #[test]
 fn a_release_returns_the_sha256_of_the_record_bytes_it_decoded_under_the_owner_lock() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     let path = mappings_path(&binder.state_dir);
-    fs::write(&path, EARLIER_RECORD.replace(EARLIER_BOOT, LATER_BOOT)).unwrap();
-    let at = path.clone();
+    let other = EARLIER_RECORD.replace(EARLIER_BOOT, LATER_BOOT);
+    let staged = fixture.root.join("staged-record");
+    fs::write(&path, &other).unwrap();
+    fs::write(&staged, &other).unwrap();
+    let (at, from) = (path.clone(), staged.clone());
     let ahead = super::replay_control::ahead_of("readRecord", move || {
         fs::write(&at, EARLIER_RECORD).unwrap();
+        let renamed = Box::new(move || fs::rename(&from, &at).unwrap());
+        super::held_directory::PINNED.set(Some(renamed));
     });
     let released = binder.release_digested(&[]).0;
     drop(ahead);
@@ -7505,13 +7511,17 @@ fn a_release_returns_the_sha256_of_the_record_bytes_it_decoded_under_the_owner_l
         )),
         "the release clears the record put in place ahead of its locked read and returns that record's digest"
     );
+    assert!(
+        !staged.exists(),
+        "the other record took the name behind the locked read's pin"
+    );
     assert!(!path.exists(), "the release removed its record");
 }
 
 /// The hardware release case holds two digests: the one of the read it selects its device from and the one
-/// its release returns. Where the record is replaced between such a read and the release's read under the
-/// owner lock, the two differ, and the release's is the digest a read of the replacement's bytes returns. The
-/// replacement is the bound record with its first line last: other bytes that decode to the same record.
+/// its release returns. Where other bytes replace the record between such a read and the release's read under
+/// the owner lock, the two differ, and the release's is the digest a read of the replacement's bytes returns.
+/// The replacement is the bound record with its first line last: other bytes that decode to the same record.
 #[test]
 fn a_record_replaced_behind_a_caller_s_read_gives_the_release_the_replacement_s_sha256() {
     let fixture = Fixture::new(4096);

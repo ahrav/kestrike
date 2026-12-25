@@ -33,16 +33,18 @@ const NOIOMMU_IOMMU: libc::c_ulong = 8;
 /// the descriptor closes, release completes. The run prints the approved
 /// kernel, configuration digest and patch, and the mode.
 ///
-/// The run prints two lines that the hardware lane records and the lane's
-/// judge reads, each with the SHA-256 of a record's bytes as 64 lowercase
-/// hexadecimal digits. `observe: mappings-selected <digest>` shows the
-/// record the case selected its device from: the digest of the bytes of the
-/// one read it takes the device's address from. `observe: mappings-released
-/// <digest>` shows the record the release that succeeded consumed: the
-/// digest that release returns (THE RELEASE'S RECORD). The refused release
-/// prints neither. The two digests are equal only where the release consumed
-/// the bytes the device was selected from, and the judge holds both to the
-/// digest the lane took of the mappings file ahead of the case.
+/// The run prints two lines, each with the SHA-256 of a record's bytes as 64
+/// lowercase hexadecimal digits. `observe: mappings-selected <digest>` shows
+/// the record the case selected its device from: the digest of the bytes of
+/// the one read it takes the device's address from. `observe:
+/// mappings-released <digest>` shows the record the release that succeeded
+/// consumed: the digest that release returns (THE RELEASE'S RECORD). The
+/// refused release prints neither. The two digests are equal only where the
+/// release consumed the bytes the device was selected from. A hardware lane
+/// run with an observer log records each line as an event of the case,
+/// beside the digest the lane took of the mappings file ahead of the case.
+/// The case itself compares no digest: to hold the two events to that digest
+/// is left to whoever judges the lane's record.
 #[test]
 #[ignore = "needs root, the approved kernel and a disposable device bound into KESTRIKE_RELEASE_STATE_DIR"]
 fn a_device_only_holder_refuses_release() {

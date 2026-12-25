@@ -15,9 +15,10 @@
 //! The file's `format` field names its format, and a reader refuses a file
 //! with no `format` line naming [`FORMAT`] before it reads any other key.
 //!
-//! Every read that returns a record decodes the record's bytes in one call that also takes their SHA-256
-//! (`Mappings::decoded`), so the digest a read returns is that of the bytes its record came from. THE
-//! RELEASE'S RECORD, which [`Released`](super::Released) states, rests on this pairing.
+//! Each read of [`Mappings`] that opens the record's file decodes the file's bytes in one call that also takes
+//! their SHA-256 (`Mappings::decoded`), so the digest such a read returns is that of the bytes its record came
+//! from. `Mappings::parsed` parses a text that its caller read and takes no digest. THE RELEASE'S RECORD,
+//! which [`Released`](super::Released) states, rests on this pairing.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -1523,10 +1524,11 @@ impl Mappings {
     }
 
     /// Decodes the bytes of one read of a record and returns, beside the record, their SHA-256 as 64 lowercase
-    /// hexadecimal digits. Every read that returns a record decodes here. The digest is taken in this call
-    /// from the bytes it decodes, every byte of them as the file held them, and no second read of the file
-    /// serves it, so a record and its digest always come from one read. THE RELEASE'S RECORD rests on this
-    /// pairing. A caller that wants no digest drops it.
+    /// hexadecimal digits. Each read of `Mappings` that opens the record's file decodes here; `parsed` parses
+    /// a text that its caller read and takes no digest. The digest is taken in this call from the bytes it
+    /// decodes, every byte of them as the file held them, and no second read of the file serves it, so a
+    /// record and its digest always come from one read. THE RELEASE'S RECORD rests on this pairing. A caller
+    /// that wants no digest drops it.
     fn decoded(bytes: Vec<u8>) -> Result<(Self, String), MappingsError> {
         let text = String::from_utf8(bytes)
             .map_err(|_| MappingsError::Io(io::ErrorKind::InvalidData.into()))?;
