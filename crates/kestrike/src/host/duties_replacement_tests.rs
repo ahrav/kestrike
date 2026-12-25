@@ -8,6 +8,7 @@ use crate::host::serve::record_tests::label_tests::generation_tests::{
     Locals, reconciler, successor, successor_inputs, successor_volume,
 };
 use crate::host::serve::record_tests::no_instance;
+use crate::storage::MetadataOutcome;
 use crate::storage::device::sim::{SimControl, SimDisk, media};
 use crate::storage::store::sim::{Recorder, Request};
 use crate::storage::volume_fixture::MEDIA;
@@ -15,6 +16,7 @@ use crate::storage::volume_fixture::MEDIA;
 type SingleStage<'w> = Stage<'w, SimDisk>;
 
 struct Enrolled {
+    kind: Kind,
     store: Shared,
     old: Media,
     held: Held,
@@ -23,25 +25,26 @@ struct Enrolled {
     label: Option<crate::failover::records::Label>,
 }
 
-fn enrolled(choices: &mut Choices, fills: &mut u64) -> Result<Enrolled, String> {
+fn enrolled(kind: Kind, choices: &mut Choices, fills: &mut u64) -> Result<Enrolled, String> {
     let blank = media(MEDIA);
     let left = tenure(
-        (single_store(), blank),
+        (single_store(kind.0), blank),
         &Held::new(),
         choices,
         fills,
         COVERING,
-        &Start::Single,
+        &Start::Single(kind),
         None,
     )
     .map_err(|failure| format!("the enrolling tenure: {failure}"))?;
-    if !labeled_instance(&left.record) {
+    if !labeled(&left.record, kind.0) {
         return Err(format!(
             "the enrolling tenure's record states {:?} under {:?}",
             left.record.reach, left.record.label
         ));
     }
     Ok(Enrolled {
+        kind,
         label: left.record.label,
         held: state_after(&Held::new(), &left.acked, left.acked.len()),
         covered: left.covers[..left.covers_acked].to_vec(),
@@ -304,12 +307,11 @@ fn superseded_tenure(
     use crate::failover::loss::Evidence;
     use crate::failover::zone_loop::evidence::InstanceState;
     let (store, old) = (base.store.clone(), base.old.clone());
-    let held_record = stored_record(&store);
     let _named = NamesAny;
     let staged = |staged: Result<SingleStage<'_>, _>| -> Result<Late, String> {
         let mut stage = match staged {
-            Ok(stage) if record_basis(&stage) => stage,
-            Ok(_) => return Err(OTHER_BASIS.to_owned()),
+            Ok(stage) if of_kind(&stage, base.kind) => stage,
+            Ok(_) => return Err(OTHER_KIND.to_owned()),
             Err((exit, outcome)) => {
                 return Err(format!(
                     "the old owner's bring-up ended {exit:?} with {outcome:?}"
@@ -400,10 +402,19 @@ fn superseded_tenure(
                     Phase::Serving if views >= plan.views => phase = Phase::Delayed(plan.delay),
                     Phase::Serving => {}
                     Phase::Delayed(0) => {
-                        let bound = held_record
-                            .binding
-                            .expect("a single-reach bump binds its tenure");
-                        let evidence = Evidence::instance(bound, InstanceState::Terminated);
+                        let held = stored_record(&store);
+                        let evidence = match (held.reach, held.binding) {
+                            (Reach::Instance, Some(bound)) => {
+                                Some(Evidence::instance(bound, InstanceState::Terminated))
+                            }
+                            (Reach::Attached, _) => Evidence::opened(
+                                MetadataOutcome::BlankDevice,
+                                held.label,
+                                crate::failover::retire::Target::of(&held),
+                            ),
+                            _ => None,
+                        };
+                        let evidence = evidence.expect("evidence of the old tenure's loss");
                         let started = reconciler(&store).supersede(shard(), evidence, plan.next);
                         if !format!("{started:?}").starts_with("Ok(Started(") {
                             failure.replace(Some(format!("the successor write ended {started:?}")));
@@ -694,15 +705,14 @@ fn plan_of(base: &Enrolled, draws: &mut Choices) -> Result<Plan, String> {
     })
 }
 
-fn replacement(seed: u64) -> Result<Replaced, String> {
+fn replacement(kind: Kind, seed: u64) -> Result<Replaced, String> {
     use crate::host::recover_reach_tests::local_for;
     use crate::sim::unwind::caught;
-    let _facts =
-        crate::storage::volume_fixture::OneBlock::hold(crate::storage::device::BlockWrite::Sealed);
+    let _facts = facts_of(kind.1);
     let mut choices = Choices::of(seed);
     let mut draws = Choices::of(seed ^ 0x5eed_c0de);
     let mut fills = 0;
-    let base = enrolled(&mut choices, &mut fills)?;
+    let base = enrolled(kind, &mut choices, &mut fills)?;
     let generation = stored_record(&base.store).generation.get();
     let plan = plan_of(&base, &mut draws)?;
     let (blank, local) = (media(MEDIA), Locals::default());
@@ -895,12 +905,14 @@ fn replacement(seed: u64) -> Result<Replaced, String> {
 }
 
 pub(crate) fn single_reach_replacements(
+    reach: Reach,
     seeds: std::ops::RangeInclusive<u64>,
 ) -> Result<Vec<String>, String> {
+    let (kind, named) = kind_of(reach);
     let mut lines = Vec::new();
     let mut totals = [0; 9];
     for seed in seeds.clone() {
-        let replaced = crate::host::serve::tests::inline(|| replacement(seed))
+        let replaced = crate::host::serve::tests::inline(|| replacement(kind, seed))
             .map_err(|failure| format!("seed {seed}: {failure}"))?;
         if !replaced.marks.is_empty() {
             return Err(format!("seed {seed}: marked {:#?}", replaced.marks));
@@ -908,7 +920,7 @@ pub(crate) fn single_reach_replacements(
         for (total, count) in totals.iter_mut().zip(replaced.counts) {
             *total += count;
         }
-        lines.push(replaced.line);
+        lines.push(replaced.line.replacen("seed ", &format!("{named}seed "), 1));
     }
     let [
         gap,
@@ -922,7 +934,7 @@ pub(crate) fn single_reach_replacements(
         fence,
     ] = totals;
     lines.push(format!(
-        "single-reach replacements: {} seeds; old owners answered {gap} GETs ahead of the read that showed the successor, \
+        "single-reach replacements: {named}{} seeds; old owners answered {gap} GETs ahead of the read that showed the successor, \
          acknowledged {fills} late fills and sent {writes} record writes; successors refused {refused} fills behind covers \
          of the old generation, in {early} seeds one acknowledged behind the successor write; old owners ended behind a \
          renewal read {renewal}, a view {view} and a refused page write {fence}; the old device was refused ahead of \
@@ -933,9 +945,9 @@ pub(crate) fn single_reach_replacements(
     Ok(lines)
 }
 
-#[test]
-fn a_replacement_on_instance_reach_deposes_the_old_owner_and_refuses_the_old_device() {
-    let lines = single_reach_replacements(1..=4).unwrap_or_else(|failure| panic!("{failure}"));
+fn four_seeds_pass(reach: Reach) {
+    let lines =
+        single_reach_replacements(reach, 1..=4).unwrap_or_else(|failure| panic!("{failure}"));
     let reached = [
         [
             "ended Deposed behind a view;",
@@ -968,11 +980,25 @@ fn a_replacement_on_instance_reach_deposes_the_old_owner_and_refuses_the_old_dev
     assert!(summary.contains("successors refused 10 fills"), "{summary}");
 }
 
-fn marks_under(plant: Planted, kind: &str) -> Vec<String> {
-    let run = || crate::host::serve::tests::inline(|| replacement(3));
+#[test]
+fn a_replacement_on_instance_reach_deposes_the_old_owner_and_refuses_the_old_device() {
+    four_seeds_pass(Reach::Instance);
+}
+
+#[test]
+fn a_replacement_on_attached_reach_deposes_the_old_owner_and_refuses_the_old_device() {
+    four_seeds_pass(Reach::Attached);
+}
+
+fn marks_under(plant: Planted, mark: &str) -> Vec<String> {
+    marks_on(INSTANCE, plant, mark)
+}
+
+fn marks_on(kind: Kind, plant: Planted, mark: &str) -> Vec<String> {
+    let run = || crate::host::serve::tests::inline(|| replacement(kind, 3));
     let replaced = planted(plant, run).unwrap_or_else(|failure| panic!("{failure}"));
     let other: Vec<&String> = (replaced.marks.iter())
-        .filter(|mark| !mark.starts_with(kind))
+        .filter(|found| !found.starts_with(mark))
         .collect();
     assert!(other.is_empty(), "{other:#?}");
     replaced.marks
@@ -1005,6 +1031,17 @@ fn control_coverage_pages_rolled_back_ahead_of_the_successor_admit_a_fill_the_ol
     let marks = marks_under(Planted::Pages, "COVERED");
     assert!(
         marks.iter().any(|mark| mark.starts_with("COVERED: object")),
+        "{marks:#?}"
+    );
+}
+
+#[test]
+fn control_an_old_owner_of_attached_reach_that_names_every_record_answers_a_get_behind_the_read_that_showed_its_successor()
+ {
+    let marks = marks_on(ATTACHED, Planted::Named, "OWNER");
+    let answered = "OWNER: the old owner answered the GET of object";
+    assert!(
+        marks.iter().any(|mark| mark.starts_with(answered)),
         "{marks:#?}"
     );
 }
