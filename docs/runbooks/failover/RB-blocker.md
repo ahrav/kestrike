@@ -643,9 +643,11 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   none, rereads the record, preempts the holder's key and confirms with Report #2. A handoff target, a successor
   whose takeover committed with an unknown reply, and a tenure that withdrew under another host's recorded holder
   take this arm. A Report #1 that lists no record of the own pair and counts `owner.registrant_max` registrants
-  refuses the arm before its bump (`Lineage::Full`, REGISTER-ROOM), consumes no `E` and pages
-  `hold-recorded-holder` ([RB-hold-device](RB-hold-device.md#a-full-registrant-table)). The hold remains only when a
-  step of the arm fails; that pages `hold-recorded-holder` when the
+  refuses the arm before its bump (`Lineage::Full`, REGISTER-ROOM) and consumes no `E`. That refusal hands the
+  host agent no final status, so `hold-recorded-holder` pages on it only where the owner binary, which does not
+  ship on this tree ([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its own
+  ([RB-hold-device](RB-hold-device.md#a-full-registrant-table)). The hold remains only when a
+  step of the arm fails; that pages `hold-recorded-holder`, on the same condition, when the
   Register, the preempt or Report #2 failed ([RB-hold-device](RB-hold-device.md#the-lineage-arm-refused)), and
   shows as this blocker when the arm was superseded or an observed Report #2 refused; a failed reread of the
   arm pages `hold-store` only where its entry reaches a report: a hold that ended `Exit::Held` leaves the host's

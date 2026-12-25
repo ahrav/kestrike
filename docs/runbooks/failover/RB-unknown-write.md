@@ -539,7 +539,9 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   request and no entry, to [RB-retirement](RB-retirement.md), whose step 1 opens on a captured `Exit::Retire` or
   parked status labelled `retire`, and `records`, `fresh` or `local` with `next` `stop` to its
   record-read section. A failed Register, preempt or Report #2 of the lineage arm, or its refusal at a full
-  table, pages `hold-recorded-holder`: open [RB-hold-device](RB-hold-device.md#the-lineage-arm-refused).
+  table, holds and hands the host agent no final status, so `hold-recorded-holder` pages on it only where the
+  owner binary, which does not ship on this tree ([RB-activation](RB-activation.md)), publishes the refused
+  attempt in a status of its own: on that page open [RB-hold-device](RB-hold-device.md#the-lineage-arm-refused).
 - **Retry or reconcile:** the supervisor reruns the host's incarnation; the operator does not.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the report entries that show the restart's outcome.
@@ -555,11 +557,11 @@ retirement request with `entries.registrants` `excess` after a failed takeover a
 [RB-retirement](RB-retirement.md#step-2-read-the-cause), and do not declare the volume lost on it.
 
 The failed takeover's own restart reads that table as its own Register beside the full table and completes. A
-fresh host designated over that tenure holds on `Lineage::Full` with no retirement request and pages
-`hold-recorded-holder`
+fresh host designated over that tenure holds on `Lineage::Full` with no retirement request
 ([RB-hold-device](RB-hold-device.md#step-f0-tell-a-table-at-the-bound-from-one-above-it)). The predecessor
 designated over that tenure while its own pair still holds refuses `unobserved` with no retirement request if its
-checks admit every row. That refusal hands the host agent no final status, so `hold-device` pages on it only where
+checks admit every row. Neither refusal hands the host agent a final status, so `hold-recorded-holder` pages on
+the first and `hold-device` on the second only where
 the owner binary, which does not ship on this tree ([RB-activation](RB-activation.md)), publishes the refused
 attempt in a status of its own ([RB-hold-device](RB-hold-device.md#a-full-registrant-table)).
 

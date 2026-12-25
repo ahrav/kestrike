@@ -340,7 +340,12 @@ still holds, that consumed `E` leaves the gate no release of the action, unless 
 reading of condition 6 before the arm's bump: after this procedure go to
 [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6. The same row fires when the arm refused before its bump at a full registrant table
 (`Lineage::Full`, REGISTER-ROOM in `failover/restart.rs`): that refusal consumed no `E` and recurs on every rerun
-while the table stays full; go to [A full registrant table](#a-full-registrant-table). A plain restart refused on
+while the table stays full; go to [A full registrant table](#a-full-registrant-table). Each of these refusals
+holds, ends its incarnation `Exit::Held` and hands the host agent no final status: it is none of the ends for
+which the host code builds a held incarnation's final status
+([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error) names them). So the row fires only where the owner
+binary, which does not ship on this tree ([RB-activation](RB-activation.md)), publishes the refused attempt in a
+status of its own. A plain restart refused on
 a recorded holder (kind `restart`) fires no row: it shows as the blocker `RecordedHolderHold` on the shard's row
 in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
 
@@ -382,8 +387,10 @@ A device's registrant table holds at most `owner.registrant_max` registrations (
 `owner.registrant_max`; `failover/bounds.rs`). The restart's lineage arm checks room before its bump: a Report #1
 that lists no record of the own pair and counts `N_reg` registrants refuses the arm with `Lineage::Full`
 (REGISTER-ROOM in `failover/restart.rs`), with no bump, no Register, no preempt and no session. It reads kind
-`lineage`, check `recorded-holder`, next `hold`, so it pages `hold-recorded-holder` and the planner reads the
-blocker `DeviceFailureHold`. The check reads the Report #1 sample and reserves no slot. Nothing in the host ends
+`lineage`, check `recorded-holder`, next `hold`. That refusal hands the host agent no final status, so it pages
+`hold-recorded-holder`, and the planner reads the blocker `DeviceFailureHold`, only where the owner binary, which
+does not ship on this tree ([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its
+own. The check reads the Report #1 sample and reserves no slot. Nothing in the host ends
 that hold by itself, since the pair drop and the reclaim need a serving owner past its fencing boundary: it ends
 when the standby takes over. The one removal of a registration under an ended key the code has is the owner's, as
 the sole holder of the reservation on a Report that counts at most `N_reg` (`EndedPreempt::resolve` in

@@ -583,7 +583,9 @@
   outcome may commit after its attempt held (DEVICE-FAILURE-HOLD in `failover/restart.rs`), so the target's first
   completed lineage recovery stands at `E + 3` or above and the record passed `E + 2` with no reading of
   condition 6 to make. While the hold lasts it is the procedure of its own signal. A Register, a preempt or a
-  Report #2 of the arm that did not complete pages `hold-recorded-holder`
+  Report #2 of the arm that did not complete hands the host agent no final status, so `hold-recorded-holder`
+  pages on it only where the owner binary, which does not ship on this tree ([RB-activation](RB-activation.md)),
+  publishes the refused attempt in a status of its own
   ([RB-hold-device](RB-hold-device.md#the-lineage-arm-refused)). A bump of unknown outcome pages
   `unknown-recovery-write` under check `bump` ([RB-unknown-write](RB-unknown-write.md)). A Report #2 that refused
   on what it shows fires no row and reads as the blocker `RecordedHolderHold`
