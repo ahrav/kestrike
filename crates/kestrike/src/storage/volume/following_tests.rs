@@ -15,7 +15,7 @@ use super::super::device::{
 use super::super::owner::Storage;
 use super::super::record::RecordConfig;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{arena_sized, device_byte, facts_for};
+use super::super::volume_fixture::{arena_sized, close_and_release, device_byte, facts_for};
 use super::placement_tests::default_prefix_layout;
 use super::volume_tests::{
     CAPACITY, CHUNK, DEPTH, Record, SESSION, TICK, TestVolume, UnwindingClock, attach_over, place,
@@ -1006,49 +1006,141 @@ fn a_burst_of_gets_beside_three_following_reads_takes_the_free_read_command_and_
     assert_eq!(scene.sent(), 3);
 }
 
-/// A closing volume keeps the outstanding following read's buffer until the command ends or the device proves a stop, then returns it to the pool. The read events stay empty and `following_failed` stays zero.
+fn one_out<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+) -> (Scene<'s, 'a>, Stream) {
+    let mut scene = Scene::new(storage, arena, Row::NetworkHdd, MEMORY, FOLLOWING);
+    let stream = Stream::placed(&scene);
+    scene.get(&stream.small);
+    scene.run_to(4_000);
+    assert_eq!(
+        (
+            scene.sent(),
+            scene.control.outstanding(),
+            scene.finished.len()
+        ),
+        (1, 1, 1),
+        "premise: one following read is the command outstanding"
+    );
+    (scene, stream)
+}
+
 #[test]
-fn a_close_waits_for_the_outstanding_following_reads_and_returns_their_buffers() {
-    for mode in [QuiesceMode::AllReturned, QuiesceMode::Reset] {
+fn a_close_waits_for_the_following_reads_alone_and_asks_no_driver_stop() {
+    for out in [1, 3] {
         let storage = storage(4, 4);
         let arena = arena_sized(BUFFERS, FOLLOWING, 4);
-        let (mut scene, _stream) = three_out(&storage, &arena);
-        assert_eq!(
-            scene.volume.read_free, 1,
-            "premise: each holds a read command"
-        );
-        let proof = if mode == QuiesceMode::AllReturned {
-            assert_eq!(
-                scene.volume.close(),
-                QuiesceProgress::Draining { outstanding: 3 }
-            );
-            assert_eq!(free_read_buffers(&arena), (BUFFERS - 3, 0));
-            scene.control.advance_to(30_550);
-            scene.control.tick(64);
-            Quiesced::AllReturned
-        } else {
-            scene.control.set_quiesce(mode);
-            Quiesced::DeviceStopped
+        let (scene, _stream) = match out {
+            1 => one_out(&storage, &arena),
+            _ => three_out(&storage, &arena),
+        };
+        assert_eq!(scene.volume.read_free, 4 - out, "premise: {out} out");
+        scene.control.set_quiesce(QuiesceMode::Reset);
+        let Scene {
+            volume,
+            control,
+            mut events,
+            mut now,
+            ..
+        } = scene;
+        let (volume, progress) = match volume.release() {
+            Ok(proof) => panic!("{out} out: released {proof:?}"),
+            Err(kept) => *kept,
         };
         assert_eq!(
-            scene.volume.close(),
-            QuiesceProgress::Quiesced(proof),
-            "{mode:?}"
+            progress,
+            QuiesceProgress::Draining { outstanding: out },
+            "a release beside {out} following reads asks no stop of the driver"
         );
-        scene.volume.poll_storage(30_550, &mut scene.events);
-        assert!(scene.events.is_empty(), "{mode:?}: {:?}", scene.events);
-        let report = scene.volume.report();
+        assert_eq!(free_read_buffers(&arena), (BUFFERS - out, 0));
+        let (proof, _disk) = close_and_release(
+            volume,
+            |polls| polls < 8,
+            |volume| {
+                if let Some(due) = control.next_due() {
+                    now = due;
+                    control.advance_to(due);
+                    control.tick(64);
+                }
+                volume.poll_storage(now, &mut events);
+            },
+        );
+        assert_eq!(proof, Quiesced::AllReturned, "{out} out");
+        assert!(events.is_empty(), "{out} out: {events:?}");
+        assert_eq!(free_read_buffers(&arena), (BUFFERS, 0), "{out} out");
+    }
+}
+
+#[test]
+fn a_following_read_that_never_returns_meets_the_driver_s_stop_a_second_behind_the_first_close() {
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let (mut scene, _stream) = one_out(&storage, &arena);
+    let held = scene.control.held();
+    scene.control.hold(held[0].token);
+    scene.control.set_quiesce(QuiesceMode::Reset);
+    let waiting = QuiesceProgress::Draining { outstanding: 1 };
+    assert_eq!(
+        scene.volume.close(),
+        waiting,
+        "the first close, at tick 4,000"
+    );
+    for now in [500_000, 1_003_999] {
+        scene.volume.poll_storage(now, &mut scene.events);
+        assert_eq!(scene.volume.close(), waiting, "at tick {now}");
+    }
+    scene.volume.poll_storage(1_004_000, &mut scene.events);
+    assert_eq!(
+        scene.volume.close(),
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+        "1,000,000 ticks behind the first close"
+    );
+    scene.volume.poll_storage(1_004_000, &mut scene.events);
+    assert!(scene.events.is_empty(), "{:?}", scene.events);
+    assert_eq!(
+        (
+            scene.volume.report().following_failed,
+            scene.volume.read_free
+        ),
+        (0, 4)
+    );
+    assert_eq!(scene.volume.release().ok(), Some(Quiesced::DeviceStopped));
+    assert_eq!(free_read_buffers(&arena), (BUFFERS, 0));
+}
+
+#[test]
+fn a_close_beside_a_client_s_read_or_a_write_asks_the_driver_s_stop_at_once() {
+    for write in [false, true] {
+        let storage = storage(4, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+        let (mut scene, stream) = one_out(&storage, &arena);
+        let reservation = write.then(|| {
+            let (reservation, set) = write_set(&storage, &mut scene.volume, 1);
+            let buffer = arena
+                .acquire(PoolKind::ReceiveWrite)
+                .expect("a free buffer");
+            let written = scene.volume.write_at(set, buffer, 0);
+            assert_eq!(written.map_err(|(_, refusal)| refusal), Ok(()));
+            reservation
+        });
+        if !write {
+            scene.get(&stream.large);
+        }
+        assert_eq!(scene.control.outstanding(), 2, "premise, write: {write}");
+        scene.control.set_quiesce(QuiesceMode::Reset);
         assert_eq!(
-            (
-                report.following_sent,
-                report.following_failed,
-                scene.volume.read_free
-            ),
-            (3, 0, 4),
-            "{mode:?}"
+            scene.volume.close(),
+            QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+            "write: {write}"
         );
-        assert_eq!(scene.volume.release().ok(), Some(proof), "{mode:?}");
-        assert_eq!(free_read_buffers(&arena), (BUFFERS, 0), "{mode:?}");
+        scene.volume.poll_storage(4_000, &mut scene.events);
+        assert_eq!(
+            scene.volume.release().ok(),
+            Some(Quiesced::DeviceStopped),
+            "write: {write}"
+        );
+        drop(reservation);
     }
 }
 

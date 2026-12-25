@@ -1685,6 +1685,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Terminals it takes, including every outstanding command's after a proven stop, apply at the next [`poll_storage`](Self::poll_storage) whose output has two spare slots, which ends each affected operation once.
     /// A proven stop ends device access to host memory only: writes outstanding at the stop have unknown outcomes, and their sets fail when a tick applies their `Quiesced` terminals.
     /// A driver call of the quiesce that unwinds loses the volume, as one in a tick does.
+    /// `close` waits up to `CLOSE_WAIT` ticks for outstanding following reads to finish before asking the driver to stop.
     pub fn close(&mut self) -> QuiesceProgress {
         self.lost =
             self.lost || self.armed.get() || Self::with_arm(&*self, |volume| volume.table.lost());
@@ -1699,6 +1700,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.wake_waiting();
         }
         self.fail_open_runs();
+        if self.closing_behind_following() {
+            let (stale, outstanding) = Self::with_arm(&mut *self, |volume| {
+                volume.table.close();
+                let picked = volume.table.poll(&mut volume.scratch);
+                let table = volume.table.report();
+                (picked.stale, table.pending + table.abandoned)
+            });
+            self.report.stale += stale as u64;
+            if !self.observe_recorded_loss() && outstanding > 0 {
+                return QuiesceProgress::Draining { outstanding };
+            }
+        }
         let progress = Self::with_arm(&mut *self, |volume| {
             volume.table.quiesce(&mut volume.scratch)
         });

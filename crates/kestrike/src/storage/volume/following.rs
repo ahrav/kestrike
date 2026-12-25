@@ -17,6 +17,9 @@ pub(super) const SHORTEST: u32 = 196_608;
 
 pub(super) const MOST: u32 = 3;
 
+/// `close` waits up to one second for outstanding following reads to finish before asking the driver to stop.
+pub(super) const CLOSE_WAIT: u64 = 1_000_000;
+
 #[derive(Debug)]
 pub(super) struct Following {
     /// `len` ranges from [`SHORTEST`] to [`LONGEST`] bytes.
@@ -25,6 +28,7 @@ pub(super) struct Following {
     ended: Option<u64>,
     /// The count of outstanding following reads, at most [`MOST`].
     out: u32,
+    closing: Option<u64>,
 }
 
 impl Following {
@@ -34,6 +38,7 @@ impl Following {
             len,
             ended: None,
             out: 0,
+            closing: None,
         })
     }
 
@@ -46,6 +51,23 @@ impl Following {
 }
 
 impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
+    pub(super) fn closing_behind_following(&mut self) -> bool {
+        let now = self.recovery.now();
+        let Some(following) = self.following.as_mut() else {
+            return false;
+        };
+        if self.lost || following.out == 0 {
+            return false;
+        }
+        let table = self.table.report();
+        let held = table.pending + table.abandoned + self.scratch.len() as u32;
+        if held != following.out {
+            return false;
+        }
+        let since = *following.closing.get_or_insert(now);
+        now.saturating_sub(since) < CLOSE_WAIT
+    }
+
     /// `follow` consumes the send armed by a whole short read's terminal. If FOLLOW-SPARES holds and `quota` is positive, `follow` attempts one following read at the earlier of the short read's first unit and the last start unit that fits the following read in the payload area. It returns the number of commands submitted (0 or 1).
     #[inline]
     pub(super) fn follow(&mut self, quota: u32) -> u32 {
