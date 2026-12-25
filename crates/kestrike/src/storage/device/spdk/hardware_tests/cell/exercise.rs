@@ -55,32 +55,53 @@ successor.
 check publishes its report cell-check.<ordinal> ahead of RESULT: the run, the cycle, the judged ordinal, the
 arm that judged it (event or control), the RESULT object and the count of filled keys that missed behind a
 start with no clean stop on record; a check whose report cannot be published exits 1 and prints no RESULT.
-Under the event replace, a start in the test build makes the cycle's one generation change where the identity
-record is of this run, cycle and size and names another serial than the device's. It makes the change ahead of
-its bind, under the lifecycle lock and the owner lock. It exits 2, adding no entry and changing no record's
-bytes, unless each of these holds: no cell-generation record stands, and no entry at the staging name of the
-identity record or of this start's cell-generation record; the probe reads no mappings record and no custody
-mark of this boot; the last start's open record reads warm or cold and its end record reads status 0; the
-device's kind states its volume ahead of the bind, as nvme and hdd do; the state directory holds the store
-directory; and the store's shard record states single reach, this host as owner, a committed label, another
-active volume than the device's and the generation and attempts of that open record's session. start then plays
-one report of the loss to the store's successor step, an opened BlankDevice report over the shard record's own
-tenure and label. No reader of the former device made that report. The step writes the shard record at the next
-generation, the device's volume record and its attach event, and start writes none of the three. A step that
-retains the tenure is exit 2. A step that ends in an error is exit 1, and its writes may stand. Behind the step
-start publishes cell-generation.<ordinal> under its own ordinal: the run, the cycle, each device's serial with
-the generation, owner and attempts the shard record named for it, report harness and observed false. It then
-replaces the identity record with the device's and goes on as every start does; a failure of either write is
-exit 1. Where a start ends between the step and the identity record's replacement, each later start on the new
-device exits 2 and the store refuses the former device's owner. A state directory takes one change. Under
-another event and in the measure binary, start refuses such a device as a state directory of another identity.
-A build of the start form refuses the change itself with exit 2.
+Under the event replace, a start in the test build changes the generation once for a state directory, where
+the identity record is of this run, cycle and size and names another serial than the device's. The device's
+node name decides nothing. Ahead of its bind, under the lifecycle lock and the owner lock, start exits 2,
+adding no entry and changing no record's bytes, unless each of these holds: no cell-generation record stands,
+and no entry at the staging name of the identity record or of this start's cell-generation record; the probe
+reads no mappings record and no custody mark of this boot; the last start's open record reads warm or cold
+and its end record reads status 0; the device's kind states its volume ahead of the bind, as nvme and hdd
+do; the state directory holds the store directory; and the store's shard record states single reach, this
+host as owner, a committed label, another active volume than the successor's and the generation and attempts
+of that open record's session.
+A kind with a stated serial, nvme and hdd of a directly attached disk, observes the loss. Each of its starts
+under replace requires KESTRIKE_CELL_SUCCESSOR_VOLUME, the cache's name a new disk takes, and exits 2 without
+it; KESTRIKE_CELL_VOLUME stays the cache's name, which the shard record must name active. start replaces the
+identity record with the device's and runs a
+first owner on the device under the cache's name, as a start with its own ordinal and OPEN line. That
+owner's open of a disk with no label of the cache reads refused BlankDevice, a disk of other bytes included,
+and of a disk that another record labelled refused OtherDevice. Behind that start, start takes both locks
+again and exits 2 with the generation unchanged unless that start is the last, its open record reads refused
+with one of the two codes, its end record reads status 1, no mappings record and no custody mark of this boot
+stands, and the shard record names the tenure of that open record under a committed label. It hands the
+store's successor step the report of that open. The step writes the shard record at the next generation, the
+successor's volume record and its attach event, and start writes none of the three. A step that retains the
+tenure is exit 2. A step that ends in an error is exit 1, and its writes may stand. start then publishes
+cell-generation.<ordinal> under the next ordinal: the run, the cycle, each device's serial with the
+generation, owner and attempts the shard record named for it, report open, observed true and the open's
+ordinal, code and elapsed_us, the microseconds from the first owner's start record to start's reading behind
+its end, null where a reading is missing. A failed publication is exit 1. start then runs a second start
+under the successor's cache name, and its exit is that start's. Behind a first owner that ends otherwise the
+identity record names the new device, and a later start on it is an ordinary start. Behind a refused
+OtherDevice the generation changes and the second owner's open reads OtherDevice as well.
+An st1 volume's serial is its volume ID, so no owner opens the new volume under the former's. There start
+plays the report: an opened BlankDevice report over the shard record's own tenure and label, which no reader
+of the former device made. Behind the step it publishes
+cell-generation.<ordinal> under its own ordinal with report harness, observed false and open null, and then
+replaces the identity record with the device's; a failure of either write is exit 1. Where that start ends
+between the step and the identity record's replacement, each later start on the new device exits 2 and the
+store refuses the former device's owner.
+Under another event and in the measure binary, start refuses a device of another serial as a state directory
+of another identity. A build of the start form refuses the change itself with exit 2.
 A check of a replace reads cell-generation.<ordinal> of the judged start and the open record of the start before
 it, ahead of its connect, and exits 2 where either stands and is refused. In the event arm it reads check:4
-where rules 1 to 4 hold and that record is absent, its former generation is not that open record's generation
-or its successor generation is not the judged open's. It reads check:4 as well where a key's first read answers
-a hit and the ledger holds no fill of that key under the judged open's session: the new disk did not start
-empty. The control arm reads both records and judges neither reading.
+where rules 1 to 4 hold and the generation record is absent, its former generation and attempts are not that
+open record's generation and session, or its successor generation is not the judged open's. Under report open
+that open record must be the one the generation record names, refused with the recorded code; under report
+harness it must read warm or cold. It reads check:4 as well where a key's first read answers a hit and the
+ledger holds no fill of that key under the judged open's session: the new disk did not start empty. The
+control arm reads both records and judges neither reading.
 A check of a return judges the last start as the return of an owner behind a later one. The event is the
 caller's statement that a later owner took the volume, and rule 5 rests on that statement: it passes a refused
 open that answers no key with a hit and whose reason code is its owner's code of such a start, and it fails

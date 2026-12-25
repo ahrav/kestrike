@@ -41,8 +41,14 @@ const REACHES: [Reached; 2] = [
     },
 ];
 
+fn handed_back(setup: &Setup) {
+    let path = setup.lock.directory().anchored().join("mappings");
+    std::fs::remove_file(path).unwrap();
+}
+
 fn mapped(setup: &mut Setup, reached: &Reached, (serial, volume): (&str, &str)) {
-    let mut mappings = setup.lock.mappings().unwrap();
+    let mut mappings = (setup.lock.mappings())
+        .unwrap_or_else(|_| crate::bind::mappings_tests::sample(None));
     let recorded = mappings.nvme.take().unwrap();
     mappings.nvme = Some(crate::bind::NvmeBinding {
         kind: reached.kind,
@@ -62,14 +68,10 @@ struct Served {
     first_reads: Vec<Outcome>,
 }
 
-fn served(setup: &mut Setup, reach: Reach) -> Served {
-    let scratch = Scratch::new();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape().bytes);
-    zero(&mut rig, scratch.path(), &shape()).unwrap();
+fn reaching<'a>(setup: &'a mut Setup, reach: Reach) -> SingleReach<'a> {
     let pair = crate::storage::gate_fixture::own();
     let lock = &mut setup.lock;
-    rig.reach = Some(SingleReach {
+    SingleReach {
         draw: Box::new(move || crate::soak::tenancy(lock, pair)),
         pair,
         reach,
@@ -77,7 +79,47 @@ fn served(setup: &mut Setup, reach: Reach) -> Served {
         failed: None,
         closed: 0,
         turn: None,
-    });
+    }
+}
+
+enum Medium {
+    Blank,
+    Filled(u8),
+    Of(Media),
+}
+
+fn unopened(setup: &mut Setup, reach: Reach, medium: Medium) -> OpenRecord {
+    let (record, opened) = unopened_or(setup, reach, medium);
+    assert!(!opened, "{record:?}");
+    record
+}
+
+fn unopened_or(setup: &mut Setup, reach: Reach, medium: Medium) -> (OpenRecord, bool) {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    zero(&mut rig, scratch.path(), &shape()).unwrap();
+    match medium {
+        Medium::Blank => {}
+        Medium::Filled(byte) => rig.media.borrow_mut().fill(byte),
+        Medium::Of(media) => rig.media = media,
+    }
+    rig.reach = Some(reaching(setup, reach));
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || Ok(()));
+    let opened = tenure.is_some();
+    if let Some(tenure) = tenure {
+        clean_stop(&mut rig, tenure).unwrap();
+    }
+    (record, opened)
+}
+
+fn served(setup: &mut Setup, reach: Reach) -> Served {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    zero(&mut rig, scratch.path(), &shape()).unwrap();
+    rig.reach = Some(reaching(setup, reach));
     let storages = Storages::default();
     let (open, mut tenure) = opened(&mut rig, scratch.path(), &storages);
     let enrolled = rig.records().and_then(|records| records.enrolled());
@@ -118,19 +160,34 @@ fn stored(setup: &Setup) -> Vec<(String, Vec<u8>)> {
     entries
 }
 
-fn acted(setup: &Setup, base: &Base, serial: &str, volume: &str) -> Option<(i32, String)> {
+type Lock = crate::bind::OwnerLock;
+
+const STORE: Store<'static, Lock> = Store {
+    held: &super::super::binding::shard_held,
+    superseded: &super::super::binding::superseded,
+};
+
+fn admitted_to(
+    setup: &Setup,
+    base: &Base,
+    serial: &str,
+    volumes: (&str, Option<&str>),
+) -> Option<(i32, String)> {
     let cut = Cell::new(None);
     let b = device(base, serial);
     let given = (base, Event::Replace);
-    let step = &super::super::binding::superseded;
-    let volume = Some(volume.to_owned());
-    let answered = succeeded_by(Ok(b.clone()), given, volume, &setup.lock, &cut, step);
+    let volumes = (Some(volumes.0.to_owned()), volumes.1.map(str::to_owned));
+    let answered = succeeded_by(Ok(b.clone()), given, volumes, &setup.lock, &cut, &STORE);
     let cut = cut.take();
     match &cut {
         None => assert_eq!(answered, Ok(b)),
         Some((_, why)) => assert_eq!(answered, Err(why.clone())),
     }
     cut
+}
+
+fn acted(setup: &Setup, base: &Base, serial: &str, volume: &str) -> Option<(i32, String)> {
+    admitted_to(setup, base, serial, (volume, None))
 }
 
 fn refused_with(setup: &Setup, base: &Base, (serial, volume): (&str, &str)) -> String {
@@ -214,7 +271,8 @@ fn a_report_of_another_tenure_is_retained_and_the_store_stays_as_it_stood() {
     let a = served(&mut setup, reached.reach);
     let (standing, held) = (stored(&setup), shard(&setup));
     assert_eq!(a.open.session, Some(session(held.generation.get(), held.attempts)));
-    let earlier = |held: &Held| Ok((held.generation, held.attempts - 1));
+    let blank = || "BlankDevice".to_owned();
+    let earlier = |held: &Held| Ok((held.generation, held.attempts - 1, blank()));
     let retained = super::super::binding::superseded(&setup.lock, reached.b.1, &earlier);
     let Err(Unsuperseded::Refused(why)) = retained else {
         panic!("{retained:?}");
@@ -253,11 +311,11 @@ fn the_store_refuses_an_uncommitted_label_a_shared_reach_and_a_second_run() {
     mapped(&mut cut, reached, reached.a);
     let a = served(&mut cut, reached.reach);
     let base = cycle_of(&cut, reached.a.0, &a.open);
-    let own = |held: &Held| Ok((held.generation, held.attempts));
+    let own = |held: &Held| Ok((held.generation, held.attempts, "BlankDevice".to_owned()));
     let stepped = super::super::binding::superseded(&cut.lock, reached.b.1, &own);
     assert!(stepped.is_ok(), "{stepped:?}");
     let why = refused_with(&cut, &base, reached.b);
-    assert_eq!(why, "the store's shard record names the given device's volume active");
+    assert_eq!(why, "the store's shard record names the successor's volume active");
 }
 
 #[test]
@@ -303,5 +361,146 @@ fn the_former_device_behind_the_change_is_refused_by_the_stores_record_and_takes
         assert_eq!(handed.get(), 0, "{reach:?}: no driver is handed out over the former medium");
         assert!(*a.media.borrow() == written, "{reach:?}: the former medium keeps its bytes");
     }
+}
+
+fn admitted_on(setup: &mut Setup, reached: &Reached) -> (Base, Served, Admitted) {
+    mapped(setup, reached, reached.a);
+    let a = served(setup, reached.reach);
+    let base = cycle_of(setup, reached.a.0, &a.open);
+    handed_back(setup);
+    let volumes = (reached.a.1, Some(reached.b.1));
+    assert_eq!(admitted_to(setup, &base, reached.b.0, volumes), None);
+    let admitted = admitted_now().expect("the successor is admitted");
+    let named = state::read(&setup.state, IDENTITY).unwrap();
+    assert_eq!(named, Some(identity(&base, reached.b.0, NODE)));
+    (base, a, admitted)
+}
+
+fn first_open(setup: &mut Setup, reached: &Reached, base: &Base, medium: Medium) -> OpenRecord {
+    mapped(setup, reached, (reached.b.0, reached.a.1));
+    let open = unopened(setup, reached.reach, medium);
+    started(&setup.state, base, 2, &open, Some(Ended::Failed));
+    handed_back(setup);
+    open
+}
+
+#[test]
+fn a_blank_successor_under_the_former_s_cache_name_reads_blank_device_and_the_store_s_step_follows()
+{
+    let _gated = crate::storage::gated();
+    let reached = &REACHES[0];
+    let _assumed = crate::storage::device::assume_supplies(reached.kind);
+    let mut setup = Setup::new();
+    let (base, a, admitted) = admitted_on(&mut setup, reached);
+    let expected = Admitted {
+        former: reached.a.0.to_owned(),
+        volume: reached.b.1.to_owned(),
+        ordinal: 2,
+    };
+    assert_eq!(admitted, expected);
+    let held = shard(&setup);
+    assert_eq!((held.generation.get(), held.attempts), (1, 1), "the admission steps nothing");
+
+    let open = first_open(&mut setup, reached, &base, Medium::Blank);
+    let refused = (Opened::Refused, "BlankDevice", Some(1), Some(session(1, 2)));
+    let read = (open.open, open.reason_code.as_str(), open.generation, open.session);
+    assert_eq!(read, refused);
+    let held = shard(&setup);
+    assert_eq!((held.generation.get(), held.attempts), (1, 2));
+    assert_eq!(held.active.as_str(), reached.a.1);
+
+    let now = Some(7_000_001);
+    assert_eq!(observed_by(&base, &setup.lock, &admitted, (BOOT, now), &STORE), Ok(()));
+    let next = shard(&setup);
+    assert_eq!((next.generation.get(), next.attempts, next.label), (2, 0, None));
+    assert_eq!(next.active.as_str(), reached.b.1);
+    let written = volume(&setup, reached.b.1).unwrap();
+    assert_eq!((written.state, written.events.len()), (VolumeState::Fresh, 1));
+    let change = changed(&setup.state, 3, &base).unwrap().unwrap();
+    let side = |serial: &str, generation, attempts| Side {
+        serial: serial.to_owned(),
+        generation,
+        owner: held.owner.get(),
+        attempts,
+    };
+    assert_eq!(change.former, side(reached.a.0, 1, 2));
+    assert_eq!(change.successor, side(reached.b.0, 2, 0));
+    let report = Report::Open {
+        ordinal: 2,
+        code: "BlankDevice".to_owned(),
+        elapsed_us: Some(7_000_000),
+    };
+    assert_eq!(change.report, report);
+
+    mapped(&mut setup, reached, reached.b);
+    let b = served(&mut setup, reached.reach);
+    assert_eq!((b.open.open, b.open.generation), (Opened::Cold, Some(2)));
+    assert_eq!(b.open.session, Some(session(2, 1)));
+    assert!(b.first_reads.iter().all(|&read| read == Outcome::Miss));
+    let (a_label, b_label) = (a.label.unwrap(), b.label.unwrap());
+    assert_eq!(b_label.state, LabelState::Committed);
+    assert_ne!(b_label.id, a_label.id, "the successor draws its own label");
+    started(&setup.state, &base, 3, &b.open, None);
+    let event = exercise(&base, Event::Replace, Arm::Event);
+    let judged = opening(Opened::Cold, 2, 1);
+    assert_eq!(recorded(&event, 3, &judged), Ok(Some(true)));
+}
+
+#[test]
+fn a_successor_another_record_labelled_reads_other_device_ahead_of_the_step_and_behind_it() {
+    let _gated = crate::storage::gated();
+    let reached = &REACHES[0];
+    let _assumed = crate::storage::device::assume_supplies(reached.kind);
+    let mut other = Setup::new();
+    mapped(&mut other, reached, ("AWS0C0C0C0C0C0C0C0C0", "vol-0c0c0c0c0c0c0c0c0"));
+    let foreign = served(&mut other, reached.reach);
+    let mut setup = Setup::new();
+    let (base, _, admitted) = admitted_on(&mut setup, reached);
+    let labelled = || Medium::Of(Rc::clone(&foreign.media));
+    let open = first_open(&mut setup, reached, &base, labelled());
+    let read = (open.open, open.reason_code.as_str(), open.generation);
+    assert_eq!(read, (Opened::Refused, "OtherDevice", Some(1)));
+    let ended = observed_by(&base, &setup.lock, &admitted, (BOOT, Some(9)), &STORE);
+    assert_eq!(ended, Ok(()));
+    let change = changed(&setup.state, 3, &base).unwrap().unwrap();
+    let report = Report::Open {
+        ordinal: 2,
+        code: "OtherDevice".to_owned(),
+        elapsed_us: Some(8),
+    };
+    assert_eq!(change.report, report);
+    mapped(&mut setup, reached, reached.b);
+    let second = unopened(&mut setup, reached.reach, labelled());
+    let read = (second.open, second.reason_code.as_str(), second.generation);
+    assert_eq!(read, (Opened::Refused, "OtherDevice", Some(2)));
+}
+
+#[test]
+fn a_successor_of_other_bytes_and_no_label_reads_blank_device_and_a_moved_store_refuses() {
+    let _gated = crate::storage::gated();
+    let reached = &REACHES[0];
+    let _assumed = crate::storage::device::assume_supplies(reached.kind);
+    let mut unlabelled = Setup::new();
+    let (base, _, admitted) = admitted_on(&mut unlabelled, reached);
+    let open = first_open(&mut unlabelled, reached, &base, Medium::Filled(0x5a));
+    assert_eq!((open.open, open.reason_code.as_str()), (Opened::Refused, "BlankDevice"));
+    let ended = observed_by(&base, &unlabelled.lock, &admitted, (BOOT, Some(9)), &STORE);
+    assert_eq!(ended, Ok(()), "the store's label decision reads no label as a blank device");
+    assert_eq!(shard(&unlabelled).generation.get(), 2);
+
+    let mut moved = Setup::new();
+    let (base, _, admitted) = admitted_on(&mut moved, reached);
+    let open = first_open(&mut moved, reached, &base, Medium::Blank);
+    assert_eq!(open.reason_code, "BlankDevice");
+    mapped(&mut moved, reached, reached.a);
+    drop(crate::soak::tenancy(&mut moved.lock, crate::storage::gate_fixture::own()));
+    handed_back(&moved);
+    let (standing, held) = (stored(&moved), shard(&moved));
+    assert_eq!((held.generation.get(), held.attempts), (1, 3));
+    let ended = observed_by(&base, &moved.lock, &admitted, (BOOT, Some(9)), &STORE);
+    let named = "the store's shard record names another tenure than the last start's open record";
+    assert_eq!(ended, Err(Unsuperseded::Refused(named.to_owned())));
+    assert_eq!(stored(&moved), standing);
+    assert_eq!(shard(&moved), held);
 }
 }

@@ -135,6 +135,14 @@ fn failed(why: &str) -> i32 {
     1
 }
 
+#[cfg(test)]
+pub(crate) fn exited(exit: i32, why: &str) -> i32 {
+    match exit {
+        1 => failed(why),
+        _ => usage(why),
+    }
+}
+
 /// `told` lets its caller continue after a write or flush error of the error stream. Each diagnostic between an
 /// unproven driver stop and the owner's hold goes through `told`, so the owner reaches the hold.
 pub(crate) fn told(line: std::fmt::Arguments<'_>) {
@@ -2378,11 +2386,7 @@ pub(crate) fn launched(
     });
     #[cfg(test)]
     if let Some((exit, reason)) = replaced.take() {
-        return if exit == 1 {
-            failed(&reason)
-        } else {
-            usage(&reason)
-        };
+        return exited(exit, &reason);
     }
     let (device, lock, ordinal) = match admission {
         Ok(admitted) => admitted,

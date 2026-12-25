@@ -20,8 +20,8 @@ use super::owner_tests::Scratch;
 use super::pattern::{Fate, Pattern};
 use super::record::{Binding, IDENTITY, identity};
 use super::replace::{
-    Admit, Change, GENERATION, Held, Side, Unsuperseded, change_record, changed, recorded, ruled,
-    succeeded_by,
+    Admit, Admitted, Change, GENERATION, Held, Report, Side, Store, Unsuperseded, admitted_now,
+    change_record, changed, observed_by, recorded, ruled, started_by, succeeded_by,
 };
 use super::rules::{Arm, Composition, Event, Opening};
 use super::rules_tests::{KEYS, SEED, pattern};
@@ -29,6 +29,7 @@ use super::state;
 
 pub(super) const A: &str = "SERIALA";
 pub(super) const B: &str = "SERIALB";
+pub(super) const VOLUME_A: &str = "vol-0a";
 pub(super) const VOLUME_B: &str = "vol-0b";
 pub(super) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
 const NODE: &str = "nvme1n1";
@@ -144,7 +145,7 @@ fn held(generation: u64, attempts: u32) -> Held {
         generation,
         owner: 1,
         attempts,
-        active: "vol-0a".to_owned(),
+        active: VOLUME_A.to_owned(),
         own: true,
         single: true,
         committed: true,
@@ -153,14 +154,19 @@ fn held(generation: u64, attempts: u32) -> Held {
 
 type Stepped = Result<(Held, Held), Unsuperseded>;
 
-fn store<'c, L>(
-    before: Held,
-    calls: &'c Cell<u32>,
-) -> impl Fn(&L, &str, Admit<'_>) -> Stepped + 'c {
+#[derive(Default)]
+struct Calls {
+    held: Cell<u32>,
+    stepped: Cell<u32>,
+    code: Cell<Option<String>>,
+}
+
+fn stepping<'c, L>(before: Held, calls: &'c Calls) -> impl Fn(&L, &str, Admit<'_>) -> Stepped + 'c {
     move |_, volume, admit| {
-        calls.set(calls.get() + 1);
-        let named = admit(&before).map_err(Unsuperseded::Refused)?;
-        assert_eq!(named, (before.generation, before.attempts));
+        calls.stepped.set(calls.stepped.get() + 1);
+        let (generation, attempts, code) = admit(&before).map_err(Unsuperseded::Refused)?;
+        assert_eq!((generation, attempts), (before.generation, before.attempts));
+        calls.code.set(Some(code));
         let after = Held {
             generation: before.generation + 1,
             attempts: 0,
@@ -172,39 +178,65 @@ fn store<'c, L>(
     }
 }
 
+fn reading<'c, L>(before: Held, calls: &'c Calls) -> impl Fn(&L) -> Result<Held, String> + 'c {
+    move |_| {
+        calls.held.set(calls.held.get() + 1);
+        Ok(before.clone())
+    }
+}
+
 struct Ran {
     answered: Result<Device, String>,
     cut: Option<(i32, String)>,
-    calls: u32,
+    calls: (u32, u32),
 }
 
-fn run(stood: &Stood, event: Event, given: (&Device, Option<&str>), before: Held) -> Ran {
-    let (calls, cut) = (Cell::new(0), Cell::new(None));
-    let (device, volume) = given;
+type Volumes<'v> = (Option<&'v str>, Option<&'v str>);
+
+fn run_on(stood: &Stood, event: Event, device: &Device, volumes: Volumes<'_>, before: Held) -> Ran {
+    let (calls, cut) = (Calls::default(), Cell::new(None));
+    let (held, stepped) = (reading(before.clone(), &calls), stepping(before, &calls));
+    let store = Store {
+        held: &held,
+        superseded: &stepped,
+    };
+    let volumes = (volumes.0.map(str::to_owned), volumes.1.map(str::to_owned));
+    let given = (&stood.base, event);
     let answered = succeeded_by(
         Ok(device.clone()),
-        (&stood.base, event),
-        volume.map(str::to_owned),
+        given,
+        volumes,
         &stood.lock.0,
         &cut,
-        &store(before, &calls),
+        &store,
     );
     Ran {
         answered,
         cut: cut.take(),
-        calls: calls.get(),
+        calls: (calls.held.get(), calls.stepped.get()),
     }
 }
 
-fn refused(stood: &Stood, given: (&Device, Option<&str>), before: Held, calls: u32) -> String {
+fn run(stood: &Stood, event: Event, given: (&Device, Option<&str>), before: Held) -> Ran {
+    run_on(stood, event, given.0, (given.1, None), before)
+}
+
+fn refused_on(stood: &Stood, device: &Device, volumes: Volumes<'_>, before: Held) -> (String, u32) {
     let standing = listed(stood.dir());
-    let ran = run(stood, Event::Replace, given, before);
+    let ran = run_on(stood, Event::Replace, device, volumes, before);
     assert_eq!(listed(stood.dir()), standing, "nothing is written");
-    assert_eq!(ran.calls, calls);
+    assert_eq!(admitted_now(), None);
     let (exit, why) = ran.cut.expect("a refusal");
     assert_eq!(exit, 2, "{why}");
     assert_eq!(ran.answered, Err(why.clone()));
-    why.strip_prefix(PREFIX).expect(&why).to_owned()
+    let why = why.strip_prefix(PREFIX).expect(&why).to_owned();
+    (why, ran.calls.0 + ran.calls.1)
+}
+
+fn refused(stood: &Stood, given: (&Device, Option<&str>), before: Held, calls: u32) -> String {
+    let (why, called) = refused_on(stood, given.0, (given.1, None), before);
+    assert_eq!(called, calls);
+    why
 }
 
 #[test]
@@ -212,11 +244,12 @@ fn a_replace_start_on_a_second_device_publishes_the_change_and_then_the_identity
     let stood = clean();
     let b = device(&stood.base, B);
     let ran = run(&stood, Event::Replace, (&b, Some(VOLUME_B)), held(1, 1));
-    assert_eq!((ran.answered, ran.cut, ran.calls), (Ok(b), None, 1));
+    assert_eq!((ran.answered, ran.cut, ran.calls), (Ok(b), None, (0, 1)));
     let record = concat!(
         "{\"cycle\":4,\"form\":1,",
         "\"former\":{\"attempts\":1,\"generation\":1,\"owner\":1,\"serial\":\"SERIALA\"},",
-        "\"observed\":false,\"ordinal\":2,\"report\":\"harness\",\"run\":\"made-run-1\",",
+        "\"observed\":false,\"open\":null,\"ordinal\":2,\"report\":\"harness\",",
+        "\"run\":\"made-run-1\",",
         "\"successor\":{\"attempts\":0,\"generation\":2,\"owner\":1,\"serial\":\"SERIALB\"}}\n",
     );
     let name = record_name(GENERATION, 2);
@@ -248,40 +281,59 @@ fn a_start_with_no_event_the_same_device_or_an_empty_directory_makes_no_change()
     let (a, b) = (device(&stood.base, A), device(&stood.base, B));
     let standing = listed(stood.dir());
     for (event, device) in [(Event::Plain, &b), (Event::Cut, &b), (Event::Replace, &a)] {
-        let ran = run(&stood, event, (device, Some(VOLUME_B)), held(1, 1));
-        assert_eq!(
-            (ran.answered, ran.cut, ran.calls),
-            (Ok(device.clone()), None, 0)
-        );
-        assert_eq!(listed(stood.dir()), standing, "{event:?}");
+        for successor in [None, Some(VOLUME_B)] {
+            let volumes = (Some(VOLUME_A), successor);
+            let ran = run_on(&stood, event, device, volumes, held(1, 1));
+            let unasked = (Ok(device.clone()), None, (0, 0));
+            assert_eq!((ran.answered, ran.cut, ran.calls), unasked);
+            assert_eq!(listed(stood.dir()), standing, "{event:?}");
+            assert_eq!(admitted_now(), None);
+        }
     }
-    let other = Base {
-        cycle: stood.base.cycle + 1,
-        ..stood.base.clone()
+    let other = Stood {
+        base: Base {
+            cycle: stood.base.cycle + 1,
+            ..stood.base.clone()
+        },
+        ..stood
     };
-    let (calls, cut) = (Cell::new(0), Cell::new(None));
-    let given = (&other, Event::Replace);
-    let step = store(held(1, 1), &calls);
-    let volume = Some(VOLUME_B.to_owned());
-    let answered = succeeded_by(Ok(b.clone()), given, volume, &stood.lock.0, &cut, &step);
+    let ran = run(&other, Event::Replace, (&b, Some(VOLUME_B)), held(1, 1));
     assert_eq!(
-        (answered, cut.take(), calls.get()),
-        (Ok(b.clone()), None, 0)
+        (ran.answered, ran.cut, ran.calls),
+        (Ok(b.clone()), None, (0, 0))
     );
-    assert_eq!(listed(stood.dir()), standing, "another cycle's identity");
+    assert_eq!(listed(other.dir()), standing, "another cycle's identity");
 
     let scratch = Scratch::new();
-    let base = base(scratch.path());
-    let lock = OwnerLock::acquire(scratch.path()).unwrap();
-    let empty = listed(scratch.path());
-    let given = (&base, Event::Replace);
-    let volume = Some(VOLUME_B.to_owned());
-    let answered = succeeded_by(Ok(b.clone()), given, volume, &lock.0, &cut, &step);
-    assert_eq!((answered, cut.take(), calls.get()), (Ok(b), None, 0));
-    assert_eq!(listed(scratch.path()), empty, "the first start of a cycle");
+    let empty = Stood {
+        base: base(scratch.path()),
+        lock: OwnerLock::acquire(scratch.path()).unwrap(),
+        scratch,
+    };
+    let nothing = listed(empty.dir());
+    let ran = run(&empty, Event::Replace, (&b, Some(VOLUME_B)), held(1, 1));
+    assert_eq!((ran.answered, ran.cut, ran.calls), (Ok(b), None, (0, 0)));
+    assert_eq!(listed(empty.dir()), nothing, "the first start of a cycle");
+    let (calls, cut) = (Calls::default(), Cell::new(None));
+    let (read, step) = (reading(held(1, 1), &calls), stepping(held(1, 1), &calls));
+    let store = Store {
+        held: &read,
+        superseded: &step,
+    };
     let failed = Err("the serial is unreadable".to_owned());
-    let answered = succeeded_by(failed.clone(), given, None, &lock.0, &cut, &step);
-    assert_eq!((answered, cut.take(), calls.get()), (failed, None, 0));
+    let given = (&empty.base, Event::Replace);
+    let answered = succeeded_by(
+        failed.clone(),
+        given,
+        (None, None),
+        &empty.lock.0,
+        &cut,
+        &store,
+    );
+    assert_eq!(
+        (answered, cut.take(), calls.stepped.get()),
+        (failed, None, 0)
+    );
 }
 
 #[test]
@@ -346,7 +398,7 @@ fn the_act_refuses_with_nothing_written_a_shard_record_that_is_not_the_former_de
         ("holds no committed label", |held| held.committed = false),
         ("states shared reach", |held| held.single = false),
         ("names another host its owner", |held| held.own = false),
-        ("names the given device's volume active", |held| {
+        ("names the successor's volume active", |held| {
             held.active = VOLUME_B.to_owned();
         }),
         ("names another tenure", |held| held.attempts = 2),
@@ -392,19 +444,18 @@ fn a_state_directory_takes_one_change_and_refuses_the_device_that_comes_back() {
 fn a_step_that_fails_or_a_record_that_cannot_be_published_ends_the_start_with_exit_1() {
     let stood = clean();
     let b = device(&stood.base, B);
-    let (cut, volume) = (Cell::new(None), Some(VOLUME_B.to_owned()));
+    let (cut, calls) = (Cell::new(None), Calls::default());
+    let volumes = || (Some(VOLUME_B.to_owned()), None);
     let failing = |_: &_, _: &str, _: Admit<'_>| -> Stepped {
         Err(Unsuperseded::Failed("the store's step: Retry".to_owned()))
     };
+    let read = reading(held(1, 1), &calls);
+    let store = Store {
+        held: &read,
+        superseded: &failing,
+    };
     let given = (&stood.base, Event::Replace);
-    let answered = succeeded_by(
-        Ok(b.clone()),
-        given,
-        volume.clone(),
-        &stood.lock.0,
-        &cut,
-        &failing,
-    );
+    let answered = succeeded_by(Ok(b.clone()), given, volumes(), &stood.lock.0, &cut, &store);
     let why = format!("{PREFIX}the store's step: Retry");
     assert_eq!(answered, Err(why.clone()));
     assert_eq!(cut.take(), Some((1, why)));
@@ -413,15 +464,18 @@ fn a_step_that_fails_or_a_record_that_cannot_be_published_ends_the_start_with_ex
         return;
     }
     use std::os::unix::fs::PermissionsExt;
-    let calls = Cell::new(0);
-    let step = store(held(1, 1), &calls);
+    let step = stepping(held(1, 1), &calls);
     let closing = |lock: &_, volume: &str, admit: Admit<'_>| -> Stepped {
         let stepped = step(lock, volume, admit);
         let closed = std::fs::Permissions::from_mode(0o500);
         std::fs::set_permissions(stood.dir(), closed).unwrap();
         stepped
     };
-    let answered = succeeded_by(Ok(b), given, volume, &stood.lock.0, &cut, &closing);
+    let store = Store {
+        held: &read,
+        superseded: &closing,
+    };
+    let answered = succeeded_by(Ok(b), given, volumes(), &stood.lock.0, &cut, &store);
     let open = std::fs::Permissions::from_mode(0o700);
     std::fs::set_permissions(stood.dir(), open).unwrap();
     let (exit, why) = cut.take().expect("a failure");
@@ -437,6 +491,255 @@ fn a_step_that_fails_or_a_record_that_cannot_be_published_ends_the_start_with_ex
     );
 }
 
+#[test]
+fn a_replace_start_of_a_stated_kind_names_the_successor_and_leaves_the_generation() {
+    let stood = clean();
+    let b = device(&stood.base, B);
+    let volumes = (Some(VOLUME_A), Some(VOLUME_B));
+    let (why, calls) = refused_on(&stood, &b, (Some("vol-0c"), Some(VOLUME_B)), held(1, 1));
+    assert_eq!(calls, 1);
+    let named = "the store's shard record names another volume than the cache's name";
+    assert_eq!(why, named);
+    let (why, _) = refused_on(&stood, &b, (Some(VOLUME_A), Some(VOLUME_A)), held(1, 1));
+    assert_eq!(
+        why,
+        "the store's shard record names the successor's volume active"
+    );
+    let (why, _) = refused_on(&stood, &b, volumes, held(1, 2));
+    assert!(why.ends_with("names another tenure than the last start's open record"));
+
+    let ran = run_on(&stood, Event::Replace, &b, volumes, held(1, 1));
+    assert_eq!((ran.answered, ran.cut, ran.calls), (Ok(b), None, (1, 0)));
+    let line = concat!(
+        "{\"bytes\":67108864,\"cycle\":4,\"form\":1,\"namespace\":\"nvme1n1\",",
+        "\"run\":\"made-run-1\",\"serial\":\"SERIALB\"}\n",
+    );
+    let read = state::read(stood.dir(), IDENTITY).unwrap();
+    assert_eq!(read.as_deref(), Some(line));
+    assert_eq!(changed(stood.dir(), 2, &stood.base), Ok(None));
+    let admitted = Admitted {
+        former: A.to_owned(),
+        volume: VOLUME_B.to_owned(),
+        ordinal: 2,
+    };
+    assert_eq!(admitted_now(), Some(admitted));
+}
+
+struct Lost {
+    stood: Stood,
+    admitted: Admitted,
+}
+
+type Stepping = (u32, u32, Option<String>);
+
+fn lost(open: &OpenRecord, ended: Option<Ended>) -> Lost {
+    let stood = clean();
+    let b = device(&stood.base, B);
+    let volumes = (Some(VOLUME_A), Some(VOLUME_B));
+    let ran = run_on(&stood, Event::Replace, &b, volumes, held(1, 1));
+    assert_eq!(ran.cut, None);
+    let admitted = admitted_now().expect("the successor is admitted");
+    started(stood.dir(), &stood.base, 2, open, ended);
+    Lost { stood, admitted }
+}
+
+fn blank() -> OpenRecord {
+    OpenRecord {
+        reason_code: "BlankDevice".to_owned(),
+        ..open_of(Opened::Refused, Some((1, 2)))
+    }
+}
+
+impl Lost {
+    fn observed(&self, before: Held, now_us: Option<u64>) -> (Result<(), Unsuperseded>, Stepping) {
+        let calls = Calls::default();
+        let (base, lock) = (&self.stood.base, &self.stood.lock.0);
+        let ended = {
+            let (read, step) = (reading(before.clone(), &calls), stepping(before, &calls));
+            let store = Store {
+                held: &read,
+                superseded: &step,
+            };
+            observed_by(base, lock, &self.admitted, (BOOT, now_us), &store)
+        };
+        let stepped = (calls.held.get(), calls.stepped.get(), calls.code.take());
+        (ended, stepped)
+    }
+
+    fn refused(&self, before: Held) -> String {
+        let standing = listed(self.stood.dir());
+        let (ended, _) = self.observed(before, Some(9));
+        assert_eq!(listed(self.stood.dir()), standing, "nothing is written");
+        match ended {
+            Err(Unsuperseded::Refused(why)) => why,
+            ended => panic!("{ended:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_refused_open_of_a_blank_or_other_device_changes_the_generation_and_records_that_open() {
+    for code in ["BlankDevice", "OtherDevice"] {
+        let open = OpenRecord {
+            reason_code: code.to_owned(),
+            ..blank()
+        };
+        let lost = lost(&open, Some(Ended::Failed));
+        let (ended, stepped) = lost.observed(held(1, 2), Some(7_000_001));
+        assert_eq!(ended, Ok(()), "{code}");
+        assert_eq!(stepped, (0, 1, Some(code.to_owned())));
+        let record = [
+            "{\"cycle\":4,\"form\":1,",
+            "\"former\":{\"attempts\":2,\"generation\":1,\"owner\":1,\"serial\":\"SERIALA\"},",
+            "\"observed\":true,\"open\":{\"code\":\"",
+            code,
+            "\",\"elapsed_us\":7000000,\"ordinal\":2},",
+            "\"ordinal\":3,\"report\":\"open\",\"run\":\"made-run-1\",",
+            "\"successor\":{\"attempts\":0,\"generation\":2,\"owner\":1,\"serial\":\"SERIALB\"}}\n",
+        ]
+        .concat();
+        let read = state::read(lost.stood.dir(), "cell-generation.3").unwrap();
+        assert_eq!(read, Some(record), "{code}");
+    }
+    let unread = lost(&blank(), Some(Ended::Failed));
+    let (ended, _) = unread.observed(held(1, 2), None);
+    assert_eq!(ended, Ok(()));
+    let change = changed(unread.stood.dir(), 3, &unread.stood.base)
+        .unwrap()
+        .unwrap();
+    let report = Report::Open {
+        ordinal: 2,
+        code: "BlankDevice".to_owned(),
+        elapsed_us: None,
+    };
+    assert_eq!(change.report, report, "an unread clock states no time");
+}
+
+#[test]
+fn an_open_that_reads_no_lost_disk_or_a_store_that_moved_leaves_the_generation() {
+    let reads = "start 2's open record reads";
+    let lost_as = "and a lost disk reads refused BlankDevice or OtherDevice";
+    for code in ["StaleSession", "store", "Attach"] {
+        let open = OpenRecord {
+            reason_code: code.to_owned(),
+            ..blank()
+        };
+        let why = lost(&open, Some(Ended::Failed)).refused(held(1, 2));
+        assert_eq!(why, format!("{reads} refused {code}, {lost_as}"));
+    }
+    let cold = open_of(Opened::Cold, Some((1, 2)));
+    let why = lost(&cold, None).refused(held(1, 2));
+    assert_eq!(
+        why,
+        format!("{reads} cold Open, {lost_as}"),
+        "a disk that opened"
+    );
+
+    let why = lost(&blank(), None).refused(held(1, 2));
+    assert_eq!(why, "the owner of start 2 left no failed end record");
+    let why = lost(&blank(), Some(Ended::Clean)).refused(held(1, 2));
+    assert_eq!(why, "the owner of start 2 left no failed end record");
+
+    let moved = lost(&blank(), Some(Ended::Failed));
+    let why = moved.refused(held(1, 3));
+    let named = "the store's shard record names another tenure than the last start's open record";
+    assert_eq!(why, named, "the store moved behind the open");
+    let why = moved.refused(Held {
+        committed: false,
+        ..held(1, 2)
+    });
+    assert_eq!(why, "the store's shard record holds no committed label");
+
+    let later = lost(&blank(), Some(Ended::Failed));
+    let third = start_record(&later.stood.base, 3, BOOT, (1, None, None), true);
+    publish(later.stood.dir(), &record_name("start", 3), &third);
+    assert_eq!(later.refused(held(1, 2)), "start 2 is not the last start");
+
+    let marked = lost(&blank(), Some(Ended::Failed));
+    publish(marked.stood.dir(), UNSTOPPED, BOOT);
+    let why = marked.refused(held(1, 2));
+    assert!(why.starts_with("a driver's stop was unproven"), "{why}");
+
+    let bound = lost(&blank(), Some(Ended::Failed));
+    std::fs::write(bound.stood.dir().join("mappings"), b"format=4\n").unwrap();
+    let why = bound.refused(held(1, 2));
+    assert!(why.contains("mappings"), "{why}");
+
+    let unnamed = lost(&blank(), Some(Ended::Failed));
+    let former = identity(&unnamed.stood.base, A, NODE);
+    publish(unnamed.stood.dir(), IDENTITY, &former);
+    let why = unnamed.refused(held(1, 2));
+    assert_eq!(why, "the identity record names no successor");
+}
+
+#[test]
+fn a_start_that_admits_a_successor_runs_a_second_pass_under_the_successor_s_cache_name() {
+    let name = "KESTRIKE_CELL_VOLUME";
+    let var = |asked: &str| (asked == name).then(|| std::ffi::OsString::from(VOLUME_A));
+    let stood = clean();
+    let b = device(&stood.base, B);
+    let seen = std::cell::RefCell::new(Vec::new());
+    let admitting = |var: super::commands::Var<'_>| {
+        let volume = var(name).and_then(|volume| volume.into_string().ok());
+        seen.borrow_mut().push(volume);
+        if seen.borrow().len() > 1 {
+            return 0;
+        }
+        let volumes = (Some(VOLUME_A), Some(VOLUME_B));
+        let ran = run_on(&stood, Event::Replace, &b, volumes, held(1, 1));
+        assert_eq!(ran.cut, None);
+        1
+    };
+    let between = Cell::new(0);
+    let changed = |admitted: &Admitted| {
+        between.set(between.get() + 1);
+        assert_eq!((admitted.volume.as_str(), admitted.ordinal), (VOLUME_B, 2));
+        Ok(())
+    };
+    let successor = || (name, Ok(Some(VOLUME_B.to_owned())));
+    assert_eq!(started_by(&var, &admitting, successor(), &changed), 0);
+    let passes = [Some(VOLUME_A.to_owned()), Some(VOLUME_B.to_owned())];
+    assert_eq!((seen.take(), between.get()), (passes.to_vec(), 1));
+
+    let plain = |_: super::commands::Var<'_>| {
+        seen.borrow_mut().push(None);
+        1
+    };
+    assert_eq!(started_by(&var, &plain, successor(), &changed), 1);
+    assert_eq!(
+        (seen.take().len(), between.get()),
+        (1, 1),
+        "no admission, one pass"
+    );
+    let unnamed = (
+        name,
+        Err("KESTRIKE_CELL_SUCCESSOR_VOLUME: a cache's name".to_owned()),
+    );
+    assert_eq!(started_by(&var, &plain, unnamed, &changed), 2);
+    assert_eq!(
+        seen.take().len(),
+        0,
+        "a refused successor name runs no pass"
+    );
+
+    for (ended, exit) in [
+        (Unsuperseded::Refused("the open".to_owned()), 2),
+        (Unsuperseded::Failed("the step".to_owned()), 1),
+    ] {
+        let stood = clean();
+        let admitting = |_: super::commands::Var<'_>| {
+            seen.borrow_mut().push(None);
+            let volumes = (Some(VOLUME_A), Some(VOLUME_B));
+            let ran = run_on(&stood, Event::Replace, &b, volumes, held(1, 1));
+            assert_eq!(ran.cut, None);
+            1
+        };
+        let cut = |_: &Admitted| Err(ended.clone());
+        assert_eq!(started_by(&var, &admitting, successor(), &cut), exit);
+        assert_eq!(seen.take().len(), 1, "no second pass behind {ended:?}");
+    }
+}
+
 fn change() -> Change {
     let side = |serial: &str, generation, attempts| Side {
         serial: serial.to_owned(),
@@ -447,6 +750,22 @@ fn change() -> Change {
     Change {
         former: side(A, 1, 1),
         successor: side(B, 2, 0),
+        report: Report::Harness,
+    }
+}
+
+fn observed() -> Change {
+    Change {
+        former: Side {
+            attempts: 2,
+            ..change().former
+        },
+        report: Report::Open {
+            ordinal: 2,
+            code: "BlankDevice".to_owned(),
+            elapsed_us: Some(7_000_000),
+        },
+        ..change()
     }
 }
 
@@ -459,6 +778,9 @@ fn a_generation_record_reads_back_whole_and_refuses_every_other_line() {
     let line = change_record(&base, 2, &change());
     publish(dir, &name, &line);
     assert_eq!(changed(dir, 2, &base), Ok(Some(change())));
+    let opened = change_record(&base, 2, &observed());
+    publish(dir, &name, &opened);
+    assert_eq!(changed(dir, 2, &base), Ok(Some(observed())));
     let other = Base {
         cycle: base.cycle + 1,
         ..base.clone()
@@ -468,6 +790,11 @@ fn a_generation_record_reads_back_whole_and_refuses_every_other_line() {
         change_record(&base, 3, &change()),
         line.replace("\"observed\":false", "\"observed\":true"),
         line.replace("\"report\":\"harness\"", "\"report\":\"reader\""),
+        line.replace("\"report\":\"harness\"", "\"report\":\"open\""),
+        opened.replace("\"report\":\"open\"", "\"report\":\"harness\""),
+        opened.replace("\"observed\":true", "\"observed\":false"),
+        opened.replace("\"elapsed_us\":7000000", "\"elapsed_us\":\"7\""),
+        opened.replace("\"code\":\"BlankDevice\",", ""),
         line.replace("\"owner\":1,", ""),
         line.replace("\"ordinal\":2", "\"ordinal\":2,\"read\":true"),
         line.replace("\"attempts\":0", "\"attempts\":4294967296"),
@@ -763,6 +1090,46 @@ fn a_device_that_opens_warm_or_under_no_higher_generation_reads_check_4() {
         Err(resumed.to_owned()),
         "a new store's first session"
     );
+}
+
+fn body_of(source: &str, from: &str) -> String {
+    let body = &source[source.find(from).expect(from)..];
+    let body = &body[..body.find("\n}\n").expect(from)];
+    body.split_whitespace().collect()
+}
+
+#[test]
+fn start_hands_its_probe_to_the_act_under_its_locks_and_check_reads_the_record_ahead_of_its_ledger()
+{
+    let source = include_str!("commands.rs");
+    let launched = body_of(source, "\npub(crate) fn launched(");
+    let probe = concat!(
+        "letadmission=admitted_start(base,owner,|lock|{",
+        "letprobed=super::measure::device(base,binder,lock);",
+        "#[cfg(test)]letprobed={",
+        "let(given,volume)=((base,exercise.event),binder.stated_volume());",
+        "super::replace::succeeded(probed,given,volume,lock,&replaced)};",
+        "probed});",
+        "#[cfg(test)]ifletSome((exit,reason))=replaced.take(){returnexited(exit,&reason);}",
+    );
+    assert_eq!(launched.matches(probe).count(), 1, "{launched}");
+    let locked = launched.find("letcycle=matchidle_with_room(cycle,units,base){");
+    assert!(locked.is_some_and(|locked| Some(locked) < launched.find(probe)));
+    let recorded = launched.find("letrecord=start_record(base,ordinal,");
+    assert!(launched.find(probe) < recorded, "{launched}");
+
+    let checked = body_of(source, "\npub(crate) fn checked<");
+    let places = [
+        "letchanged=matchsuper::replace::recorded(exercise,last,&opening){",
+        "ledgered(exercise,&pattern,&opening,peered)",
+        "connect(exercise,&pattern,&opening)",
+        "letresult=super::replace::ruled(result,changed);letreport=check_report(",
+    ]
+    .map(|text| checked.find(text));
+    let ordered = places.windows(2).all(|pair| pair[0] < pair[1]);
+    assert!(places[0].is_some() && ordered, "{places:?}");
+    let refused = "Ok(changed)=>changed,Err(reason)=>returnusage(&reason),};";
+    assert_eq!(checked.matches(refused).count(), 1, "{checked}");
 }
 
 mod act;

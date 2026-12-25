@@ -1870,22 +1870,26 @@ pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
 pub(crate) use crate::storage::recovery::session_at;
 
 #[cfg(test)]
-pub(crate) fn superseded(
+type Stepped = Result<(super::replace::Held, super::replace::Held), super::replace::Unsuperseded>;
+
+#[cfg(test)]
+fn shard_stepped(
     lock: &bind::OwnerLock,
-    volume: &str,
-    admit: super::replace::Admit<'_>,
-) -> Result<(super::replace::Held, super::replace::Held), super::replace::Unsuperseded> {
-    use super::replace::{Held, Unsuperseded};
-    type Stepped = Result<(Held, Held), Unsuperseded>;
-    let given = (lock, volume, admit);
-    let lacking = format!("this tree's store holds no successor step for {}", given.1);
+    step: Option<(&str, super::replace::Admit<'_>)>,
+) -> Stepped {
+    use super::replace::Unsuperseded;
+    let given = (lock, step);
+    let lacking = match given.1 {
+        Some((volume, _)) => format!("this tree's store holds no successor step for {volume}"),
+        None => "this tree's store holds no single-reach record".to_owned(),
+    };
     let stepped: Cell<Stepped> = Cell::new(Err(Unsuperseded::Refused(lacking)));
     head_form! {
         fn stepped_over(
             lock: &bind::OwnerLock,
-            volume: &str,
-            admit: super::replace::Admit<'_>,
+            step: Option<(&str, super::replace::Admit<'_>)>,
         ) -> Stepped {
+            use super::replace::Held;
             use crate::failover::loss::Evidence;
             use crate::failover::reconcile::{Reconciler, Successor, Supersession};
             use crate::failover::records::{LabelState, Layout, MIN_ERA, ShardRecord, VolumeId};
@@ -1909,15 +1913,21 @@ pub(crate) fn superseded(
                 .map_err(|error| refused(format!("soak store: {error:?}")))?;
             let record = *read.value();
             let before = held(&record);
-            let (generation, attempts) = admit(&before).map_err(refused)?;
-            let played = ShardGeneration::new(generation).map(|generation| Target {
+            let Some((volume, admit)) = step else {
+                return Ok((before.clone(), before));
+            };
+            let (generation, attempts, code) = admit(&before).map_err(refused)?;
+            let lost = [MetadataOutcome::BlankDevice, MetadataOutcome::OtherDevice];
+            let outcome = lost.into_iter().find(|outcome| super::owner::label(outcome) == code);
+            let reported = ShardGeneration::new(generation).map(|generation| Target {
                 generation,
                 owner: record.owner,
                 attempts,
             });
-            let evidence = played
-                .and_then(|tenure| Evidence::opened(MetadataOutcome::BlankDevice, record.label, tenure))
-                .ok_or_else(|| refused("the report's tenure names no generation".to_owned()))?;
+            let evidence = outcome
+                .zip(reported)
+                .and_then(|(outcome, tenure)| Evidence::opened(outcome, record.label, tenure))
+                .ok_or_else(|| refused(format!("the report {code} of generation {generation} is no loss")))?;
             let next = record.generation.get().checked_add(1);
             let successor = (next.and_then(ShardGeneration::new))
                 .zip(VolumeId::new(volume))
@@ -1957,7 +1967,25 @@ pub(crate) fn superseded(
                 ))),
             }
         }
-        stepped.set(stepped_over(given.0, given.1, given.2));
+        stepped.set(stepped_over(given.0, given.1));
     }
     stepped.into_inner()
+}
+
+#[cfg(test)]
+pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held, String> {
+    use super::replace::Unsuperseded;
+    match shard_stepped(lock, None) {
+        Ok((held, _)) => Ok(held),
+        Err(Unsuperseded::Refused(why) | Unsuperseded::Failed(why)) => Err(why),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn superseded(
+    lock: &bind::OwnerLock,
+    volume: &str,
+    admit: super::replace::Admit<'_>,
+) -> Stepped {
+    shard_stepped(lock, Some((volume, admit)))
 }
