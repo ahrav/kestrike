@@ -1,10 +1,10 @@
 //! The GET bound: an owner whose request table holds more slots than its reads back admits a GET only while the live GET records stand below the read-backed count, and refuses the next one `RequestPressure` while slots stand free for PUTs.
 
 use super::frame::{Header, Kind, Status};
-use super::owner::OwnerConfig;
+use super::owner::{MAINTAIN_REST_US, OwnerConfig};
 use super::owner_tests::{OWNER, PRINCIPALS};
 use super::put_tests::{Scene, request, scene_over, scene_with};
-use super::serve::PressureRefusals;
+use super::serve::{PressureRefusals, STATUSES};
 use super::session::Caps;
 
 /// Six request slots over the fixture's four read operation records: the PUT cap of two leaves four slots, the read-backed count, and two slots that only a PUT's record holds while four GETs are live. Each peer's share of three keeps both reserves of one. The session slot cap is that share, as a start that held the cap to the share would ask, so a peer's wire slots are 0 to 2.
@@ -29,17 +29,21 @@ struct Seen {
     pressure: (PressureRefusals, u64),
     /// The live records and the live PUTs behind the two refusals.
     live: (u32, u32),
-    /// Whether a PUT BEGIN behind the two refusals was answered with its authority.
+    /// Whether a PUT BEGIN behind the two refusals, offered with no device tick behind the first GET, was answered with its authority, under its own request, key and epoch, and with no other frame.
     put_admitted: bool,
+    /// Behind that BEGIN's two polls: the live GET records, the live PUTs, and the read commands the volume had seen return since the first GET.
+    beside: (u32, u32, u64),
     /// The requests of the START frames the owner sent each peer once the device ran.
     started: [Vec<u64>; 2],
     /// GETs refused `ReadOpsPressure` and GETs ended with it.
     read_ops_pressure: u64,
 }
 
-fn errors(sent: &[Header], request: u64) -> Vec<Status> {
+/// The statuses of the ERROR frames among `sent` that answer `offered`, by its request and its key.
+fn errors(sent: &[Header], offered: &Header) -> Vec<Status> {
     (sent.iter())
-        .filter(|header| header.kind == Kind::Error && header.request == request)
+        .filter(|header| header.kind == Kind::Error)
+        .filter(|header| (header.request, header.key) == (offered.request, offered.key))
         .filter_map(|header| Status::from_wire(header.status))
         .collect()
 }
@@ -54,7 +58,16 @@ fn starts(sent: &[Header]) -> Vec<u64> {
     starts
 }
 
-/// Offers GETs of the published key under [`WIDER`]: three from peer 0 and one from peer 1, which stay live with their reads in flight since no turn ticks the device, then a fifth from peer 1 and one more from peer 0 under a later generation of a wire slot its live GET binds. The device then runs and a PUT BEGIN follows. With `lifted` the owner's GET bound is lifted first.
+/// Brings four GETs of the published key live under [`WIDER`], three from peer 0 and one from peer 1, each behind two polls of the owner. No poll ticks the device, so their reads stay in flight.
+fn four_live(scene: &mut Scene<'_, '_>) {
+    for (peer, slot) in [(0, 0), (0, 1), (0, 2), (1, 0)] {
+        let get = scene.get(peer, request(slot, 1), 1);
+        scene.inject(peer, &get);
+        scene.polls(2);
+    }
+}
+
+/// Offers GETs of the published key under [`WIDER`]: three from peer 0 and one from peer 1, which stay live with their reads in flight since no turn ticks the device, then a fifth from peer 1 and one more from peer 0 under a later generation of a wire slot its live GET binds. A PUT BEGIN follows with no device tick behind the first GET, while the volume has seen no read's command return, and then the device runs. With `lifted` the owner's GET bound is lifted first.
 fn past_the_bound(lifted: bool) -> Seen {
     let mut seen = None;
     scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
@@ -65,19 +78,19 @@ fn past_the_bound(lifted: bool) -> Seen {
             let volume = scene.owner.volume_report();
             volume.reads_submitted + volume.reads_waited
         };
-        let reads = accepted(&scene);
-        for (peer, slot) in [(0, 0), (0, 1), (0, 2), (1, 0)] {
-            let get = scene.get(peer, request(slot, 1), 1);
-            scene.inject(peer, &get);
-            scene.polls(2);
-        }
+        let returned = |scene: &Scene<'_, '_>| {
+            let volume = scene.owner.volume_report();
+            volume.reads_done + volume.reads_failed
+        };
+        let (reads, ended) = (accepted(&scene), returned(&scene));
+        four_live(&mut scene);
         let accepted = accepted(&scene) - reads;
         assert_eq!((scene.live(), scene.owner.live_gets()), (4, 4));
 
         let fifth = scene.get(1, request(1, 1), 1);
         scene.inject(1, &fifth);
         scene.polls(2);
-        let fifth = errors(&scene.sent(1), request(1, 1));
+        let fifth = errors(&scene.sent(1), &fifth);
         let busy = scene.get(0, request(0, 2), 1);
         scene.inject(0, &busy);
         scene.polls(2);
@@ -88,10 +101,23 @@ fn past_the_bound(lifted: bool) -> Seen {
         );
         let live = (scene.live(), scene.owner.put_occupancy().live);
 
+        let begin = scene.frame(1, Kind::PutBegin, request(2, 1), 7, |_| {});
+        scene.inject(1, &begin);
+        scene.polls(2);
+        // Every frame the owner sent peer 1 since the fifth GET's answer was read: a stray frame beside the authority, or an authority no client of this BEGIN would take, is no admission.
+        let put_admitted = matches!(
+            scene.sent(1).as_slice(),
+            [reply] if reply.kind == Kind::PutAuthority
+                && (reply.request, reply.key, reply.epoch) == (begin.request, begin.key, begin.epoch)
+        );
+        let beside = (
+            scene.owner.live_gets(),
+            scene.owner.put_occupancy().live,
+            returned(&scene) - ended,
+        );
+
         scene.turns(8);
         let started = [starts(&scene.sent(0)), starts(&scene.sent(1))];
-        let begin = scene.frame(1, Kind::PutBegin, request(2, 1), 7, |_| {});
-        let put_admitted = scene.one(1, &begin).kind == Kind::PutAuthority;
 
         let serve = scene.owner.serve_report();
         let read_ops_pressure =
@@ -102,6 +128,7 @@ fn past_the_bound(lifted: bool) -> Seen {
             pressure,
             live,
             put_admitted,
+            beside,
             started,
             read_ops_pressure,
         });
@@ -149,7 +176,12 @@ fn a_get_past_the_read_backed_count_ends_request_pressure_while_put_slots_stand_
     );
     assert!(
         seen.put_admitted,
-        "a PUT takes a slot the refused GET could not"
+        "a PUT takes a slot the refused GET could not, with every read operation record held"
+    );
+    assert_eq!(
+        seen.beside,
+        (4, 1, 0),
+        "the PUT is live beside four GETs whose reads the device has not returned"
     );
     let wire = |slot| request(slot, 1);
     assert_eq!(
@@ -157,6 +189,110 @@ fn a_get_past_the_read_backed_count_ends_request_pressure_while_put_slots_stand_
         [vec![wire(0), wire(1), wire(2)], vec![wire(0)]],
         "every admitted GET's read delivered its manifest"
     );
+}
+
+/// What one poll at the read-backed count left at the owner.
+#[derive(Debug, PartialEq, Eq)]
+struct Turn {
+    /// The GETs the serve core admitted and its GET refusals by status, over the owner's life.
+    gets: (u64, [u64; STATUSES]),
+    /// The refusals for request pressure, by cause.
+    causes: PressureRefusals,
+    census: super::requests::RequestCensus,
+    /// When maintenance rests until, behind the poll.
+    rest: Option<u64>,
+    /// The storage maintenance calls of that one poll: the ones the storage ran and the ones it refused.
+    maintenance: (u64, u64),
+    put: super::put::PutReport,
+}
+
+/// Brings the four GETs of [`past_the_bound`] live under [`WIDER`] with no device tick, polls until the next poll stands in the wanted phase of the maintenance rest, and then polls the owner once, at the same turn time in both runs of a phase. With `due` that poll comes at the rest's end, where a maintenance call is due; without it the poll comes inside a rest. With `offered` the fifth GET, from peer 1, is injected ahead of that poll, and nothing else is.
+fn turn_at_the_bound(due: bool, offered: bool) -> Turn {
+    let mut turn = None;
+    scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
+        four_live(&mut scene);
+        let resting = |scene: &Scene<'_, '_>| {
+            let rest = scene.owner.maintain_rest_until_us();
+            rest.is_some_and(|until| scene.turn * 100 < until)
+        };
+        // A rest lasts ten polls of 100 microseconds, so a bounded run of polls, none of which ticks the device, reaches either phase.
+        for _ in 0..=MAINTAIN_REST_US / 100 {
+            if resting(&scene) != due {
+                break;
+            }
+            scene.polls(1);
+        }
+        let rest = scene.owner.maintain_rest_until_us();
+        if due {
+            assert_eq!(rest, Some(scene.turn * 100), "the poll at the rest's end");
+        } else {
+            assert!(resting(&scene), "the poll inside a rest: {rest:?}");
+        }
+        assert_eq!((scene.live(), scene.owner.live_gets()), (4, 4));
+        let before = scene.owner.report();
+        if offered {
+            let fifth = scene.get(1, request(1, 1), 1);
+            scene.inject(1, &fifth);
+        }
+        scene.polls(1);
+        let (serve, report) = (scene.owner.serve_report(), scene.owner.report());
+        turn = Some(Turn {
+            gets: (serve.requests, serve.refused_by_status),
+            causes: serve.refused_pressure,
+            census: scene.owner.census(),
+            rest: scene.owner.maintain_rest_until_us(),
+            maintenance: (
+                report.maintained - before.maintained,
+                report.maintenance_refused - before.maintenance_refused,
+            ),
+            put: scene.owner.put_report(),
+        });
+    });
+    turn.expect("the scene ran")
+}
+
+/// A GET refused at the read-backed count counts once, under `RequestPressure` and under the cause `reads`, and leaves every other reading of [`Turn`] as the same poll without it. The refusal also settles the GET's wire identity and queues its ERROR, which this case does not read. The poll that takes the fifth GET is compared with the same poll without it, ahead of any GET on a bound wire slot, once inside a maintenance rest and once at the rest's end, where a maintenance call is due. The refusals by status differ in the one entry of request pressure, which reads 1 against 0, the causes in `reads` alone, and the admitted GETs, the census, the poll's maintenance calls, the rest behind it and the PUT report are equal. A refusal counted under `busy` in the place of `reads` reads the same totals once a GET on a bound wire slot follows, and reads `busy` here; a refusal that also raised another status's counter reads a second entry here; a refusal that held back a due maintenance call reads no call at the rest's end, and one that ended a rest reads a call inside it.
+#[test]
+fn a_get_refused_at_the_read_backed_count_moves_request_pressure_and_its_reads_cause_alone() {
+    for due in [false, true] {
+        let (quiet, refused) = (turn_at_the_bound(due, false), turn_at_the_bound(due, true));
+        assert_eq!(
+            (quiet.gets, quiet.causes),
+            ((4, [0; STATUSES]), PressureRefusals::default()),
+            "the turn without the fifth GET refuses nothing"
+        );
+        assert_eq!(
+            quiet.maintenance,
+            (u64::from(due), 0),
+            "the poll calls maintenance at the rest's end and not inside the rest"
+        );
+        let mut by_status = [0; STATUSES];
+        by_status[Status::RequestPressure as usize - 1] = 1;
+        assert_eq!(
+            refused.gets,
+            (4, by_status),
+            "the fifth GET is no admitted GET and moves the one status counter"
+        );
+        let reads = PressureRefusals {
+            busy: 0,
+            peer: 0,
+            table: 0,
+            reads: 1,
+        };
+        assert_eq!(
+            refused.causes, reads,
+            "the refusal counts under reads alone"
+        );
+        let expected = Turn {
+            gets: (4, by_status),
+            causes: reads,
+            ..quiet
+        };
+        assert_eq!(
+            refused, expected,
+            "the refusal leaves the census, the poll's maintenance calls, the rest and the PUT report as the poll without it"
+        );
+    }
 }
 
 /// The control of the GET bound: with the bound lifted the namespace admits the fifth GET into a free slot, its read finds every read operation record taken, and it ends `ReadOpsPressure`, which the witness refuses at its first assertion.
@@ -176,11 +312,7 @@ fn negative_control_a_lifted_get_bound_admits_a_fifth_get_that_ends_read_ops_pre
 #[test]
 fn a_cancelled_get_counts_toward_the_bound_until_its_record_is_released() {
     scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
-        for (peer, slot) in [(0, 0), (0, 1), (0, 2), (1, 0)] {
-            let get = scene.get(peer, request(slot, 1), 1);
-            scene.inject(peer, &get);
-            scene.polls(2);
-        }
+        four_live(&mut scene);
         let cancel = Header {
             kind: Kind::Cancel,
             status: Status::Cancelled as u16,
@@ -200,10 +332,7 @@ fn a_cancelled_get_counts_toward_the_bound_until_its_record_is_released() {
         let next = scene.get(1, request(2, 1), 1);
         scene.inject(1, &next);
         scene.polls(2);
-        assert_eq!(
-            errors(&scene.sent(1), request(2, 1)),
-            [Status::RequestPressure]
-        );
+        assert_eq!(errors(&scene.sent(1), &next), [Status::RequestPressure]);
         let serve = scene.owner.serve_report();
         assert_eq!(serve.refused_pressure.reads, 1);
         assert_eq!(serve.refused_of(Status::ReadOpsPressure), 0);
@@ -219,7 +348,7 @@ fn a_cancelled_get_counts_toward_the_bound_until_its_record_is_released() {
         scene.inject(1, &resent);
         scene.polls(2);
         assert_eq!(
-            errors(&scene.sent(1), request(2, 1)),
+            errors(&scene.sent(1), &resent),
             [Status::RequestPressure],
             "the refused identity replays its refusal with a record's room under the bound"
         );
@@ -244,6 +373,51 @@ fn a_cancelled_get_counts_toward_the_bound_until_its_record_is_released() {
     });
 }
 
+/// A GET whose read is drained counts toward the bound until its release. Four GETs of one chunk each are admitted and the device runs while no client acknowledges: the four reads complete and are drained, so no read operation record is held, and the four GET records stay live. A fresh GET on a free wire slot of peer 1, inside its peer's share with two slots free, then ends request pressure under the cause `reads`, and the volume accepts no read for it. A bound that counted the read operation records held, in the place of the live GETs, would admit it.
+#[test]
+fn a_get_whose_read_is_drained_counts_toward_the_bound_while_it_waits_for_its_acknowledgement() {
+    scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
+        let reads = |scene: &Scene<'_, '_>| {
+            let volume = scene.owner.volume_report();
+            (volume.reads_submitted, volume.reads_waited, volume.complete)
+        };
+        let before = reads(&scene);
+        four_live(&mut scene);
+        scene.turns(8);
+        let after = reads(&scene);
+        assert_eq!(
+            (after.0 - before.0, after.2 - before.2),
+            (4, 4),
+            "each of the four reads took one command and completed"
+        );
+        assert_eq!(
+            (
+                scene.owner.read_live(),
+                scene.owner.live_gets(),
+                scene.live()
+            ),
+            (0, 4, 4),
+            "no read operation record is held beside four live GETs, which no client acknowledged"
+        );
+        let fifth = scene.get(1, request(1, 1), 1);
+        scene.inject(1, &fifth);
+        scene.polls(2);
+        assert_eq!(errors(&scene.sent(1), &fifth), [Status::RequestPressure]);
+        let causes = PressureRefusals {
+            busy: 0,
+            peer: 0,
+            table: 0,
+            reads: 1,
+        };
+        assert_eq!(scene.owner.serve_report().refused_pressure, causes);
+        assert_eq!(
+            (scene.owner.live_gets(), scene.live(), reads(&scene)),
+            (4, 4, after),
+            "the refusal admits no record and starts no read"
+        );
+    });
+}
+
 /// The bound reads the response buffers where they back fewer GETs than the read operation records. A volume that reads six commands ahead takes eight buffers a read, so the scene's sixteen back two GETs over its four read operation records. With one GET of each peer live, a third, inside its peer's share with two slots free, ends request pressure. A bound of the read operation records alone would admit it.
 #[test]
 fn the_bound_counts_the_response_buffers_where_they_back_fewer_gets_than_the_read_operations() {
@@ -258,10 +432,7 @@ fn the_bound_counts_the_response_buffers_where_they_back_fewer_gets_than_the_rea
         let third = scene.get(0, request(1, 1), 1);
         scene.inject(0, &third);
         scene.polls(2);
-        assert_eq!(
-            errors(&scene.sent(0), request(1, 1)),
-            [Status::RequestPressure]
-        );
+        assert_eq!(errors(&scene.sent(0), &third), [Status::RequestPressure]);
         let causes = PressureRefusals {
             busy: 0,
             peer: 0,
@@ -286,10 +457,7 @@ fn a_table_whose_every_slot_a_read_backs_refuses_at_the_bound_as_it_does_without
         let past = scene.get(0, request(2, 1), 1);
         scene.inject(0, &past);
         scene.polls(2);
-        assert_eq!(
-            errors(&scene.sent(0), request(2, 1)),
-            [Status::RequestPressure]
-        );
+        assert_eq!(errors(&scene.sent(0), &past), [Status::RequestPressure]);
         let causes = PressureRefusals {
             busy: 0,
             peer: 1,
@@ -309,21 +477,17 @@ fn a_get_under_the_last_generation_ends_counter_exhausted_at_the_bound_as_below_
         scene.inject(1, &below);
         scene.polls(2);
         assert_eq!(
-            errors(&scene.sent(1), request(1, last)),
+            errors(&scene.sent(1), &below),
             [Status::CounterExhausted],
             "below the bound"
         );
-        for (peer, slot) in [(0, 0), (0, 1), (0, 2), (1, 0)] {
-            let get = scene.get(peer, request(slot, 1), 1);
-            scene.inject(peer, &get);
-            scene.polls(2);
-        }
+        four_live(&mut scene);
         assert_eq!((scene.live(), scene.owner.live_gets()), (4, 4));
         let at = scene.get(1, request(2, last), 1);
         scene.inject(1, &at);
         scene.polls(2);
         assert_eq!(
-            errors(&scene.sent(1), request(2, last)),
+            errors(&scene.sent(1), &at),
             [Status::CounterExhausted],
             "at the bound"
         );

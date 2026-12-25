@@ -108,7 +108,12 @@ impl Start {
         }
     }
 
+    /// On Linux with glibc, outside Miri, `of` first asks the allocator to return free memory to
+    /// the system where a claim of a trim is due (`watcher::trim_ahead_of_a_start`): a start that
+    /// goes through `fork` copies page tables for the memory the process holds resident.
     pub(crate) fn of(command: &mut Command, variable: &str) -> Self {
+        #[cfg(all(target_os = "linux", not(miri), target_env = "gnu"))]
+        watcher::trim_ahead_of_a_start();
         let start = Self::new(variable);
         command.env(variable, start.place());
         start

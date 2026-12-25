@@ -69,9 +69,10 @@ connections and link-local traffic, and then the receiving port's count of misse
 null on the stand-in, which reads no port, handle_counters, the client's own counters by name,
 an empty map on the stand-in, and poll_turns, the cumulative count of turns of the thread that
 turns the client's poll, read at that bound: the driver's own count of its turns on the
-stand-in, whose poll the driver's thread turns. A driver whose client's runtime turns the poll
-on a thread of its own writes that runtime's count there, and no such member where the runtime
-gives none; the member is never 0 in a missing count's place and never a member of the header.
+stand-in, which states the driver's thread as the one that turns its poll. A driver whose
+client states a thread of its own runtime writes that runtime's count there, and no such member
+where the runtime gives none or the client states neither thread; the member is never 0 in a
+missing count's place and never a member of the header.
 The read-back between the steady phase and the saturation writes
 an opening and a closing line of the word read_back, with the same members and no row between
 them. measure-pair lines reads a driver's file only beside its own flag

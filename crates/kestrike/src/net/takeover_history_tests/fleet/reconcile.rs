@@ -35,7 +35,7 @@ use crate::failover::zone_loop::evidence::{
 };
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
-    AttachReply, Attacher, Delivery, DetachReply, RequestSink, Witness,
+    AttachReply, Attacher, Delivery, DetachReply, LoopClock, RequestSink, Witness,
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState, ZoneStatus};
 use crate::failover::zone_loop::tests::world::World as ZoneDouble;
@@ -208,6 +208,7 @@ pub(crate) struct ReconcilerActor {
     /// The round before which a latency charge defers the actor's next tick.
     pub(crate) waits: u64,
     pub(crate) log: MemLog,
+    pub(crate) deadlines: super::degraded::Deadlines,
 }
 
 impl ReconcilerActor {
@@ -227,6 +228,7 @@ impl ReconcilerActor {
             held: None,
             waits: 0,
             log: MemLog::default(),
+            deadlines: super::degraded::Deadlines::default(),
         }
     }
 
@@ -302,6 +304,7 @@ pub(crate) struct Stepped {
     pub(crate) actor: u32,
     pub(crate) step: Step,
     pub(crate) verdict: Verdict,
+    pub(crate) sent: bool,
 }
 
 impl Stepped {
@@ -591,6 +594,8 @@ pub(crate) enum Aim {
     AttachRecord(VolumeId),
     /// A write of the shard's record that names a standby the current record does not name.
     Designation(crate::net::ownership::Shard),
+    /// A write of the shard's record that raises its generation over the current record's.
+    Flip(crate::net::ownership::Shard),
 }
 
 /// The value a write commits.
@@ -621,6 +626,21 @@ fn recorded_attach(before: Option<&Item>, write: &Write, volume: VolumeId) -> Op
     let added =
         (after.events.iter()).find(|event| event.kind == EventKind::Attach && !seen(event.seq))?;
     added.instance
+}
+
+/// Whether `write` raises the generation of `shard`'s record over `before`, the current record, both values decoding
+/// as records of `shard`. A write-back of the record unchanged is no flip.
+fn flips(before: Option<&Item>, write: &Write, shard: crate::net::ownership::Shard) -> bool {
+    let record = |bytes: &[u8]| {
+        ShardRecord::decode(bytes)
+            .ok()
+            .filter(|record| record.shard == shard)
+    };
+    let prior = before.and_then(|item| record(&item.value));
+    let after = record(written(write));
+    prior
+        .zip(after)
+        .is_some_and(|(prior, after)| after.generation > prior.generation)
 }
 
 /// Whether `write` names a standby on `shard`'s record that `before`, the current record, does not name, both values
@@ -860,6 +880,11 @@ impl Store for Crashing {
                 {
                     Some((None, *arm))
                 }
+                Some((Aim::Flip(shard), arm))
+                    if *key == Key::Shard(*shard) && flips(before.as_ref(), write, *shard) =>
+                {
+                    Some((None, *arm))
+                }
 
                 _ => None,
             };
@@ -1025,6 +1050,12 @@ impl Provider for Effects<'_> {
     }
 }
 
+impl LoopClock for Effects<'_> {
+    fn read_us(&mut self) -> Option<u64> {
+        self.zone.read_us()
+    }
+}
+
 impl Attacher for Effects<'_> {
     /// An aimed request reaches the zone double once, under the double's own fault for the cell's ending, so the
     /// double logs it and checks its order whether or not it lands.
@@ -1107,6 +1138,12 @@ impl RequestSink for Effects<'_> {
     }
 }
 
+impl LoopClock for Unreached {
+    fn read_us(&mut self) -> Option<u64> {
+        panic!("an unreached loop clock was read")
+    }
+}
+
 impl Attacher for Unreached {
     fn attach(&mut self, _: VolumeId, _: InstanceId) -> AttachReply {
         panic!("an unreached attacher's attach was called")
@@ -1148,6 +1185,12 @@ impl Provider for RaceCalls {
 impl RequestSink for RaceCalls {
     fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery {
         RequestSink::deliver(&mut Unreached, host, request)
+    }
+}
+
+impl LoopClock for RaceCalls {
+    fn read_us(&mut self) -> Option<u64> {
+        LoopClock::read_us(&mut Unreached)
     }
 }
 
@@ -1866,8 +1909,20 @@ impl Fleet<'_> {
         let mut logged = Logged::of(&survey);
         self.plant_storm(r);
         let rows = self.recon.outcomes.len();
-        self.actuate_turn(r, survey);
-        logged.overdue(&self.recon.outcomes[rows..]);
+        self.actuate_turn(r, survey.clone());
+        let planned = (rows + logged.planned()).min(self.recon.outcomes.len());
+        let zone = self.reconcilers[r].zone;
+        let config = zone_config(zone, self.zone_cells(zone).len(), self.reconcilers[r].cap);
+        let bounds = config.validate_under_settle_floor(SETTLE_FLOOR_US);
+        let bounds = bounds.expect("the bounds the fleet opened the loop under");
+        let periods = (
+            bounds.config().tick_us,
+            bounds.fence_us(),
+            bounds.silent_us(),
+        );
+        let rows = &self.recon.outcomes[rows..planned];
+        let deadlines = &mut self.reconcilers[r].deadlines;
+        logged.overdue = deadlines.overdue(&survey, rows, loop_now(self.round), periods);
         self.check_census(r);
         self.ticked(r, before, Some(&logged));
     }
@@ -2233,14 +2288,15 @@ impl Fleet<'_> {
 
     /// The operator retires the crashed hosts to end the zone host hold in the exhausted-attach case.
     fn retire_lost(&mut self) {
-        let shard = super::hosts::ATTACH_CELL as u32 + 1;
-        let acted = match self.config.scenario {
-            Scenario::AttachClosed => (self.recon.reclaims.iter())
-                .any(|&(of, phase, _)| of == shard && phase == Reclaim::End),
-            _ => false,
-        };
-        let due = self.recon.held_ticks() >= RETIRE_TICKS && acted && self.recon.retired.is_empty();
-        if !due {
+        if !self.recon.retired.is_empty() {
+            return;
+        }
+        if let Some(host) = self.retires_down.filter(|_| self.outage.is_some()) {
+            self.recon.retired = vec![host];
+            return;
+        }
+        let exhausted = self.config.scenario == Scenario::AttachClosed;
+        if !exhausted || self.recon.held_ticks() < RETIRE_TICKS {
             return;
         }
         let crashed = (self.hosts.iter()).filter(|host| host.up == super::hosts::Up::Down);
@@ -2333,7 +2389,16 @@ impl Fleet<'_> {
         let volume = self.cells[super::hosts::ATTACH_CELL].placement.volume;
         let instance = self.topology.members[member].instance;
         let at = self.double_at(zone);
-        let reply = self.zones[at].detached(volume, instance);
+        let stored = self.store.0.borrow().current(&Key::Volume(volume)).cloned();
+        let held = stored.and_then(|item| VolumeRecord::decode(&item.value).ok());
+        let pinned = h1.zip(held).is_some_and(|(h1, held)| {
+            let entry = held.latest_entry(h1);
+            entry.is_some_and(|(seq, _)| held.pinned(h1, seq).is_some())
+        });
+        let reply = match pinned {
+            true => self.zones[at].detached_fenced(volume, instance),
+            false => self.zones[at].detached(volume, instance),
+        };
         assert_eq!(reply, DetachReply::Accepted, "the plant's own detach");
         self.planted = true;
     }
@@ -2348,12 +2413,13 @@ impl Fleet<'_> {
             return;
         }
         let mut ends = (survey.plan().steps.iter()).filter_map(|step| match *step {
-            Step::End { shard, host } => Some((shard, host)),
+            Step::End { shard, host, .. } => Some((shard, host)),
             _ => None,
         });
         let aimed = if self.config.scenario == Scenario::ZonePaused {
-            let zone = self.reconcilers[r].zone;
-            let leftover = ends.find(|&(shard, host)| self.down_leftover(zone, shard.get(), host));
+            let leftover = ends.find(|&(shard, host)| {
+                (self.zone_log.leftover).contains(&(shard.get(), host.get()))
+            });
             leftover.and_then(|(shard, host)| Some((self.cell_of(shard)?, host)))
         } else {
             let at = super::hosts::ATTACH_CELL;
@@ -2778,6 +2844,7 @@ impl Fleet<'_> {
                 actor,
                 step: outcome.step,
                 verdict: outcome.verdict,
+                sent: super::degraded::sent(outcome),
             });
             let Some(at) = self.cell_of(shard) else {
                 continue;
@@ -2799,8 +2866,7 @@ impl Fleet<'_> {
                 (self.recon.reclaims).push((shard.get(), phase, host.get()));
                 if phase == Reclaim::End {
                     let zone = self.reconcilers[r].zone;
-                    let held = status.holds.zone_host;
-                    self.down_ends(zone, &[(shard.get(), host.get())], held);
+                    self.leftover_ended(zone, (shard.get(), host.get()));
                 }
             }
             match (outcome.step, outcome.verdict) {
