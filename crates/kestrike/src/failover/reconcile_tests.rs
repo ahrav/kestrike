@@ -2570,13 +2570,14 @@ fn a_standby_attach_behind_the_owner_s_fenced_end_keeps_the_mark_s_row() {
         MAX_EVENTS - 1,
         "the mark's row stays free"
     );
-    let closed = Attach::reserving(&held, host(OWNER), host(SPARE), &wide());
+    let candidate = (host(SPARE), None);
+    let closed = Attach::reserving(&held, &record(), candidate, &wide());
     assert_eq!(closed, Attach::Closed);
     assert_eq!(Attach::of(&held, host(SPARE), &wide()), Attach::Open);
     let mut marked = held.clone();
     marked.push(EventKind::Detach, host(OWNER), ERA).unwrap();
     assert!(marked.deposed(host(OWNER)).is_some());
-    let reserved = crate::failover::standbys::mark_reserved(&marked, host(OWNER), host(SPARE));
+    let reserved = crate::failover::standbys::mark_reserved(&marked, &record(), candidate);
     assert!(!reserved, "the reserve ends at the mark");
 }
 
@@ -2630,12 +2631,14 @@ fn a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_ro
     use crate::failover::records::MAX_EVENTS;
     let gate = StandbyGate::qualified();
     let active = record().active;
-    let gone = InstanceId::new("i-0000000000000000c").unwrap();
-    let shown = [gone.as_str().to_owned()];
-    for (listing, admitted) in [
-        (None, false),
-        (Some(&shown[..]), false),
-        (Some(&[][..]), true),
+    let own = crate::failover::sim::instance_of_host(host(SPARE));
+    let other = InstanceId::new("i-0000000000000004e").unwrap();
+    let shown = [other.as_str().to_owned()];
+    for (gone, listing, admitted) in [
+        (other, None, false),
+        (other, Some(&shown[..]), false),
+        (other, Some(&[][..]), true),
+        (own, Some(&[][..]), false),
     ] {
         let store = activated();
         bump(&store);
@@ -2664,8 +2667,13 @@ fn a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_ro
             next
         });
         let held = stored_volume(&store, active);
-        let planned = Attach::reserving(&held, host(OWNER), host(SPARE), &wide());
-        assert_eq!(planned, Attach::Open, "the plan reads the record alone");
+        let planned = Attach::reserving(&held, &record(), (host(SPARE), Some(own)), &wide());
+        let open = planned == Attach::Open;
+        assert_eq!(
+            open,
+            gone != own,
+            "{gone:?}: the plan reads the record alone"
+        );
         let binding = crate::failover::reconcile::Binding {
             listing,
             ..crate::failover::sim::binding(host(SPARE))
@@ -2680,7 +2688,7 @@ fn a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_ro
             &binding,
         );
         let refused = (!admitted).then_some(ReconcileError::Conflict);
-        assert_eq!(recorded.err(), refused, "{listing:?}");
+        assert_eq!(recorded.err(), refused, "{gone:?}, {listing:?}");
         let after = stored_volume(&store, active);
         assert_eq!(after != held, admitted, "{listing:?}");
         assert_eq!(after.live(host(SPARE)).is_some(), admitted, "{listing:?}");
