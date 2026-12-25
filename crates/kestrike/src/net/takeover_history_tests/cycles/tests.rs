@@ -2055,6 +2055,22 @@ fn a_window_behind_a_recorded_drop_is_refused() {
     let _ = windowed(&world, &[1, 2], &(before + 2..before + 3));
 }
 
+#[test]
+#[should_panic(expected = "no load refused on a journal block")]
+fn a_window_that_holds_a_refusal_row_is_refused() {
+    let mut world = World::new(4, false);
+    let (tenure, cut) = (
+        Tenure { g: 3, a: 10 },
+        crate::net::takeover_history_tests::CUT,
+    );
+    let before = world.events.len();
+    let named = Some(cut);
+    world.events.push(Event::Activate { tenure, cut: named });
+    let unit = 0;
+    world.events.push(Event::LoadRefused { tenure, cut, unit });
+    let _ = windowed(&world, &[1, 2], &(before..before + 2));
+}
+
 /// The cycles' judgment refuses a world in which a row other than a missed or refused read names an object the
 /// world does not list, as the whole-history judgment does: no key group's window holds such a row. The world
 /// lists object 1. The history publishes object 200 and the seeded cut captures it ahead of the activation; the

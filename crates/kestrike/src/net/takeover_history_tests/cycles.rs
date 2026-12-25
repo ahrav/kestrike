@@ -2796,19 +2796,19 @@ fn windowed(
         let left = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
         assert!(!left, "{UNWINDOWED}");
         if at >= window.start {
-            event.record(&mut script, true);
+            event.record(&mut script);
             continue;
         }
         match *event {
             Event::Read { .. } | Event::Activate { .. } | Event::Restore { .. } => {}
             Event::Publish { n, label, .. } => {
                 let tenure = None;
-                Event::Publish { n, label, tenure }.record(&mut script, true);
+                Event::Publish { n, label, tenure }.record(&mut script);
             }
             Event::Invalidate { n, .. } => {
-                Event::Invalidate { n, tenure: None }.record(&mut script, true)
+                Event::Invalidate { n, tenure: None }.record(&mut script)
             }
-            _ => event.record(&mut script, true),
+            _ => event.record(&mut script),
         }
     }
     script.finish()

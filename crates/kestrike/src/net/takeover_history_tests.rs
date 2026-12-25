@@ -49,22 +49,24 @@
 //! Every history is judged by [`preserved`], which runs the tenure-ordered checker and then requires each member of
 //! a retained set to be served or to lie on an injected unit. One recorded fault excuses a whole cut: where a load
 //! refuses on a damaged journal history, [`activate`] writes one [`Event::LoadRefused`] row for each journal block
-//! that the load read below its suffix's certified end and that a fault recorded since the last restore from the cut
-//! names. That fault's damage row then excuses every member of the refused cut for that tenure. The refusal row reads
-//! the load's own report, and it excuses nothing without the damage row, so a refusal over damage that no row records
-//! fails the history.
+//! that the load read below its suffix's certified end and that a fault names, a lie to the load's own bootstrap or
+//! damage recorded behind the cut's record and the last restore from the cut. The row stands under a whole capture of
+//! the tenure's device alone, and [`report_match::Load::refused_on`] states each condition. That fault's damage row
+//! then excuses every member of the refused cut for that tenure. The refusal row reads the load's own report, which
+//! counts damaged suffixes and names no block. A refused load with no such fault gets no refusal row, and its history
+//! fails unless another rule accounts for each member, as a drop of the cut by its tenure does.
 //!
 //! The client high-water rule spans every key of the shard, so [`check_clients`] first judges the client's
 //! acceptances over the whole recorded history. The oracle
 //! judges at most `MAX_KEYS` keys a history, so the recorded events are then judged once for each group of that
-//! many objects, every group beside the activations, the damage rows and the cut records, and the accounts of one
+//! many objects, every group beside the rows that name no object ([`World::key_groups`]), and the accounts of one
 //! activation are summed over the groups; each object is in exactly one group. The groups are cut from the objects
 //! the World lists, so no group's history holds a row of an object it does not list. `World::judged_history`
 //! refuses a history in which an event other than a read names such an object, or in which a read of it found a
 //! label: the history records that read as a hit, whether it was served bytes or none, and no group would judge
 //! the hit. A read of an unlisted object that missed or was refused passes that refusal. The client judgment
-//! reads its row in the whole history, and the scan for a use of a dropped cut takes the miss as a use by its
-//! tenure in every group. Each tenure that serves looks up every object it knows, so a key's own first lookup,
+//! reads its row in the whole history, and the scan for a use of a dropped or a refused cut takes the miss as a use
+//! by its tenure in every group. Each tenure that serves looks up every object it knows, so a key's own first lookup,
 //! which bounds the damage that excuses it, is in its group. `World::judged` asserts that premise for every tenure
 //! that read before a damage row.
 //!
@@ -566,10 +568,7 @@ impl Event {
         }
     }
 
-    fn record(&self, script: &mut Script, unused: bool) {
-        if !unused {
-            script.without_information_next();
-        }
+    fn record(&self, script: &mut Script) {
         match self {
             Self::Publish { n, label, tenure } => {
                 script.in_tenure(*tenure);
@@ -1700,8 +1699,8 @@ impl World {
         true
     }
 
-    /// The history of the objects of `group`, or of every object when `group` is `None`, beside the activations,
-    /// the damage rows and the cut records.
+    /// The history of the objects of `group`, or of every object when `group` is `None`, beside the rows that name
+    /// no object ([`World::key_groups`]).
     ///
     /// # Panics
     ///
@@ -1725,7 +1724,10 @@ impl World {
                 .object()
                 .is_none_or(|n| group.is_none_or(|group| group.contains(&n)))
             {
-                event.record(&mut script, self.unused(event));
+                if !self.unused(event) {
+                    script.without_information_next();
+                }
+                event.record(&mut script);
             }
         }
         script.finish()
@@ -1877,7 +1879,7 @@ impl World {
         );
     }
 
-    /// The verdict of the history of `group` beside the activations, the damage rows and the cut records.
+    /// The verdict of the history of `group` beside the rows that name no object ([`World::key_groups`]).
     fn judged_group(&self, group: &[u8]) -> Result<Vec<Preserved>, Verdict> {
         preserved(&self.history(Some(group)))
     }
@@ -3880,9 +3882,9 @@ impl<'w> Serving<'w> {
 /// as it was. The same check stops a tenure whose bootstrap left a listed lie unarmed, whichever driver ran the bootstrap,
 /// so a listed lie waits for no later successor.
 ///
-/// Behind those rows stands one [`Event::LoadRefused`] for each journal block on whose recorded damage the load
-/// refused the whole cut ([`report_match::Load::refused_on`]). Beside the block's damage row it excuses the cut's
-/// members in the oracle.
+/// Behind those rows stands one [`Event::LoadRefused`] for each journal block that a load which refused the whole cut
+/// on a damaged journal history read and that a recorded fault names ([`report_match::Load::refused_on`]). Beside the
+/// block's damage row it excuses the cut's members in the oracle.
 ///
 /// `source` is how the attach found its entries: [`Source::Named`] when the tenure's authority carried a warm source
 /// into the attach and [`Source::Cold`] when it carried none. `serve` passes the source its history names, which
@@ -5906,12 +5908,15 @@ fn a_refused_load_that_answered_a_get_in_another_key_group_excuses_no_group() {
         if answered {
             world.events.push(missed(1, tenure));
         }
-        let judged = world.judged_group(&[3, 4]);
+        let judged = [&[1, 2], &[3, 4]].map(|group| world.judged_group(group));
         if answered {
-            assert_eq!(violated(judged), (Obligation::Restart, lost));
+            for judged in judged.into_iter().chain([world.judged_history()]) {
+                assert_eq!(violated(judged), (Obligation::Restart, lost));
+            }
         } else {
-            let account = account(judged);
-            assert_eq!((account.members, account.excused.len()), (2, 2));
+            for account in judged.map(account) {
+                assert_eq!((account.members, account.excused.len()), (2, 2));
+            }
         }
     }
 }
@@ -6633,8 +6638,9 @@ fn a_takeover_replays_the_suffixes_and_a_removal_that_never_landed_keeps_its_ent
 /// history passes with every member of the refused cut excused by the block's recorded fault. The block is A's
 /// removal of object 3, on which no member depends, or the earlier tenure's replacement of object 2. The members are
 /// objects 1 and 4 under their first labels and object 2 under its second. The replacement's block holds the row of
-/// object 2's second label, and no damaged unit holds another member. The warm load installs and restores nothing.
-/// The volume, the record and every unit of the media, the damaged one with its damaged bytes, stay as the takeover
+/// object 2's second label, and no damaged unit holds another member: with the refusal row taken out, that row's
+/// member alone stays excused. The warm load installs and restores nothing.
+/// The record's manifest and every unit of the media, the damaged one with its damaged bytes, stay as the takeover
 /// found them.
 ///
 /// The control flips the same block and records no fault. The load refuses with the same report, no refusal row joins
@@ -6643,10 +6649,11 @@ fn a_takeover_replays_the_suffixes_and_a_removal_that_never_landed_keeps_its_ent
 fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_member_of_the_cut() {
     let lost = "a retained entry outside every damage set was lost on host loss";
     use crate::storage::warm_sim::{block_unit, region};
+    let mut reported = None;
     for (lsn, recorded) in [
         (2 * region() - 1, true),
-        (region(), true),
         (2 * region() - 1, false),
+        (region(), true),
         (region(), false),
     ] {
         let (mut world, appended) = suffixed(1, Suffix::Certified, Chain::Short);
@@ -6664,7 +6671,7 @@ fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_mem
         let before = world.evidence();
         let damaged = world.a.media.borrow().clone();
         assert!(damaged != intact, "block {lsn}: the flip changed the media");
-        let outcome = serve_taken(&mut world, c_host(), |world, serving, outcome| {
+        let (outcome, report) = serve_taken(&mut world, c_host(), |world, serving, outcome| {
             assert!(serving.resident().is_empty(), "nothing was restored");
             let report = serving.owner.recovery_report().warm;
             assert_eq!((report.installed, report.suffix_damage), (0, 1));
@@ -6677,7 +6684,7 @@ fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_mem
                 world.steps.borrow().list.contains(&recovered),
                 "the refused load's recovery is a step"
             );
-            outcome
+            (outcome, report)
         });
         assert_eq!(
             outcome,
@@ -6699,6 +6706,7 @@ fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_mem
         });
         let refusals: Vec<u32> = refusals.collect();
         if !recorded {
+            assert_eq!(Some(report), reported, "block {lsn}: the same report");
             assert_eq!(refusals, [0; 0], "block {lsn}: no recorded fault");
             assert_eq!(
                 violated(world.judged()),
@@ -6707,6 +6715,7 @@ fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_mem
             );
             continue;
         }
+        reported = Some(report);
         assert_eq!(refusals, [unit], "block {lsn}: the refusal names the block");
         let account = account(world.judged());
         assert_eq!((account.members, account.served), (3, 0), "block {lsn}");
@@ -6718,6 +6727,17 @@ fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_mem
             members.map(|(n, label)| (KeyId(n), label)),
             "block {lsn}: each member is excused"
         );
+        let refusal = |event: &Event| matches!(event, Event::LoadRefused { .. });
+        world.events.retain(|event| !refusal(event));
+        for (n, _) in members {
+            let alone = world.judged_group(&[n]).err();
+            let fails = (n, lsn) != (2, region());
+            assert_eq!(
+                alone.map(|verdict| verdict.violated()),
+                fails.then_some(Some((Obligation::Restart, lost))),
+                "block {lsn}: object {n} by the damage row alone"
+            );
+        }
     }
 }
 
@@ -7447,11 +7467,11 @@ fn a_tear_flips_bit_0_of_the_rows_cache_version_and_no_other_byte_of_the_unit() 
 enum Lying {
     /// The sibling: every read of the bootstrap is honest.
     Honest,
-    /// A misdirected read of one checkpoint data unit of the named slot.
+    /// Misdirected reads of one checkpoint data unit of the named slot.
     Unit,
     /// The control: [`Lying::Unit`] under the reader that loads nothing from a damaged slot.
     UnitAllOrNothing,
-    /// Corrupt success on the read of one certified suffix block.
+    /// Corrupt success on each read of one certified suffix block.
     Block,
 }
 
@@ -7578,18 +7598,19 @@ fn taken_over_under_lies(
 ///
 /// Every arm runs C's takeover of a [`suffixed`] shard of the drawn objects whose two suffixes are certified
 /// ([`taken_over_under_lies`]), and the arms differ in the lie ([`Drawn`]) and, for the control, in the reader's
-/// plant:
+/// plant. A lie holds for each read of its unit by C's bootstrap, the first read and the confirming one, so the two
+/// agree:
 ///
 /// - `Honest`: the load opens and installs every member, each member serves its exact bytes, object 2 under its
 ///   second label, the evicted object 3 misses, and the history passes with no member excused.
-/// - `Unit`: C's read of the drawn data unit returns the copy [`World::lie_about_unit`] landed. The load opens and
+/// - `Unit`: C's reads of the drawn data unit return the copy [`World::lie_about_unit`] landed. The load opens and
 ///   loses exactly the members with a row on that unit: each GET of one misses, every other member serves its
 ///   exact bytes, the report counts the one unit failed by its chunk checksum, and the history passes with those
 ///   members excused by the unit's damage row. Object 2 is no such member: the replacement's record holds the row
 ///   of its second label.
 /// - `UnitAllOrNothing`: the same lie under `Plant::AllOrNothing`. The load refuses and the history fails the
 ///   retention rule.
-/// - `Block`: C's read of the drawn block returns every byte changed. The load refuses `Unloadable(StaleWrite)`
+/// - `Block`: C's reads of the drawn block return every byte changed. The load refuses `Unloadable(StaleWrite)`
 ///   and installs nothing, a client is refused every GET for want of a session, and the history passes with every
 ///   member of the refused cut excused by the block's damage row, as the history of a certified block damaged at
 ///   rest does.
@@ -7734,13 +7755,10 @@ fn a_lied_checkpoint_unit_loses_its_rows_alone_and_a_lied_certified_block_refuse
     assert_eq!(drawn, pinned, "the pinned draws");
     let mut replaced_on_a_lied_unit = false;
     for root in LYING_ROOTS {
-        let honest = lying_read(root, Lying::Honest);
-        assert_eq!(honest, (None, false), "root {root}");
-        let (failed, replaced) = lying_read(root, Lying::Unit);
-        assert_eq!(failed, None, "root {root}");
+        lying_read(root, Lying::Honest);
+        let (_, replaced) = lying_read(root, Lying::Unit);
         replaced_on_a_lied_unit |= replaced;
-        let (refused, _) = lying_read(root, Lying::Block);
-        assert_eq!(refused, None, "root {root}");
+        lying_read(root, Lying::Block);
     }
     assert!(
         replaced_on_a_lied_unit,
