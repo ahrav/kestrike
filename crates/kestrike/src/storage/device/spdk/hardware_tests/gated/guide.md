@@ -24,16 +24,14 @@ the cache's own owner.
   `cell-reading`, the mark `cell-trip-pending`, the cell's own records and the soak store's directory. It runs only once no command or owner
   still uses the state directory and the device of an earlier cycle is confirmed handed back, by a `stop` of
   the cell that ended with 0 or by a directory that holds no mappings record; a custody mark of this boot is
-  no wipe's to clear, and the cell answers it with a reboot, or with a `start` that makes the proof of "The
-  crash exercise's cases" and a `stop` that ends with 0. No command or owner uses the directory where
+  no wipe's to clear, and the cell answers it with a reboot. No command or owner uses the directory where
   every command of the cycle has ended, no unit of the cycle is active and no command holds the owner lock: a
   `start` reads the device and binds it for a time in which it holds neither. A directory that no cycle has bound holds
   no mappings record and stays open to a wipe. Where an earlier cycle bound the device, the wipe waits for
   that cycle's `stop` to end with 0: a `stop` whose release did not free the device ends with 1 behind its
   unit's end and keeps the mappings record for its next run, and a wipe there would remove the record of a
   device the host still holds bound. The cell then runs `stop` again, and where a custody mark of this boot
-  holds `stop` at 1 it first reboots the host, or runs a `start` whose owner makes that proof, as the cell's
-  own text for that mark orders. `stop`'s handback
+  holds `stop` at 1 it reboots the host first, as the cell's own text for that mark orders. `stop`'s handback
   of the device is another act than `release`, the cycle's last step, which gives up the reservation that the
   cache's owner left on the volume; the end of a `release` says nothing of the handback. A wipe beside a held
   owner lock removes the lock's name, `bind.lock`, under its holder, and the next command then locks a new
@@ -93,7 +91,7 @@ the cache's own owner.
   cell cuts the cycle. It begins the next at `wipe` only once no command or owner still uses the state
   directory and the device of an earlier cycle is confirmed handed back, by a `stop` of the cell that ended
   with 0 or by a directory that holds no mappings record; a custody mark of this boot is no wipe's to clear,
-  and the cell answers it with a reboot or with a `start` that makes that proof. That is the whole condition of the step `wipe`, which states its
+  and the cell answers it with a reboot. That is the whole condition of the step `wipe`, which states its
   grounds. An exit of 1 for an owner lock the case cannot take, which prints
   `the owner lock: WouldBlock`, shows a command or an owner that holds the directory: the cell waits for that
   command, or ends that owner with the cell's `stop`, and wipes nothing while it holds.
@@ -1138,7 +1136,10 @@ calls the crash exercise's reader by itself, so it refuses a word of the nine wi
 "The two words" states for such a command.
 
 On a host with no IOMMU a `kill` leaves the stop mark of its boot and the device bound, and prints `CUSTODY`
-with both. The next `start` of that boot is admitted only behind the owner's proof that the volume's
+with both. The next `start` of that boot is refused at its admission, by the mark's standing line, and the
+cell reboots the host before the next bind, as before. The owner reads the mark once more, ahead of its
+environment, and meets a mark of the running boot there only where it appears behind `start`'s own reads.
+That read removes the mark only behind the owner's proof that the volume's
 controller is quiet while it cannot write memory. The owner makes it under the owner lock and the lock of the
 controller's address, ahead of its environment's start, of the first hugepage and of any step that sets bus
 mastering, in this order: it reads the host's hugepage counts; it opens the function by its `config` file
@@ -1151,18 +1152,18 @@ register with bus mastering still clear; and it closes every descriptor of the f
 removes the mark, by its bytes: no word of this guide, no variable and no option does. Each of the two waits
 is at most 1000 reads 10 ms apart, and fewer where the controller's own timeout is shorter.
 
-A refused step leaves the mark, nothing mapped and no environment. The start's line names the step and ends
+A refused step leaves the mark, nothing mapped and no environment. The owner's line names the step and ends
 `reboot the host before the next bind`: the cell then reboots the host, by a platform reset and no kexec,
 behind which the mark reads stale and is removed. A function with a function-level reset is refused, and so
 is a host whose hugepage overcommit setting, or whose overcommit or surplus count of a size, reads above 0 or
 as no count; such a host is refused at every start with no IOMMU, a mark or none: by a reason that starts
 with `hugepages` where no mark stands, and under a mark by the mark's line with that reason inside it. A
-release under the mark stays refused until a start has made the proof and ended clean.
+release under the mark stays refused.
 
 The proof covers what the controller writes from then on and undoes no write made before it. The stretch at
 the kill, from the release of the dead owner's memory to the close of its device file, is closed by an IOMMU
 alone, and the hugepage counts bound its harm to the pool that one owner a host maps. That a controller with
 live queues completes the disable and then sends nothing rests on the NVMe specification's text on the enable
-bit. A cycle whose `kill` ran on such a host shows the proof and the start it admits; that a killed owner
+bit. No cycle of this guide shows the proof: that a killed owner
 restarts and serves in one boot there is shown only by an authorized observation of a kill, a supervised
 restart and service in that boot.
