@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-seventeenth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-attach-reclaim has an answer the loop cannot read drop reclaim's kept listing. The record had a survey whose volume listing the source refused with no sighting leave the kept listing in place (SIGHTING-RESETS), and a step's listing of the volume that the control plane answered Unlisted wait Unlisted with the kept listing standing, so a release could write an ended entry gone on two clean listings with an unread answer between them. ZoneLoop::observe (failover/zone_loop/observe.rs) now drops every kept listing on a survey with no whole volume listing (ZoneLoop::none_listed in failover/zone_loop/reclaim.rs), and the attach, detach, release and leftover steps drop the volume's kept listings on an Unlisted listing of it (ZoneLoop::unread, called in failover/zone_loop/actuate.rs and failover/zone_loop/reclaim.rs), so a release's two listings stand with no sighting and no unread answer between them. Each step that writes a release takes the test-only StandbyGate, so the change reaches the zone-loop and fleet worlds and no step of the shipped reconciler.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in the clause that begins \"a survey with no whole volume listing drops every kept listing\" and ends at \"no unread answer between them\". failover::zone_loop::tests::reclaim::an_unlisted_answer_between_the_two_clean_listings_restarts_the_release_pair keeps a lost standby's first listing, then ten ticks later fails the survey's volume listing with no sighting, or answers the release step's own listing Unlisted beside a clean survey row, for one tick, and asserts the release at least a tick and a settle period behind that tick; at the loop that kept the listing the survey row releases 190 s after that tick, one settle period behind the kept listing."
+  }
+}
