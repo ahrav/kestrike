@@ -48,6 +48,9 @@ struct Rig {
     arena: BufferArena<TestPlatform>,
 }
 
+/// The rig of one case at `bdf`. The rig puts nothing into the process's set of attached addresses; the case's
+/// attach does, and the cases of a test process share that set, so `bdf` is an address that no other case of the
+/// process uses. `recorded_attach` of `attach_tests.rs` states the rule, which nothing checks.
 fn rig(bdf: &str) -> Rig {
     let setup = bound(bdf);
     stamp_mark(setup.host(), bdf, MARK);
@@ -627,7 +630,7 @@ fn a_fresh_install_whose_metadata_provider_unwinds_hands_the_driver_back_for_its
             panic!("the metadata provider unwinds at {path}")
         }
     }
-    handed_back_behind_an_unwind("0000:b7:1f.0", &Unwinding);
+    handed_back_behind_an_unwind("0000:b8:17.0", &Unwinding);
 }
 
 /// A metadata provider that unwinds with a payload whose own drop unwinds: the install contains the disposal of
@@ -1290,7 +1293,7 @@ fn an_install_refuses_a_transfer_fact_that_changed_under_equal_derived_limits() 
     use crate::storage::IdentityPart;
     type Change = fn(&mut super::disk_tests::Script);
     let larger: Change = |script| script.facts.as_mut().unwrap().max_transfer = 1024 << 10;
-    let moved: Change = |script| script.facts.as_mut().unwrap().boundary = 513;
+    let moved: Change = |script| script.facts.as_mut().unwrap().boundary = 1024;
     let rows: [(&str, Change, bool); 4] = [
         ("0000:b8:0c.0", larger, false),
         ("0000:b8:11.0", moved, false),

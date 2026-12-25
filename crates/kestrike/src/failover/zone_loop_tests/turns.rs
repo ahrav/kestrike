@@ -609,10 +609,14 @@ fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_st
                 phase: Phase::Issued,
                 held: false,
                 released: true,
+                fence: None,
             };
             client.create(Key::Replacement(shard(3)), ahead).unwrap();
         } else {
             open_with(&mut cell, &before, layout, true);
+            if short == Short::Attacher {
+                cell.drain(before.owner);
+            }
             let replacement = recorded_third(&mut cell);
             let read = client.read::<VolumeRecord>(Key::Volume(replacement));
             let read = read.unwrap();
@@ -634,13 +638,8 @@ fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_st
                     client.replace(&read, used).unwrap();
                 }
                 Short::Attacher => {
-                    cell.ends = false;
-                    cell.lose(event.host.get());
-                    let alarmed = |outcomes: &[Outcome]| {
-                        replace_of(outcomes, 3).map(|step| step.verdict) == Some(wanted)
-                    };
-                    let lost = (0..40).any(|_| alarmed(&cell.tick().1));
-                    assert!(lost, "the attaching host reads lost");
+                    assert_ne!(event.host, before.owner);
+                    cell.drain(event.host);
                 }
                 Short::Rejected => {
                     let foreign = InstanceId::new("i-0000beef").unwrap();
@@ -909,9 +908,14 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
     let bounds = config.validate_under_settle_floor(0).unwrap();
     let mut cell = Cell::with(12, 3, true, bounds.with_calls(1));
     spread_partitions(&mut cell);
+    let owners = [1, 2, 3].map(|number| cell.shard(number).owner);
+    for owner in owners {
+        cell.drain(owner);
+    }
     cell.run_until(400, Cell::designated);
     let standbys = [1, 2, 3].map(|number| cell.shard(number).standby.unwrap());
     assert!(standbys[0] != standbys[1] && standbys[1] != standbys[2] && standbys[0] != standbys[2]);
+    assert!(standbys.iter().all(|standby| !owners.contains(standby)));
     cell.drops = false;
     for standby in standbys {
         cell.lose(standby.get());
@@ -921,6 +925,8 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
     });
     (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 64]);
     cell.drops = true;
+    let held = cell.fixture.listing.as_mut().unwrap();
+    (held.version, held.zone_hold) = (held.version + 1, true);
     let mut turns: Vec<Vec<u32>> = Vec::new();
     for _ in 0..60 {
         let from = cell.fixture.world.events().len();
@@ -954,8 +960,36 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
 /// the release of the same call waits `Moved`, and the entry stays ended.
 #[test]
 fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_release() {
+    let (read, cell, first) = attach_and_release_in_one_call(|cell, first| {
+        cell.fixture.world.attach(volume(1), instance(first.get()));
+    });
+    let budget = Some(Verdict::Wait(Reason::Budget));
+    let moved = Some(Verdict::Wait(Reason::Moved));
+    assert_eq!(read, Some((budget, moved, false, 0)));
+    let latest = cell.volume(1).latest(first).map(|(_, event)| event.kind);
+    assert_eq!(latest, Some(EventKind::Ended));
+}
+
+#[test]
+fn an_attach_step_whose_listing_fails_leaves_the_release_of_the_same_call_unlisted() {
+    let (read, cell, first) = attach_and_release_in_one_call(|cell, _| {
+        let unread = Err(crate::failover::attachments::Unlisted);
+        let answers = std::collections::VecDeque::from([unread]);
+        cell.fixture.world.faults.answers.insert(volume(1), answers);
+    });
+    assert!(cell.fixture.world.faults.answers[&volume(1)].is_empty());
+    let unlisted = Some(Verdict::Wait(Reason::Unlisted));
+    assert_eq!(read, Some((unlisted, unlisted, false, 0)));
+    let latest = cell.volume(1).latest(first).map(|(_, event)| event.kind);
+    assert_eq!(latest, Some(EventKind::Ended));
+}
+
+type Read = (Option<Verdict>, Option<Verdict>, bool, usize);
+
+fn attach_and_release_in_one_call(behind: impl Fn(&mut Cell, Host)) -> (Option<Read>, Cell, Host) {
     let bounds = config_of(8).validate().unwrap().with_calls(1);
     let mut cell = Cell::with(10, 2, true, bounds);
+    cell.fixture.waiting = true;
     cell.run_until(400, Cell::designated);
     let first = cell.shard(1).standby.unwrap();
     cell.lose(first.get());
@@ -972,7 +1006,6 @@ fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_rel
     cell.fixture.world.provider.refuses = Some(SettleError::Ambiguous);
     let token = cell.shard(2);
     issued_at(&mut cell, &token, wide, true);
-    let shown = instance(first.get());
     let (seq, _) = cell.volume(1).latest(first).unwrap();
     let attaches = |step: &Step| matches!(step, Step::Attach { shard: of, .. } if *of == shard(1));
     let releases = |step: &Step| matches!(step, Step::ReleaseAttach { host, .. } if *host == first);
@@ -984,7 +1017,7 @@ fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_rel
         let requests = cell.attach_calls().len();
         if fresh {
             assert!(cell.zone.clean.contains_key(&(volume(1), seq)));
-            cell.fixture.world.attach(volume(1), shown);
+            behind(&mut cell, first);
         }
         let outcomes = cell.actuate(&survey);
         if fresh {
@@ -999,16 +1032,12 @@ fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_rel
         }
         cell.after_actuate();
     }
-    let budget = Some(Verdict::Wait(Reason::Budget));
-    let moved = Some(Verdict::Wait(Reason::Moved));
-    assert_eq!(read, Some((budget, moved, false, 0)));
-    let latest = cell.volume(1).latest(first).map(|(_, event)| event.kind);
-    assert_eq!(latest, Some(EventKind::Ended));
+    (read, cell, first)
 }
 
 /// The shards among 1 to 5 whose active volume a detach request named, and the count of attach requests, among
 /// the world's events from `from` on.
-fn calls_since(cell: &Cell, from: usize) -> (Vec<u32>, usize) {
+pub(super) fn calls_since(cell: &Cell, from: usize) -> (Vec<u32>, usize) {
     let events = cell.fixture.world.events();
     let detached = |event: &Event| match event {
         Event::Detach(of, _) => (1..=5).find(|number| volume(*number) == *of),
@@ -1037,6 +1066,7 @@ fn five_detaches_listed(calls: u32) -> Cell {
 /// The zone of [`five_detaches_listed`] under `bounds`: each of the five detaches was requested once.
 fn five_detaches_listed_under(bounds: ZoneBounds) -> Cell {
     let mut cell = Cell::with(28, 5, true, bounds);
+    cell.fixture.waiting = true;
     let mut placed = cell.fixture.listing.clone().unwrap();
     for entry in &mut placed.hosts {
         let owner = (2..=6).contains(&entry.host.get());
@@ -1127,6 +1157,7 @@ fn five_detaches_that_stay_listed_leave_a_standby_need_s_attach_its_turn_at_one_
 fn a_detach_never_requested_takes_the_tick_s_one_call_ahead_of_a_standby_need_s_first_attach() {
     let bounds = config_of(8).validate().unwrap().with_calls(1);
     let mut cell = Cell::with(12, 2, true, bounds);
+    cell.fixture.waiting = true;
     spread_partitions(&mut cell);
     cell.run_until(400, Cell::designated);
     let left = cell.shard(2).standby.unwrap();
@@ -1249,6 +1280,7 @@ fn two_fresh_retries_with_no_unit(settle: u64, calls: u32) -> Cell {
     config.calls_per_tick = 2;
     let bounds = config.validate_under_settle_floor(0).unwrap();
     let mut cell = Cell::with(20, 3, true, bounds.clone());
+    cell.fixture.waiting = true;
     let mut placed = cell.fixture.listing.clone().unwrap();
     for entry in &mut placed.hosts {
         let owner = (2..=4).contains(&entry.host.get());
@@ -1839,6 +1871,7 @@ fn a_latch_that_failed_for_a_hold_no_longer_due_leaves_the_attach_request_its_tu
     config.replacements_inflight_max = 2;
     let bounds = config.clone().validate().unwrap().with_calls(2);
     let mut cell = Cell::with(12, 4, true, bounds);
+    cell.fixture.waiting = true;
     cell.run_until(400, Cell::designated);
     let before = [cell.shard(1), cell.shard(2), cell.shard(3)];
     let unknown = AttachFault::Unknown { attached: false };
@@ -1958,6 +1991,7 @@ fn a_retirement_that_failed_for_a_volume_that_lists_available_again_leaves_the_a
 fn a_census_read_that_fails_on_every_third_tick_leaves_a_third_shard_s_end_its_write() {
     let mut config = config_of(8);
     let mut cell = Cell::with(12, 3, true, config.clone().validate().unwrap());
+    cell.fixture.waiting = true;
     cell.run_until(400, Cell::designated);
     let records = [cell.shard(1), cell.shard(2), cell.shard(3)];
     let named = |host: &Host| {
@@ -2129,6 +2163,7 @@ fn a_fresh_need_s_retry_that_runs_behind_its_shard_s_failing_end_still_sends_its
     let end = Step::End {
         shard: shard(2),
         host: third,
+        fenced: false,
     };
     let detaches = |step: &Step| matches!(step, Step::Detach { shard: of, .. } if *of == shard(3));
     let list = |cell: &mut Cell, shown: bool| {
@@ -2203,6 +2238,7 @@ fn a_detach_that_returns_unknown_ahead_of_its_shard_s_end_leaves_the_end_its_wri
     let end = Step::End {
         shard: shard(1),
         host: third,
+        fenced: false,
     };
     let mut read = None;
     for _ in 0..60 {

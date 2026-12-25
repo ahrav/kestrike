@@ -318,6 +318,8 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v109-a-successor-of-a-hold-carries-the-held-label-and-a-drawn-stall-charges-a-takeover-of-each-shard-its-host-holds",
         b"fleet-v110-a-takeover-waits-for-the-fence-mark-and-a-successor-of-a-hold-carries-the-held-label",
         b"fleet-v110-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
+        b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
+        b"fleet-v112-a-tenure-s-suffix-step-of-six-blocks-and-a-recovery-read-of-four-blocks-where-the-host-share-admits-it",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -1578,6 +1580,30 @@ fn misread_of_a_drop_behind_a_warm_boot() -> Vec<(String, Judgment)> {
                 failed.clone(),
             ),
             (
+                "the one history row of a shard that holds a recovery above a recorded drop taken out of the report",
+                &|report| {
+                    report.evidence.histories.remove(at);
+                },
+                failed.clone(),
+            ),
+            (
+                "the one history row of a shard with no recorded drop taken out of the report",
+                &|report| {
+                    report.evidence.histories.remove(0);
+                },
+                passed.clone(),
+            ),
+            (
+                "the one history row of a shard whose recovery above its recorded drop is left out, with its sweep, of a row that counts one activation fewer",
+                &|report| {
+                    report.shards[at].recoveries.remove(1);
+                    report.evidence.retention[at].sweeps.remove(1);
+                    report.evidence.retention[at].activations -= 1;
+                    report.evidence.histories.remove(at);
+                },
+                passed.clone(),
+            ),
+            (
                 "a second history row of a shard with no recorded drop",
                 &|report| {
                     let again = report.evidence.histories[0].clone();
@@ -2744,7 +2770,7 @@ fn a_restart_that_unwinds_inside_recover_fails_the_incarnation() {
     let fleet = seeded(&config);
     let cell = &fleet.cells[0];
     let member = cell.placement.owner;
-    let grounds = Grounds::over(storage_shared(1, fleet.share_on(member)));
+    let grounds = Grounds::shared(fleet.share_on(member));
     let store = Unwinding(fleet.store.clone());
     let log = crate::storage::store::sim::MemLog::default();
     let mut client =
@@ -2854,11 +2880,27 @@ fn a_neighbour_get_counts_inside_the_window_only_while_it_is_open() {
     let config = Config::six(1);
     let mut fleet = seeded(&config);
     fleet.window = true;
-    fleet.settle(0, (Purpose::Neighbour, None), (true, false, true));
+    let got = Got {
+        served: true,
+        whole: true,
+        ..Got::default()
+    };
+    fleet.settle(0, (Purpose::Neighbour, None), got);
     fleet.window = false;
-    fleet.settle(1, (Purpose::Neighbour, None), (true, false, true));
+    fleet.settle(1, (Purpose::Neighbour, None), got);
     let inside: Vec<bool> = fleet.neighbours.iter().map(|s| s.inside).collect();
     assert_eq!(inside, [true, false]);
+}
+
+#[test]
+#[should_panic(expected = "a served GET surfaced its object's whole bytes")]
+fn a_settle_of_a_served_get_with_no_whole_bytes_is_refused() {
+    let config = Config::six(1);
+    let got = Got {
+        served: true,
+        ..Got::default()
+    };
+    seeded(&config).settle(0, (Purpose::Sweep, None), got);
 }
 
 #[test]
@@ -3289,7 +3331,7 @@ fn an_owner_refuses_to_rise_on_a_thread_without_inline_recovery() {
         let mut draws = Draws::record(config.root);
         let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
         let owner = fleet.cells[6].placement.owner;
-        let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
+        let grounds = Grounds::shared(fleet.share_on(owner));
         let pools = Pools::new(&grounds);
         let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
         fleet.recover(&mut live, (&grounds, &pools), (6, false), &mut draws)
@@ -4848,8 +4890,8 @@ fn a_fresh_activation_with_no_free_slot_of_its_owner_waits_for_one() {
 }
 
 /// A first fresh activation drops each status a wait published on the volume its replacement displaces. s3's volume
-/// is lost alone, and with the activation of its replacement due the cell's list of published statuses is empty:
-/// each wait of the lost volume ended with the status it published. The test then writes into the list the
+/// is lost alone. Just before the replacement's activation, `published` holds one entry: the status of s3's named
+/// standby on the lost volume. The test injects into `published` the
 /// `Standby` status a wait of H1, neither owner nor standby of s3, would have published on the lost volume, which
 /// every listed run reaches the activation without. Once the activation ran and the run settled, every status the
 /// cell keeps is of another volume.
@@ -4864,7 +4906,15 @@ fn a_first_fresh_activation_drops_each_status_a_wait_published_on_the_displaced_
             fleet.cells[at].placement.volume,
         );
         assert_ne!(fleet.record_now(at).active, lost);
-        assert!(fleet.cells[at].published.borrow().is_empty());
+        let standby = fleet.topology.members[fleet.cells[at].placement.standby].host;
+        let held: Vec<_> = (fleet.cells[at].published.borrow().iter())
+            .map(|(of, status)| (*of, status.volume))
+            .collect();
+        assert_eq!(
+            held,
+            [(standby, lost)],
+            "the standby's wait on the lost volume"
+        );
         let waiter = 1;
         let placement = fleet.cells[at].placement;
         assert!(placement.owner != waiter && placement.standby != waiter);
@@ -4965,12 +5015,18 @@ fn a_reclaim_is_due_by_the_ended_entries_of_the_volume_the_shard_record_names_ac
         let other = fleet.topology.members[fleet.cells[at].placement.owner].host;
         assert!(other != record.owner && record.standby != Some(other));
         let (_, attach) = old
-            .latest(other)
-            .expect("H3's attach of the displaced volume");
+            .latest_entry(other)
+            .expect("H3's entry on the displaced volume");
         assert_eq!(
             attach.kind,
-            EventKind::Detach,
-            "the fence's End and Detach of H3, the holding owner, at H0's nomination"
+            EventKind::Ended,
+            "H3's entry, the displaced owner's, reads ended by the flip's mark"
+        );
+        let closed = old.latest(other).map(|(_, event)| event.kind);
+        assert_eq!(
+            closed,
+            Some(EventKind::Ended),
+            "the flip's mark leaves H3's ended entry its latest event"
         );
         assert_eq!(
             new.latest(other),
@@ -4994,10 +5050,7 @@ fn a_reclaim_is_due_by_the_ended_entries_of_the_volume_the_shard_record_names_ac
         commit_shard(fleet, &bumped);
         let on_active = fleet.unwinding();
         commit_volume(fleet, &new);
-        let mut ended = old.clone();
-        let last = ended.events.iter_mut().rfind(|event| event.host == other);
-        last.expect("H3's attach").kind = EventKind::Ended;
-        commit_volume(fleet, &ended);
+        commit_volume(fleet, &old);
         let on_displaced = fleet.unwinding();
         due = Some((before, unbumped, on_active, on_displaced));
         Ok(())
@@ -5031,12 +5084,18 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         let other = fleet.topology.members[member].host;
         assert!(other != record.owner && record.standby != Some(other));
         let (_, attach) = old
-            .latest(other)
-            .expect("H3's attach of the displaced volume");
+            .latest_entry(other)
+            .expect("H3's entry on the displaced volume");
         assert_eq!(
             attach.kind,
-            EventKind::Detach,
-            "the fence's End and Detach of H3, the holding owner, at H0's nomination"
+            EventKind::Ended,
+            "H3's entry, the displaced owner's, reads ended by the flip's mark"
+        );
+        let closed = old.latest(other).map(|(_, event)| event.kind);
+        assert_eq!(
+            closed,
+            Some(EventKind::Ended),
+            "the flip's mark leaves H3's ended entry its latest event"
         );
         assert_eq!(fleet.hosts[member].up, hosts::Up::Running);
         let holding = |kind| {
@@ -5064,6 +5123,9 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         let at_the_bound = fleet.end_due();
         fleet.hosts[member].stopped = crashed - reconcile::LOSS_ROUNDS - 1;
         let past_the_bound = fleet.end_due();
+        fleet.recon.retired = vec![other.get()];
+        let retired = fleet.end_due();
+        fleet.recon.retired.clear();
         fleet.hosts[member].stopped = crashed;
         fleet.hosts[member].up = hosts::Up::Running;
         let running = fleet.end_due();
@@ -5080,12 +5142,12 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         commit_volume(fleet, &holding(EventKind::Ended));
         let ended = (fleet.end_due(), fleet.unwinding());
         fleet.hosts[member].up = hosts::Up::Running;
-        let bound = (at_the_bound, past_the_bound);
+        let bound = (at_the_bound, past_the_bound, retired);
         due = Some((unbumped, down, bound, running, paused, standby, ended));
         Ok(())
     });
     assert!(ran.is_ok(), "{ran:?}");
-    let (down, bound, ended) = ((true, false), (true, false), (false, true));
+    let (down, bound, ended) = ((true, false), (true, false, true), (false, true));
     let expected = (false, down, bound, false, false, false, ended);
     assert_eq!(due, Some(expected));
 }
@@ -5302,8 +5364,9 @@ fn a_first_fresh_activation_ends_the_return_of_a_host_that_stopped_holding_its_c
                 return fleet.run_hosts(live, slots);
             }
             let lost = fleet.lose_host(live, other, hosts::Up::Down)?;
-            assert!(lost.is_empty(), "H3 holds no cell: {lost:?}");
-            fleet.held_at_stop.extend([(0, other), (at, other)]);
+            assert_eq!(lost, [at], "H3 holds s3's cell on the displaced volume");
+            assert_eq!(fleet.held_at_stop, [(at, other)]);
+            fleet.held_at_stop.push((0, other));
             fleet.activate_fresh(live, slots, at)?;
             assert_eq!(fleet.held_at_stop, [(0, other)]);
             fleet.held_at_stop.clear();
@@ -6482,9 +6545,13 @@ fn an_end_on_the_surveyed_volume_is_logged_after_the_shard_s_active_volume_moved
         let mut fleet = after_a_loss(&config);
         let h1 = fleet.topology.members[1].host;
         let placement = fleet.cells[hosts::ATTACH_CELL].placement;
-        let (shard, volume) = (placement.shard, placement.volume);
+        let shard = placement.shard;
         let mut survey = fleet.survey_turn(0);
-        survey.edit().plan.steps.push(Step::End { shard, host: h1 });
+        survey.edit().plan.steps.push(Step::End {
+            shard,
+            host: h1,
+            fenced: false,
+        });
         let other = VolumeId::new("vol-0f00000000000000f").expect("a volume ID");
         let mut store = fleet.store.clone();
         let flip = move || {
@@ -6505,8 +6572,7 @@ fn an_end_on_the_surveyed_volume_is_logged_after_the_shard_s_active_volume_moved
         };
         if moved {
             let mut effects = fleet.reconcilers[0].effects.borrow_mut();
-            effects.after = Some(Key::Volume(volume));
-            effects.hook = Some((Key::Shard(shard), Box::new(flip)));
+            effects.before = Some((Key::Shard(shard), Box::new(flip)));
         }
         fleet.actuate_turn(0, survey);
         let active = fleet.record_now(hosts::ATTACH_CELL).active;
@@ -6540,6 +6606,7 @@ fn an_end_that_commits_with_an_unknown_reply_is_logged_and_a_lost_one_is_not() {
         let end = Step::End {
             shard: placement.shard,
             host: h1,
+            fenced: false,
         };
         let mut survey = fleet.survey_turn(0);
         survey.edit().plan.steps.push(end);
@@ -6749,12 +6816,12 @@ fn a_write_the_store_forces_over_another_client_s_end_lists_nothing() {
 const UNLISTED_HORIZON: u64 = 900;
 
 /// Control: with s2's serving duties built with no control plane (`Plant::Unlisted`), the owner's polls stay
-/// unobserved, its reclaim drops no pair, and the loop never detaches or releases H1. Every shard settles while the
+/// unobserved. The takeover fence detaches H1 while preserving its recorded pair. Every shard settles while the
 /// reclaim of H1 stays due, so the run does not end: past the settle bound it stalls at the host scenario's settle
 /// under a horizon of [`UNLISTED_HORIZON`] rounds, inside which the unplanted run ends. The control reads the stalled
 /// fleet: the plant fired, every shard settled inside the bound and the phase ran past it, a reclaim is due, a
-/// committed version ends H1's attach and none drops its pair, and the loop logged its `End` of H1 and neither a
-/// `Detach` nor a `ReleaseAttach` of it.
+/// committed version ends H1's attach and none drops its pair, and the loop logged its `End` and then its `Detach`
+/// of H1.
 #[test]
 fn control_s2_s_duties_without_a_control_plane_leave_the_third_attach_unreclaimed() {
     use super::reconcile::{REPAIR_SETTLE_ROUNDS, Reclaim};
@@ -6802,7 +6869,7 @@ fn control_s2_s_duties_without_a_control_plane_leave_the_third_attach_unreclaime
     assert!(since - phase.started > REPAIR_SETTLE_ROUNDS, "{phase:?}");
     assert!(unwinding, "the reclaim of H1 is due");
     assert!(ended && !dropped, "H1's attach ended and its pair stayed");
-    assert_eq!(phases, [Reclaim::End]);
+    assert_eq!(phases, [Reclaim::End, Reclaim::Detach]);
 }
 
 /// A tenure's control plane lists what the fleet published last: a listed volume's attachments, `Unlisted` for a

@@ -23,13 +23,19 @@
 //!   The DIRECTORY-SCOPE release in `zone_loop::plan` runs after RETIRE-DISPLACED in `zone_loop::replace`. If the
 //!   view's shards and displaced retirements exhaust the write budget, the release waits for the next tick.
 //!   The write of a correlated hold (`plan::hold_due`) is the write budget's exception: it consumes one write if
-//!   available and proceeds even at zero. A `Replace` step that `ZoneLoop::free` admits runs on a tick whose write
+//!   available and proceeds even at zero. The loss fence's barrier (SHARD-BARRIER in `failover::reconcile`) is the
+//!   second: its write-backs of the shard record and the receipt change no field and spend no unit, two on a fence
+//!   step whose listing or survey row shows a bound instance and two more on the first step after a detach's
+//!   return, so at most four on one `Replace` step, also on a tick whose write budget is spent. A `Replace` step that `ZoneLoop::free` admits runs on a tick whose write
 //!   and call budgets are spent: one whose effect is the correlated hold, one that raises a layout or attempt
 //!   alarm ahead of its create's spend, one whose created volume's row refuses its layout (LAYOUT-LISTED in
 //!   `zone_loop::replace`), and one whose created volume's row shows a mismatch that retires, which keeps the
 //!   rejection in memory and waits `Budget` for the retirement's write (VERIFY-BEFORE-NAMING in
 //!   `zone_loop::replace`). A `Replace` step whose shard's fence `ZoneLoop::fence_overdue` reads past its deadline
-//!   also runs on such a tick, to raise its `Fence` alarm. Each write and call of such a step checks its budget.
+//!   also runs on such a tick, to raise its `Fence` alarm. Each write and call of such a step checks its budget, the
+//!   barrier's write-backs excepted.
+//!   When the attempt still awaits its fence and `ZoneLoop::stage_past` (FENCE-STAGE in `zone_loop::replace`)
+//!   returns true, the shard's `Replace` step can run even when the tick's write and call budgets are both zero.
 //! - WRITE-YIELD: a write step that was charged a write and did not advance is tried; a create step that raises its
 //!   alarm ahead of its spend is charged none. In a call whose plan holds
 //!   more write steps than `writes_per_tick`, a shard that holds a tried write step yields from its first such
@@ -237,11 +243,14 @@ use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in, debtor,
 };
 use crate::failover::zone_loop::plan::{
-    Plan, Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
-    next_generation, peers, pending, unissuable,
+    Plan, Step, Survey, closed_by_takeover, complete_loss, created, displaced, drained,
+    listed_layout, next_generation, peers, pending, unissuable,
 };
+use crate::failover::zone_loop::reclaim::{Fresh, serves};
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
-use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
+use crate::failover::zone_loop::sources::{
+    AttachRefusal, AttachReply, Attacher, LoopClock, RequestSink,
+};
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
@@ -278,7 +287,7 @@ pub enum Reason {
     /// record unchanged.
     Store,
     /// `record_standby` returned `Conflict`. Possible causes include an unfenced generation and a volume at its attach
-    /// limit. A `Conflict` from the reread after its write leaves the attach entry recorded.
+    /// limit. A `Conflict` from the shard write-back after its write leaves the attach entry recorded.
     OwnerNotReady,
     /// `record_standby` propagates `RowUnlisted` from `standby_successor` before writing.
     RowUnlisted,
@@ -344,15 +353,15 @@ pub enum Reason {
     /// The replacement's attaching host reads other than live, or the directory lists it retired, or draining while
     /// it does not own the shard, or the host stands under a move outside the deploy gate at the replacement's flip.
     Attacher,
-    /// The fence reached its deadline, `ZoneBounds::fence_us` (`FENCE_PERIODS × detach_settle_us`) after its start.
+    /// The fence reached its deadline, `ZoneBounds::fence_us` (`FENCE_PERIODS × detach_settle_us`) after its start,
+    /// or `ZoneLoop::stage_past` returned true (FENCE-STAGE in `zone_loop::replace`).
     Fence,
-    /// TAKEOVER-FENCE: when the volume record reaches its fence-mark capacity (`reconcile::mark_room`), the plan
-    /// refuses the owner's `End` (`Plan::capped`).
     EntryCap,
 }
 
 /// A step's verdict. `Wait(Unknown)`, `Wait(Moved)` and every `Alarm` of a step other than a `Replace` stop the
-/// steps of the shard that follow it in plan order and run later in this tick. The verdict of a line the plan
+/// steps of the shard that follow it in plan order and run later in this tick. An `Alarm(Fence)` of an `End`, a
+/// `Detach` or a `ReleaseAttach` stops the later such steps of its own host alone. The verdict of a line the plan
 /// refused (`Plan::refused`) is no step's and stops none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -476,6 +485,20 @@ pub(super) fn retiring(view: &ZoneView, held: &ShardRecords) -> Option<(VolumeId
 }
 
 /// Write-yield tracking uses the key to match a planned step to a charged attempt from an earlier tick.
+fn lane(step: &Step) -> Option<(Shard, Host)> {
+    match *step {
+        Step::End { shard, host, .. }
+        | Step::Detach { shard, host }
+        | Step::ReleaseAttach { shard, host } => Some((shard, host)),
+        _ => None,
+    }
+}
+
+fn ends(ran: &Step, awaited: &Step) -> bool {
+    let end = |step: &Step| matches!(step, Step::End { .. });
+    end(ran) && end(awaited) && lane(ran) == lane(awaited)
+}
+
 fn tried_key(step: Step) -> Step {
     match step {
         Step::Replace { shard, target, .. } => Step::Replace {
@@ -518,7 +541,7 @@ fn report(view: &ZoneView, host: Host) -> Option<&HostReport> {
     found.report.as_deref()
 }
 
-fn lost(view: &ZoneView, host: Host) -> bool {
+pub(super) fn lost(view: &ZoneView, host: Host) -> bool {
     let found = view.hosts.iter().find(|held| held.entry.host == host);
     found.is_some_and(|held| held.verdict == HostEvidence::Lost)
 }
@@ -716,6 +739,7 @@ fn stage(
     view: &ZoneView,
     shard: Shard,
     (volumes, tick, rejected, owed): (&VolumeMemory, u64, &Rejected, &Owed),
+    hold: bool,
 ) -> Stage {
     let held = records(view, shard)?;
     let receipt = pending(held)?;
@@ -725,7 +749,6 @@ fn stage(
     let flags = [receipt.held, receipt.released, named];
     let owing = owed.get(&shard).is_some_and(|owing| owing.stands(held));
     let kept = owing || made.is_some_and(|made| rejected.contains_key(&made));
-    let hold = hold_due(held);
     let listed = made.filter(|_| !kept && !hold);
     let health = listed.and_then(|made| volumes.health(made, tick));
     let settled = volume.is_some_and(|volume| volume.state >= VolumeState::Retired);
@@ -762,7 +785,7 @@ fn writes(step: &Step) -> bool {
 fn due(view: &ZoneView, (shard, volume): (Shard, VolumeId)) -> bool {
     let listed = view.shards.iter().any(|held| held.shard == shard);
     match records(view, shard) {
-        Some(held) => held.record.active != volume,
+        Some(held) => held.record.active != volume && held.record.storable(),
         None => !listed,
     }
 }
@@ -809,6 +832,10 @@ impl Budget {
         left
     }
 
+    pub(super) fn shared_calls_left(&self) -> bool {
+        self.calls > self.kept
+    }
+
     /// Spends one write and one call together, or neither when either budget is spent.
     pub(super) fn spend_write_and_call(&mut self) -> bool {
         let left = self.writes > 0 && self.calls > 0;
@@ -829,6 +856,10 @@ impl Budget {
     pub(super) fn writes_left(&self) -> bool {
         self.writes > 0
     }
+
+    pub(super) fn calls_left(&self) -> bool {
+        self.calls > 0
+    }
 }
 
 /// What the steps of one actuation share: the survey's view and time, the view's shards in ascending order, the
@@ -844,27 +875,34 @@ pub(super) struct Tick<'a> {
     pub(super) surveyed_us: u64,
     pub(super) started_us: u64,
     pub(super) ended: BTreeSet<(Shard, Host)>,
-    pub(super) fresh: BTreeMap<VolumeId, Vec<String>>,
+    pub(super) fresh: Fresh,
     pub(super) named: BTreeSet<Shard>,
+    pub(super) settling: BTreeSet<Shard>,
+    pub(super) fenced: BTreeSet<Shard>,
+    /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
+    pub(super) silent: &'a BTreeSet<Shard>,
 }
 
 impl Tick<'_> {
     /// The loss evidence a reservation or a release of `shard`'s census entry takes for `host`: the host reads
-    /// `Lost`, the survey's records of the shard show that it yields the slot (DRAIN-YIELDS, `plan::drained`), or
-    /// this call ended its attach of the shard's active volume.
+    /// `Lost`, the survey's records of the shard show that it yields the slot (DRAIN-YIELDS, `plan::drained`),
+    /// the survey read it as the shard's silent standby (SILENT-STANDBY), or this call ended its attach of the
+    /// shard's active volume.
     fn lost(&self, shard: Shard, host: Host) -> bool {
         let held = records(self.view, shard);
         let yields = held.is_some_and(|held| drained(self.view, held, host));
-        lost(self.view, host) || yields || self.ended.contains(&(shard, host))
+        let named = held.is_some_and(|held| held.record.standby == Some(host));
+        let silent = named && self.silent.contains(&shard);
+        lost(self.view, host) || yields || silent || self.ended.contains(&(shard, host))
     }
 }
 
 impl Plan {
     /// For each reporting-only step, [`ZoneLoop::actuate`] maps `Some(reason)` to `Verdict::Alarm(reason)` and `None`
     /// to the verdict of `ZoneLoop::failed` for [`ReconcileError::Conflict`]. The order is `Plan::refused`,
-    /// `Plan::capped`, then `Plan::relisted`, each list in its own order. An enrollment step in `Plan::refused`
-    /// carries `None`. A step in two lists yields one pair for each. `ZoneLoop::actuate` returns one outcome per
-    /// pair, in iterator order, after the outcomes for `Plan::steps`.
+    /// `Plan::capped`, `Plan::relisted`, then `Plan::deferred`, each list in its own order. An enrollment step in
+    /// `Plan::refused` carries `None`. A step in two lists yields one pair for each. `ZoneLoop::actuate` returns one
+    /// outcome per pair, in iterator order, after the outcomes for `Plan::steps`.
     pub(crate) fn unrun(&self) -> impl Iterator<Item = (Step, Option<Reason>)> + '_ {
         let refused = self.refused.iter().map(|&step| match step {
             Step::End { .. } | Step::Detach { .. } => (step, Some(Reason::Binding)),
@@ -872,7 +910,8 @@ impl Plan {
         });
         let capped = (self.capped.iter()).map(|&step| (step, Some(Reason::EntryCap)));
         let relisted = (self.relisted.iter()).map(|&step| (step, Some(Reason::Fence)));
-        refused.chain(capped).chain(relisted)
+        let deferred = (self.deferred.iter()).map(|&step| (step, Some(Reason::Fence)));
+        refused.chain(capped).chain(relisted).chain(deferred)
     }
 }
 
@@ -880,10 +919,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
     /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, the verdict of a
     /// [`ReconcileError::Conflict`] for each enrollment step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
-    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, an `Alarm(Fence)` for each
-    /// `ReleaseAttach` in `Plan::unlisted` whose fence stands at or past its deadline (`ZoneLoop::unlisted`), and an
-    /// `Alarm(Fence)` for each owner in `Plan::nominated` whose held `End` reaches or exceeds its fence deadline
-    /// (`ZoneLoop::held_ends`).
+    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, and an `Alarm(Fence)` for each host
+    /// of `Plan::awaited` whose wait reaches the fence's bound (`ZoneLoop::overdue_steps`). An earlier `Alarm(Fence)`
+    /// of the call counts as that host's outcome.
     ///
     /// # Errors
     ///
@@ -893,7 +931,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         survey: &Survey,
         now_us: u64,
-        effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink),
+        effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink + LoopClock),
     ) -> Result<Vec<Outcome>, Discard> {
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
         self.actuated = survey.status().tick;
@@ -901,6 +939,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Ok(Vec::new());
         };
         self.forget(view, now_us);
+        self.barriers.clear();
         let settle_us = self.bounds.config().detach_settle_us;
         let settling = |returned: u64| surveyed_us.saturating_sub(returned) < settle_us;
         (self.detached).retain(|_, sent| sent.returned_us.is_none_or(settling));
@@ -915,6 +954,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             ended: BTreeSet::new(),
             fresh: BTreeMap::new(),
             named: BTreeSet::new(),
+            settling: BTreeSet::new(),
+            fenced: BTreeSet::new(),
+            silent: survey.silent(),
         };
         let config = self.bounds.config();
         let mut budget = Budget {
@@ -925,18 +967,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // `stopped` holds each shard's lowest plan index among executed steps that returned a stopping verdict,
         // excluding `Step::Replace`.
         let mut stopped: BTreeMap<Shard, usize> = BTreeMap::new();
+        let mut overdue: BTreeMap<(Shard, Host), usize> = BTreeMap::new();
+        let mut raced = BTreeSet::new();
         let steps = &survey.plan().steps;
         let admitted = self.keep_refusals(view, &*effects);
         self.keep_rejections(view);
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         let listed = (&self.volumes, self.ticks, &self.rejected, &self.owed);
+        let due: BTreeSet<Shard> = (view.shards.iter())
+            .filter(|held| records(view, held.shard).is_some_and(|held| self.hold_due(held)))
+            .map(|held| held.shard)
+            .collect();
         // An incomplete survey preserves every mark in `self.tried` for the affected shard.
         self.tried.retain_mut(|(tried, _, staged)| {
             let shard = tried.shard();
             if unsurveyed(view, shard) {
                 return true;
             }
-            let stands = match (staged.as_mut(), stage(view, shard, listed)) {
+            let stands = match (
+                staged.as_mut(),
+                stage(view, shard, listed, due.contains(&shard)),
+            ) {
                 (None, _) => true,
                 (Some(Some(marked)), Some(read)) if marked.stands(&read) => {
                     marked.landed = marked.landed.or(read.landed);
@@ -963,16 +1014,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Step::Replace { .. } => {
                     let exhausted = budget.writes == 0 && budget.calls == 0;
                     // An overdue `Step::Replace` runs even when `budget.writes` and `budget.calls` are both zero
-                    // so it can raise the `Fence` alarm.
-                    let overdue = (records(view, shard))
-                        .is_some_and(|held| self.fence_overdue(&tick, shard, held));
+                    // so it can raise the `Fence` alarm. If the survey shows an instance that the fence's witness
+                    // binds, `Step::Replace` writes the barrier at zero budget cost.
+                    let overdue = (records(view, shard)).is_some_and(|held| {
+                        self.fence_overdue(&tick, shard, held)
+                            || self.fence_sighted(&tick, shard, held).is_some()
+                            || self.stage_past(&tick, shard, held)
+                    });
                     exhausted && !self.free(view, shard) && !overdue
                 }
                 _ if writes(&step) => budget.writes == 0,
                 _ => budget.calls == 0,
             };
             let (left, calls) = (budget.writes, budget.calls);
-            let held = stopped.get(&shard).is_some_and(|&first| first < at);
+            let holds = matches!(step, Step::Replace { .. })
+                && records(view, shard).is_some_and(|held| self.hold_due(held));
+            let behind = |(&(of, host), &first): (&(Shard, Host), &usize)| {
+                let own = lane(&step).is_none_or(|(_, own)| own == host);
+                of == shard && own && first < at
+            };
+            let stops = stopped.get(&shard).is_some_and(|&first| first < at);
+            let held = !holds && (stops || overdue.iter().any(behind));
             let ran = !held && !spent;
             let (verdict, reply, reclaim, replaced) = if held {
                 (Verdict::Wait(Reason::Moved), None, None, None)
@@ -997,6 +1059,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     self.step(gate, &mut tick, step, &mut budget, effects);
                 (verdict, reply, reclaim, None)
             };
+            let verdict = match step {
+                Step::Replace { .. } => self.stage_bound(&tick, shard, verdict),
+                _ => verdict,
+            };
             self.count(step, verdict, reply, reclaim);
             if matches!(step, Step::Replace { .. }) && budget.calls < calls {
                 self.called.insert(shard, now_us);
@@ -1009,7 +1075,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if budget.writes < left && verdict != Verdict::Advance {
                     let staged = matches!(step, Step::Replace { .. }).then(|| {
                         let memory = (&self.volumes, self.ticks, &self.rejected, &self.owed);
-                        let mut read = stage(view, shard, memory);
+                        let hold = records(view, shard).is_some_and(|held| self.hold_due(held));
+                        let mut read = stage(view, shard, memory, hold);
                         if let Some(read) = read.as_mut().filter(|_| tick.named.contains(&shard)) {
                             read.landed = Some(true);
                         }
@@ -1024,9 +1091,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             );
             // A shard's yielding steps can run after its `Replace` step. Each makes its own reads of the records
             // it writes, so the `Replace` step's verdict stops none of them.
-            if stops && !matches!(step, Step::Replace { .. }) {
-                let first = stopped.entry(shard).or_insert(at);
-                *first = at.min(*first);
+            let open = matches!(verdict, Verdict::Wait(Reason::Unknown | Reason::Moved));
+            if ran && open && matches!(step, Step::End { .. }) {
+                raced.extend(lane(&step));
+            }
+            match lane(&step) {
+                Some(lane) if verdict == Verdict::Alarm(Reason::Fence) => {
+                    let first = overdue.entry(lane).or_insert(at);
+                    *first = at.min(*first);
+                }
+                _ if stops && ran && !matches!(step, Step::Replace { .. }) => {
+                    let first = stopped.entry(shard).or_insert(at);
+                    *first = at.min(*first);
+                }
+                _ => {}
             }
             outcomes[at] = Some(Outcome {
                 step,
@@ -1036,13 +1114,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
+        self.unplanned_barriers(gate, &tick);
+        let unheld = self.held_barriers(gate, &tick);
+        // `ZoneLoop::leftovers` can spend calls reserved for `Replace` to detach a retired displaced volume's
+        // attachments.
+        budget.kept = 0;
+        self.leftovers(gate, &mut tick, &mut budget, effects);
         // A kept refusal the provider no longer gives stands through this call's steps, since the plan gave the
         // receipt's step no unit of `replacements_inflight_max`.
         for shard in admitted {
             self.unissued.remove(&shard);
         }
         self.deploy(survey, now_us, effects);
-        let mut lines = Vec::new();
+        let mut lines: Vec<Outcome> = unheld;
         for (step, reason) in survey.plan().unrun() {
             let verdict = match reason {
                 Some(reason) => Verdict::Alarm(reason),
@@ -1057,18 +1141,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced: None,
             });
         }
-        let unlisted = survey.plan().unlisted.iter().copied();
-        let mut overdue: Vec<Step> = unlisted
-            .filter(|&step| self.unlisted(&tick, step))
-            .collect();
-        let ended = |step| {
-            let mut done = outcomes.iter().flatten();
-            done.any(|outcome| outcome.step == step && outcome.verdict == Verdict::Advance)
-        };
-        let held = self.held_ends(&tick, &survey.plan().nominated);
-        overdue.extend(held.into_iter().filter(|&step| !ended(step)));
-        for step in overdue {
-            let verdict = Verdict::Alarm(Reason::Fence);
+        let verdict = Verdict::Alarm(Reason::Fence);
+        for step in self.overdue_steps(&tick, &survey.plan().awaited, &raced) {
+            let alarmed = |of: &Outcome| of.verdict == verdict && lane(&of.step) == lane(&step);
+            let ended = |of: &Outcome| of.verdict == Verdict::Advance && ends(&of.step, &step);
+            let mut rows = outcomes.iter().flatten().chain(&lines);
+            if rows.any(|of| alarmed(of) || ended(of)) {
+                continue;
+            }
             self.count(step, verdict, None, None);
             lines.push(Outcome {
                 step,
@@ -1103,7 +1183,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let limit = self.bounds.config().create_attempts_max;
         let refused = unissuable(receipt, self.unissued.get(&shard)).is_some();
         let uncreated = receipt.phase.volume().is_none();
-        uncreated && !hold_due(held) && (receipt.attempt > limit || refused)
+        uncreated && !self.hold_due(held) && (receipt.attempt > limit || refused)
     }
 
     fn charged(&self, view: &ZoneView, step: &Step) -> bool {
@@ -1114,11 +1194,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// A `free` result keeps `shard`'s `Replace` step eligible when both `budget.writes` and `budget.calls` are
     /// zero.
     fn free(&self, view: &ZoneView, shard: Shard) -> bool {
-        records(view, shard).is_some_and(hold_due)
+        records(view, shard).is_some_and(|held| self.hold_due(held))
             || self.alarms(view, shard)
             || refused_listing(view, shard)
             || retiring_row(view, shard)
             || records(view, shard).is_some_and(disowned)
+            || records(view, shard).is_some_and(closed_by_takeover)
     }
 
     /// Whether `step` keeps one call of the tick from the `Attach` and `Detach` steps. Only a ranked `Replace` step
@@ -1654,8 +1735,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// retired.
     /// `forget` drops a shard's fence when the survey's records of the shard hold another active volume or another
     /// receipt attempt than its witness, and when the directory omits the shard. Where those records name another
-    /// active volume in the fence's place, it queues the retirement of the fence's displaced volume; a directory
-    /// that omits the shard queues none.
+    /// active volume in the fence's place, it queues the retirement of the fence's displaced volume.
     fn forget(&mut self, view: &ZoneView, now_us: u64) {
         let read = || {
             (view.shards.iter())
@@ -1689,8 +1769,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 None => listed.contains(&listing.shard),
             },
         );
+        (self.confirmed).retain(|(volume, seq), shard| match by_shard.get(shard) {
+            Some(held) => held.volume == *volume && held.event(*seq).is_some(),
+            None => listed.contains(shard),
+        });
         self.deposing
-            .retain(|(volume, seq), (shard, _)| match by_shard.get(shard) {
+            .retain(|(shard, _, volume, seq), _| match by_shard.get(shard) {
                 Some(held) => held.volume == *volume && kept(held, *seq),
                 None => listed.contains(shard),
             });
@@ -1705,7 +1789,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         );
         (self.called)
             .retain(|shard, _| records(view, *shard).is_none_or(|held| pending(held).is_some()));
-        let displaced = &mut self.displaced;
+        self.hold_barred
+            .retain(|shard, kept| match records(view, *shard) {
+                Some(held) => pending(held).is_some_and(|receipt| {
+                    receipt.held && (receipt.request, receipt.attempt) == *kept
+                }),
+                None => listed.contains(shard),
+            });
+        let (displaced, abandoned) = (&mut self.displaced, &mut self.abandoned);
+        abandoned.retain(|shard, &mut entry| match records(view, *shard) {
+            Some(held) => serves(entry, held),
+            None => listed.contains(shard),
+        });
         (self.fences).retain(|shard, fencing| match records(view, *shard) {
             Some(held) => {
                 // A survey that reads another active volume in the fence's place owes the displaced volume's
@@ -1713,9 +1808,22 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if let Some(volume) = fencing.superseded(held) {
                     displaced.entry((*shard, volume)).or_insert(None);
                 }
-                fencing.stands(held)
+                let stands = fencing.stands(held);
+                if let Some(entry) = fencing.abandoned(held).filter(|_| !stands) {
+                    abandoned.insert(*shard, entry);
+                }
+                stands
             }
             None => listed.contains(shard),
+        });
+        (self.unfenced).retain(|shard, volume| match records(view, *shard) {
+            Some(held) => {
+                if held.record.active != *volume {
+                    displaced.entry((*shard, *volume)).or_insert(None);
+                }
+                false
+            }
+            None => true,
         });
         self.owed
             .retain(|shard, owing| match records(view, *shard) {
@@ -1817,9 +1925,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 };
                 (released, None, None)
             }
-            Step::End { shard, host } => {
+            Step::End {
+                shard,
+                host,
+                fenced,
+            } => {
                 budget.writes -= 1;
-                let (verdict, reclaim) = self.end(gate, tick, shard, host);
+                let (verdict, reclaim) = self.end(gate, tick, (shard, host), fenced);
                 // `ZoneLoop::end` returns both verdicts ahead of its store write, so the tick keeps this write.
                 if matches!(
                     verdict,
@@ -1873,10 +1985,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for create in self.creates.values_mut() {
             create.stamp(now_us);
         }
+        let tick_us = self.bounds.config().tick_us;
         for fencing in self.fences.values_mut() {
-            fencing.stamp(now_us);
+            fencing.stamp(now_us, tick_us);
         }
-        for (_, sent) in self.deposing.values_mut() {
+        for sent in self.deposing.values_mut() {
             sent.returned_us.get_or_insert(now_us.max(sent.at_us));
         }
     }
@@ -1956,7 +2069,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         view: &ZoneView,
         (shard, host, target): (Shard, Host, Target),
-        (now_us, fresh): (u64, &mut BTreeMap<VolumeId, Vec<String>>),
+        (now_us, fresh): (u64, &mut Fresh),
         budget: &mut Budget,
         effects: &mut (impl Attacher + ControlPlane),
     ) -> (Verdict, Option<AttachReply>) {
@@ -1968,7 +2081,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(read) => read.into_value(),
             Err(error) => return (self.failed(error.into()), None),
         };
-        let shared = tenure.reach == Reach::Shared;
+        let shared = tenure.reach == Reach::Shared && tenure.storable();
         if Target::of(&tenure) != target || tenure.active != volume || !shared {
             return (Verdict::Wait(Reason::Moved), None);
         }
@@ -1993,7 +2106,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.saw(fresh, volume, ids);
         }
         match listed {
-            Err(Unlisted) => return (Verdict::Wait(Reason::Unlisted), None),
+            Err(Unlisted) => {
+                self.unread(volume);
+                return (Verdict::Wait(Reason::Unlisted), None);
+            }
             Ok(ids) if ids.iter().any(|id| id == instance.as_str()) => {
                 return (Verdict::Advance, None);
             }

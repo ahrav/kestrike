@@ -3801,6 +3801,23 @@ fn unreadable_type(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs
 }
 
 #[test]
+fn the_client_host_page_lists_the_walk_s_local_file_system_types() {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/client-host.md");
+    let page =
+        fs::read_to_string(&page).unwrap_or_else(|error| panic!("{}: {error}", page.display()));
+    let listed = |row: &str| {
+        let hex = row.split('`').find_map(|cell| cell.strip_prefix("0x"))?;
+        Some(super::local_fs::Magic::from_str_radix(hex, 16).expect("a row's `f_type`"))
+    };
+    let rows = page.lines().filter(|line| line.starts_with('|'));
+    let mut listed: Vec<_> = rows.filter_map(listed).collect();
+    let mut local = super::local_fs::LOCAL.to_vec();
+    listed.sort_unstable();
+    local.sort_unstable();
+    assert_eq!(listed, local, "the page's table against the walk's list");
+}
+
+#[test]
 fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
     use super::binder::{PathFault, StateDirFault, StateDirRefusal};
     use std::os::unix::fs::PermissionsExt;
@@ -6163,13 +6180,16 @@ fn reap_left(pid: u32) -> std::process::ExitStatus {
     let pid = libc::pid_t::try_from(pid).expect("a process ID fits pid_t");
     let mut status = 0;
     let mut poll = |until: std::time::Instant| loop {
+        // The clock reading precedes the wait, so a child that ended ahead of `until` is reaped before a late
+        // reading can end the poll. `None` means a wait that began at or past `until` found the child running.
+        let late = std::time::Instant::now() >= until;
         // SAFETY: `status` is writable for one `int`.
         let found = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
         if found == pid {
             return Some(std::process::ExitStatus::from_raw(status));
         }
         assert_eq!(found, 0, "wait for {pid}: {}", io::Error::last_os_error());
-        if std::time::Instant::now() >= until {
+        if late {
             return None;
         }
         std::thread::sleep(LEFT_CHILD_POLL);
@@ -6261,11 +6281,12 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_failed_f
         let entry = format!("entered {id}");
         let until = std::time::Instant::now() + LEFT_CHILD_WAIT / 2;
         let held = loop {
+            // The clock reading precedes the read of `stdout`, so an entry line written ahead of `until` is read
+            // before a late reading can end the wait.
+            let late = std::time::Instant::now() >= until;
             let stdout = fs::read_to_string(base.join("stdout"))
                 .unwrap_or_else(|error| format!("unread: {error}"));
-            if stdout.lines().any(|line| line.ends_with(&entry))
-                || std::time::Instant::now() >= until
-            {
+            if late || stdout.lines().any(|line| line.ends_with(&entry)) {
                 break stdout;
             }
             std::thread::sleep(LEFT_CHILD_POLL);

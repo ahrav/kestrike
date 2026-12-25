@@ -8,7 +8,9 @@ use crate::failover::evidence::Pair;
 use crate::failover::loss::{CreateError, Provider, SettleError};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, enroll_standby};
+use crate::failover::reconcile::{
+    ReconcileError, Reconciler, StandbyGate, StandbyRefusal, enroll_standby,
+};
 use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{
     CoveragePage, EventKind, Host, Layout, Namespace, Record, RecordedPair, ShardRecord, VolumeId,
@@ -27,7 +29,7 @@ use crate::failover::zone_loop::directory::{Color, DirectoryState, ShardEntry};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
-    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, RequestSink, Witness,
+    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, LoopClock, RequestSink, Witness,
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
@@ -303,6 +305,12 @@ impl RequestSink for Calls<'_> {
     }
 }
 
+impl LoopClock for Calls<'_> {
+    fn read_us(&mut self) -> Option<u64> {
+        self.world.read_us()
+    }
+}
+
 impl Attacher for Calls<'_> {
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
         if self.faults.borrow().dead {
@@ -393,6 +401,7 @@ impl Cell {
             }
         }
         fixture.world.store = Some(fixture.store.clone());
+        fixture.owners_serve = true;
         let faults = Faults::default();
         let hook = Hook::default();
         let after = After::default();
@@ -547,13 +556,23 @@ impl Cell {
     }
 
     pub(super) fn enroll_listed(&mut self) {
-        let gate = StandbyGate::qualified();
-        let bounds: Bounds = *self.bounds.bounds();
         let store = HostStore {
             store: self.store().clone(),
             faults: self.faults.clone(),
         };
         let mut client = Client::open(store, MemLog::default()).unwrap();
+        drop(self.enroll_through(&mut client));
+    }
+
+    /// Runs `enroll_standby` through `client` for each listed live attach that holds no pair, and returns each
+    /// call's result in call order.
+    pub(super) fn enroll_through<T: Store>(
+        &mut self,
+        client: &mut Client<T, MemLog>,
+    ) -> Vec<Result<Pair, StandbyRefusal>> {
+        let gate = StandbyGate::qualified();
+        let bounds: Bounds = *self.bounds.bounds();
+        let mut enrolled = Vec::new();
         for number in 1..=self.fixture.shards {
             let active = self.shard(number).active;
             let held: VolumeRecord = stored(self.store(), Key::Volume(active));
@@ -579,11 +598,11 @@ impl Cell {
                     let tag = standby.get() as u8;
                     Ok(LocalRecord::fresh(binding, key, || Some([tag; 16])).unwrap())
                 };
-                let held =
-                    enroll_standby(&gate, shard(number), &holder, &bounds, &mut client, persist);
-                drop(held);
+                let held = enroll_standby(&gate, shard(number), &holder, &bounds, client, persist);
+                enrolled.push(held);
             }
         }
+        enrolled
     }
 
     pub(super) fn drop_ended_pairs(&mut self) {
@@ -699,21 +718,41 @@ impl Cell {
 
     /// Marks `host` draining in the directory the next survey reads.
     pub(super) fn drain(&mut self, host: Host) {
+        self.list(host, DirectoryState::Draining);
+    }
+
+    pub(super) fn list(&mut self, host: Host, state: DirectoryState) {
         let mut listing = self.fixture.listing.clone().unwrap();
         listing.version += 1;
         let at = listing.hosts.iter().position(|entry| entry.host == host);
-        listing.hosts[at.unwrap()].state = DirectoryState::Draining;
+        listing.hosts[at.unwrap()].state = state;
         self.fixture.listing = Some(listing);
     }
 
     /// The number of store writes the loop's client made since `from`, an index into the world's event log.
     pub(super) fn writes_since(&self, from: usize) -> usize {
-        let events = self.fixture.world.events();
-        let writes = events[from..].iter();
-        writes
-            .filter(|seen| matches!(seen, Event::Write(_)))
-            .count()
+        charged(&self.fixture.world.events()[from..])
     }
+}
+
+pub(super) fn changed_commits(store: &Shared, key: Key) -> usize {
+    let held = store.0.borrow();
+    let versions = held.versions(&key);
+    let changed = versions
+        .windows(2)
+        .filter(|pair| pair[0].value != pair[1].value);
+    usize::from(!versions.is_empty()) + changed.count()
+}
+
+pub(super) fn charged(seen: &[Event]) -> usize {
+    let written_back = |pair: &[Event]| {
+        matches!(
+            pair,
+            [Event::Write(Key::Volume(_)), Event::Write(Key::Shard(_))]
+        )
+    };
+    let writes = seen.iter().filter(|e| matches!(e, Event::Write(_))).count();
+    writes - seen.windows(2).filter(|pair| written_back(pair)).count()
 }
 
 pub(super) fn fence(store: &Shared, number: u32) {
@@ -735,7 +774,7 @@ pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
     let mut breaks = Vec::new();
     if let Ok(view) = &survey.observation().zone {
         for step in &survey.plan().steps {
-            let (Step::End { shard, host }
+            let (Step::End { shard, host, .. }
             | Step::Detach { shard, host }
             | Step::ReleaseAttach { shard, host }) = *step
             else {
@@ -1300,7 +1339,7 @@ fn converged(cell: &Cell, shard_commits: &BTreeMap<u32, usize>) -> Result<(), St
             return Err(format!("shard {number} listing {listed:?}"));
         }
         let key = Key::Shard(shard(number));
-        let commits = cell.store().0.borrow().commit_count(&key);
+        let commits = changed_commits(cell.store(), key);
         if commits != shard_commits[&number] + 1 {
             return Err(format!("shard {number}: {commits} shard record commits"));
         }
@@ -1318,7 +1357,7 @@ fn a_crash_at_every_enrollment_effect_converges_on_one_designation_and_attachmen
     let commits: BTreeMap<u32, usize> = (1..=2)
         .map(|n| {
             let key = Key::Shard(shard(n));
-            (n, baseline.store().0.borrow().commit_count(&key))
+            (n, changed_commits(baseline.store(), key))
         })
         .collect();
     baseline.run_until(80, Cell::designated);
@@ -1755,6 +1794,7 @@ fn entries(cell: &Cell) -> usize {
 #[test]
 fn a_host_loss_storm_designates_every_shard_within_the_in_flight_and_start_rate_bounds() {
     let mut cell = Cell::with(12, 9, true, config_of(9).validate().unwrap());
+    cell.fixture.waiting = true;
     let config = cell.bounds.config().clone();
     let mut starts = Vec::new();
     let mut check = |cell: &mut Cell, ticks: usize, done: fn(&Cell) -> bool| {
@@ -2139,7 +2179,7 @@ fn one_tick_makes_at_most_its_write_and_call_budgets_of_effects() {
         let events = cell.fixture.world.events().len();
         let (_, outcomes) = cell.tick();
         let seen = &cell.fixture.world.events()[events..];
-        let writes = seen.iter().filter(|e| matches!(e, Event::Write(_))).count();
+        let writes = charged(seen);
         let calls = seen
             .iter()
             .filter(|e| matches!(e, Event::Attach(..)))
@@ -2174,7 +2214,7 @@ fn each_tick_stops_its_effects_at_the_write_and_call_caps_and_the_next_tick_cont
         let events = cell.fixture.world.events().len();
         let (_, outcomes) = cell.tick();
         let seen = &cell.fixture.world.events()[events..];
-        let writes = seen.iter().filter(|e| matches!(e, Event::Write(_))).count();
+        let writes = charged(seen);
         let calls = seen
             .iter()
             .filter(|e| matches!(e, Event::Attach(..) | Event::Detach(..)))
@@ -2721,7 +2761,7 @@ fn an_unfenced_record_step_leaves_the_write_to_a_later_shard() {
         let events = cell.fixture.world.events().len();
         let (_, outcomes) = cell.tick();
         let seen = &cell.fixture.world.events()[events..];
-        let writes = seen.iter().filter(|e| matches!(e, Event::Write(_))).count();
+        let writes = charged(seen);
         assert!(writes <= 1, "{writes} writes");
         waited |= outcomes.iter().any(|o| {
             matches!(o.step, Step::RecordAttach { shard: at, .. } if at == shard(1))

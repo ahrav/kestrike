@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::sim::round::{Act, Actor, afresh, round};
 use crate::storage::owner_fixture::{
-    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_for_puts,
+    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_retiring,
     sequence_storage_with_body, set_clock,
 };
 use crate::storage::seeded::SplitMix64;
@@ -41,6 +41,7 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+mod full_volume;
 mod invalidates;
 mod occupied;
 mod owners;
@@ -250,6 +251,10 @@ struct Sizes {
     limits: Limits,
     store_body: usize,
     owner: super::OwnerConfig,
+    /// A scene can override the default storage dimensions: 512 units and the greater of 8 and `puts as usize + 4` slots.
+    shape: Option<Shape>,
+    /// The retired allowance equals `retired.0` times the largest object's charge plus `retired.1` units.
+    retired: (u64, u64),
 }
 
 /// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`OWNER`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, and an owner under [`OWNER`], the fixtures' one PUT a peer.
@@ -262,6 +267,8 @@ const SIZES: Sizes = Sizes {
     limits: LIMITS,
     store_body: LIMITS.body_cap as usize,
     owner: OWNER,
+    shape: None,
+    retired: (2, 1),
 };
 
 /// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps, its slot cap as its request slots where `sizes` names none, and a source slot for each PUT its principal runs at once. Under [`OWNER`] each of those is the fixtures' own value.
@@ -298,14 +305,14 @@ fn scene_of(
     let _sessions = crate::storage::restart_sessions();
     let asked = sizes.owner;
     let puts = asked.put.puts;
-    let shape = Shape {
+    let shape = sizes.shape.unwrap_or(Shape {
         units: 512,
         slots: 8.max(puts as usize + 4),
-    };
+    });
     let build = || {
         let reads = 4.max(asked.request_slots - puts);
         let limits = (reads, puts, puts as usize);
-        let mut storage = sequence_storage_for_puts(sizes.store_body, shape, limits);
+        let mut storage = sequence_storage_retiring(sizes.store_body, shape, limits, sizes.retired);
         storage.install_hasher(crate::index::KeyHasher::with_key_pair(
             seed,
             seed.rotate_left(32),
@@ -2277,9 +2284,14 @@ fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission
     );
 }
 
-/// An operation still waiting for engine room at its deadline never starts: it ends `Expired` in its deadline's turn, never admitted, by no endpoint, and the driver sent no datagram for it. Under a silent owner four gets hold the engine's four request slots; a fifth waits behind them to its deadline five rounds out, refused by the engine once a turn and not in the turn of its deadline.
-#[test]
-fn an_operation_still_waiting_at_its_deadline_never_starts_and_ends_expired() {
+/// What `asked` left where it waits for engine room to its deadline, `wait_us` behind its submit: its terminal, and the refusals for room the engine counted from its submit through the turn that ended it, which the engine counts for a get and not for a put. Under a silent owner four gets hold the engine's four request slots; `asked`, submitted behind them, is pending and unadmitted behind each turn ahead of its deadline while the four hold their slots, a premise held ahead of the return. Where `cancelled`, the operation takes the caller's cancel behind the last of those turns, so the cancel stands on it, with no turn between, when the next turn comes. That turn, the first at or after the deadline, then ends the operation and stamps it with its own time, and the driver sent no datagram and no PUT BEGIN for it.
+fn still_waiting_at_its_deadline(
+    asked: Request,
+    bytes: &[u8],
+    wait_us: u64,
+    cancelled: bool,
+) -> (Terminal, u64) {
+    let mut ended = None;
     scene(0x29, |mut scene| {
         scene.open(1);
         scene.silent = true;
@@ -2294,15 +2306,165 @@ fn an_operation_still_waiting_at_its_deadline_never_starts_and_ends_expired() {
         scene.round();
         scene.round();
         let (carried, before) = (scene.net.borrow().carried(), refused(&scene));
-        let deadline_us = scene.now() + 5 * ROUND_US;
-        let waiting = scene.submit(key(1), Request::Get, &[], 5 * ROUND_US);
+        let deadline_us = scene.now() + wait_us;
+        let waiting = scene.submit(key(1), asked, bytes, wait_us);
         while scene.now() < deadline_us {
             scene.round();
-            assert_eq!(scene.take(waiting), Taken::Pending, "no engine room");
+            let held = scene.driver.client().admission_state().0.active;
+            assert_eq!(
+                (scene.take(waiting), scene.driver.admitted_us(waiting), held),
+                (Taken::Pending, None, SHAPE.request_slots),
+                "premise: no engine room"
+            );
+        }
+        if cancelled {
+            assert!(
+                scene.cancel(waiting),
+                "a pending operation takes its cancel"
+            );
+        }
+        let deciding_us = scene.now();
+        scene.round();
+        let Taken::Done(terminal) = scene.take(waiting) else {
+            panic!("the first turn at or after the deadline ends the waiting operation");
+        };
+        assert_eq!(
+            terminal.decided_us, deciding_us,
+            "the first turn at or after the deadline"
+        );
+        let refusals = refused(&scene) - before;
+        let carried = scene.net.borrow().carried() - carried;
+        assert_eq!(
+            (carried, scene.begins.len()),
+            (0, 0),
+            "no datagram and no BEGIN left for the waiting operation"
+        );
+        for id in holding {
+            assert!(scene.cancel(id), "a pending get takes its cancel");
+            assert_eq!(scene.end(id, 1).outcome, Outcome::Cancelled);
+        }
+        scene.drain();
+        ended = Some((terminal, refusals));
+    });
+    ended.expect("the scene ran")
+}
+
+/// A get still waiting for engine room at its deadline never starts: it ends `Expired` in the first turn at or after its deadline, never admitted, by no endpoint, refused by the engine once in each of the five turns it waited and not in the turn that ended it, and the driver sent no datagram for it ([`still_waiting_at_its_deadline`]). The deadline stands on that turn's time and, in the second run, one microsecond ahead of it. A put that waits so ends `NotStarted`, in the case below.
+#[test]
+fn a_get_still_waiting_at_its_deadline_never_starts_and_ends_expired() {
+    for wait_us in [5 * ROUND_US, 5 * ROUND_US - 1] {
+        let (terminal, refusals) = still_waiting_at_its_deadline(Request::Get, &[], wait_us, false);
+        assert_eq!(
+            (terminal.outcome, terminal.admitted_us, terminal.endpoint),
+            (Outcome::Expired, None, None),
+            "a wait of {wait_us}"
+        );
+        assert_eq!(refusals, 5, "one refusal a waiting turn");
+    }
+}
+
+/// A put still waiting for engine room at its deadline ends `NotStarted`: the engine never admitted it, so no send call was offered a frame of it, and its terminal carries no admission and no endpoint ([`still_waiting_at_its_deadline`]). It ends so in a turn on its deadline and in one that comes a microsecond behind it.
+#[test]
+fn a_put_still_waiting_at_its_deadline_never_starts_and_ends_not_started() {
+    let (put, sent) = sessions::put_of(20_000, 4);
+    for wait_us in [5 * ROUND_US, 5 * ROUND_US - 1] {
+        let (terminal, _) = still_waiting_at_its_deadline(put, &sent, wait_us, false);
+        assert_eq!(
+            (terminal.outcome, terminal.admitted_us, terminal.endpoint),
+            (Outcome::NotStarted, None, None),
+            "a wait of {wait_us}"
+        );
+    }
+}
+
+/// A cancel that stands on an operation still waiting for engine room when the turn of its deadline comes changes no ending: the deadline decides first ([`still_waiting_at_its_deadline`]). The get ends `Expired`, where the cancel's arm would end it `Cancelled`, so the deadline's arm decided. The put ends `NotStarted`, never admitted and by no endpoint.
+#[test]
+fn a_cancel_standing_on_a_waiting_operation_at_its_deadline_changes_no_ending() {
+    let (get, _) = still_waiting_at_its_deadline(Request::Get, &[], 5 * ROUND_US, true);
+    assert_eq!(
+        (get.outcome, get.admitted_us, get.endpoint),
+        (Outcome::Expired, None, None)
+    );
+    let (put, sent) = sessions::put_of(20_000, 4);
+    let (put, _) = still_waiting_at_its_deadline(put, &sent, 5 * ROUND_US, true);
+    assert_eq!(
+        (put.outcome, put.admitted_us, put.endpoint),
+        (Outcome::NotStarted, None, None)
+    );
+}
+
+/// A put the engine admitted in the turn ahead of its deadline's, of which no frame was yet offered to a send call, ends `Expired` in the first turn at or after that deadline, with its admission and by no endpoint, and no PUT BEGIN leaves for it. The deadline's `NotStarted` is said of a put the engine never admitted, and a due operation takes no ending from the engine, which settles such a put `NotStarted` at its cancel: so a cancel that stands on the put when that turn comes changes nothing. The deadline stands one round out, on the deciding turn's time, and one microsecond out, where that turn comes late.
+#[test]
+fn an_admitted_put_due_ahead_of_its_first_frame_ends_expired_with_or_without_a_cancel() {
+    for (wait_us, cancelled) in [(ROUND_US, false), (ROUND_US, true), (1, false), (1, true)] {
+        scene(0x2B, |mut scene| {
+            scene.open(1);
+            scene.silent = true;
+            let (put, sent) = sessions::put_of(20_000, 4);
+            let admitted_us = scene.now();
+            let id = scene.submit(key(2), put, &sent, wait_us);
+            // The round's offer admits the put, and no poll has run behind it to send its BEGIN.
+            scene.round();
+            assert_eq!(
+                (
+                    scene.take(id),
+                    scene.driver.admitted_us(id),
+                    scene.begins.len()
+                ),
+                (Taken::Pending, Some(admitted_us), 0),
+                "premise: admitted, and no BEGIN left"
+            );
+            if cancelled {
+                assert!(scene.cancel(id), "a pending put takes its cancel");
+            }
+            let ended = scene.end(id, 1);
+            assert_eq!(
+                (
+                    ended.outcome,
+                    ended.admitted_us,
+                    ended.endpoint,
+                    ended.decided_us
+                ),
+                (
+                    Outcome::Expired,
+                    Some(admitted_us),
+                    None,
+                    admitted_us + ROUND_US
+                ),
+                "a wait of {wait_us}, cancelled: {cancelled}"
+            );
+            assert_eq!(scene.begins.len(), 0, "no BEGIN left for the put");
+            scene.drain();
+        });
+    }
+}
+
+/// An invalidate that no send call was offered a frame of at its deadline ends `Expired`, never admitted and by no endpoint: the deadline's `NotStarted` is a put's alone. Under a silent owner the first invalidate of a key and an interval is sent and stays pending; a second of that key and interval waits unoffered behind it to its deadline five rounds out, and the driver sends no datagram for it.
+#[test]
+fn an_invalidate_held_unoffered_to_its_deadline_ends_expired() {
+    scene(0x2A, |mut scene| {
+        scene.open(1);
+        scene.silent = true;
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let sent = scene.submit(key(1), asked, &[], 400_000);
+        // The first round's offer sends the first INVALIDATE, which the silent owner never answers.
+        scene.round();
+        let first = scene.driver.admitted_us(sent);
+        assert!(first.is_some(), "premise: the first invalidate is sent");
+        let carried = scene.net.borrow().carried();
+        let deadline_us = scene.now() + 5 * ROUND_US;
+        let waiting = scene.submit(key(1), asked, &[], 5 * ROUND_US);
+        while scene.now() < deadline_us {
+            scene.round();
+            assert_eq!(
+                (scene.take(waiting), scene.driver.admitted_us(waiting)),
+                (Taken::Pending, None),
+                "premise: unoffered behind the sent invalidate"
+            );
         }
         scene.round();
         let Taken::Done(terminal) = scene.take(waiting) else {
-            panic!("the deadline's turn ends the waiting get");
+            panic!("the deadline's turn ends the waiting invalidate");
         };
         assert_eq!(
             (
@@ -2314,12 +2476,89 @@ fn an_operation_still_waiting_at_its_deadline_never_starts_and_ends_expired() {
             (Outcome::Expired, None, None, deadline_us)
         );
         let carried = scene.net.borrow().carried() - carried;
-        assert_eq!(carried, 0, "no datagram left for the waiting get");
-        assert_eq!(refused(&scene) - before, 5, "one refusal a waiting turn");
-        for id in holding {
-            assert!(scene.cancel(id), "a pending get takes its cancel");
-            assert_eq!(scene.end(id, 1).outcome, Outcome::Cancelled);
+        assert_eq!(carried, 0, "no datagram left for the waiting invalidate");
+        assert!(scene.cancel(sent), "a pending invalidate takes its cancel");
+        assert_eq!(scene.end(sent, 1).outcome, Outcome::Cancelled);
+        scene.drain();
+    });
+}
+
+/// A put a send call was offered a frame of, whose deadline's turn is the turn that takes the READY replacing its session, ends `Expired` there with the admission its first session gave it: the deadline's `NotStarted` rests on the admission of the put's whole life, and an admission under an earlier session is one. A second put, submitted while the driver takes no turn so that this turn is its first, ends `NotStarted` there, never admitted. The owner's replies to the first put are cut, the driver's own opening replaces the session, and the driver takes no turn from the round behind which the replacing READY stands on the link until the deadline of both puts.
+#[test]
+fn a_put_due_in_the_turn_of_a_replacing_ready_ends_by_the_admission_of_its_whole_life() {
+    scene(0x2C, |mut scene| {
+        scene.open(1);
+        scene.cut_replies();
+        let (put, sent) = sessions::put_of(20_000, 4);
+        let admitted_us = scene.now();
+        let deadline_us = admitted_us + 30 * ROUND_US;
+        let first = scene.submit(key(2), put, &sent, 30 * ROUND_US);
+        // The first round admits the put, and the second's poll sends its BEGIN.
+        scene.round();
+        scene.round();
+        let now = scene.now();
+        scene.counted(|driver| driver.lose_session(now));
+        let mut standing = Vec::new();
+        for _ in 0..10 {
+            scene.round();
+            standing.clear();
+            sent_by_the_owner(&scene, &mut standing);
+            if standing.iter().any(|header| header.kind == Kind::Ready) {
+                break;
+            }
         }
+        assert!(
+            standing.iter().any(|header| header.kind == Kind::Ready),
+            "premise: the replacing READY stands on the link, unread"
+        );
+        assert_eq!(
+            (
+                scene.take(first),
+                scene.driver.admitted_us(first),
+                scene.begins.len(),
+                scene.driver.session_generation(0)
+            ),
+            (Taken::Pending, Some(admitted_us), 1, 1),
+            "premise: the put is sent and pending under its first session"
+        );
+        scene.held = true;
+        let unoffered = scene.submit(key(3), put, &sent, deadline_us - scene.now());
+        while scene.now() < deadline_us {
+            scene.round();
+        }
+        scene.held = false;
+        scene.round();
+        assert_eq!(
+            scene.driver.session_generation(0),
+            2,
+            "the deadline's turn took the replacing READY"
+        );
+        let (Taken::Done(first), Taken::Done(unoffered)) =
+            (scene.take(first), scene.take(unoffered))
+        else {
+            panic!("the deadline's turn ends both puts");
+        };
+        assert_eq!(
+            (
+                first.outcome,
+                first.admitted_us,
+                first.endpoint,
+                first.decided_us
+            ),
+            (Outcome::Expired, Some(admitted_us), None, deadline_us)
+        );
+        assert_eq!(
+            (
+                unoffered.outcome,
+                unoffered.admitted_us,
+                unoffered.endpoint,
+                unoffered.decided_us
+            ),
+            (Outcome::NotStarted, None, None, deadline_us)
+        );
+        assert_eq!(scene.begins.len(), 1, "one BEGIN left, the first put's");
+        let open = Chain::new(Vec::new(), &[], &MANIFEST).expect("an empty chain");
+        scene.net.borrow_mut().set_rules(open);
         scene.drain();
     });
 }

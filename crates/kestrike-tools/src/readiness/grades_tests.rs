@@ -833,12 +833,30 @@ fn a_record_step_on_the_item_counts_as_two_arguments() {
 /// an `alarms` list of its own that names no row of the catalog; with the item's `max_age_days`
 /// `age` and the inputs' `date` `today`, each a JSON value.
 fn coverage_graded(rows: Option<&str>, entries: &str, age: &str, today: &str) -> Object {
+    coverage_supplied(rows, entries, age, today, &["a", "b"])
+}
+
+fn coverage_supplied(
+    rows: Option<&str>,
+    entries: &str,
+    age: &str,
+    today: &str,
+    records: &[&str],
+) -> Object {
     let digest = |letter: &str| letter.repeat(64);
+    let records: Vec<String> = records
+        .iter()
+        .map(|letter| {
+            format!(
+                r#""RB-{letter}": {{"record_sha256": "{}"}}"#,
+                digest(letter)
+            )
+        })
+        .collect();
     let supplied = format!(
         r#"[["set", ["runbook_status"], {{"RB-a": "VERIFIED", "RB-b": "VERIFIED", "RB-draft": "DRAFT"}}],
-            ["set", ["runbooks"], {{"RB-a": {{"record_sha256": "{}"}}, "RB-b": {{"record_sha256": "{}"}}}}]]"#,
-        digest("a"),
-        digest("b")
+            ["set", ["runbooks"], {{{}}}]]"#,
+        records.join(", ")
     );
     let mut row = with_steps("a verified runbook", "ev", steps(&supplied));
     row.insert("item", Value::String(Text::from("runbook-coverage")));
@@ -1000,6 +1018,61 @@ fn the_runbooks_source_ages_each_entry_and_bounds_the_receipt_by_the_oldest_rehe
         (both, ba, "30", DAY, V, b, last),
         (one, "RB-a", "30", N, U, undated, None),
         (one, "RB-a", "30", r#""2026-11-15""#, U, ahead, None),
+    ]);
+}
+
+#[test]
+fn the_runbooks_source_reads_missing_where_one_of_two_rehearsal_records_is_supplied() {
+    let catalog = Some("t1:RB-a t2:RB-b");
+    for (records, absent) in [(["a"], "RB-b"), (["b"], "RB-a")] {
+        for entries in ["RB-a RB-b", "RB-b RB-a"] {
+            let graded = coverage_supplied(catalog, entries, N, DAY, &records);
+            let text = |text: String| Value::String(Text::from(text));
+            let row = format!("{records:?} over {entries}");
+            assert_eq!(graded.get("grade"), Some(&text(M.to_owned())), "{row}");
+            let reason = format!("no rehearsal record for runbook {absent}");
+            assert_eq!(graded.get("reason"), Some(&text(reason)), "{row}");
+            assert_eq!(graded.get("oldest_rehearsal"), None, "{row}");
+        }
+    }
+}
+
+#[test]
+fn the_runbooks_source_names_every_row_and_every_runbook_that_keeps_coverage_down() {
+    let behind = "runbook RB-b: the evidence of 2026-11-10 is older than 5 days; also unresolved: \
+                  RB-draft, RB-a";
+    let rows = "alarm t8 names runbook RB-x, which has no index entry; alarm t9 names runbook \
+                RB-none, which has no index entry; also unresolved: RB-b, RB-draft";
+    coverage_holds(&[
+        (
+            Some("t1:RB-a t2:RB-b t3:RB-draft"),
+            "RB-draft RB-b RB-a",
+            "5",
+            DAY,
+            "STALE",
+            behind,
+            None,
+        ),
+        (
+            Some("t1:RB-a t8:RB-x t2:RB-b t9:RB-none t3:RB-draft"),
+            "RB-a RB-b RB-draft",
+            "15",
+            DAY,
+            M,
+            rows,
+            None,
+        ),
+    ]);
+}
+
+#[test]
+fn the_runbooks_source_ages_an_old_entry_beside_one_dated_after_the_judging_day() {
+    let old =
+        "runbook RB-b: the evidence of 2026-11-10 is older than 3 days; also unresolved: RB-a";
+    let (both, day) = (Some("t1:RB-a t2:RB-b"), r#""2026-11-15""#);
+    coverage_holds(&[
+        (both, "RB-a RB-b", "3", day, "STALE", old, None),
+        (both, "RB-b RB-a", "3", day, "STALE", old, None),
     ]);
 }
 

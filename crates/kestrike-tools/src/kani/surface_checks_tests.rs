@@ -6,7 +6,10 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use super::{check_config, check_inventory, check_kani_config, check_manifests, check_surface_in};
+use super::{
+    check_config, check_inventory, check_kani_config, check_listed, check_manifests,
+    check_surface_in,
+};
 use crate::environ::{Environ, give, set};
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{Integer, Value, parse};
@@ -15,6 +18,12 @@ use crate::paths::tests::Scratch;
 use crate::text::Text;
 
 const PACKAGE: &str = "[package]\nname = \"x\"\n";
+const PROOF: &str = concat!("kani", "::", "proof");
+
+fn proved(lead: &str) -> String {
+    format!("{lead}#[{PROOF}]\nfn holds() {{}}\n")
+}
+const DEPENDS: &str = "\n[dependencies]\nspdk-sys = { path = \"../spdk-sys\" }\n";
 
 struct Top(Scratch);
 
@@ -73,15 +82,24 @@ fn git(top: &Path, args: &[&str]) {
 }
 
 fn manifests(workspace: &str) -> Top {
+    packaged(workspace, PACKAGE)
+}
+
+fn packaged(workspace: &str, package: &str) -> Top {
     let top = scratch();
     put(&top, "Cargo.toml", workspace.as_bytes());
-    put(&top, "crates/kestrike/Cargo.toml", PACKAGE.as_bytes());
+    let package = format!("{package}{DEPENDS}");
+    put(&top, "crates/kestrike/Cargo.toml", package.as_bytes());
     put(&top, "crates/spdk-sys/Cargo.toml", PACKAGE.as_bytes());
     top
 }
 
 fn checkout(files: &[(&str, &str)]) -> Top {
-    let top = manifests(PACKAGE);
+    checkout_of(PACKAGE, files)
+}
+
+fn checkout_of(package: &str, files: &[(&str, &str)]) -> Top {
+    let top = packaged(PACKAGE, package);
     // The listing the check reads is whole only with the file it takes from outside the packages.
     let outside = crate::kani::INCLUDED[0];
     if files.iter().all(|(name, _)| *name != outside) {
@@ -120,7 +138,7 @@ fn declared(sources: &[&str], harnesses: &[&str]) -> Declaration {
 }
 
 #[track_caller]
-fn refused(result: Result<(), Error>) -> String {
+fn refused<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
     match result {
         Err(Error::Refusal(refusal)) if refusal.code() == Code::ToolFailure => {
             refusal.reason().to_owned()
@@ -273,7 +291,7 @@ fn a_manifest_that_is_no_utf8_refuses_and_a_missing_one_is_an_os_error() {
 #[track_caller]
 fn surface(text: &str, sources: &[&str]) -> Result<(), Error> {
     let top = checkout(&[(SOURCE, text)]);
-    check_surface_in(&top, &declared(sources, &[]), &isolated())
+    check_surface_in(&top, &declared(sources, &[]), &isolated()).map(drop)
 }
 
 #[test]
@@ -388,6 +406,529 @@ fn a_kani_path_refuses_outside_the_declared_sources() {
     assert!(surface("fn g() { x\u{b2}kani::any(); }\n", &[]).is_ok());
 }
 
+/// `cargo kani --lib` lists and runs the harnesses of the library target alone. A declared source
+/// that holds a harness is refused where it is a binary's source under `src/bin`, `src/main.rs`,
+/// the root that the manifest names for a binary or a test target, a test under `tests` or a file
+/// of the other package. A file of the module tree under `src` passes, and so does a declared
+/// source of another target that names `kani` in no path.
+#[test]
+fn a_harness_in_a_declared_source_outside_the_library_target_refuses() {
+    let package = concat!(
+        "[package]\nname = \"x\"\n\n",
+        "[[bin]]\nname = \"tool\"\npath = \"src/./tool.rs\"\n\n",
+        "[[test]]\nname = \"unit\"\npath = \"src/roots/../unit.rs\"\n\n",
+        "[[example]]\nname = \"shown\"\npath = \"src/shown.rs\"\n\n",
+        "[[bench]]\nname = \"timed\"\npath = \"src/timed.rs\"\n",
+    );
+    let harness = proved("fn f() {}\n");
+    let harness = harness.as_str();
+    let outside = [
+        "crates/kestrike/src/bin/measure.rs",
+        "crates/kestrike/src/bin/measure/main.rs",
+        "crates/kestrike/src/main.rs",
+        "crates/kestrike/src/tool.rs",
+        "crates/kestrike/src/unit.rs",
+        "crates/kestrike/src/shown.rs",
+        "crates/kestrike/src/timed.rs",
+        "crates/kestrike/tests/cli.rs",
+        "crates/spdk-sys/src/lib.rs",
+    ];
+    for source in outside {
+        let top = checkout_of(package, &[(source, harness)]);
+        assert_eq!(
+            refused(check_surface_in(
+                &top,
+                &declared(&[source], &[]),
+                &isolated()
+            )),
+            format!(
+                "{source}:2 uses kani:: outside the sources of the library target, the one \
+                 target whose harnesses the lane lists and runs"
+            )
+        );
+        assert_eq!(
+            refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
+            format!("{source}:2 uses kani:: outside the declared sources")
+        );
+        let plain = checkout_of(package, &[(source, "fn kani() {}\n")]);
+        assert!(check_surface_in(&plain, &declared(&[source], &[]), &isolated()).is_ok());
+    }
+    for source in [
+        SOURCE,
+        "crates/kestrike/src/net/owner.rs",
+        "crates/kestrike/src/binary.rs",
+        "crates/kestrike/src/roots/unit.rs",
+    ] {
+        let top = checkout_of(package, &[(source, harness)]);
+        let held = check_surface_in(&top, &declared(&[source], &[]), &isolated());
+        assert!(held.is_ok(), "{source}: {held:?}");
+    }
+}
+
+#[test]
+fn a_target_path_that_is_absolute_or_climbs_above_the_checkout_refuses_a_declared_source() {
+    let source = "crates/kestrike/src/tool.rs";
+    let harness = proved("fn f() {}\n");
+    let harness = harness.as_str();
+    let plain = checkout(&[(source, harness)]);
+    let absolute = plain.join(source);
+    let named = plain.file_name().and_then(|name| name.to_str()).unwrap();
+    let climbing = format!("../../../{named}/{source}");
+    for path in [absolute.to_str().unwrap(), climbing.as_str()] {
+        let package =
+            format!("[package]\nname = \"x\"\n\n[[bin]]\nname = \"tool\"\npath = \"{path}\"\n");
+        let top = checkout_of(&package, &[(source, harness)]);
+        let refusal = refused(check_surface_in(
+            &top,
+            &declared(&[source], &[]),
+            &isolated(),
+        ));
+        assert_eq!(
+            refusal,
+            format!(
+                "crates/kestrike/Cargo.toml gives the bin target 'tool' the path '{path}', which \
+                 is absolute or climbs above the checkout, so the library rule cannot place its \
+                 root"
+            )
+        );
+        let unread = checkout_of(&package, &[(source, "fn kani() {}\n")]);
+        assert!(check_surface_in(&unread, &declared(&[source], &[]), &isolated()).is_ok());
+    }
+    let reentering = concat!(
+        "[package]\nname = \"x\"\n\n",
+        "[[bin]]\nname = \"tool\"\npath = \"../kestrike/src/tool.rs\"\n",
+    );
+    let top = checkout_of(reentering, &[(source, harness)]);
+    assert_eq!(
+        refused(check_surface_in(
+            &top,
+            &declared(&[source], &[]),
+            &isolated()
+        )),
+        format!(
+            "{source}:2 uses kani:: outside the sources of the library target, the one target \
+             whose harnesses the lane lists and runs"
+        )
+    );
+}
+
+#[test]
+fn a_target_path_through_a_linked_directory_refuses_a_declared_source() {
+    let source = "crates/kestrike/src/tool.rs";
+    let harness = proved("fn f() {}\n");
+    let harness = harness.as_str();
+    let package = "[package]\nname = \"x\"\n\n[[bin]]\nname = \"tool\"\npath = \"linked/../linked/tool.rs\"\n";
+    let top = checkout_of(package, &[(source, harness)]);
+    std::os::unix::fs::symlink("src", top.join("crates/kestrike/linked")).expect("the link");
+    git(&top, &["add", "-A"]);
+    assert_eq!(
+        refused(check_surface_in(
+            &top,
+            &declared(&[source], &[]),
+            &isolated()
+        )),
+        "crates/kestrike/Cargo.toml gives the bin target 'tool' the path \
+         'linked/../linked/tool.rs', which passes through the symbolic link \
+         crates/kestrike/linked, so the library rule cannot place its root"
+    );
+    let unlinked = checkout_of(package, &[(source, harness)]);
+    let held = check_surface_in(&unlinked, &declared(&[source], &[]), &isolated());
+    assert!(held.is_ok(), "{held:?}");
+}
+
+#[test]
+fn a_manifest_that_does_not_parse_refuses_the_surface_check() {
+    let harness = proved("");
+    let harness = harness.as_str();
+    for package in [
+        "[package]\nname = \"x\"\n[[bin]\n",
+        "\u{feff}[package]\nname = \"x\"\n",
+        "[package]\nname = \"x\"\n\n[package.metadata]\nwidth = 0x\n",
+    ] {
+        let top = checkout_of(package, &[(SOURCE, harness)]);
+        let refusal = refused(check_surface_in(
+            &top,
+            &declared(&[SOURCE], &[]),
+            &isolated(),
+        ));
+        assert!(
+            refusal.starts_with("crates/kestrike/Cargo.toml does not parse: "),
+            "{package:?}: {refusal}"
+        );
+        let binary = "crates/kestrike/src/bin/measure.rs";
+        for (source, text) in [(SOURCE, "fn kani() {}\n"), (binary, harness)] {
+            let top = checkout_of(package, &[(source, text)]);
+            let read = check_surface_in(&top, &declared(&[source], &[]), &isolated());
+            assert_eq!(refused(read), refusal, "{package:?} {source}");
+        }
+    }
+}
+
+const FURTHER: &str = "crates/kept-threads";
+const REACHING: &str = concat!(
+    "[package]\nname = \"x\"\n\n",
+    "[target.'cfg(unix)'.dependencies]\nkept-threads = { path = \"../kept-threads\" }\n",
+);
+
+fn further(files: &[(&str, &str)]) -> Top {
+    let manifest = format!("{FURTHER}/Cargo.toml");
+    let mut held = vec![(manifest.as_str(), PACKAGE)];
+    held.extend_from_slice(files);
+    checkout_of(REACHING, &held)
+}
+
+#[test]
+fn a_kani_path_in_a_package_that_a_path_dependency_reaches_refuses() {
+    let source = "crates/kept-threads/src/lib.rs";
+    let top = further(&[(source, "fn f() {}\nfn g() { kani::any(); }\n")]);
+    assert_eq!(
+        refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
+        format!("{source}:2 uses kani:: outside the declared sources")
+    );
+    assert_eq!(
+        refused(check_surface_in(
+            &top,
+            &declared(&[source], &[]),
+            &isolated()
+        )),
+        format!(
+            "{source}:2 uses kani:: outside the sources of the library target, the one target \
+             whose harnesses the lane lists and runs"
+        )
+    );
+    let configured = further(&[]);
+    std::fs::write(
+        configured.join(FURTHER).join("Cargo.toml"),
+        "[package]\nname = \"x\"\n\n[package.metadata.kani]\n",
+    )
+    .expect("the manifest is rewritten");
+    assert_eq!(
+        refused(check_manifests(&configured)),
+        "Cargo.toml:4 configures Kani: '[package.metadata.kani]'"
+    );
+}
+
+#[test]
+fn a_path_dependency_on_a_package_outside_the_judge_s_list_refuses_by_the_package() {
+    let outside = |manifest: &str, entry: &str| {
+        format!(
+            "{manifest} names the local package crates/other in {entry}, outside the packages \
+             the judge reads, crates/kestrike, crates/spdk-sys, crates/kept-threads: a build of \
+             crates/kestrike compiles it, and the judge neither scans nor hashes its sources"
+        )
+    };
+    let package = "crates/kestrike/Cargo.toml";
+    let other = "{ path = \"../other\" }";
+    for (table, entry) in [
+        ("[build-dependencies]", "build-dependencies.other"),
+        ("[build_dependencies]", "build_dependencies.other"),
+        (
+            "[target.'cfg(unix)'.dependencies]",
+            "target.cfg(unix).dependencies.other",
+        ),
+        (
+            "[target.x86_64-unknown-linux-gnu.build-dependencies]",
+            "target.x86_64-unknown-linux-gnu.build-dependencies.other",
+        ),
+    ] {
+        let text = format!("{PACKAGE}\n{table}\nother = {other}\n");
+        let top = packaged(PACKAGE, &text);
+        assert_eq!(
+            refused(check_manifests(&top)),
+            outside(package, entry),
+            "{table}"
+        );
+        assert_eq!(
+            refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
+            outside(package, entry),
+            "{table}"
+        );
+    }
+    let reached = packaged(PACKAGE, PACKAGE);
+    std::fs::write(
+        reached.join("crates/spdk-sys/Cargo.toml"),
+        format!("{PACKAGE}\n[dependencies]\nother = {{ path = \"./../other/.\" }}\n"),
+    )
+    .expect("the manifest is rewritten");
+    assert_eq!(
+        refused(check_manifests(&reached)),
+        outside("crates/spdk-sys/Cargo.toml", "dependencies.other")
+    );
+    let shared = "[workspace]\n\n[workspace.dependencies]\nother = { path = \"crates/other\" }\n";
+    let inherits = format!("{PACKAGE}\n[build-dependencies]\nother.workspace = true\n");
+    assert_eq!(
+        refused(check_manifests(&packaged(shared, &inherits))),
+        outside(package, "build-dependencies.other")
+    );
+    for (table, entry) in [
+        ("[patch.crates-io]", "patch.crates-io.other"),
+        ("[replace]", "replace.other"),
+    ] {
+        let workspace = format!("[workspace]\n\n{table}\nother = {{ path = \"crates/other\" }}\n");
+        assert_eq!(
+            refused(check_manifests(&packaged(&workspace, PACKAGE))),
+            outside("Cargo.toml", entry),
+            "{table}"
+        );
+    }
+}
+
+#[test]
+fn a_dependency_the_build_leaves_out_or_takes_from_a_registry_reaches_no_package() {
+    let shared = concat!(
+        "[workspace]\n\n[workspace.dependencies]\nplain = \"1\"\n",
+        "tabled = { version = \"1\", features = [\"a\"] }\n",
+        "spdk-sys = { path = \"crates/spdk-sys\" }\n",
+    );
+    let package = concat!(
+        "[package]\nname = \"x\"\n\n",
+        "[dev-dependencies]\nother = { path = \"../other\" }\n\n",
+        "[dev_dependencies]\nsecond = { path = \"../second\" }\n\n",
+        "[target.'cfg(unix)'.dev-dependencies]\nthird = { path = \"../third\" }\n\n",
+        "[build-dependencies]\nplain = { workspace = true }\ntabled.workspace = true\n",
+        "versioned = \"1\"\nfetched = { git = \"https://example.invalid/x\" }\n",
+        "spdk-sys.workspace = true\n",
+    );
+    let top = packaged(shared, package);
+    assert!(check_manifests(&top).is_ok());
+    assert_eq!(
+        super::packages(&top).expect("the manifests read"),
+        ["crates/kestrike", "crates/spdk-sys"]
+    );
+    let top = further(&[]);
+    assert_eq!(
+        super::packages(&top).expect("the manifests read"),
+        super::PACKAGES
+    );
+}
+
+#[test]
+fn a_dependency_in_a_form_the_reader_cannot_place_refuses_by_the_entry() {
+    let unplaced = |manifest: &str, entry: &str| {
+        format!(
+            "{manifest} states {entry} in a form the judge cannot place: a dependency is a \
+             version text or a table, its path a text and its workspace member true, and a \
+             workspace's own entry, a patch and a replacement inherit nothing"
+        )
+    };
+    let package = "crates/kestrike/Cargo.toml";
+    for value in [
+        "5",
+        "[\"1\"]",
+        "{ path = 3 }",
+        "{ path = [\"../other\"] }",
+        "{ workspace = false }",
+        "{ workspace = \"true\" }",
+    ] {
+        let text = format!("{PACKAGE}\n[build-dependencies]\nother = {value}\n");
+        assert_eq!(
+            refused(check_manifests(&packaged(PACKAGE, &text))),
+            unplaced(package, "build-dependencies.other"),
+            "{value}"
+        );
+    }
+    for (table, entry) in [
+        ("[workspace.dependencies]", "workspace.dependencies.other"),
+        ("[patch.crates-io]", "patch.crates-io.other"),
+        ("[replace]", "replace.other"),
+    ] {
+        let workspace = format!("[workspace]\n\n{table}\nother = {{ workspace = true }}\n");
+        assert_eq!(
+            refused(check_manifests(&packaged(&workspace, PACKAGE))),
+            unplaced("Cargo.toml", entry),
+            "{table}"
+        );
+    }
+    let inherits = format!("{PACKAGE}\n[build-dependencies]\nother.workspace = true\n");
+    assert_eq!(
+        refused(check_manifests(&packaged(PACKAGE, &inherits))),
+        format!(
+            "{package} takes build-dependencies.other from the workspace, and Cargo.toml names \
+             no such dependency, so the judge cannot tell whether it is a local package"
+        )
+    );
+    for path in ["/crates/other", "../../../other"] {
+        let text = format!("{PACKAGE}\n[build-dependencies]\nother = {{ path = \"{path}\" }}\n");
+        let written = Path::new("crates/kestrike").join(path);
+        assert_eq!(
+            refused(check_manifests(&packaged(PACKAGE, &text))),
+            format!(
+                "{package} gives build-dependencies.other the path '{}', which is absolute or \
+                 climbs above the checkout, so the judge cannot read the package",
+                written.display()
+            ),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_listed_package_with_tracked_files_that_no_path_dependency_reaches_refuses() {
+    let source = "crates/kept-threads/src/lib.rs";
+    let top = checkout(&[(source, "fn f() {}\n")]);
+    assert_eq!(
+        refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
+        "git ls-files lists files of crates/kept-threads, a package the judge reads, and \
+         no path dependency reaches it from crates/kestrike: the judge's list names a \
+         package the build does not compile"
+    );
+    let reached = checkout_of(REACHING, &[(SOURCE, "fn f() {}\n")]);
+    match check_surface_in(&reached, &declared(&[], &[]), &isolated()) {
+        Err(Error::Os(error)) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+        other => panic!("an OS error, not {other:?}"),
+    }
+    let unheld = checkout(&[(SOURCE, "fn f() {}\n")]);
+    assert!(check_surface_in(&unheld, &declared(&[], &[]), &isolated()).is_ok());
+}
+
+#[test]
+fn the_check_returns_the_declared_sources_that_spell_a_proof() {
+    let made = "crates/kestrike/src/made.rs";
+    let helped = "crates/kestrike/src/helped.rs";
+    let plain = "crates/kestrike/src/plain.rs";
+    let spaced = format!("fn f() {{}}\n#[kani {} proof]\nfn holds() {{}}\n", "::");
+    let body =
+        format!("macro_rules! made {{ ($name:ident) => {{ #[{PROOF}] fn $name() {{}} }}; }}\n");
+    let hidden = format!("fn any() -> u8 {{ kani::any() }}\n// #[{PROOF}]\n");
+    let top = checkout(&[
+        (SOURCE, spaced.as_str()),
+        (made, body.as_str()),
+        (helped, hidden.as_str()),
+        (plain, "fn kani() {}\n"),
+    ]);
+    let proved = check_surface_in(
+        &top,
+        &declared(&[helped, made, plain, SOURCE], &[]),
+        &isolated(),
+    )
+    .expect("the sources pass");
+    assert_eq!(proved, [Text::from(SOURCE), Text::from(made)]);
+}
+
+#[test]
+fn a_dependency_path_that_a_base_moves_refuses_by_the_entry() {
+    let based = |manifest: &str, entry: &str| {
+        format!(
+            "{manifest} gives {entry} a base, which places its path below a directory that the \
+             manifest does not state, so the judge cannot place the package"
+        )
+    };
+    for base in ["workspace", "named"] {
+        let text = format!(
+            "{PACKAGE}\n[build-dependencies]\nspdk-sys = {{ path = \"../spdk-sys\", base = \
+             \"{base}\" }}\n"
+        );
+        assert_eq!(
+            refused(check_manifests(&packaged(PACKAGE, &text))),
+            based("crates/kestrike/Cargo.toml", "build-dependencies.spdk-sys"),
+            "{base}"
+        );
+        let workspace = format!(
+            "[workspace]\n\n[patch.crates-io]\nspdk-sys = {{ path = \"crates/spdk-sys\", base = \
+             \"{base}\" }}\n"
+        );
+        assert_eq!(
+            refused(check_manifests(&packaged(&workspace, PACKAGE))),
+            based("Cargo.toml", "patch.crates-io.spdk-sys"),
+            "{base}"
+        );
+    }
+}
+
+#[test]
+fn a_reached_manifest_that_names_a_workspace_of_its_own_refuses_by_the_manifest() {
+    let own = |manifest: &str, key: &str| {
+        format!(
+            "{manifest} holds {key}, a workspace of its own, and the judge reads the \
+             dependencies a workspace gives from the Cargo.toml at the top alone"
+        )
+    };
+    let shared = "[workspace]\n\n[workspace.dependencies]\nother = \"1\"\n";
+    let top = packaged(shared, PACKAGE);
+    std::fs::write(
+        top.join("crates/spdk-sys/Cargo.toml"),
+        format!(
+            "{PACKAGE}\n[dependencies]\nother.workspace = true\n\n[workspace.dependencies]\nother \
+             = {{ path = \"../other\" }}\n"
+        ),
+    )
+    .expect("the manifest is rewritten");
+    assert_eq!(
+        refused(check_manifests(&top)),
+        own("crates/spdk-sys/Cargo.toml", "workspace")
+    );
+    let pointed = "[package]\nname = \"x\"\nworkspace = \"../..\"\n";
+    assert_eq!(
+        refused(check_manifests(&packaged(PACKAGE, pointed))),
+        own("crates/kestrike/Cargo.toml", "package.workspace")
+    );
+    assert!(check_manifests(&packaged(shared, PACKAGE)).is_ok());
+}
+
+#[test]
+fn a_declared_source_outside_the_files_the_judge_scans_refuses_by_its_name() {
+    let outside = "crates/other/src/helper.rs";
+    let top = checkout(&[
+        (SOURCE, "fn f() {}\n"),
+        (outside, "fn any() -> u8 { kani::any() }\n"),
+    ]);
+    assert_eq!(
+        refused(check_surface_in(
+            &top,
+            &declared(&[outside], &[]),
+            &isolated()
+        )),
+        format!(
+            "the declared source {outside} stands in the checkout outside the files the judge \
+             scans, so no rule reads it"
+        )
+    );
+    for held in [
+        "crates/kestrike/src/absent.rs",
+        "crates/kestrike/./src//lib.rs",
+    ] {
+        let read = check_surface_in(&top, &declared(&[held], &[]), &isolated());
+        assert!(read.is_ok(), "{held}: {read:?}");
+    }
+}
+
+#[test]
+fn a_target_path_whose_link_stands_behind_a_missing_or_plain_component_refuses() {
+    let source = "crates/kestrike/src/tool.rs";
+    let harness = proved("fn f() {}\n");
+    let linked = |path: &str| {
+        let package =
+            format!("[package]\nname = \"x\"\n\n[[bin]]\nname = \"tool\"\npath = \"{path}\"\n");
+        let top = checkout_of(&package, &[(source, harness.as_str())]);
+        std::os::unix::fs::symlink("src", top.join("crates/kestrike/linked")).expect("the link");
+        git(&top, &["add", "-A"]);
+        refused(check_surface_in(
+            &top,
+            &declared(&[source], &[]),
+            &isolated(),
+        ))
+    };
+    for lead in ["nope", "Cargo.toml"] {
+        let path = format!("{lead}/../linked/tool.rs");
+        assert_eq!(
+            linked(&path),
+            format!(
+                "crates/kestrike/Cargo.toml gives the bin target 'tool' the path '{path}', which \
+                 passes through the symbolic link crates/kestrike/linked, so the library rule \
+                 cannot place its root"
+            )
+        );
+    }
+    let climbing = "linked/../../../../tool.rs";
+    assert_eq!(
+        linked(climbing),
+        format!(
+            "crates/kestrike/Cargo.toml gives the bin target 'tool' the path '{climbing}', which \
+             is absolute or climbs above the checkout, so the library rule cannot place its root"
+        )
+    );
+}
+
 #[test]
 fn a_kani_path_in_a_declared_source_continues_with_an_admitted_name() {
     for (text, name) in [
@@ -471,6 +1012,12 @@ fn inventory(listing: &str, harnesses: &[&str]) -> Result<(), Error> {
     )
 }
 
+#[track_caller]
+fn joined(listing: &str, proved: &[&str]) -> Result<(), Error> {
+    let proved: Vec<Text> = proved.iter().map(|&source| Text::from(source)).collect();
+    check_listed(&proved, &parse(listing).expect("the listing is JSON"))
+}
+
 #[test]
 fn a_listing_of_another_shape_refuses() {
     let shape = |key: &str, shown: &str| {
@@ -535,6 +1082,51 @@ fn the_listed_harnesses_equal_the_declared_ones() {
     let twice = r#"{"standard-harnesses": {"b.rs": ["x"], "a.rs": ["x"]}}"#;
     assert_eq!(refused(inventory(twice, &["x"])), differ("[]", "[]"));
     assert_eq!(refused(inventory("{}", &["x"])), differ("['x']", "[]"));
+}
+
+#[test]
+fn the_listing_s_file_keys_are_the_declared_sources_that_spell_a_proof() {
+    let listing = r#"{"standard-harnesses": {"b.rs": ["m::b"], "a.rs": ["m::a"]}}"#;
+    assert!(joined(listing, &["a.rs", "b.rs"]).is_ok());
+    let unlisted = |source: &str| {
+        format!(
+            "the declared source {source} spells {PROOF} and kani-list.json lists no harness \
+             in it: the Kani build compiles no harness of that source"
+        )
+    };
+    assert_eq!(
+        refused(joined(listing, &["a.rs", "b.rs", "src/left_out.rs"])),
+        unlisted("src/left_out.rs")
+    );
+    let emptied = r#"{"standard-harnesses": {"b.rs": ["m::a", "m::b"], "a.rs": []}}"#;
+    assert_eq!(
+        refused(joined(emptied, &["a.rs", "b.rs"])),
+        unlisted("a.rs")
+    );
+    assert!(joined(emptied, &["b.rs"]).is_ok());
+    assert_eq!(
+        refused(joined(listing, &["a.rs"])),
+        format!(
+            "kani-list.json lists a harness in 'b.rs', which is no declared source that spells \
+             {PROOF}: the source rule read no harness there"
+        )
+    );
+    let nested = r#"{"standard-harnesses": {"src//b.rs": ["m::b"], "src/./a.rs": ["m::a"]}}"#;
+    assert!(joined(nested, &["src/a.rs", "src/b.rs"]).is_ok());
+    let stepped = r#"{"standard-harnesses": {"src/sub/../a.rs": ["m::a"]}}"#;
+    assert!(joined(stepped, &["src/a.rs"]).is_ok());
+    for unplaced in ["/src/a.rs", "../src/a.rs"] {
+        let listing = format!(r#"{{"standard-harnesses": {{"{unplaced}": ["m::a"]}}}}"#);
+        assert_eq!(
+            refused(joined(&listing, &["src/a.rs"])),
+            unlisted("src/a.rs")
+        );
+        assert!(refused(joined(&listing, &[])).starts_with("kani-list.json lists a harness in"));
+    }
+    for unkeyed in ["{}", "[]", r#"{"standard-harnesses": {}}"#] {
+        assert!(joined(unkeyed, &[]).is_ok(), "{unkeyed}");
+        assert_eq!(refused(joined(unkeyed, &["a.rs"])), unlisted("a.rs"));
+    }
 }
 
 #[track_caller]
