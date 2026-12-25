@@ -126,7 +126,7 @@ use super::super::layout::record_len;
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::owner::{Pool, Storage};
-use super::super::portable::recovery::{Recovery, Withheld};
+use super::super::portable::recovery::{Recovery, Withheld, absent};
 use super::super::portable::{ClockContract, ClockReason, PortableExpiry, Reading};
 use super::super::prefetch::hint_read;
 use super::super::publish::{Pair, PublishError, publish_restored};
@@ -460,6 +460,7 @@ thread_local! {
     /// A planted defect for a negative control: a conversion this thread runs restores an entry whose pair is
     /// [`PortableExpiry::ABSENT`] as a member that never expires, though its units may hold a later fill's record.
     pub(crate) static RETAIN_ABSENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static KEPT_PAIRS_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A whole withdrawal runs just before a stage's pool-gate try-lock.
     pub(super) static WITHDRAW_BEFORE_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A withdrawal's compare-and-swap lands inside the commit's hold, after its admission read.
@@ -608,14 +609,6 @@ fn live_only(pair: (u64, u32)) -> bool {
         return false;
     }
     absent(pair)
-}
-
-/// Whether `pair` is [`PortableExpiry::ABSENT`].
-fn absent((deadline_ns, lifetime_ms): (u64, u32)) -> bool {
-    PortableExpiry {
-        deadline_ns,
-        lifetime_ms,
-    } == PortableExpiry::ABSENT
 }
 
 /// A destination's publication pairs, each restored entry's `(fingerprint, allocation)`, in publication order.
@@ -1283,7 +1276,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let sample = self.recovery_sample();
         let clock = Recovery::new(&contracts, &self.storage.clock, &sample.1, sample.0).verdict();
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
-        let refused = refused.or(clock.is_err().then_some(clocked));
+        // `convert` omits an absent pair at every clock reading, so the clock's refusal applies only to a load that
+        // may hold a present pair: in an entry the replay kept or dropped, or on a damaged unit.
+        let judges = || {
+            let paired = || load.shards.iter().flatten().any(Chunk::paired);
+            #[cfg(test)]
+            if KEPT_PAIRS_ALONE.with(std::cell::Cell::get) {
+                let pairs = (load.shards.iter().flatten()).flat_map(Chunk::placed);
+                let pairs = pairs.map(|(_, entry, _)| (entry.deadline_ns, entry.lifetime_ms));
+                return clock.is_err() && !pairs.into_iter().all(absent);
+            }
+            clock.is_err() && (load.damage.is_some() || suffix.paired > 0 || paired())
+        };
+        let refused = refused.or_else(|| judges().then_some(clocked));
         if let Some((refusal, cause)) = refused {
             let reason = match (cause, clock) {
                 (Some(LoadCause::Clock), Err(withheld)) => ClockReason::of(withheld, &sample.1),

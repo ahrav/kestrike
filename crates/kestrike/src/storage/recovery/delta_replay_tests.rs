@@ -2563,6 +2563,7 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
         let report = &load.report;
         let rest = SuffixReport {
             excluded: Vec::new(),
+            paired: 0,
             ..report.clone()
         };
         if load.entries != [p.clone()] {
@@ -2573,6 +2574,8 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
             Err("the report gives a damage cause")
         } else if !load.installable() {
             Err("the report is not installable")
+        } else if report.paired != 1 {
+            Err("the report does not count the excluded insert's present pair")
         } else if rest != SuffixReport::default() {
             Err("the report differs from a default report beside its exclusion")
         } else {
@@ -2668,6 +2671,7 @@ fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_p
         let report = &load.report;
         let rest = SuffixReport {
             excluded: Vec::new(),
+            paired: 0,
             ..report.clone()
         };
         if !load.entries.is_empty() {
@@ -2678,6 +2682,8 @@ fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_p
             Err(DAMAGE)
         } else if !load.installable() {
             Err("the report is not installable")
+        } else if report.paired != 1 {
+            Err("the report does not count the excluded entry's present pair")
         } else if rest != SuffixReport::default() {
             Err("the report differs from a default report beside its exclusions")
         } else if *load != well_formed {

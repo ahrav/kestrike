@@ -15,8 +15,8 @@ use crate::host::lane::tests::{Locked, bounds, landed, locked_client};
 use crate::host::lane::{Lane, Plane};
 use crate::host::recover_tests::own_holds;
 use crate::host::serve::loop_tests::{
-    Rounds, Stage, TRUSTED, TestOwner, staged_fresh, staged_fresh_on, staged_over, staged_over_on,
-    staged_reading_on,
+    Rounds, Stage, TRUSTED, TestOwner, staged_fresh, staged_fresh_on, staged_fresh_reading,
+    staged_over, staged_over_on, staged_reading_on,
 };
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::serve::tests::{content, restart_short_of_live};
@@ -847,6 +847,132 @@ fn units_an_omitted_live_only_entry_freed_stay_free_when_a_crash_loses_the_later
             assert_eq!(held, (true, false, 5));
         }
     }
+}
+
+const UNTRUSTED: Reading = Reading {
+    trust: Trust::Untrusted(Untrusted::Unknown),
+    ..TRUSTED
+};
+
+/// A tenure's store, media and reservation table.
+type Left = ((Shared, Media), Control);
+
+fn untrusted_tenure() -> (Left, [(u64, u32); 2]) {
+    staged_fresh_reading(fresh_store(), (|| storage(1), UNTRUSTED), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(20_000_000));
+        let storage = stage.storage;
+        let mut filling: Filling<'_> = None;
+        let (mut fills, mut ids) = ([None, None], [None, None]);
+        let (mut at_fill, mut second) = ([0, 0], false);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
+                // The second Publish behind object 9's FILL names a cut that holds it.
+                second |= fills[0].is_some() && published(&duties) - at_fill[0] >= 2 && idle;
+                let at = usize::from(second);
+                if duties.open == Open::Opened && fills[at].is_none() {
+                    ids[at] = filling.as_ref().map(|(fill, _)| fill.id()).or(ids[at]);
+                    fills[at] = fill_step(owner, storage, &mut filling, [9, 10][at]);
+                    at_fill[at] = published(&duties);
+                }
+                let quiet = storage.with_suffix(|log| log.idle()).unwrap_or(false);
+                ended.set(fills[1].is_some() && quiet);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(fills, [Some(Ok(())), Some(Ok(()))], "both FILLs published");
+        assert_eq!(published(&duties), at_fill[1], "no cut holds object 10");
+        let ids = ids.map(|id| id.expect("the FILL reserved"));
+        for id in ids {
+            assert_eq!(held_pair(storage, id.slot_index()), (0, 0), "{id:?}");
+        }
+        let record = shard_record(&stage.store);
+        let named = record.checkpoint.expect("the tenure named a checkpoint");
+        let rows = checkpoint_entries(storage, &stage.media, (shard(), named));
+        let row = |entry: &crate::storage::CaptureEntry| {
+            (entry.key, entry.deadline_ns, entry.lifetime_ms)
+        };
+        assert_eq!(
+            rows.iter().map(row).collect::<Vec<_>>(),
+            [(object_key(9), 0, 0)],
+            "the checkpoint holds object 9 alone, with the absent pair"
+        );
+        let last = *record.ancestry.as_slice().last().expect("the suffix");
+        let durable = storage.with_suffix(|log| log.durable()).expect("a suffix");
+        let records = range_records(&stage.media.borrow(), last.session, record.cut..durable);
+        let inserted: Vec<_> = (records.iter())
+            .filter_map(|record| match record {
+                SuffixRecord::Insert(entry) => Some(row(entry)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            inserted,
+            [(object_key(10), 0, 0)],
+            "the suffix above the cut inserts object 10 alone, with the absent pair: {records:?}"
+        );
+        let volume = (stage.store.clone(), stage.media.clone());
+        (
+            (volume, stage.registry.clone()),
+            ids.map(|id| held_units(storage, id)),
+        )
+    })
+}
+
+/// When every saved pair is `(0, 0)`, a restart under a refused clock reaches `Live`, answers misses for objects 9
+/// and 10, and serves a new FILL.
+#[test]
+fn a_restart_under_a_refused_clock_opens_a_volume_whose_saved_pairs_are_all_absent() {
+    let ((volume, registry), _) = untrusted_tenure();
+    let served = staged_reading_on(volume, registry, UNTRUSTED, |staged| {
+        let mut stage = staged.unwrap_or_else(|short| panic!("the restart ended {short:?}"));
+        assert_eq!(
+            load_counts(&stage),
+            (0, 2, 0),
+            "installed, omitted, superseded"
+        );
+        assert_eq!(residents(stage.storage), 0);
+        let mut duties = capture_duties_under(&stage, policy_every(20_000_000));
+        let storage = stage.storage;
+        let (mut misses, mut hit) = (GetRun::new(&[9, 10]), GetRun::new(&[11]));
+        let (missed, filled) = (Cell::new(false), Cell::new(false));
+        let mut filling: Filling<'_> = None;
+        let mut fill = None;
+        let (served, _) = stage.serve_until(
+            |rounds, _, stop| {
+                if !missed.get() {
+                    missed.set(misses.turn(rounds));
+                } else if filled.get() && hit.turn(rounds) {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if duties.open == Open::Opened && missed.get() && fill.is_none() {
+                    fill = fill_step(owner, storage, &mut filling, 11);
+                    filled.set(fill.is_some());
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(fill, Some(Ok(())), "the new FILL published");
+        [misses.done, hit.done].concat()
+    });
+    let expected = [
+        (9, Fetched::Missing, Vec::new()),
+        (10, Fetched::Missing, Vec::new()),
+        (11, Fetched::Complete, content(11, 11)),
+    ];
+    assert_eq!(served, expected);
 }
 
 /// The earliest bound of [`TRUSTED`], the reading of tenure W's FILL.
