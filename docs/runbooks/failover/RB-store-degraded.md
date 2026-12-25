@@ -387,8 +387,10 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   another form, a partly written line among them, each stand as a hold: nothing is enabled and nothing started, a run of this Action writes
   `unknown` for both values of its `hold` line where the file takes a line, and whoever finds it escalates with the file, a step of this
   runbook to `{escalation_store}`. No read of the holds creates the file or writes its first line. A
-  `hold` line that no `held` line of its run follows shows a run that was cut ahead of its stop: whoever
-  finds it under the lock makes the disable and the stop below and writes the `held` line of that run.
+  `hold` line that no `held` line of its run follows shows a run that was cut ahead of its stop: the hold
+  stands and its stop is not shown. A run of this step, the cut run or another, that
+  finds it under the lock makes the disable and the stop below and writes the `held` line of that run. A
+  reader of any other step changes nothing and escalates to its own step's contact with the file.
 
   Under the lock, read the file, `cat /dev/fd/8`, and write this run's `hold` line. Then, on a unit
   that reads `enabled`, `sudo systemctl disable kestrike-reconciler`. The `disable` removes the unit's link
