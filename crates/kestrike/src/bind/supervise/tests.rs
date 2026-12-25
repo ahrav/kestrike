@@ -31,7 +31,8 @@ use super::child::{Child, Launch, launch};
 use super::record::Record;
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
 use super::{
-    Exited, Failed, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped, Supervision, supervise, word,
+    Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped, Supervision,
+    supervise, word,
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
@@ -1146,6 +1147,42 @@ fn the_drain_behind_an_end_takes_what_the_child_left_whole_and_tells_where_its_b
             );
         },
     );
+}
+
+/// The table of the labels' words holds one word for each of the eight exit labels, the label's own name in
+/// lower case, and `none` for an end that names no label; its nine words differ. The match below names
+/// every label, so a ninth fails the build of this case until the table and the case hold it. A table that
+/// lacked a label would spell it `none`.
+#[test]
+fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
+    let spelled = |label: Ended| match label {
+        Ended::Stopped => "stopped",
+        Ended::Rerun => "rerun",
+        Ended::Held => "held",
+        Ended::Deposed => "deposed",
+        Ended::Retire => "retire",
+        Ended::Refused => "refused",
+        Ended::Retired => "retired",
+        Ended::Fault => "fault",
+    };
+    let labels = [
+        Ended::Stopped,
+        Ended::Rerun,
+        Ended::Held,
+        Ended::Deposed,
+        Ended::Retire,
+        Ended::Refused,
+        Ended::Retired,
+        Ended::Fault,
+    ];
+    for label in labels {
+        assert_eq!(word(Some(label)), spelled(label));
+    }
+    assert_eq!(word(None), "none");
+    let mut words: Vec<&str> = LABELS.iter().map(|(word, _)| *word).collect();
+    words.sort_unstable();
+    words.dedup();
+    assert_eq!(words.len(), 9, "{words:?}");
 }
 
 /// The words of the shell's sources that would signal a process otherwise than through its descriptor, or
