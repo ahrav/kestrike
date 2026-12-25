@@ -13,6 +13,7 @@ const DAEMON: u32 = 4242;
 const OTHER: u32 = 5000;
 const PAUSE: Duration = Duration::from_millis(100);
 const LOCK_FD: u32 = 5;
+const OTHER_FD: u32 = 3;
 const NO_LOCK: &str = "holds no exclusive lock on the segment file it maps";
 
 fn mapping_line(dev: u64, ino: u64, perms: &str) -> String {
@@ -68,6 +69,7 @@ impl Tree {
     fn process(&self, pid: u32, maps: &str) -> PathBuf {
         let dir = self.proc.join(pid.to_string());
         std::fs::create_dir_all(dir.join("fdinfo")).unwrap();
+        std::fs::create_dir_all(dir.join("fd")).unwrap();
         let stat = format!(
             "{pid} (x) Z 9 (y) S 1 {pid} {pid} 0 -1 4194304 116 0 1 0 0 0 0 0 20 0 1 0 401869 226390016 411\n"
         );
@@ -87,16 +89,30 @@ impl Tree {
         std::fs::write(dir.join("fdinfo").join(number.to_string()), text).unwrap();
     }
 
-    fn locks(&self, dev: u64, ino: u64) {
-        let text = lock_text(dev, ino, "FLOCK  ADVISORY  WRITE");
-        self.descriptor(DAEMON, LOCK_FD, &text);
+    /// The fixture mirrors procfs: `/proc/<pid>/fd/<number>` points to the descriptor's open file.
+    fn opens(&self, pid: u32, number: u32, file: &Path) {
+        let entry = self.proc.join(format!("{pid}/fd/{number}"));
+        let _ = std::fs::remove_file(&entry);
+        symlink(file, entry).unwrap();
+    }
+
+    fn locks_at(&self, number: u32, file: &Path) {
+        let meta = std::fs::metadata(file).unwrap();
+        let text = lock_text(meta.dev(), meta.ino(), "FLOCK  ADVISORY  WRITE");
+        self.descriptor(DAEMON, number, &text);
+        self.opens(DAEMON, number, file);
+    }
+
+    fn locks(&self, file: &Path) {
+        self.locks_at(LOCK_FD, file);
     }
 
     fn daemon(&self) -> PathBuf {
         let dir = self.process(DAEMON, &self.mapping("rw-s"));
         let socket = "pos:\t0\nflags:\t02004002\nmnt_id:\t10\nino:\t77\n";
-        self.descriptor(DAEMON, 3, socket);
-        self.locks(self.dev, self.ino);
+        self.descriptor(DAEMON, OTHER_FD, socket);
+        self.opens(DAEMON, OTHER_FD, &dir.join("status"));
+        self.locks(&self.segment);
         dir
     }
 
@@ -127,7 +143,7 @@ fn a_process_that_maps_the_segment_and_holds_its_exclusive_lock_gets_its_record(
         tree.mapping("rw-s")
     );
     tree.process(DAEMON, &others);
-    tree.locks(tree.dev, tree.ino);
+    tree.locks(&tree.segment);
     assert_eq!(tree.record(), Ok(tree.expected()));
 }
 
@@ -174,10 +190,23 @@ fn a_mapping_counts_only_when_shared_writable_and_of_the_segment_s_device_and_in
         std::str::from_utf8(&named).is_err() && maps_writable(&named, tree.dev, tree.ino),
         "a mapped file whose name is no UTF-8 hides no line behind it"
     );
+    let line = |device: &str| {
+        format!("ffff80000000-ffff80001000 rw-s 00000000 {device} 9087316 /dev/shm/shm0\n")
+    };
+    assert!(
+        writable(&line("103:1f"), HEX_DEV, 9_087_316),
+        "a minor number in hexadecimal"
+    );
+    assert!(
+        !writable(&line("103:31"), HEX_DEV, 9_087_316),
+        "minor 31 in decimal digits names minor 49"
+    );
 }
 
 /// In `HELD`, `fdinfo` encodes device number 66305 as hexadecimal major:minor `103:01`.
 const HELD: &str = "pos:\t0\nflags:\t0400000\nmnt_id:\t68\nino:\t9087316\nlock:\t1: FLOCK  ADVISORY  WRITE 116794 103:01:9087316 0 EOF\n";
+/// Device number 66335 is major 259 and minor 31, which `maps` and `fdinfo` print as `103:1f`.
+const HEX_DEV: u64 = 66_335;
 
 #[test]
 fn a_lock_counts_only_as_an_exclusive_flock_of_the_file_s_device_and_inode() {
@@ -185,6 +214,14 @@ fn a_lock_counts_only_as_an_exclusive_flock_of_the_file_s_device_and_inode() {
     assert!(holds_lock(HELD.as_bytes(), dev, ino));
     assert!(!holds_lock(HELD.as_bytes(), dev, ino + 1), "another inode");
     assert!(!holds_lock(HELD.as_bytes(), dev + 1, ino), "another device");
+    assert!(
+        holds_lock(HELD.replace("103:01:", "103:1f:").as_bytes(), HEX_DEV, ino),
+        "a minor number in hexadecimal"
+    );
+    assert!(
+        !holds_lock(HELD.replace("103:01:", "103:31:").as_bytes(), HEX_DEV, ino),
+        "minor 31 in decimal digits names minor 49"
+    );
     let departures = [
         ("no lock line", HELD.replace("lock:\t1: ", "lick:\t1: ")),
         ("a shared lock", HELD.replace("WRITE", "READ ")),
@@ -193,9 +230,27 @@ fn a_lock_counts_only_as_an_exclusive_flock_of_the_file_s_device_and_inode() {
             "an open-file-description lock",
             HELD.replace("FLOCK ", "OFDLCK"),
         ),
+        (
+            "a share reservation, which excludes no exclusive lock",
+            HELD.replace("ADVISORY", "MSNFS   "),
+        ),
+        ("a mandatory lock", HELD.replace("ADVISORY ", "MANDATORY")),
         ("a waiter's line", HELD.replace("1: FLOCK", "1: -> FLOCK")),
         ("a line cut behind its file", HELD.replace(" 0 EOF", "")),
         ("a ninth field", HELD.replace(" 0 EOF", " 0 EOF x")),
+        (
+            "a range that ends ahead of the file's end",
+            HELD.replace(" 0 EOF", " 0 79"),
+        ),
+        (
+            "a range that starts behind the file's start",
+            HELD.replace(" 0 EOF", " 16 EOF"),
+        ),
+        ("a cut last field", HELD.replace(" 0 EOF\n", " 0 EO")),
+        (
+            "a last line that no line feed ends",
+            HELD.replace(" 0 EOF\n", " 0 EOF"),
+        ),
         ("a decimal major", HELD.replace("103:01:", "259:01:")),
         (
             "a file of four numbers",
@@ -225,7 +280,7 @@ fn a_lock_counts_only_as_an_exclusive_flock_of_the_file_s_device_and_inode() {
 #[test]
 fn a_process_without_the_exclusive_lock_on_the_file_it_maps_gets_no_record() {
     type Lay = fn(&Tree);
-    let rows: [(&str, Lay); 6] = [
+    let rows: [(&str, Lay); 7] = [
         ("no lock", |tree| {
             let unlocked = format!(
                 "pos:\t0\nflags:\t02100002\nmnt_id:\t26\nino:\t{}\n",
@@ -233,6 +288,19 @@ fn a_process_without_the_exclusive_lock_on_the_file_it_maps_gets_no_record() {
             );
             tree.descriptor(DAEMON, LOCK_FD, &unlocked);
         }),
+        (
+            "the lock's line in the text of another file's descriptor",
+            |tree| {
+                let held = lock_text(tree.dev, tree.ino, "FLOCK  ADVISORY  WRITE");
+                tree.descriptor(DAEMON, OTHER_FD, &held);
+                let unlocked = held.replace("lock:\t", "held:\t");
+                assert_ne!(
+                    unlocked, held,
+                    "premise: the segment's descriptor states no lock"
+                );
+                tree.descriptor(DAEMON, LOCK_FD, &unlocked);
+            },
+        ),
         ("a shared lock", |tree| {
             let shared = lock_text(tree.dev, tree.ino, "FLOCK  ADVISORY  READ ");
             tree.descriptor(DAEMON, LOCK_FD, &shared);
@@ -246,7 +314,7 @@ fn a_process_without_the_exclusive_lock_on_the_file_it_maps_gets_no_record() {
             std::fs::write(&other, [0; 80]).unwrap();
             let meta = std::fs::metadata(&other).unwrap();
             assert_ne!(meta.ino(), tree.ino, "premise: another file");
-            tree.locks(meta.dev(), meta.ino());
+            tree.locks(&other);
         }),
         ("a waiter's line", |tree| {
             let waiting = lock_text(tree.dev, tree.ino, "-> FLOCK  ADVISORY  WRITE");
@@ -281,7 +349,7 @@ fn the_mapping_and_the_lock_are_awaited_to_their_bound() {
         pauses.borrow_mut().push(time);
         match pauses.borrow().len() {
             1 => std::fs::write(dir.join("maps"), tree.mapping("rw-s")).unwrap(),
-            _ => tree.locks(tree.dev, tree.ino),
+            _ => tree.locks(&tree.segment),
         }
     };
     let record = inspect_writer(
@@ -312,7 +380,7 @@ fn the_mapping_and_the_lock_are_awaited_to_their_bound() {
         assert_eq!(pauses.take(), vec![PAUSE; 2]);
         let sentence = refused.expect_err("unmet inside the wait");
         assert!(sentence.contains(said), "{sentence}");
-        tree.locks(tree.dev, tree.ino);
+        tree.locks(&tree.segment);
     }
 }
 
@@ -332,7 +400,7 @@ fn a_segment_that_is_absent_at_the_first_look_is_awaited_with_its_mapping() {
         let meta = std::fs::metadata(&tree.segment).unwrap();
         let maps = mapping_line(meta.dev(), meta.ino(), "rw-s");
         std::fs::write(dir.join("maps"), maps).unwrap();
-        tree.locks(meta.dev(), meta.ino());
+        tree.locks(&tree.segment);
         made.set(Some((meta.dev(), meta.ino())));
     };
     let given = inspect_writer(
@@ -379,7 +447,7 @@ fn a_segment_replaced_by_another_file_during_the_wait_is_recorded_by_the_file_th
         std::fs::rename(&next, &tree.segment).unwrap();
         let maps = mapping_line(meta.dev(), meta.ino(), "rw-s");
         std::fs::write(dir.join("maps"), maps).unwrap();
-        tree.locks(meta.dev(), meta.ino());
+        tree.locks(&tree.segment);
         made.set(Some((meta.dev(), meta.ino())));
     };
     let given = inspect_writer(
@@ -411,19 +479,26 @@ fn a_descriptor_that_closed_is_passed_over_and_descriptors_that_are_not_read_ref
         "premise: the entry is listed and its read finds no file"
     );
     assert_eq!(tree.record(), Ok(tree.expected()));
+    let lock = dir.join("fdinfo").join(LOCK_FD.to_string());
+    let held = std::fs::read(&lock).unwrap();
+    std::fs::remove_file(&lock).unwrap();
+    let sentence = tree
+        .record()
+        .expect_err("no lock found and a descriptor that closed");
+    assert!(
+        sentence.contains(NO_LOCK),
+        "a scan with no lock reads every entry, so it met the closed one: {sentence}"
+    );
 
     std::fs::remove_file(&closed).unwrap();
     std::fs::create_dir(&closed).unwrap();
-    assert_eq!(
-        tree.record(),
-        Ok(tree.expected()),
-        "the lock is found, whatever the listing's order and the other descriptor's read"
-    );
-    std::fs::remove_file(dir.join("fdinfo").join(LOCK_FD.to_string())).unwrap();
     let sentence = tree
         .record()
         .expect_err("no lock found and a descriptor not read");
     assert!(sentence.contains("fdinfo/4 is not read"), "{sentence}");
+    std::fs::write(&lock, held).unwrap();
+    assert_eq!(tree.record(), Ok(tree.expected()));
+    std::fs::remove_file(&lock).unwrap();
     std::fs::remove_dir(&closed).unwrap();
     let sentence = tree
         .record()
@@ -434,6 +509,58 @@ fn a_descriptor_that_closed_is_passed_over_and_descriptors_that_are_not_read_ref
     std::fs::write(dir.join("fdinfo"), "").unwrap();
     let sentence = tree.record().expect_err("descriptors that are not listed");
     assert!(sentence.contains("fdinfo is not read"), "{sentence}");
+}
+
+/// `read_dir` leaves entry order unspecified. The test varies creation order and descriptor names, and asserts that one layout lists the unread descriptor ahead of the lock's.
+#[test]
+fn the_lock_is_found_behind_a_descriptor_that_is_not_read_whatever_the_listing_s_order() {
+    let mut ahead = 0;
+    for (unread, lock, lock_first) in [(4, 5, false), (4, 5, true), (5, 4, false)] {
+        let tree = Tree::new();
+        let dir = tree.process(DAEMON, &tree.mapping("rw-s"));
+        let fdinfo = dir.join("fdinfo");
+        if lock_first {
+            tree.locks_at(lock, &tree.segment);
+        }
+        std::fs::create_dir(fdinfo.join(unread.to_string())).unwrap();
+        if !lock_first {
+            tree.locks_at(lock, &tree.segment);
+        }
+        let listed: Vec<_> = std::fs::read_dir(&fdinfo)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        let place = |number: u32| listed.iter().position(|name| *name == *number.to_string());
+        ahead += usize::from(place(unread) < place(lock));
+        assert_eq!(
+            tree.record(),
+            Ok(tree.expected()),
+            "the lock at {lock} beside the unread descriptor {unread}, listed as {listed:?}"
+        );
+    }
+    assert!(
+        ahead > 0,
+        "premise: one layout lists the unread descriptor ahead of the lock's"
+    );
+}
+
+#[test]
+fn a_link_at_the_segment_s_path_is_not_followed() {
+    let tree = Tree::new();
+    tree.daemon();
+    let real = tree.root.join("shm0.real");
+    std::fs::rename(&tree.segment, &real).unwrap();
+    tree.locks(&real);
+    std::fs::hard_link(&real, &tree.segment).unwrap();
+    assert_eq!(
+        tree.record(),
+        Ok(tree.expected()),
+        "control: the file itself at the path, which the process maps and locks"
+    );
+    std::fs::remove_file(&tree.segment).unwrap();
+    symlink(&real, &tree.segment).unwrap();
+    let sentence = tree.record().expect_err("a link to that file at the path");
+    assert!(sentence.contains("is not read"), "{sentence}");
 }
 
 #[test]
@@ -475,25 +602,34 @@ fn a_process_or_a_segment_that_changes_while_the_executable_is_read_gets_no_reco
     use std::time::Instant;
 
     type Change = fn(&Tree, &Path);
-    let rows: [(&str, bool, Change); 3] = [
-        ("control: no change", false, |_, _| {}),
-        ("another start time", true, |_, dir| {
+    const CHANGED: &str = "changed while the executable was read";
+    let rows: [(&str, Option<&str>, Change); 4] = [
+        ("control: no change", None, |_, _| {}),
+        ("another start time", Some(CHANGED), |_, dir| {
             let stat = std::fs::read_to_string(dir.join("stat")).unwrap();
             let moved = stat.replace(" 401869 ", " 401870 ");
             assert_ne!(moved, stat, "premise: the start time is replaced");
             std::fs::write(dir.join("stat"), moved).unwrap();
         }),
-        ("another segment, mapped and locked", true, |tree, dir| {
-            let next = tree.root.join("shm0.next");
-            std::fs::write(&next, [1; 80]).unwrap();
-            let meta = std::fs::metadata(&next).unwrap();
-            std::fs::rename(&next, &tree.segment).unwrap();
-            let maps = mapping_line(meta.dev(), meta.ino(), "rw-s");
-            std::fs::write(dir.join("maps"), maps).unwrap();
-            tree.locks(meta.dev(), meta.ino());
+        (
+            "another segment, mapped and locked",
+            Some(CHANGED),
+            |tree, dir| {
+                let next = tree.root.join("shm0.next");
+                std::fs::write(&next, [1; 80]).unwrap();
+                let meta = std::fs::metadata(&next).unwrap();
+                std::fs::rename(&next, &tree.segment).unwrap();
+                let maps = mapping_line(meta.dev(), meta.ino(), "rw-s");
+                std::fs::write(dir.join("maps"), maps).unwrap();
+                tree.locks(&tree.segment);
+            },
+        ),
+        ("the lock given up", Some(NO_LOCK), |tree, _| {
+            let shared = lock_text(tree.dev, tree.ino, "FLOCK  ADVISORY  READ ");
+            tree.descriptor(DAEMON, LOCK_FD, &shared);
         }),
     ];
-    for (name, changed, change) in rows {
+    for (name, said, change) in rows {
         let tree = Tree::new();
         let dir = tree.daemon();
         let exe = dir.join("exe");
@@ -526,14 +662,12 @@ fn a_process_or_a_segment_that_changes_while_the_executable_is_read_gets_no_reco
         feed.write_all(b"abc").unwrap();
         drop(feed);
         let record = waited.recv_timeout(Duration::from_secs(10)).expect(name);
-        if changed {
-            let sentence = record.expect_err(name);
-            assert!(
-                sentence.contains("changed while the executable was read"),
-                "{name}: {sentence}"
-            );
-        } else {
-            assert_eq!(record, Ok(tree.expected()), "{name}");
+        match said {
+            Some(said) => {
+                let sentence = record.expect_err(name);
+                assert!(sentence.contains(said), "{name}: {sentence}");
+            }
+            None => assert_eq!(record, Ok(tree.expected()), "{name}"),
         }
     }
 }
