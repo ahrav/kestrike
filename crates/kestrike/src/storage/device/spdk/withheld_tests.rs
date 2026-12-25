@@ -48,6 +48,9 @@ struct Rig {
     arena: BufferArena<TestPlatform>,
 }
 
+/// The rig of one case at `bdf`. The rig puts nothing into the process's set of attached addresses; the case's
+/// attach does, and the cases of a test process share that set, so `bdf` is an address that no other case of the
+/// process uses. `recorded_attach` of `attach_tests.rs` states the rule, which nothing checks.
 fn rig(bdf: &str) -> Rig {
     let setup = bound(bdf);
     stamp_mark(setup.host(), bdf, MARK);
