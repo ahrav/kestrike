@@ -4586,6 +4586,22 @@ fn a_slot_s_failure_leaves_with_the_shard_s_active_volume() {
 }
 
 #[test]
+fn a_slot_s_failure_leaves_with_the_host_s_instance() {
+    let enrolled = lineage(&[(host(12), c_pair())]);
+    let mut scene = Scene::new(vec![records(1, OWNER, None, enrolled)]);
+    scene.shards[0].active.volume = volume(1);
+    scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+    let mut cell = super::actuate::Cell::new(6, 1);
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let mut failed =
+        |scene: &Scene, at_us| cell.zone.slots(&scene.observation(), START + at_us).len();
+    assert_eq!([0, stuck_us + 1].map(|at_us| failed(&scene, at_us)), [0, 1]);
+    let mut hosts = scene.listing.hosts.iter_mut();
+    hosts.find(|entry| entry.host == host(12)).unwrap().instance = instance(112);
+    assert_eq!(failed(&scene, stuck_us + 2), 0);
+}
+
+#[test]
 fn a_reservation_at_a_new_target_starts_the_slot_s_clock_again() {
     let enrolled = lineage(&[(host(12), c_pair())]);
     let mut scene = Scene::new(vec![records(1, OWNER, None, enrolled)]);

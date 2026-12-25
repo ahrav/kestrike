@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::failover::attachments::InstanceId;
 use crate::failover::records::{Host, Reach, VolumeId};
 use crate::failover::report::Health;
 use crate::failover::retire::Target;
@@ -32,10 +33,12 @@ struct Clock {
     waited: bool,
 }
 
+type Failure = (u64, Reached, VolumeId, Option<InstanceId>);
+
 #[derive(Debug, Clone, Default)]
 pub struct Slots {
     clocks: BTreeMap<Shard, Clock>,
-    failed: BTreeMap<(Shard, Host), (u64, Reached, VolumeId)>,
+    failed: BTreeMap<(Shard, Host), Failure>,
 }
 
 impl Slots {
@@ -66,7 +69,7 @@ impl Slots {
     pub(crate) fn failing(volume: VolumeId, failed: &[(Shard, Host)]) -> Self {
         let failed = failed
             .iter()
-            .map(|&slot| (slot, (0, Reached::Reserved, volume)));
+            .map(|&slot| (slot, (0, Reached::Reserved, volume, None)));
         Self {
             clocks: BTreeMap::new(),
             failed: failed.collect(),
@@ -120,9 +123,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             !matches!(verdict, Some(HostEvidence::Live | HostEvidence::Lost))
         };
         let read = |shard: Shard| at(shard).ok().map(|at| &view.shards[at].records);
-        failed.retain(|&(shard, host), (.., volume)| match read(shard) {
+        let instance = |host: Host| {
+            let at = (view.hosts).binary_search_by_key(&host, |seen| seen.entry.host);
+            at.ok().map(|at| view.hosts[at].entry.instance)
+        };
+        failed.retain(|&(shard, host), (.., volume, of)| match read(shard) {
             Some(Ok(Some(held))) => {
-                *volume == held.record.active && !waits_on(report(host), shard, *volume)
+                *volume == held.record.active
+                    && *of == instance(host)
+                    && !waits_on(report(host), shard, *volume)
             }
             Some(Ok(None) | Err(_)) => true,
             None => false,
@@ -207,7 +216,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let silent = short && spoke_us.saturating_sub(clock.since_us) > wait_us;
             if silent || now_us.saturating_sub(clock.since_us) > stuck_us {
                 clocks.remove(&held.shard);
-                failed.insert((held.shard, host), (now_us, clock.reached, record.active));
+                failed.insert(
+                    (held.shard, host),
+                    (now_us, clock.reached, record.active, instance(host)),
+                );
             } else {
                 clocks.insert(held.shard, clock);
             }

@@ -2675,6 +2675,7 @@
             "failover::zone_loop::tests::survey::a_successor_that_failed_its_slot_at_the_pair_cap_is_ended_for_a_host_that_can_enroll",
             "failover::zone_loop::tests::survey::a_reservation_at_a_new_target_starts_the_slot_s_clock_again",
             "failover::zone_loop::tests::survey::a_slot_s_failure_leaves_with_the_shard_s_active_volume",
+            "failover::zone_loop::tests::survey::a_slot_s_failure_leaves_with_the_host_s_instance",
             "failover::zone_loop::tests::survey::an_enrolled_slot_host_of_a_shard_that_names_no_standby_fails_at_the_attach_bound",
             "failover::zone_loop::tests::units_held::a_shard_whose_standby_s_host_ends_gets_another_beside_four_shards_whose_owner_never_fences",
             "failover::zone_loop::tests::takeover_fence::a_stray_attachment_at_a_paused_owner_s_loss_keeps_the_owner_live_under_the_end_s_foreign_alarm",
