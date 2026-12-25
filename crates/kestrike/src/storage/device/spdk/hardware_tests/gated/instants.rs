@@ -619,15 +619,16 @@ pub(crate) struct Journal {
 }
 
 /// The tries that found one of the storage's locks held, as the tenure's counters stood at the record's turn.
-/// `pool_gate` is the pool gate's failed tries as the pool's telemetry record counts them, null once the storage
-/// is drained. `shard_gates` sums the failed tries of the shards that report and is 0 where the storage holds no
+/// `pool_gate` is the pool gate's failed tries as the pool's telemetry record counts them. A record is written
+/// behind a sample of the log, which a live pool alone gives, so the member reads 0 for a drained storage in no
+/// record. `shard_gates` sums the failed tries of the shards that report and is 0 where the storage holds no
 /// index. Both are read with no lock. `capture_owner` and `capture_lane` are the capture mutex's lost tries at
 /// its two ends, from the owner's report: the owner thread's as the pool counts them, and the store lane's by
 /// kind as the owner adopted them with its jobs' completions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Tries {
-    pub(crate) pool_gate: Option<u64>,
+    pub(crate) pool_gate: u64,
     pub(crate) shard_gates: u64,
     pub(crate) capture_owner: u64,
     pub(crate) capture_lane: LostTries,
@@ -644,7 +645,7 @@ impl Tries {
         let shard_gates = (0..shards).filter_map(failed).fold(0_u64, |sum, shard| {
             sum.saturating_add(shard.failed_tries as u64)
         });
-        let pool_gate = storage.live_pool().map(|pool| {
+        let pool_gate = storage.live_pool().map_or(0, |pool| {
             pool.telemetry()
                 .failed_tries
                 .load(std::sync::atomic::Ordering::Relaxed) as u64

@@ -2377,7 +2377,7 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
     watch.asked(&turn);
     let record = Record::read(&dir, &base, 1).unwrap().expect("the answer");
     let stated = Tries {
-        pool_gate: Some(3),
+        pool_gate: 3,
         shard_gates: 5,
         capture_owner: 7,
         capture_lane: LostTries {
