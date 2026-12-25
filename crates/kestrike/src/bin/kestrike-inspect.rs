@@ -2215,14 +2215,19 @@ mod scan_tests {
     }
 
     /// The rule takes a reading of the clock where a read stands a stride or more past the read that took the
-    /// last one, or behind it, and calls for a write at a reading one hold or more behind the last write.
-    /// Each row is a read: its offset, the clock at it, whether the rule takes a reading there and whether
-    /// the lines go out. A rule that read the clock at every read fails the rows inside a stride, where the
-    /// clock stands seconds on. One that wrote at every reading fails the readings a nanosecond short of the
-    /// hold. One that wrote by the distance alone fails the two writes one stride apart. One that took no
-    /// reading behind a read it had passed fails the unit's read behind a failed record's chunk and the root
-    /// slots' read at offset 0, the third row from the end and the last. One that kept the farthest read as
-    /// the last reading's fails the row between them, a read one unit on that takes none.
+    /// last one, or behind it, and calls for a write at a reading one hold or more behind the last write it
+    /// called for. Each row is a read: its offset, the clock at it, whether the rule takes a reading there and
+    /// whether the lines go out. A rule that read the clock at every read fails the rows inside a stride, where
+    /// the clock stands seconds on. One that wrote at every reading fails the readings a nanosecond short of
+    /// the hold. One that wrote once for two strides or more, whatever its clock read, fails one of the two
+    /// writes one stride apart, at 262,144 and at 327,680. One that took no reading behind a read it had passed
+    /// fails the unit's read behind a failed record's chunk, at 266,240, and the root slots' read at offset 0.
+    /// One that kept the farthest read as the last reading's fails the row between those two, a read one unit
+    /// on that takes none. The last three rows stand behind the reading at offset 0. One that took a reading
+    /// only where a read stood a stride's exact length on fails the first, which stands 73,728 on. One that
+    /// took a reading where a read's offset had passed a multiple of the stride fails the second, 61,440 past
+    /// the last reading and across 131,072. One that wrote where the clock's whole second had moved fails the
+    /// third, a tenth of a second behind the write at the first.
     #[test]
     fn a_write_is_due_one_hold_behind_the_last_at_a_clock_reading_taken_once_a_stride() {
         assert_eq!(
@@ -2232,6 +2237,7 @@ mod scan_tests {
         );
         let second = Duration::from_secs(1);
         let short = Duration::from_nanos(999_999_999);
+        let tenth = Duration::from_millis(100);
         let rows = [
             (0, Duration::ZERO, false, false),
             (4_096, 5 * second, false, false),
@@ -2245,6 +2251,9 @@ mod scan_tests {
             (266_240, 3 * second + short, true, false),
             (270_336, 9 * second, false, false),
             (0, 9 * second, true, true),
+            (73_728, 11 * second - tenth, true, true),
+            (135_168, 11 * second, false, false),
+            (139_264, 11 * second, true, false),
         ];
         let hold = Hold::default();
         for (offset, clock, reads, due) in rows {
