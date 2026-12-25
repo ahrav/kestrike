@@ -878,6 +878,7 @@ pub(super) struct Tick<'a> {
     pub(super) fresh: Fresh,
     pub(super) named: BTreeSet<Shard>,
     pub(super) settling: BTreeSet<Shard>,
+    pub(super) fenced: BTreeSet<Shard>,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
     pub(super) silent: &'a BTreeSet<Shard>,
 }
@@ -954,6 +955,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fresh: BTreeMap::new(),
             named: BTreeSet::new(),
             settling: BTreeSet::new(),
+            fenced: BTreeSet::new(),
             silent: survey.silent(),
         };
         let config = self.bounds.config();
@@ -970,7 +972,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let steps = &survey.plan().steps;
         let admitted = self.keep_refusals(view, &*effects);
         self.keep_rejections(view);
-        self.keep_stages(&tick);
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         let listed = (&self.volumes, self.ticks, &self.rejected, &self.owed);
         let due: BTreeSet<Shard> = (view.shards.iter())
@@ -1026,12 +1027,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 _ => budget.calls == 0,
             };
             let (left, calls) = (budget.writes, budget.calls);
+            let holds = matches!(step, Step::Replace { .. })
+                && records(view, shard).is_some_and(|held| self.hold_due(held));
             let behind = |(&(of, host), &first): (&(Shard, Host), &usize)| {
                 let own = lane(&step).is_none_or(|(_, own)| own == host);
                 of == shard && own && first < at
             };
-            let held =
-                stopped.get(&shard).is_some_and(|&first| first < at) || overdue.iter().any(behind);
+            let stops = stopped.get(&shard).is_some_and(|&first| first < at);
+            let held = !holds && (stops || overdue.iter().any(behind));
             let ran = !held && !spent;
             let (verdict, reply, reclaim, replaced) = if held {
                 (Verdict::Wait(Reason::Moved), None, None, None)

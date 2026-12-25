@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 47 |
+| Revision | 48 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -971,7 +971,9 @@ nothing: step F1 reads every shard of the zone.
 
   For `fence-overdue`:
   - An end that is held back: a displaced host's latest entry reads live, and the standby's report carries the
-    nomination. One of these holds the end: the listing shows the host's instance and omits the standby's; the volume
+    nomination. One of these holds the end: the listing shows the host's instance and omits the standby's, which is
+    also the reading where the standby's entry binds no instance and its directory row names another host's instance,
+    listed or not; the volume
     record holds its most entries and none that the fence's mark removes, by the rule that
     [RB-attach-slots step 2](RB-attach-slots.md#step-2-choose-the-stall) states in its case `EntryCap`; the volume
     record's next sequence number is spent (it reads 4294967295); the host's entry binds no instance and the directory
@@ -981,9 +983,11 @@ nothing: step F1 reads every shard of the zone.
     stray attachment, which `fence-foreign` pages for as well; or the shard awaits a
     loss flip, where a receipt is pending at `Created`, held or unheld, and the shard record names its volume spare
     (`flip_awaits` in `failover/zone_loop/plan.rs`). Under an unheld receipt that flip's own bound pages. An awaited
-    flip stops holding the end once the loop's own loss fence of that attempt passed its bound with no detach sent, while the receipt holds no fence mark
-    (`ZoneLoop::lapse`); the loop then sends the end itself. Behind the owner's mark an awaited flip holds no other
-    host's end.
+    flip stops holding the end once the loop's own loss fence of that attempt passed its bound with no detach sent,
+    while the receipt holds no fence mark (`ZoneLoop::lapse`); the loop then sends the end itself. A build that writes
+    no fence mark has no lapse, and no build outside the tests writes one: there an awaited flip holds the end until
+    the flip, or until the abandon of the attempt, which under a held receipt follows the release. Behind the owner's
+    mark an awaited flip holds no other host's end.
   - A displaced host's fence with the instance still listed: the host's latest entry reads ended with no mark behind
     it, and the active volume lists the instance that entry binds.
   - A displaced host's fence with the instance gone: the same entry, and the volume's row reads and omits that
@@ -996,6 +1000,10 @@ nothing: step F1 reads every shard of the zone.
     nothing for it, holds every end of the shard and counts it on each tick.
   - An ended owner with no standby: the owner's latest entry reads ended with no mark, and the shard record names no
     standby or one with no recorded pair, so no fence step runs.
+  - A loss path that a takeover closed: a receipt is pending at `Created` with its volume named spare, the owner holds
+    a standing mark, and the active volume lists the named standby's instance and no displaced host's. That attachment
+    is the standby's own, which its takeover needs, and no loop asks its detach (`closed_by_takeover` in
+    `failover/zone_loop/plan.rs`).
   - A flip's fence: a receipt is pending, and one of these stands. The active volume still lists an instance that an
     entry of its record binds, or its listing stays unread. Or the flip waits for its spare: the replacement volume or
     its host is unhealthy, unlisted, under a move or without a report. Or the loss is no longer confirmed: the
@@ -1028,7 +1036,9 @@ nothing: step F1 reads every shard of the zone.
   - An end held back: the host keeps its attachment, the standby's takeover waits, and the loop sends the end on the
     first tick behind the cause. The standby's instance missing: its attachment is gone while its entry reads live, and
     the loop attaches no enrolled standby again; attaching it is `TBD - BLOCKS EXECUTION`, so escalate to
-    `{escalation_owner}` with the row and the volume record. A full record: go to
+    `{escalation_owner}` with the row and the volume record. A standby whose directory row names another host's
+    instance: escalate to `{escalation_owner}` with that row and the volume record; the end goes on once the row
+    names the standby's own instance and the listing shows it. A full record: go to
     [RB-attach-slots](RB-attach-slots.md), the case `EntryCap`, which states what fills the record and what the
     fence's mark removes from it; an ended entry there whose pair is recorded turns gone only behind the owner's drop
     of that pair, and one of a host that never enrolled has no pair to drop. Where the owner is lost, escalate to
@@ -1061,6 +1071,9 @@ nothing: step F1 reads every shard of the zone.
   - The listing unread: where `complete.volumes` reads false, go to
     [RB-route-control-plane](RB-route-control-plane.md) for `volumes-unread`. Where it reads true, the row of this
     volume alone is unreadable: escalate to `{escalation_provider}` with the row. The fence goes on once the row reads.
+  - A loss path that a takeover closed: leave the standby's attachment. The count rises on every tick until that
+    takeover commits. Where the standby's reports stop nominating, escalate to `{escalation_owner}` with the shard
+    record, the volume record and the receipt.
   - A flip's fence with an instance still listed: read its `State` as above. It reads `attached`: the loop asks again.
     It reads `detaching` or `busy`: escalate to `{escalation_provider}` with the row and the volume record, and leave
     the instance to the loop's own detach; step F2 serves the owner's fence alone. A spare that waits: [RB-correlated-hold step 5](RB-correlated-hold.md#step-5-watch-the-replacement). A loss no
