@@ -1,0 +1,562 @@
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock};
+use super::cell::commands::{Var, own_euid};
+use super::cell::device::{Bound, Spdk};
+use super::cell::inputs::Inputs;
+use super::cell::measure::{
+    Admitted, Claim, Concluded, FREE_PAGES, Kind, MARK_PAUSE, Standing, Tenures, Untenured,
+    admitted_alone, approved, begun, bind, clock_us, collides, concluded, device, ebs,
+    finished_held, generator, guarded, hugepaged, inside, kind_gate, load_of, mark_written, parted,
+    published_pinned, queued, regular, release, runnable, sealing_inputs, settled, shed,
+    shown_attribute, stopped_in, tenures, timely, unwound,
+};
+use super::cell::owner::{Cpus, Cut, cpus, startable};
+use super::cell::phases::{self, Plan, Stretch};
+use super::cell::record::{LOAD_SOURCE, Provenance, busy_relayed, cell_ended};
+use super::cell::said::{entered, said};
+use super::cell::shape::{Arena, Record, VARIABLE};
+use super::cell::state;
+use super::cell::tools::{
+    Clock, MEASURES, MEASURES_BYTES, Pinned, Printed, TAPE, Tools, Unpinned, built,
+    children_awaited, limits_as_errors, relayed, tool,
+};
+use super::file::COMPOSED;
+use super::input::Composed;
+use super::run::{self, Bench, Given, Runner};
+use super::tape::Taped;
+use crate::storage::warm_cycle;
+
+pub(super) const USAGE: &str = "\
+composed measure: a workload file that ends with a composition member, against a bound EBS volume in five phases.
+The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
+volume. It reads the variables of the cell's measure command as that command's usage text states them, and it
+refuses a set KESTRIKE_CELL_STEP. Run the ignored case as root in the host's PID namespace:
+  <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::measure --nocapture
+The workload file: its last member is composition, an object of exactly retired_units (a whole number of
+4096-byte units from 1 to 4294967295), invalidate_share and replace_share (each a decimal from 0 to below 1 in
+0 to 9 digits, the two summing to at most 1) and attach_budget_bytes (a power of two from 268435456 to
+4294967296). The member's text runs from the comma ahead of its key through its closing brace; the file with
+that text cut is a workload file as the cell's measure command reads it. A file with the member at another
+place, with two, or with none is refused. The run names the SHA-256 of the whole file, the member included, in
+its tape, its samples, its record and cell-composed.
+Each tenure's storage holds the volume's watermarks: one free slot, retired_units as the retired allowance, and
+a low mark of the reserve plus rates.concurrency times the largest object's units plus retired_units. The plan
+is refused where retired_units is below those units or the low mark is above the units an empty payload can
+place. Each attach takes attach_budget_bytes as its budget: the input check holds the dry charge to it, and the
+clean stop ahead of the restart holds the warm envelope to it. The input check holds sizes.population_objects
+to the largest count whose weighted mean charge fits a tenure's payload less its reserve.
+Each open makes two storages: the one the cell's open plans, which stays unused, and the one with the
+watermarks, which the tenure attaches and which stays mapped to the process's end. The second is made ahead of
+the session draw. A run makes three of them, and four where the restart falls back to a cold open.
+The tape is the output of measure-composed tape for the file and KESTRIKE_CELL_SEED. Its open section may hold
+invalidate rows, at version 1, and replace rows, at version 2 or more, of loaded keys in their class. The owner
+starts a replace as a fill at its version.
+Behind each turn's settle the run makes one maintenance call of the storage between two readings of the run's
+clock, ahead of the next start or the next poll. A fill of load that is refused starts again behind the next
+call until it ends otherwise or a cut ends the loop; a fill of load that ends in error cuts the run.
+The run counts each refusal by its cause. For a refusal at a start the storage is asked once more and the
+cause is the call and its error: lookup, or read where the lookup passes; begin, admission or reserve for a
+fill or a replace, or unrepeated where the second call passes. A refused invalidation or publication counts as
+history where the storage's suffix is required and closed, as behind a warm open, and as invalidate or
+publication otherwise. A fill or a replace that ends in error behind an accepted invalidation of its key counts
+as refused with the cause revoked; a failed write of such a fill reads the same.
+cell-samples and cell-record hold what the cell's measure command writes: gets and fills alone. cell-composed
+holds one line for the run (form, run, kind, seed, workload_sha256, retired_units, reserve_units, low_units,
+attach_budget_bytes), each replace and invalidation as a row of the samples' form, and behind a phase's rows
+one line for the phase: open, the index of its open among the record's opens; rows; issued and ended by word;
+refused by cause; history; absent, the acknowledged invalidations of keys the storage held no entry for;
+restarted; evicted, the evictions of the phase's storage; maintained, the calls and their microseconds by
+result; and elapsed_us, null where the phase did not close. An admitted run removes cell-composed of an earlier
+run ahead of the bind. The judge is measure-composed judge over the workload file, the samples and
+cell-composed.
+Exit 0, 1 and 2 are the cell's measure command's; a cell-composed that is not published ends the run with exit 1.";
+
+fn usage(why: &str) -> i32 {
+    said(format_args!("composed measure: {why}\n{USAGE}"));
+    2
+}
+
+pub(super) struct Checked {
+    pub(super) inputs: Inputs,
+    pub(super) composed: Composed,
+    pub(super) plan: Plan,
+    executable_sha256: String,
+    tools: Result<Tools, String>,
+    shape: Option<serde_json::Value>,
+    cpus: Cpus,
+    hugepages: Option<serde_json::Value>,
+    targets: Option<Pinned>,
+    limit_us: u64,
+}
+
+fn located(path: &Path) -> std::io::Result<PathBuf> {
+    let named = |level: &&Path| match (level.parent(), level.file_name()) {
+        (Some(parent), Some(name)) => fs::symlink_metadata(parent.join(name)).is_ok(),
+        _ => fs::symlink_metadata(level).is_ok(),
+    };
+    let standing = path.ancestors().find(named).unwrap_or(Path::new("/"));
+    let below = path.strip_prefix(standing).unwrap_or(Path::new(""));
+    Ok(fs::canonicalize(standing)?.join(below))
+}
+
+fn composed_at(state: &Path, path: &Path) -> bool {
+    let Ok(at) = located(path) else {
+        return true;
+    };
+    let first = (at.strip_prefix(state).ok()).and_then(|below| below.components().next());
+    (first.and_then(|first| first.as_os_str().to_str()))
+        .is_some_and(|name| name.strip_suffix(".tmp").unwrap_or(name) == COMPOSED)
+}
+
+fn free_pages(count: &Path) -> Option<u64> {
+    let count = shown_attribute(Path::new("/sys"), count)?;
+    let canonical = count == "0" || !count.starts_with('0');
+    let digits = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
+    (canonical && digits).then(|| count.parse().ok()).flatten()
+}
+
+pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
+    let cpus = cpus()?;
+    startable(&cpus)?;
+    let inputs = Inputs::read(var)?;
+    if inputs.step.is_some() {
+        return Err("KESTRIKE_CELL_STEP: the composed measure takes no step gate".to_owned());
+    }
+    let upward = |part| part == std::path::Component::ParentDir;
+    if inputs.state.components().any(upward) {
+        return Err("KESTRIKE_CELL_STATE".to_owned());
+    }
+    let state = located(&inputs.state).map_err(|_| "KESTRIKE_CELL_STATE")?;
+    let given = [
+        ("WC_MANIFEST", Some(&inputs.wc_manifest)),
+        ("WORKLOAD", Some(&inputs.workload)),
+        ("TOOLS", Some(&inputs.tools)),
+        ("TOP", Some(&inputs.top)),
+        ("TARGETS", inputs.targets.as_ref()),
+        ("SHAPE", inputs.shape.as_ref()),
+    ];
+    for (name, path) in given {
+        let kept =
+            |path: &PathBuf| collides(&state, path).unwrap_or(true) || composed_at(&state, path);
+        if path.is_some_and(kept) {
+            return Err(format!("KESTRIKE_CELL_{name}"));
+        }
+    }
+    let limit_us = clock_us()
+        .and_then(|first| first.checked_add(inputs.limit_s.checked_mul(1_000_000)?))
+        .ok_or("the clock")?;
+    let bytes = regular(&inputs.workload).map_err(|_| "KESTRIKE_CELL_WORKLOAD")?;
+    let composed =
+        Composed::parse(&bytes).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
+    if !composed.workload.seeds.contains(&inputs.seed) {
+        return Err("KESTRIKE_CELL_SEED".to_owned());
+    }
+    let mut plan = (composed.workload).plan(&inputs.run, inputs.bytes, limit_us);
+    plan.shape.cpus = Some(cpus);
+    if inputs.bytes != composed.workload.volume_bytes() {
+        return Err("KESTRIKE_CELL_BYTES".to_owned());
+    }
+    (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
+    let recorded = |path: &Path| {
+        let bytes = regular(path).map_err(|_| VARIABLE)?;
+        Record::parse(&bytes)
+    };
+    plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
+    composed.held(&plan)?;
+    let tools = match Tools::pinned(&inputs.tools) {
+        Ok(tools) => Ok(tools),
+        Err(Unpinned::File) => return Err("KESTRIKE_CELL_TOOLS".to_owned()),
+        Err(Unpinned::Image(refused)) => Err(refused),
+    };
+    let targets = (inputs.targets.as_deref())
+        .map(|targets| regular(targets).and_then(|read| Pinned::of(&read)))
+        .transpose()
+        .map_err(|_| "KESTRIKE_CELL_TARGETS")?;
+    let inputs = Inputs {
+        targets: targets.as_ref().map(Pinned::path),
+        ..inputs
+    };
+    let executable_sha256 =
+        built().map_err(|error| format!("the test executable: {:?}", error.kind()))?;
+    let shape = (plan.shape.record.as_ref()).map(Record::json);
+    let pools = Arena::Cell.pools(&plan.shape);
+    let hugepages = hugepaged(inputs.hugepages, pools, free_pages)?;
+    Ok(Checked {
+        inputs,
+        composed,
+        plan,
+        executable_sha256,
+        tools,
+        shape,
+        cpus,
+        hugepages,
+        targets,
+        limit_us,
+    })
+}
+
+impl<'a> Bench<'a> for Bound<'a, '_> {
+    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+        self.sessions.admits(dir)
+    }
+
+    fn held(&self) -> Option<PathBuf> {
+        self.sessions.held()
+    }
+
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        self.stopped()?;
+        let mut rig = Spdk {
+            lock: &*self.sessions.lock,
+            host: Host::system(),
+            env: self.env,
+            arena: self.arena,
+            registration: None,
+            authorities: std::mem::take(&mut self.sessions.drawn),
+            pair: crate::storage::gate_fixture::own(),
+            records: None,
+            failed: None,
+            closed: 0,
+            serial: self.serial.clone(),
+            run: self.run.clone(),
+            cycle: self.cycle,
+            bytes: self.bytes,
+            depth: self.depth,
+            unstopped: false,
+            io: None,
+            started: std::mem::take(&mut self.started),
+            limits: None,
+        };
+        let ended = run.stretch(&mut rig, stretch);
+        self.unstopped = !rig.idle();
+        let Spdk {
+            authorities,
+            io,
+            started,
+            ..
+        } = rig;
+        self.io = io.or(self.io.take());
+        (self.sessions.drawn, self.started) = (authorities, started);
+        ended
+    }
+
+    fn draw(&mut self, opens: usize) -> Result<(), Cut> {
+        self.stopped()?;
+        self.sessions.draw(opens)
+    }
+}
+
+pub(super) fn retired(state: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(state.join(COMPOSED)) {
+        Ok(meta) if meta.is_file() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => return Err(format!("{COMPOSED}: no regular file")),
+        Err(error) => return Err(format!("{COMPOSED}: {:?}", error.kind())),
+    }
+    state::remove(state, COMPOSED).map_err(|error| format!("{COMPOSED}: {:?}", error.kind()))
+}
+
+pub(super) fn of_run(tape: &Taped, composed: &Composed, seed: u64) -> Result<(), String> {
+    let header = tape.header();
+    let own = header.workload_sha256 == composed.sha256
+        && header.kind == composed.workload.kind
+        && header.seed == seed;
+    match own {
+        true => Ok(()),
+        false => Err(format!(
+            "the tape is of another workload, kind or seed: {header:?}"
+        )),
+    }
+}
+
+fn taped(
+    (inputs, tools): (&Inputs, &Tools),
+    composed: &Composed,
+    (clock, limit_us): Clock<'_>,
+) -> Result<Taped, String> {
+    let seed = inputs.seed.to_string();
+    let words: [&OsStr; 6] = [
+        "measure-composed".as_ref(),
+        "tape".as_ref(),
+        "--workload".as_ref(),
+        inputs.workload.as_os_str(),
+        "--seed".as_ref(),
+        seed.as_ref(),
+    ];
+    let budget = composed.workload.tape_bytes();
+    let capture: Clock<'_> = (&mut *clock, limit_us);
+    let (code, text) = tool((inputs, tools), &words, (TAPE, budget), capture)?;
+    if code != 0 {
+        return Err(format!("measure-composed tape exited {code}"));
+    }
+    let tape = Taped::read(&text, Some(composed.workload.tape_rows()))?;
+    if !inside(clock(), limit_us) {
+        return Err(format!("{TAPE}: its parse reached the limit"));
+    }
+    of_run(&tape, composed, inputs.seed).map(|()| tape)
+}
+
+pub(super) fn published(held: &Path, text: &str) -> Result<Pinned, String> {
+    let unpublished =
+        |error: std::io::Error| format!("{COMPOSED} was not published: {:?}", error.kind());
+    let copy = Pinned::of(text.as_bytes()).map_err(unpublished)?;
+    let written = state::publish(held, COMPOSED, text.as_bytes());
+    if let Err(error) = &written
+        && !state::replaced(error)
+    {
+        let _ = state::remove(held, COMPOSED);
+    }
+    written.map(|()| copy).map_err(unpublished)
+}
+
+fn judged(
+    (inputs, tools): (&Inputs, &Tools),
+    kind: &str,
+    (samples, composed): (&Path, &Path),
+    clock: Clock<'_>,
+) -> Result<Vec<String>, String> {
+    let mut words: Vec<&OsStr> = vec![
+        "measure-composed".as_ref(),
+        "judge".as_ref(),
+        "--workload".as_ref(),
+        inputs.workload.as_os_str(),
+        "--samples".as_ref(),
+        samples.as_os_str(),
+        "--composed".as_ref(),
+        composed.as_os_str(),
+    ];
+    if let Some(targets) = &inputs.targets {
+        words.extend(["--targets".as_ref(), targets.as_os_str()]);
+    }
+    let (code, text) = tool((inputs, tools), &words, (MEASURES, MEASURES_BYTES), clock)?;
+    if code != 0 {
+        return Err(format!("measure-composed judge exited {code}"));
+    }
+    relayed(&text, kind)
+}
+
+fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
+    if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
+        return usage(&reason);
+    }
+    let Checked {
+        inputs,
+        composed,
+        plan,
+        executable_sha256,
+        tools,
+        shape,
+        cpus,
+        hugepages,
+        targets,
+        limit_us,
+    } = match checked(var) {
+        Ok(checked) => checked,
+        Err(reason) => return usage(&reason),
+    };
+    let host = Host::system();
+    if own_euid() != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
+        return usage("measure runs as root in the host's PID namespace");
+    }
+    let kind_word = composed.workload.kind.as_str();
+    let binder = match kind_gate(var, host, &inputs.state, kind_word, kind) {
+        Ok(binder) => binder,
+        Err(status) => return status,
+    };
+    let manifest = Manifest::read(&inputs.wc_manifest, 0);
+    if let Err(reason) = settled(&inputs.state, 0) {
+        return usage(&reason);
+    }
+    let (cycle, Admitted { device, lock, left }) = match admitted_alone(&inputs.base(), 0, |lock| {
+        device(&inputs.base(), &*binder, lock)
+    }) {
+        Ok(admitted) => admitted,
+        Err(reason) => return usage(&reason),
+    };
+    if let Err(reason) = retired(&binding::held_state(&lock)) {
+        return usage(&format!("KESTRIKE_CELL_STATE: {reason}"));
+    }
+    let began = begun(&binding::held_state(&lock), &device, left);
+    let claim = match Claim::of(&lock) {
+        Ok(claim) => claim,
+        Err(error) => {
+            let unread = format!("its directory is unread: {:?}", error.kind());
+            return usage(&format!("KESTRIKE_CELL_STATE: the owner lock: {unread}"));
+        }
+    };
+    let mut cycle = Some(cycle);
+    let inputs = Inputs {
+        state: lock.0.state_dir().to_owned(),
+        ..inputs
+    };
+    let load = || {
+        let source = Path::new(LOAD_SOURCE);
+        load_of(source.parent()?, source)
+    };
+    let mut provenance = Provenance {
+        executable_sha256: Some(executable_sha256),
+        tools_sha256: (tools.as_ref().ok()).map(|tools| tools.sha256().to_owned()),
+        workload_sha256: composed.sha256.clone(),
+        wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),
+        samples_sha256: None,
+        targets_sha256: targets.as_ref().map(|targets| targets.sha256().to_owned()),
+        load_start: load(),
+        load_end: None,
+        limit_reached: false,
+        teardown: None,
+        unstopped: false,
+        install_run: warm_cycle::install_run(),
+        io: None,
+        shape,
+        cpus,
+        generator: serde_json::Value::Null,
+        hugepages,
+    };
+    let mut now = clock_us;
+    let mut custody: Option<OwnerLock> = None;
+    let mut third: Option<String> = None;
+    let unbound = |why: String, standing: Standing| Concluded {
+        ran: Err(why),
+        released: unwound(&device, standing, &*binder, limit_us),
+        teardown: None,
+        unstopped: false,
+        unproven: false,
+    };
+    let Concluded {
+        ran,
+        released,
+        teardown,
+        unstopped,
+        unproven,
+    } = match began
+        .and_then(|()| timely(&mut now, limit_us, &device, lock))
+        .and_then(|lock| {
+            let tools = runnable(&tools, device.step)?;
+            let manifest = approved(&manifest, device.step)?;
+            let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, limit_us);
+            let binding = bind(&device, manifest, &*binder, lock, clock, &inputs.base())?;
+            Ok((binding, tools))
+        }) {
+        Ok((binding, tools)) => {
+            let tape = taped((&inputs, tools), &composed, (&mut now, limit_us));
+            let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));
+            let ran = tape.map_err(Untenured::refused).and_then(|tape| {
+                if !inside(now(), limit_us) {
+                    let late = "the limit passed ahead of the first tenure".to_owned();
+                    return Err(Untenured::refused(late));
+                }
+                let plan = (composed.sized(&plan, &tape)).map_err(Untenured::refused)?;
+                let of = Tenures {
+                    state: &inputs.state,
+                    admitted: claim.dir(),
+                    binding: &binding,
+                    shape: &plan.shape,
+                    scope: (&inputs.run, inputs.cycle),
+                    limit_us: plan.limit_us,
+                    boot: &device.boot,
+                    binder: &*binder,
+                };
+                let generated = &mut provenance.generator;
+                let run = |bench: &mut Bound<'_, '_>| {
+                    drop(cycle.take());
+                    let given = Given {
+                        plan: &plan,
+                        tape: &tape,
+                        member: Some(composed.member),
+                    };
+                    let ran = run::five_phases(bench, &inputs.state, &given, clock_us);
+                    let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
+                    let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
+                    *generated = generator(&ran.cell.samples, buffer, seed, clock);
+                    ran
+                };
+                let last = |ran: &run::Ran| {
+                    let sessions = ran.cell.opens.iter().filter_map(|open| open.session);
+                    sessions.max()
+                };
+                let (ran, stopped) = tenures(&of, &mut provenance.io, &mut custody, run, last)?;
+                third = ran.composed;
+                Ok((ran.cell, stopped))
+            });
+            concluded(ran, || {
+                release(&device.serial, Some(&binding), &*binder, || limit_us)
+            })
+        }
+        Err((why, standing)) => unbound(why, standing),
+    };
+    drop(cycle);
+    (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
+    let text = ran.as_ref().ok().map(|ran| ran.samples.text());
+    let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
+    provenance.samples_sha256 = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());
+    let lines = match (sealing.as_ref(), third.as_deref(), &copy) {
+        (Some(lock), Some(text), Ok(_)) => published(&binding::held_state(lock), text),
+        _ => Err(format!("{COMPOSED} was not published")),
+    };
+    let ran: Result<phases::Ran, String> = ran.map(shed);
+    provenance.load_end = load();
+    provenance.limit_reached = !inside(clock_us(), limit_us);
+    let kept = (copy.as_ref().map(drop).map_err(Clone::clone))
+        .and_then(|()| lines.as_ref().map(drop).map_err(Clone::clone));
+    let mut after = clock_us;
+    let judge = || {
+        let judge = || {
+            let tools = tools.as_ref().map_err(Clone::clone)?;
+            let samples = copy.as_ref().map_err(Clone::clone)?.path();
+            let composed = lines.as_ref().map_err(Clone::clone)?.path();
+            binding::state_held(sealing.as_ref(), &inputs.state)?;
+            let files = (samples.as_path(), composed.as_path());
+            let lines = judged((&inputs, tools), kind_word, files, (&mut now, limit_us))?;
+            binding::state_held(sealing.as_ref(), &inputs.state)?;
+            tools.unchanged((&mut now, limit_us)).map(|()| lines)
+        };
+        guarded(kept, judge, &mut after, limit_us)
+    };
+    let ended = cell_ended(
+        (&inputs, kind_word),
+        ran.as_ref().map_err(Clone::clone),
+        released,
+        judge,
+        provenance,
+    );
+    let locked = sealing.is_some();
+    drop((copy, lines));
+    let ended = busy_relayed(ended, ran.as_ref().ok());
+    let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
+    let stopped_in = stopped_in(custody.as_ref(), &sealed_in.state);
+    let hold = || {
+        if unproven {
+            let boot = || Some(device.boot.clone());
+            mark_written(&stopped_in, boot, || std::thread::sleep(MARK_PAUSE));
+        }
+    };
+    let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);
+    parted(sealing.or(custody), unstopped);
+    drop((tools, targets));
+    exit
+}
+
+fn command(var: Var<'_>, kind: Kind<'_>) -> i32 {
+    let held = unsafe { HeldLog::begin() };
+    let exit = queued(|| measured(var, kind));
+    drop(held);
+    exit
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory of this cell alone, a composed workload file and the KESTRIKE_CELL_* variables of the composed measure's usage text"]
+fn measure() {
+    entered();
+    std::process::exit(command(&|name| std::env::var_os(name), &ebs));
+}

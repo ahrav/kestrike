@@ -1,0 +1,123 @@
+use std::collections::HashMap;
+
+use super::cell::inputs_tests::{admitted, given};
+use super::cell::measure_tests::on_low_cpus;
+use super::cell::owner_tests::Scratch;
+use super::cell::tools::sha256_of;
+use super::file::COMPOSED;
+use super::input::Composed;
+use super::input_tests::{TAPE, WORKLOAD};
+use super::measure::{USAGE, checked, of_run, published, retired};
+use super::tape::Taped;
+
+const PLAIN: &str = include_str!("../../fixtures/workload.json");
+
+fn composed_inputs(scratch: &Scratch) -> HashMap<String, String> {
+    let workload = scratch.path().join("composed.json");
+    std::fs::write(&workload, WORKLOAD).unwrap();
+    let changes = [("WORKLOAD", workload.to_str().unwrap()), ("SEED", "34")];
+    given(&admitted(scratch), &changes)
+}
+
+fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> String {
+    let changed = given(whole, changes);
+    let read = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
+    match read {
+        Ok(_) => panic!("the input check takes {changes:?}"),
+        Err(refused) => refused,
+    }
+}
+
+#[test]
+fn the_input_check_takes_a_composed_file_and_refuses_a_plain_file_a_step_gate_and_an_input_at_the_composed_file_s_name()
+ {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(read.composed.sha256, sha256_of(WORKLOAD.as_bytes()));
+    assert_eq!(read.composed.member.retired_units, 150);
+    assert_eq!((read.plan.shape.bytes, read.plan.population), (1 << 30, 8));
+    assert_eq!(read.inputs.seed, 34);
+
+    let plain = scratch.path().join("plain.json");
+    std::fs::write(&plain, PLAIN).unwrap();
+    assert_eq!(
+        refusal(&whole, &[("WORKLOAD", plain.to_str().unwrap())]),
+        "KESTRIKE_CELL_WORKLOAD: composition: the key is missing"
+    );
+    assert_eq!(
+        refusal(&whole, &[("STEP", "3,4")]),
+        "KESTRIKE_CELL_STEP: the composed measure takes no step gate"
+    );
+    let state = scratch.path().join("state");
+    for name in [COMPOSED.to_owned(), format!("{COMPOSED}.tmp")] {
+        let kept = state.join(name);
+        let kept = kept.to_str().unwrap();
+        assert_eq!(refusal(&whole, &[("TOP", kept)]), "KESTRIKE_CELL_TOP");
+        assert_eq!(
+            refusal(&whole, &[("WORKLOAD", kept)]),
+            "KESTRIKE_CELL_WORKLOAD"
+        );
+    }
+    assert_eq!(refusal(&whole, &[("SEED", "6")]), "KESTRIKE_CELL_SEED");
+    assert_eq!(
+        refusal(&whole, &[("BYTES", "2147483648")]),
+        "KESTRIKE_CELL_BYTES"
+    );
+}
+
+#[test]
+fn the_composed_file_is_published_under_its_name_with_a_sealed_copy_and_an_earlier_one_is_removed()
+{
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    assert_eq!(retired(dir), Ok(()));
+    let text = "{\"form\":1}\n";
+    let copy = published(dir, text).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join(COMPOSED)).unwrap(), text);
+    assert_eq!(copy.sha256(), sha256_of(text.as_bytes()));
+    assert_eq!(std::fs::read_to_string(copy.path()).unwrap(), text);
+    assert_eq!(retired(dir), Ok(()));
+    assert!(!dir.join(COMPOSED).exists());
+    std::fs::create_dir(dir.join(COMPOSED)).unwrap();
+    assert_eq!(retired(dir), Err(format!("{COMPOSED}: no regular file")));
+    let refused = published(dir, text).map(drop).unwrap_err();
+    assert!(
+        refused.starts_with("cell-composed was not published: "),
+        "{refused}"
+    );
+    assert!(dir.join(COMPOSED).is_dir());
+}
+
+#[test]
+fn a_tape_of_another_file_kind_or_seed_is_refused() {
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, None).unwrap();
+    assert_eq!(of_run(&tape, &composed, 34), Ok(()));
+    let other = "the tape is of another workload, kind or seed: ";
+    assert!(of_run(&tape, &composed, 35).unwrap_err().starts_with(other));
+    let spaced = Composed::parse(format!("{WORKLOAD} ").as_bytes()).unwrap();
+    assert!(of_run(&tape, &spaced, 34).unwrap_err().starts_with(other));
+    let renamed = WORKLOAD.replace("made-composed", "made-other");
+    let renamed = Composed::parse(renamed.as_bytes()).unwrap();
+    assert!(of_run(&tape, &renamed, 34).unwrap_err().starts_with(other));
+}
+
+#[test]
+fn the_usage_text_names_the_case_s_path_the_member_s_keys_and_the_budget_s_range() {
+    let module = module_path!();
+    let module = module.split_once("::").unwrap().1;
+    let case = module.replace("measure_tests", "measure::measure");
+    assert!(USAGE.contains(&format!("--ignored --exact {case} --nocapture")));
+    for stated in [
+        "retired_units",
+        "invalidate_share",
+        "replace_share",
+        "attach_budget_bytes (a power of two from 268435456 to\n4294967296)",
+        "Each attach takes attach_budget_bytes as its budget",
+        "refuses a set KESTRIKE_CELL_STEP",
+    ] {
+        assert!(USAGE.contains(stated), "{stated}");
+    }
+}

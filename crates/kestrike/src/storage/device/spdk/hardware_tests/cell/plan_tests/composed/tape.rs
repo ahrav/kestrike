@@ -31,15 +31,15 @@ impl Taped {
         let short = |_| "the tape: no memory for its text".to_owned();
         plain.try_reserve(text.len()).map_err(short)?;
         let mut words = Vec::new();
-        let (mut open, mut at) = (false, 0usize);
+        let mut at = 0usize;
         for line in text.split_inclusive('\n') {
             let body = line.strip_suffix('\n').unwrap_or(line);
             if body.starts_with("{\"section\":") {
-                (open, at) = (body.starts_with("{\"section\":\"open\""), 0);
+                at = 0;
                 plain.push_str(line);
                 continue;
             }
-            match worded(body).filter(|_| open) {
+            match worded(body) {
                 Some((op, version, get)) => {
                     words.push((at, op, version));
                     plain.push_str(&get);
