@@ -120,7 +120,7 @@ fn exclusion_failures() -> (Vec<&'static str>, Vec<(u64, u32)>) {
     let mut world = World::new();
     world.entry(3).exit = exit(operation(9), ExitStatus::Draining);
     let mut gate = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0).unwrap());
-    gate.rebuild([], [], [], None, 0).unwrap();
+    gate.rebuild([], [], None, 0).unwrap();
     let mut failures = Vec::new();
     let mut order = Vec::new();
     for round in 0..4 {
@@ -1569,7 +1569,7 @@ fn an_expired_authorization_holds_and_a_hold_past_its_bound_raises_the_alarm() {
 fn the_spacing_bound_delays_a_host_s_next_shard() {
     let mut world = solo();
     let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000).unwrap());
-    gate.rebuild([], [], [], None, 0).unwrap();
+    gate.rebuild([], [], None, 0).unwrap();
     let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     world.later(20);
     world.complete(&first.admitted[0]);
@@ -1815,7 +1815,7 @@ fn a_restarted_gate_admits_nothing_before_its_rebuild_and_counts_the_same_flight
     );
     assert_eq!(waiting.admitted, []);
     restarted
-        .rebuild(log.clone(), [], [], None, world.now_us)
+        .rebuild(log.clone(), [], None, world.now_us)
         .unwrap();
     let observation = world.observation();
     assert_eq!(restarted.flight(&observation), first.flight(&observation));
@@ -2765,7 +2765,7 @@ fn a_rebuild_refuses_a_retry_row_on_another_volume_than_its_action_of_an_omitted
     };
     for log in [[canary, restart, rebound], [canary, rebound, restart]] {
         let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
-        let refused = gate.rebuild(log, [], [], None, world.now_us);
+        let refused = gate.rebuild(log, [], None, world.now_us);
         assert_eq!(refused, Err(RebuildError::Volume(rebound.id)));
         let command = handoff(&world, 5, 2);
         let closed = tick(&mut gate, &mut world, vec![command]);
@@ -2789,7 +2789,7 @@ fn a_rebuild_refuses_a_retry_row_on_another_volume_than_its_action_of_an_omitted
 
 fn rebuilt(log: Vec<Action>, now_us: u64) -> Gate {
     let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
-    gate.rebuild(log, [], [], None, now_us).unwrap();
+    gate.rebuild(log, [], None, now_us).unwrap();
     gate
 }
 

@@ -2922,13 +2922,9 @@ fn a_replacement_flips_onto_its_attaching_host_only_after_that_host_s_move_ends(
     let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
     assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
     let id = MoveId::new([7; 16]);
-    let restored = cell.zone.rebuild_deploy(
-        Vec::new(),
-        vec![(attacher, id)],
-        Vec::new(),
-        None,
-        cell.now_us,
-    );
+    let restored = cell
+        .zone
+        .rebuild_deploy(Vec::new(), vec![(attacher, id)], None, cell.now_us);
     assert_eq!(restored, Some(Ok(())));
     let named = cell.shard(1);
     let waits = Some(Verdict::Wait(Reason::Attacher));
@@ -2948,13 +2944,9 @@ fn a_replacement_flips_onto_its_attaching_host_only_after_that_host_s_move_ends(
         assert_eq!(cell.shard(1), named);
         assert_eq!(cell.zone.gate().unwrap().host_moves().count(), 0);
     }
-    let restored = cell.zone.rebuild_deploy(
-        Vec::new(),
-        vec![(attacher, id)],
-        Vec::new(),
-        None,
-        cell.now_us,
-    );
+    let restored = cell
+        .zone
+        .rebuild_deploy(Vec::new(), vec![(attacher, id)], None, cell.now_us);
     assert_eq!(restored, Some(Ok(())));
     let (_, outcomes) = cell.tick();
     assert_eq!(replace_verdict(&outcomes), waits, "{outcomes:?}");
@@ -3003,13 +2995,9 @@ fn a_served_successor_defers_a_flip_onto_a_moved_host_until_its_rebuild_and_the_
     assert_eq!(cell.zone.open_deploy(&gate, bounds, deadline, 100), Ok(()));
     assert_eq!(waited(&mut cell, 2), waits);
     let id = MoveId::new([7; 16]);
-    let restored = cell.zone.rebuild_deploy(
-        Vec::new(),
-        vec![(attacher, id)],
-        Vec::new(),
-        None,
-        cell.now_us,
-    );
+    let restored = cell
+        .zone
+        .rebuild_deploy(Vec::new(), vec![(attacher, id)], None, cell.now_us);
     assert_eq!(restored, Some(Ok(())));
     assert_eq!(waited(&mut cell, 2), waits);
     let ended = Command::HostMoved { host: attacher, id };
@@ -6208,9 +6196,9 @@ fn a_failed_attach_record_write_keeps_no_replacement_on_a_host_the_plan_refuses(
                 let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
                 assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
                 let moves = vec![(first, MoveId::new([7; 16]))];
-                let restored =
-                    cell.zone
-                        .rebuild_deploy(Vec::new(), moves, Vec::new(), None, cell.now_us);
+                let restored = cell
+                    .zone
+                    .rebuild_deploy(Vec::new(), moves, None, cell.now_us);
                 assert_eq!(restored, Some(Ok(())));
             }
         }
@@ -6269,7 +6257,7 @@ pub(super) fn queue_handoff(cell: &mut Cell) {
     assert_eq!(opened, Ok(()));
     let rebuilt = cell
         .zone
-        .rebuild_deploy(Vec::new(), Vec::new(), Vec::new(), None, cell.now_us);
+        .rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
     assert_eq!(rebuilt, Some(Ok(())));
     let unrelated = cell.shard(2);
     let handoff = Command::Handoff {

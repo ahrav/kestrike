@@ -112,7 +112,7 @@ fn a_refused_tick_answers_a_copy_of_an_applied_abandon_and_applies_none() {
     let (mut world, action, retry) = retried();
     let extra = crowd(&mut world);
     let mut gate = Gate::new(bounds());
-    gate.rebuild([action, retry], [], [], None, world.now_us)
+    gate.rebuild([action, retry], [], None, world.now_us)
         .unwrap();
     world.later(1);
     tick(&mut gate, &mut world, Vec::new());
@@ -506,7 +506,7 @@ fn a_refused_tick_answers_a_copy_of_the_carried_rollback_as_any_tick_does() {
     assert_eq!(read(&alarmed), standing);
     world.inputs.store_alarm = false;
     let mut reopened = Gate::succeeding(bounds(), &gate);
-    reopened.rebuild([], [], [], None, 0).unwrap();
+    reopened.rebuild([], [], None, 0).unwrap();
     world.later(1);
     let fitting = tick(&mut reopened, &mut world, vec![rollback(u64::MAX - 1)]);
     assert_eq!(

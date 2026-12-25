@@ -115,7 +115,7 @@ use crate::failover::records::Host;
 use crate::failover::report::HostReport;
 use crate::failover::rollout::grade::target;
 use crate::failover::rollout::{
-    Action, ActionKind, Bounds, Command, Gate, Handover, HostFact, Inputs, Kept, MoveId,
+    Action, ActionKind, Bounds, Command, Gate, Handover, HostFact, Inputs, MoveId,
     Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome,
 };
 use crate::failover::standbys::Need;
@@ -331,8 +331,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// [`Gate::rebuild`] on the open phase's gate, over the controller's action log, its standing moves outside
-    /// the gate, the recorded owners of its last [`ZoneLoop::kept`] read and the whole record of its last
-    /// [`ZoneLoop::handover`] read: every member, complete or owed, and any canary.
+    /// the gate, and the whole record of its last [`ZoneLoop::handover`] read.
     /// `None`
     /// while the phase is closed. A rebuild that succeeds withdraws the identity of the loop's latest survey
     /// (TICK-ORDER in `zone_loop::actuate`), whose plan read the gate's rows and moves as they stood
@@ -345,12 +344,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         log: Vec<Action>,
         moves: Vec<(Host, MoveId)>,
-        kept: Vec<Kept>,
         handed: impl Into<Handover>,
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
-        let rebuilt = deploy.gate.rebuild(log, moves, kept, handed, now_us);
+        let rebuilt = deploy.gate.rebuild(log, moves, handed, now_us);
         if rebuilt.is_ok() {
             self.survey.revoke();
         }
@@ -362,13 +360,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub fn handover(&self) -> Option<Handover> {
         let seeded = (self.deploy.as_ref()).filter(|deploy| deploy.gate.seeded());
         seeded.map(|deploy| deploy.gate.handover())
-    }
-
-    /// The controller passes the gate's recorded owners ([`Gate::kept`]) to its successor. The
-    /// controller keeps its last record on `None`.
-    pub fn kept(&self) -> Option<impl Iterator<Item = Kept> + '_> {
-        let seeded = (self.deploy.as_ref()).filter(|deploy| deploy.gate.seeded());
-        seeded.map(|deploy| deploy.gate.kept())
     }
 
     /// `Some(false)` means the open phase's gate is waiting for its rebuild ([`Gate::rebuilt`]), `Some(true)` that

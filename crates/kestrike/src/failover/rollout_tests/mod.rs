@@ -35,6 +35,7 @@ mod refused;
 mod reopen;
 mod rules;
 mod send;
+mod succession;
 mod unknown_build;
 mod wait;
 mod wide;
@@ -481,7 +482,7 @@ pub(crate) fn start(color: Color, release: Release) -> Command {
 
 pub(crate) fn gate() -> Gate {
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], [], [], None, 0).unwrap();
+    gate.rebuild([], [], None, 0).unwrap();
     gate
 }
 
