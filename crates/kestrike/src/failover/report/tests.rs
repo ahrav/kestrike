@@ -5848,3 +5848,68 @@ fn an_entry_with_no_cause_keeps_the_flags_byte_of_a_writer_of_the_base_and_decod
         );
     }
 }
+
+/// The digest of `contract`'s label tables, their first codes and its wire table, in that order.
+pub(crate) fn tables_digest(contract: &Value) -> String {
+    fn canonical(value: &Value, out: &mut String) {
+        match value {
+            Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort_unstable();
+                out.push('{');
+                for key in keys {
+                    out.push_str(&Value::from(key.as_str()).to_string());
+                    out.push(':');
+                    canonical(&map[key], out);
+                    out.push(',');
+                }
+                out.push('}');
+            }
+            Value::Array(items) => {
+                out.push('[');
+                for item in items {
+                    canonical(item, out);
+                    out.push(',');
+                }
+                out.push(']');
+            }
+            scalar => out.push_str(&scalar.to_string()),
+        }
+    }
+    let mut text = String::new();
+    for part in ["labels", "label_first_code", "wire"] {
+        canonical(&contract[part], &mut text);
+    }
+    (Sha256::digest(text.as_bytes()).iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+const TABLES: (u16, &str) = (
+    7,
+    "0e95d3d956ff68509a441ad1772071522e46914c77b050c358f0651e1ee40013",
+);
+
+#[test]
+fn the_label_tables_and_the_wire_table_change_only_with_the_schema() {
+    let contract = contract();
+    let digest = tables_digest(&contract);
+    assert_eq!(
+        (SCHEMA, digest.as_str()),
+        TABLES,
+        "a label table, a first code or a wire row of the report changed: the schema's number moves with it, and \
+         this pin moves with the schema"
+    );
+    let mut added = contract.clone();
+    let checks = added["labels"]["recovery.check"].as_array_mut().unwrap();
+    checks.push("a-later-label".into());
+    assert_ne!(tables_digest(&added), digest, "a label added to one table");
+    let mut widened = contract.clone();
+    let flags = widened["wire"]["entry"].as_array_mut().unwrap();
+    flags.swap(0, 1);
+    assert_ne!(
+        tables_digest(&widened),
+        digest,
+        "two wire rows in another order"
+    );
+}

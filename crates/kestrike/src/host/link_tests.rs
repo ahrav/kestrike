@@ -727,3 +727,18 @@ fn a_message_for_a_process_is_written_under_the_version_of_its_last_status() {
     }
     assert_eq!(version_of(&[0]), Err(LinkError::Length));
 }
+
+#[test]
+fn the_link_s_label_tables_and_status_length_change_only_with_its_version() {
+    let labels: Vec<String> = (super::PHASES.iter().map(|phase| format!("{phase:?}")))
+        .chain(super::ENDINGS.iter().map(|ended| format!("{ended:?}")))
+        .collect();
+    let pinned = "Starting Recovering Held Standby Serving Withdrawn Closing Parked \
+                  Stopped Rerun Held Deposed Retire Refused Retired Fault RoleChanged Takeover";
+    assert_eq!(
+        (VERSION, STATUS_LEN, labels.join(" ").as_str()),
+        (7, 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 6 * 8 + 535, pinned),
+        "a label table or the status length of the link changed: the link's version moves with it, and this pin \
+         moves with the version"
+    );
+}

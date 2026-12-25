@@ -1506,3 +1506,22 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         );
     }
 }
+
+const TABLES: (u16, &str) = (
+    5,
+    "a20f13cf8709a094262f8da64b7a1175bcd233a704a30e3bd4d29b3a417ea389",
+);
+
+#[test]
+fn the_status_s_label_tables_and_wire_table_change_only_with_its_schema() {
+    use crate::failover::report::tests::tables_digest;
+    let contract: Value = serde_json::from_str(CONTRACT).unwrap();
+    assert!(contract["label_first_code"].is_null());
+    let digest = tables_digest(&contract);
+    assert_eq!(
+        (SCHEMA, digest.as_str()),
+        TABLES,
+        "a label table or a wire row of the status changed: the schema's number moves with it, and this pin moves \
+         with the schema"
+    );
+}
