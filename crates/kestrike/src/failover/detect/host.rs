@@ -47,8 +47,8 @@
 //!   every older one after it. A sender whose newer heartbeats trail older unhealthy ones by `D` windows can
 //!   therefore read declared after it recovered, which costs an avoidable move and leaves ownership to the takeover
 //!   compare-and-swap.
-//! - DECLARED-CONFIRMED: for a declared reading, [`Watch::revalidate`] requires an admitted heartbeat from the peer
-//!   at or after both the tick that published the nomination and the peer's last window close.
+//! - DECLARED-CONFIRMED: for a declared reading, [`Watch::revalidate`] takes as confirmation an admitted heartbeat
+//!   from the peer at or after both the tick that published the nomination and the peer's last window close.
 //! - DECLARED-BRAKE: while the declarations of at least `self_suspect` peers stand, every declared suspicion and
 //!   declared vote reads gray to the arbiter, so a correlated declaration nominates only with a second observer
 //!   class, and silent peers still nominate. A peer's declaration stands from its first declared reading until a
@@ -273,6 +273,9 @@ struct Watched {
     opening: Option<Opening>,
     /// The greatest receipt time among this host's admitted heartbeats.
     received: Option<u64>,
+    /// The first tick that published a nomination on a declared reading of this host. A healthy heartbeat, a
+    /// retrack and a reboot clear it, and a reattempt keeps it.
+    nominated_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -612,6 +615,7 @@ impl Watch {
                 idle: 0,
                 opening: None,
                 received: None,
+                nominated_at: None,
             });
         }
         for i in 0..self.peers.len() {
@@ -621,7 +625,10 @@ impl Watch {
             let generation = self.next();
             let p = &mut self.peers[i];
             let opened = match opening {
-                Opening::Anew => self.detector.retrack(p.slot, generation, now),
+                Opening::Anew => {
+                    p.nominated_at = None;
+                    self.detector.retrack(p.slot, generation, now)
+                }
                 Opening::Kept => self.detector.reattempt(p.slot, generation, now),
             };
             // Invariant: `check` put `now` at or after every window close, and `next` is newer than every generation
@@ -741,6 +748,9 @@ impl Watch {
         p.boot = Some(boot);
         p.stamp_floor = p.stamp_floor.max(header.booted_at_us);
         p.received = p.received.max(Some(now));
+        if header.healthy || reboot {
+            p.nominated_at = None;
+        }
         let generation = peer_of(&self.detector, p.slot).generation();
         // A receipt time may precede an earlier heartbeat's, and the later of the two dates the evidence. An unhealthy
         // heartbeat clears `p.heard`, so the next healthy heartbeat starts a new run of receipt times.
@@ -1110,18 +1120,18 @@ impl Watch {
             let Ok(_) = quorum else { return };
             self.peers[i].phase = Phase::Held(r);
         }
-        let p = &self.peers[i];
-        let generation = peer_of(&self.detector, p.slot).generation();
+        let generation = peer_of(&self.detector, self.peers[i].slot).generation();
         for j in 0..self.targets.len() {
+            let p = &self.peers[i];
             let t = self.targets[j];
             if t.target.owner != host || t.published.is_some_and(|(cycle, _)| cycle == p.cycle) {
                 continue;
             }
             if self.outbox.len() == self.bounds.per_tick {
-                return;
+                break;
             }
             let Ok(nomination) = self.nomination(p, t.target, at) else {
-                return;
+                break;
             };
             self.outbox.push(Nominated {
                 shard: t.shard,
@@ -1130,6 +1140,13 @@ impl Watch {
             });
             self.nominations = self.nominations.saturating_add(1);
             self.targets[j].published = Some((p.cycle, at.now));
+        }
+        let p = &self.peers[i];
+        let published = |t: &StandbyTarget| {
+            t.target.owner == host && t.published.is_some_and(|(cycle, _)| cycle == p.cycle)
+        };
+        if p.nominated_at.is_none() && self.declared(p) && self.targets.iter().any(published) {
+            self.peers[i].nominated_at = Some(at.now);
         }
     }
 
@@ -1222,7 +1239,7 @@ impl Watch {
                         t.shard == n.shard
                             && t.target == target
                             && t.published.is_some_and(|(cycle, at)| {
-                                cycle == p.cycle && self.confirmed(p, at)
+                                cycle == p.cycle && self.confirmed(p, at, now)
                             })
                     })
                     && peer_of(&self.detector, p.slot).generation() == n.generation
@@ -1235,11 +1252,17 @@ impl Watch {
         })
     }
 
-    fn confirmed(&self, p: &Watched, published: u64) -> bool {
-        let declared =
-            matches!(self.evidence(p), Liveness::Dead(s) if s.failure == Failure::Declared);
+    fn declared(&self, p: &Watched) -> bool {
+        matches!(self.evidence(p), Liveness::Dead(s) if s.failure == Failure::Declared)
+    }
+
+    fn confirmed(&self, p: &Watched, published: u64, now: u64) -> bool {
         let since = published.max(peer_of(&self.detector, p.slot).window_at());
-        let confirmed = !declared || p.received.is_some_and(|at| at >= since);
+        let heard = p.received.is_some_and(|at| at >= since);
+        let waited = p
+            .nominated_at
+            .is_some_and(|first| now >= first.saturating_add(self.horizon()));
+        let confirmed = !self.declared(p) || heard || waited;
         #[cfg(test)]
         let confirmed = confirmed || super::tests::plant("unconfirmed");
         confirmed

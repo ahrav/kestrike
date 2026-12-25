@@ -2441,10 +2441,16 @@ fn a_declared_nomination_revalidates_behind_a_heartbeat_of_its_owner() {
         "the heartbeat at 31 arrived ahead of the tick at 33"
     );
     assert!(!valid(&w, &nominated, 35), "no heartbeat since the tick");
+    w.heartbeat(&beat(12, 7, 4, &[]), key, 34).unwrap();
+    assert!(
+        !valid(&w, &nominated, 35),
+        "the second owner's heartbeat at 34"
+    );
     w.heartbeat(&held(11, 5), key, 36).unwrap();
     assert!(valid(&w, &nominated, 36), "an unhealthy heartbeat at 36");
-    w.heartbeat(&beat(12, 7, 4, &[]), key, 38).unwrap();
+    w.heartbeat(&beat(12, 7, 5, &[]), key, 38).unwrap();
     tick(&mut w, 40);
+    w.heartbeat(&beat(12, 7, 6, &[]), key, 40).unwrap();
     assert!(
         !valid(&w, &nominated, 40),
         "the heartbeat at 36 arrived ahead of the close at 40"
@@ -2459,6 +2465,71 @@ fn a_declared_nomination_revalidates_behind_a_heartbeat_of_its_owner() {
     let (mut w, nominated) = published();
     w.heartbeat(&beat(11, 7, 5, &[]), key, 36).unwrap();
     assert!(!valid(&w, &nominated, 36), "a healthy heartbeat at 36");
+}
+
+#[test]
+fn a_declared_nomination_whose_owner_falls_silent_revalidates_on_the_silent_reading() {
+    let mut w = watch(&[record(1, 11, 2)]);
+    let (shards, _) = run_one_class(&mut w, 4, &|n| vec![held(11, n)], &|_| DECLARED);
+    assert_eq!(shards, [1]);
+    let nominated = w.published()[0];
+    assert!(!valid(&w, &nominated, 40), "the heartbeat at 35");
+    for (t, failure) in [
+        (50, Failure::Gray),
+        (60, Failure::Gray),
+        (70, Failure::Silent),
+    ] {
+        answer_one_class(&mut w, t - H, &|_| SILENT);
+        tick(&mut w, t);
+        assert!(w.published().is_empty(), "{t}: one publication a cycle");
+        assert!(
+            matches!(w.liveness(host(11)), Some(Liveness::Dead(s)) if s.failure == failure),
+            "{t}: {:?}",
+            w.liveness(host(11))
+        );
+        assert_eq!(valid(&w, &nominated, t), failure == Failure::Silent, "{t}");
+    }
+}
+
+#[test]
+fn a_declared_nomination_revalidates_two_windows_behind_its_owner_s_first_nomination() {
+    let mut w = watch(&[record(1, 11, 2)]);
+    let mut nominated = None;
+    for close in (10..=70).step_by(10) {
+        if close % 20 == 10 {
+            w.heartbeat(&held(11, close), key, close - 5).unwrap();
+        }
+        answer_one_class(&mut w, close - H, &|_| DECLARED);
+        tick(&mut w, close);
+        nominated = nominated.or(w.published().first().copied());
+        assert_eq!(nominated.is_some(), close >= 50, "{close}");
+        if let Some(nominated) = nominated {
+            assert_eq!(valid(&w, &nominated, close), close == 70, "{close}");
+        }
+    }
+
+    let mut one_round = bounds();
+    one_round.arbiter.rounds = 1;
+    one_round.detect.jitter = 2;
+    let mut w = watch_with(&[record(1, 11, 2)], one_round);
+    let mut nominated = None;
+    for close in (10..=60).step_by(10) {
+        w.heartbeat(&held(11, close), key, close - 5).unwrap();
+        if let Some(nominated) = nominated {
+            assert!(
+                !valid(&w, &nominated, close - 5),
+                "the votes ended at {}",
+                close - 8
+            );
+        }
+        answer_one_class(&mut w, close, &|_| DECLARED);
+        tick(&mut w, close);
+        nominated = nominated.or(w.published().first().copied());
+        assert_eq!(nominated.is_some(), close >= 40, "{close}");
+        if let Some(nominated) = nominated {
+            assert_eq!(valid(&w, &nominated, close), close == 60, "{close}");
+        }
+    }
 }
 
 /// The `unconfirmed` control accepts the heartbeat at 35 when revalidating the declared nomination at its

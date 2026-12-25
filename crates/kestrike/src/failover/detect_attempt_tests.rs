@@ -491,3 +491,52 @@ fn an_owner_that_restarts_less_often_than_every_two_windows_is_nominated_at_each
         "two targets that each rise every three windows, a window and a half apart: {nominated:?}"
     );
 }
+
+#[test]
+fn a_nomination_s_wait_ends_across_a_rise_and_starts_again_behind_a_healthy_heartbeat_or_a_new_opening()
+ {
+    let nominated = || {
+        let mut w = declared(&[at(2)], bounds());
+        let first = declaring(&mut w, 30, 4);
+        assert_eq!(first.len(), 1, "the tick at 40 publishes");
+        assert!(!valid(&w, &first[0], 40), "the heartbeat at 35");
+        (w, first[0])
+    };
+
+    let (mut w, _) = nominated();
+    w.sync(&[at(3)], &placement(), 42).unwrap();
+    assert!(declaring(&mut w, 42, 5).is_empty(), "the close at 52");
+    let risen = declaring(&mut w, 52, 6);
+    assert_eq!(risen.len(), 1, "the tick at 62 publishes the new E");
+    assert!(
+        valid(&w, &risen[0], 62),
+        "a rise at 42: two windows behind the tick at 40, on the heartbeat at 57"
+    );
+
+    let (mut w, first) = nominated();
+    w.heartbeat(&beat(11, 7, 5, &[]), key, 41).unwrap();
+    for (from, sequence) in [(40, 6), (50, 7), (60, 8), (70, 9)] {
+        assert!(declaring(&mut w, from, sequence).is_empty(), "{from}");
+    }
+    assert_eq!(read(&w), Some(Failure::Declared), "declared again at 80");
+    assert!(
+        !valid(&w, &first, 80),
+        "a healthy heartbeat at 41: the wait starts again at 80"
+    );
+    declaring(&mut w, 80, 10);
+    assert!(!valid(&w, &first, 90), "one window behind 80");
+    declaring(&mut w, 90, 11);
+    assert!(valid(&w, &first, 100), "two windows behind 80");
+
+    let (mut w, _) = nominated();
+    w.sync(&[at(1)], &placement(), 42).unwrap();
+    for (from, sequence) in [(42, 5), (52, 6), (62, 7)] {
+        assert!(declaring(&mut w, from, sequence).is_empty(), "{from}");
+    }
+    let anew = declaring(&mut w, 72, 8);
+    assert_eq!(anew.len(), 1, "the tick at 82 publishes");
+    assert!(
+        !valid(&w, &anew[0], 82),
+        "a lower attempt count at 42: the wait starts again at 82"
+    );
+}

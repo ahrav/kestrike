@@ -417,8 +417,26 @@ fn a_host_that_reads_healthy_again_keeps_its_shards_beside_a_restarting_process(
         };
         let shards = [(DEAD, STANDBY, speaks), (LOOPING, STANDBY, served)];
         let zone = Zone::new(bounds(h, h / 2), &shards).run();
-        assert_eq!(zone.fell(), Some(fell), "{h}");
+        let speaks = (fell + 3 * h / 2).next_multiple_of(SECOND);
+        assert_eq!(zone.turned[OWNER as usize - 1], [fell, speaks], "{h}");
         assert!(zone.moved.is_empty(), "{h}: {:?}", zone.moved);
+    }
+}
+
+#[test]
+fn a_shard_whose_owner_restarts_and_never_serves_moves_once_its_eighth_start_reads_silent() {
+    for h in [SECOND, 2 * SECOND, 3 * SECOND] {
+        let every = 5 * h / 2;
+        let zone = Zone::new(bounds(h, h / 2), &[(LOOPING, STANDBY, restarts(h))]).run();
+        let renewed = 7 * every + (every - 1) / SECOND * SECOND;
+        let fell = renewed + RESTART_GRACE_US + TURN;
+        assert_eq!(zone.fell(), Some(fell), "window {h}");
+        let moved = zone.moved(LOOPING);
+        assert!(
+            moved.is_some_and(|at| at <= fell + 10 * h),
+            "window {h}: moved at {moved:?}, the bit fell at {fell}"
+        );
+        assert!(zone.moved.iter().all(|m| m.owner_unhealthy), "window {h}");
     }
 }
 
@@ -473,6 +491,31 @@ fn the_control_that_asks_no_heartbeat_behind_a_nomination_takes_shards_from_owne
         zone.moved,
         [served(1), served(2)],
         "the control takes two shards from owners whose bit reads true"
+    );
+}
+
+#[test]
+fn an_unhealthy_heartbeat_that_arrives_in_the_publishing_turn_confirms_as_its_owner_serves() {
+    let outage = 125 * SECOND;
+    let zone = Zone::out(bounds(SECOND, SECOND / 2), outage, &refused(3, outage)).run();
+    let serves = 133 * SECOND + TURN;
+    for owner in 0..3 {
+        assert_eq!(
+            zone.turned[owner],
+            [104 * SECOND, serves],
+            "host {}",
+            owner + 1
+        );
+    }
+    let served = |shard| Move {
+        shard,
+        at: serves,
+        owner_unhealthy: false,
+    };
+    assert_eq!(
+        zone.moved,
+        [served(1), served(2)],
+        "the owners' heartbeats of 133 s arrive in the turn at 133.5 s that publishes"
     );
 }
 

@@ -454,6 +454,24 @@ fn a_refused_reattempt_leaves_the_peer_as_it_was() {
 }
 
 #[test]
+fn an_unobserved_close_leaves_a_kept_declaration_s_count_of_empty_windows_as_it_stands() {
+    let b = bounds();
+    let mut p = Peer::new(ObservationGeneration(1), 0);
+    for t in 1..=3 {
+        p.heartbeat(t, 0, false);
+        p.window(&b, t, true, false).unwrap();
+    }
+    p.window(&b, 4, true, false).unwrap();
+    p.reattempt(ObservationGeneration(2), 4).unwrap();
+    p.window(&b, 5, true, false).unwrap();
+    assert!(p.stands_declared(&b), "two observed empty closes");
+    p.window(&b, 7, false, false).unwrap();
+    assert!(p.stands_declared(&b), "the unobserved close at 7");
+    p.window(&b, 8, true, false).unwrap();
+    assert!(!p.stands_declared(&b), "the third observed empty close");
+}
+
+#[test]
 fn a_full_table_tracks_a_replacement_host_in_a_vacated_slot() {
     let mut table = Detector::new(bounds()).unwrap();
     let a = table.track(ObservationGeneration(3), 0).unwrap();

@@ -716,7 +716,9 @@ where the host detector refuses. Its DECLARED-CONFIRMED rule lies outside the
 model as well: the model nominates on a declared reading at the close that
 read it, where the host detector's revalidation waits for a heartbeat of the
 owner that arrives at or after both the tick that published the nomination
-and the owner's last window close. The Rust tests and controls of
+and the owner's last window close, or for two windows behind the first tick
+at which a nomination of the owner stood published on a declared reading.
+The Rust tests and controls of
 `declared-hold-nominates-on-the-ordinary-quorum` check those rules.
 `detect-safety-after-declared`, `detect-safety-after-gray` and
 `detect-safety-after-gray-declaring` run the free scheduler for three turns
