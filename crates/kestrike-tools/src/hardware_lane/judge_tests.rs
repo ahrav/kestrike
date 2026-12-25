@@ -2138,9 +2138,13 @@ fn owner_exit(events: &str) -> &str {
 /// and a log whose event of the case and status is another run's, here one from another host. So
 /// does a transcript that says otherwise than the receipt: one cut to nothing, whose summary the
 /// receipt still records; one whose summary line reports a failure; one that lacks a witness the
-/// manifest declares; and, on Linux, one whose read fails, laid as a link to the process's own
-/// memory file, which is a regular file by its status and gives an error to a read at its start.
-/// A judge that opens a transcript and does not read it credits each of the four. A
+/// manifest declares; one that holds a declared witness twice, which a judge that asks for each
+/// witness once or oftener credits; one whose standard error prints a summary line behind the
+/// recorded one, which a judge that reads the summary from standard output alone credits and one
+/// that joins standard error first names in the other order; and, on Linux, one whose read fails,
+/// laid as a link to the process's own memory file, which is a regular file by its status and
+/// gives an error to a read at its start. A judge that opens a transcript and does not read it
+/// credits each of these. A
 /// transcript that stays a regular file and does not open names the open's error, where the
 /// process is one that a file's mode holds off: the judge opens a transcript and does not read its
 /// entry's kind alone.
@@ -2389,6 +2393,34 @@ fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
             ))
         },
     );
+    refuses(
+        "the standard error transcript holds a declared witness twice",
+        |run, _| {
+            let stderr = run.join(OWNER_STDERR);
+            let whole = fs::read_to_string(&stderr).expect("the planted transcript reads");
+            assert!(whole.contains(&format!("{witness}\n")), "{whole}");
+            fs::write(stderr, format!("{whole}{witness}\n")).expect("the transcript is written");
+        },
+        |_, _| {
+            owner(format!(
+                "records 1 of the witness '{witness}' where its transcripts hold 2"
+            ))
+        },
+    );
+    refuses(
+        "the standard error transcript prints a summary line behind the recorded one",
+        |run, _| {
+            let stderr = run.join(OWNER_STDERR);
+            let whole = fs::read_to_string(&stderr).expect("the planted transcript reads");
+            fs::write(stderr, format!("{whole}{failed}\n")).expect("the transcript is written");
+        },
+        |_, _| {
+            owner(format!(
+                "records the summary ['{passed}'] where its transcripts print ['{passed}', \
+                 '{failed}']"
+            ))
+        },
+    );
     if cfg!(target_os = "linux") {
         refuses(
             "the standard error transcript opens as a regular file and its read fails",
@@ -2572,7 +2604,40 @@ fn a_run_file_s_path_is_written_by_its_repr() {
     );
 }
 
-/// The credit stands where the log says the same in another form: an empty line, a line of U+001C
+/// The credit stands where the transcripts say the same in another form, as the lane's writer
+/// reads the two. Standard output holds a declared witness and, behind 90,112 bytes of other
+/// lines, the summary line, each line ended by `\r\n`, with white space at both ends. Standard
+/// error holds a line with `test result:` behind other words, which is no summary line, and a byte
+/// that is no UTF-8. A judge that refuses a transcript for a byte that is no UTF-8, one that takes
+/// any line that holds `test result:` for a summary line, one that counts the witnesses in the
+/// standard error transcript alone and one that reads a transcript's first 65,536 bytes each
+/// refuse here.
+#[test]
+fn transcripts_that_say_the_same_in_another_form_keep_the_credit() {
+    let witness = "owner serving until";
+    let (judged, ..) = paired(|run, _| {
+        let (stdout, stderr) = (run.join(OWNER_STDOUT), run.join(OWNER_STDERR));
+        let summary = fs::read_to_string(&stdout).expect("the planted transcript reads");
+        let witnesses = fs::read_to_string(&stderr).expect("the planted transcript reads");
+        let moved = witnesses.replacen(&format!("{witness}\n"), "", 1);
+        assert_ne!(moved, witnesses, "the planted transcript holds the witness");
+        let summary = summary.replace('\n', "\r\n");
+        let long = "a line of a long run\r\n".repeat(1 << 12);
+        assert!(long.len() > 1 << 16, "more than one buffer of a read");
+        let out = format!(" \r\n\t{witness} 7\r\n{long}{summary}\r\n ");
+        fs::write(stdout, out).expect("the transcript is written");
+        let mut err = format!("note: test result: ok.\n{moved}").into_bytes();
+        err.extend_from_slice(b"\xff\n");
+        fs::write(stderr, err).expect("the transcript is written");
+    });
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (0, CREDITED, "")
+    );
+}
+
+/// The credit stands where the log says the same in another form: 131,072 empty lines ahead of the
+/// events, where a judge that reads the log's first 65,536 bytes finds no event, a line of U+001C
 /// alone and a line that is a JSON array are no events, a lone carriage return ends a line, a
 /// second exit event of the same status agrees with the first, and an exit event of the status 0.0
 /// equals the receipt's 0 by the pass's value equality.
@@ -2583,7 +2648,8 @@ fn a_log_that_says_the_same_in_another_form_keeps_the_credit() {
         let exit = owner_exit(&events);
         let float = exit.replacen(r#""status": 0"#, r#""status": 0.0"#, 1);
         assert_ne!(float, exit, "the planted event records the status 0");
-        let more = format!("{events}\n[]\n\u{1c}\n{exit}\r{float}\n");
+        let blank = "\n".repeat(1 << 17);
+        let more = format!("{blank}{events}\n[]\n\u{1c}\n{exit}\r{float}\n");
         fs::write(log, more).expect("the log is written");
     });
     assert_eq!(
