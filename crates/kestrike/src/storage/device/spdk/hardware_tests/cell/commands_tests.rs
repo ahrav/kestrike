@@ -12401,7 +12401,14 @@ const NATIVE_PORTS: usize = 2000;
 const REFUSED_PORT: &str = "ETHDEV: Cannot get port ID to NULL for none\n";
 const FORWARDED_PORT: &str = "ETHDEV: Cannot get port ID to NULL for forwarded\n";
 const QUEUED_LINES: usize = 4096;
-const DROPPED_LINES: usize = 7;
+
+fn forwards(row: &str) -> Option<(usize, usize)> {
+    match row {
+        "forward" => Some((1, 0)),
+        "overflow" => Some((1 + QUEUED_LINES, 7)),
+        _ => None,
+    }
+}
 
 fn refused_port(name: &std::ffi::CStr) -> bool {
     // SAFETY: the name is NUL-terminated, and the lookup returns at its check of the null port pointer.
@@ -12435,9 +12442,11 @@ fn forwarded_outside_a_hold(lines: usize) -> bool {
     let blocked = an_error_write_blocks();
     let rest = forward(lines - 1);
     while !(first.is_finished() && rest.is_finished()) && paused() {}
+    let finished = first.is_finished() && rest.is_finished();
+    let logged = finished && first.join().is_ok_and(|all| all) && rest.join().is_ok_and(|all| all);
     // SAFETY: the first hold installed the callback and the stream.
     let again = unsafe { HeldLog::begin() }.is_some();
-    installed && blocked && again
+    installed && blocked && logged && again
 }
 
 /// Returns `text` without the forwarded lines and the queue's count line, then the number of forwarded lines and the count.
@@ -12496,13 +12505,9 @@ fn stalled_native_child(root: &Path) {
     // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
     let mut parse = || unsafe { spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, text) } != 0;
     let port = || refused_port(c"none");
-    let forwards = match row.as_str() {
-        "forward" => 1,
-        "overflow" => 1 + QUEUED_LINES + DROPPED_LINES,
-        _ => 0,
-    };
-    if forwards > 0 {
-        put("forwarded", &forwarded_outside_a_hold(forwards).to_string());
+    if let Some((kept, dropped)) = forwards(&row) {
+        let forwarded = forwarded_outside_a_hold(kept + dropped);
+        put("forwarded", &forwarded.to_string());
     }
     if row == "unwind" {
         std::panic::set_hook(Box::new(|_| {}));
@@ -12788,12 +12793,7 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
             }
             Ok(())
         };
-        let forwards = match row {
-            "forward" => Some((1, 0)),
-            "overflow" => Some((1 + QUEUED_LINES, DROPPED_LINES)),
-            _ => None,
-        };
-        let signalled = row != "openssl" && forwards.is_none();
+        let signalled = row != "openssl" && forwards(row).is_none();
         // The signalled path frees one 4096-byte page and waits for the child to block on another
         // write before it signals. The `openssl` row's drain can fit in that page, and its child then
         // ends without blocking again, so the row reads its failed end record unsignalled.
@@ -12809,11 +12809,11 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
         let behind = state::read(root, "ended").unwrap();
         assert_eq!(behind, Some(format!("{exit} true")), "{row}: {ended}");
         let (text, forwarded, dropped) = without_the_forwards(&text);
-        if let Some(expected) = forwards {
-            let premise = state::read(root, "forwarded").unwrap();
-            assert_eq!(premise.as_deref(), Some("true"), "{row}: the premise");
-            assert_eq!((forwarded, dropped), expected, "{row}: the forwards");
-        }
+        let premise = state::read(root, "forwarded").unwrap();
+        let expected = forwards(row).map(|_| "true");
+        assert_eq!(premise.as_deref(), expected, "{row}: the premise");
+        let expected = forwards(row).unwrap_or((0, 0));
+        assert_eq!((forwarded, dropped), expected, "{row}: the forwards");
         let banner = "owner serving until 18446744073709551615.999999999s or SIGTERM\n";
         let queued = format!("{banner}{told}");
         let native = text.strip_prefix(&*queued);
