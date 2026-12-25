@@ -792,8 +792,8 @@ the deployment runs on AArch64.
     drained tick that takes that reading compares every older stamp with it, while a check in any other tick
     compares none. A terminal delivered in that tick is applied ahead of the deadline's check, so the deadline does not act in that tick,
     while a loss the same pick observed still ends the bootstrap lost. A completion that the pick behind an overdue sample returns defers
-    the hold, and a later tick applies it ahead of its check; a loss that pick observes ends the bootstrap lost, while an owner whose
-    authority lapsed across its stall still ends the open held. No finite time to a held exit holds without drained ticks and progress of
+    the hold, and a later tick applies it ahead of its check; a loss that pick observes ends the bootstrap
+    lost. No finite time to a held exit holds without drained ticks and progress of
     the clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver does not state
     the queue empty. A driver that states nothing reads no expiry. The measurement cell's capped driver forwards its inner driver's
     statement, latched loss and loss word, and no run of the measurement cell measures the deadline. With a standing authority, a stamp
