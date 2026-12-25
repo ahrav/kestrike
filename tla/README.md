@@ -1098,7 +1098,7 @@ tick behind their barrier's (`Tick`). `loss-fence-stalled` lets a fence step
 of either loop outlast its tick, with no restart, no abandon and no wait
 ahead of the fence (`LOSS_FENCE_STALLED`). `loss-fence-late` lets a step
 outlast it ahead of its witness's read as well (`Lates`), holds each new origin
-pending (`Pends`) and runs the clock to tick 5, with no binder, no abandon and
+pending (`Pends`) and runs the clock to tick 4, with no binder, no abandon and
 no wait ahead of the fence (`LOSS_FENCE_LATE`). `loss-fence-turning` checks the
 same bounds with the loss evidence turning (`LOSS_FENCE_TURNING`), the
 configuration under which the model's earlier origin on a moved read, that
@@ -1127,8 +1127,8 @@ controls over their settings, since the judge holds a control to a passing
 case of the same symmetry. A symmetry reduction can hide a failure of
 liveness, a cycle that the merged states no longer show, so `loss-fence-live`
 and the two temporal controls run without it. So do `LfNoRestartedAlarm`,
-which has one loop, and `loss-fence-late` with its control and its witness,
-whose graph is small. A count of a case with the symmetry is a count of classes of states:
+which has one loop, and `loss-fence-late` with its control, whose graph is
+small. A count of a case with the symmetry is a count of classes of states:
 76,377,285 for `loss-fence`, 154,523,491 for `loss-fence-turning` and
 7,107,985 for `loss-fence-stalled`.
 
@@ -1513,15 +1513,24 @@ The model abstracts these things, and each bounds what a pass shows:
   later, or behind a raised origin, falls past the clock, and one behind a
   request of tick 1 whose barrier stands at tick 0 falls inside it. A renewal
   with no moved shard read keeps its origin and can still flip at tick 3.
-  `loss-fence-late`, to tick 5, reaches a flip whose fence read its witness
-  behind another loop's detach of tick 1, with its survey ahead of that detach
-  (`LfNoFlipBehindLateWitness`). It reaches a flip behind a detach of tick 2,
-  and none behind a detach of tick 3 or later.
+  `loss-fence-late`, to tick 4, reaches a flip behind the flipping loop's own
+  detach of tick 1, and none behind a detach of tick 2 or later. It reaches no
+  flip whose fence read its witness later than its survey and behind another
+  loop's detach: the pending origin puts the earliest one at tick 5. So the
+  case shows that no such flip stands inside that detach's settle by tick 4,
+  and nothing of a flip behind it.
 - A pending origin stands in `loss-fence-late` alone. A fence made fresh, or
   made again over a moved version, takes no first listing until its loop's
   next survey raises the origin to that survey's time plus a tick (`Unkept`,
   `Fencing`'s `pending`). So its settle covers a witness read later than its
-  survey, behind another loop's detach. The other cases leave it out
+  survey, behind another loop's detach. A run of `loss-fence-late` to tick 5
+  reaches such a flip and keeps `Safety`; no lane holds it, since the loss
+  fence's cases already pass the lane's allowance on its runner class. The
+  configuration is the one the runner writes for `loss-fence-late`, with
+  `MaxTime = 5`; with the line `PROPERTY LfNoFlipBehindLateWitness` added, TLC
+  reports that property violated by a trace of 27 states whose last step is
+  `Land`, and without the line it finds no error in 9,085,804 distinct states
+  (the tlaplus `v1.8.0` build of 2026-12-24). The other cases leave it out
   (`Pends = 0`): their fences take a first listing a survey ahead of the
   code's, and a flip falls inside tick 3. A step that outlasts its tick
   between the survey and its witness's read is outside every other case. No
@@ -1634,11 +1643,8 @@ behind its barrier, `LfNoHeldRequest`, `Send`; a later request of a batch
 behind a hold that latched behind its reread, `LfNoHeldLaterRequest`,
 `Send`; a commit between a hold's two writes, `LfNoLandInsideHold`, `Land`),
 a `Wait` behind a restart that raises `Fence` (`LfNoRestartedAlarm`, `Wait`,
-under the liveness pair's settings), a flip whose fence read its witness
-behind another loop's detach of a later tick than its survey
-(`LfNoFlipBehindLateWitness`, `Land`, under the settings of
-`loss-fence-late`), and a flip that commits on the attempt after an abandon
-(`LfNoNextFlip`, `Land`). Each mutation removes one rule
+under the liveness pair's settings), and a flip that commits on the attempt
+after an abandon (`LfNoNextFlip`, `Land`). Each mutation removes one rule
 and must violate its invariant, but `first-listing-a-tick-later`, which
 asks more of the invariant than the code gives; a mutation case checks
 `TypeOK` and its named invariant alone:

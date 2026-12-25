@@ -189,9 +189,10 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   of a request stands less than one tick behind the reading ahead of the barrier, and a step without the first
   reading writes no fence mark, ends no entry and sends nothing. No check holds a thread that stands still between
   that last reading and its request.
-  Four limits stand on this order. That a request acts on no attachment made behind those two listings is the premise
-  `DETACH_SETTLE_US` is chosen for, and DETACH-RELEASE of `docs/storage-assumptions.md` is the premise of the
-  listings; no run proves either, and a request that a stopped thread sends behind them lies outside both. The owner's
+  Four limits stand on this order. That a request acts on no attachment made behind those two listings is the row
+  REQUEST-SETTLE of `docs/storage-assumptions.md`, which counts from the request's start, so it holds a request that a
+  stopped thread sends late to that later start; what the listings show is the row DETACH-RELEASE of that record. No
+  run proves either. The owner's
   own entry stays live through an attempt, so an owner that starts again between the barrier and the detach can lose
   its device to the detach; it retires on that loss, and the takeover's fence then ends its entry. A detach of an
   instance that a gone entry alone binds ends no entry. An owner's mark beside a named spare keeps the loss path

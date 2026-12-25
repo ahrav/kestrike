@@ -270,6 +270,10 @@ At(l) == now - late[l]
 
 Settled(l) == kept[l] \in Nat /\ At(l) >= kept[l] + Settle
 
+\* The earliest flip behind such a read stands at tick 5, so a run whose
+\* clock ends before that tick keeps the ghost false.
+Behind(l) == MaxTime > 4 /\ dmax > At(l)
+
 \* The loss stage's bound has passed for loop `l` (FENCE-STAGE,
 \* `ZoneLoop::stage_past`): a wait ahead of the fence and a return behind
 \* the named spare raise Fence, whether or not the loop holds a fence.
@@ -358,7 +362,7 @@ Witness(l) ==
                /\ went' = [went EXCEPT ![l] = dent]
                /\ origin' = [origin EXCEPT ![l] = IF moved THEN Max(origin[l], At(l) + Floor) ELSE origin[l]]
                /\ kept' = [kept EXCEPT ![l] = IF moved /\ Pends = 1 THEN Pending ELSE IF renew THEN None ELSE kept[l]]
-               /\ behind' = [behind EXCEPT ![l] = IF held[l] /\ ~moved THEN behind[l] ELSE dmax > At(l)]
+               /\ behind' = [behind EXCEPT ![l] = IF held[l] /\ ~moved THEN behind[l] ELSE Behind(l)]
                /\ UNCHANGED << done, alarmed, lst >>
     /\ UNCHANGED << store, world, binder, heldSend, fwith, early >>
     /\ UNCHANGED << held, sent, due, past, dmax, own, commits >>
