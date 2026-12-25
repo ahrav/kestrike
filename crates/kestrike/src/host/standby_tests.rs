@@ -27,9 +27,9 @@ use crate::failover::restart::tests::{
 };
 use crate::failover::retire::Target;
 use crate::failover::takeover::tests::{
-    b_host, bound_record, c_host, c_pair, d_host, designate, end_of, fence_owner, fence_page_zero,
-    holder_of, holder_on, instance_of, mark_of, marked, rewrite, shard_record, stored_b, stored_c,
-    successor_record, taken, volume_now, with_c, with_c_and_b,
+    b_host, bound_record, c_host, c_pair, d_host, designate, end_of, fence_among, fence_owner,
+    fence_page_zero, holder_of, holder_on, instance_of, mark_of, marked, rewrite, shard_record,
+    stored_b, stored_c, successor_record, taken, volume_now, with_c, with_c_and_b,
 };
 use crate::host::link::tests::run;
 use crate::storage::gate_fixture::Ticking;
@@ -528,7 +528,7 @@ fn a_standby_started_again_inside_the_fence_takes_over_at_its_first_role_read_of
 
 #[test]
 fn a_takeover_at_the_mark_whose_owner_leaves_the_record_ahead_of_its_write_commits_nothing() {
-    let store = store(shard_record(), marked(with_c_and_b()));
+    let store = store(shard_record(), marked(with_c()));
     let registry = own_holds();
     let now = Cell::new(999);
     let next = ShardRecord {
@@ -1174,11 +1174,12 @@ fn a_fencer_connected_at_handoff_ends_the_arm_with_its_device() {
 }
 
 /// The arm resolves its peers from the volume record of the nomination's period. D's attach is recorded during
-/// C's wait and D stays unenrolled; the witness of a later period then starts a takeover that admits D and ends in
-/// C's tenure. D's entry binds its instance (BIND-AT-ATTACH), so the takeover admits D with its instance unresolved
+/// C's wait and D stays unenrolled; the witness of a later period then starts a takeover whose step 1 admits D's
+/// events and refuses `Unfenced` on D's live attach. D's entry binds its instance (BIND-AT-ATTACH), so step 1
+/// admits D's events with its instance unresolved
 /// too. When D's entry binds no instance, as in a format-2 record, the peers bind D, and with D's instance unresolved
-/// the same takeover refuses `Volume(Events)` at step 1 and the arm keeps waiting with no write and no device
-/// command, which is what a takeover over peers that lack D does.
+/// the same takeover refuses `Volume(Events)` at step 1. Both refusal paths perform only store reads and leave the
+/// arm waiting.
 #[test]
 fn an_attach_recorded_during_the_wait_is_bound_by_the_takeover_it_precedes() {
     for (unresolved, bound) in [
@@ -1204,7 +1205,7 @@ fn an_attach_recorded_during_the_wait_is_bound_by_the_takeover_it_precedes() {
                     2 if bound => record_d(&attached),
                     2 => record_d_unbound(&attached),
                     3 => {
-                        fence_owner(&store);
+                        fence_among(&store, shard(), |host| host == owner_host());
                         return Some(witness);
                     }
                     4 => stop.store(true, Ordering::Release),
@@ -1215,29 +1216,73 @@ fn an_attach_recorded_during_the_wait_is_bound_by_the_takeover_it_precedes() {
             &no_persist,
         );
         assert_eq!(volume_now(&store).enrolled(d_host()), None);
-        if bound || unresolved.is_none() {
-            assert_eq!(stood.exit, None, "{unresolved:?}, bound {bound}");
-            assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
-            assert_eq!(shard_now(&store).owner, c_host());
-        } else {
-            assert_eq!(stood.exit, Some(Exit::Stopped));
-            assert_eq!(
-                stood.period(3),
-                [
-                    two_reads(),
-                    vec![
-                        (false, Key::Shard(shard())),
-                        (false, Key::Volume(volume_id()))
-                    ]
+        let admitted = bound || unresolved.is_none();
+        let check = match admitted {
+            true => RecoveryCheck::Unfenced,
+            false => RecoveryCheck::Volume,
+        };
+        assert_eq!(
+            (stood.recovery.outcome, stood.recovery.check),
+            (
+                Some(crate::failover::report::RecoveryOutcome::Refused),
+                Some(check)
+            ),
+            "{unresolved:?}, bound {bound}"
+        );
+        assert_eq!(stood.exit, Some(Exit::Stopped));
+        assert_eq!(
+            stood.period(3),
+            [
+                two_reads(),
+                vec![
+                    (false, Key::Shard(shard())),
+                    (false, Key::Volume(volume_id()))
                 ]
-                .concat(),
-                "the role read and the takeover's step-1 reads, the shard record first"
-            );
-            assert!(writes(&stood.calls).is_empty(), "{:?}", stood.calls);
-            assert!(stood.device == "unconnected" && commands(&registry).is_empty());
-            assert_eq!(shard_now(&store), shard_record());
-        }
+            ]
+            .concat(),
+            "the role read and the takeover's step-1 reads, the shard record first"
+        );
+        assert!(writes(&stood.calls).is_empty(), "{:?}", stood.calls);
+        assert!(stood.device == "unconnected" && commands(&registry).is_empty());
+        assert_eq!(shard_now(&store), shard_record());
     }
+}
+
+#[test]
+fn a_takeover_refused_for_an_attach_of_the_wait_completes_once_that_host_is_fenced() {
+    let store = store(shard_record(), with_c());
+    fence_page_zero(&store);
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let attached = store.clone();
+    let now = Cell::new(0);
+    let stood = stood(
+        &store,
+        &standby(c_host(), c_record(), &registry, &now),
+        &mut |period, stop| {
+            match period {
+                2 => record_d(&attached),
+                3 => {
+                    fence_among(&attached, shard(), |host| host == owner_host());
+                    return Some(witness);
+                }
+                4 => {
+                    assert_eq!(shard_now(&attached), shard_record(), "a refused takeover");
+                    assert!(volume_now(&attached).live(d_host()).is_some());
+                    fence_owner(&attached);
+                    assert!(volume_now(&attached).fenced(d_host()));
+                }
+                9 => stop.store(true, Ordering::Release),
+                _ => {}
+            }
+            None
+        },
+        &no_persist,
+    );
+    assert_eq!(stood.exit, None, "no takeover behind the second mark");
+    assert_eq!(shard_now(&store).owner, c_host());
+    assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
+    assert_eq!(stood.recovery.attempts, Some(2));
 }
 
 /// A role read that names the host owner ends the arm `Rerun(RoleChanged)` in its first period, whatever the

@@ -37,6 +37,20 @@ const ROUTE: [(&str, &str); 2] = [
         include_str!("detect_route_fixtures/conflict_ba.itf.json"),
     ),
 ];
+const RESTART: [(&str, &str); 3] = [
+    (
+        "Reattempted",
+        include_str!("detect_restart_fixtures/Reattempted.itf.json"),
+    ),
+    (
+        "DeclaredAfterReattempt",
+        include_str!("detect_restart_fixtures/DeclaredAfterReattempt.itf.json"),
+    ),
+    (
+        "NominateAfterReattempt",
+        include_str!("detect_restart_fixtures/NominateAfterReattempt.itf.json"),
+    ),
+];
 
 fn plain(v: &mut Value) {
     match v {
@@ -380,6 +394,13 @@ fn replay_detect(json: &str) -> Result<usize, String> {
                 liveness = Liveness::Alive;
                 "Retracked".into()
             }
+            "reattempt" => {
+                let p = field(state, "detect", "peer");
+                let generation = ObservationGeneration(n(p, "generation"));
+                peer.reattempt(generation, now + 20).unwrap();
+                liveness = Liveness::Alive;
+                "Reattempted".into()
+            }
             action => return Err(format!("unknown action {action}")),
         };
         if result != text(ev, "res") {
@@ -404,6 +425,9 @@ fn replay_detect(json: &str) -> Result<usize, String> {
         {
             return Err(format!("peer state at {i}"));
         }
+        if peer.tracked_since() != n(model, "trackedSince") + 20 {
+            return Err(format!("grace start at {i}"));
+        }
     }
     Ok(trace["states"].as_array().unwrap().len() - 1)
 }
@@ -423,6 +447,14 @@ fn committed_route_traces_replay() {
         .map(|(_, json)| replay_route(json).unwrap())
         .sum();
     println!("core replay: traces=2 actions={actions} agreement=all");
+}
+#[test]
+fn committed_detect_restart_traces_replay() {
+    let actions: usize = RESTART
+        .iter()
+        .map(|(_, json)| replay_detect(json).unwrap())
+        .sum();
+    println!("core replay: traces=3 actions={actions} agreement=all");
 }
 
 /// `traces` holds Quint's regeneration of each declared trace; the committed
@@ -458,6 +490,46 @@ fn generated_detect_traces_replay() {
 #[ignore = "generated route traces; the quint lane runs it with Quint on PATH"]
 fn generated_route_traces_replay() {
     generated_traces_replay(generate_detect_route("route"), &ROUTE, replay_route);
+}
+#[test]
+#[ignore = "generated detect restart traces; the quint lane runs it with Quint on PATH"]
+fn generated_detect_restart_traces_replay() {
+    generated_traces_replay(generate_detect_route("restart"), &RESTART, replay_detect);
+}
+#[test]
+fn an_altered_restart_trace_fails_at_the_action_it_changes() {
+    let restart = |name: &str| -> Value {
+        let (_, json) = RESTART.iter().find(|(trace, _)| *trace == name).unwrap();
+        serde_json::from_str(json).unwrap()
+    };
+    let mut ended = restart("DeclaredAfterReattempt");
+    ended["states"][7]["coreCase::detect::peer"]["declared"]["#bigint"] = "0".into();
+    assert_eq!(
+        replay_detect(&ended.to_string()).unwrap_err(),
+        "peer state at 7",
+        "a reattempt recorded with the count a retrack leaves"
+    );
+    let mut unread = restart("DeclaredAfterReattempt");
+    unread["states"][9]["coreCase::detect::ev"]["res"] = "Alive".into();
+    assert_eq!(
+        replay_detect(&unread.to_string()).unwrap_err(),
+        "result at 9: Declared != Alive",
+        "the first declaring window behind a reattempt reads the kept count"
+    );
+    let mut restarted = restart("DeclaredAfterReattempt");
+    restarted["states"][7]["coreCase::detect::peer"]["trackedSince"]["#bigint"] = "1".into();
+    assert_eq!(
+        replay_detect(&restarted.to_string()).unwrap_err(),
+        "grace start at 7",
+        "a reattempt recorded with a grace start other than the one it kept"
+    );
+    let mut kept = restart("Reattempted");
+    kept["states"][4]["coreCase::detect::peer"]["declared"]["#bigint"] = "1".into();
+    assert_eq!(
+        replay_detect(&kept.to_string()).unwrap_err(),
+        "peer state at 4",
+        "a reattempt behind a healthy heartbeat recorded with the count kept"
+    );
 }
 #[test]
 fn altered_route_and_nomination_results_fail_at_their_action() {

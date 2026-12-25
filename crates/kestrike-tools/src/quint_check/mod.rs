@@ -89,8 +89,8 @@ pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 #[cfg(target_os = "linux")]
 pub use command::{End, RunCase};
 pub(crate) use detect_route::{
-    Recipes, fixture_recipes as detect_route_recipes, trace_case as detect_route_trace_case,
-    witness_recipes as detect_witness_recipes,
+    Recipes, fixture_model as detect_route_fixture_model, fixture_recipes as detect_route_recipes,
+    trace_case as detect_route_trace_case, witness_recipes as detect_witness_recipes,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use dispatch::read_model;
