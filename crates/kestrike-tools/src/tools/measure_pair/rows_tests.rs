@@ -671,6 +671,8 @@ fn each_throughput_line_holds_its_phase_s_body_bytes_over_its_span() {
 /// an error: of 999 GETs the one is above one in a thousand and `hit-throughput` gives its
 /// note; of 1,000 and of 1,001 it is not, and the line stands on the hits alone. The three
 /// record sizes of weight 0 hold no request and leave the line standing.
+/// Two errors among 1,999 GETs of the same record size exceed the 0.1% threshold, and two
+/// among 2,000 equal it.
 ///
 /// Under the fixture's four sizes: one error among 2,000 saturation GETs is under one in a
 /// thousand of the phase and above one in a thousand of its record size, which fewer than
@@ -699,13 +701,20 @@ fn a_throughput_row_gives_a_note_past_its_bound_by_record_size() {
     };
 
     let narrow = driver_for(&weighted("\"weights\": [0, 1, 0, 0]"), SEED);
-    for (count, noted) in [(999, true), (1_000, false), (1_001, false)] {
+    for (count, failed, noted) in [
+        (999, 1, true),
+        (1_000, 1, false),
+        (1_001, 1, false),
+        (1_999, 2, true),
+        (2_000, 2, false),
+    ] {
         let lines = saturated(&narrow, count);
-        let lines = errored(&lines, rows(&lines, "saturation").start + 5);
+        let first = rows(&lines, "saturation").start + 5;
+        let lines = (first..first + failed).fold(lines, |lines, at| errored(&lines, at));
         let ended = desk.lines(&lines, &[]);
         assert_eq!(ended.code, 0, "{count}: {:?}", ended.err);
         let note = left_out(&lines, hits.0, hits.1, "\"hit\"");
-        let others = format!("15743: 1 of {count}");
+        let others = format!("15743: {failed} of {count}");
         assert!(note.contains(&others), "{note}");
         assert_eq!(ended.err.contains(&note), noted, "{count}: {:?}", ended.err);
         let line = rate_line(&lines, hits.0, hits.1);
