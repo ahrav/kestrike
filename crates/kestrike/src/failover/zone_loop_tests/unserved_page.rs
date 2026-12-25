@@ -115,7 +115,10 @@ fn a_shard_served_for_less_than_thirty_surveys_inside_each_bound_adds_its_outage
         let third = parts.len();
         parts.extend(rounds(&mut cell, &[1], 50));
         fires_first_at(UNSERVED, &parts, third + 11);
+        let paged = parts.last().unwrap().events.alarms;
         parts.extend(rounds(&mut cell, &[], served));
+        let behind = parts.last().unwrap().events.alarms;
+        assert_eq!(behind, paged, "{served}: a served shard's alarm");
         parts.extend(rounds(&mut cell, &[1], 50));
         assert_eq!(fired_on_parts(UNSERVED, &parts), 1, "{served}: one alarm");
         cell.clean();
