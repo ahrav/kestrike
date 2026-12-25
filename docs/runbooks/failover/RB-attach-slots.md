@@ -304,9 +304,9 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     - none of them is: each binds no instance, or its pair carries another key that is not spent. An attach
       with no enrolled pair that binds no instance is ended once it is in the planner's stuck set
       ([RB-host-replacement](RB-host-replacement.md) states when an entry enters it), with the instance the
-      directory lists for its host bound to it. On a volume whose record names another shard no entry is
-      ended, a stuck one included. Until then no step of the shard is planned for that attach, and the shard
-      shows its `LiveCap` row alone. Only where that host holds the shard's census slot, which
+      directory lists for its host bound to it. Until then no step of the shard is planned for that attach, and
+      the shard shows its `LiveCap` row alone. On a volume whose record names another shard no entry is ended, a
+      stuck one included. Only where that host holds the shard's census slot, which
       is no shard that reads `LiveCap`, its attach step alarms `Binding` on every tick outside warm-up.
       Where the directory lists no entry for that host, another attach or ended entry of the record binds
       the instance it lists, or the volume's listing refuses the directory's rows (BIND-LISTED, the two
@@ -653,7 +653,9 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   no takeover, since the `standby` role of its status and the takeover both ask for the host's enrolled pair on a
   live attach (`standing` and `stand_by` in `host/recover.rs`): the shard has no standby that can take it over.
   A standby whose pair stays enrolled reads `unrecorded` where the volume's record names another shard than the
-  shard record's (the `entries.role` unit of `failover/report/contract.json`). The loop counts a named standby
+  shard record's (the `entries.role` unit of `failover/report/contract.json`). Its shard's row reads
+  `NamedElsewhere`: open the row `volume-named-elsewhere` of the ownership guide
+  ([RB-route-ownership](RB-route-ownership.md)). The loop counts a named standby
   with no live attach of the active volume lost and opens the shard's need for another host (`need_of` in
   `failover/standbys.rs`), and the owner drops the pair only after a designation names another host: until then
   the pair stays, and the stall with it. The roll-forward ends at the escalation: escalate to

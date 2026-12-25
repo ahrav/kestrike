@@ -3776,5 +3776,10 @@
   {"case": "the_committed_status_document_prints_the_owed_count_as_the_loop_s_memory_and_the_runbook_gives_it_no_act",
    "document": "crates/kestrike/src/failover/report/status_contract.json",
    "region": [],
-   "out": ["zones.owed", "\"owed\""]}
+   "out": ["zones.owed", "\"owed\""]},
+  {"case": "the_committed_reconciler_guide_reads_another_shard_s_name_on_the_active_volume_s_record_ahead_of_a_retirement_request",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"section": "## Status output"}],
+   "in": ["An active volume whose record names another shard reads `NamedElsewhere` first, a retirement request reads `RetirementRequested` behind it, and a receipt of a later generation reads `ReplacementHeld` while it is held and `Replacing` while it is not, whatever the tick counts."],
+   "out": ["A retirement request reads `RetirementRequested` first"]}
 ]}

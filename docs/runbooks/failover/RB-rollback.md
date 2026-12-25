@@ -118,16 +118,16 @@ behind its shard read with no write, `Conflict` over a record of format 5 or 6, 
 `Tenure`, and `SingleReach` over one of format 7, as the retirement of a volume the record names in no role
 refuses `Conflict` over each (`failover/reconcile.rs`). `status.json`
 prints the shard's row with the `state` and `blocker` that the shard's volume, its replacement receipt and its
-owner's retirement request give a shard the build can rewrite: `VolumeImpaired`, `LossUnconfirmed`,
-`Replacing`, `ReplacementHeld`, `ReplacementExhausted` or `RetirementRequested`. Where none of those reads,
-the row's `state` is `Initial` at `E = 0`, `Protected` for a single-reach record and for a record whose named
-standby is live, attached and enrolled and whose last report lists the role `Standby` for the shard's active
-volume, and `NoCandidate` for every other record, and its `blocker` is the host-side one a shard the build can
-rewrite reads, or `null`. A row that reads `Replacing` or `ReplacementHeld` states the shard's condition: the
-reconciler sends no replacement step for it. An unheld issued or created receipt of such a shard still counts
-one of the zone's replacement units (`replacements_inflight_max`), so at a limit of one no other shard's
-replacement starts until a build that writes the record advances that receipt. The sealed status counts the
-shard `silent` where its owner
+owner's retirement request give a shard the build can rewrite: `NamedElsewhere`, `VolumeImpaired`,
+`LossUnconfirmed`, `Replacing`, `ReplacementHeld`, `ReplacementExhausted` or `RetirementRequested`. Where none
+of those reads, the row's `state` is `Initial` at `E = 0`, `Protected` for a single-reach record and for a
+record whose named standby is live, attached and enrolled and whose last report lists the role `Standby` for
+the shard's active volume, and `NoCandidate` for every other record, and its `blocker` is the host-side one a
+shard the build can rewrite reads, or `null`. A row that reads `Replacing` or `ReplacementHeld` states the
+shard's condition: the reconciler sends no replacement step for it. An unheld issued or created receipt of
+such a shard still counts one of the zone's replacement units (`replacements_inflight_max`), so at a limit of
+one no other shard's replacement starts until a build that writes the record advances that receipt. The
+sealed status counts the shard `silent` where its owner
 publishes no entry, and `zones.budgets.lsn` reads `used` equal to `limit`, so `budget-lsn` fires
 ([RB-route-ownership](RB-route-ownership.md)). A waiting host enrolls no pair for such a shard and publishes
 the role `Unrecorded` for it (`standing` of the waiting host's status). It enrolls at its first role read of a

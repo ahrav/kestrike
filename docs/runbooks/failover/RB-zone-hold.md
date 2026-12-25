@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 8 |
+| Revision | 9 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and resumes them when it is cleared. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -225,12 +225,17 @@ hold.
     designation of a row in phase `Enrolled`.
   - `Replacing` rows get a `Replace` under the hold only when its one write is the correlated hold.
   - `NoCandidate` and `Closed` rows hold a need the row does not print, fresh or standby. Rows in the states the
-    plan reads before the need (`RetirementRequested`, `ReplacementHeld`, `Replacing`, `LossUnconfirmed`,
-    `ReplacementExhausted`, `VolumeImpaired`) can hold a fresh need as well. Take the need of such a row from its
-    shard record and the record of its active volume ([reading a store record](README.md#reading-a-store-record)),
-    as the `need-fresh` row of [RB-route-standby-capacity](RB-route-standby-capacity.md) states, from the lines
+    plan reads before the need (`NamedElsewhere`, `RetirementRequested`, `ReplacementHeld`, `Replacing`,
+    `LossUnconfirmed`, `ReplacementExhausted`, `VolumeImpaired`) can hold a fresh need as well. Take the need of
+    such a row from its shard record and the record of its active volume
+    ([reading a store record](README.md#reading-a-store-record)), as the `need-fresh` row of
+    [RB-route-standby-capacity](RB-route-standby-capacity.md) states, from the lines
     `kestrike-record 'shard#<shard>'` and `kestrike-record 'volume#<volume id>'` print. The need of a row whose
     records cannot be read or decoded stays undecided.
+  - A `NamedElsewhere` row can hold a fresh need that `fresh-held-operator` counts. The plan takes no step of an
+    enrollment and no `Replace` step for its shard while the record of its active volume names another shard,
+    with the hold set or cleared: open the row `volume-named-elsewhere` of the ownership guide
+    ([RB-route-ownership](RB-route-ownership.md)).
   - A `Closed` row with blocker `AttachClosed`, or a `NoCandidate` row with blocker `Headroom`, on a volume with
     three live attaches can wait on the end that would free a slot for its candidate's new attach: the hold
     withholds that end.

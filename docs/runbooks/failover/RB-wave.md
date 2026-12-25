@@ -284,7 +284,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   verifies an action, still reads these faults on that row's shard and compares each listed owner where the gate
   was engaged ahead of the grading.
   A fault of a watched action halts the gate: an unhealthy grade, or a retirement request, a held restart (the
-  blocker `RestartHeld`), a recorded-holder hold or a device-failure hold on its shard (`restart-refused`). A
+  blocker `RestartHeld`), a recorded-holder hold, a device-failure hold or an active volume whose record names
+  another shard (blocker `VolumeNamedElsewhere`) on its shard (`restart-refused`). A
   handoff is graded on its target's report, so the blocker is the gate's one reading of a held restart of the
   handoff's outgoing owner. On each shard the gate can watch an action on (`Gate::watchable`), the gate's view
   names the owner's hold from the survey's records ahead of every other label of the shard but the correlated
@@ -437,16 +438,16 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   in a format outside the shard record write range the build declares. The reconciler plans no step for such a
   shard (`Zone::unwritten` of the zone loop's plan): `status.json` prints the shard's row with the `state` and
   `blocker` that the shard's volume, its replacement receipt and its owner's retirement request give a shard
-  the build can rewrite: `VolumeImpaired`, `LossUnconfirmed`, `Replacing`, `ReplacementHeld`,
-  `ReplacementExhausted` or `RetirementRequested`. Where none of those reads, the row's `state` is `Initial`
-  at `E = 0`, `Protected` for a single-reach record and for a record whose named standby is live, attached and
-  enrolled and whose last report lists the role `Standby` for the shard's active volume, and `NoCandidate` for
-  every other record, and its `blocker` is the host-side one a shard the build can rewrite reads, or `null`. A
-  row that reads `Replacing` or `ReplacementHeld` states the shard's condition: the reconciler sends no
-  replacement step for it. An unheld issued or created receipt of such a shard still counts one of the zone's
-  replacement units (`replacements_inflight_max`), so at a limit of one no other shard's replacement starts
-  until a build that writes the record advances that receipt. `budget-lsn` fires on `zones.budgets.lsn`, whose
-  `used` equals its `limit`. A
+  the build can rewrite: `NamedElsewhere`, `VolumeImpaired`, `LossUnconfirmed`, `Replacing`,
+  `ReplacementHeld`, `ReplacementExhausted` or `RetirementRequested`. Where none of those reads, the row's
+  `state` is `Initial` at `E = 0`, `Protected` for a single-reach record and for a record whose named standby
+  is live, attached and enrolled and whose last report lists the role `Standby` for the shard's active
+  volume, and `NoCandidate` for every other record, and its `blocker` is the host-side one a shard the build
+  can rewrite reads, or `null`. A row that reads `Replacing` or `ReplacementHeld` states the shard's
+  condition: the reconciler sends no replacement step for it. An unheld issued or created receipt of such a
+  shard still counts one of the zone's replacement units (`replacements_inflight_max`), so at a limit of one
+  no other shard's replacement starts until a build that writes the record advances that receipt.
+  `budget-lsn` fires on `zones.budgets.lsn`, whose `used` equals its `limit`. A
   waiting host enrolls no pair for such a shard and publishes the role `Unrecorded` for it (`standing` of the
   waiting host's status). The gate counts a named standby ready, at an admission and when it verifies an
   action, only where the shard record write range that the installed release lists for the digest in the
@@ -604,7 +605,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   on the record, on its two lists or on a retained shard record is taken by step 2's end, whose rule for that
   wave applies first.
 - **Expected invariant:** no hold, every source complete, `client` `Admitted`, no shard `ReplacementHeld`,
-  `RetirementRequested` or blocked on a host hold, `gate.state` `Idle` or `Done`. The release lists one format
+  `RetirementRequested`, `NamedElsewhere` or blocked on a host hold, `gate.state` `Idle` or `Done`. The release lists one format
   set for the target and one for each reported digest, and each such set and the target's read every version the
   other writes: the gate refuses the start `digest` or `incompatible` otherwise (`Gate::start` in
   `failover/rollout/gate.rs`). That comparison reads the release's format sets and no stored record: it is a
@@ -641,7 +642,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   than `Admitted`, on a shard that reads `ReplacementHeld`, and on a shard that reads `Replacing` on the tick its
   correlated hold comes due: a confirmed loss beside another impaired or lost volume over a receipt that is
   neither held nor released (`plan::hold_due`, which `ZoneLoop::gate_view` reads as the blocker
-  `CorrelatedHold`; `Gate::halt_input` in `failover/rollout/gate.rs`). A retirement request or a host hold halts
+  `CorrelatedHold`; `Gate::halt_input` in `failover/rollout/gate.rs`). A retirement request, a host hold or an
+  active volume whose record names another shard halts
   it only on the shard of a watched action. Before that, the gate refuses the candidate of a host that owns a shard in another state than
   `Protected`, or a shard whose record names no standby, as a record of `Instance` or `Attached` reach does
   (`standby_of` in `failover/rollout/grade.rs`), can admit under a host hold the restart of a `Protected` shard
@@ -1457,7 +1459,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Precondition:** `gate.state` `Halted` (`wave-halted` pages). Where the controller's record holds no successful rebuild of the open deploy phase, a phase with no rebuild entry in the record included, or holds behind its last successful rebuild one that the gate refused or whose result the record does not hold, this step's reads go on, since they send nothing and move no host: the controller reads the reason and the host entries, and it takes the rebuild rule of step 3 ahead of the first send of any step behind this one, sending no command and moving no host outside the gate until its record holds a successful rebuild.
 - **Target proof:** `gate.reason`.
 - **Action:** read the reason: `restart-refused` (open [RB-blocker](RB-blocker.md) for the host; it also names a
-  retirement request or a hold on the shard of a restart that read basic evidence and not yet full evidence, and
+  retirement request or a hold on the shard of a restart that read basic evidence and not yet full evidence, an
+  active volume whose record names another shard on such a shard, whose row reads `NamedElsewhere` and goes by
+  the row `volume-named-elsewhere` of the ownership guide ([RB-route-ownership](RB-route-ownership.md)), and
   a held restart on the shard of a watched action, a handoff's outgoing owner included: open
   [RB-unknown-write](RB-unknown-write.md). That shard's row reads the blocker `RestartHeld`, or another blocker
   the plan prints first while the owner's report holds the hold: read the owner's host report entry of each

@@ -1250,12 +1250,14 @@ On a shard with no retirement request and no receipt of a later
 generation, a loss confirmed on an earlier tick reads `ReplacementHeld`
 (`ReplacementExhausted` when no later generation remains) while the tick
 still counts another impaired volume, and `LossUnconfirmed` on a tick
-that counts none. A retirement request reads `RetirementRequested` first,
-and a receipt of a later generation reads `ReplacementHeld` while it is
-held and `Replacing` while it is not, whatever the tick counts. A read the
-store did not answer, a withdrawn store client and a census that does not
-decode count as no answer: they hold warm-up until a tick on which the
-store answers, and after such a tick they do not restore the hold.
+that counts none. An active volume whose record names another shard reads
+`NamedElsewhere` first, a retirement request reads `RetirementRequested`
+behind it, and a receipt of a later generation reads `ReplacementHeld`
+while it is held and `Replacing` while it is not, whatever the tick
+counts. A read the store did not answer, a withdrawn store client and a
+census that does not decode count as no answer: they hold warm-up until a
+tick on which the store answers, and after such a tick they do not restore
+the hold.
 
 The stock `status-absent` alarm of
 `crates/kestrike/src/failover/report/alarms.json` reads a zone's status

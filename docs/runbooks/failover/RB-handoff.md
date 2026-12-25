@@ -328,7 +328,9 @@
   stands: `newer-fence` and `later-tenure` mean the withdrawal observed a later tenure of the shard, and so does
   `flipped` (`Cause::shows_successor`), with one exception: where the owner's view read its own volume's record
   naming another shard than the session's beside a shard read that returned no value (`OwnerView::observe` in
-  `net/owner_view.rs`), the shard record holds no later tenure. A retirement cause (`report`,
+  `net/owner_view.rs`), the shard record need hold no later tenure. The zone's row of the shard then reads
+  `NamedElsewhere`: open the row `volume-named-elsewhere` of the ownership guide
+  ([RB-route-ownership](RB-route-ownership.md)). A retirement cause (`report`,
   `force-detach`, `attachment`, `modification`, `restart-check`, `exhausted`) requests the flip
   (`Cause::requests_flip`). Read the shard record and follow that cause's runbook.
 - **Timeout:** `{handoff_deadline}` while the status reads `received` or `draining`: a deadline that passes there
