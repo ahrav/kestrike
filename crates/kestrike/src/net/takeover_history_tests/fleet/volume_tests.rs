@@ -213,6 +213,12 @@ fn an_impaired_volume_whose_stall_clears_early_restarts_warm_with_each_nominatio
         })
         .collect();
     assert_eq!(stale, rounds, "each period is a `Stale` refusal");
+    // Each witness addressed in the run is the nomination one period was given, in send order: the fleet ran a
+    // refused period on each addressed witness and on no other.
+    let consumed: Vec<_> = (periods.iter())
+        .filter_map(|period| period.consumed.map(|consumed| consumed.nomination))
+        .collect();
+    assert_eq!(consumed, report.hosts.addressed_witnesses);
     let versions = history(&report, S3);
     let last = versions.last().unwrap();
     let named = report.hosts.addressed_witnesses.iter();
@@ -2833,4 +2839,21 @@ fn a_witness_on_the_displaced_volume_fails_the_standby_across_flip_by_its_rule()
     let mut none = report.clone();
     none.recon.across = None;
     assert_eq!(hosts::expected(&none), Verdict::Unrun(hosts::SPARE_SERVED));
+}
+
+/// The standing stall history leaves the fleet's rerun arm off: the report of its script played with the switch
+/// set off by hand equals the standing history's, but for the mark a played script leaves on its alarm log
+/// (`AlarmLog::scripted`). A seeded fleet whose switch stood on would read another report on the standing side
+/// of the comparison, and a played script that differed from the scenario's on the other.
+#[test]
+fn the_standing_stall_history_reads_the_report_of_its_script_with_the_rerun_arm_off() {
+    let config = Config::stall(1);
+    let standing = passing(&config);
+    let script = Scenario::Stall.episodes(false);
+    let off = super::host_tests::played_rerunning(&config, script, None);
+    let mut off = off.expect("a run inside the limits");
+    assert!(off.alarm_log.scripted && !standing.alarm_log.scripted);
+    off.alarm_log.scripted = false;
+    assert_eq!(off, standing);
+    assert_eq!(off.digest(), standing.digest());
 }

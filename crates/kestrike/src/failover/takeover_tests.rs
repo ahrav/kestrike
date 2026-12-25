@@ -2363,18 +2363,21 @@ fn nominated_through_the_fencer(
 /// A Report #1 whose reservation type is a value NVMe reserves refuses `Unparsed(Unreadable)`. A holds and C is
 /// registered, so the Report is whole and passes the driver's identity check, which reads no type; the takeover's
 /// own parse refuses it. The takeover issues that one Report and no preempt, names its tenure as the recovery and
-/// leaves the registrations as they were.
-#[test]
-fn a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_preempt() {
+/// leaves the registrations as they were. `returned` stands between the takeover's run and the assertion on its
+/// value: the case hands the value on as the run returned it, and a control plants a changed one.
+fn a_first_report_of_a_reserved_type_refuses_unparsed(
+    returned: impl FnOnce(Result<(), Refused>) -> Result<(), Refused>,
+) {
     let registry = a_holds_c_registered();
     registry.borrow_mut().rtype = RESERVED_TYPE;
     let (run, store) = nominated_through_the_fencer(&registry);
     assert_eq!(
-        run,
+        returned(run),
         Err(Refused {
             check: Check::Unparsed(NotSole::Unreadable),
             recovery: Some(own_target()),
-        })
+        }),
+        "the takeover returned another value than the typed refusal of its first parse"
     );
     assert_eq!(commands(&registry), ["report"], "one Report and no preempt");
     assert_eq!(
@@ -2385,6 +2388,59 @@ fn a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_pr
         ]
     );
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+}
+
+#[test]
+fn a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_preempt() {
+    a_first_report_of_a_reserved_type_refuses_unparsed(|run| run);
+}
+
+/// The value the takeover returns over a first Report of a reserved type: the refusal of its first parse, with
+/// its tenure as the recovery. Each control requires it of the run ahead of its plant, so a control that meets
+/// another value fails at this premise and not at the case's assertion.
+fn refused_at_the_first_parse(run: &Result<(), Refused>) {
+    assert_eq!(
+        run,
+        &Err(Refused {
+            check: Check::Unparsed(NotSole::Unreadable),
+            recovery: Some(own_target()),
+        }),
+        "premise: the run that the control plants on is refused at its first parse"
+    );
+}
+
+/// The planted mutation: the refusal of the first parse suppressed, so the run over the reserved type returns as a
+/// takeover that acquired its tenure. The assertion of [`a_first_report_of_a_reserved_type_refuses_unparsed`] on
+/// the returned value fails on it.
+#[test]
+#[should_panic(
+    expected = "the takeover returned another value than the typed refusal of its first parse\n  left: Ok(())"
+)]
+fn negative_control_a_suppressed_refusal_of_the_first_parse_fails_the_case_s_assertion() {
+    a_first_report_of_a_reserved_type_refuses_unparsed(|run| {
+        refused_at_the_first_parse(&run);
+        Ok(())
+    });
+}
+
+/// The planted mutation: the refusal of the first parse recoded as the second parse's, with its reason and its
+/// recovery kept. The assertion of [`a_first_report_of_a_reserved_type_refuses_unparsed`] on the returned value
+/// fails on it.
+#[test]
+#[should_panic(
+    expected = "the takeover returned another value than the typed refusal of its first parse\n  left: Err(Refused { check: SecondUnparsed(Unreadable)"
+)]
+fn negative_control_a_first_parse_s_refusal_recoded_as_the_second_s_fails_the_case_s_assertion() {
+    a_first_report_of_a_reserved_type_refuses_unparsed(|run| {
+        refused_at_the_first_parse(&run);
+        run.map_err(|refused| match refused.check {
+            Check::Unparsed(refusal) => Refused {
+                check: Check::SecondUnparsed(refusal),
+                ..refused
+            },
+            _ => refused,
+        })
+    });
 }
 
 /// A Report #2 whose reservation type is a value NVMe reserves refuses `SecondUnparsed(Unreadable)`. Report #1
@@ -4479,6 +4535,101 @@ fn a_takeover_judges_the_unit_count_and_makes_its_two_last_step_1_checks_in_orde
             unwritten,
             "row {at}: no compare-and-swap and no page write is sent"
         );
+    }
+}
+
+/// C's takeover of [`shard_record`] over a shard record that a writer outside the host replaces with `replace` of
+/// it at Report #2: an exact-version write at the tenure the takeover's compare-and-swap made, behind that write,
+/// the tenure read ahead of the preempt and the preempt, and ahead of the last tenure read. `None` leaves the record
+/// as the compare-and-swap wrote it.
+fn taken_over_with(
+    replace: Option<fn(ShardRecord) -> ShardRecord>,
+) -> (Result<Restarted, Refused>, Card, Shared) {
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+    if let Some(replace) = replace {
+        let stored = store.clone();
+        card.on_second = Some(Box::new(move || rewrite(&stored, replace)));
+    }
+    let result = takeover_of(&store, c_host()).run(&mut client(&store), &stored_c(), &mut card);
+    (result, card, store)
+}
+
+/// The takeover judges the shard record of its last tenure read, the one its completion fences and reads the warm
+/// source from, by the two checks step 1 makes of the named checkpoint and of the page cap (`completable`). A
+/// record put in place at the takeover's own tenure behind its compare-and-swap that names a checkpoint of a later
+/// identity at the volume layout's slot count refuses `Named`, and so does one that names it in the layout's last
+/// slot with one unit past a slot's units, which a judgment by the slot alone would pass. One whose page cap lies
+/// one byte below the encoded empty page refuses `Coverage`. Each refusal names the own tenure as the recovery
+/// hint, so the next step is C's same-host restart, follows Report #2 with no further command and leaves every
+/// coverage page at the fence it was seeded with.
+#[test]
+fn a_takeover_refuses_a_record_replaced_behind_its_compare_and_swap_ahead_of_its_completion() {
+    let outside: fn(ShardRecord) -> ShardRecord =
+        |record| restart_tests::named_later_at(record, with_c().layout.slots);
+    let wide: fn(ShardRecord) -> ShardRecord = |record| {
+        let layout = with_c().layout;
+        restart_tests::named_later_of(record, layout.slots - 1, layout.slot_units + 1)
+    };
+    let narrow: fn(ShardRecord) -> ShardRecord = |record| ShardRecord {
+        page_cap: restart_tests::below_the_empty_page(),
+        ..record
+    };
+    let page_cap = Check::Coverage(FenceRefused::Fencing(
+        crate::storage::page_coverage::FencingRefusal::PageCap,
+    ));
+    let unfenced = restart_tests::fences(&restart_tests::store(shard_record(), with_c()));
+    let path = takeover(Target::of(&shard_record()), c_host());
+    let rows = [
+        (outside, Check::Named),
+        (wide, Check::Named),
+        (narrow, page_cap),
+    ];
+    for (at, (replace, check)) in rows.into_iter().enumerate() {
+        let (result, card, store) = taken_over_with(Some(replace));
+        let refused =
+            result.expect_err("the last read's record is refused ahead of the completion");
+        assert_eq!(
+            (refused.check.clone(), refused.recovery),
+            (check, Some(own_target())),
+            "row {at}"
+        );
+        assert!(
+            matches!(path.next(&refused), Next::Restart(next) if next.holder == holder_of(c_host())),
+            "row {at}: the next step is C's same-host restart"
+        );
+        assert_eq!(card.log, FULL, "row {at}: no command after Report #2");
+        assert_eq!(
+            restart_tests::fences(&store),
+            unfenced,
+            "row {at}: no coverage page is fenced"
+        );
+    }
+}
+
+/// Control of the last read's judgment: the same takeover over a record the layout holds completes at the own
+/// tenure behind the same commands, with every coverage page fenced under its session and the checkpoint its last
+/// read named as the returned read's and the warm source's. Row 0 leaves the record as the compare-and-swap wrote
+/// it. Row 1 replaces it at the same hook with one that names a later checkpoint in the layout's last slot, which
+/// a judgment that refused every changed checkpoint would refuse and a completion on an earlier read would not
+/// return.
+#[test]
+fn control_the_same_takeover_over_a_record_the_layout_holds_completes() {
+    let inside: fn(ShardRecord) -> ShardRecord =
+        |record| restart_tests::named_later_at(record, with_c().layout.slots - 1);
+    let later = inside(shard_record()).checkpoint;
+    let rows = [(None, shard_record().checkpoint), (Some(inside), later)];
+    for (at, (replace, named)) in rows.into_iter().enumerate() {
+        let (result, card, store) = taken_over_with(replace);
+        let taken = result.expect("the takeover completes over a record the layout holds");
+        assert_eq!(taken.session().target(), own_target(), "row {at}");
+        assert_eq!(card.log, FULL, "row {at}");
+        let fenced = vec![taken.session().get(); usize::from(shard_record().pages.get())];
+        assert_eq!(restart_tests::fences(&store), fenced, "row {at}");
+        assert_eq!(taken.read().value().checkpoint, named, "row {at}");
+        let warm = taken.warm().map(|source| source.named());
+        assert_eq!(warm, named, "row {at}: the warm source");
     }
 }
 
