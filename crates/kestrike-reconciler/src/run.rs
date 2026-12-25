@@ -381,7 +381,7 @@ where
                     tick.survey.status().tick,
                     context.duration_us()
                 ),
-                SecondSends(zone_loop.resent())
+                SecondSends(tick.resent)
             ));
         }
         let number = tick.survey.status().tick;

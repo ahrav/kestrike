@@ -154,6 +154,7 @@ pub struct Tick {
     /// One class for each row of the survey's status, in the rows' order: the class the status builder counted for
     /// the row's shard into `part.classes` on this tick.
     pub classes: Vec<Class>,
+    pub resent: u32,
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -270,6 +271,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             survey,
             part,
             classes,
+            resent: self.resent(),
         }
     }
 }

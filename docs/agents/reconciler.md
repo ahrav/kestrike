@@ -587,9 +587,9 @@ count ([A tick that runs over](#a-tick-that-runs-over)). Each failed send
 is one failed read of the tick's `store:` line
 ([Failed reads](#failed-reads)) and of the sealed status's
 `zones.store.outcomes.unavailable`, also where the second send answered.
-A store under load answers with a 5xx as well, which reaches the loop as
-`Transport` and is sent again: the count holds what the loop adds to such
-a store to 16 reads a tick.
+A 5xx reply, such as `InternalServerError` or `ServiceUnavailable`, reaches
+the loop as `Transport` and is sent again: the count holds what the loop
+adds behind such replies to 16 reads a tick.
 
 A tick reads its shards once round the directory's list and, while the
 directory lists the same shards, starts one shard on from the start of the
