@@ -1,8 +1,8 @@
 diff --git a/crates/kestrike/src/net/owner_view.rs b/crates/kestrike/src/net/owner_view.rs
-index 8e21e1ee..f57c49f8 100644
+index f91b030a..5af06996 100644
 --- a/crates/kestrike/src/net/owner_view.rs
 +++ b/crates/kestrike/src/net/owner_view.rs
-@@ -12,7 +12,7 @@ use crate::storage::AuthorityReport;
+@@ -15,7 +15,7 @@ use crate::storage::AuthorityReport;
  use crate::storage::Session;
  use crate::storage::store::{Read, Version};
  
@@ -11,7 +11,7 @@ index 8e21e1ee..f57c49f8 100644
  
  #[derive(Default)]
  pub(super) struct OwnerView {
-@@ -24,12 +24,10 @@ pub(super) struct OwnerView {
+@@ -27,12 +27,10 @@ pub(super) struct OwnerView {
      local: Option<Host>,
      /// The attached volume, fixed by the first observation.
      own: Option<VolumeId>,
@@ -25,10 +25,10 @@ index 8e21e1ee..f57c49f8 100644
 +    /// active; cleared by any returned read that contradicts that, whatever the other read returned. A read that
 +    /// returned no value, a store outage, is no evidence.
 +    fresh: bool,
-     /// `retired` becomes true when the own volume's record reaches `VolumeState::Retired` or a later shard record
-     /// names another active volume.
-     retired: bool,
-@@ -132,16 +130,11 @@ impl OwnerView {
+     /// `retired` becomes true when the own volume's record reaches `VolumeState::Retired`, when a later shard record
+     /// names another active volume, and when an observation whose shard read returned no value reads the own
+     /// volume's record naming another shard than the session's (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
+@@ -140,16 +138,11 @@ impl OwnerView {
          // A read that returned no value, a store outage, is no evidence; a read that returned a value contradicting
          // the view clears it, an accepted shard read naming another active volume included.
          match (shard_returned, volume_active) {
@@ -47,8 +47,8 @@ index 8e21e1ee..f57c49f8 100644
 +            (false, Some(false)) => self.fresh = false,
              _ => {}
          }
-         // A retired own volume shows a later tenure, which outranks a regressed shard read in the same observation.
-@@ -157,7 +150,7 @@ impl OwnerView {
+         // A retired view withdraws `Flipped` ahead of a regressed shard read in the same observation, in each of
+@@ -166,7 +159,7 @@ impl OwnerView {
              return;
          }
          self.own = Some(own);
@@ -57,7 +57,7 @@ index 8e21e1ee..f57c49f8 100644
          self.retired = false;
          self.own_read = None;
          self.layout = None;
-@@ -232,9 +225,8 @@ impl OwnerView {
+@@ -241,9 +234,8 @@ impl OwnerView {
                  },
              })
          });
