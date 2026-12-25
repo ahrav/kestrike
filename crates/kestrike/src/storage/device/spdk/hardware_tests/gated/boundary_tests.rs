@@ -34,6 +34,7 @@ const B: &str = "i-0fedcba9876543210";
 const OPENED: u64 = (2 << 32) + 2;
 const TAKEN: u64 = (2 << 32) + 4;
 const WRITTEN: u64 = 1_798_106_370;
+const MARKED: u64 = WRITTEN + 635;
 
 struct Former {
     setup: Setup,
@@ -132,7 +133,10 @@ impl Former {
     fn mark(&self, words: &HashMap<String, OsString>) -> (i32, String) {
         let mut out = Vec::new();
         let var = |name: &str| words.get(name).cloned();
-        let exit = marking(&var, &self.exercise, own_euid(), &mut out);
+        let now = UNIX_EPOCH + Duration::from_secs(MARKED);
+        let listening = |_: &Path| Ok(true);
+        let seen = (now, &listening as Listening<'_>);
+        let exit = marking(&var, &self.exercise, own_euid(), seen, &mut out);
         (exit, String::from_utf8(out).unwrap())
     }
 }
@@ -172,6 +176,9 @@ fn marked(former: &Former, last: Option<(u64, u64)>, invalidated: Vec<(u64, u64)
             "2026-12-24T10:05:00Z".to_owned(),
             "2026-12-24T10:10:00Z".to_owned(),
         ],
+        marked: "2026-12-24T10:10:05Z".to_owned(),
+        listened: true,
+        ledger: None,
         replies: Vec::new(),
         silent: None,
     }
@@ -242,6 +249,7 @@ fn mark_refuses_a_fill_under_way_a_held_lifecycle_lock_and_each_word_outside_its
     refused(&swapped, "a former that is another host than this one");
     for (name, value, what) in [
         (FORMER, B, "one cell as the former and the successor"),
+        (SUCCESSOR, A, "this host as the former and the successor"),
         (SUCCESSOR, "host-b", "a successor that is no instance ID"),
         (
             DETACHED,
@@ -366,6 +374,11 @@ impl<'p> Probe<'p> {
     }
 }
 
+fn closed(former: &Former) -> (u64, String) {
+    let bytes = std::fs::read(former.dir().join(LEDGER)).unwrap();
+    (bytes.len() as u64, sha256_of(&bytes))
+}
+
 fn marked_whole() -> (Former, String) {
     let former = Former::new();
     former.filled(former.acts.acts().len());
@@ -429,6 +442,7 @@ fn probe_asks_the_former_owner_for_one_fill_and_one_get_of_an_acknowledged_key_a
         );
         let expected = Record {
             successor: (B.to_owned(), Some(TAKEN)),
+            ledger: Some(closed(&former)),
             replies: vec![(Op::Fill, outcomes[0]), (Op::Get, outcomes[1])],
             ..Record::parse(&line).unwrap()
         };
@@ -443,7 +457,17 @@ fn probe_states_which_silence_it_saw_and_leaves_the_record_behind_any_other_fail
     let ended = || Err("the channel ended".to_owned());
     type Replies = Vec<Result<Replied, String>>;
     type Row<'r> = (&'r str, &'r [bool], Option<Replies>, &'r [Outcome], Silent);
-    let rows: [Row<'_>; 5] = [
+    let rows: [Row<'_>; 6] = [
+        (
+            "an acknowledged fill behind which the get's reply is outside the channel's form",
+            &[true, true],
+            Some(vec![
+                Ok(Replied::Acked),
+                Err("the reply's outcome \"odd\"".to_owned()),
+            ]),
+            &[Outcome::Acked],
+            Silent::Unanswered,
+        ),
         ("nobody listens", &[false, false], None, &[], Silent::Ended),
         (
             "a listening owner that answers nothing",
@@ -482,6 +506,7 @@ fn probe_states_which_silence_it_saw_and_leaves_the_record_behind_any_other_fail
         let (exit, _) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
         let expected = Record {
             successor: (B.to_owned(), Some(TAKEN)),
+            ledger: Some(closed(&former)),
             replies: outcomes
                 .iter()
                 .map(|outcome| (Op::Fill, *outcome))
