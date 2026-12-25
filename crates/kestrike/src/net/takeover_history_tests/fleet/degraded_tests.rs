@@ -3532,6 +3532,13 @@ fn a_store_window_s_first_recovery_window_holds_the_requests_its_rounds_ticks_lo
         (held, at, ticks.len())
     };
     for episode in [9, 12] {
+        // On root 1 script episode 9 is drawn round 9's and episode 12 is round 12's: the rounds ahead of each fire
+        // that many episodes, one of them firing two. Each of the two rounds draws a duty-store latency.
+        let (round, drawn) = (episode, &report.cycles.kinds);
+        let latency = super::cycles::Kind::DutyLatency;
+        assert_eq!(drawn[round - 1].0, latency, "round {round}");
+        let ahead = drawn[..round - 1].iter().map(|(kind, _)| kind.episodes());
+        assert_eq!(ahead.sum::<usize>(), episode, "round {round}");
         let mut windows = report.degraded.windows.iter();
         let window = windows.find(|window| window.episode == episode);
         let Some(Reach::Listed(actors)) = window.map(|window| &window.reach) else {
