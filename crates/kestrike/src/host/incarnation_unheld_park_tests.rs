@@ -337,6 +337,7 @@ fn named_at_the_role_read() -> World {
 }
 
 type Customize = fn(&World, Drive<'static>) -> Drive<'static>;
+type NamedPark = (fn() -> World, Customize, &'static str);
 type ParkRow = (
     &'static str,
     fn() -> World,
@@ -842,7 +843,7 @@ fn a_park_under_another_shard_s_name_pages_shard_unserved_and_the_zone_s_row_nam
         names_another_shard(&world.store);
         world
     };
-    let parks: [(fn() -> World, Customize, &str); 3] = [
+    let parks: [NamedPark; 3] = [
         (named_warm, plain, "Retired"),
         (named_at_the_role_read, plain, "Retired"),
         (|| World::warm(false), named_in_the_vet, "Retire("),

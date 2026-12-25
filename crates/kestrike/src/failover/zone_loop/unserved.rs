@@ -1,4 +1,6 @@
 //! Each shard's clock accumulates the time between consecutive surveys that read the shard unserved.
+//!
+//! A failed read leaves the shard's service status unknown, so its clock preserves `counted_us`.
 
 use std::collections::BTreeMap;
 
@@ -9,6 +11,7 @@ use crate::failover::zone_loop::observe::{Observation, ShardRecords};
 use crate::failover::zone_loop::status::Unserved;
 use crate::net::ownership::Shard;
 
+/// A loop pause contributes at most one fresh window to `counted_us`.
 #[derive(Debug, Clone, Copy)]
 struct Clock {
     counted_us: u64,

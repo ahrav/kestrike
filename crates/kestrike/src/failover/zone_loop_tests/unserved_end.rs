@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use crate::failover::evidence::Pair;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::restart::tests::Stored;
 use crate::failover::restart::{Refused, Restarted};
 use crate::failover::takeover::tests::shard_record;
@@ -408,4 +409,46 @@ fn a_pair_cap_beside_an_owner_that_does_not_serve_ends_nothing_and_pages_at_the_
     fires_first_at(UNSERVED, &parts, warmed + BOUND_TICKS);
     let (ends, ..) = run(true);
     assert_eq!(ends, 2, "the same attaches end once the owner serves");
+}
+
+#[test]
+fn two_planned_handoffs_in_a_row_each_inside_the_bound_never_add_up_to_a_page() {
+    const DOWN: usize = 60;
+    const { assert!(DOWN < BOUND_TICKS && 2 * DOWN > BOUND_TICKS) };
+    let acted = |cell: &mut Cell| {
+        let tick = super::slot_host::part_tick(cell);
+        cell.actuate(&tick.survey);
+        cell.after_actuate();
+        (tick.survey.status().shards[0].unserved, tick.part)
+    };
+    let (mut cell, ..) = seeded();
+    let mut parts = Vec::new();
+    for handoff in ["first", "second"] {
+        let transferred = Handed::transferred(cell, |_, transfer| transfer().unwrap());
+        let mut handed = transferred.owned();
+        for down in 0..DOWN {
+            let (unserved, part) = acted(&mut handed.cell);
+            let counted = unserved.map(|held| held.counted_us);
+            let ticks = down as u64 * handed.cell.bounds.config().tick_us;
+            assert_eq!(counted, Some(ticks), "{handoff}: {down}");
+            parts.push(part);
+        }
+        handed.restart().expect("the target's restart");
+        handed.cell.fixture.owners_serve = true;
+        let named = |cell: &Cell| {
+            let standby = cell.shard(1).standby;
+            standby.is_some_and(|standby| cell.volume(1).enrolled(standby).is_some())
+        };
+        for _ in 0..TICKS {
+            let (unserved, part) = acted(&mut handed.cell);
+            assert_eq!(unserved, None, "{handoff}: the target serves");
+            parts.push(part);
+            if named(&handed.cell) {
+                break;
+            }
+        }
+        assert!(named(&handed.cell), "{handoff}: a standby for the next");
+        cell = handed.cell;
+    }
+    assert_eq!(fired_on_parts(UNSERVED, &parts), 0);
 }

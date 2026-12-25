@@ -88,10 +88,13 @@ pub struct Memory {
     /// LOST-CARRIED: per shard, the active volume its last judgement read lost, and whether a tick whose volume
     /// listing failed has read the shard since.
     lost: BTreeMap<Shard, (VolumeId, bool)>,
+    /// For each alarm reason, `standing` records each shard's last alarmed tick and the time of its last counted
+    /// alarm beginning.
     standing: [BTreeMap<Shard, Stood>; ALARMS.len()],
 }
 
 impl Memory {
+    /// A failed shard read leaves the shard's service status unknown, so the caller passes `judged` as false.
     pub(crate) fn alarmed(
         &mut self,
         (reason, shard): (Alarmed, Shard),

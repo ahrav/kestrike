@@ -2751,6 +2751,7 @@
             "failover::report::status::build::tests::an_alarm_that_flaps_each_tick_begins_once_and_one_behind_thirty_clear_ticks_begins_anew",
             "failover::report::alarm_tests::a_row_of_again_0_fires_on_each_rise_and_one_without_it_on_the_first_of_a_run",
             "host::incarnation::tests::unheld_park::a_park_under_another_shard_s_name_pages_shard_unserved_and_the_zone_s_row_names_the_cause",
+            "failover::zone_loop::tests::unserved_end::two_planned_handoffs_in_a_row_each_inside_the_bound_never_add_up_to_a_page",
             "failover::zone_loop::tests::unserved_end::with_two_hosts_a_fence_end_inside_the_transfer_leaves_the_shard_down_and_pages_at_the_unserved_bound",
             "failover::zone_loop::tests::units::a_fresh_need_is_admitted_on_the_first_survey_with_a_unit_free_and_no_returned_slot_asking",
             "failover::zone_loop::tests::units::a_named_standby_left_unjudged_after_its_sighting_aged_on_its_slot_waits_for_its_unit",
