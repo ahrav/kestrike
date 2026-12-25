@@ -443,9 +443,9 @@ the deployment runs on AArch64.
   this tree publishes. `owner-stalled` reads a serving owner's entry: the serving duties publish it, and the host
   agent seals it. `retirement-parked-fresh` reads the entry of a fresh acquisition's retirement request: its park
   publishes it, and the host agent seals it while the process stays parked. Two rows, `fresh-refused` and
-  `metadata-unsupported`, read an entry that no production code of this tree publishes and seals: a refusal that
-  reruns publishes nothing behind its `Starting` status, and the supervisor that sets the entry and the exit label
-  of a bring-up that held or faulted ships on no tree. Neither of the two fires in a deployment until a build seals
+  `metadata-unsupported`, read the entry of a final status the host code hands over as its incarnation ends, unless
+  that end unwound: a fresh refusal that reruns, and a hold over a root of an unsupported version. The supervisor that
+  hands such a status to a host agent ships on no tree. Neither of the two fires in a deployment until a build seals
   its entry. The fifth row's entry is published for a serving successor alone: the next incarnation carries its
   predecessor's exit label on every status, the serving duties publish it and the host agent seals it, so
   `owner-ended-fault`, which reads the label and no phase, fires on the first report that carries the entry of a
