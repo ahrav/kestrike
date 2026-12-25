@@ -704,6 +704,16 @@ fn a_get_outside_the_population_that_is_no_miss_ended_otherwise_for_the_fills_ro
         let sized = format!(",{body},\"hit\"");
         let stated = held(&record, &["sizes", &body.to_string(), "hits"]);
         assert_eq!(stated, table(&latencies(&kept, 2, &sized)));
+        // For the stray GET's size, the record's fills are the acknowledged fills on keys
+        // outside the population.
+        let outside = lines[rows(&lines, "steady")].iter();
+        let outside: Vec<String> = outside
+            .filter(|line| number(line, 4) >= population)
+            .cloned()
+            .collect();
+        let sized = format!(",{body},\"acked\"");
+        let stated = held(&record, &["sizes", &body.to_string(), "fills"]);
+        assert_eq!(stated, table(&latencies(&outside, 2, &sized)));
     }
 }
 

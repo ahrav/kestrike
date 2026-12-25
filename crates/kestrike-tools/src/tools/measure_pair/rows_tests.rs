@@ -165,6 +165,14 @@ fn each_latency_line_stands_on_the_requests_of_its_row_by_the_tape_s_role() {
     });
     let stated = held(&record, &["sizes", &size.to_string(), "fills", "count"]);
     assert_eq!(stated, outside.count().to_string());
+    // For the refilled object's size, the record counts steady hits on population keys and
+    // acknowledged fills on keys outside the population.
+    let inside = steady.iter().filter(|line| {
+        let sized = line.contains("\"hit\"") && number(line, 5) == size;
+        sized && number(line, 4) < population
+    });
+    let stated = held(&record, &["sizes", &size.to_string(), "hits", "count"]);
+    assert_eq!(stated, inside.count().to_string());
 
     let miss = quickest(&base, "\"miss\"");
     let body = number(&base[miss], 5);
