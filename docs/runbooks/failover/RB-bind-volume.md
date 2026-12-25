@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -758,7 +758,8 @@ statements, and what does not:
   and 0 times on a host.
 - The kept staging entry (step 3's Deviation) and the upgrade's move (Entry conditions): the repository records
   0 runs of the sequence, the reads ahead of the move, `mv -nT`, the reads behind it and the `sync` of the
-  directory, on the state directory of a bound volume, on a `soak-store` or on a client's state directory, and 0
+  directory, on the state directory of a bound volume, on a `soak-store` or on the state directory of a client
+  that served, and 0
   runs across a power cut. It records 0 runs of the guard's `systemctl mask` and `systemctl unmask`, and 0 runs
   of the guard's reads on a unit that starts one of those processes. What a mask does to a unit in a stop
   state is a reading of systemd 252's source, with 0 runs. The forms of the three reads ran once each
@@ -808,7 +809,19 @@ statements, and what does not:
   `absolute` for 1 path that opens with `/` and `relative` for 5 words, `-true`, `-H` and the empty word among
   them. `LC_ALL=C ls -lab -- "$dir/."` printed an error and exited 2 in 2 runs, for the link with no target
   and for the regular file. Behind one run through the link that printed `0 1`, the sequence moved the entry:
-  each read, the `mv -nT` and the `sync` printed and exited as the item states. The repository records 0 runs
+  each read, the `mv -nT` and the `sync` printed and exited as the item states. Behind the line of
+  `kestrike-client` the sequence ran 5 times, in two passes on one aarch64 host (Linux 6.12, bash 5.2, findutils
+  4.8, coreutils 8.32), as an unprivileged user with no device and with none of the guard's commands, on scratch
+  directories that a start of the built `kestrike-client` named as its `--state`. A start over a file of five
+  bytes at `end.tmp` printed
+  `kestrike-client: the state directory: kept the staging entry "end.tmp" in <directory>: bytes its record's proof refuses; see RB-bind-volume step 3`
+  and exited 1; a start over a symbolic link and a start over a directory at that name printed that line with
+  the causes `a symbolic link` and `a directory`; and a start over such a file at `ready.tmp` and one at
+  `end.tmp` printed one line with a part for each. In each of the 5 runs the listing printed `0 1`, each read,
+  the `mv -nT` and the `sync` printed and exited as the item states, and the next start left the entry under its
+  `.legacy` name. The same start, run again behind the sync, printed no kept line for a moved entry: behind the
+  first of the two parts alone it printed the line for the second, and behind every entry of its directory it
+  ended at 1 on its mappings file, which that user could not make. The repository records 0 runs
   of an install of upgraded binaries behind the masks' sync and the move. The cases of the kept line hold the
   line that `kestrike-bind`, `kestrike-soak` and
   `kestrike-client` print, and make none
@@ -818,10 +831,11 @@ statements, and what does not:
   That a `kestrike-soak` run's receipt check follows a link at every name of `soak-store` and under the two
   prefixes is a reading of the check's code (`Locked::open_receipt`); 0 such refusals were read on a host. The
   order of a kept line and the tool's last line is the code of the tool's `ended`, which cases beside it hold; 0
-  kept lines were read on a host. That a kept line ends at its cause and names no step where the tool could not
+  kept lines of the tool were read on a host. That a kept line ends at its cause and names no step where the tool could not
   read the entry's mount is the code of the kept line's display (`Located`), which a case of the soak store's
   tests holds for the sweep of a staged watermark whose log a mount covers; the repository records 0 such lines
-  of `kestrike-bind`. No run recorded here shows the processes that the Entry conditions name taking
+  of `kestrike-bind`. Beside those runs of `kestrike-client`, which had no device, no run recorded here shows
+  the processes that the Entry conditions name taking
   the directory's owner lock, or the lines and exit statuses that step 3's item gives for `kestrike-soak` and
   `kestrike-client`, on a host.
 - The classes of a configured ENI (step 3's Deviation): the repository records 0 runs in which an ENI that a
