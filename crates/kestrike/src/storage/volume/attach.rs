@@ -200,6 +200,8 @@ pub struct VolumeReport {
     pub following_sent: u64,
     /// Following reads whose terminal reported `Failed`.
     pub following_failed: u64,
+    /// Following reads whose terminal the volume applied, on every outcome.
+    pub following_ended: u64,
     /// The physical-clock provider's trust state, the monotonic sample after its last trusted reading, and the publications that persisted no portable pair, by cause.
     pub clock: ClockReport,
 }
@@ -976,9 +978,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let report_commands = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        if u64::from(read_commands) + u64::from(commands) + u64::from(report_commands)
-            >= u64::from(depth)
-        {
+        if !super::config::VolumeConfig::leaves_writes_a_slot(
+            read_commands,
+            commands,
+            report_commands,
+            depth,
+        ) {
             return Err(AttachError::MetadataCommandsOutOfRange {
                 read_commands,
                 metadata_commands: commands,
@@ -1685,7 +1690,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Terminals it takes, including every outstanding command's after a proven stop, apply at the next [`poll_storage`](Self::poll_storage) whose output has two spare slots, which ends each affected operation once.
     /// A proven stop ends device access to host memory only: writes outstanding at the stop have unknown outcomes, and their sets fail when a tick applies their `Quiesced` terminals.
     /// A driver call of the quiesce that unwinds loses the volume, as one in a tick does.
-    /// `close` waits up to `CLOSE_WAIT` ticks for outstanding following reads to finish before asking the driver to stop.
+    /// When only following reads remain outstanding, `close` returns `Draining` during the FOLLOW-CLOSE wait. When the wait ends, `close` quiesces the table.
     pub fn close(&mut self) -> QuiesceProgress {
         self.lost =
             self.lost || self.armed.get() || Self::with_arm(&*self, |volume| volume.table.lost());
@@ -1712,6 +1717,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 return QuiesceProgress::Draining { outstanding };
             }
         }
+        self.close_reaches_quiesce();
         let progress = Self::with_arm(&mut *self, |volume| {
             volume.table.quiesce(&mut volume.scratch)
         });

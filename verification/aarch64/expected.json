@@ -1,0 +1,73 @@
+{
+  "herd7": "7.58",
+  "model": "aarch64.cat",
+  "options": [
+    "-model",
+    "aarch64.cat",
+    "-speedcheck",
+    "false"
+  ],
+  "closure": {
+    "aarch64.cat": "645c6a73876d2a6aa5076bd61aca35c254a51b16d411205958834353fbae2738",
+    "aarch64bbm.cat": "43efce85329fa00101fd1f093d1db6e3115ea3023f118c0c66dad58f830b1f04",
+    "aarch64deps.cat": "5b29029b7021c8597801836b2625795981a8840a358d7f7f339e39e218cfc691",
+    "aarch64fences.cat": "c9296dea55d4ca23b9f29ab0b703118962ff95e367c71a28cceed62fba552a9e",
+    "aarch64hwreqs.cat": "a2ffa7dd98a80f5896dd743c725836b87c06893bf74ff23b1699d2df261b4f06",
+    "aarch64loc.cat": "331347da35afdeb9e62dbcb5b1993bf7fd75684bef187ee6a8c7a483e83b85c9",
+    "aarch64memattrs.cat": "71a5a4cf3aad2db9ec28b97bdb03ceb414d316d6e8e72890fba55636b31ddb52",
+    "aarch64show.cat": "2d2e08a27b81f7aa9df143b6ac5737816c485de7ce35e09a0be16da4f86cc857",
+    "aarch64util.cat": "f684070b727899e8461593c73a98f3191f8cb5af8e32489be8b9f4f64b05fa67",
+    "cos-no-opt.cat": "2c3d73a446502c08788e7fecd8ccfce3af7482da0da1b542b3a4890a160840df",
+    "cos-ok-opt.cat": "5d63ea4237c7a905cc60e739f5011dc4c7bb2e35c5f6072393d11a25a4967982",
+    "cos.cat": "d5c9581821cca37855f5099439f2e176fd6f3ddc3baa09e0153fa4a4d905459f",
+    "cross.cat": "8b2dbe9cc3175d5bd8067ab80b4c6024949c743d16e47b13f8230c52ca06bbde",
+    "enumerations.cat": "1bd204d83ce0cd1a7be1af56c0ee8eb870821455f76ef1518303033179f74af1",
+    "stdlib.cat": "46c6eb7b5eb8820760d20b557280e9399ba247e30343ab8ad7e8cb72eee93624"
+  },
+  "tests": {
+    "K0-clock-writer-fenced": {
+      "header": "Allowed",
+      "condition": "exists (1:X5=2 /\\ 1:X8=2 /\\ not (1:X6=0 /\\ 1:X7=0) \\/ 1:X5=4 /\\ 1:X8=4 /\\ not (1:X6=1 /\\ 1:X7=1))",
+      "outcome": "Never",
+      "base": true
+    },
+    "K1-clock-writer-fence-dropped": {
+      "header": "Allowed",
+      "condition": "exists (1:X5=2 /\\ 1:X8=2 /\\ not (1:X6=0 /\\ 1:X7=0) \\/ 1:X5=4 /\\ 1:X8=4 /\\ not (1:X6=1 /\\ 1:X7=1))",
+      "outcome": "Sometimes",
+      "drops_from": "K0-clock-writer-fenced"
+    },
+    "K2-clock-opening-barrier-dropped": {
+      "header": "Allowed",
+      "condition": "exists (1:X5=2 /\\ 1:X8=2 /\\ not (1:X6=0 /\\ 1:X7=0) \\/ 1:X5=4 /\\ 1:X8=4 /\\ not (1:X6=1 /\\ 1:X7=1))",
+      "outcome": "Sometimes",
+      "drops_from": "K0-clock-writer-fenced"
+    },
+    "K3-clock-closing-barrier-dropped": {
+      "header": "Allowed",
+      "condition": "exists (1:X5=2 /\\ 1:X8=2 /\\ not (1:X6=0 /\\ 1:X7=0) \\/ 1:X5=4 /\\ 1:X8=4 /\\ not (1:X6=1 /\\ 1:X7=1))",
+      "outcome": "Sometimes",
+      "drops_from": "K0-clock-writer-fenced"
+    },
+    "K4-clock-even-store-plain": {
+      "header": "Allowed",
+      "condition": "exists (1:X5=2 /\\ 1:X8=2 /\\ not (1:X6=0 /\\ 1:X7=0) \\/ 1:X5=4 /\\ 1:X8=4 /\\ not (1:X6=1 /\\ 1:X7=1))",
+      "outcome": "Sometimes"
+    },
+    "K5-clock-writer-load-fence": {
+      "header": "Allowed",
+      "condition": "exists (1:X5=2 /\\ 1:X8=2 /\\ not (1:X6=0 /\\ 1:X7=0) \\/ 1:X5=4 /\\ 1:X8=4 /\\ not (1:X6=1 /\\ 1:X7=1))",
+      "outcome": "Sometimes"
+    },
+    "K6-clock-writer-fenced-two-updates": {
+      "header": "Allowed",
+      "condition": "exists (1:X5=2 /\\ 1:X8=2 /\\ not (1:X6=0) \\/ 1:X5=4 /\\ 1:X8=4 /\\ not (1:X6=1) \\/ 1:X5=6 /\\ 1:X8=6 /\\ not (1:X6=2))",
+      "outcome": "Never"
+    },
+    "K7-clock-second-update-load-fence": {
+      "header": "Allowed",
+      "condition": "exists (1:X5=2 /\\ 1:X8=2 /\\ not (1:X6=0) \\/ 1:X5=4 /\\ 1:X8=4 /\\ not (1:X6=1) \\/ 1:X5=6 /\\ 1:X8=6 /\\ not (1:X6=2))",
+      "outcome": "Sometimes"
+    }
+  }
+}

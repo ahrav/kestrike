@@ -524,6 +524,40 @@ fn a_stopped_case_is_the_defect() {
     );
 }
 
+/// The lane's close writes `device_stop` where a ready case outlived its grace behind SIGTERM: the
+/// stop of the case's device functions is unproven. A case whose entry holds the member is no pass,
+/// by the member's presence and whatever its value, and the same receipt without it has no defect.
+/// Behind a `stop`, which the close leaves beside the member, the stopped case's sentence stays
+/// first.
+///
+/// The case rejects a judge that reads no `device_stop`, which credits a receipt whose other
+/// members pass, and one that puts the member's sentence ahead of the stop's.
+#[test]
+fn a_case_that_records_an_unproven_device_stop_is_the_defect() {
+    let unproven = "the stop of the case's device functions is unproven: the ready case outlived \
+                    its grace behind SIGTERM; no mappings file names its port";
+    assert_eq!(defects("pair", "[]"), Vec::<String>::new());
+    for value in [format!("{unproven:?}"), "null".to_owned()] {
+        let edits = format!(r#"[[["section", "cases", 0, "device_stop"], {value}]]"#);
+        assert_eq!(
+            alone("pair", &edits),
+            format!("{A} records an unproven stop of its device functions"),
+            "{value}"
+        );
+    }
+    let stopped = format!(
+        r#"[[["section", "cases", 0, "stop"], "lane signal 15"],
+            [["section", "cases", 0, "device_stop"], {unproven:?}]]"#
+    );
+    assert_eq!(
+        defects("pair", &stopped),
+        [
+            format!("{A} stopped by lane signal 15; its output is cut off"),
+            format!("{A} records an unproven stop of its device functions"),
+        ]
+    );
+}
+
 /// A 20 s deadline has an inclusive limit of 20 + 0.05 + 5.0 = 25.05 s in double precision.
 #[test]
 fn a_duration_outside_its_limit_is_the_defect() {
