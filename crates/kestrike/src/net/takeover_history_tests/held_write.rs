@@ -1,5 +1,5 @@
-//! Takeover histories of a device write that is outstanding when its owner is killed, judged by the history oracle
-//! and by what the successor's recovery read.
+//! Takeover histories of a device write that is outstanding when its owner is killed, or that failed ahead of the
+//! kill, judged by the history oracle and by what the successor's recovery read.
 //!
 //! The property is the one the obligation record
 //! `a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-held-at-the-owners-kill` states: a device write
@@ -21,6 +21,17 @@
 //! dies with the write's terminal outstanding. `Lost` returns with the hold standing, so no byte moves. The killed
 //! owner is never stepped behind D's fence, so the world's reservation script ends no command of it: the lost write
 //! ends with the drop of the owner's volume and device.
+//!
+//! A fourth arm, `Failed`, runs beside `Completed` in tests of its own ([`failed_beside_its_sibling`]). It states the
+//! property of the obligation record
+//! `a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill`. It holds
+//! the picked write as the held arms do and serves the held rounds, and then the device ends the write in an I/O
+//! error that moves no byte. The owner takes that status and is killed behind it, so the picked write is not
+//! outstanding at the kill. The volume writes a failed journal block again with the same bytes, inside its retry
+//! budget, and the recovery reads the block whole. A failed checkpoint unit ends its one command as failed, and the
+//! test's pass driver, which stages no failed unit again, ends there. A failed payload unit fails its fill for good.
+//! The unit of either keeps its earlier bytes, and the recovery reads what it reads behind `Completed`, save the
+//! fill.
 //!
 //! A pick says only where the hold falls ([`Pick`]): which write of the kind is the picked one, and how many rounds
 //! the owner serves ahead of it. A root draws one pick for each kind, and the table runs once each of the 40 picks a
@@ -45,9 +56,9 @@
 //!
 //! What the arms cannot tell. The staged checkpoint holds the entries of the named one on the same payload units, so
 //! the served objects do not show which slot a load read; the checkpoint arms show that the record still names the
-//! capturing tenure's checkpoint and that the load behind it is the sibling's. The held arms of the checkpoint and
-//! payload histories leave no suffix block on the media: only the journal history's held arms recover over a suffix
-//! that holds records.
+//! capturing tenure's checkpoint and that the load behind it is the sibling's. The held arms and `Failed` leave no
+//! suffix block on the media in the checkpoint and payload histories: behind a write that did not end written, only
+//! the journal history recovers over a suffix that holds records.
 
 use std::ops::Range;
 
@@ -99,6 +110,9 @@ enum Arm {
     Landed,
     /// The hold stands at the kill and no byte moves.
     Lost,
+    /// The held write ends in a device I/O error that moves no byte, and the owner takes that status ahead of its
+    /// kill.
+    Failed,
     /// The control's plant: the held write's bytes land on the payload unit of [`VICTIM`], an object of the named
     /// checkpoint, with no damage row; the write's own unit takes no byte.
     Strayed,
@@ -289,12 +303,10 @@ fn gets(world: &World, tenure: Tenure) -> Gets {
     gets
 }
 
-/// The owner's last rounds in a held arm. It steps until a write whose first unit lies in `units` waits on its
-/// device, holds that write, serves [`HELD_ROUNDS`] rounds with the hold standing and ends the write as `arm`
-/// states. Its premises: the picked write is the one command the device holds at the hold and at the kill, and
-/// the owner dies with that write's terminal outstanding, its bytes moved in `Landed` alone and its completion not
-/// posted. Returns the write's first device unit.
-fn hold_to_the_kill(world: &World, serving: &mut Serving<'_>, units: Range<u32>, arm: Arm) -> u32 {
+/// Steps the owner until a write whose first unit lies in `units` waits on its device, holds that write and serves
+/// [`HELD_ROUNDS`] rounds with the hold standing. Its premise: the picked write is the one command the device holds
+/// at the hold and behind those rounds. Returns the write's command and its first device unit.
+fn hold_the_picked_write(serving: &mut Serving<'_>, units: Range<u32>) -> (CommandToken, u32) {
     let mut held = serving.hold_write(units.clone());
     for _ in 0..4 {
         if held.is_some() {
@@ -317,6 +329,15 @@ fn hold_to_the_kill(world: &World, serving: &mut Serving<'_>, units: Range<u32>,
         1,
         "premise: the held write alone is outstanding on the owner's device"
     );
+    (token, unit)
+}
+
+/// The owner's last rounds in a held arm. It holds the picked write ([`hold_the_picked_write`]) and ends it as `arm`
+/// states. Its premises: the picked write is the one command the device holds at the kill, and the owner dies with
+/// that write's terminal outstanding, its bytes moved in `Landed` alone and its completion not posted. Returns the
+/// write's first device unit.
+fn hold_to_the_kill(world: &World, serving: &mut Serving<'_>, units: Range<u32>, arm: Arm) -> u32 {
+    let (token, unit) = hold_the_picked_write(serving, units);
     match arm {
         Arm::Landed => serving.control.execute(token),
         Arm::Strayed => {
@@ -325,6 +346,7 @@ fn hold_to_the_kill(world: &World, serving: &mut Serving<'_>, units: Range<u32>,
             world.land(world.units(VICTIM).1, &late);
         }
         Arm::Lost => {}
+        Arm::Failed => unreachable!("a failed write ends ahead of the kill"),
         Arm::Completed => unreachable!("the sibling holds no write"),
     }
     let commands = serving.control.held();
@@ -345,11 +367,49 @@ fn hold_to_the_kill(world: &World, serving: &mut Serving<'_>, units: Range<u32>,
     unit
 }
 
+/// The end of the picked write in `Failed`. It holds the write ([`hold_the_picked_write`]), scripts the simulated
+/// device's own I/O error on it, releases it and steps the owner once. Its premises: that round delivers the
+/// scripted status and leaves no command under the write's token on the device, the owner counts one failed write
+/// more, and no byte of the write's unit moves. Returns the write's first device unit.
+fn fail_ahead_of_the_kill(world: &World, serving: &mut Serving<'_>, units: Range<u32>) -> u32 {
+    let (token, unit) = hold_the_picked_write(serving, units);
+    let counted = |serving: &Serving<'_>| {
+        let report = serving.owner.volume_report();
+        report.writes_failed + report.metadata_failed
+    };
+    let (bytes, before) = (world.unit(unit), counted(serving));
+    let failed = DeviceStatus::Kernel(-libc::EIO);
+    serving.control.fault(token, Fault::Status(failed));
+    serving.control.release(token);
+    serving.step();
+    assert_eq!(
+        serving.control.delivered_status(token),
+        Some(failed),
+        "premise: the device delivers the scripted status of the picked write ahead of the kill"
+    );
+    let commands = serving.control.held();
+    assert!(
+        commands.iter().all(|command| command.token != token),
+        "premise: the device holds no command under the failed write's token: {commands:?}"
+    );
+    assert_eq!(
+        counted(serving),
+        before + 1,
+        "premise: the owner counts the picked write as failed"
+    );
+    assert!(
+        world.unit(unit) == bytes,
+        "premise: the failed write moves no byte of unit {unit}"
+    );
+    unit
+}
+
 /// The owner publishes [`FILLS`], each acknowledged at its publication, and a capture pass seals their records in
 /// one block or in two, as `pick` draws: the first fill alone in a block the owner writes, or none. The last block
 /// is the picked write, which a tick stages behind the pass. In a held arm the block is not durable when the owner's
-/// last round ends. The fills whose block reached the media join the retained set; a fill of a lost block has no
-/// captured row. Returns the picked block's device unit and LSN.
+/// last round ends. In `Failed` the owner writes the block again and runs until it is durable. The fills whose block
+/// reached the media join the retained set; a fill of a lost block has no captured row. Returns the picked block's
+/// device unit and LSN.
 fn journal(
     world: &mut World,
     serving: &mut Serving<'_>,
@@ -370,7 +430,11 @@ fn journal(
     let lsn = durable(serving);
     let unit = block_unit(lsn);
     serving.capture_pass();
-    if arm == Arm::Completed {
+    if arm == Arm::Failed {
+        let failed = fail_ahead_of_the_kill(world, serving, journal_units());
+        assert_eq!(failed, unit, "premise: the failed write is block {lsn}'s");
+    }
+    if matches!(arm, Arm::Completed | Arm::Failed) {
         serving.run_until_quiet();
         assert_eq!(durable(serving), lsn + 1, "premise: the block is durable");
     } else {
@@ -412,8 +476,8 @@ fn slot_units() -> Range<u32> {
 /// The pass driver. The owner starts a capture pass, walks its membership and stages the cut as a checkpoint in a
 /// free slot, then writes and reads back the stage's units one command at a time, as the serving duties' pass does.
 /// The picked write is the write of the unit `pick` draws; a held arm ends at it, with no result of that write for
-/// the owner to take, and the sibling ends with every unit read back equal. Every arm ends ahead of the Publish.
-/// Returns the picked unit's device unit.
+/// the owner to take, `Failed` ends at it with the result `UnitDone::Failed`, and the sibling ends with every unit
+/// read back equal. Every arm ends ahead of the Publish. Returns the picked unit's device unit.
 fn checkpoint(world: &mut World, serving: &mut Serving<'_>, arm: Arm, pick: Pick) -> u32 {
     let storage = serving.storage;
     let tenure = serving.tenure;
@@ -450,6 +514,22 @@ fn checkpoint(world: &mut World, serving: &mut Serving<'_>, arm: Arm, pick: Pick
             (serving.owner).stage_unit_write(&possible, &mut staged, at)
         });
         assert_eq!(written, Ok(Ok(())), "premise: unit {at}'s write is staged");
+        if at == picked && arm == Arm::Failed {
+            let failed = fail_ahead_of_the_kill(world, serving, slot_units());
+            assert_eq!(failed, unit, "premise: the failed write is unit {at}'s");
+            let ended = serving.owner.take_unit_for(&mut staged);
+            let failed = UnitDone::Failed {
+                slot: staged.slot(),
+                unit: at,
+                count: 1,
+            };
+            assert_eq!(
+                ended,
+                Some(failed),
+                "premise: the owner takes unit {at}'s write as failed"
+            );
+            return unit;
+        }
         if at == picked && arm != Arm::Completed {
             let held = hold_to_the_kill(world, serving, slot_units(), arm);
             assert_eq!(held, unit, "premise: the held write is unit {at}'s");
@@ -496,7 +576,8 @@ fn unit_done(serving: &mut Serving<'_>, staged: &mut StagedCheckpoint) -> UnitDo
 /// durable, and the fill joins the retained set. A held arm hands the owner the fill's bytes, whose one unit write
 /// then waits on the device, and holds that write: the fill is never ready, the owner refuses its publication as
 /// incomplete, so it is never published or acknowledged, and the successor is asked for a key no tenure published.
-/// Returns the fill's payload unit.
+/// `Failed` ends that write in its failed status, and the owner refuses the fill the same way. Returns the fill's
+/// payload unit.
 fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
     if arm == Arm::Completed {
         let published = serving.fill(world, FILL);
@@ -525,7 +606,12 @@ fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
         Some(bytes.len()),
         "premise: the owner takes the fill"
     );
-    let unit = hold_to_the_kill(world, serving, PREFIX as u32..u32::MAX, arm);
+    let units = PREFIX as u32..u32::MAX;
+    let unit = if arm == Arm::Failed {
+        fail_ahead_of_the_kill(world, serving, units)
+    } else {
+        hold_to_the_kill(world, serving, units, arm)
+    };
     let ready = serving.owner.fill_progress(&fill).is_ready();
     assert!(
         !ready,
@@ -540,8 +626,9 @@ fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
     );
     assert_eq!(
         serving.control.held().len(),
-        1,
-        "premise: the refused publication leaves the picked write alone on the owner's device"
+        usize::from(arm != Arm::Failed),
+        "premise: the refused publication leaves a held write alone on the owner's device, and no command behind a \
+         failed one"
     );
     world.objects.push(Object {
         n: FILL,
@@ -554,9 +641,7 @@ fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
 /// Runs `kind`'s three arms under `pick`. Its premises are the fixture's: every arm picked the same unit and served
 /// the same rounds ahead of its kind's script, and the lost write moved no byte of the unit. It then asserts that the
 /// sibling's write and the late landing each changed that unit, that at the kill the unit holds in `Landed` the bytes
-/// the sibling's write left, and what the arms of every kind share: a clean load, a completed cut, exact bytes at
-/// every hit, the world's judge with every object the successor served, and no other, counted as a retained entry
-/// served, and a successor that leaves the picked unit as the kill left it.
+/// the sibling's write left, and what every arm shares ([`judge_the_recovery`]).
 fn arms(kind: Kind, pick: Pick) -> [Seen; 3] {
     let arms = [Arm::Completed, Arm::Landed, Arm::Lost];
     let seen = arms.map(|arm| run(kind, arm, pick));
@@ -589,55 +674,130 @@ fn arms(kind: Kind, pick: Pick) -> [Seen; 3] {
         "{kind:?} under {pick:?}: at the kill unit {unit} holds in Landed the bytes the sibling's write left"
     );
     for (arm, seen) in arms.iter().zip(&seen) {
-        let name = format!("{kind:?} {arm:?} under {pick:?}");
-        let warm = seen.report.warm;
-        assert_eq!(
-            seen.outcome,
-            MetadataOutcome::Open,
-            "{name}: the successor's load ends open: {warm:?}"
-        );
-        let losses = [
-            u64::from(warm.failed_units),
-            u64::from(warm.unread_units),
-            u64::from(warm.suffix_damage),
-            warm.suffix_dropped,
-            warm.suffix_unread,
-        ];
-        assert_eq!(losses, [0; 5], "{name}: the load is clean: {warm:?}");
-        assert!(
-            seen.named,
-            "{name}: the record names the capturing tenure's checkpoint"
-        );
-        let survivors = (1..=4).all(|n| seen.gets.hits.iter().any(|(of, _)| *of == n));
-        assert!(
-            survivors,
-            "{name}: the successor serves the objects of the named checkpoint: {:?}",
-            seen.served()
-        );
-        assert!(
-            seen.gets.inexact.is_empty() && seen.gets.unserved.is_empty(),
-            "{name}: every hit returns its label's exact bytes and every GET hits or misses: {:?} {:?}",
-            seen.gets.inexact,
-            seen.gets.unserved
-        );
-        let kept = seen.gets.hits.len() as u32;
-        let accounted = seen.judged.as_ref().is_ok_and(|accounts| {
-            accounts.last().is_some_and(|account| {
-                (account.tenure, account.members, account.served) == (seen.successor, kept, kept)
-                    && account.excused.is_empty()
-            })
-        });
-        assert!(
-            accounted,
-            "{name}: the world's judge passes, and the successor's retained set is the {kept} objects it served: {:?}",
-            seen.judged
-        );
-        assert!(
-            seen.after == seen.killed,
-            "{name}: the successor's tenure leaves unit {unit} as the kill left it"
-        );
+        judge_the_recovery(&format!("{kind:?} {arm:?} under {pick:?}"), seen);
     }
     seen
+}
+
+/// The judgments every arm of every kind shares, for the arm `name` that ended as `seen`: a clean load, a completed
+/// cut, exact bytes at every hit, the world's judge with every object the successor served, and no other, counted as
+/// a retained entry served, and a successor that leaves the picked unit as the kill left it.
+fn judge_the_recovery(name: &str, seen: &Seen) {
+    let warm = seen.report.warm;
+    assert_eq!(
+        seen.outcome,
+        MetadataOutcome::Open,
+        "{name}: the successor's load ends open: {warm:?}"
+    );
+    let losses = [
+        u64::from(warm.failed_units),
+        u64::from(warm.unread_units),
+        u64::from(warm.suffix_damage),
+        warm.suffix_dropped,
+        warm.suffix_unread,
+    ];
+    assert_eq!(losses, [0; 5], "{name}: the load is clean: {warm:?}");
+    assert!(
+        seen.named,
+        "{name}: the record names the capturing tenure's checkpoint"
+    );
+    let survivors = (1..=4).all(|n| seen.gets.hits.iter().any(|(of, _)| *of == n));
+    assert!(
+        survivors,
+        "{name}: the successor serves the objects of the named checkpoint: {:?}",
+        seen.served()
+    );
+    assert!(
+        seen.gets.inexact.is_empty() && seen.gets.unserved.is_empty(),
+        "{name}: every hit returns its label's exact bytes and every GET hits or misses: {:?} {:?}",
+        seen.gets.inexact,
+        seen.gets.unserved
+    );
+    let kept = seen.gets.hits.len() as u32;
+    let accounted = seen.judged.as_ref().is_ok_and(|accounts| {
+        accounts.last().is_some_and(|account| {
+            (account.tenure, account.members, account.served) == (seen.successor, kept, kept)
+                && account.excused.is_empty()
+        })
+    });
+    assert!(
+        accounted,
+        "{name}: the world's judge passes, and the successor's retained set is the {kept} objects it served: {:?}",
+        seen.judged
+    );
+    assert!(
+        seen.after == seen.killed,
+        "{name}: the successor's tenure leaves unit {} as the kill left it",
+        seen.unit
+    );
+}
+
+/// Runs `kind`'s `Completed` and `Failed` under `pick` and compares what their successors' recoveries read. Its
+/// premises: both arms pick one unit behind the same rounds, the sibling's write changes that unit, and at the kill
+/// the unit holds in `Failed` the bytes the sibling's write left, for the journal block that the owner wrote again,
+/// and otherwise the bytes it held before the owner attached. It then asserts what every arm shares
+/// ([`judge_the_recovery`]) and what the recovery of `Failed` read: every fill and the end past the picked block for
+/// the journal kind, and for the other kinds the named checkpoint alone with no certified end. Last, it compares the
+/// load's report, the certified ends, the hits with their bytes and the misses with the sibling's. They are equal,
+/// save the fill of the payload kind: its key answers missing, the load installs one entry fewer, and the suffix
+/// holds no block to certify. Returns the picked unit and the rounds the owner served ahead of its kind's script.
+fn failed_beside_its_sibling(kind: Kind, pick: Pick) -> (u32, u64) {
+    let [completed, failed] = [Arm::Completed, Arm::Failed].map(|arm| run(kind, arm, pick));
+    let picked = (completed.unit, completed.ahead);
+    assert_eq!(
+        (failed.unit, failed.ahead),
+        picked,
+        "premise: {kind:?} under {pick:?}: both arms pick the same unit behind the same rounds"
+    );
+    assert!(
+        completed.killed != completed.before,
+        "premise: {kind:?} under {pick:?}: the sibling's write changes the bytes of the picked unit"
+    );
+    let (left, of) = match kind {
+        Kind::Journal => (&completed.killed, "the bytes the sibling's write left"),
+        Kind::Checkpoint | Kind::Payload => (&failed.before, "the bytes it held before"),
+    };
+    assert!(
+        failed.killed == *left,
+        "premise: {kind:?} Failed under {pick:?}: at the kill unit {} holds {of}",
+        failed.unit
+    );
+    judge_the_recovery(&format!("{kind:?} Completed under {pick:?}"), &completed);
+    judge_the_recovery(&format!("{kind:?} Failed under {pick:?}"), &failed);
+    let served: Vec<u8> = match kind {
+        Kind::Journal => (1..=7).collect(),
+        Kind::Checkpoint | Kind::Payload => (1..=4).collect(),
+    };
+    let (installed, end) = (
+        served.len() as u64,
+        failed.lsn.map(|block| (failed.session, block + 1)),
+    );
+    assert_eq!(
+        (
+            failed.served(),
+            failed.report.warm.installed,
+            failed.ends.as_slice()
+        ),
+        (served, installed, end.as_slice()),
+        "{kind:?} Failed under {pick:?}: the objects served, the entries installed and the certified ends offered"
+    );
+    let read = |seen: Seen| {
+        let Gets { hits, missed, .. } = seen.gets;
+        (seen.report.warm, seen.ends, hits, missed)
+    };
+    let (mut warm, mut ends, mut hits, mut missed) = read(completed);
+    if kind == Kind::Payload {
+        warm.installed -= 1;
+        ends.clear();
+        hits.retain(|(n, _)| *n != FILL);
+        missed.push(FILL);
+    }
+    assert_eq!(
+        read(failed),
+        (warm, ends, hits, missed),
+        "{kind:?} Failed under {pick:?}: the recovery reads what the sibling's does, save a failed fill"
+    );
+    picked
 }
 
 /// The journal history under `pick`. `Completed` and `Landed`: every fill is served and the load offers one
@@ -986,6 +1146,55 @@ fn the_held_write_histories_pass_and_their_control_fails_on_the_pinned_roots() {
     assert_eq!(
         lines,
         picked.map(|picked| format!("held-write: {picked}: {tail}"))
+    );
+}
+
+/// A journal block whose write failed ahead of the owner's kill, under the first pinned root: the owner writes it
+/// again, and the recovery reads it whole.
+#[test]
+fn a_journal_block_failed_ahead_of_the_owners_kill_is_written_again_and_read_whole() {
+    failed_beside_its_sibling(Kind::Journal, Pick::of(PINNED[0], Kind::Journal));
+}
+
+/// A checkpoint unit whose write failed ahead of the owner's kill, under the first pinned root: the record names
+/// the earlier checkpoint and the recovery reads what it reads behind the sibling.
+#[test]
+fn a_checkpoint_unit_failed_ahead_of_the_owners_kill_leaves_the_named_checkpoint_and_its_load() {
+    failed_beside_its_sibling(Kind::Checkpoint, Pick::of(PINNED[0], Kind::Checkpoint));
+}
+
+/// A payload unit whose write failed ahead of the owner's kill, under the first pinned root: its fill's key answers
+/// missing and every other object is served.
+#[test]
+fn a_payload_unit_failed_ahead_of_the_owners_kill_leaves_its_fill_missing_and_every_other_object_served()
+ {
+    failed_beside_its_sibling(Kind::Payload, Pick::of(PINNED[0], Kind::Payload));
+}
+
+/// The table of the failed writes: each of the 40 picks a root can reach runs `Completed` and `Failed` once, 80
+/// histories, which the test counts as they start. The picks that the runs report are distinct within their kind: 16
+/// of the journal kind, 16 of the checkpoint kind and 8 of the payload kind, whose fill is one write.
+#[test]
+fn each_pick_a_root_can_reach_is_recovered_behind_its_failed_write_as_behind_its_sibling() {
+    let before = RUNS.get();
+    let kinds = [
+        (Kind::Journal, BLOCKS),
+        (Kind::Checkpoint, UNITS),
+        (Kind::Payload, 1),
+    ];
+    let picked = kinds.map(|(kind, writes)| {
+        let mut picked = BTreeSet::new();
+        for write in 0..writes as u64 {
+            for rounds in 0..ROUNDS {
+                picked.insert(failed_beside_its_sibling(kind, Pick { write, rounds }));
+            }
+        }
+        picked.len()
+    });
+    assert_eq!(
+        (picked, RUNS.get() - before),
+        ([16, 16, 8], 80),
+        "the distinct picks of each kind and the histories run"
     );
 }
 
