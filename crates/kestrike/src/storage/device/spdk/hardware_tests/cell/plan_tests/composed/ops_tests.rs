@@ -192,8 +192,8 @@ fn cut(
     Looped {
         ran: ran.map(|(end_us, _)| end_us),
         samples,
-        calls: (readings.chunks_exact(2))
-            .map(|pair| (pair[0], pair[1]))
+        calls: (readings.as_chunks().0.iter())
+            .map(|&[from, to]| (from, to))
             .collect(),
         log: Rc::try_unwrap(log).unwrap().into_inner(),
         tally,
