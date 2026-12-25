@@ -1160,3 +1160,34 @@ fn a_successor_reads_a_handoff_that_its_rebuild_ended_complete_inside_the_row_s_
         "the completed handoff reads as no takeover"
     );
 }
+
+#[test]
+fn a_successor_by_the_record_is_the_way_past_the_name_bound() {
+    let mut world = super::gate::naming(MAX_HOSTS + 1);
+    let mut earlier = gate_with(2, 2);
+    let past = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(
+        (past.decisions, past.reason, past.admitted.len()),
+        (vec![Decision::Accepted], Some(Reason::Inventory), 0),
+        "one name past the bound"
+    );
+    world.departed.clear();
+    world.later(1);
+    let still = tick(&mut earlier, &mut world, Vec::new());
+    assert_eq!(
+        (still.reason, still.admitted.len()),
+        (Some(Reason::Inventory), 0),
+        "the names left the reports, and the refusal stands for the gate's life"
+    );
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+    let rebuilt = gate.rebuild(earlier.logged(), [], earlier.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    world.later(1);
+    let renewed = tick(&mut gate, &mut world, vec![renewal(A, release(1, NEW), 1)]);
+    assert_eq!(renewed.decisions, [Decision::Accepted]);
+    assert_eq!(
+        admitted_pairs(&renewed),
+        [(1, 1)],
+        "the successor took the wave and no name, and its next `Start` admits the first restart"
+    );
+}
