@@ -14808,7 +14808,11 @@ fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_
                     host,
                     target,
                 },
-                Step::End { shard, host: lost },
+                Step::End {
+                    shard,
+                    host: lost,
+                    fenced: false,
+                },
             ];
             let stored = |fleet: &Fleet<'_>| {
                 let store = fleet.store.0.borrow();
@@ -14871,7 +14875,7 @@ fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_
 }
 
 #[test]
-fn a_bump_released_behind_a_mark_with_no_write_back_leaves_the_takeover_to_the_next_nomination() {
+fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_next_role_read() {
     use crate::failover::records::{EventKind, Record};
     use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
     use crate::failover::zone_loop::evidence::InstanceState;
@@ -14943,7 +14947,7 @@ fn a_bump_released_behind_a_mark_with_no_write_back_leaves_the_takeover_to_the_n
         effects.borrow_mut().before = Some((volume, ends));
         let ended = fleet.run_hosts(live, slots);
         let own = |step: &Step| match *step {
-            Step::End { shard, host }
+            Step::End { shard, host, .. }
             | Step::Detach { shard, host }
             | Step::ReleaseAttach { shard, host } => (shard, host) == (placed.shard, before.owner),
             _ => false,
@@ -14962,7 +14966,17 @@ fn a_bump_released_behind_a_mark_with_no_write_back_leaves_the_takeover_to_the_n
     let (shard, host) = (before.shard, before.owner);
     let unknown = StepVerdict::Wait(Reason::Unknown);
     let release = Step::ReleaseAttach { shard, host };
-    assert_eq!(steps[0], (Step::End { shard, host }, unknown));
+    assert_eq!(
+        steps[0],
+        (
+            Step::End {
+                shard,
+                host,
+                fenced: true
+            },
+            unknown
+        )
+    );
     assert!(
         steps[1..].iter().all(|(step, _)| *step == release),
         "{steps:?}"
@@ -14977,10 +14991,7 @@ fn a_bump_released_behind_a_mark_with_no_write_back_leaves_the_takeover_to_the_n
     tenures.dedup();
     let next = |more: u32| before.attempts + more;
     assert_eq!(tenures, [(H3, next(0)), (H3, next(1)), (H0, next(2))]);
-    let stale: Vec<(u64, u32)> = (report.hosts.stale_refusals.iter())
-        .map(|&(_, host, shard)| (host, shard))
-        .collect();
-    assert_eq!(stale, [(H0, shard.get())]);
+    assert_eq!(report.hosts.stale_refusals, []);
     assert_eq!(taken(&report), [(shard.get(), H0)]);
     for (name, verdict) in report.verdicts.named() {
         assert_eq!(*verdict, Verdict::Pass, "{name}: {}", report.summary());
@@ -18201,9 +18212,9 @@ fn window_step(tenure: Windowed, fails: bool) -> bool {
             Windowed::Fenced | Windowed::Unfenced => {
                 let serving = live[at].as_mut().expect("the boot tenure");
                 let own = serving.own;
+                serving.fence(tenure == Windowed::Fenced);
                 let mut table = serving.reservation.borrow_mut();
                 table.entries.retain(|entry| entry.pair != own);
-                serving.scripts_conflict = tenure == Windowed::Fenced;
             }
         }
         fleet.cells[at].erroring = 1;
@@ -18674,10 +18685,26 @@ fn h0_lost_beside_a_stray(crash: bool, stray: bool) -> Report {
 fn ends_of_h0_on_s0(report: &Report) -> Vec<crate::failover::zone_loop::actuate::Verdict> {
     use crate::failover::zone_loop::plan::Step;
     let s0 = report.shards[0].placement.shard.get();
-    let of_h0 = |stepped: &&super::reconcile::Stepped| matches!(stepped.step, Step::End { shard, host } if shard.get() == s0 && host.get() == H0);
+    let of_h0 = |stepped: &&super::reconcile::Stepped| matches!(stepped.step, Step::End { shard, host, .. } if shard.get() == s0 && host.get() == H0);
     (report.recon.outcomes.iter().filter(of_h0))
         .map(|stepped| stepped.verdict)
         .collect()
+}
+
+fn sent_nothing(report: &Report, shard: u32) {
+    let attempts = report.hosts.takeovers.iter();
+    for attempt in attempts.filter(|attempt| attempt.shard == shard) {
+        let wrote = attempt.consumed.as_ref().and_then(|of| of.wrote.as_ref());
+        assert!(attempt.refused.is_some(), "a standby takes the shard over");
+        assert!(
+            wrote.is_none(),
+            "the takeover's write went out: {attempt:?}"
+        );
+        assert!(
+            attempt.commands.is_empty(),
+            "a command went out: {attempt:?}"
+        );
+    }
 }
 
 fn fired_over(report: &Report) -> Vec<crate::failover::report::alarm_tests::Fired> {
@@ -18701,11 +18728,9 @@ fn a_stray_attachment_at_a_paused_owner_s_loss_holds_its_end_and_the_owner_s_ret
         ends.contains(&Step::Alarm(Reason::Foreign)),
         "the End's stop: {ends:?}"
     );
-    assert!(
-        !taken(&report).iter().any(|(shard, _)| *shard == s0),
-        "no standby takes s0 over: {:?}",
-        taken(&report)
-    );
+    let tried = report.hosts.takeovers.iter();
+    assert!(tried.filter(|attempt| attempt.shard == s0).count() > 0);
+    sent_nothing(&report, s0);
     let retired = (report.duties.exits.iter())
         .any(|(at, _, exit, _)| *at == s0 && matches!(exit, crate::host::Exit::Retire(_)));
     assert!(retired, "H0's tenure of s0 withdraws with its flip request");
@@ -18735,6 +18760,7 @@ fn a_stray_attachment_at_a_crashed_owner_s_loss_fires_fence_foreign_and_a_crash_
         "the End of H0's attach: {ends:?}"
     );
     assert!(ends.contains(&Step::Alarm(Reason::Foreign)), "{ends:?}");
+    sent_nothing(&report, s0);
     let slot = (ALARMS.iter()).position(|reason| *reason == Alarmed::Foreign);
     let slot = slot.expect("the table lists the foreign label");
     let mut reader = StatusReader::default();
