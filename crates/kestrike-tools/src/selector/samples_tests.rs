@@ -96,6 +96,119 @@ fn the_fleet_scenario_lines_close_with_the_count_the_situations_and_the_digests(
     assert_eq!(judged, Vec::<Text>::new());
 }
 
+const SITUATIONS: &str = "fleet: situations reached: ";
+
+/// The `fleet-scenarios` row of the checkout's inventory with the lines of its sample run.
+fn fleet_sample() -> (Value, Vec<Text>) {
+    let inventory = declared();
+    let (_, lane) = test_lanes(&inventory)
+        .into_iter()
+        .find(|(name, _)| **name == "long-run")
+        .expect("the long-run lane");
+    let row = super::lane_rows(lane)
+        .iter()
+        .find(|row| super::row_id(row) == "fleet-scenarios")
+        .expect("the fleet-scenarios row")
+        .clone();
+    let lines = scenario_lines(&row).expect("the lines build");
+    (row, lines)
+}
+
+fn reasons(row: &Value, lines: &[Text]) -> Vec<String> {
+    crate::selector::judge_fleet_scenarios(row, lines)
+        .expect("the judge reads the row")
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn a_count_moved_between_two_names_at_an_unchanged_sum_is_refused_by_both_names() {
+    let (row, mut lines) = fleet_sample();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with(&Text::from(SITUATIONS)))
+        .expect("the situations line");
+    let line = lines[at].to_string();
+    let mut items: Vec<(&str, u32)> = line[SITUATIONS.len()..]
+        .split(", ")
+        .map(|item| {
+            let (name, count) = item.rsplit_once(' ').expect("a name and a count");
+            (name, count.parse().expect("a count"))
+        })
+        .collect();
+    let last = items.len() - 1;
+    let (lowered, raised) = (items[last - 1], items[last]);
+    items[last - 1].1 -= 1;
+    items[last].1 += 1;
+    let moved: Vec<String> = items
+        .iter()
+        .map(|(name, count)| format!("{name} {count}"))
+        .collect();
+    lines[at] = Text::from(format!("{SITUATIONS}{}", moved.join(", ")));
+    assert_eq!(
+        reasons(&row, &lines),
+        [
+            format!(
+                "the situations line counts {} of {}, {} runs require it",
+                lowered.1 - 1,
+                lowered.0,
+                lowered.1
+            ),
+            format!(
+                "the situations line counts {} of {}, {} runs require it",
+                raised.1 + 1,
+                raised.0,
+                raised.1
+            ),
+        ]
+    );
+}
+
+/// The digest row of `name` on root 1 under `label`: `process 1 ` and `process 2 ` name the two fresh
+/// processes, and the empty label gives the expected row.
+fn digest_row(label: &str, name: &str) -> Text {
+    Text::from(format!(
+        "fleet: {label}scenario-digest {name} root 1: pass; digest {}",
+        "5a".repeat(32)
+    ))
+}
+
+#[test]
+fn a_process_s_dropped_digest_row_of_impaired_reread_is_refused_under_an_unchanged_closing_line() {
+    let (row, sample) = fleet_sample();
+    let digest = |line: &Text| {
+        let line = line.to_string();
+        line.starts_with("fleet: process ") || line.starts_with("fleet: scenario-digest ")
+    };
+    let mut lines: Vec<Text> = sample.into_iter().filter(|line| !digest(line)).collect();
+    let closing = " scenario digests of root 1 reported alike by two fresh processes";
+    let closes = |lines: &[Text]| {
+        let ends = |line: &&Text| line.to_string().ends_with(closing);
+        lines.iter().filter(ends).count()
+    };
+    assert_eq!(closes(&lines), 1);
+    let mut names: Vec<String> = Vec::new();
+    for member in super::text_list(super::at(&row, &["members"])) {
+        let name = super::scenario_name(&member).to_string();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.push("cycles".to_owned());
+    for label in ["", "process 1 ", "process 2 "] {
+        lines.extend(names.iter().map(|name| digest_row(label, name)));
+    }
+    assert_eq!(reasons(&row, &lines), Vec::<String>::new());
+    let dropped = digest_row("process 2 ", "impaired-reread");
+    lines.retain(|line| *line != dropped);
+    assert_eq!(closes(&lines), 1);
+    assert_eq!(
+        reasons(&row, &lines),
+        ["process 2 reports no digest row of impaired-reread root 1"]
+    );
+}
+
 #[test]
 fn an_empty_or_mixed_sample_list_is_no_sample_list() {
     let document = crate::json::parse(
