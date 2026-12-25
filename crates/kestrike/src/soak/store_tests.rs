@@ -3522,11 +3522,13 @@ fn locked_under(root: &Path) -> Result<OwnerLock, i32> {
 }
 
 fn refused_on_another_mount(lock: &OwnerLock, admitted: i32) -> Result<(), i32> {
+    let other = format!(
+        "soak store: {} stands on another mount than the state directory",
+        lock.state_dir().join(STORE_DIR).display()
+    );
     match store_dir(lock) {
         Ok(_) => Err(admitted),
-        Err(refusal) if refusal.ends_with("stands on another mount than the state directory") => {
-            Ok(())
-        }
+        Err(refusal) if refusal == other => Ok(()),
         Err(_) => Err(OTHER_REFUSAL),
     }
 }
@@ -3887,6 +3889,45 @@ fn a_created_store_directory_is_listed_behind_its_mount_link_count_owner_and_mod
         "(what stands at the store's name at the open behind its create; premise: a hook was left unrun; the \
          refusal; the directory steps the call reached, the state directory's open and sync for the directory \
          it made and none ahead of a refusal; the bytes of the record under the store's name)"
+    );
+}
+
+#[test]
+fn a_created_store_directory_removed_or_opened_to_its_group_behind_its_listing_is_refused_ahead_of_the_sync()
+ {
+    const REMOVED: &str = "removed";
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for row in [REMOVED, "opened to its group"] {
+        let state = state("hold-made-listed");
+        let lock = lock(&state);
+        let named = state.join(STORE_DIR);
+        let change = move || match row {
+            REMOVED => fs::remove_dir(&named).unwrap(),
+            _ => fs::set_permissions(&named, fs::Permissions::from_mode(0o750)).unwrap(),
+        };
+        let judged = scripted_run(
+            &[],
+            |_| {},
+            || behind_step(Admission::Listed, change, || store_dir(&lock).map(drop)),
+        );
+        let path = lock.state_dir().join(STORE_DIR);
+        drop(lock);
+        remove(&state);
+        seen.push((row, judged));
+        let path = path.display();
+        let refusal = match row {
+            REMOVED => format!("soak store: the directory this run holds at {path} was removed"),
+            _ => format!(
+                "soak store: {path} is not a private directory of this user; {PRIVATE_STORE}"
+            ),
+        };
+        expected.push((row, (Err(refusal), Vec::new())));
+    }
+    assert_eq!(
+        seen, expected,
+        "(what happens to the directory the call made behind its listing; (the refusal; the directory steps \
+         the call reached, none ahead of a refusal))"
     );
 }
 
