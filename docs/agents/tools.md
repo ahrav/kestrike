@@ -2881,18 +2881,20 @@ in the hold of the directory a nonempty `PEAK_RSS_HOLD` names, waits for it, and
 `ru_maxrss` of the runner's `wait4`: the largest resident set among BINARY and the descendants it waited
 for, so a compiler that a test case starts and waits for reads there. `run` also makes a directory of
 mode 0700 under a fresh name in the temporary directory, `TMPDIR` where it is set and not empty and
-`/tmp` otherwise, taken as an absolute path, and an empty file `own` of mode 0600 in it. It sets both
+`/tmp` otherwise, resolved to its canonical path, so that the path names one directory in the runner and in
+BINARY whatever BINARY's working directory, and an empty file `own` of mode 0600 in it. It sets both
 modes through the made entries, so the caller's umask narrows neither. It gives BINARY the file's path
 in `PEAK_RSS_OWN` and the runner's process ID in `PEAK_RSS_RUNNER`, in place of the values an outer
 runner gave. A BINARY that
 writes its own peak there, as 1 to 19 decimal digits of KiB and a line feed, gets a row of four fields,
-`<basename>\t<exit N | signal N>\t<peak KiB>\t<own peak KiB>`. The test executables of the `kestrike`
+`<basename>\t<exit N>\t<peak KiB>\t<own peak KiB>`. The test executables of the `kestrike`
 crate write it from an exit handler, as the `ru_maxrss` of `getrusage(RUSAGE_SELF)`, which counts no
 child, where the runner is their parent (`crates/kestrike/src/own_peak.rs`); a child that inherits the
 two variables has another parent and writes nothing. The figure is the process's own statement of its
 high-water mark when the handler runs: memory it takes behind the handler shows in the first figure
-alone, and the runner holds no second reading of the process without its children. A BINARY that ends
-without running its exit handlers or that carries no such handler leaves the file empty and gets a row
+alone, and the runner holds no second reading of the process without its children. A BINARY that
+writes nothing there, as one that ends ahead of its exit handlers or that carries no writer does, leaves
+the file empty and gets a row
 of three fields, and a BINARY that a signal ends gets a row of three fields whatever the file holds.
 `run` reads the file through the descriptor it made it with and removes the file and the directory;
 content of another form, or a figure above the wait's, gives a row of three fields behind one line on
@@ -2909,7 +2911,8 @@ expression of the subset `crates/kestrike-tools/src/peak_rss/pattern.rs` compile
 BOUND_MIB, 1 above it or on a record it refuses, 2 for a NAME outside that subset and 120 where it cannot
 write the verdict line. `check` reads rows of three fields alone and refuses a record that holds a row of
 four, so it judges the records of the build steps, whose Cargo leaves no own peak. `own` reads rows of
-either form, refuses a row whose own peak is above its third field, and judges the rows NAME matches:
+either form, refuses a row whose own peak is above its third field or stands beside a signal's end, and
+judges the rows NAME matches:
 it exits 1 where one of them holds no own peak, and names that row; otherwise it holds the greatest own
 peak to BOUND_MIB and the greatest third field, the tree's largest process, to TREE_BOUND_MIB, prints
 both figures with their bounds on one line, and exits 0 where both stand within and 1 where either is
