@@ -488,7 +488,7 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// id: the list alone places a cited test, so an id of both crates is the lister's and the
 /// holder's test of that id is required by no list. The checkout case compares the two lists
 /// sorted, so the names stand here in any order, each once.
-const LISTED_BY_ANOTHER_CRATE: [&str; 49] = [
+const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
     "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
     "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
@@ -705,7 +705,7 @@ fn the_checkout_s_derived_lists_are_the_holder_s_less_the_named_tests_of_other_c
     );
     assert_eq!(
         sorted(&taken),
-        sorted(&LISTED_BY_ANOTHER_CRATE),
+        sorted(LISTED_BY_ANOTHER_CRATE),
         "a workspace record cites a test that a required target of another crate lists, so the \
          test left the holder's list. Check whether the holder's crate also holds a test function \
          of that id and which of the two the record means: the rule gives the id to the crate \
