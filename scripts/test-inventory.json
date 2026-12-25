@@ -3804,7 +3804,8 @@
             "failover::zone_loop::tests::deploy::a_cancel_request_the_owner_s_report_names_received_is_sent_no_second_time",
             "failover::zone_loop::tests::deploy::the_cancel_request_goes_out_under_a_latched_halt_while_no_command_arrives",
             "failover::zone_loop::tests::deploy::a_successor_that_takes_the_record_holds_the_abandoned_slot_and_sends_the_cancel_request_itself",
-            "failover::zone_loop::tests::deploy::a_tenure_that_shows_no_mark_keeps_its_slot_published_until_the_owner_s_restart_moves_the_record"
+            "failover::zone_loop::tests::deploy::a_tenure_that_shows_no_mark_keeps_its_slot_published_until_the_owner_s_restart_moves_the_record",
+            "failover::zone_loop::tests::deploy::a_survey_plans_no_designation_beside_an_abandoned_action_whose_end_the_gate_has_not_read"
           ]
         },
         "inspect_cli": {

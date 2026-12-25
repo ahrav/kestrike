@@ -6701,3 +6701,69 @@ fn a_tenure_that_shows_no_mark_keeps_its_slot_published_until_the_owner_s_restar
     let freed = zone.fixture.zone.deployed().unwrap();
     assert!(matches!(freed.decisions[..], [Decision::Admitted(_)]));
 }
+
+#[test]
+fn a_survey_plans_no_designation_beside_an_abandoned_action_whose_end_the_gate_has_not_read() {
+    for taking in [false, true] {
+        let mut cell = Actuated::new(6, 1);
+        let gate = StandbyGate::qualified();
+        let opened = cell.zone.open_served(&gate, gate_bounds(), deadline(), 100);
+        assert_eq!(opened, Ok(()));
+        let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
+        assert_eq!(rebuilt, Some(Ok(())));
+        let planned = cell.planned(|step| matches!(step, Step::Designate { .. }));
+        let record = cell.shard(1);
+        let named = (planned.plan().steps.iter())
+            .find_map(|step| match *step {
+                Step::Designate { host, .. } => Some(host),
+                _ => None,
+            })
+            .expect("a planned designation");
+        let third = (1..=6)
+            .map(host)
+            .find(|at| *at != named && *at != record.owner && Some(*at) != record.standby)
+            .unwrap();
+        let (from, to) = match taking {
+            true => (third, named),
+            false => (named, record.owner),
+        };
+        let row = crate::failover::rollout::Action {
+            id: ExitOperation::new([8; 16]).unwrap(),
+            host: from,
+            shard: (record.shard, record.generation, record.attempts),
+            volume: record.active,
+            kind: crate::failover::rollout::ActionKind::Transfer { target: to },
+            seen: Some(([1; 16], 1)),
+            admitted_us: cell.now_us,
+            retry: 0,
+        };
+        let restored = (cell.zone).rebuild_deploy(vec![row], Vec::new(), None, cell.now_us);
+        assert_eq!(restored, Some(Ok(())));
+        let designated = |survey: &Survey| {
+            let designates =
+                |step: &Step| matches!(*step, Step::Designate { host, .. } if host == named);
+            survey.plan().steps.iter().any(designates)
+        };
+        let draining = Exit {
+            operation: ExitOperation::new([9; 16]).unwrap(),
+            status: ExitStatus::Draining,
+        };
+        cell.zone.command(Command::Abandon { id: row.id }).unwrap();
+        let unreleased = turn_over(&mut cell, Some((1, draining)));
+        assert!(!designated(&unreleased), "{taking}");
+        let held = cell.zone.gate().unwrap();
+        assert_eq!(
+            (held.unreleased().count(), held.abandoned().count()),
+            (0, 1),
+            "{taking}"
+        );
+        let abandoned = surveyed_with(&mut cell, Some(draining));
+        assert!(
+            !designated(&abandoned),
+            "{taking}: {:?}",
+            abandoned.plan().steps
+        );
+        let alone = surveyed_with(&mut cell, None);
+        assert!(designated(&alone), "{taking}: {:?}", alone.plan().steps);
+    }
+}

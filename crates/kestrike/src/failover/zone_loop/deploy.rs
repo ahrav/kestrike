@@ -824,8 +824,8 @@ pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan:
         .map(|host| &host.entry)
         .filter(|entry| (deploy.gate).slotted(entry.host, entry.placement.color, owned(entry.host)))
         .map(|entry| entry.host);
-    let flying: BTreeSet<_> = (deploy.gate.unreleased().map(|action| action.host))
-        .chain(deploy.gate.abandoned().map(|action| action.host))
+    let standing = || deploy.gate.unreleased().chain(deploy.gate.abandoned());
+    let flying: BTreeSet<_> = (standing().map(|action| action.host))
         .chain(exiting)
         .chain(slotted)
         .chain(deploy.gate.host_moves().map(|held| held.host))
@@ -833,10 +833,8 @@ pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan:
     // The target of an unreleased transfer runs that shard's warm takeover, so the gate refuses it as the standby of
     // another owner in flight. A shard of the transfer's own host takes the designation: the gate admits that pair,
     // and the transfer's request waits for a standby of every shard its host owns.
-    let taking = |host, owner| {
-        (deploy.gate.unreleased())
-            .any(|action| action.host != owner && target(action) == Some(host))
-    };
+    let taking =
+        |host, owner| standing().any(|action| action.host != owner && target(action) == Some(host));
     let paired = |step: &Step| match *step {
         Step::Designate { shard, host, .. } => {
             let owner = records(view, shard).map(|records| records.record.owner);
