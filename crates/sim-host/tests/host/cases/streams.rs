@@ -1,11 +1,14 @@
 //! The `sim-host` cases test each condition on stdout and stderr separately: `/dev/full`, which fails each
-//! write with `ENOSPC`; a pipe whose read end is closed, which fails each write with `EPIPE`; and a
-//! descriptor closed at the start, which the program's runtime opens on the null device.
+//! write with `ENOSPC`; a pipe whose read end is closed, which fails each write with `EPIPE`; a
+//! descriptor closed at the start, which the program's runtime opens on the null device; a descriptor opened
+//! for reading alone; and a regular file whose length is the child's soft file size limit, with SIGXFSZ at
+//! its default action in the child.
 
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -21,6 +24,9 @@ enum Stream {
 const FULL: &str = "/dev/full";
 const PIPE: &str = "a closed pipe";
 const CLOSED: &str = "a closed descriptor";
+const READER: &str = "a descriptor opened for reading alone";
+const LIMIT: &str = "a regular file at the file size limit";
+const LIMIT_BYTES: u64 = 1 << 20;
 
 fn full() -> fs::File {
     fs::OpenOptions::new()
@@ -55,6 +61,56 @@ fn closed_pipe() -> fs::File {
     writer
 }
 
+fn at_limit() -> fs::File {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let name = format!(
+        "sim-host-streams-limit-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let file = fs::OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(&path)
+        .expect("premise: a new file");
+    file.set_len(LIMIT_BYTES)
+        .expect("premise: the file's length");
+    fs::remove_file(&path).expect("premise: the file's name is removed");
+    file
+}
+
+fn cap(command: &mut Command) {
+    let cap = || {
+        let done = |done: bool| match done {
+            true => Ok(()),
+            false => Err(std::io::Error::last_os_error()),
+        };
+        // SAFETY: `SIG_DFL` selects the default signal action. `signal` is a zeroed set that `sigemptyset` and
+        // `sigaddset` fill before `sigprocmask` reads it, and a null old mask is valid. `held` is writable
+        // storage for one `rlimit`, which each `getrlimit` fills before `setrlimit` reads the changed copy.
+        unsafe {
+            let mut signal: libc::sigset_t = std::mem::zeroed();
+            done(libc::sigemptyset(&mut signal) == 0)?;
+            done(libc::sigaddset(&mut signal, libc::SIGXFSZ) == 0)?;
+            done(libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR)?;
+            done(libc::sigprocmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) == 0)?;
+            let mut held: libc::rlimit = std::mem::zeroed();
+            done(libc::getrlimit(libc::RLIMIT_FSIZE, &mut held) == 0)?;
+            held.rlim_cur = LIMIT_BYTES;
+            done(libc::setrlimit(libc::RLIMIT_FSIZE, &held) == 0)?;
+            done(libc::getrlimit(libc::RLIMIT_CORE, &mut held) == 0)?;
+            held.rlim_cur = 0;
+            done(libc::setrlimit(libc::RLIMIT_CORE, &held) == 0)
+        }
+    };
+    // SAFETY: Between fork and exec, `cap` uses stack storage, async-signal-safe signal calls, and `getrlimit`
+    // and `setrlimit`, which glibc documents as AS-Safe.
+    unsafe {
+        command.pre_exec(cap);
+    }
+}
+
 fn refuse(command: &mut Command, stream: Stream, what: &str) {
     let descriptor = match stream {
         Stream::Output => 1,
@@ -63,6 +119,11 @@ fn refuse(command: &mut Command, stream: Stream, what: &str) {
     let sink = match what {
         FULL => full(),
         PIPE => closed_pipe(),
+        READER => fs::File::open("/dev/null").expect("premise: the null device opens for reading"),
+        LIMIT => {
+            cap(command);
+            at_limit()
+        }
         _ => {
             // SAFETY: The hook calls the async-signal-safe `close` between fork and exec.
             unsafe {
@@ -80,8 +141,8 @@ fn refuse(command: &mut Command, stream: Stream, what: &str) {
     };
 }
 
-fn over(make: &dyn Fn() -> Command, stream: Stream) -> [(&'static str, Output); 3] {
-    [FULL, PIPE, CLOSED].map(|what| {
+fn over(make: &dyn Fn() -> Command, stream: Stream) -> [(&'static str, Output); 5] {
+    [FULL, PIPE, CLOSED, READER, LIMIT].map(|what| {
         let mut command = make();
         refuse(&mut command, stream, what);
         (what, command.output().expect("the program runs"))
@@ -308,28 +369,31 @@ pub(super) fn a_report_that_standard_output_refuses_ends_status_and_check_unsucc
 /// published head, and each exits 0 at SIGTERM.
 pub(super) fn a_watch_and_a_publisher_cycle_on_behind_a_line_that_standard_output_refuses() {
     let case = Case::new("refused-cycle-lines");
-    let state = case.dir.join("watch");
-    let mut watch = case.command(&[
-        "watch",
-        "--bucket",
-        "sims",
-        "--state",
-        text(&state),
-        "--interval",
-        "1",
-    ]);
-    let mut watch = Running(Some(
-        watch.stdout(full()).spawn().expect("the watch starts"),
-    ));
-    assert!(
-        cycled(&mut watch, &|| puts(&case, "reports/latest.json") >= 2),
-        "the watch ended, or stored no second report within the wait"
-    );
-    let (output, _) = ended(watch, libc::SIGTERM);
-    assert!(
-        output.status.success(),
-        "the watch cycles on and stops cleanly: {output:?}"
-    );
+    for what in [FULL, LIMIT] {
+        let state = case.dir.join(format!("watch-{}", what == FULL));
+        let mut watch = case.command(&[
+            "watch",
+            "--bucket",
+            "sims",
+            "--state",
+            text(&state),
+            "--interval",
+            "1",
+        ]);
+        refuse(&mut watch, Stream::Output, what);
+        let stored = puts(&case, "reports/latest.json");
+        let mut watch = Running(Some(watch.spawn().expect("the watch starts")));
+        assert!(
+            cycled(&mut watch, &|| puts(&case, "reports/latest.json")
+                >= stored + 2),
+            "the watch ended, or stored no second report within the wait, with standard output on {what}"
+        );
+        let (output, _) = ended(watch, libc::SIGTERM);
+        assert!(
+            output.status.success(),
+            "the watch cycles on and stops cleanly with standard output on {what}: {output:?}"
+        );
+    }
     let head = "a".repeat(40);
     fs::write(case.dir.join("git.head"), &head).expect("the head");
     fs::create_dir_all(case.dir.join("checkout")).expect("the checkout");

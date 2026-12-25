@@ -1,18 +1,24 @@
 //! `campaign-monitor` cases test each condition on stdout and stderr separately: `/dev/full`, which fails
-//! each write with `ENOSPC`; a pipe whose read end is closed, which fails each write with `EPIPE`; and a
-//! descriptor closed at the start, which the program's runtime opens on the null device.
+//! each write with `ENOSPC`; a pipe whose read end is closed, which fails each write with `EPIPE`; a
+//! descriptor closed at the start, which the program's runtime opens on the null device; a descriptor opened
+//! for reading alone; and a regular file whose length is the child's soft file size limit, with SIGXFSZ at
+//! its default action in the child.
 
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_campaign-monitor");
 const FULL: &str = "/dev/full";
 const PIPE: &str = "a closed pipe";
 const CLOSED: &str = "a closed descriptor";
+const READER: &str = "a descriptor opened for reading alone";
+const LIMIT: &str = "a regular file at the file size limit";
+const LIMIT_BYTES: u64 = 1 << 20;
 const LINE: &str = "campaign-monitor: standard output: ";
 
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +60,56 @@ fn closed_pipe() -> fs::File {
     writer
 }
 
+fn at_limit() -> fs::File {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let name = format!(
+        "campaign-monitor-streams-limit-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let file = fs::OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(&path)
+        .expect("premise: a new file");
+    file.set_len(LIMIT_BYTES)
+        .expect("premise: the file's length");
+    fs::remove_file(&path).expect("premise: the file's name is removed");
+    file
+}
+
+fn cap(command: &mut Command) {
+    let cap = || {
+        let done = |done: bool| match done {
+            true => Ok(()),
+            false => Err(std::io::Error::last_os_error()),
+        };
+        // SAFETY: `SIG_DFL` selects the default signal action. `signal` is a zeroed set that `sigemptyset` and
+        // `sigaddset` fill before `sigprocmask` reads it, and a null old mask is valid. `held` is writable
+        // storage for one `rlimit`, which each `getrlimit` fills before `setrlimit` reads the changed copy.
+        unsafe {
+            let mut signal: libc::sigset_t = std::mem::zeroed();
+            done(libc::sigemptyset(&mut signal) == 0)?;
+            done(libc::sigaddset(&mut signal, libc::SIGXFSZ) == 0)?;
+            done(libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR)?;
+            done(libc::sigprocmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) == 0)?;
+            let mut held: libc::rlimit = std::mem::zeroed();
+            done(libc::getrlimit(libc::RLIMIT_FSIZE, &mut held) == 0)?;
+            held.rlim_cur = LIMIT_BYTES;
+            done(libc::setrlimit(libc::RLIMIT_FSIZE, &held) == 0)?;
+            done(libc::getrlimit(libc::RLIMIT_CORE, &mut held) == 0)?;
+            held.rlim_cur = 0;
+            done(libc::setrlimit(libc::RLIMIT_CORE, &held) == 0)
+        }
+    };
+    // SAFETY: Between fork and exec, `cap` uses stack storage, async-signal-safe signal calls, and `getrlimit`
+    // and `setrlimit`, which glibc documents as AS-Safe.
+    unsafe {
+        command.pre_exec(cap);
+    }
+}
+
 fn refuse(command: &mut Command, stream: Stream, what: &str) {
     let descriptor = match stream {
         Stream::Output => 1,
@@ -62,6 +118,11 @@ fn refuse(command: &mut Command, stream: Stream, what: &str) {
     let sink = match what {
         FULL => full(),
         PIPE => closed_pipe(),
+        READER => fs::File::open("/dev/null").expect("premise: the null device opens for reading"),
+        LIMIT => {
+            cap(command);
+            at_limit()
+        }
         _ => {
             // SAFETY: The hook calls the async-signal-safe `close` between fork and exec.
             unsafe {
@@ -85,8 +146,8 @@ fn monitor(args: &[&str]) -> Command {
     command
 }
 
-fn over(args: &[&str], stream: Stream) -> [(&'static str, Output); 3] {
-    [FULL, PIPE, CLOSED].map(|what| {
+fn over(args: &[&str], stream: Stream) -> [(&'static str, Output); 5] {
+    [FULL, PIPE, CLOSED, READER, LIMIT].map(|what| {
         let mut command = monitor(args);
         refuse(&mut command, stream, what);
         (what, command.output().expect("the program runs"))

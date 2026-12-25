@@ -47,8 +47,8 @@ once. Exit codes: 0 no signal above info, 1 a warning, 2 a critical
 signal, 3 the snapshot failed, 4 the history file is unusable (check
 prints its full report first when only recording the sample failed),
 5 watch stopped because its terminal or its snapshot poller failed,
-6 standard output refused the help text, or the report of a check whose
-signals alone give 0, 64 a usage error.
+6 standard output refused the help text, or the report of a check that
+would otherwise exit 0, 64 a usage error.
 ";
 
 pub const EXIT_WARNING: u8 = 1;

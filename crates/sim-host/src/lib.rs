@@ -10,6 +10,17 @@ macro_rules! eprintln {
     }};
 }
 
+/// `standard_output` returns a duplicate of descriptor 1. The duplicate shares descriptor 1's access mode.
+///
+/// # Errors
+///
+/// `standard_output` returns the OS error if duplicating descriptor 1 fails.
+pub fn standard_output() -> std::io::Result<std::fs::File> {
+    use std::os::fd::AsFd as _;
+    let duplicate = std::io::stdout().as_fd().try_clone_to_owned()?;
+    Ok(std::fs::File::from(duplicate))
+}
+
 pub mod assignment;
 pub mod build;
 pub mod capture;

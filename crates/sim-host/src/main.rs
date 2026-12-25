@@ -17,12 +17,13 @@ fn complain(text: std::fmt::Arguments<'_>) {
 }
 
 fn printed(text: std::fmt::Arguments<'_>) -> std::io::Result<()> {
-    let mut out = std::io::stdout().lock();
-    out.write_fmt(text)?;
+    let mut out = sim_host::standard_output()?;
+    out.write_all(text.to_string().as_bytes())?;
     out.flush()
 }
 
 fn main() -> ExitCode {
+    let _ = sim_host::signal::catch_file_size();
     let args: Result<Vec<String>, _> = std::env::args_os()
         .skip(1)
         .map(std::ffi::OsString::into_string)
