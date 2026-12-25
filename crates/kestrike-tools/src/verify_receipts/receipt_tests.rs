@@ -652,26 +652,35 @@ fn names(value: &Value, path: &[&str]) -> Vec<String> {
     }
 }
 
-#[test]
-fn a_judgment_that_reads_the_run_opens_each_judged_file_once() {
-    const HEADER: &str = "     Running unittests src/lib.rs (/tmp/loom-target/release/deps/kestrike-9b91aa9cade47514)";
-    let top = checkout();
+const LOOM_HEADER: &str =
+    "     Running unittests src/lib.rs (/tmp/loom-target/release/deps/kestrike-9b91aa9cade47514)";
+
+/// `LoomRun` holds libtest output synthesized from the committed `credit_model` inventory.
+struct LoomRun {
+    list: String,
+    ignored: String,
+    run: String,
+    passed: Vec<String>,
+}
+
+fn loom_run(top: &Path) -> LoomRun {
     let [inventory, registry, catalog] = COMMITTED.map(|name| top.join(name));
     let declared = selector::load_inventory(&inventory, &registry, &catalog).unwrap();
     let tests = names(&declared, &["loom", "credit_model", "tests"]);
     let ignored = names(&declared, &["loom", "credit_model", "ignored"]);
     let listing = |names: &[String]| {
-        let mut text = format!("{HEADER}\n");
+        let mut text = format!("{LOOM_HEADER}\n");
         text.extend(names.iter().map(|name| format!("{name}: test\n")));
         let plural = if names.len() == 1 { "" } else { "s" };
         text + &format!("\n{} test{plural}, 0 benchmarks\n", names.len())
     };
-    let mut ran: Vec<&String> = tests
+    let mut passed: Vec<String> = tests
         .iter()
         .filter(|name| !ignored.contains(name))
+        .cloned()
         .collect();
-    let mut run = format!("{HEADER}\n\nrunning {} tests\n", tests.len());
-    run.extend(ran.iter().map(|name| format!("test {name} ... ok\n")));
+    let mut run = format!("{LOOM_HEADER}\n\nrunning {} tests\n", tests.len());
+    run.extend(passed.iter().map(|name| format!("test {name} ... ok\n")));
     run.extend(
         ignored
             .iter()
@@ -679,18 +688,32 @@ fn a_judgment_that_reads_the_run_opens_each_judged_file_once() {
     );
     run += &format!(
         "\ntest result: ok. {} passed; 0 failed; {} ignored; 0 measured; 0 filtered out; finished in 0.79s\n",
-        ran.len(),
+        passed.len(),
         ignored.len()
     );
+    passed.sort();
+    assert!(!passed.is_empty());
+    LoomRun {
+        list: listing(&tests),
+        ignored: listing(&ignored),
+        run,
+        passed,
+    }
+}
+
+#[test]
+fn a_judgment_that_reads_the_run_opens_each_judged_file_once() {
+    let top = checkout();
+    let loom = loom_run(&top);
     let planted = Planted::new(&[
         ("report.json", CREDITED),
-        ("run.txt", &run),
-        ("list.txt", &listing(&tests)),
-        ("ignored.txt", &listing(&ignored)),
+        ("run.txt", &loom.run),
+        ("list.txt", &loom.list),
+        ("ignored.txt", &loom.ignored),
         ("exit.txt", "0\n"),
     ]);
     let evidence = planted.evidence();
-    let committed = read_json(&inventory).unwrap();
+    let committed = read_json(&top.join(COMMITTED[0])).unwrap();
     let mut opens = Opens::own(&evidence);
     let receipt = built(&top, &committed, "loom", Some("credit_model"), &evidence).unwrap();
     let opens = opens.counted();
@@ -698,45 +721,41 @@ fn a_judgment_that_reads_the_run_opens_each_judged_file_once() {
     assert_eq!(line(&receipt, &["selection", "unbound"]), "[]");
     assert_eq!(line(&receipt, &["selection", "reason"]), "null");
     assert_eq!(line(&receipt, &["selection", "credited"]), "true");
-    ran.sort();
-    assert!(!ran.is_empty());
-    assert_eq!(
-        names(&receipt, &["executed"]).iter().collect::<Vec<_>>(),
-        ran
-    );
+    assert_eq!(names(&receipt, &["executed"]), loom.passed);
+}
+
+fn fuzz_lane_with_loom_run(top: &Path) -> FuzzLane {
+    let loom = loom_run(top);
+    let lane = FuzzLane::honest();
+    let frame = fs::read_to_string(lane.0.0.join("run.txt")).unwrap();
+    lane.write("run.txt", &format!("{frame}{}", loom.run));
+    lane.write("list.txt", &loom.list);
+    lane.write("ignored.txt", &loom.ignored);
+    lane.write("exit.txt", "0\n");
+    lane
 }
 
 #[test]
 fn a_fuzz_lane_under_a_selection_job_s_name_is_judged_over_its_run() {
-    // The inventory declares `workspace` with rows and no target, so the lane is a fuzz lane
-    // whose job also names a selection cfg. Its completion comes from the fuzz record and logs,
-    // and its selection from the listings and the run.
     let top = checkout();
-    let declared = format!(r#"{{"qualified": {{"workspace": {{"rows": {FUZZ_ROWS}}}}}}}"#);
+    let declared = format!(r#"{{"qualified": {{"loom": {{"rows": {FUZZ_ROWS}}}}}}}"#);
     let inventory = json::parse(&declared).unwrap();
-    let lane = FuzzLane::honest();
-    lane.write("list.txt", "a::one: test\na::two: test\n");
-    lane.write("ignored.txt", "");
-    lane.write("exit.txt", "0\n");
+    let lane = fuzz_lane_with_loom_run(&top);
     let evidence = &lane.0.0;
-    let receipt = built(&top, &inventory, "workspace", None, evidence).unwrap();
+    let receipt = built(&top, &inventory, "loom", Some("credit_model"), evidence).unwrap();
     assert_eq!(line(&receipt, &["completion"]), r#""completed""#);
     assert_eq!(line(&receipt, &["tool", "name"]), r#""cargo fuzz""#);
     assert_eq!(line(&receipt, &["executions"]), "500");
     assert_eq!(line(&receipt, &["selection", "unbound"]), "[]");
-    assert_eq!(line(&receipt, &["selection", "cfg"]), r#""ordinary""#);
-    assert_eq!(line(&receipt, &["selection", "credited"]), "false");
-    let reason = line(&receipt, &["selection", "reason"]);
-    assert!(
-        reason.ends_with(r#" before any Running header""#),
-        "{reason}"
-    );
+    assert_eq!(line(&receipt, &["selection", "cfg"]), r#""loom""#);
+    assert_eq!(line(&receipt, &["selection", "reason"]), "null");
+    assert_eq!(line(&receipt, &["selection", "credited"]), "true");
     assert_eq!(line(&receipt, &["executed"]), "[]");
     for name in JUDGED {
         let held = python::hexdigest(&fs::read(evidence.join(name)).unwrap());
         assert_eq!(line(&receipt, &["inputs", name]), format!("{held:?}"));
     }
-    // The same lane under a name with no selection cfg runs no selection judgment.
+    // The job name determines whether the selection judge evaluates the fuzz lane.
     let declared = format!(r#"{{"qualified": {{"fuzz": {{"rows": {FUZZ_ROWS}}}}}}}"#);
     let inventory = json::parse(&declared).unwrap();
     let receipt = built(&top, &inventory, "fuzz", None, evidence).unwrap();
@@ -761,20 +780,23 @@ const FUZZ_LOGS: [&str; 8] = [
 #[test]
 fn a_completed_fuzz_lane_opens_each_raw_log_once_for_its_completion_its_selection_and_its_digest() {
     let top = checkout();
-    let lane = FuzzLane::honest();
-    lane.write("list.txt", "a::one: test\na::two: test\n");
-    lane.write("ignored.txt", "");
-    lane.write("exit.txt", "0\n");
+    let lane = fuzz_lane_with_loom_run(&top);
     let evidence = &lane.0.0;
-    // The `workspace` selection cfg makes selection and fuzz completion share `run.txt`.
-    for (job, judged) in [("fuzz", &["exit.txt"][..]), ("workspace", &JUDGED[..])] {
+    // The `loom` selection cfg makes selection and fuzz completion share `run.txt`.
+    let lanes = [
+        ("fuzz", None, &["exit.txt"][..], "false"),
+        ("loom", Some("credit_model"), &JUDGED[..], "true"),
+    ];
+    for (job, module, judged, credited) in lanes {
         let declared = format!(r#"{{"qualified": {{"{job}": {{"rows": {FUZZ_ROWS}}}}}}}"#);
         let inventory = json::parse(&declared).unwrap();
         let mut opens = Opens::own(evidence);
-        let receipt = built(&top, &inventory, job, None, evidence).unwrap();
+        let receipt = built(&top, &inventory, job, module, evidence).unwrap();
         let opens = opens.counted();
         assert_eq!(line(&receipt, &["completion"]), r#""completed""#, "{job}");
         assert_eq!(line(&receipt, &["executions"]), "500", "{job}");
+        let selected = line(&receipt, &["selection", "credited"]);
+        assert_eq!(selected, credited, "{job}");
         once(&receipt, evidence, &opens, &FUZZ_LOGS);
         once(&receipt, evidence, &opens, judged);
     }
