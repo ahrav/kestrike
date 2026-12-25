@@ -488,7 +488,7 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// id: the list alone places a cited test, so an id of both crates is the lister's and the
 /// holder's test of that id is required by no list. The checkout case compares the two lists
 /// sorted, so the names stand here in any order, each once.
-const LISTED_BY_ANOTHER_CRATE: [&str; 17] = [
+const LISTED_BY_ANOTHER_CRATE: [&str; 27] = [
     "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
     "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
     "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
@@ -506,6 +506,16 @@ const LISTED_BY_ANOTHER_CRATE: [&str; 17] = [
     "verify_receipts_replay::admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_while_the_upload_lists_no_shards_directory",
     "verify_receipts_replay::declaration::an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_crash",
     "verify_receipts_replay::declaration::the_admission_passes_the_declaration_it_read_where_a_refused_one_replaces_it_behind_its_lookup",
+    "pins::every_struct_of_the_header_has_one_layout_in_rust_c_cpp_and_the_committed_rows",
+    "pins::the_committed_rows_hold_every_struct_and_member_of_the_header_s_text",
+    "pins::the_shipped_library_defines_the_committed_names_and_no_other",
+    "pins::the_shipped_library_holds_the_flag_and_stays_mapped_behind_a_close",
+    "pins::control_the_layout_comparison_fails_on_a_changed_width_and_on_exchanged_offsets",
+    "pins::control_the_probe_under_a_packing_of_one_byte_does_not_compile",
+    "pins::control_each_closed_form_refuses_what_stands_outside_it",
+    "pins::control_the_set_comparison_fails_on_an_added_name_a_stray_name_and_a_lost_export",
+    "pins::control_the_flag_s_read_is_red_on_an_object_linked_without_it",
+    "pins::control_a_member_retyped_at_an_equal_width_reads_red",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`
