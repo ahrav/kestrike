@@ -1005,8 +1005,9 @@ fn a_kept_baseline_stands_over_a_restored_row_of_its_shard() {
         [host(3)]
     );
     let mut gate = Gate::new(bounds());
-    gate.rebuild([logged], [], Handover::owning(kept.clone()), world.now_us)
-        .unwrap();
+    let taken = gate.rebuild([], [], Handover::owning(kept.clone()), world.now_us);
+    let restored = gate.rebuild([logged], [], None, world.now_us);
+    assert_eq!((taken, restored), (Ok(()), Ok(())));
     assert_eq!(gate.kept().collect::<Vec<_>>(), kept);
     take_over(&mut world, 1, 1);
     world.omitted.clear();

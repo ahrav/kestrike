@@ -1254,34 +1254,95 @@ fn a_gate_that_took_the_record_of_another_zone_installs_no_wave_of_its_own() {
     );
 }
 
+fn two_ticks(record: Handover, log: &[Action], row: &Action, now_us: u64) -> (Gate, Gate) {
+    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap();
+    let mut gate = Gate::new(wide);
+    let untouched = format!("{gate:?}");
+    let refused = gate.rebuild(log.to_vec(), [], record.clone(), now_us);
+    assert_eq!(refused, Err(RebuildError::Conflict(row.id)));
+    assert_eq!(format!("{gate:?}"), untouched, "a refused rebuild");
+    let (mut by_record, mut by_log) = (Gate::new(wide), Gate::new(wide));
+    assert_eq!(by_record.rebuild([], [], record, now_us), Ok(()));
+    assert_eq!(by_log.rebuild(log.to_vec(), [], None, now_us), Ok(()));
+    (by_record, by_log)
+}
+
+/// `record` is the handover at the canary's admission. `log` is the action log one tick later, after the canary
+/// verified: it holds the wave's next restart, or a handoff of the canary's shard at its later tenure.
 #[test]
-fn a_successor_grades_a_row_of_its_record_that_a_later_log_leaves_out() {
+fn a_log_one_tick_ahead_of_its_record_refuses_the_rebuild_and_each_alone_is_taken() {
+    for handed_off in [false, true] {
+        let mut world = World::new();
+        if handed_off {
+            world.records.remove(&shard(5));
+        }
+        let mut earlier = gate_with(2, 2);
+        let canary = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+        let record = earlier.handover();
+        world.later(20);
+        world.complete(&canary);
+        let commands = match handed_off {
+            true => vec![handoff(&world, 1, 9)],
+            false => Vec::new(),
+        };
+        let next = tick(&mut earlier, &mut world, commands).admitted;
+        let expected = if handed_off { 1 } else { 5 };
+        assert_eq!(next[0].shard.0, shard(expected), "the canary verified");
+        let log = earlier.logged();
+        let (mut by_record, by_log) = two_ticks(record, &log, &next[0], world.now_us);
+        let held =
+            |gate: &Gate| -> Vec<ExitOperation> { gate.unreleased().map(|row| row.id).collect() };
+        assert_eq!(
+            (
+                held(&by_record),
+                held(&by_log)[0],
+                by_log.installed().is_some()
+            ),
+            (vec![canary.id], next[0].id, false),
+            "handed off {handed_off}: the record holds its row, and the log its own with no wave"
+        );
+        world.later(20);
+        let renewal = renewal(A, release(1, NEW), 1);
+        let renewed = tick(&mut by_record, &mut world, vec![renewal]);
+        assert_eq!(
+            (renewed.decisions, by_record.handover().abandoned()),
+            (vec![Decision::Accepted], Vec::new()),
+            "handed off {handed_off}: the canary's evidence stands in the reports"
+        );
+        assert!(!held(&by_record).contains(&canary.id));
+        if !handed_off {
+            let named: Vec<ExitOperation> = renewed.admitted.iter().map(|row| row.id).collect();
+            assert_eq!(
+                named,
+                [next[0].id],
+                "the wave names host 1's next restart under the identity the log held"
+            );
+        }
+    }
+}
+
+/// `log` is the action log at a handoff's admission, and the record is the handover after the handoff verified.
+/// The earlier `log` retains the handoff row; the later handover contains no unreleased rows.
+#[test]
+fn a_log_one_tick_behind_its_record_refuses_the_rebuild_and_each_alone_is_taken() {
     let mut world = World::new();
     let mut earlier = gate();
-    let canary = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
-    let record = earlier.handover();
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut earlier, &mut world, vec![command]).admitted[0];
+    let log = earlier.logged();
     world.later(20);
-    world.complete(&canary);
-    let next = tick(&mut earlier, &mut world, Vec::new());
-    assert_eq!(
-        admitted_pairs(&next),
-        [(1, 5)],
-        "the canary verified, and the wave went on"
-    );
-    let mut gate = Gate::new(bounds());
-    let log = earlier.unreleased().copied();
-    let rebuilt = gate.rebuild(log, [], record, world.now_us);
-    assert_eq!(rebuilt, Ok(()));
+    world.complete(&action);
+    tick(&mut earlier, &mut world, Vec::new());
+    assert_eq!(earlier.unreleased().count(), 0, "the handoff verified");
+    let (by_record, mut by_log) = two_ticks(earlier.handover(), &log, &action, world.now_us);
+    assert_eq!(by_record.unreleased().count(), 0);
+    assert_eq!(by_log.unreleased().count(), 1);
     world.later(20);
-    let renewed = tick(&mut gate, &mut world, vec![renewal(A, release(1, NEW), 1)]);
+    tick(&mut by_log, &mut world, Vec::new());
     assert_eq!(
-        (renewed.decisions, gate.handover().abandoned()),
-        (vec![Decision::Accepted], Vec::new()),
-        "the record is one tick behind the log, and the canary's evidence stands in the reports"
-    );
-    assert_eq!(
-        gate.deliverable(next.admitted[0].id, &world.observation()),
-        Ok(())
+        (by_log.unreleased().count(), by_log.halt()),
+        (0, None),
+        "the log alone restores the handoff, and the reports verify it again"
     );
 }
 
@@ -1329,8 +1390,20 @@ fn a_record_in_flight_is_taken_only_under_bounds_it_fits() {
     let held = fitting.unreleased().map(|action| action.id);
     assert_eq!((taken, held.collect()), (Ok(()), vec![restart.id]));
     let idle = gate_with(2, 2);
+    let record = idle.handover();
+    let mut flying = idle.clone();
+    world.records.remove(&shard(5));
+    let commands = vec![handoff(&world, 1, 7), handoff(&world, 2, 8)];
+    let flight = tick(&mut flying, &mut world, commands).admitted;
+    assert_eq!(flight.len(), 2, "two handoffs of disjoint hosts");
     let mut tighter = Gate::new(bounds());
-    let settled = tighter.rebuild([], [], idle.handover(), world.now_us);
+    let ahead = tighter.rebuild(flight.clone(), [], record.clone(), world.now_us);
+    assert_eq!(
+        ahead,
+        Err(RebuildError::Conflict(flight[0].id)),
+        "the log brings no flight of its own, so the record is the whole state that the bounds are held to"
+    );
+    let settled = tighter.rebuild([], [], record, world.now_us);
     assert_eq!(
         settled,
         Ok(()),

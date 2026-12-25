@@ -65,9 +65,8 @@
 //!   predecessor's record (HANDED): each kept baseline with its mark
 //!   ([`Kept::marked`]), and the owner of each shard the last tick listed, unmarked. So the tick of the successor
 //!   that first omits a shard marks the owner its predecessor read, and the tick that lists the shard again
-//!   compares against it. At that rebuild a handed owner takes precedence over the tenure of a logged row that
-//!   the rebuild adds for the same shard. The rebuild marks the shard of each added row. A handed
-//!   row also replaces the owner that this gate's own ticks read ahead of that rebuild and leaves a mark those
+//!   compares the listed owner with the marked one. A handed owner replaces the owner that this gate's own
+//!   ticks read ahead of that rebuild and leaves a mark those
 //!   ticks set, so a gate that ticked ahead of its first rebuild compares the handed owner at the listing behind
 //!   its own omission. A gate that
 //!   has rebuilt keeps its own record through each later rebuild. The gate holds the baselines of at most
@@ -107,6 +106,8 @@
 //!   the canary's reason for a canary short of full evidence. A successor gate takes the wave and its members
 //!   with its predecessor's record (HANDED).
 //! - HANDED: A successor takes its predecessor's record at its first successful rebuild ([`Gate::succeed`]).
+//!   During that rebuild, each log row must repeat a row of the record. The gate returns
+//!   [`RebuildError::Conflict`] for the first log row that fails this check.
 //! - WAIT: a refused rebuild returns the gate to its rebuild wait. A seeded gate is one whose first rebuild
 //!   succeeded. Admission and delivery require a successful rebuild. During the rebuild wait, the gate refuses
 //!   each install with [`Reason::Rebuilding`].
@@ -1140,7 +1141,8 @@ pub enum RebuildError {
     /// [`ATTEMPTS_MAX`] attempts.
     Malformed(ExitOperation),
     /// Two rows carry one identity and differ, or the rebuild adds the first retry of a verified or abandoned
-    /// parent ([`replaces`]).
+    /// parent ([`replaces`]). A rebuild that takes a record also returns `Conflict` for the first log row that
+    /// repeats no row of the record.
     Conflict(ExitOperation),
     /// Two rows of one release name different target digests.
     Release(u64),
@@ -1156,6 +1158,9 @@ pub enum RebuildError {
     /// The controller's moves name the host under two identities, or under another identity than the move of the
     /// host that stands in the gate.
     Move(Host),
+    /// `Gate::rebuild` returns `Unfit` when the record holds a halt, an unreleased action or an installed color
+    /// short of done, and the rebuilt gate's bounds lower a cap or lengthen the spacing ([`Gate::fits`]). The
+    /// reason names the bound. During handover, the record supplies every action in the log.
     Unfit(Reason),
 }
 
@@ -1508,9 +1513,10 @@ impl Gate {
             return Err(RebuildError::Unfit(reason));
         }
         let taken = earlier.map(|earlier| self.succeed(*earlier, now_us));
-        let staged = (taken.as_ref().unwrap_or(&*self)).stage(log, moves, now_us);
+        let handed = taken.is_some();
+        let staged = (taken.as_ref().unwrap_or(&*self)).stage(log, moves, now_us, handed);
         let staged = staged.and_then(|staged| match &taken {
-            Some(next) if self.outgrows(next, &staged.2) => Err(RebuildError::Length),
+            Some(next) if self.outgrows(next) => Err(RebuildError::Length),
             _ => Ok(staged),
         });
         match staged {
@@ -1618,13 +1624,9 @@ impl Gate {
             && self.wave.as_ref().is_none_or(done)
     }
 
-    fn outgrows(&self, next: &Gate, kept: &BTreeMap<Shard, (Host, ShardGeneration, u32)>) -> bool {
-        let held = |shard: &&Shard| next.owners.contains_key(shard);
-        let added = kept.keys().filter(|shard| !held(shard)).count();
-        let own = (self.owners.keys())
-            .filter(|shard| !held(shard) && !kept.contains_key(shard))
-            .count();
-        next.owners.len().saturating_add(added).saturating_add(own) > MAX_KEPT
+    fn outgrows(&self, next: &Gate) -> bool {
+        let own = (self.owners.keys()).filter(|shard| !next.owners.contains_key(shard));
+        next.owners.len().saturating_add(own.count()) > MAX_KEPT
     }
 
     fn keep(&mut self, own: Gate) {
@@ -1640,8 +1642,9 @@ impl Gate {
         log: impl IntoIterator<Item = Action>,
         moves: impl IntoIterator<Item = (Host, MoveId)>,
         now_us: u64,
+        handed: bool,
     ) -> Result<Staged, RebuildError> {
-        let rows = self.staged(log, now_us)?;
+        let rows = self.staged(log, now_us, handed)?;
         let moves = self.staged_moves(moves)?;
         let kept = self.staged_kept(&rows.1)?;
         Ok((rows, moves, kept))
@@ -1698,6 +1701,7 @@ impl Gate {
         &self,
         log: impl IntoIterator<Item = Action>,
         now_us: u64,
+        handed: bool,
     ) -> Result<Restored, RebuildError> {
         let mut actions = self.actions.clone();
         // The first rebuild behind a reopen reads its log ahead of the checks below, up to one row past four times
@@ -1750,10 +1754,12 @@ impl Gate {
             }
             let logged_us = action.admitted_us;
             action.admitted_us = now_us;
-            match index.get(&action.id.bytes()) {
-                Some(&at) if repeats(&actions[at], &action, logged_us) => continue,
-                Some(_) => return Err(RebuildError::Conflict(action.id)),
-                None => {}
+            let held = index.get(&action.id.bytes());
+            if held.is_some_and(|&at| repeats(&actions[at], &action, logged_us)) {
+                continue;
+            }
+            if held.is_some() || handed {
+                return Err(RebuildError::Conflict(action.id));
             }
             self.one_digest(&actions, &action)?;
             index.insert(action.id.bytes(), actions.len());
