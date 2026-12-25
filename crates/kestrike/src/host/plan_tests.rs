@@ -793,6 +793,9 @@ struct Round<'r, 'm> {
     storage: &'r Storage<TestPlatform>,
     control: &'r SimControl,
     stop: &'r AtomicBool,
+    /// The entries the bring-up's warm load installed at its commit, read ahead of the tenure's first poll; none
+    /// for a cold start.
+    installed: u64,
 }
 
 /// The rounds a tenure of the cases may run: two time ceilings of the plan's capture policy and the rounds of
@@ -987,6 +990,7 @@ fn tenure(
         )
     });
     let live = turn.get();
+    let installed = owner.recovery_report().warm.installed;
     for client in &mut clients {
         client.session(live * ROUND_US);
     }
@@ -1036,6 +1040,7 @@ fn tenure(
                     storage: &storage,
                     control: &control,
                     stop: &stop,
+                    installed,
                 });
                 for net in &nets {
                     net.borrow_mut().advance(turn.get());
@@ -1517,10 +1522,10 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
 /// publishes ten objects behind its first checkpoint, two more than the second plan's keys, and the power is cut
 /// with the suffix log idle and its head durable. The restart from the eight-key plan carries a warm source into
 /// its bring-up, and its load installs the ten entries: its index admits an entry for each of the storage's 24
-/// slots. Its free-slot floor, the 16 slots its keys do not take and two more, then has maintenance evict down
-/// to six, and 2,000 rounds behind the start six of the ten keys are served with their bytes and four miss. An
-/// index of a visible entry a key admits eight entries and refuses that load for its limit, so the bring-up
-/// ends short of live.
+/// slots. Its free-slot floor, the 16 slots its keys do not take and two more, then has maintenance evict four
+/// and expire none, and 2,000 rounds behind the start six of the ten keys are served with their bytes and four
+/// miss, whichever four the eviction found. An index of a visible entry a key admits eight entries and refuses
+/// that load for its limit, so the bring-up ends short of live.
 #[test]
 fn a_plan_of_fewer_keys_starts_warm_over_the_volume_of_a_plan_of_the_equal_layout() {
     const OBJECTS: u8 = 10;
@@ -1578,12 +1583,16 @@ fn a_plan_of_fewer_keys_starts_warm_over_the_volume_of_a_plan_of_the_equal_layou
     let cut = cut.expect("the power was cut behind the ten PUTs");
 
     let (mut rounds, mut fetch, mut fetched) = (0_u32, None, Vec::new());
+    let (mut installed, mut removed) = (None, None);
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
+        installed = Some(round.installed);
         if rounds <= 2_000 {
             return;
         }
         if fetched.len() == usize::from(OBJECTS) {
+            let totals = round.storage.maintain_totals();
+            removed = Some((totals.evicted, totals.expired));
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
@@ -1593,6 +1602,9 @@ fn a_plan_of_fewer_keys_starts_warm_over_the_volume_of_a_plan_of_the_equal_layou
     let restart = (Role::Restart, &cut);
     let (exit, warm) = tenure(&small, starting.volume_bytes, restart, (1, true), script);
     assert_eq!((exit, warm), (Exit::Stopped, true));
+    // The load installed all ten, ahead of any eviction: six hits alone would fit a load of six to ten.
+    assert_eq!(installed, Some(10));
+    assert_eq!(removed, Some((4, 0)));
     let served = |kept: &(Fetched, Vec<u8>)| *kept == (Fetched::Complete, object.clone());
     let kept = fetched.iter().filter(|fetched| served(fetched)).count();
     let missed = fetched
