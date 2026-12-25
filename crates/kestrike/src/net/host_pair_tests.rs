@@ -648,8 +648,9 @@ fn serve_the_volume<'e>(
         }
         returns = returned;
     }
-    // A SIGTERM closes the owner at once, against whatever work is in flight. The loop's end returns the
-    // inherited SIGTERM action, so a signal during the drain or the teardown takes its ordinary course.
+    // A SIGTERM closes the owner at once, against whatever work is in flight. The loop's end puts back the
+    // action the serving guard found, which is ignore under the case's `IgnoredTerm`, so a signal during the
+    // drain or the teardown ends nothing.
     let signalled = serving.signalled();
     drop(serving);
     // A single client's silence after its first round leaves the owner frameless; two clients keep frames arriving.

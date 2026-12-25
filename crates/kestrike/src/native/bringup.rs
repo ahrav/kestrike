@@ -651,17 +651,17 @@ pub(crate) trait Stages<P: Platform> {
         reason = "a refused release hands the arena back by value, as the arena's own release does"
     )]
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>>;
-    /// Claims the network function `mappings` record for a hosted start, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The bring-up calls this nowhere, so a start that is no hosted start claims nothing.
+    /// Claims the network function `mappings` record for a start whose caller claims it, as a hosted start does, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The bring-up calls this nowhere, so a start whose caller made no claim claims nothing.
     ///
     /// # Errors
     ///
     /// The refusal of the dataplane's `claim`: a stale inventory, one that records no network interface, a function that does not stand on `vfio-pci` or shows another device than an ENA, or a `config` that refuses its open.
     fn claim(&mut self, mappings: &Mappings) -> Result<(), DataplaneError>;
-    /// Reads the port at the claimed address for a hosted start's claim, and keeps what the reading shows of the start's control of the function, as [`Custody::record`] judges it. The bring-up calls this where the environment's stage completed and again ahead of the port's attach; stages that claimed nothing read no port.
+    /// Reads the port at the claimed address for the claim of the start's caller, and keeps what the reading shows of the start's control of the function, as [`Custody::record`] judges it. The bring-up calls this where the environment's stage completed and again ahead of the port's attach; stages that claimed nothing read no port.
     fn shown(&mut self, env: &Environment);
-    /// Keeps what `reading`, the attach's own reading of its port, shows of a hosted start's control of the function, as the two readings of [`shown`](Self::shown) are kept. The bring-up calls this behind the port's attach, whatever the attach answered.
+    /// Keeps what `reading`, the attach's own reading of its port, shows of the start's control of the function its caller claimed, as the two readings of [`shown`](Self::shown) are kept. The bring-up calls this behind the port's attach, whatever the attach answered.
     fn attached(&mut self, reading: PortReading);
-    /// Shows the claimed function's bus mastering off for a hosted start that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering and reads the clear back. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off. The bring-up calls this nowhere: its release clears a function's bus mastering through an attached port's stop alone.
+    /// Shows the claimed function's bus mastering off for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering and reads the clear back. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off. The bring-up calls this nowhere: its release clears a function's bus mastering through an attached port's stop alone.
     ///
     /// # Errors
     ///
@@ -676,7 +676,7 @@ pub(crate) trait Stages<P: Platform> {
     }
 }
 
-/// A hosted start's claim of its network function, with what shows the start to control that function.
+/// The claim a start's caller made of the start's network function ahead of the bring-up, as a hosted start makes it, with what shows the start to control that function.
 ///
 /// SHOWN CONTROL: the start writes the clear only to a function it is shown to control. Control is shown once the start has read its own recorded port in this environment: a port at the claimed address that reports the ENA driver's name and the recorded MAC. It lasts until a reading shows another port there, a reading finds no port there, which is the port having left the environment, or the port is closed. A reading that fails shows nothing either way, so it changes nothing. The bring-up has the port read three times: where the environment's initialization returned, again ahead of the port's attach, and by the attach itself, whose own reading it records whatever the attach then answers. So a start refused at its registration has the answer, and so has one whose attach read its port and then refused at a later step. A start that claimed nothing reads no port and is shown to control none.
 #[derive(Debug, Default)]
@@ -737,7 +737,7 @@ pub(crate) struct Native {
     /// itself: the environment's stage puts the log here and writes none of
     /// it to standard error.
     log: Option<String>,
-    /// What a hosted start claimed ahead of its bring-up and what shows it to control that function; empty for every other start.
+    /// What the start's caller claimed ahead of the bring-up, as a hosted start does, and what shows the start to control that function; empty for a start whose caller claimed nothing.
     custody: Custody,
 }
 
@@ -1047,8 +1047,12 @@ impl<P: Platform> Stages<P> for Native {
 /// life of the process, as behind a held release.
 ///
 /// THE DIRECT CALLER'S RULE: a caller of this function lets its process
-/// end only with the network function's bus mastering cleared and read
-/// back, or on a host whose IOMMU contains the function. The rule binds a
+/// end only with the network function's bus mastering shown off, or on a
+/// host whose IOMMU contains the function. Shown off is one of two
+/// readings: a clear with its read-back, where a port of the start's own
+/// environment shows the start to control the function, and one read of
+/// the command register that finds bus mastering off, with nothing
+/// written, where none does. The rule binds a
 /// start that entered its environment's native initialization: the probe
 /// there turns the function's bus mastering on, and the release clears it
 /// through an attached port's stop alone. So a start that ends at or
@@ -1138,9 +1142,10 @@ where
     }
     // The caller's claim stands ahead of the reservation, the arena and the environment, whose initialization is
     // given the inventory's addresses. What that initialization does to an allowed NVMe function is the pinned
-    // library's and is not read here, so the claim precedes it whatever it does. For a start that is not
-    // hosted, the ENI's address has no recorded PCI pair and no claim: the port's attach holds it by its own
-    // checks. A hosted start claimed that address ahead of this bring-up and held it to the ENA's IDs.
+    // library's and is not read here, so the claim precedes it whatever it does. For a start whose caller
+    // claimed nothing of it, the ENI's address has no recorded PCI pair and no claim: the port's attach holds it
+    // by its own checks. A caller that claimed that address ahead of this bring-up, as a hosted start does, held
+    // it to the ENA's IDs.
     if let Err(error) = caller.claim() {
         return unstarted(StartError::CallerClaim(error));
     }

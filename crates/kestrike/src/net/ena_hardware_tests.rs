@@ -817,8 +817,9 @@ where
 /// because the function's stop was not shown. Behind this value's making
 /// the action the serving guard finds and puts back is ignore, so the
 /// drain, the teardown, the runner's reading of the function's stop and a
-/// hold all stand where the signal ends nothing. The lane then
-/// waits out the case's grace and contains the process's group itself.
+/// hold all stand where the signal ends nothing. The lane then waits out
+/// the case's grace, stops the process's group and asks its controller to
+/// contain the case; it kills the group only on that controller's word.
 ///
 /// Nothing puts the earlier action back, and the value holds nothing. The
 /// lane may send its request for as long as the case's process runs, and
@@ -1292,14 +1293,19 @@ fn under_an_iommu<R>(
 
 /// Whether the host shows the recorded network function of `mappings`
 /// under an IOMMU, read ahead of the environment's start: the argument of
-/// [`under_an_iommu`]. The rule is the registration's, which admits the
-/// IOMMU posture only where the kernel lists an IOMMU unit and VFIO runs
-/// outside its no-IOMMU mode ([`crate::native::DmaMode`]). That check reads
-/// the environment's I/O address mode and so stands behind the probe, so
-/// the gate reads the same two facts of the function itself, by the bind
-/// module's reading of its group ([`crate::bind::Host::under_iommu`]): a
-/// unit that stands for another device shows nothing of a function in a
-/// no-IOMMU group.
+/// [`under_an_iommu`]. The registration admits the IOMMU posture only
+/// where the kernel lists an IOMMU unit, VFIO runs outside its host-wide
+/// no-IOMMU mode and the environment's I/O addresses are virtual
+/// ([`crate::native::DmaMode`]). That check reads the environment and so
+/// stands behind the probe. The gate stands ahead of the probe and reads
+/// what makes an exit safe for this one function, by the bind module's
+/// reading ([`crate::bind::Host::under_iommu`]): the function stands on
+/// `vfio-pci`, the kernel lists an IOMMU unit, and the function's own VFIO
+/// group is an IOMMU's. A unit that stands for another device shows
+/// nothing of a function in a no-IOMMU group. The gate reads none of the
+/// registration's other facts, so a start it admits can still be refused
+/// at its registration, behind the probe, as on a host whose VFIO runs in
+/// no-IOMMU mode beside this function's IOMMU group.
 ///
 /// # Panics
 ///
@@ -1893,8 +1899,9 @@ fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) ->
         control.tick(64);
         owner.poll(now_us(start));
     }
-    // A SIGTERM closes the owner at once, before the clients' rounds finished. The loop's end returns the
-    // inherited SIGTERM action, so a signal during the drain or the teardown takes its ordinary course.
+    // A SIGTERM closes the owner at once, before the clients' rounds finished. The loop's end puts back the
+    // action the serving guard found, which is ignore under the case's `IgnoredTerm`, so a signal during the
+    // drain or the teardown ends nothing.
     let signalled = serving.signalled();
     drop(serving);
     let closing = Instant::now();

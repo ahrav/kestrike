@@ -1,4 +1,4 @@
-//! The hardware cases' shared runner over the scripted stages: what its start leaves of the scripted network function where it ends, and where its thread parks. The runner calls the bring-up itself, so THE DIRECT CALLER'S RULE is the runner's to keep: its process ends only with the function's bus mastering cleared and read back.
+//! The hardware cases' shared runner over the scripted stages: what its start leaves of the scripted network function where it ends, and where its thread parks. The runner calls the bring-up itself, so THE DIRECT CALLER'S RULE is the runner's to keep: its process ends only with the function's bus mastering shown off: cleared and read back, or read off with nothing written where no port shows its start to control the function.
 
 use std::sync::mpsc;
 
@@ -165,7 +165,7 @@ const SHOWN: &str = concat!(
 /// The case rejects a runner that asks no stop where its start ends, as one that panics ahead of its stop does: the first three rows then read no ask and bus mastering on, and the next two no ask over a register their port cleared. The row refused at the caller's attach rejects a reading that takes a caller's refusal behind the probe for an end ahead of it: that row then reads no ask and bus mastering on. The controls reject a runner that asks at every end: the served start then reads one ask behind its port's own proven stop, and the start refused at the arena parks, since a stop writes nothing where no port shows the start to control the function, and the register reads bus mastering on. The rows on a host with no IOMMU reject a runner that asks no stop where its words allow such a host.
 #[cfg_attr(
     miri,
-    ignore = "the packet layout comes from a native size computation"
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
 )]
 #[test]
 fn the_runner_shows_its_function_stopped_ahead_of_its_panic() {
@@ -252,7 +252,7 @@ const HELD: &str = concat!(
 /// The case rejects a runner that asks the stop and parks nowhere, whether it drops the stop's result or reads it and skips the hold: each row's call then leaves its thread behind one ask, with the start's error or the body's unwind, and its process ends with the function in reach. The last row rejects a hardware supervisor that panics where it is asked to contain during an unwind: that second panic aborts the process ahead of the runner's reading of the function, and the case's child ends by the abort with no park told. The case first holds that supervisor to its panic outside an unwind. The rows on a host with no IOMMU reject a runner that skips its hold where its words allow such a host: its call then leaves the thread with the function in reach.
 #[cfg_attr(
     miri,
-    ignore = "the packet layout comes from a native size computation"
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
 )]
 #[test]
 fn the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown() {
