@@ -338,7 +338,7 @@ impl DropReason {
     pub const COUNT: usize = Self::Declined as usize + 1;
 }
 
-/// Counters over the owner's life.
+/// Counters over the owner's life, beside `capture_lost`, which reads a count of the storage's pool.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OwnerReport {
     /// Datagrams the transport reported received, each counted once in `handled` or `dropped` while no turn has
@@ -394,6 +394,13 @@ pub struct OwnerReport {
     pub maintenance_contended: u64,
     /// `last_certify_stall` holds the last open maintenance call's [`MaintainReport::certify_stall`](crate::storage::MaintainReport::certify_stall).
     pub last_certify_stall: Option<crate::storage::CertifyStall>,
+    /// The tries of the capture mutex that the store lane's jobs lost, each kind apart, summed over the completions
+    /// of the steps and the opens that this owner adopted.
+    pub lane_lost: crate::storage::checkpoint::LostTries,
+    /// The tries of the capture mutex that the takers on the owner thread found held, as the storage's pool counts
+    /// them ([`PoolReport::capture_lost`](crate::storage::PoolReport::capture_lost)), read at the report. The pool
+    /// counts from the storage's initialization, over every owner of it.
+    pub capture_lost: u64,
     /// The longest gap between the starts of two successive turns, in microseconds of the turns' clock.
     pub poll_gap_max_us: u64,
     /// What the turn before the longest gap did.
@@ -1739,8 +1746,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 reservations: table.reservations,
                 packets: self.receive.not_free(),
             },
+            capture_lost: self.storage().capture_lost() as u64,
             ..self.report
         }
+    }
+
+    /// Adds `lost`, the tries of the capture mutex that one store job of the lane lost, to the owner's report. The
+    /// serving duties call it once for each completion of a step or an open, at the completion's adoption.
+    pub fn lane_lost(&mut self, lost: crate::storage::checkpoint::LostTries) {
+        self.report.lane_lost.add(lost);
     }
 
     /// Checks `peer`'s configured PUT grant, which stays fixed across re-key.
