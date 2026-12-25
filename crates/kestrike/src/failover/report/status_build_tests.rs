@@ -73,6 +73,7 @@ fn row(number: u32, state: ShardState, exposure_us: Option<u64>) -> ShardStatus 
         closed: None,
         exposure_us,
         overdue: false,
+        moved: None,
     }
 }
 

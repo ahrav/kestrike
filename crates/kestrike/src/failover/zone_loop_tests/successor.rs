@@ -190,7 +190,8 @@ fn a_deposed_owner_s_host_named_behind_a_takeover_is_succeeded_behind_the_bound(
         tick(&mut cell);
     }
     let owner = take_over(&cell, 1);
-    let (reserved, _, _) = tick(&mut cell);
+    let served = super::moves::serving(&cell.shard(1));
+    let reserved = super::moves::round(&mut cell, owner, &[served]);
     let (designated, named, _) = tick(&mut cell);
     assert_eq!(kinds(&reserved), [("reserve", deposed)]);
     assert_eq!(
@@ -969,7 +970,7 @@ fn a_live_rival_reserved_behind_the_survey_keeps_the_slot_from_a_silent_standby_
 }
 
 /// `holds` reports a device-failure hold for each shard whose census slot names that host.
-fn held_round(cell: &mut Cell, holds: Host) -> Option<Host> {
+pub(super) fn held_round(cell: &mut Cell, holds: Host) -> Option<Host> {
     let held = |number: u32| {
         let record = cell.shard(number);
         let generation = record.generation.get();

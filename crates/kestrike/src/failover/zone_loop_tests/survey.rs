@@ -31,7 +31,7 @@ use crate::failover::zone_loop::plan::{
     Context, Debts, FRESH_FIRST, Moves, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, Unit, plan,
     presized,
 };
-use crate::failover::zone_loop::slot::Slots;
+use crate::failover::zone_loop::slot::{MOVES_MAX, Slots};
 use crate::failover::zone_loop::sources::{ListedVolume, Unreachable};
 use crate::failover::zone_loop::status::{
     Blocker, EnrollPhase, Exposure, Holds, ShardState, VerdictCounts, ZoneStatus,
@@ -4373,6 +4373,16 @@ fn plan_silent_under(
     silent: &BTreeSet<Shard>,
     failed: &[(Shard, Host)],
 ) -> Plan {
+    let slots = Slots::failing(scene.shards[0].record.active, failed);
+    plan_over(scene, bounds, silent, &slots)
+}
+
+pub(super) fn plan_over(
+    scene: &Scene,
+    bounds: &ZoneBounds,
+    silent: &BTreeSet<Shard>,
+    slots: &Slots,
+) -> Plan {
     let exposure = Exposure::default();
     let context = Context {
         bounds,
@@ -4384,7 +4394,7 @@ fn plan_silent_under(
         stuck: &BTreeSet::new(),
         overdue: &BTreeSet::new(),
         silent,
-        slots: &Slots::failing(scene.shards[0].record.active, failed),
+        slots,
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
@@ -10630,4 +10640,55 @@ fn a_candidate_list_takes_one_allocation_at_its_first_item_and_none_for_no_item(
     assert_eq!(crate::instrument::allocations(), allocations);
     assert_eq!(none.capacity(), 0);
     assert_eq!(presized(1, odd(5)), [1, 3, 5, 7, 9]);
+}
+
+fn plan_moved(scene: &Scene, count: u32, owners: &[u64]) -> Plan {
+    let owners: Vec<Host> = owners.iter().map(|&number| host(number)).collect();
+    let slots = Slots::moved_to((shard(1), volume(1)), count, &owners);
+    plan_over(scene, &bounds_with(|_| {}), &BTreeSet::new(), &slots)
+}
+
+#[test]
+fn the_plan_ranks_a_host_that_owned_the_shard_last_and_names_it_where_no_other_has_room() {
+    let scene = Scene::standby_needs(1);
+    assert_eq!(reserves(&plan_moved(&scene, 1, &[])), [(1, 12)]);
+    assert_eq!(reserves(&plan_moved(&scene, 1, &[12])), [(1, 16)]);
+    assert_eq!(reserves(&plan_moved(&scene, 1, &[12, 16])), [(1, 18)]);
+    assert_eq!(reserves(&plan_moved(&scene, 1, &[12, 16, 18])), [(1, 12)]);
+    let mut spent = Scene::standby_needs(1);
+    for number in [16, 18] {
+        let report = report_of(host(number), Gauge::known(0, 64), Gauge::known(2, 2));
+        spent.reports.insert(number, report);
+    }
+    assert_eq!(reserves(&plan_moved(&spent, 1, &[12])), [(1, 12)]);
+}
+
+#[test]
+fn at_the_move_bound_a_standby_need_plans_no_enrollment_step_and_a_fresh_need_passes() {
+    let bound = (ShardState::NoCandidate, Some(Blocker::MoveBound));
+    let start = Scene::standby_needs(1);
+    let mut slotted = Scene::standby_needs(1);
+    slotted.census = census_of(&[(slotted.shards[0].record, 16)]);
+    for scene in [&start, &slotted] {
+        let below = plan_moved(scene, MOVES_MAX - 1, &[12]);
+        assert_eq!(below.steps.len(), 1, "{:?}", below.steps);
+        let held = plan_moved(scene, MOVES_MAX, &[12]);
+        assert_eq!(state_of(&held, 1), bound);
+        assert_eq!(held.steps, []);
+    }
+    let named = Scene::new(vec![records(1, OWNER, Some(13), volume_record())]);
+    let kept = plan_moved(&named, MOVES_MAX, &[12]);
+    assert_eq!(state_of(&kept, 1), (ShardState::Protected, None));
+    assert_eq!(kept.steps, []);
+    let mut lost = Scene::standby_needs(1);
+    lost.verdicts.insert(OWNER, HostEvidence::Lost);
+    let fresh = plan_moved(&lost, MOVES_MAX, &[12]);
+    assert_eq!(reserves(&fresh), reserves(&plan_moved(&lost, 0, &[])));
+    assert_eq!(reserves(&fresh).len(), 1);
+    let need = Need::Fresh;
+    let state = state_of(&fresh, 1).0;
+    assert!(
+        matches!(state, ShardState::Enrolling { need: held, .. } if held == need),
+        "{state:?}"
+    );
 }

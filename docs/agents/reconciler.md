@@ -1095,7 +1095,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 6`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 7`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -1120,13 +1120,18 @@ The files:
   `ticks` for `Unobserved`), `blocker`, `closed` (for a shard that reads `Closed`
   on its active volume's attach bound, the bound: `LiveCap`, `EntryCap`,
   `PairCap`, `OwnEntry` or `KeyTaken`; `null` otherwise), `target`
-  (`generation`, `owner`, `attempts`), `exposure_us`, `overdue` and `class`
+  (`generation`, `owner`, `attempts`), `exposure_us`, `overdue`, `moved` and `class`
   (the serving class the tick's status builder counted for the shard:
   `Served`, `Recovering`, `Withdrawn`, `Blocked`, `Silent`, `Cold` or
   `Fresh`). The rows of one class number what the same tick's
   `status.sealed` holds for that class under `zones.classes`, whose labels
   are the same names in lower case; the service computes no class of its
-  own. A document carries `class` from format 4 on. An `Unobserved` shard's
+  own. A document carries `class` from format 4 on. `moved` is `null`, or,
+  while the loop holds the shard as moved and unserved, an object of
+  `count`, the owner changes the loop counts for the shard, and `last_us`,
+  the loop time of the last one (MOVE-BOUND in
+  `crates/kestrike/src/failover/zone_loop/slot.rs`); a document carries
+  `moved` from format 7 on. An `Unobserved` shard's
   `error` is the store error for source `Store` (`Unavailable`, the error
   of a read that failed, reads `Unavailable(<fault>)` where every failed
   store read of the tick returned one fault, the word of that tick's
@@ -1297,7 +1302,7 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 5` for schema 5. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 6` for schema 6. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status

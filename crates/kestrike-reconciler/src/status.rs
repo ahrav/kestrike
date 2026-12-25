@@ -32,7 +32,7 @@ use serde_json::{Map, Value, json};
 use crate::part;
 use crate::state::within;
 
-pub const FORMAT: u32 = 6;
+pub const FORMAT: u32 = 7;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 
@@ -141,6 +141,9 @@ fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     row.insert("target".into(), json!(target));
     row.insert("exposure_us".into(), json!(status.exposure_us));
     row.insert("overdue".into(), json!(status.overdue));
+    let moved =
+        (status.moved).map(|moved| json!({ "count": moved.count, "last_us": moved.last_us }));
+    row.insert("moved".into(), json!(moved));
     Value::Object(row)
 }
 

@@ -883,6 +883,8 @@ fn the_owner_and_the_named_standby_keep_their_attaches_and_a_deposed_owner_ranks
         .unwrap();
     let entries = hosts_of(&cell.volume(1));
     let calls = cell.fixture.world.events().len();
+    let served = super::moves::serving(&cell.shard(1));
+    super::moves::round(&mut cell, successor, &[served]);
     let seen = run(&mut cell, 40, |cell| cell.shard(1).standby.is_some());
     assert_eq!(cell.shard(1).standby, Some(deposed));
     assert_eq!(hosts_of(&cell.volume(1)), entries);

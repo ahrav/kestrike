@@ -403,6 +403,9 @@ impl<'a> Builder<'a> {
         if let Some(blocker) = status.blocker {
             count_one(&mut self.part.blockers[blocker.position()]);
         }
+        if status.moved.is_some() {
+            count_one(&mut self.part.moved_unserved);
+        }
         let unread = matches!(status.state, ShardState::Unobserved(_));
         let exposed = standby == Standby::Enrolling && status.exposure_us.is_some();
         self.enrollment(status.shard, exposed, unread);

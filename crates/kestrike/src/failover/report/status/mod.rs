@@ -57,7 +57,7 @@ pub use part::{
 };
 
 /// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 5;
+pub const SCHEMA: u16 = 6;
 /// The most zone parts one status holds.
 pub const MAX_ZONES: usize = 16;
 /// The most exception rows one zone part holds.

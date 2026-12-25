@@ -392,6 +392,8 @@ pub struct ZonePart {
     /// loop's clock. Each of them counts in the `Enrolling` slot of `standby` too, so the count is at most that
     /// slot.
     pub enrolling_past: u32,
+    /// Shards whose survey status holds `moved` on the tick.
+    pub moved_unserved: u32,
     pub rows: Vec<ExceptionRow>,
 }
 
@@ -441,6 +443,7 @@ impl ZonePart {
             gate_reason: None,
             owners_ended: 0,
             enrolling_past: 0,
+            moved_unserved: 0,
             rows: Vec::new(),
         }
     }

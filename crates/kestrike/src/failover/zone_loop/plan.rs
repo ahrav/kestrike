@@ -167,6 +167,10 @@
 //!   out of the queue before `admit`, so it takes no in-flight unit, start credit, host tally or census place from
 //!   the tick's other starts, and its entry counts as no place a release frees. Its other steps and its state stay
 //!   as `Zone::assess` gives them.
+//! - MOVE-BOUND (`zone_loop::slot`): `Zone::assess` returns `ShardState::NoCandidate` with `Some(Blocker::MoveBound)`
+//!   when `need == Need::Standby` and `self.slots.bound(shard)` returns `true`.
+//!   For a standby need, `Zone::choose` sorts a host that `self.slots.owned(shard, host)` marks behind every host
+//!   for which `self.slots.owned(shard, host)` returns `false`, regardless of the remaining sort keys.
 //! - MOVE-EXCLUDED: only hosts outside a move qualify for new standby, fresh-host or replacement roles. `Zone::choose`
 //!   applies this to a host that a census entry fixes as well, and every host counts as moving while
 //!   `ZoneLoop::moving` reads `Moves::Unknown` (SERVED in `zone_loop::deploy`). The capacity end follows the
@@ -1632,6 +1636,9 @@ impl<'a> Zone<'a> {
                 };
             }
         };
+        if need == Need::Standby && self.slots.bound(shard) {
+            return done(ShardState::NoCandidate, Some(Blocker::MoveBound));
+        }
         if need == Need::Standby && self.verdict(record.owner) != HostEvidence::Live {
             return done(ShardState::OwnerUnknown, Some(Blocker::OwnerNotReady));
         }
@@ -1911,7 +1918,14 @@ impl<'a> Zone<'a> {
             let recovery = report.map_or(0, |report| free(report.host.headroom.recovery));
             let host = view.entry.host;
             let named = self.roles(host, shard).named + tally.named(host);
-            (*attach != Attach::Live, named, Reverse(recovery), host)
+            let owned = need == Need::Standby && self.slots.owned(shard, host);
+            (
+                owned,
+                *attach != Attach::Live,
+                named,
+                Reverse(recovery),
+                host,
+            )
         });
         let mut ranked = attachable.into_iter();
         let best = ranked.find(|(view, attach)| self.headroom(view, record, *attach, tally));
@@ -3772,6 +3786,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 closed: shard.closed,
                 exposure_us,
                 overdue: exposure_us.is_some_and(|exposure| exposure > config.standby_target_us),
+                moved: memory.slots.moved(shard.shard),
             });
         }
         let (verdicts, census) = match &observation.zone {

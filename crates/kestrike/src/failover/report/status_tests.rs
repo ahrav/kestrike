@@ -131,6 +131,7 @@ pub(crate) fn sample(zone: u16, rows: usize) -> ZonePart {
         gate_reason: Some(crate::failover::rollout::Reason::ProgressUnverified),
         owners_ended: 29,
         enrolling_past: 11,
+        moved_unserved: 12,
         rows: (0..rows)
             .map(|at| ExceptionRow {
                 shard: shard(1_000 + at as u32),
@@ -302,6 +303,7 @@ pub(crate) fn part_view(p: &ZonePart) -> Value {
         },
         "owners_ended": p.owners_ended,
         "enrolling_past": p.enrolling_past,
+        "moved_unserved": p.moved_unserved,
         "rows": p.rows.iter().map(|row| json!({
             "shard": row.shard.get(),
             "class": kebab(row.class),
@@ -476,7 +478,7 @@ fn status_fields_and_fixtures() {
 
 /// `StatusReader::accept` returns `Schema { found: 3 }` for the contract's sealed schema-3 status before key lookup.
 /// A schema-3 copy carrying the boot's next sequence and seal time yields the same error. The reader preserves the
-/// boot's high-water marks and accepts the schema-5 status at that sequence.
+/// boot's high-water marks and accepts the schema-6 status at that sequence.
 #[test]
 fn a_sealed_schema_3_status_refuses_by_schema() {
     let contract: Value = serde_json::from_str(CONTRACT).unwrap();
@@ -514,7 +516,7 @@ fn a_sealed_schema_3_status_refuses_by_schema() {
 }
 
 #[test]
-fn a_schema_3_reader_refuses_the_alarm_counts_by_schema_and_a_schema_5_reader_reads_both() {
+fn a_schema_3_reader_refuses_the_alarm_counts_by_schema_and_a_schema_6_reader_reads_both() {
     let mut part = sample(1, 3);
     part.events.alarms = [7, 9];
     let bytes = sealed(core::slice::from_ref(&part));
@@ -530,7 +532,7 @@ fn a_schema_3_reader_refuses_the_alarm_counts_by_schema_and_a_schema_5_reader_re
     );
     assert_eq!(
         (three.err(), calls.get()),
-        (Some(ReportError::Schema { found: 5 }), 0)
+        (Some(ReportError::Schema { found: 6 }), 0)
     );
     let read = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(read.zones, [part]);
@@ -758,7 +760,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
         .seal(&zones, SEALED, 0)
         .expect("each budget member seals known or unavailable beside either state of the others");
     assert_eq!(bytes.len(), MAX_LEN);
-    assert_eq!(bytes.len(), 16_832);
+    assert_eq!(bytes.len(), 16_960);
     assert!(bytes.len() <= 17 * 1024, "STATUS-BOUNDED");
     let accepted = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(accepted.zones, zones);
@@ -813,7 +815,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
 #[test]
 fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
     let bytes = sealed(&[sample(1, 3)]);
-    let alarm_at = 48 + PART_LEN - 1 - 4 * ALARMS.len() - 4 - 4 - 2 - 4 - 4 * 50 - 16 - 1;
+    let alarm_at = 48 + PART_LEN - 1 - 4 - 4 * ALARMS.len() - 4 - 4 - 2 - 4 - 4 * 50 - 16 - 1;
     assert_eq!(
         usize::from(bytes[alarm_at]),
         at_code(STORE_ALARMS, StoreAlarm::Namespace)
@@ -838,7 +840,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    for found in [1, 2, 3, 4, 6] {
+    for found in [1, 2, 3, 4, 5, 7] {
         let mut schema = bytes.clone();
         schema[5] = found;
         let mut oversized = schema.clone();
@@ -995,6 +997,12 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         "an ended-owner count past MAX_SLOTS"
     );
     assert!(refused(|z| z[0].owners_ended = 4096).is_ok());
+    assert_eq!(
+        refused(|z| z[0].moved_unserved = 4097),
+        field,
+        "a count of moved, unserved shards past MAX_SLOTS"
+    );
+    assert!(refused(|z| z[0].moved_unserved = 4096).is_ok());
     let enrolling = sample(1, 3).standby[at_code(STANDBYS, Standby::Enrolling)];
     assert_eq!(sample(1, 3).enrolling_past, enrolling);
     assert_eq!(
@@ -1034,7 +1042,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let generation = attempts + 17;
     let lsn = generation + 17;
     let row = part + PART_LEN;
-    let alarms = row - 1 - 4 * ALARMS.len();
+    let alarms = row - 1 - 4 - 4 * ALARMS.len();
     let omitted = alarms - 14;
     let gate = alarms - 10;
     let edited = |edits: &[(usize, u8)], cut: usize| {
