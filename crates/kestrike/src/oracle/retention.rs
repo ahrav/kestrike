@@ -12,8 +12,8 @@
 //! that may still land may cover or supersede, is optional. Every required
 //! entry is restored in the activated tenure from that cut unless a damage
 //! row recorded before the tenure's first lookup names one of its units, the
-//! whole volume, or a journal block on whose damage the tenure's load of the
-//! cut refused whole ([`refused_on`]); an eviction of it recorded in that tenure before any
+//! whole volume, or a journal block that a refusal of the tenure's load of the
+//! cut names ([`refusals`]); an eviction of it recorded in that tenure before any
 //! restore is a stale refusal standing in for a recorded eviction. A restore
 //! needs its entry captured in the cut it names, whether or not that cut
 //! recorded any capture or a cut record names it; the key model judges its
@@ -191,10 +191,12 @@
 //!
 //! A `LoadRefused` row records that a tenure's load of the cut refused whole on a damaged journal history, and names
 //! the device unit of one journal block that the load read. It excuses no entry by itself: a damage row that names
-//! the unit does, behind the entry's capture, ahead of the tenure's first lookup and at or below its tenure, and it
-//! excuses each member of that activation's retained set while the tenure made no use of the cut ([`refused_on`]).
-//! No restore retires a damage row here: the row's writer names a block only for damage recorded behind the last
-//! restore from the cut. The members stay in the retained set and the cut stays
+//! the unit does, behind the entry's capture, ahead of the tenure's first answered lookup and of the refusal row, and
+//! at or below the tenure. It excuses each member of that activation's retained set while the tenure made no use of
+//! the cut, and a refusal row counts between its activation and the next one alone ([`refusals`]).
+//! No restore retires a damage row here: the row's writer names a block only for damage recorded behind the cut's
+//! record and the last restore from the cut. The rows do not tell which block failed the load's checks, so the pair
+//! accounts for the refusal and proves no cause. The members stay in the retained set and the cut stays
 //! live, so a later activation of the cut owes its restores. A refusal with no damage row on its unit excuses nothing,
 //! and damage on a unit that no refusal names excuses only the entries on that unit.
 
@@ -678,9 +680,9 @@ fn damaged_before_serving(
 }
 
 /// Whether `damage` accounts for the loss of `entry` when `activation` is
-/// judged. It does where it names a journal block on whose damage the
-/// activation's load of its cut refused whole ([`refused_on`]), whatever
-/// units the entry holds. It does as well where it names the entry's row
+/// judged. It does where a row of `refused`, the activation's [`refusals`],
+/// stands behind it and names its unit, whatever units the entry holds. It
+/// does as well where it names the entry's row
 /// unit or payload unit and nothing retired it. Evidence that the
 /// named unit was read whole after the damage row retires it: for the row
 /// unit, a restore of the entry recorded after the row, before the
@@ -695,13 +697,15 @@ pub(super) fn damages(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
+    refused: &[&Row],
     damage: &Row,
     entry: &Row,
 ) -> bool {
     let Some(((row_unit, payload), unit)) = entry.captured_units.zip(damage.damaged_unit) else {
         return false;
     };
-    if refused_on(rows, log, activation, unit) {
+    let names = |row: &&Row| row.damaged_unit == Some(unit) && row.responded > damage.responded;
+    if refused.iter().any(names) {
         return true;
     }
     let after = |row: &Row| row.responded > damage.responded;
@@ -766,6 +770,16 @@ fn recorded_before(rows: &[&Row], activation: &Activation, cut: CutId) -> bool {
     })
 }
 
+/// Whether a response ordinal lies behind `activation` and ahead of the next activation.
+fn span(log: &ActivationLog, activation: &Activation) -> impl Fn(Ordinal) -> bool {
+    let from = activation.at;
+    let next = (log.activations().iter())
+        .map(|later| later.at)
+        .filter(|&at| at > from)
+        .min();
+    move |at| at > from && next.is_none_or(|next| at < next)
+}
+
 /// The response ordinal of the drop of `activation`'s cut by its own tenure.
 /// The tenure tag and the cut identify the drop within the activation's
 /// span.
@@ -773,10 +787,7 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
     DROP_QUALIFICATIONS.with(|count| count.set(count.get() + 1));
     let cut = activation.cut?;
     let tenure = activation.tenure;
-    let next = (log.activations().iter())
-        .map(|later| later.at)
-        .filter(|&at| at > activation.at)
-        .min();
+    let within = span(log, activation);
     let dropped = rows
         .iter()
         .filter(|row| {
@@ -787,31 +798,40 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
                 && row.load_cause.is_some_and(LoadCause::counts)
         })
         .filter_map(|row| row.responded)
-        .filter(|&at| at > activation.at && next.is_none_or(|next| at < next))
+        .filter(|&at| within(at))
         .min()?;
     (!uses_cut(rows, log, tenure, cut)).then_some(dropped)
 }
 
-/// Whether `activation`'s load of its cut refused whole on the journal block
-/// of device unit `unit`: a `LoadRefused` row of the activation's tenure and
-/// cut names the unit, and the tenure made no use of the cut.
-fn refused_on(rows: &[&Row], log: &ActivationLog, activation: &Activation, unit: u32) -> bool {
+/// The `LoadRefused` rows of `activation`'s tenure and cut in the activation's span, each naming a journal block that
+/// the load read, and none once the tenure made use of the cut ([`uses_cut`]).
+pub(super) fn refusals<'r>(
+    rows: &[&'r Row],
+    log: &ActivationLog,
+    activation: &Activation,
+) -> Vec<&'r Row> {
     let (tenure, Some(cut)) = (activation.tenure, activation.cut) else {
-        return false;
+        return Vec::new();
     };
-    let named = rows.iter().any(|row| {
-        row.kind == ActionKind::LoadRefused
-            && row.records_event()
-            && row.tenure == Some(tenure)
-            && row.cut == Some(cut)
-            && row.damaged_unit == Some(unit)
-    });
-    named && !uses_cut(rows, log, tenure, cut)
+    if uses_cut(rows, log, tenure, cut) {
+        return Vec::new();
+    }
+    let within = span(log, activation);
+    (rows.iter().copied())
+        .filter(|row| {
+            row.kind == ActionKind::LoadRefused
+                && row.records_event()
+                && row.tenure == Some(tenure)
+                && row.cut == Some(cut)
+                && row.responded.is_some_and(&within)
+        })
+        .collect()
 }
 
 /// Whether `tenure` made use of `cut` or acted beside it: it restored an
-/// entry from the cut, answered a live lookup, ended an entry's visibility,
-/// wrote, or acknowledged a live fill.
+/// entry from the cut, answered a live lookup with an outcome that carries
+/// information, ended an entry's visibility, wrote, or acknowledged a live
+/// fill.
 fn uses_cut(rows: &[&Row], log: &ActivationLog, tenure: Tenure, cut: CutId) -> bool {
     rows.iter().any(|row| {
         let restored = row.kind == ActionKind::Restore && row.cut == Some(cut);
@@ -2129,7 +2149,8 @@ fn judge_cold_start(
 
 /// Judges `captured`, the entries `cut` captured before `activation`,
 /// against the restores of `activation`'s tenure from `cut`: each entry of
-/// `retained` is restored or damaged, and no restore names an entry the cut
+/// `retained` is restored, or its loss is accounted to damage ([`damages`]),
+/// and no restore names an entry the cut
 /// never captured or a captured live-only entry ([`Owed::Omission`]). A hit
 /// or an expired lookup in the tenure of a captured live-only entry's key
 /// and label fails as a restore of it when no publication of them that may
@@ -2154,10 +2175,11 @@ fn judge_cut(
         .filter(|row| row.cut == Some(cut))
         .collect();
     let first_restore = restores.iter().filter_map(|row| row.responded).min();
+    let refused = refusals(rows, log, activation);
     for entry in retained {
         let named = |row: &&Row| row.key() == entry.key() && row.label == entry.label;
         let damaged = damaged_before_serving(rows, log, activation, entry.responded, |row| {
-            row.damaged_unit.is_none() || damages(rows, log, activation, row, entry)
+            row.damaged_unit.is_none() || damages(rows, log, activation, &refused, row, entry)
         });
         if !restores.iter().any(named) && !damaged {
             let stale = in_tenure(ActionKind::Evict)

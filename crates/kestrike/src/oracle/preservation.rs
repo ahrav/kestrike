@@ -3,8 +3,8 @@
 //! answers every lookup with a miss passes it. [`preserved`] judges the
 //! stronger claim a retention witness needs: every member of an activation's
 //! retained set is served, or is accounted to recorded damage: on one of its
-//! own units, or on a journal block for which the activation's load refused
-//! the whole cut.
+//! own units, or on a journal block that a refusal of the activation's load
+//! of the whole cut names.
 //!
 //! The retained set is the one [`retention`](super::retention) judges: the
 //! entries the activation's cut captured, less those an acknowledged
@@ -38,10 +38,9 @@
 //! hits its label, and that lookup's delivery completes, with the client
 //! accepting both wherever the history records its decision; `check` has
 //! judged the delivered bytes against the label's content. A member is
-//! excused when a damage row names its row unit or its payload unit, or a
-//! journal block's unit for which a `LoadRefused` row records that the
-//! activation's load refused the cut whole (the retention module states the
-//! rule, [`damages`]), is
+//! excused when a damage row names its row unit or its payload unit, or the
+//! unit that a later `LoadRefused` row of the activation names (the
+//! retention module states the rule, [`damages`]), is
 //! recorded after its capture, is tagged at or below the activated tenure,
 //! and precedes the first lookup of the member's key answered at or above
 //! that tenure after the activation, or the tenure's first such lookup when
@@ -79,7 +78,9 @@ use super::history::History;
 use super::ids::{KeyId, Label, Tenure};
 use super::obligation::Obligation;
 use super::outcome::Outcome;
-use super::retention::{damaged_before, damages, dropped_count, excluded_by_unknown, retained_set};
+use super::retention::{
+    damaged_before, damages, dropped_count, excluded_by_unknown, refusals, retained_set,
+};
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
 use super::verdict::{Inconclusive, Verdict, Violation};
@@ -155,6 +156,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             excused: Vec::new(),
             dropped: dropped_count(&rows, &log, activation),
         };
+        let refused = refusals(&rows, &log, activation);
         for entry in retained {
             account.members += 1;
             let named = entry.key().zip(entry.label);
@@ -162,7 +164,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             if let Some(delivery) = served_by(&rows, &log, activation, entry) {
                 account.served += 1;
                 account.served_bytes += delivery.payload.as_ref().map_or(0, Vec::len) as u64;
-            } else if on_damaged_unit(&rows, &log, activation, entry) {
+            } else if excused_by_damage(&rows, &log, activation, &refused, entry) {
                 account.excused.push(named);
             } else {
                 return Err(Verdict::Violation(Violation {
@@ -223,11 +225,13 @@ fn served_by<'r>(
     .next()
 }
 
-/// Whether a damage row excuses unserved `entry`, as the module states.
-fn on_damaged_unit(
+/// Whether a damage row excuses unserved `entry`, as the module states, where `refused` holds the activation's
+/// [`refusals`].
+fn excused_by_damage(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
+    refused: &[&Row],
     entry: &Row,
 ) -> bool {
     let of_entry = |row: &Row| row.key() == entry.key() || row.acquired_key() == entry.key();
@@ -243,6 +247,6 @@ fn on_damaged_unit(
     };
     let serving = first(true).or_else(|| first(false));
     damaged_before(rows, log, activation, entry.responded, serving, |row| {
-        damages(rows, log, activation, row, entry)
+        damages(rows, log, activation, refused, row, entry)
     })
 }

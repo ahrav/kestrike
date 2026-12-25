@@ -70,7 +70,7 @@ fn assert_lost(s: Script, rule: &'static str, lost: OpId, what: &str) {
 #[test]
 fn a_cut_refused_whole_on_recorded_journal_damage_passes_with_each_member_excused() {
     type Rows = fn(&mut Script);
-    let cases: [(&str, Rows); 4] = [
+    let cases: [(&str, Rows); 6] = [
         ("damage at rest", |s| _ = excused(s)),
         ("damage behind the activation, as of a lying read", |s| {
             captured(s);
@@ -78,7 +78,21 @@ fn a_cut_refused_whole_on_recorded_journal_damage_passes_with_each_member_excuse
             damaged(s);
             refused(s);
         }),
-        ("a GET refused with no answer", |s| {
+        ("a first refusal row whose block no fault names", |s| {
+            captured(s);
+            damaged(s);
+            activated(s, T1);
+            s.load_refused(RECOVERED, (T1, CUT), OTHER_BLOCK);
+            refused(s);
+        }),
+        ("a GET with no reply ahead of the damage", |s| {
+            captured(s);
+            activated(s, T1);
+            s.lookup(K, Outcome::NoInformation(NoInformation::TimedOut), None);
+            damaged(s);
+            refused(s);
+        }),
+        ("a GET whose reply carries no information", |s| {
             excused(s);
             s.lookup(K, Outcome::NoInformation(NoInformation::Refused), None);
         }),
@@ -124,6 +138,11 @@ fn a_later_load_of_a_refused_cut_owes_its_restores() {
     let lost = "a retained entry outside every damage set was lost on host loss";
     let mut s = Script::new();
     let [first, second] = excused(&mut s);
+    let mut cold = s.clone();
+    let reopened = cold.activate(RECOVERED, Some(T1_SECOND), None);
+    let given_up = "host loss replaced a retained cut with a cold start";
+    assert_lost(cold, given_up, reopened, "a cold start with no drop");
+
     activated(&mut s, T1_SECOND);
     assert_lost(s.clone(), lost, first, "nothing restored");
 
@@ -147,7 +166,7 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
     // Each case returns the capture its history loses first: that of `(K, A)`, or that of `(J, C)` where the damage
     // names the row unit of `(K, A)` alone, where `(K, A)` is restored, and where an invalidation removed it.
     type Rows = fn(&mut Script) -> OpId;
-    let cases: [(&str, Rows); 13] = [
+    let cases: [(&str, Rows); 15] = [
         ("no damage row", |s| {
             let [first, _] = captured(s);
             activated(s, T1);
@@ -178,17 +197,32 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
         ("damage behind the first answered lookup", |s| {
             let [first, _] = captured(s);
             activated(s, T1);
-            refused(s);
             s.recovered_lookup(RECOVERED, K, MISSING, None);
             damaged(s);
+            refused(s);
             first
         }),
-        ("damage of a later tenure", |s| {
+        ("damage behind a reply that carries no information", |s| {
+            let [first, _] = captured(s);
+            activated(s, T1);
+            s.lookup(K, Outcome::NoInformation(NoInformation::Refused), None);
+            damaged(s);
+            refused(s);
+            first
+        }),
+        ("damage behind the refusal row", |s| {
             let [first, _] = captured(s);
             activated(s, T1);
             refused(s);
-            activated(s, T1_SECOND);
             damaged(s);
+            first
+        }),
+        ("a refusal row behind the next activation", |s| {
+            let [first, _] = captured(s);
+            damaged(s);
+            activated(s, T1);
+            activated(s, T1_SECOND);
+            refused(s);
             s.restore(K, A, CUT);
             s.restore(J, C, CUT);
             first

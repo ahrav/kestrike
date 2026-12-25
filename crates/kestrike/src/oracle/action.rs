@@ -10,9 +10,9 @@
 //! qualified evidence; a lookup may also carry qualified evidence. Every
 //! other kind may be live; the ledger accepts abstract evidence on fill,
 //! receive, write completion, publication, replacement and invalidation rows
-//! without effect, leaves captures, cut records and damage to the
-//! retained-set judgment, and rejects any other abstract kind unless its
-//! outcome carries no information. A `CutRecorded` row requires a cut and
+//! without effect, leaves captures, cut records, damage, drops and load
+//! refusals to the retained-set judgment, and rejects any other abstract kind
+//! unless its outcome carries no information. A `CutRecorded` row requires a cut and
 //! no key; the row `Script::cut_recorded` writes names its cut alone, so it
 //! counts toward no bound on a history's keys.
 //! A `Dropped` row requires a cut and the tenure that dropped it.
@@ -99,7 +99,9 @@ pub(crate) enum ActionKind {
     /// `Dropped` identifies the retained cut and the tenure that dropped it.
     Dropped,
     /// A tenure's load of the cut refused whole on a damaged journal history. The row's unit holds a journal block
-    /// that the load read and that a recorded fault damaged; a load records one row for each such block.
+    /// that the load read below its suffix's certified end and that a recorded fault names, a lie to the load itself or
+    /// damage recorded since the cut's record and the last restore from the cut. A load whose device capture is whole
+    /// has one row for each such block, and one whose capture is not whole has none.
     LoadRefused,
 }
 
