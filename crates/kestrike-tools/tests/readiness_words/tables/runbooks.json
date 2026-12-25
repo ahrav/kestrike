@@ -574,6 +574,7 @@
    "in": ["A document counts, and is read, only where the run that is read has published.",
           "Read the unit's state and its journal ahead of the reads below, as [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) does, and take the proof of a publish from the journal of the invocation that is read, the `InvocationID` that `systemctl show` prints for the unit:",
           "journalctl -o cat _SYSTEMD_INVOCATION_ID=\"$(systemctl show -p InvocationID --value kestrike-reconciler)\" | grep -m 1 '^tick=[0-9][0-9]* zone='",
+          "where the invocation that is read ended by exit 2, the match is no proof and no document is read.",
           "Where the match prints no line, that run has published nothing, and the name holds what stood there before the run: an earlier run's document, or a file that no run published.",
           "Make no read of `status.json` or of any other name in `{state_dir}` then, whatever the program's line in the journal reads.",
           "The one condition covers a run that ended ahead of its first publish by exit 1, 2 or 4 or by a signal, a unit whose reply prints no `InvocationID`, and a running unit ahead of its first status line",

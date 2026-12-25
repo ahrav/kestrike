@@ -194,6 +194,9 @@ quotes no value of the file that `--config` names: it states a data error
 by its kind and its place, as `a value of the wrong type at line 3 column 14`,
 and names an unknown field by the name the file gives it, so a path that
 names the wrong file makes the line print a member's name of that file. A
+name that holds a control character, such as a line feed, or that takes the
+text past 4,096 bytes, is not printed: the line reads
+`an unknown field at line L column C`. A
 line that an earlier build wrote prints the parser's message, which can
 quote a value, as `invalid type: string "...", expected u64`, and a journal
 can hold such lines: the rule above stands for a line that carries the

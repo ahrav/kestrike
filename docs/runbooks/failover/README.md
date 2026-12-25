@@ -493,7 +493,11 @@ number, a space and `zone=`. A run prints a status line behind each publish
 and nowhere else
 ([the reconciler guide](../../agents/reconciler.md#status-output)), and a
 publish replaces the name `status.json` by the rename of a file the run
-created. Where the match prints no line, that run has published nothing, and
+created. A build ahead of this one prints an unknown member's name of a
+refused configuration file as the file spells it, line feeds included, so
+its run that exits 2 can leave a line with those opening words: where the
+invocation that is read ended by exit 2, the match is no proof and no
+document is read. Where the match prints no line, that run has published nothing, and
 the name holds what stood there before the run: an earlier run's document,
 or a file that no run published. Make no read of `status.json` or of any
 other name in `{state_dir}` then, whatever the program's line in the journal
