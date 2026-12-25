@@ -319,6 +319,7 @@ impl Server {
         self.inbox.clear();
         self.outbox.clear();
         self.sent = 0;
+        super::holds::left();
     }
 
     /// Queues the reply of the operation in flight on the connection that asked it. Where that client left, the write fails and `hang_up` drops the reply.

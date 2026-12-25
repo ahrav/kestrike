@@ -2953,7 +2953,8 @@ pub(crate) fn fill_as<C: Call>(
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
     commanded(var, (owner, caller), |exercise| {
-        super::holds::filled(var, &exercise, connect, (&mut Printed, &mut clock_us))
+        let mut out = super::holds::Lined(exercise.base.limit_s);
+        super::holds::filled(var, &exercise, connect, (&mut out, &mut clock_us))
     })
 }
 
@@ -2994,20 +2995,21 @@ fn historied(
     case.history()
 }
 
+#[cfg(test)]
 pub(crate) fn filled<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
-    filled_by(exercise, connect, |call, book, (_, session), pattern| {
+    filled_by(exercise, connect, |call, book, (_, _, session), pattern| {
         super::exercise::filled(call, book, session, pattern)
     })
 }
 
-/// `acts` receives the last start's ordinal and the session from that start's open record as `(last, session)`.
+/// `acts` receives the last start's open record, its ordinal and that record's session as `(open, last, session)`.
 pub(crate) fn filled_by<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
-    acts: impl FnOnce(&mut C, &mut Book, (u64, u64), &Pattern) -> Result<(), String>,
+    acts: impl FnOnce(&mut C, &mut Book, (&Opening, u64, u64), &Pattern) -> Result<(), String>,
 ) -> i32 {
     let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         reserved(&exercise.base.state, "fill", FILL_RESERVE)?;
@@ -3059,7 +3061,7 @@ pub(crate) fn filled_by<C: Call>(
         let session = opening.session.ok_or("the open record names no session");
         session
             .map_err(str::to_owned)
-            .and_then(|session| acts(&mut call, &mut book, (last, session), &pattern))
+            .and_then(|session| acts(&mut call, &mut book, (&opening, last, session), &pattern))
             .map_err(|error| (1, error))
     });
     match filled {
@@ -3185,10 +3187,18 @@ pub(crate) fn check_as<C: Call>(
             host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
         };
         let held = (owner, &seen);
-        match super::holds::held_by(var, &exercise) {
-            Ok(None) => checked_held(exercise, owner, &seen, seams, clock, out),
+        match super::holds::checked_ahead(var, &exercise) {
+            Ok(None) => {
+                let (listening, connect) = seams;
+                let connect = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+                    super::holds::plainly(var, exercise, opening)?;
+                    connect(exercise, pattern, opening)
+                };
+                let seams = (listening, connect);
+                checked_held(exercise, owner, &seen, seams, clock, out)
+            }
             Ok(Some(instant)) => {
-                super::holds::held_check(exercise, held, seams, clock, out, instant)
+                super::holds::held_check(var, exercise, held, seams, clock, out, instant)
             }
             Err(reason) => usage(&reason),
         }
