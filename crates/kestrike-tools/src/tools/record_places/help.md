@@ -43,7 +43,9 @@ path, and it runs no object check (`git fsck`) of the commit. Git reads the repo
 entry stands at the checkout's top level: its search ends there, whatever `GIT_DIR`, object
 directory or alternate object directory the caller's environment names, and a top level with no
 repository of its own has no verdict. Each Git child starts without the caller's variables
-whose names begin `GIT_TRACE`, so no trace line enters the bytes the tool reads. `moved` reads
+whose names begin `GIT_TRACE`, and with `GIT_TRACE2`, `GIT_TRACE2_EVENT` and `GIT_TRACE2_PERF`
+set to `0`, which turns off a Trace2 target that Git's configuration names, so no trace line
+enters the bytes the tool reads. `moved` reads
 every quotation in the working tree and reports each one that stands on no line of its path
 there.
 

@@ -513,6 +513,36 @@ fn pinned_reads_a_packed_blob_under_a_caller_s_trace_variables() {
 }
 
 #[test]
+fn pinned_reads_no_line_of_a_trace2_target_that_git_s_configuration_names() {
+    let fixture = fixture("record-places-trace2");
+    let repo = &fixture.repo;
+    let traced = repo.temp.join("traced");
+    let targets = "[trace2]\n\tnormalTarget = /dev/stdout\n\teventTarget = /dev/stdout\n\t\
+                   perfTarget = /dev/stdout\n";
+    fs::write(&traced, targets).expect("the configuration is written");
+    let shown = repo
+        .command("git")
+        .args(["rev-parse", "HEAD"])
+        .env("GIT_CONFIG_GLOBAL", &traced)
+        .output()
+        .expect("git starts");
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        shown.lines().count() > 1,
+        "Git writes its trace to standard output: {shown}"
+    );
+    let pinned = pinned_counts(&fixture, "2 of 2", 0);
+    let off = Path::new("0");
+    for set in [
+        vec![("GIT_CONFIG_GLOBAL", traced.as_path())],
+        vec![("GIT_CONFIG_GLOBAL", traced.as_path()), ("GIT_TRACE2", off)],
+    ] {
+        let passed = (Some(0), pinned.clone(), String::new());
+        assert_eq!(fixture.run_in("pinned", &set), passed, "{set:?}");
+    }
+}
+
+#[test]
 fn pinned_has_no_verdict_for_a_tree_that_names_a_path_twice() {
     let fixture = fixture("record-places-twice");
     let repo = &fixture.repo;

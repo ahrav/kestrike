@@ -30,6 +30,14 @@ const HELP: [Opt; 1] = [Opt {
 
 const OPTIONS: &str = "\noptional arguments:\n  -h, --help  show this help message and exit\n";
 
+/// Git configuration can direct Trace2 output to a file or to a descriptor of the child. Each
+/// of these variables outranks its configured target, and the value `0` turns the target off.
+const UNTRACED: [(&str, &str); 3] = [
+    ("GIT_TRACE2", "0"),
+    ("GIT_TRACE2_EVENT", "0"),
+    ("GIT_TRACE2_PERF", "0"),
+];
+
 /// `run` returns 120 where a write to a stream fails.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
@@ -88,6 +96,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
             git.args(STORED)
                 .args(args)
                 .envs(SETS)
+                .envs(UNTRACED)
                 .current_dir(top)
                 .stdin(input)
                 .stdout(Stdio::piped())
