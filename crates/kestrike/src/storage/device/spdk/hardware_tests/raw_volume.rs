@@ -2114,16 +2114,29 @@ fn loaded(name: &str, path: &Path, whole: bool) -> Result<String, String> {
 /// or ends the process while the device may still hold a command, a page command that a reading left
 /// unanswered among them.
 ///
+/// Behind the proven disable the path runs its unregistration and its detach under a watchdog of its own, of
+/// thirty seconds, and hands that watchdog back armed. The end takes the watchdog's final checkpoint behind
+/// the detach and then drops it. A teardown that outlived that deadline, with its detach accepted or with a
+/// step refused, therefore parks the calling thread as well: the checkpoint decides the expiry where the
+/// watchdog's worker has not, the worker parks behind one attempt at its own notice, `kestrike: the teardown
+/// watchdog expired; custody stays held until the host is contained`, and the drop waits on that worker for
+/// good. The disable is proven at that park, and what the teardown undid ahead of it stays undone. The
+/// deadline covers the work up to the detach and nothing behind it.
+///
 /// # Errors
 ///
-/// A step that failed behind the proven disable, in that path's words: the stop's record, the unregistration
-/// or the detach. The controller then stays attached, disabled.
+/// The stop's record that the registration refused, the watchdog's start that the system refused, and,
+/// inside the deadline, the unregistration or the detach that failed, each in that path's words and each
+/// behind the proven disable. The controller then stays attached, disabled.
 fn stopped<N: Native>(
     disk: SpdkDisk<'_, N>,
     registration: ArenaRegistration<'_>,
     patience: Duration,
 ) -> Result<(), String> {
-    connect::stop(disk, registration, patience).map(drop)
+    let watchdog = connect::stop(disk, registration, patience)?;
+    let _ = watchdog.disarm();
+    drop(watchdog);
+    Ok(())
 }
 
 /// The volume's raw part of the ceiling run: after one prefill of the span, the tape's open section and the four
@@ -2148,7 +2161,8 @@ fn stopped<N: Native>(
 /// registered, a page command that a reading left unanswered stays the driver's, and the case neither passes
 /// nor fails while its process lives. The park is no proof that the controller stopped either: the process
 /// keeps its memory only while it lives, and what follows a park, as what follows an abort, is the measuring
-/// cell's to order. A refusal behind the attach returns with no row's command
+/// cell's to order. A teardown that outlives the stop path's own deadline parks the thread as well, behind
+/// a proven disable, as [`stopped`] states it. A refusal behind the attach returns with no row's command
 /// and no held read
 /// outstanding, and the case stops the controller and tears the attach down before it fails with the refusal's
 /// sentence.
@@ -2195,8 +2209,8 @@ fn the_raw_volume_is_timed() {
     // the teardown as a whole run does; a page request that a reading left with the driver, one that did not
     // return, came out of sequence or found the device lost, holds no buffer of the arena, and the driver
     // keeps it over the stop until the teardown's detach is accepted. The refusal's sentence is written
-    // first, since a stop that stays unproven parks the thread, and a step that fails behind the proven
-    // disable panics, ahead of the report below, and
+    // first, since a stop that stays unproven or a teardown that outlives its deadline parks the thread, and
+    // a step that returns its failure panics, ahead of the report below, and
     // written without a panic of its own: a standard error that takes no write keeps neither the stop nor the
     // teardown from running.
     if let Err(reason) = &ended {
