@@ -5,7 +5,9 @@
 //! named in the fixture's head. The head's `in_source` member names each expected value these
 //! cases state themselves. When replay behavior intentionally differs from a recorded script rule,
 //! maintainers remove the rows governed by that rule, identify each removed row and the reason for
-//! removal, and set `Family.rows` to the remaining row count.
+//! removal, and set `Family.rows` to the remaining row count; or they keep a row, name the
+//! difference under `in_source`, and have the case state each member that differs and compare
+//! every other member with the row.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -1122,13 +1124,15 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     if name.starts_with("slow") {
         let (mappings, port) = outlives(name);
         let unproven = format!("{UNPROVEN}{port}");
-        let custody =
-            format!("held: process group {pid} stopped until an operator contains it; {unproven}");
         let mut stated = Object::new();
         for (key, value) in expected.iter() {
             let key = key.to_string();
             if key == "custody" {
-                stated.insert("custody", Value::String(Text::from(custody.as_str())));
+                let Value::String(recorded) = value else {
+                    unreachable!()
+                };
+                let custody = text!(recorded, "; ", unproven.as_str());
+                stated.insert("custody", Value::String(custody));
             } else {
                 stated.insert(key.as_str(), value.clone());
             }
