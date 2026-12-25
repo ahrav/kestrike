@@ -2213,7 +2213,9 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   `"#![tools]/bin/python3"`, which passes as a file whose first line opens so does: the rule's test
   of a script's first line reads `#![` as the opening of a Rust attribute. A form in a comment: a
   line of a doc comment is a comment line to the reader, though `cargo test` compiles and runs its
-  fenced code as a doctest. And the place of a form on a line of a literal's text that a
+  fenced code as a doctest. A literal of the name with a method call behind it, as
+  `Command::new("python3".to_owned())`, passes the reader of ordinary calls. And the place of a
+  form on a line of a literal's text that a
   backslash at a line's end carries on: such a line is one line of the text, reported at the line
   of the source on which it opens, so a row of the port list for that line stands for the lines
   it is carried on to as well;
