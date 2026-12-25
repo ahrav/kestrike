@@ -644,23 +644,24 @@ mod tests {
     #[test]
     fn a_snapshot_stores_the_confirmed_count_and_the_builds_commit_and_its_digest_follows_the_count()
      {
-        use std::os::unix::fs::PermissionsExt as _;
         let state = scratch("take-confirmed");
         let record = "the build record";
         let build = crate::file::sha256(record.as_bytes());
         let script = "#!/bin/sh\necho '{\"findings\":[],\"release_blockers\":[]}'\n";
         let dir = crate::build::dir(&state, &build);
-        std::fs::create_dir_all(dir.join("archive")).expect("the build's directory");
-        std::fs::write(dir.join("archive/build"), record).expect("the build record");
+        crate::file::private_dir(&dir.join("archive")).expect("the build's directory");
+        crate::file::replace(&dir.join("archive/build"), record.as_bytes())
+            .expect("the build record");
         let program = crate::build::campaign(&state, &build);
-        std::fs::write(&program, script).expect("the stand-in campaign");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-            .expect("its mode");
+        crate::file::script(&program, script);
         let commit = "c".repeat(40);
         let recorded = json!({"format": 1, "commit": commit, "build": build,
                               "campaign": crate::file::sha256(script.as_bytes())});
-        std::fs::write(crate::build::record(&state, &build), recorded.to_string())
-            .expect("the commit record");
+        crate::file::replace(
+            &crate::build::record(&state, &build),
+            recorded.to_string().as_bytes(),
+        )
+        .expect("the commit record");
         let root = crate::state::Root {
             name: "sim".into(),
             instance: "i-0123abcd".into(),
@@ -711,9 +712,9 @@ mod tests {
         let other = "d".repeat(40);
         let mut renamed = recorded.clone();
         renamed["commit"] = json!(other);
-        std::fs::write(
-            crate::build::record(&state, &observed.root.build),
-            renamed.to_string(),
+        crate::file::replace(
+            &crate::build::record(&state, &observed.root.build),
+            renamed.to_string().as_bytes(),
         )
         .expect("the record of another commit");
         let (moved, envelope) = taken(Some(2));
@@ -810,9 +811,9 @@ mod tests {
         let state = scratch("receipt-dir");
         let campaign = "sim.i-0123abcd.00".to_owned();
         let receipt = super::receipt_path(&state, &campaign);
-        std::fs::create_dir_all(&receipt).expect("a directory at the receipt");
+        crate::file::private_dir(&receipt).expect("a directory at the receipt");
         std::fs::write(receipt.join("sentinel"), b"x").expect("a sentinel");
-        std::fs::create_dir_all(crate::state::roots(&state).join(&campaign))
+        crate::file::private_dir(&crate::state::roots(&state).join(&campaign))
             .expect("the root directory");
         let snapshot = super::Snapshot {
             campaign: campaign.clone(),

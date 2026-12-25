@@ -299,6 +299,14 @@ pub const CASES: &[(&str, fn())] = &[
         a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tree,
     ),
     (
+        "a_stop_ends_the_wait_of_a_fetch_and_leaves_the_tree_in_place",
+        a_stop_ends_the_wait_of_a_fetch_and_leaves_the_tree_in_place,
+    ),
+    (
+        "a_binary_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again",
+        a_binary_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again,
+    ),
+    (
         "every_stint_sweeps_through_a_store_outage_and_the_stored_objects_match_after",
         every_stint_sweeps_through_a_store_outage_and_the_stored_objects_match_after,
     ),
@@ -694,6 +702,14 @@ pub const CASES: &[(&str, fn())] = &[
         "retire_refuses_both_forms_when_the_instance_id_does_not_read",
         retire_refuses_both_forms_when_the_instance_id_does_not_read,
     ),
+    (
+        "retire_exits_2_where_its_refusal_line_cannot_be_written",
+        retire_exits_2_where_its_refusal_line_cannot_be_written,
+    ),
+    (
+        "retire_exits_2_where_the_listing_document_cannot_be_written",
+        retire_exits_2_where_the_listing_document_cannot_be_written,
+    ),
 ];
 
 const SIM_HOST: &str = env!("CARGO_BIN_EXE_sim-host");
@@ -837,6 +853,7 @@ impl Case {
                 .status();
             fs::remove_dir_all(&dir).expect("an earlier case directory is removed");
         }
+        sim_host::file::private_dir(&dir).expect("the case directory");
         fs::create_dir_all(dir.join("bin")).expect("the case directory");
         fs::create_dir_all(dir.join("bucket")).expect("the bucket");
         fs::create_dir_all(dir.join("tmp")).expect("the temporary directory");
@@ -920,14 +937,15 @@ impl Case {
         let state = self.state();
         let archive = sim_host::build::archive(&state, &build);
         sim_host::file::private_dir(&archive).expect("the archive directory");
-        fs::write(archive.join("build"), content).expect("the build record");
+        sim_host::file::replace(&archive.join("build"), content.as_bytes())
+            .expect("the build record");
         fs::write(archive.join("worker"), "worker").expect("the worker");
         let program = sim_host::build::campaign(&state, &build);
         fs::write(&program, executable()).expect("the binary");
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("its mode");
-        fs::write(
-            sim_host::build::record(&state, &build),
-            commit(&build).to_string(),
+        sim_host::file::replace(
+            &sim_host::build::record(&state, &build),
+            commit(&build).to_string().as_bytes(),
         )
         .expect("the commit record");
         build
@@ -4324,11 +4342,10 @@ fn a_failed_download_keeps_the_host_on_its_build() {
     );
 }
 
-fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tree() {
-    let case = Case::new("same-id-behind-confirm");
+fn named_again_beside_a_confirm(case: &Case, confirm_ms: u64) -> (Running, String, Vec<u8>) {
     let build = case.install("one");
     case.script("sweep.suspects", "1");
-    case.script("confirm.ms", "3000");
+    case.script("confirm.ms", &confirm_ms.to_string());
     case.assign(&build, &["a"], 1);
     let runner = case.start();
     case.wait_for("the confirm", |case| {
@@ -4344,6 +4361,24 @@ fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tr
     let mut named = commit(&build);
     named["campaign"] = json!(sim_host::file::sha256(&binary));
     case.put("current.json", named.to_string().as_bytes());
+    (runner, build, binary)
+}
+
+fn fetch_calls(case: &Case, build: &str) -> Vec<u64> {
+    calls(case, "aws")
+        .iter()
+        .filter(|call| {
+            call["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with(&format!("builds/{build}/")))
+        })
+        .map(time)
+        .collect()
+}
+
+fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tree() {
+    let case = Case::new("same-id-behind-confirm");
+    let (runner, build, binary) = named_again_beside_a_confirm(&case, 3000);
     let program = sim_host::build::campaign(&case.state(), &build);
     case.wait_for("the named binary on disk", |_| {
         fs::read(&program).is_ok_and(|bytes| bytes == binary)
@@ -4353,14 +4388,8 @@ fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tr
         case.events("sweep", "start").len() > swept
     });
     stop(runner);
-    let fetched = calls(&case, "aws")
-        .iter()
-        .filter(|call| {
-            call["key"]
-                .as_str()
-                .is_some_and(|key| key.starts_with(&format!("builds/{build}/")))
-        })
-        .map(time)
+    let fetched = fetch_calls(&case, &build)
+        .into_iter()
         .min()
         .expect("a store call of the fetch");
     let ended = case
@@ -4373,6 +4402,74 @@ fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tr
         "the fetch made its first store call {} ms before the confirm that ran from its tree ended",
         ended.saturating_sub(fetched)
     );
+    assert_eq!(
+        case.health()["fetch_error"],
+        Value::Null,
+        "the record names a wait that the fetch ended"
+    );
+}
+
+fn a_stop_ends_the_wait_of_a_fetch_and_leaves_the_tree_in_place() {
+    let case = Case::new("same-id-stop");
+    let (runner, build, _) = named_again_beside_a_confirm(&case, 30_000);
+    case.wait_for("the wait in the health record", |case| {
+        case.health_now()["fetch_error"]
+            .as_str()
+            .is_some_and(|error| {
+                error.starts_with(&format!("the fetch of builds/{build} waits for "))
+                    && error.contains("a confirm")
+                    && error.ends_with("record.json names another campaign binary")
+            })
+    });
+    let (code, report) = case.status();
+    assert_eq!(code, Some(1), "the wait is a warning: {report}");
+    stop(runner);
+    let health = case.health();
+    assert_eq!(health["phase"], "stopped");
+    assert_eq!(
+        health["fetch_error"],
+        Value::Null,
+        "the stopped record names a wait that the stop ended"
+    );
+    assert_eq!(
+        fs::read(sim_host::build::campaign(&case.state(), &build)).expect("the binary"),
+        executable(),
+        "the tree changed under the confirm that ran from it"
+    );
+    assert_eq!(
+        fetch_calls(&case, &build),
+        Vec::<u64>::new(),
+        "the fetch started"
+    );
+}
+
+fn a_binary_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again() {
+    let case = Case::new("shared-binary");
+    let build = case.install("one");
+    case.assign(&build, &["a"], 1);
+    let runner = case.start();
+    case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
+    let program = sim_host::build::campaign(&case.state(), &build);
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o775)).expect("its mode");
+    let refusal = format!(
+        "{} is writable by its group or other users",
+        program.display()
+    );
+    case.wait_for("the refused binary in the health record", |case| {
+        let health = case.health_now();
+        health["phase"] == "blocked" && health["reason"] == refusal.as_str()
+    });
+    let swept = case.events("sweep", "start").len();
+    assert_eq!(case.build("one"), build);
+    case.wait_for("a sweep of the build fetched again", |case| {
+        case.events("sweep", "start").len() > swept
+    });
+    stop(runner);
+    let mode = fs::metadata(&program)
+        .expect("the binary")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o7777, 0o755, "the binary the fetch put in place");
 }
 
 fn root_of(case: &Case, build: &str) -> Option<String> {
@@ -5280,7 +5377,7 @@ fn a_failed_fetch_waits_a_stint_and_stale_staging_is_removed() {
         &case.archive_tar("other", "worker"),
     );
     let stale = sim_host::build::builds(&case.state()).join(format!(".fetch-{}", "0".repeat(64)));
-    fs::create_dir_all(stale.join("archive")).expect("stale staging");
+    sim_host::file::private_dir(&stale.join("archive")).expect("stale staging");
     fs::write(stale.join("archive/build"), "left").expect("a staged file");
     case.assign(&first, &["a"], 6);
     let runner = case.start();
@@ -7137,6 +7234,7 @@ fn the_stored_record_is_a_version_of_the_local_record() {
         "the last stored version is the local record at the exit"
     );
     let other = case.dir.join("other");
+    sim_host::file::private_dir(&other).expect("the other runner's directory");
     make_cgroup(&other.join("cgroup"));
     let metadata = Metadata::serve(Some("i-0000000b"));
     let starts = case.events("sweep", "start").len();
@@ -8560,7 +8658,7 @@ fn an_old_status_only_entry_refreshes_the_root_payload() {
         case.put(&format!("roots/{campaign}/status.json"), raw.as_bytes());
         let state = case.dir.join("watch");
         let path = cache_entry(&state, campaign);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        sim_host::file::private_dir(path.parent().unwrap()).unwrap();
         let listed: BTreeMap<_, _> = ["status.json", "findings.json", "suspects.jsonl"]
             .into_iter()
             .map(|name| {
@@ -10045,7 +10143,7 @@ fn moved_state(case: &Case) -> (String, String, PathBuf) {
     let copy = json!({"document": document, "commit": commit(&second)}).to_string();
     let digest = sim_host::file::sha256(copy.as_bytes());
     let copies = state.join("assignments");
-    fs::create_dir_all(&copies).expect("the copies' directory");
+    sim_host::file::private_dir(&copies).expect("the copies' directory");
     fs::write(copies.join(format!("{digest}.json")), &copy).expect("the copy in force");
     let nonce = "0".repeat(32);
     let old = format!("sim.i-0000000a.{nonce}");
@@ -10057,9 +10155,10 @@ fn moved_state(case: &Case) -> (String, String, PathBuf) {
     });
     let recorded = json!({"format": 1, "assignment": digest, "current": null,
                           "roots": {old.as_str(): root}});
-    fs::write(state.join("state.json"), recorded.to_string()).expect("state.json");
+    sim_host::file::replace(&state.join("state.json"), recorded.to_string().as_bytes())
+        .expect("state.json");
     let confirm = state.join("roots").join(&old).join("confirm").join("state");
-    fs::create_dir_all(&confirm).expect("the old root's confirm state");
+    sim_host::file::private_dir(&confirm).expect("the old root's confirm state");
     (first, old, confirm)
 }
 
@@ -10120,5 +10219,50 @@ fn retire_refuses_both_forms_when_the_instance_id_does_not_read() {
     assert!(
         case.events("dispose", "start").is_empty(),
         "no dispose starts without the instance id"
+    );
+}
+
+fn full() -> fs::File {
+    fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full opens")
+}
+
+fn retire_exits_2_where_its_refusal_line_cannot_be_written() {
+    let case = Case::new("retire-refusal-unwritten");
+    let refused = retire_command(&case, &"0".repeat(64), None)
+        .stderr(full())
+        .output()
+        .expect("retire runs");
+    assert_eq!(
+        (refused.status.code(), refused.stdout.as_slice()),
+        (Some(2), &[][..]),
+        "a refusal whose line fails to write still ends as a refusal: {refused:?}"
+    );
+}
+
+fn retire_exits_2_where_the_listing_document_cannot_be_written() {
+    let case = Case::new("retire-document-unwritten");
+    let (first, old, _) = moved_state(&case);
+    let listed = retire(&case, &first, None);
+    assert_eq!(
+        listed_roots(&listed)[0]["campaign"],
+        old.as_str(),
+        "the listing holds a root while standard output takes it"
+    );
+    let unwritten = retire_command(&case, &first, None)
+        .stdout(full())
+        .output()
+        .expect("retire runs");
+    let printed = String::from_utf8_lossy(&unwritten.stderr);
+    assert_eq!(
+        unwritten.status.code(),
+        Some(2),
+        "an exit 0 would report every root listed to a reader that got no document: {printed}"
+    );
+    assert!(
+        printed.starts_with("sim-host retire: standard output: "),
+        "the refusal names standard output: {printed}"
     );
 }

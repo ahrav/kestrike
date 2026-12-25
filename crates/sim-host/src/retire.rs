@@ -280,7 +280,7 @@ pub fn run(options: &Retire) -> u8 {
     match ended {
         Ok(code) => code,
         Err(refusal) => {
-            eprintln!("sim-host retire: {refusal}");
+            let _ = writeln!(std::io::stderr(), "sim-host retire: {refusal}");
             EXIT_REFUSED
         }
     }

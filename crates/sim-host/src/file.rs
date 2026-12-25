@@ -133,6 +133,37 @@ pub fn read_plain(path: &Path, bound: u64) -> io::Result<Option<Vec<u8>>> {
     read_opened(open_plain(path)?, path, bound)
 }
 
+/// Like [`read`], `read_sole` returns the file contents, but returns
+/// `PermissionDenied` when [`shared`] gives a refusal reason for the
+/// opened file.
+pub fn read_sole(path: &Path, bound: u64) -> io::Result<Option<Vec<u8>>> {
+    let file = open_regular(path)?;
+    if let Some(file) = &file
+        && let Some(refusal) = shared(&file.metadata()?)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} {refusal}", path.display()),
+        ));
+    }
+    read_opened(file, path, bound)
+}
+
+/// `shared` returns a refusal reason if the entry's owner UID differs
+/// from the process's effective UID or its mode grants group or other
+/// write access.
+pub fn shared(meta: &fs::Metadata) -> Option<&'static str> {
+    // SAFETY: `geteuid` reads this process's effective user id.
+    let euid = unsafe { libc::geteuid() };
+    if meta.uid() != euid {
+        Some("belongs to another user")
+    } else if meta.mode() & 0o022 != 0 {
+        Some("is writable by its group or other users")
+    } else {
+        None
+    }
+}
+
 fn read_opened(file: Option<File>, path: &Path, bound: u64) -> io::Result<Option<Vec<u8>>> {
     let Some(file) = file else {
         return Ok(None);
@@ -269,14 +300,7 @@ fn private(path: &Path, create: bool) -> io::Result<()> {
         };
     }
     let meta = dir.metadata()?;
-    let refusal = if meta.uid() != euid {
-        Some("belongs to another user")
-    } else if meta.mode() & 0o022 != 0 {
-        Some("is writable by its group or other users")
-    } else {
-        None
-    };
-    match refusal {
+    match shared(&meta) {
         Some(refusal) => Err(refused(format!("{} {refusal}", path.display()))),
         None => Ok(()),
     }
@@ -461,10 +485,15 @@ pub fn fresh_dir(parent: &Path, prefix: &str) -> io::Result<std::path::PathBuf> 
 /// The SHA-256 of the regular file at `path`, read in chunks; `Ok(None)`
 /// when nothing is there.
 pub fn sha256_file(path: &Path) -> io::Result<Option<String>> {
+    open_regular(path)?
+        .map(|mut file| sha256_open(&mut file))
+        .transpose()
+}
+
+/// `sha256_open` returns the hex SHA-256 digest of the bytes from
+/// `file`'s current position to EOF.
+pub fn sha256_open(file: &mut File) -> io::Result<String> {
     use sha2::Digest as _;
-    let Some(mut file) = open_regular(path)? else {
-        return Ok(None);
-    };
     let mut hasher = sha2::Sha256::new();
     let mut chunk = vec![0u8; 1 << 20];
     loop {
@@ -475,7 +504,7 @@ pub fn sha256_file(path: &Path) -> io::Result<Option<String>> {
         hasher.update(&chunk[..read]);
     }
     let digest: [u8; 32] = hasher.finalize().into();
-    Ok(Some(hex(&digest)))
+    Ok(hex(&digest))
 }
 
 /// The bytes an unprivileged writer may still allocate on the filesystem

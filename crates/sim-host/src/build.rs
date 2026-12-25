@@ -121,15 +121,20 @@ pub(crate) fn stamp(meta: &fs::Metadata) -> Stamp {
 /// again.
 fn digest(path: &Path, bound: u64) -> Result<String, String> {
     let shown = || path.display().to_string();
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!("{} is missing", shown()));
-        }
-        Err(error) => return Err(format!("{}: {error}", shown())),
-    };
-    if !meta.file_type().is_file() {
-        return Err(format!("{} is not a regular file", shown()));
+    let failed = |error: std::io::Error| format!("{}: {error}", shown());
+    let missing = || format!("{} is missing", shown());
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        Ok(_) => return Err(format!("{} is not a regular file", shown())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(missing()),
+        Err(error) => return Err(failed(error)),
+    }
+    let mut file = file::open_plain(path)
+        .map_err(failed)?
+        .ok_or_else(missing)?;
+    let meta = file.metadata().map_err(failed)?;
+    if let Some(refusal) = file::shared(&meta) {
+        return Err(format!("{} {refusal}", shown()));
     }
     if meta.len() > bound {
         return Err(format!("{} holds more than {bound} bytes", shown()));
@@ -144,10 +149,8 @@ fn digest(path: &Path, bound: u64) -> Result<String, String> {
     {
         return Ok(digest);
     }
-    let digest = file::sha256_file(path)
-        .map_err(|error| format!("{}: {error}", shown()))?
-        .ok_or_else(|| format!("{} is missing", shown()))?;
-    let after = fs::symlink_metadata(path).map_err(|error| format!("{}: {error}", shown()))?;
+    let digest = file::sha256_open(&mut file).map_err(failed)?;
+    let after = file.metadata().map_err(failed)?;
     if self::stamp(&after) == stamp
         && let Ok(mut digests) = DIGESTS.lock()
     {
@@ -183,7 +186,7 @@ pub fn verify(state: &Path, build: &str, campaign: &str) -> Result<(), String> {
 /// root's binary runs.
 pub fn verify_recorded(state: &Path, build: &str) -> Result<Commit, String> {
     let path = record(state, build);
-    let bytes = file::read(&path, 1 << 20)
+    let bytes = file::read_sole(&path, 1 << 20)
         .map_err(|error| format!("{}: {error}", path.display()))?
         .ok_or_else(|| {
             format!(
@@ -251,7 +254,8 @@ pub fn unpack(input: &Path, into: &Path, halt: Halt) -> Result<(), String> {
 
 /// Refuses an unpacked tree unless `into` holds exactly one directory,
 /// `archive`, whose entries are directories and regular files only, within
-/// the entry and depth bounds.
+/// the entry and depth bounds. `confine` clears the group and other write
+/// bits of every directory and file it walks.
 fn confine(into: &Path) -> Result<(), String> {
     let top: Vec<_> = fs::read_dir(into)
         .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
@@ -265,6 +269,7 @@ fn confine(into: &Path) -> Result<(), String> {
     let mut pending = vec![(into.join("archive"), 0)];
     let mut entries = 0;
     while let Some((dir, depth)) = pending.pop() {
+        owner_writes(&dir)?;
         for entry in fs::read_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))? {
             let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;
             entries += 1;
@@ -279,13 +284,28 @@ fn confine(into: &Path) -> Result<(), String> {
                     return Err(format!("the archive nests deeper than {DEPTH_MAX}"));
                 }
                 pending.push((entry.path(), depth + 1));
-            } else if !kind.is_file() {
+            } else if kind.is_file() {
+                owner_writes(&entry.path())?;
+            } else {
                 return Err(format!(
                     "the archive member {} is not a directory or a regular file",
                     entry.path().display()
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+fn owner_writes(path: &Path) -> Result<(), String> {
+    let shown = |error: std::io::Error| format!("{}: {error}", path.display());
+    let mode = fs::symlink_metadata(path)
+        .map_err(shown)?
+        .permissions()
+        .mode()
+        & 0o7777;
+    if mode & 0o022 != 0 {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode & !0o022)).map_err(shown)?;
     }
     Ok(())
 }
@@ -596,9 +616,9 @@ pub fn fetch(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Re
         fs::rename(unpacked.join("archive"), staging.join("archive"))
             .map_err(|error| error.to_string())?;
         fs::remove_dir(&unpacked).map_err(|error| error.to_string())?;
-        check(&staging, build, &commit.campaign)?;
         fs::set_permissions(staging.join("campaign"), fs::Permissions::from_mode(0o755))
             .map_err(|error| error.to_string())?;
+        check(&staging, build, &commit.campaign)?;
         probe(&staging, bucket.halt)?;
         let record = serde_json::to_vec_pretty(commit).map_err(|error| error.to_string())?;
         file::replace(&staging.join("record.json"), &record).map_err(|error| error.to_string())?;
@@ -623,8 +643,19 @@ pub fn fetch(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Re
     })
 }
 
+pub fn absent(state: &Path, commit: &Commit) -> Option<String> {
+    match verify_recorded(state, &commit.build) {
+        Ok(recorded) if recorded.campaign == commit.campaign => None,
+        Ok(_) => Some(format!(
+            "builds/{}/record.json names another campaign binary",
+            commit.build
+        )),
+        Err(reason) => Some(reason),
+    }
+}
+
 pub fn installed(state: &Path, commit: &Commit) -> bool {
-    verify_recorded(state, &commit.build).is_ok_and(|recorded| recorded.campaign == commit.campaign)
+    absent(state, commit).is_none()
 }
 
 #[cfg(test)]
@@ -729,6 +760,77 @@ mod tests {
         assert!(super::confine(&extra).is_err(), "a member beside archive");
         assert!(super::confine(&tree("plain")).is_ok());
         fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn confine_leaves_each_entry_writable_by_its_owner_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = scratch("confine-modes");
+        let into = dir.join("into");
+        fs::create_dir_all(into.join("archive/lib")).expect("the tree");
+        let entries = [
+            ("archive", 0o777, 0o755),
+            ("archive/lib", 0o777, 0o755),
+            ("archive/build", 0o666, 0o644),
+            ("archive/worker", 0o775, 0o755),
+            ("archive/lib/libc.so.6", 0o664, 0o644),
+            ("archive/sealed", 0o444, 0o444),
+        ];
+        for (name, unpacked, _) in entries {
+            let path = into.join(name);
+            if !path.is_dir() {
+                fs::write(&path, name).expect("a member");
+            }
+            fs::set_permissions(&path, fs::Permissions::from_mode(unpacked)).expect("the mode");
+        }
+        super::confine(&into).expect("a plain archive is taken");
+        for (name, _, confined) in entries {
+            let mode = fs::metadata(into.join(name))
+                .expect("the entry")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o7777, confined, "{name}");
+        }
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_build_file_that_its_group_or_other_users_can_write_is_refused_by_its_path() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let state = scratch("build-writers");
+        let build = crate::file::sha256(b"record");
+        let archive = super::archive(&state, &build);
+        crate::file::private_dir(&archive).expect("the archive directory");
+        crate::file::replace(&archive.join("build"), b"record").expect("the build record");
+        let program = super::campaign(&state, &build);
+        crate::file::replace(&program, b"binary").expect("the binary");
+        let commit = super::Commit {
+            format: 1,
+            commit: "a".repeat(40),
+            build: build.clone(),
+            campaign: crate::file::sha256(b"binary"),
+        };
+        let record = super::record(&state, &build);
+        let bytes = serde_json::to_vec(&commit).expect("the commit record");
+        crate::file::replace(&record, &bytes).expect("the commit record");
+        assert_eq!(super::verify_recorded(&state, &build), Ok(commit.clone()));
+        for path in [record, archive.join("build"), program] {
+            for mode in [0o620, 0o602] {
+                fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("the mode");
+                let refusal = super::verify_recorded(&state, &build)
+                    .expect_err("a file that another user can write");
+                let named = format!("{} is writable by its group or other users", path.display());
+                assert!(refusal.contains(&named), "{refusal}");
+                assert!(!super::installed(&state, &commit), "{mode:o}");
+            }
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("the mode");
+            assert_eq!(
+                super::verify_recorded(&state, &build),
+                Ok(commit.clone()),
+                "the owner's file is taken again"
+            );
+        }
+        fs::remove_dir_all(&state).expect("cleanup");
     }
 
     fn seal(mut header: [u8; 512]) -> [u8; 512] {

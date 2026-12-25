@@ -32,7 +32,7 @@ fn copy_text(build: &str) -> String {
 
 fn store_copy(state: &Path, digest: &str, text: &str) {
     let copies = state.join("assignments");
-    std::fs::create_dir_all(&copies).expect("the copies' directory");
+    crate::file::private_dir(&copies).expect("the copies' directory");
     std::fs::write(copies.join(format!("{digest}.json")), text).expect("a stored copy");
 }
 
@@ -71,14 +71,20 @@ impl Fixture {
             started.display()
         );
         let program = build::campaign(&state, &build);
-        std::fs::create_dir_all(build::archive(&state, &build)).expect("the build's directory");
+        crate::file::private_dir(&build::archive(&state, &build)).expect("the build's directory");
         crate::file::script(&program, &script);
-        std::fs::write(build::archive(&state, &build).join("build"), record)
-            .expect("the build record");
+        crate::file::replace(
+            &build::archive(&state, &build).join("build"),
+            record.as_bytes(),
+        )
+        .expect("the build record");
         let recorded = json!({"format": 1, "commit": "c".repeat(40), "build": build,
                               "campaign": crate::file::sha256(script.as_bytes())});
-        std::fs::write(build::record(&state, &build), recorded.to_string())
-            .expect("the commit record");
+        crate::file::replace(
+            &build::record(&state, &build),
+            recorded.to_string().as_bytes(),
+        )
+        .expect("the commit record");
         let assigned = crate::file::sha256(b"the record of the build the host moved to");
         let text = copy_text(&assigned);
         let copy = crate::file::sha256(text.as_bytes());
@@ -96,7 +102,11 @@ impl Fixture {
             roots.iter().map(|root| (root.campaign(), root)).collect();
         let recorded =
             json!({"format": 1, "assignment": assignment, "current": current, "roots": roots});
-        std::fs::write(self.state.join("state.json"), recorded.to_string()).expect("state.json");
+        crate::file::replace(
+            &self.state.join("state.json"),
+            recorded.to_string().as_bytes(),
+        )
+        .expect("state.json");
     }
 
     fn confirm_state(&self, campaign: &str) -> PathBuf {
@@ -106,7 +116,7 @@ impl Fixture {
             .join(campaign)
             .join("confirm")
             .join("state");
-        std::fs::create_dir_all(&dir).expect("the root's confirm state");
+        crate::file::private_dir(&dir).expect("the root's confirm state");
         dir
     }
 
@@ -254,10 +264,14 @@ fn a_root_of_another_instance_is_neither_listed_nor_disposed() {
     fixture.remove();
 }
 
+fn shared(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("the mode");
+}
+
 #[test]
 fn a_build_that_fails_its_record_check_is_refused_in_both_forms_and_starts_no_child() {
     type Damage = fn(&Fixture);
-    let damages: [(&str, Damage, &str); 6] = [
+    let damages: [(&str, Damage, &str); 9] = [
         (
             "build-absent",
             |fixture| {
@@ -312,6 +326,26 @@ fn a_build_that_fails_its_record_check_is_refused_in_both_forms_and_starts_no_ch
                 .expect("the commit record of another build");
             },
             "names build",
+        ),
+        (
+            "binary-shared",
+            |fixture| shared(&build::campaign(&fixture.state, &fixture.build), 0o775),
+            "campaign is writable by its group or other users",
+        ),
+        (
+            "archive-shared",
+            |fixture| {
+                shared(
+                    &build::archive(&fixture.state, &fixture.build).join("build"),
+                    0o602,
+                );
+            },
+            "archive/build is writable by its group or other users",
+        ),
+        (
+            "record-shared",
+            |fixture| shared(&build::record(&fixture.state, &fixture.build), 0o620),
+            "record.json is writable by its group or other users",
         ),
     ];
     for (name, damage, cause) in damages {
@@ -678,7 +712,7 @@ fn a_root_whose_confirmed_lines_have_no_confirm_state_is_named_with_the_count() 
         &[root('1', INSTANCE, &fixture.build)],
     );
     let confirm = fixture.state.join("roots").join(&campaign).join("confirm");
-    std::fs::create_dir_all(&confirm).expect("the root's confirm directory");
+    crate::file::private_dir(&confirm).expect("the root's confirm directory");
     std::fs::write(confirm.join("confirmed"), "2").expect("a count of two lines");
     let (ended, out, _) = fixture.run(None);
     assert_eq!(

@@ -195,7 +195,7 @@ fn check(state: &State) -> Result<(), String> {
 /// `Ok(Some(state))` when the decoded `State` passes `check`.
 pub fn stored(state: &Path) -> Result<Option<State>, String> {
     let path = path(state);
-    match crate::file::read(&path, BOUND) {
+    match crate::file::read_sole(&path, BOUND) {
         Ok(None) => Ok(None),
         Ok(Some(bytes)) => {
             let loaded: State = serde_json::from_slice(&bytes)
@@ -284,7 +284,8 @@ mod tests {
             .expect("a root")
             .remove("deleting")
             .expect("the mark");
-        std::fs::write(super::path(&dir), value.to_string()).expect("it is written");
+        crate::file::replace(&super::path(&dir), value.to_string().as_bytes())
+            .expect("it is written");
         assert_eq!(super::load(&dir), Ok(state));
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
@@ -335,7 +336,7 @@ mod tests {
             let mut state = valid();
             change(&mut state);
             let bytes = serde_json::to_vec(&state).expect("it encodes");
-            std::fs::write(super::path(&dir), bytes).expect("it is written");
+            crate::file::replace(&super::path(&dir), &bytes).expect("it is written");
             assert!(super::load(&dir).is_err(), "{state:?} is refused");
         }
         for field in ["pending", "retry", "confirmation"] {
@@ -343,19 +344,22 @@ mod tests {
             let roots = value["roots"].as_object_mut().expect("roots");
             let root = roots.values_mut().next().expect("a root");
             root.as_object_mut().expect("a root").remove(field);
-            std::fs::write(super::path(&dir), value.to_string()).expect("it is written");
+            crate::file::replace(&super::path(&dir), value.to_string().as_bytes())
+                .expect("it is written");
             assert!(super::load(&dir).is_err(), "a root without {field}");
         }
         for field in ["assignment", "current"] {
             let mut value = serde_json::to_value(valid()).expect("it encodes");
             value.as_object_mut().expect("a state").remove(field);
-            std::fs::write(super::path(&dir), value.to_string()).expect("it is written");
+            crate::file::replace(&super::path(&dir), value.to_string().as_bytes())
+                .expect("it is written");
             assert!(super::load(&dir).is_err(), "a state without {field}");
         }
         let mut empty = serde_json::to_value(valid()).expect("it encodes");
         empty["assignment"] = serde_json::Value::Null;
         empty["current"] = serde_json::Value::Null;
-        std::fs::write(super::path(&dir), empty.to_string()).expect("it is written");
+        crate::file::replace(&super::path(&dir), empty.to_string().as_bytes())
+            .expect("it is written");
         assert!(
             super::load(&dir).is_ok(),
             "null assignment and current load"
@@ -377,7 +381,7 @@ mod tests {
                 roots: [(root.campaign(), root)].into(),
             };
             let bytes = serde_json::to_vec(&state).expect("it encodes");
-            std::fs::write(super::path(&dir), bytes).expect("it is written");
+            crate::file::replace(&super::path(&dir), &bytes).expect("it is written");
             assert!(super::load(&dir).is_err(), "{state:?} is refused");
         }
         std::fs::remove_dir_all(&dir).expect("cleanup");

@@ -725,12 +725,21 @@ the copy in force, a `confirm` of a root of that build, the build's
 profile probe, and a store pass while a root of this instance names the
 build. While one of them runs, the fetch waits, and from then on the
 runner starts no further `confirm`, probe or store pass on that build,
-so the ones that run only end; the sweeps of the copy in force go on
-and the health record names no error for the wait. The fetch starts at
+so the ones that run only end; the sweeps of the copy in force go on.
+While it waits, `fetch_error` of the health record reads
+`the fetch of builds/<build> waits for ` and the readers that run, of
+`the sweep`, `a confirm`, `the profile probe` and `the store pass`,
+joined by commas, then ` to end: ` and why the fetch is due: the
+build's failed check, or
+`builds/<build>/record.json names another campaign binary`. It stands
+beside the error of an earlier failed fetch, the two joined by `; `,
+and is a warning of [`status`](#health-and-status). The fetch starts at
 the first poll at which none of them runs, which is a stint boundary
 where the copy in force names that build. A read of the documents that
-names a build on disk ends the wait. While the fetch runs, no store
-pass starts either, as long as a root of this instance names the build.
+names a build on disk ends the wait, and so does a stop of the runner:
+the `stopped` record names no wait, and the tree stays as it was. While
+the fetch runs, no store pass starts either, as long as a root of this
+instance names the build.
 `sim-host retire` is another process and takes no part in the wait;
 [Clear a failing build's roots](#clear-a-failing-builds-roots-from-a-host)
 says what a replacement costs it.
@@ -750,6 +759,28 @@ is fetched again. The sweep's archive verification checks the other members befo
 each use. Before each sweep, each `confirm` and each snapshot the runner
 checks the binary against `builds/<build>/record.json`; a binary whose
 length, inode and change times are unchanged is not read again.
+
+The same check refuses a `record.json`, an `archive/build` or a
+`campaign` that another user can change, for the runner and for
+[`retire`](#clear-a-failing-builds-roots-from-a-host) alike: a file that
+belongs to another user, or that its group or other users can write. It
+opens each file once, checks the opened file and reads it through that
+descriptor, and names the path, as in
+`<state>/builds/<build>/campaign is writable by its group or other users`.
+A fetch gives the three files modes that pass. `tar` gives each member
+its archived mode less the process umask, 0664 for a member archived
+with 0664 under umask 002, so the fetch takes the group and other write
+bits from every directory and file it unpacked; it sets the binary to
+0755 before it checks the staged tree and writes `record.json` with
+0600. A runner whose build fails the check names the path as the reason
+of phase `blocked`. Where `current.json` names that build, the fetch
+above replaces the tree, or `record.json` alone when the other two
+files pass, and the stint starts again when it returns. The runner
+corrects no mode itself: a process that opened the file for writing
+keeps that descriptor through a mode change, and a fetched file is a
+new one. A build that `current.json` does not name is not fetched: its
+roots' `confirm` fails and their snapshots are named under
+`upload_error`, with the path, until a person corrects the file.
 
 ## A stint
 
@@ -1049,11 +1080,15 @@ now in place.
    and `roots/` under it to the same check, each where it stands. It
    reads the instance id as `run` does. It
    checks `builds/<build>/` against the build's own `record.json`, as
-   the runner does before it starts a build's binary; the check compares
+   the runner does before it starts a build's binary, and refuses a
+   `record.json`, an `archive/build` or a `campaign` that another user
+   can change, by its path, as
+   [Fetching a build](#fetching-a-build) states; the check compares
    the files with the host's own record and does not authenticate the
-   record. It then reads `state.json` and the copy in force that
-   `state.json` names, which it holds to its digest. It prints one JSON
-   document:
+   record. It then reads `state.json`, which it refuses by the same
+   rule for a file that another user can change, and the copy in force
+   that `state.json` names, which it holds to its digest. It prints one
+   JSON document:
 
    | Member | Meaning |
    | --- | --- |
@@ -1822,8 +1857,11 @@ and the local copies by a staged write, sync, rename and parent sync, and
 refuses a `state.json` that would pass its 16 MiB read bound. A loaded
 `state.json` must name each root by its campaign name, with a valid name,
 instance id, nonce and build, and its current root among them, or the
-runner does not start. A root recorded without `deleting` loads as not
-marked. It writes inside a root only through `campaign`.
+runner does not start. A `state.json` that belongs to another user, or
+that its group or other users can write, is refused by its path, by the
+runner at its start and by `retire`; the runner's own staged write
+gives the file mode 0600. A root recorded without `deleting` loads as
+not marked. It writes inside a root only through `campaign`.
 The state directory and its `roots`, `logs`, `builds`, `assignments` and
 `uploads` directories must belong to `sim` and be writable by no group or
 other user, and every existing directory above the state directory must
