@@ -1357,8 +1357,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 instance: entry.instance,
             })
             .collect();
-        let Ok(witness) = (self.reconciler).displacement(gate, shard, target, spare, &peers) else {
-            return;
+        let witness = match (self.reconciler).displacement(gate, shard, target, spare, &peers) {
+            Ok(witness) => witness,
+            Err(error @ ReconcileError::Store(_)) => {
+                self.failed(error);
+                return;
+            }
+            Err(_) => return,
         };
         let tick_us = self.bounds.config().tick_us;
         let floor = tick.started_us.saturating_add(tick_us);
@@ -1411,8 +1416,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .get(&shard)
             .filter(|fencing| fencing.stands(held))
         {
-            Some(fencing) => !fencing.sent.is_empty() || fencing.inherited,
-            None => marked(held).is_some(),
+            Some(fencing) if !fencing.sent.is_empty() || fencing.inherited => true,
+            _ => marked(held).is_some(),
         }
     }
 
@@ -1479,6 +1484,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn fence_overdue(&self, tick: &Tick<'_>, shard: Shard, held: &ShardRecords) -> bool {
         let fencing = self.fences.get(&shard);
         fencing.is_some_and(|fencing| fencing.stands(held)) && self.fence_past(tick, shard)
+    }
+
+    pub(super) fn fences_held(&self, view: Option<&ZoneView>) -> BTreeSet<Shard> {
+        let stands = |shard: &Shard| {
+            let held = view.and_then(|view| records(view, *shard));
+            held.is_some_and(|held| self.fence_witness(*shard, Some(held)).is_some())
+        };
+        self.fences.keys().copied().filter(stands).collect()
     }
 
     pub(super) fn fence_past(&self, tick: &Tick<'_>, shard: Shard) -> bool {

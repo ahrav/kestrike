@@ -2526,12 +2526,7 @@ fn another_displaced_host_s_end_and_mark_pass_a_named_spare_behind_the_owner_s_m
 #[test]
 fn a_standby_row_that_names_another_host_s_instance_holds_the_end_until_the_listing_omits_the_owner()
  {
-    let owner = shard_record().owner;
-    let (own, standby, third) = (
-        instance_of(owner),
-        instance_of(c_host()),
-        instance_of(d_host()),
-    );
+    let (standby, third) = (instance_of(c_host()), instance_of(d_host()));
     let gate = StandbyGate::qualified();
     let bind = |kind: Option<EventKind>, unbound: bool| {
         move |volume: &mut VolumeRecord| {
@@ -2547,73 +2542,102 @@ fn a_standby_row_that_names_another_host_s_instance_holds_the_end_until_the_list
             }
         }
     };
-    let (owner_row, wrong, right) = (
-        row(owner, own),
-        row(c_host(), third),
-        row(c_host(), standby),
-    );
+    let (wrong, right) = (row(c_host(), third), row(c_host(), standby));
     let of_third = row(d_host(), third);
     let (attach, ended) = (Some(EventKind::Attach), Some(EventKind::Ended));
-    let pair = [own, third];
-    let cases: [(&str, _, Vec<Peer>, Vec<InstanceId>, bool); 7] = [
-        (
-            "an attach entry binds it",
-            bind(attach, true),
-            vec![owner_row, wrong],
-            pair.to_vec(),
-            false,
-        ),
-        (
-            "an ended entry binds it",
-            bind(ended, true),
-            vec![owner_row, wrong],
-            pair.to_vec(),
-            false,
-        ),
-        (
-            "another host's row names it",
-            bind(ended, true),
-            vec![owner_row, wrong, of_third],
-            pair.to_vec(),
-            false,
-        ),
-        (
-            "both hosts unlisted",
-            bind(ended, true),
-            vec![owner_row, wrong],
-            vec![third],
-            true,
-        ),
-        (
-            "the standby's own row",
-            bind(ended, true),
-            vec![owner_row, right],
-            vec![own, standby],
-            true,
-        ),
-        (
-            "a bound standby under a wrong row",
-            bind(ended, false),
-            vec![owner_row, wrong],
-            vec![own, standby],
-            true,
-        ),
-        (
-            "a bound standby, unlisted",
-            bind(ended, false),
-            vec![owner_row, wrong],
-            pair.to_vec(),
-            false,
-        ),
-    ];
-    for (case, plant, rows, listed, ends) in cases {
-        let (store, mut steps, read) = first_witness();
+    let gone = Some(EventKind::Gone);
+    let cases_of = |own_row: Peer| -> [(&str, _, Vec<Peer>, Vec<InstanceId>, bool); 9] {
+        let own = own_row.instance;
+        let pair = [own, third];
+        [
+            (
+                "an attach entry binds it",
+                bind(attach, true),
+                vec![own_row, wrong],
+                pair.to_vec(),
+                false,
+            ),
+            (
+                "an ended entry binds it",
+                bind(ended, true),
+                vec![own_row, wrong],
+                pair.to_vec(),
+                false,
+            ),
+            (
+                "another host's row names it",
+                bind(ended, true),
+                vec![own_row, wrong, of_third],
+                pair.to_vec(),
+                false,
+            ),
+            (
+                "a gone entry binds it, relisted",
+                bind(gone, true),
+                vec![own_row, wrong],
+                pair.to_vec(),
+                false,
+            ),
+            (
+                "a gone entry binds another instance",
+                bind(gone, true),
+                vec![own_row, right],
+                vec![own, standby],
+                true,
+            ),
+            (
+                "both hosts unlisted",
+                bind(ended, true),
+                vec![own_row, wrong],
+                vec![third],
+                true,
+            ),
+            (
+                "the standby's own row",
+                bind(ended, true),
+                vec![own_row, right],
+                vec![own, standby],
+                true,
+            ),
+            (
+                "a bound standby under a wrong row",
+                bind(ended, false),
+                vec![own_row, wrong],
+                vec![own, standby],
+                true,
+            ),
+            (
+                "a bound standby, unlisted",
+                bind(ended, false),
+                vec![own_row, wrong],
+                pair.to_vec(),
+                false,
+            ),
+        ]
+    };
+    let displaced = [shard_record().owner, b_host()].map(|host| row(host, instance_of(host)));
+    let rows = displaced.into_iter().flat_map(|own_row| {
+        let cases = cases_of(own_row).into_iter();
+        cases.map(move |case| (own_row, case))
+    });
+    for (
+        Peer {
+            host,
+            instance: own,
+        },
+        (case, plant, rows, listed, ends),
+    ) in rows
+    {
+        let case = format!("{case}, {host:?}");
+        let store = world_with_b();
+        let mut steps = steps(&store);
+        let read = witness_of(&mut steps, &store, host).unwrap();
         rewrite_volume(&store, plant);
         let (before, written) = (volume_now(&store), commits(&store));
         let result = steps.end_deposed(&gate, &read, Some(own), &rows, &rows_of(&listed));
         if ends {
             assert_eq!(result, Ok(()), "{case}");
-            assert!(volume_now(&store).live(owner).is_none(), "{case}");
+            assert!(volume_now(&store).live(host).is_none(), "{case}");
             continue;
         }
         assert_eq!(result, Err(ReconcileError::Stale), "{case}");
@@ -2622,5 +2646,53 @@ fn a_standby_row_that_names_another_host_s_instance_holds_the_end_until_the_list
             (before, written),
             "{case}"
         );
+    }
+}
+
+#[test]
+fn a_standby_s_two_agreeing_rows_name_its_instance_and_two_that_differ_name_none() {
+    let owner = shard_record().owner;
+    let gate = StandbyGate::qualified();
+    let ids = [instance_of(c_host()), instance_of(d_host())];
+    let [low, high] = match ids[0].as_str() < ids[1].as_str() {
+        true => ids,
+        false => [ids[1], ids[0]],
+    };
+    let own = instance_of(owner);
+    let own_row = row(owner, own);
+    for (standby, other) in [(low, high), (high, low)] {
+        let planted = || {
+            let (store, steps, read) = first_witness();
+            rewrite_volume(&store, |volume| {
+                let seq = volume.live(c_host()).unwrap();
+                let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
+                entry.unwrap().instance = None;
+                let seq = volume.push(EventKind::Ended, d_host(), ERA).unwrap();
+                let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
+                entry.unwrap().instance = Some(other);
+            });
+            (store, steps, read)
+        };
+        let named = |id: InstanceId| row(c_host(), id);
+        let cases = [
+            ([own_row, named(standby), named(standby)], standby, true),
+            ([own_row, named(standby), named(other)], other, false),
+            ([own_row, named(other), named(standby)], other, false),
+            ([own_row, named(standby), named(other)], standby, false),
+            ([own_row, named(other), named(standby)], standby, false),
+            ([own_row, named(other), named(other)], other, false),
+        ];
+        for (rows, beside, ends) in cases {
+            let (store, mut steps, read) = planted();
+            let written = commits(&store);
+            let listing = rows_of(&[own, beside]);
+            let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &listing);
+            let expected = match ends {
+                true => Ok(()),
+                false => Err(ReconcileError::Stale),
+            };
+            assert_eq!(ended, expected, "{rows:?}");
+            assert_eq!(commits(&store) != written, ends, "{rows:?}");
+        }
     }
 }

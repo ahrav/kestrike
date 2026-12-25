@@ -140,8 +140,11 @@
 //!   allowed functions itself, or is held there, and behind a failed
 //!   environment it gets no clear. On a refused port's attach that stop
 //!   stands behind the caller's stop, so a release held at the caller's
-//!   stop cleared no function. A claim here is a hosted start's claim of
-//!   its network function; a device claim of the caller's stage
+//!   stop cleared no function. Where its release shows no function
+//!   stopped, that caller owes the function's stop itself, by the rule
+//!   that function states for its direct caller. A claim here is a claim
+//!   of the start's network function by the start's caller, as a hosted
+//!   start makes it; a device claim of the caller's stage
 //!   ([`CallerStage::claim`]) is none, and a start that holds one is given
 //!   the stop, which then reads its controller as well as its ENI and
 //!   writes the controller only where the stage says that it holds that
@@ -213,6 +216,8 @@ pub use bringup::{
     CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, Release, ReleaseReport,
     ReleaseStage, Returned, Stage, StartError, bring_up,
 };
+#[cfg(test)]
+pub(crate) use bringup::{Native, Stages, run};
 pub use burst::{
     Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, PortCounts, Prepared,
     TxBurst, Unproven,
@@ -237,6 +242,8 @@ pub(crate) use env_latch_tests::refused_pre_init;
 pub(crate) use handoff::write_signals_blocked;
 pub use handoff::{Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
+#[cfg(test)]
+pub(crate) use hosted::runtime::{in_reach, probed};
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
