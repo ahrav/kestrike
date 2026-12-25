@@ -703,6 +703,45 @@ pub(crate) fn opened_path(path: &Path, flags: libc::c_int, mode: libc::mode_t) -
     opened_at(None, &named, flags, mode)
 }
 
+/// `entry_of` resolves `name` relative to the directory pinned by `above`, even if that directory moves.
+pub(crate) fn entry_of(above: &File, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
+    opened_at(Some(above.as_fd()), &component(name)?, flags, 0)
+}
+
+pub(crate) fn parent_of(below: &File) -> io::Result<File> {
+    opened_at(
+        Some(below.as_fd()),
+        c"..",
+        libc::O_PATH | libc::O_DIRECTORY,
+        0,
+    )
+}
+
+/// `link_target` reads the target of the symbolic link `link` pins, through that `O_PATH | O_NOFOLLOW` descriptor.
+///
+/// # Errors
+///
+/// `link_target` propagates `readlinkat` errors and returns `InvalidData` for targets of 4096 bytes or more.
+pub(crate) fn link_target(link: &File) -> io::Result<std::path::PathBuf> {
+    let mut target = vec![0_u8; 4096];
+    // SAFETY: the empty name is NUL-terminated and static, the borrow of `link` keeps its descriptor open through
+    // the call, and `target` is writable for its whole length.
+    let read = unsafe {
+        libc::readlinkat(
+            link.as_raw_fd(),
+            c"".as_ptr(),
+            target.as_mut_ptr().cast(),
+            target.len(),
+        )
+    };
+    let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
+    if read >= target.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    target.truncate(read);
+    Ok(OsString::from_vec(target).into())
+}
+
 fn opened_at(
     directory: Option<BorrowedFd<'_>>,
     name: &CStr,

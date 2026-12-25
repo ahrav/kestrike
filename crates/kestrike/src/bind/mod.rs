@@ -328,6 +328,8 @@ mod interrupted_listing_tests;
 mod joined_threads;
 #[cfg(test)]
 mod joined_threads_tests;
+#[cfg(test)]
+mod judged_walk_tests;
 mod kind;
 #[cfg(test)]
 mod kind_guard_tests;
