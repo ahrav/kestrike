@@ -21,7 +21,9 @@
 //!   does not end on its stop request is ended by its unit's stop timeout. A forward the kernel refuses,
 //!   other than for a child that has already ended, is sent again at each turn of the loop until the wait
 //!   reads the child's end. The core is told nothing of a refused forward: it waits for the end that names
-//!   the child, which is the one event that moves it.
+//!   the child, which is the one event that moves it. One call of [`supervise`] runs the whole loop, so a
+//!   child's descriptor is opened, polled, signalled, waited through and closed on the thread of that call,
+//!   which is what `descriptor`'s rule on the calling thread's descriptor table asks of its caller.
 //! - FAILURE-ENDS-THE-SHELL: a child the shell holds no descriptor of, a refused `poll` and a refused wait
 //!   each end the supervision with an error, and the shell signals nothing on that way out. A child that
 //!   still stands then takes the signal its launch asked the kernel for at its starter's end, and the unit's
