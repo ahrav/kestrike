@@ -23,8 +23,9 @@
 //!   the tick at the bound of its kept baselines (KEPT): a listing with no record, or on a refused tick, ends no
 //!   naming. The gate keeps at most [`MAX_HOSTS`] pairs and evicts none:
 //!   from the tick that reads a name the full set has no place for, it refuses every restart, transfer and
-//!   removal (REMOVED) [`Reason::Inventory`] for its life. A successor gate takes the pairs with its predecessor's
-//!   record (HANDED). A gate rebuilt from the log alone starts with an empty set of named pairs. A shard the view omits that no held report and no unreleased action makes known
+//!   removal (REMOVED) [`Reason::Inventory`] for its life. The pairs live in the gate alone: a gate built anew
+//!   holds none and [`Gate::rebuild`] restores none, the kept baselines it takes included (KEPT), since a
+//!   baseline holds no volume. A shard the view omits that no held report and no unreleased action makes known
 //!   stays outside the rule, and the gate reads no listing for its volume.
 //! - SUPERSEDED: a fresh reading of a `(shard, volume)` retired or deleted ends the naming of that pair by every
 //!   stale report and every retired host's report, on the tick of the reading and on each later tick until the
@@ -1532,6 +1533,11 @@ impl Gate {
             surveyed: self.surveyed,
             held_us: self.held_us,
             began: self.began.clone(),
+            named: self.named.clone(),
+            superseded: self.superseded.clone(),
+            unkept: self.unkept,
+            moves: self.moves.clone(),
+            ended: self.ended.clone(),
             ..earlier.parted(now_us)
         }
     }
@@ -1545,7 +1551,6 @@ impl Gate {
         if let Some(started) = self.wave.as_mut() {
             started.authorization.until_us = 0;
         }
-        self.moves.values_mut().for_each(Move::lapse);
         Self {
             rebuilt: false,
             unsupplied: true,
@@ -1553,6 +1558,11 @@ impl Gate {
             surveyed: false,
             held_us: None,
             began: Began::default(),
+            named: BTreeSet::new(),
+            superseded: BTreeSet::new(),
+            unkept: false,
+            moves: BTreeMap::new(),
+            ended: BTreeMap::new(),
             ..self
         }
     }
@@ -1565,19 +1575,6 @@ impl Gate {
         }
         let marked = (own.kept.into_iter()).filter(|shard| self.owners.contains_key(shard));
         self.kept.extend(marked.collect::<Vec<Shard>>());
-        for name in own.named {
-            if self.named.len() < MAX_HOSTS {
-                self.named.insert(name);
-            } else if !self.named.contains(&name) {
-                self.unkept = true;
-            }
-        }
-        for pair in own.superseded {
-            if self.superseded.len() < MAX_HOSTS {
-                self.superseded.insert(pair);
-            }
-        }
-        self.unkept |= own.unkept;
     }
 
     fn stage(

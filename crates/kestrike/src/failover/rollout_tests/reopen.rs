@@ -1354,7 +1354,7 @@ fn the_first_rebuild_of_a_reopen_checks_its_log_against_the_rows_that_stay_in_fl
 }
 
 #[test]
-fn a_halted_gate_past_both_bounds_keeps_them_on_a_reopen_and_on_a_gate_that_takes_its_record() {
+fn a_halted_gate_past_both_bounds_keeps_them_on_a_reopen_and_a_gate_in_a_new_process_clears_them() {
     let refusing = Decision::Refused(Reason::Inventory);
     let baseline = |at: u32| {
         let record = shard_record(at, 1, Some(3));
@@ -1408,30 +1408,13 @@ fn a_halted_gate_past_both_bounds_keeps_them_on_a_reopen_and_on_a_gate_that_take
     assert_eq!(read(&halted), ALARMED);
     world.inputs.store_alarm = false;
     world.later(1);
-    let removed = tick(&mut anew, &mut world, vec![removal.clone()]);
+    let removed = tick(&mut anew, &mut world, vec![removal]);
     world.later(1);
     let resumed = tick(&mut anew, &mut world, vec![Command::Resume]);
     assert_eq!(
         (removed.decisions, resumed.decisions, anew.halt()),
-        (
-            vec![refusing],
-            vec![refusing],
-            Some(Reason::StoreRegression)
-        ),
-        "a gate in a new process takes the record, and holds both bounds as the gate of the reopen does"
-    );
-
-    let mut bare = Gate::new(bounds());
-    let taken = bare.rebuild(unreleased_rows(&replaced), [], None, world.now_us);
-    assert_eq!(taken, Ok(()));
-    world.later(1);
-    tick(&mut bare, &mut world, Vec::new());
-    world.later(1);
-    let removed = tick(&mut bare, &mut world, vec![removal]);
-    assert_eq!(
-        (removed.decisions, bare.halt()),
-        (vec![Decision::Accepted], None),
-        "a gate rebuilt from the log alone holds no name and no halt"
+        (vec![Decision::Accepted], vec![Decision::Accepted], None),
+        "a gate in a new process holds no name, takes the removal and then the resume"
     );
 }
 

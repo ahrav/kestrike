@@ -470,12 +470,8 @@ fn a_kept_name_refuses_a_removal_after_its_entries_leave_the_reports() {
     let first = tick(&mut anew, &mut later, vec![command.clone()]);
     assert_eq!(first.decisions, [Decision::Refused(Reason::Rebuilding)]);
     later.later(20);
-    let named = tick(&mut anew, &mut later, vec![command]);
-    assert_eq!(
-        named.decisions,
-        [Decision::Refused(Reason::Inventory)],
-        "the successor holds the name its predecessor kept"
-    );
+    let unnamed = tick(&mut anew, &mut later, vec![command]);
+    assert_eq!(unnamed.decisions, [Decision::Accepted]);
     world.unreported.clear();
     world.entry(5).volume_state = Some(VolumeState::Retired);
     world.later(20);
@@ -504,12 +500,8 @@ fn a_removal_queued_ahead_of_a_reopen_is_refused_on_the_new_gate_s_first_tick() 
     assert_eq!(kept_shards(&reopened), [5]);
     world.later(20);
     let behind = tick(&mut reopened, &mut world, vec![command]);
-    assert_eq!(
-        behind.decisions,
-        [Decision::Refused(Reason::Inventory)],
-        "the new gate took the earlier gate's names with its record"
-    );
-    assert_eq!(kept_shards(&reopened), [5]);
+    assert_eq!(behind.decisions, [Decision::Accepted]);
+    assert_eq!(kept_shards(&reopened), [] as [u32; 0]);
 }
 
 #[test]
