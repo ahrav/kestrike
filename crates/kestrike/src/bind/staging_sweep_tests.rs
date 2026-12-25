@@ -934,26 +934,32 @@ fn the_sweep_leaves_a_whole_file_at_a_record_s_displaced_name_and_reports_nothin
 /// The owner lock's `acquire` does nothing of its own at a record's displaced name. A whole mappings record
 /// of the caller's user with one link stands under `mappings.displaced`, the name an exchanging write of
 /// that record would leave a displaced entry under, in a directory that holds no staged entry. `acquire`
-/// returns the lock with an empty sweep report, as it does in a directory that holds no such file, and the
-/// file keeps its bytes and its inode.
+/// returns the lock with an empty sweep report, as it does in a directory that holds no such file. A watch
+/// on the file, read ahead of the case's own read, shows that `acquire` opens it for no data. The file holds
+/// its bytes, and its name links the file laid there, by a descriptor the case holds across `acquire`, with
+/// its one name.
 #[test]
 fn the_owner_lock_s_acquire_leaves_a_whole_file_at_a_record_s_displaced_name_and_ends_as_without_it()
  {
+    use super::fixture::{data_opened, laid};
     let _live = super::fixture::Live::enter();
     let whole = mappings_bytes();
     let [beside, plain] = ["displaced-acquire", "displaced-acquire-control"].map(scratch);
     let displaced = beside.join("mappings.displaced");
     private(&displaced, &whole);
-    let stood = fs::metadata(&displaced).unwrap().ino();
+    let held = fs::File::open(&displaced).unwrap();
     let acquired = |dir: &Path| {
         let kept = OwnerLock::acquire(dir).map(|mut lock| reports(&lock.take_kept()));
         (kept.map_err(|error| error.kind()), listed(dir))
     };
-    let (ended, control) = (acquired(&beside), acquired(&plain));
+    let mut ended = None;
+    let opened = data_opened(&displaced, || ended = Some(acquired(&beside)));
+    let control = acquired(&plain);
     let left = (
-        fs::read(&displaced).ok().map(|held| held == whole),
-        fs::metadata(&displaced).ok().map(|meta| meta.ino()),
+        fs::read(&displaced).ok().map(|read| read == whole),
+        laid(&displaced, &held),
     );
+    let watched = left.0.is_some() && data_opened(&displaced, || drop(fs::read(&displaced)));
     for dir in [beside, plain] {
         fs::remove_dir_all(dir).unwrap();
     }
@@ -963,15 +969,22 @@ fn the_owner_lock_s_acquire_leaves_a_whole_file_at_a_record_s_displaced_name_and
     };
     assert_eq!(
         left,
-        (Some(true), Some(stood)),
-        "the displaced name's file: its bytes and its inode"
+        (Some(true), Some((true, 1))),
+        "the displaced name's file: its bytes, and whether its name links the file laid there with its \
+         one name"
     );
     assert_eq!(
         (ended, control),
         (
-            free(&["bind.lock", "mappings.displaced"]),
+            Some(free(&["bind.lock", "mappings.displaced"])),
             free(&["bind.lock"])
         ),
         "(beside the file, without it): the sweep's report and the directory's names"
+    );
+    assert_eq!(
+        (opened, watched),
+        (false, true),
+        "(whether `acquire` opened the displaced name's file for data, control: whether the watch reports \
+         a read of the file)"
     );
 }
