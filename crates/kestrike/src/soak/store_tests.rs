@@ -5873,35 +5873,45 @@ fn a_reset_s_look_behind_a_watermark_of_an_unread_version_refuses_a_plan_over_a_
 #[test]
 fn a_reset_s_look_behind_a_watermark_of_an_unread_version_leaves_an_entry_at_the_displaced_name_to_a_build_that_reads_it()
  {
-    let (state, mut lock) = shardless("reset-unread-displaced");
-    let store = state.join(STORE_DIR);
-    fs::write(state.join("authority"), b"a local record").unwrap();
-    let watermark = store.join("watermark");
-    let planted = under_version(&fs::read(&watermark).unwrap(), 4);
-    fs::write(&watermark, &planted).unwrap();
-    let displaced = store.join("watermark.displaced");
-    staged(&displaced, &Watermark::default().encode().unwrap());
-    let inodes =
-        || [&watermark, &displaced].map(|path| fs::metadata(path).ok().map(|entry| entry.ino()));
-    let stood = (inodes(), [contents(&store), contents(&state)]);
-    let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
-    let told = ended.is_err_and(|line| {
-        line == "soak store: watermark: format version 4, this build reads versions 2 and 3; with no shard \
-                 record the entry that the displaced name \"watermark.displaced\" of the watermark resolves to \
-                 is for a build that reads that version to judge; a reset that stopped behind its removal \
-                 would leave a store the next open takes for a first run beside the volume's local records, \
-                 so nothing is removed: keep both files in place, start no owner over the store, and run the \
-                 reset of a lab build that reads that version"
-    });
-    let stands = (inodes(), [contents(&store), contents(&state)]) == stood;
-    drop(lock);
-    remove(&state);
-    assert_eq!(
-        (told, removal, stands),
-        (true, false, true),
-        "(the look refuses the plan for the entry with the step of a build that reads the version, the reset \
-         reached a removal, the watermark and the entry hold their inodes and every entry its bytes)"
-    );
+    for (case, linked) in [
+        ("reset-unread-displaced", false),
+        ("reset-unread-linked-displaced", true),
+    ] {
+        let (state, mut lock) = shardless(case);
+        let store = state.join(STORE_DIR);
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let watermark = store.join("watermark");
+        let planted = under_version(&fs::read(&watermark).unwrap(), 4);
+        fs::write(&watermark, &planted).unwrap();
+        if linked {
+            fs::hard_link(&watermark, state.join("second-name")).unwrap();
+        }
+        let displaced = store.join("watermark.displaced");
+        staged(&displaced, &Watermark::default().encode().unwrap());
+        let inodes = || {
+            [&watermark, &displaced].map(|path| fs::metadata(path).ok().map(|entry| entry.ino()))
+        };
+        let stood = (inodes(), [contents(&store), contents(&state)]);
+        let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+        let told = ended.is_err_and(|line| {
+            line == "soak store: watermark: format version 4, this build reads versions 2 and 3; with no \
+                     shard record the entry that the displaced name \"watermark.displaced\" of the watermark \
+                     resolves to is for a build that reads that version to judge; a reset that stopped \
+                     behind its removal would leave a store the next open takes for a first run beside the \
+                     volume's local records, so nothing is removed: keep both files in place, start no owner \
+                     over the store, and run the reset of a lab build that reads that version"
+        });
+        let stands = (inodes(), [contents(&store), contents(&state)]) == stood;
+        drop(lock);
+        remove(&state);
+        assert_eq!(
+            (told, removal, stands),
+            (true, false, true),
+            "{case}: (the look refuses the plan for the entry with the step of a build that reads the version, \
+             the reset reached a removal, the watermark and the entry hold their inodes and every entry its \
+             bytes)"
+        );
+    }
 }
 
 /// For the watermark's staging entry the reset's look restates the rule by which the sweep of an open keeps

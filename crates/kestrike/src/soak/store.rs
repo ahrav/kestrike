@@ -2101,32 +2101,32 @@ fn unguarded(
             ));
         }
     }
-    if kept {
-        return Ok(());
-    }
     // The watermark's exact staging name, looked up through the held directory as the reset looks up the two
     // names the next open reads. A directory can resolve that name to an entry it lists under another
     // spelling, by a rule of equal names that the scan above does not read, and the writer's link of its
     // staging name then meets that entry. The entry the name resolves to is told by its device and inode.
-    let staging = format!("watermark{STAGING_SUFFIX}");
-    match step(RecordStep::Probe, || {
-        std::fs::symlink_metadata(store.dir.at(&staging))
-    }) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Ok(entry) => {
-            let file = (entry.dev(), entry.ino());
-            let (names, listed) = stored;
-            let exact = |(name, entry): (&String, &(u64, u64))| *name == staging && *entry == file;
-            if !names.iter().zip(listed).any(exact) {
-                return Err(held_back(&staging_entry(&staging)).unwrap_or_else(|| format!(
+    if !kept {
+        let staging = format!("watermark{STAGING_SUFFIX}");
+        match step(RecordStep::Probe, || {
+            std::fs::symlink_metadata(store.dir.at(&staging))
+        }) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(entry) => {
+                let file = (entry.dev(), entry.ino());
+                let (names, listed) = stored;
+                let exact =
+                    |(name, entry): (&String, &(u64, u64))| *name == staging && *entry == file;
+                if !names.iter().zip(listed).any(exact) {
+                    return Err(held_back(&staging_entry(&staging)).unwrap_or_else(|| format!(
                     "soak store: with no shard record the staging name {staging:?} of the watermark resolves to an entry that the store directory lists under no such name, over which the next open cannot stage a record of the watermark; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
                 )));
+                }
             }
-        }
-        Err(error) => {
-            return Err(format!(
-                "soak store: the staging name {staging:?} of the watermark cannot be looked up in the store directory, and nothing is removed: {error}"
-            ));
+            Err(error) => {
+                return Err(format!(
+                    "soak store: the staging name {staging:?} of the watermark cannot be looked up in the store directory, and nothing is removed: {error}"
+                ));
+            }
         }
     }
     // The watermark's displaced name, looked up as its staging name is. The next open converts a watermark of
@@ -2154,6 +2154,9 @@ fn unguarded(
                 ));
             }
         }
+    }
+    if kept {
+        return Ok(());
     }
     // The records a first run creates, each through its exact staging name: the shard record, which is
     // absent here, and the first coverage page where no page stands.
