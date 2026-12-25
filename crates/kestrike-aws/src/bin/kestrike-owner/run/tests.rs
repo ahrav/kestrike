@@ -46,7 +46,8 @@ const USAGE: &str = concat!(
     "refused\n",
     "  10  the mark of the boot in the state directory refused the start, with no memory taken and no ",
     "device touched: a mark of this boot stands that no proven stop lifted, or the mark cannot be read, ",
-    "told stale or removed; the run's line says which and what lifts it\n",
+    "told stale or removed; the run's line says which refusal it is, and names the reboot where one is ",
+    "asked\n",
     "  behind a start or a stop that leaves a device unproven the process does not end: it keeps its ",
     "custody and waits to be contained",
 );

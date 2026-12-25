@@ -16,16 +16,19 @@ use kestrike::failover::report::Ended as Label;
 #[repr(u8)]
 pub(crate) enum End {
     /// The start ended short behind an accepted command line, configuration and key file, with no device left
-    /// in reach of memory: ahead of its plan on a thread that is permitted no second CPU, at its thread's
-    /// bind, its stop guard or the owner lock, at the mark's lay, at the mappings, at a bring-up that was
-    /// refused with nothing in reach, or behind a dataplane that came up and was released.
+    /// in reach of memory: ahead of its plan where the thread's permitted CPUs or its own CPU do not read or
+    /// it is permitted no second CPU; at its thread's bind, the dataplane's values, its stop guard or the
+    /// owner lock; at the mark's lay, a listed host whose boot id does not read among them; at the mappings;
+    /// at a bring-up that was refused with nothing in reach; or behind a dataplane that came up and was
+    /// released.
     Failed = 1,
     /// The command line, the configuration, the key file or a value the start is planned from is refused.
     Refused = 2,
     /// The admission of the boot's mark refused the start, with no memory taken and no device touched: a mark
-    /// of the running boot stands, or the mark or the boot's id does not read, or the mark holds no boot's
-    /// id, or a mark of another boot was not removed. The run's line is the admission's refusal, which says
-    /// which and what lifts it.
+    /// of the running boot stands; a mark stands and the host's boot id was not read; a mark of another boot
+    /// stands and the host's boot id is malformed; the mark does not read or holds no boot's id; or a mark
+    /// of another boot was not removed. The run's line is the admission's refusal: it says which refusal it
+    /// is, and names the reboot where one is asked.
     Marked = 10,
 }
 
@@ -47,7 +50,7 @@ pub(crate) const ENDS: [(End, u8, &str); 3] = [
         End::Marked.status(),
         "the mark of the boot in the state directory refused the start, with no memory taken and no device \
          touched: a mark of this boot stands that no proven stop lifted, or the mark cannot be read, told \
-         stale or removed; the run's line says which and what lifts it",
+         stale or removed; the run's line says which refusal it is, and names the reboot where one is asked",
     ),
 ];
 
