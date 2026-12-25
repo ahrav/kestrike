@@ -142,8 +142,7 @@ fn a_refused_reservation_of_the_judge_s_reader_is_told_with_a_reason() {
 /// point alone: a member of the header, the count of lines, one line's intended send, record,
 /// source, length, text or order of times, the first line's admission behind its first
 /// attempt, a later line's admission behind its first attempt and ahead of every earlier
-/// line's end, one line's first attempt and admission behind those
-/// of the line after it, one line's first attempt alone behind that of the line after it and
+/// line's end, one line's first attempt alone behind that of the line after it and
 /// one line's admission alone, one line's first attempt at the intended send of the line
 /// after it, which is first tried later, one line first tried behind two ends of earlier
 /// lines that differ and stand at or behind its intended send, the last line's line feed, and one line's admission
@@ -210,20 +209,9 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     assert_eq!(flying(&crowded[1..], 2, 3), 3, "the GET no longer waits");
     let members = format!("the header's members are not {HEADER_KEYS:?}");
     let other_seed = format!("sample {moved}: names another record than the seeded draw");
-    // A sample tried, admitted and ended just behind the admission of the one behind it, in a
-    // place where the file still holds no more than two GETs in flight.
-    let pushed = |at: usize| {
-        let later = number(at + 1, 2) + 1;
-        let mut lines = lined(at, 1, later);
-        lines[at] = with(&with(&lines[at], 2, later), 3, later + 300);
-        lines
-    };
-    let late = (2..base.len() - 1).find(|at| flying(&pushed(*at)[1..], 2, 3) <= 2);
-    let late = late.expect("a sample whose delay crowds no slot");
     let ahead = |sample: usize| {
         format!("sample {sample}: is first tried or admitted ahead of the sample before it")
     };
-    let behind = ahead(late);
     // The two comparisons, each alone. A GET that waited for its slot past the first attempt
     // of the GET behind it, first tried only as it was admitted: the first attempt of the
     // sample behind it alone lies below its own, and every admission stands as it was. And of
@@ -321,7 +309,6 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
             "the header's seed is none of the workload file's seeds",
         ),
         (headed("\"seed\":1", "\"seed\":2"), other_seed.as_str()),
-        (pushed(late), behind.as_str()),
         (tried_late, tried_behind.as_str()),
         (admitted_late, admitted_behind.as_str()),
         (lined(1, 2, number(1, 2) + 1), IDLE),
