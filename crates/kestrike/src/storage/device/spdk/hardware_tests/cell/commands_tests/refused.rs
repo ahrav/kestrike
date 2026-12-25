@@ -287,7 +287,11 @@ fn a_check_that_finds_the_probed_line_missing_refills_no_key_and_reads_check_6_a
     assert_eq!(ledger(&cell), before, "check appends no refill");
     cell.exercise.arm = Arm::Control;
     let (exit, _, _) = judged(&cell, &mut mem);
-    assert_eq!((exit, ledger(&cell) == before), (0, true), "the control arm");
+    assert_eq!(
+        (exit, ledger(&cell) == before),
+        (0, true),
+        "the control arm"
+    );
     cell.exercise.arm = Arm::Event;
     let (exit, result, _) = judged(&cell, &mut mem);
     assert_eq!((exit, result), (0, failed("6")), "a second check");
@@ -296,7 +300,7 @@ fn a_check_that_finds_the_probed_line_missing_refills_no_key_and_reads_check_6_a
 
 #[test]
 fn a_refused_successor_s_record_is_refused_beside_a_peer_on_shared_reach_and_under_the_gated_owner()
- {
+{
     let Some((cell, mut mem)) = served(true) else {
         return;
     };
@@ -344,11 +348,10 @@ fn a_refused_successor_s_record_is_refused_beside_a_peer_on_shared_reach_and_und
     refused(&cell, &mut mem, "a record of another cycle");
     let path = given(&mut cell, &record);
     stood(&cell, &record);
-    let sessioned = record.line().replacen(
-        r#""session":null"#,
-        &format!(r#""session":{}"#, OWN + 2),
-        1,
-    );
+    let sessioned =
+        record
+            .line()
+            .replacen(r#""session":null"#, &format!(r#""session":{}"#, OWN + 2), 1);
     std::fs::write(&path, sessioned).unwrap();
     refused(&cell, &mut mem, "a session of a successor");
     let coded = record.line().replacen("VolumeInUse", "IncorrectState", 1);
@@ -364,11 +367,7 @@ fn a_refused_successor_s_record_is_refused_beside_a_peer_on_shared_reach_and_und
         *asked = "2026-12-24T10:00:01Z".to_owned();
     }
     stood(&cell, &elsewhere);
-    refused(
-        &cell,
-        &mut mem,
-        "another record than the state directory's",
-    );
+    refused(&cell, &mut mem, "another record than the state directory's");
     let name = record_name("boundary", 1);
     std::fs::remove_file(cell.held().join(&name)).unwrap();
     refused(&cell, &mut mem, "no record in the state directory");

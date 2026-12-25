@@ -408,7 +408,10 @@ impl Record {
                 value["at"] = serde_json::json!(at);
                 value["marked"] = marked.as_str().into();
                 value["listened"] = (*listened).into();
-                value["ledger"] = serde_json::json!(closed.map(|(bytes, digest)| serde_json::json!({"bytes": bytes, "sha256": digest})));
+                value["ledger"] =
+                    serde_json::json!(closed.map(
+                        |(bytes, digest)| serde_json::json!({"bytes": bytes, "sha256": digest})
+                    ));
                 value["excluded_by"] = "listing".into();
                 value["store"] = "carried".into();
                 value["limits"] = serde_json::json!(LIMITS);
@@ -466,7 +469,8 @@ impl Record {
             );
         }
         let name = super::exercise::record_name("boundary", last);
-        let own = state::read(state, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+        let own =
+            state::read(state, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
         if own.and_then(|text| Self::parse(&text).ok()).as_ref() != Some(self) {
             return Err(format!(
                 "the boundary record is another than {name} of this state directory"

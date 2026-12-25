@@ -3,9 +3,7 @@ use std::ffi::OsString;
 
 use serde_json::{Value, json};
 
-use super::boundary::{
-    Excluded, Last, Probe, Record, Silent, UNMARKED, celled, given, instant,
-};
+use super::boundary::{Excluded, Last, Probe, Record, Silent, UNMARKED, celled, given, instant};
 use super::exercise::{Exercise, GATED_SUCCESSOR};
 use super::ops::{Op, Outcome};
 use super::rules::{Composition, Event};
@@ -519,7 +517,11 @@ fn a_refused_successor_s_record_reads_from_its_canonical_line_and_writes_that_li
         replies: Vec::new(),
         ..refused()
     });
-    assert!(lodged.line().contains(r#""probe":{"key":5,"seq":null,"version":1}"#));
+    assert!(
+        lodged
+            .line()
+            .contains(r#""probe":{"key":5,"seq":null,"version":1}"#)
+    );
     assert_eq!(Record::parse(&lodged.line()), Ok(lodged.clone()));
     let ended = Record {
         silent: Some(Silent::Ended),
@@ -543,7 +545,7 @@ fn a_refused_successor_s_record_reads_from_its_canonical_line_and_writes_that_li
 
 #[test]
 fn a_refused_successor_s_record_holds_both_refusals_its_volume_its_probe_and_no_successor_session()
- {
+{
     let refusals = "refusals: the provider's code VolumeInUse with its instant and its volume, and the product's variant SingleReach";
     let named = |read: Result<Record, String>, what: &str, case: &str| {
         assert_eq!(read, Err(format!("the boundary record's {what}")), "{case}");
@@ -567,14 +569,22 @@ fn a_refused_successor_s_record_holds_both_refusals_its_volume_its_probe_and_no_
     }
     for (volume, case) in [
         (json!("vol-XYZ"), "a volume outside its form"),
-        (json!("i-0123456789abcdef0"), "an instance in the volume's place"),
+        (
+            json!("i-0123456789abcdef0"),
+            "an instance in the volume's place",
+        ),
         (json!(null), "no volume"),
     ] {
         let read = refused_with(|value| value["refusals"]["provider"]["volume"] = volume);
         named(read, refusals, case);
     }
     let unprovided = refused_with(|value| {
-        drop(value["refusals"].as_object_mut().unwrap().remove("provider"));
+        drop(
+            value["refusals"]
+                .as_object_mut()
+                .unwrap()
+                .remove("provider"),
+        );
     });
     named(unprovided, refusals, "no provider's refusal");
     let unproduced = refused_with(|value| {
@@ -598,7 +608,11 @@ fn a_refused_successor_s_record_holds_both_refusals_its_volume_its_probe_and_no_
     let detached = refused_with(|value| value["detached"] = json!("2026-12-24T10:00:00Z"));
     named(detached, members, "a detach beside the refusals");
     let invalidated = refused_with(|value| value["invalidated"] = json!([[3, 1]]));
-    named(invalidated, members, "the invalidations of a takeover's record");
+    named(
+        invalidated,
+        members,
+        "the invalidations of a takeover's record",
+    );
     let unrefused = refused_with(|value| {
         drop(value.as_object_mut().unwrap().remove("refusals"));
     });
@@ -636,7 +650,8 @@ fn a_refused_successor_s_record_holds_both_refusals_its_volume_its_probe_and_no_
     named(at, placed, "the marked line itself");
     let unplaced = refused_with(|value| value["probe"]["seq"] = json!(null));
     named(unplaced, placed, "an acknowledged fill with no line");
-    let unfilled = refused_with(|value| value["replies"] = json!([["fill", "error"], ["get", "hit"]]));
+    let unfilled =
+        refused_with(|value| value["replies"] = json!([["fill", "error"], ["get", "hit"]]));
     named(unfilled, placed, "a line with no acknowledged fill");
     let unmarked = refused_with(|value| {
         value["last_seq"] = json!(null);
@@ -652,7 +667,8 @@ fn a_refused_successor_s_record_holds_both_refusals_its_volume_its_probe_and_no_
     });
     named(short, "probe", "no version");
 
-    let silent = "silent: it stands where a probed record holds fewer than two replies, and nowhere else";
+    let silent =
+        "silent: it stands where a probed record holds fewer than two replies, and nowhere else";
     let one = refused_with(|value| value["replies"] = json!([["fill", "acked"]]));
     named(one, silent, "one reply and no word");
     let both = refused_with(|value| value["silent"] = json!("ended"));
