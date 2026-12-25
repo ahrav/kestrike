@@ -1,0 +1,23 @@
+[Unit]
+Description=The clock daemon that the cache's owners read
+After=chronyd.service
+Wants=kestrike-clock-record.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=chrony
+# The group that holds the users of the owners' processes and nobody else.
+Group=kestrike
+UMask=0022
+RuntimeDirectory=kestrike-clock
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+ExecStartPre=+/bin/chmod a+r /dev/vmclock0
+ExecStartPre=+/bin/rm -f /run/kestrike-clock-writer
+ExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

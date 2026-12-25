@@ -6,6 +6,7 @@ use crate::failover::fresh::tests as fresh_fixture;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{ATTEMPTS_MAX, CoveragePage, Label, NamedCheckpoint, VolumeState};
 use crate::failover::restart::tests as restart_fixture;
+use crate::failover::restart::tests::fences;
 use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store_tests::{client, shard};
@@ -3233,11 +3234,6 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
         };
         other.replace(&read, suffixed).unwrap();
     });
-    let fences = |store: &Shared| {
-        (0..shard_now(store).pages.get())
-            .map(|page| page_fence(store, page))
-            .collect::<Vec<_>>()
-    };
     let before = fences(&store);
     let raced = std::rc::Rc::new(Cell::new(0));
     let seen = std::rc::Rc::clone(&raced);
@@ -3973,12 +3969,6 @@ fn a_bump_the_store_committed_and_the_watermark_log_refused_yields_no_mint_and_n
             "{reach:?}: the restart releases the hold behind its own bump"
         );
     }
-}
-
-fn fences(store: &Shared) -> Vec<u64> {
-    (0..shard_now(store).pages.get())
-        .map(|page| page_fence(store, page))
-        .collect()
 }
 
 fn coverage_refusal_then_boundary(

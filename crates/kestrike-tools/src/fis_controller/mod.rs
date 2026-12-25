@@ -148,6 +148,7 @@ pub use failure::{Failure, SystemError, observer_failure};
 pub use judge::{Judged, Judgment, judge};
 pub use lane_case::{LaneCase, LaneStart};
 pub use lane_role::close_seconds;
+pub(crate) use mappings::fill;
 pub use mappings::{MAPPINGS_BYTES, mapped_volume};
 pub use marker::{Marker, Moment, Progress, Unremoved};
 pub use marks::{FAULT_END, FAULT_START, Marks, ROLE, event, observer};
