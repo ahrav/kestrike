@@ -698,19 +698,29 @@ A pass of the set `aarch64` leaves out:
   documentation of `crates/kestrike/src/storage/portable/segment_v2.rs`
   states the reader's premises on both;
 - the wrap of the 16-bit generation, a restart of the daemon, and freshness;
-- the body's size. The tests hold it as two words, which the model lets a
-  reader see in either order;
+- the body's size. The tests with one update hold it as two words, which the
+  model lets a reader see in either order, and the test with two updates as
+  one word;
 - the model itself and the processor's conformance to it. herd7 flags each
   run of the set `Assuming-common-inner-shareable-domain`: the model takes
   the writer and the reader to share one inner shareable domain, and the
   judge reads no `Flag` line.
 
-On an aarch64 host (Neoverse V2, 32 CPUs) the test with two updates,
-`K6-clock-writer-fenced-two-updates`, ran 27.70, 27.72 and 27.74 seconds in
-three runs under herd7 7.58, of the 1 minute the lane gives a test, and each
-other test of the set under 1 second. A host 2.1 times slower ends that test
-at its deadline with exit 124, which the judge reads as incomplete, and the
-lane fails. No x64 runner of the lane is measured.
+The slowest test of the set `aarch64` is
+`K6-clock-writer-fenced-two-updates`, the fenced writer with two updates. On
+an aarch64 host (Neoverse V2, 32 CPUs) it ran 3.07, 3.09 and 3.08 seconds in
+three runs under herd7 7.58, of the lane's limit of 1 minute a test, and each
+other test of the set under 1 second. It holds the body as one word: with two
+words it ran 27.70, 27.72 and 27.74 seconds there, which a host at half that
+speed does not finish inside the limit. Where a test meets the limit, the
+lane records exit 124 for it, the judge reads the run as incomplete and exits
+3, and the lane fails with
+`the aarch64 judgment refused: <test> was interrupted (exit 124)` in
+`failure.txt` and in its summary; `aarch64/report.json` holds the verdict
+`incomplete` and `aarch64/receipt.json` the completion `timeout`, and the
+lane's `exit.txt` and `aarch64/exit.txt` hold 3. That is a run to repeat on a
+faster host or with a longer limit, and no finding against the tests. No x64
+runner of the lane is measured.
 
 ### A landing gate outside the workflow
 
