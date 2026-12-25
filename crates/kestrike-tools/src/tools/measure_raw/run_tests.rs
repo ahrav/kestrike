@@ -1086,10 +1086,11 @@ fn a_signal_recorded_ahead_of_the_lines_or_by_their_write_s_return_refuses_them(
 
 const SAID_ROLE: &str = "KESTRIKE_MEASURE_RAW_SAID_ROLE";
 
-/// Each write runs on a thread of its own. The command leaves the first write's thread at
-/// [`SAID`] and the second's at the earlier end the case gives that write, 200 ms behind its
-/// start; the third write returns. The case runs alone in a child process, where a thread's start
-/// and end wait behind no other case's use of the address space.
+/// Each call writes on a thread of its own. The first call waits to [`SAID`] and the second to the
+/// earlier end the case gives it, 200 ms behind its start; a write that still blocks there stays
+/// on its thread. The case checks how long those two calls take and the bytes of the third. It
+/// runs alone in a child process, where a thread's start and end wait behind no other case's use
+/// of the address space.
 #[test]
 fn a_diagnostic_to_a_standard_error_that_takes_no_byte_is_left_behind_at_its_bound() {
     const NAME: &str =
