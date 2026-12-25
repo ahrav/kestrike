@@ -15108,6 +15108,8 @@ enum Beside {
     Exit,
     /// No census stands.
     NoCensus,
+    /// The census lists no slot of the shard, and the other shard's slot on another host.
+    SlotAbsent,
     /// The census lists the shard's slot on another host.
     SlotElsewhere,
     /// The census lists the other shard's slot on the candidate as well.
@@ -15145,7 +15147,15 @@ fn stand_beside(store: &Shared, row: Beside) {
                 ..own
             },
         )),
-        Beside::OtherSlot => joined(&listing(ZONE, sid(), own), other, own),
+        Beside::SlotAbsent => Some(listing(
+            ZONE,
+            other,
+            Entry {
+                host: host(21),
+                ..own
+            },
+        )),
+        Beside::OtherSlot => Some(joined(&listing(ZONE, sid(), own), other, own).unwrap()),
         _ => Some(listing(ZONE, sid(), own)),
     };
     if let Some(census) = census {
@@ -15185,13 +15195,14 @@ fn stand_beside(store: &Shared, row: Beside) {
 /// the entry pins no pair: `end_attach_bound` ends the live entry and returns the end of the ended one,
 /// `detachable` gives its witness, `release_attach` marks the entry gone over that witness and two settled
 /// listings, and `relisted` gives the witness of the gone entry. In every other row each step refuses
-/// `ForeignVolume` and writes nothing: with no census, with the shard's slot on another host, with the other
-/// shard's slot on the host as well, with the other shard's record naming the host standby, owner or holder of
-/// its spare, with no record of the other shard, with a pair pinned to the entry, with a pair pinned to an
-/// earlier entry of the host, which the detach of the later entry's instance would leave recorded, and over an
-/// entry that binds no instance, whose end would take its instance from the directory's row for the host: the
-/// end step is handed that row and a listing under which it binds such an entry of a volume the shard's own
-/// record names. `end_attach`, which takes no zone, refuses the live entry in the row of the exit too.
+/// `ForeignVolume` and writes nothing: with no census, with a census that lists no slot of the shard, with the
+/// shard's slot on another host, with the other shard's slot on the host as well, with the other shard's record
+/// naming the host standby, owner or holder of its spare, with no record of the other shard, with a pair pinned
+/// to the entry, with a pair pinned to an earlier entry of the host, which the detach of the later entry's
+/// instance would leave recorded, and over an entry that binds no instance, whose end would take its instance
+/// from the directory's row for the host: the end step is handed that row and a listing under which it binds
+/// such an entry of a volume the shard's own record names. `end_attach`, which takes no zone, refuses the live
+/// entry in the row of the exit too.
 #[test]
 fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_own_candidate_alone()
 {
@@ -15276,6 +15287,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
     let rows = [
         Beside::Exit,
         Beside::NoCensus,
+        Beside::SlotAbsent,
         Beside::SlotElsewhere,
         Beside::OtherSlot,
         Beside::OtherStandby,
