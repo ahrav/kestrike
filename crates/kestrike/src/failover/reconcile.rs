@@ -2323,8 +2323,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// directory lists, the zone loop plans that step only for a host that the moved record names owner, that
     /// reads lost or whose own entry of the volume is closed (`Zone::releasing` in `zone_loop::plan`): the entry
     /// of another live host that never attached stays behind the move as well. For a shard the directory omits,
-    /// the loop plans the step with no such test (`Zone::release_outside`), so there that entry is dropped once
-    /// the record's target moved and names no standby. The zone loop's plan gives the entry no in-flight unit
+    /// the loop plans the step with no such test (`Zone::release_outside`), for one such entry a tick in turn, so
+    /// there that entry is dropped by the first of those steps that gets a write of its tick and whose own reads
+    /// still show a moved target that names no standby. The zone loop's plan gives the entry no in-flight unit
     /// meanwhile.
     #[expect(clippy::too_many_arguments)]
     pub fn reserve(
