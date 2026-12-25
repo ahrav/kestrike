@@ -2611,6 +2611,57 @@ fn a_stitched_entry_is_classified_at_its_seal() {
     );
 }
 
+#[test]
+fn a_slot_entry_the_suffix_removed_reads_paired_from_its_chunk_whichever_entry_it_is() {
+    use super::delta::{Cause, Record, identity_of};
+    let inserted = entry(500, 4, 64 * 500);
+    let load = |present: Option<(usize, (u64, u32))>| {
+        let mut checkpoint_entries = entries(60);
+        if let Some((at, pair)) = present {
+            let entry = &mut checkpoint_entries[at];
+            (entry.deadline_ns, entry.lifetime_ms) = pair;
+        }
+        let crc = Crc32c::detect();
+        let units = encode(crc, checkpoint(5), &checkpoint_entries, u32::MAX).unwrap();
+        let removal = |entry: &CaptureEntry| Record::Remove {
+            identity: identity_of(entry),
+            cause: Cause::Evict,
+        };
+        let mut records: Vec<Record> = checkpoint_entries.iter().map(removal).collect();
+        records.push(Record::Insert(inserted.clone()));
+        let mut fed = Fed::with_suffix(units.len(), &records, limits());
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        let load = fed.finish();
+        assert_eq!((load.verdict, load.slot_found), (Ok(()), 60));
+        let kept = load.shards.iter().flatten().flat_map(Chunk::captured);
+        let kept: Vec<CaptureEntry> = kept.map(|(entry, _)| entry).collect();
+        assert_eq!(
+            kept,
+            std::slice::from_ref(&inserted),
+            "the suffix's insert is the one kept entry"
+        );
+        load
+    };
+    let paired = |load: &SlotLoad| {
+        let chunks = load.shards.iter().flatten();
+        chunks.filter(|chunk| chunk.paired()).count()
+    };
+    assert_eq!(paired(&load(None)), 0, "every saved pair is absent");
+    for at in 0..60 {
+        let present = Some((at, (5_000_000_000, 1_000)));
+        assert_eq!(paired(&load(present)), 1, "the present pair of entry {at}");
+    }
+    for pair in [(5_000_000_000, 0), (0, 1_000)] {
+        assert_eq!(
+            paired(&load(Some((7, pair)))),
+            1,
+            "the half-zero pair {pair:?}"
+        );
+    }
+}
+
 /// A replay terminal of another decode changes nothing here, even after this decode's own replay landed: a foreign
 /// suffix that removes one of this slot's entries leaves the entry loaded.
 #[test]
