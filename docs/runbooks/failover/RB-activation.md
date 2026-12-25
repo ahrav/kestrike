@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 73 |
+| Revision | 74 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. Ahead of the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, the entry shows the evaluator's reader for the schema that executable seals, or records the check as waived, and the install goes on; or the entry records why it failed and that executable is kept from that path. The entry holds no start. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. On a closed gate as on an open one it applies also to the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, an install, an upgrade or a rollback of the reconciler service alone and one that a change which enters at step 12 brings among them: that install takes step 11's status reader entry alone, and a start of the file that stands at that path takes none. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -413,8 +413,8 @@ the deployment runs on AArch64.
   that stalls while its health bit reads true, which keeps `entries.served` flat on fresh reports
   ([RB-blocker](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true)). Its window is six
   consecutive reports of one tenure that show no rise behind a baseline report: six times the zone's configured
-  `report_period_us`, which is 60 s at a period of 10 s. The baseline is the tenure's first report, a report
-  whose count rose, or the first report behind one that stood outside the row's filter or carried no count, and
+  `report_period_us`, which is 60 s at a period of 10 s.
+  That section names the baseline report, and
   it is none of the six. The six is an assumed number of the alarm catalog, ruled in the owner's place by an
   entry of the campaign's decision ledger that `docs/DECISIONS.md` records with its terms; no measured span
   stands behind it, and the owner has adopted no value. The window's terms hold for a zone whose
@@ -424,8 +424,8 @@ the deployment runs on AArch64.
   from each zone's `{config}`. The report holds no count of reads offered, so the row
   also fires on an idle owner, and step T1 of the stall procedure tells the two apart from the client's side.
   The row fires once on a flat run and raises nothing more until the count rises or the run ends another way,
-  so step T1 keeps an idle owner's ticket open and repeats its reads meanwhile. The count is of completed reads alone, so the row fires
-  as well on an owner that answers every read without completing one, and step T1 confirms a stall only where
+  so step T1 keeps an idle owner's ticket open and repeats its reads meanwhile. The count is of completed reads alone,
+  and step T1 confirms a stall only where
   one named read, still unanswered, is linked to its receipt by the tenure's process and waits on the owner's
   work, with the owner process's own counts as supporting evidence. The device-hold rows read no such stall on this tree: a
   stalled serving owner keeps its tenure and a true health bit, so the stall starts no restart and reaches no device
@@ -434,9 +434,9 @@ the deployment runs on AArch64.
   ([RB-hold-device](RB-hold-device.md#step-d1-read-the-hold)).
   `owner-ended-fault` reads an owner entry that reads `entries.ended` `fault`, which is a refused root area or
   another setup fault, and `metadata-unsupported` reads an entry that reads `entries.metadata` `unsupported` in
-  phase `recovering` or `withdrawn`, where it classes the shard `recovering` or `withdrawn` unless a hold or a
-  survey state of the shard classes it `blocked`
-  ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). An entry that reads
+  phase `recovering` or `withdrawn`,
+  which classes the shard as
+  [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states. An entry that reads
   `unsupported` in phase `starting`, `standby` or `closing` would class the shard the same way, and no row reads
   it. No code of this tree publishes such an entry, and it is none of the five: a change whose build can publish
   one names a row or a monitor for it, or the gate stays closed. Of the five rows, `owner-stalled` reads an
@@ -478,7 +478,7 @@ the deployment runs on AArch64.
   of the change only where a fresh acquisition that refuses and reruns at `E = 0`, kept refusing across the
   row's run of three at the zone's configured `report_period_us`, opens the row's ticket through the publisher
   and the sealer of the build each owner host runs behind the change and through the alarm evaluator the
-  deployment runs.
+  deployment runs. `exit-restarting` reads `entries.ended_exit`, which an agent seals from schema 7 on: a host whose agent seals schema 6 gives the row nothing to fire on ([RB-route-deploy](RB-route-deploy.md)).
 - **Expected invariant:** no runbook step a paging alarm reaches reads `TBD - BLOCKS EXECUTION` on a path the
   owner wants verified, and every state named above, the stalled owner included, has an alarm row of the catalog
   whose entry the build that runs on the deployment's owner hosts behind the change publishes and seals, the
@@ -1217,7 +1217,7 @@ the deployment runs on AArch64.
   retained item of that family such a build wrote migrated or removed. Where such a build's declared set
   cannot be read, or a retired host's deployment record cannot be read, the deployment evidence shows each
   retained item that the build, or any build of that host, wrote migrated or removed in every
-  family.
+  family. In the `Link` family `rollout::compatible` reads one direction, by the restart order of [RB-wave](RB-wave.md) step 1.
 - **Timeout:** none.
 - **Deviation:** the change names no release; a listed host's deployment record cannot be read; a retired
   host's deployment record cannot be read and the deployment evidence does not show each item that a build
