@@ -410,7 +410,9 @@ pub fn matched(
 /// value that names the interpreter, a `=`, a literal for which `named` holds and a `;`:
 /// that reading stands, so that no constant passes which it refused, and the entry of
 /// that `;` is the end of the search behind the innermost such group, where a reader finds
-/// the value that a compiler takes. Where no `)` closes
+/// the value that a compiler takes. The entry of that literal is the `(` of that group: a
+/// declaration whose name stands ahead of it holds the call in its type, and one behind it
+/// stands inside the call. Where no `)` closes
 /// the group, and behind every other `(`, the search goes on with the next piece, since a
 /// `(` is no mark of the search.
 ///
@@ -499,11 +501,12 @@ pub fn valued(
                         next < close && values.binary_search_by(|value| next.cmp(value)).is_ok();
                     match inside {
                         // For a reader that takes the value behind the group as well, the
-                        // entry of that `;` is where the search behind the group ends. A
-                        // group around this one finds the entry set and leaves it.
+                        // entry of that `;` is where the search behind the group ends, and
+                        // the entry of the literal is the group's `(`. A group around this
+                        // one finds the entries set and leaves them.
                         true => {
                             if stops[next + 2] == next + 2 {
-                                stops[next + 2] = behind(&stops, close);
+                                (stops[next + 1], stops[next + 2]) = (index, behind(&stops, close));
                             }
                             next
                         }
@@ -1181,8 +1184,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 // A value that names the interpreter inside a call's round group stands ahead
                 // of the value that a compiler takes. For such a group the entry of the inner
                 // value's `;` is where the search behind the group ends, and the reader
-                // reads the value there as well.
-                let outer = match python {
+                // reads the value there as well, where the call stands in the declaration's
+                // own type: the entry of the inner literal is the call's `(`, behind the
+                // name. A declaration inside the call's group takes no value behind the call.
+                let crossed = python && (name + 1..value).contains(&ends[value]);
+                let outer = match crossed {
                     true => Some(ends[value + 1] + 1).filter(|outer| mark(outer - 1, b'=')),
                     false => None,
                 };
