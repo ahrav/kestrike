@@ -17,7 +17,9 @@
 //!
 //! - every slot word is well formed and names a state from `Free` through
 //!   `Quarantined`;
-//! - every held unit lies below the volume's payload units;
+//! - every held unit has an index below `payload_units` and belongs to
+//!   exactly one slot or allocator hold-set entry. The snapshot copies each
+//!   hold-set entry as an [`Extent`] whose `slot` is [`HOLD_SET`];
 //! - the allocator's free runs are exactly the maximal runs of unheld
 //!   units;
 //! - the slot ledger counts each state's words, the free-slot set holds

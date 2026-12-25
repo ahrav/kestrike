@@ -2359,6 +2359,10 @@ fn module_identity_refuses_cycles_conflicts_and_unknown_paths() {
         ),
         (
             r#"#[path = "../outside.rs"] mod outside;"#,
+            "module path ../outside.rs has no scanned source",
+        ),
+        (
+            r#"#[path = "/outside.rs"] mod outside;"#,
             "module path leaves the source root",
         ),
         (
@@ -2387,6 +2391,47 @@ fn module_identity_refuses_cycles_conflicts_and_unknown_paths() {
             "{report:?}"
         );
     }
+    // A path that leaves the source root names a file by its place against
+    // the root, and the file's plain child stands beside it.
+    let outside = ast_fixture(
+        &[
+            (
+                "bin/tool.rs",
+                r#"#[path = "../../benches/tool/mod.rs"] mod tool;"#,
+            ),
+            ("../benches/tool/mod.rs", "mod inner;"),
+            (
+                "../benches/tool/inner.rs",
+                r#"pub fn raise() { Failure::Violation(0, "outside source"); }"#,
+            ),
+        ],
+        false,
+    );
+    assert_eq!(
+        outside.modules["../benches/tool/inner.rs"],
+        "bin/tool/tool/inner/"
+    );
+    assert_ast_rules(outside.scan(), &["outside source"]);
+}
+
+/// An `include!` whose path leaves the source root is unsupported, where
+/// the corpus holds no such file and where a module declaration names the
+/// same file: a module's path can leave the root, and an include's cannot.
+/// A join shared with the module's path would record the include, and the
+/// scan would fail with another text or read the file a second way.
+#[test]
+fn an_include_that_leaves_the_source_root_is_unsupported() {
+    let raise = r#"pub fn raise() { Failure::Violation(0, "outside source"); }"#;
+    let alone = ast_fixture(&[("lib.rs", r#"include!("../outside.rs");"#)], false).scan();
+    let root = "#[path = \"../outside.rs\"] mod outside;\ninclude!(\"../outside.rs\");";
+    let declared = ast_fixture(&[("lib.rs", root), ("../outside.rs", raise)], false).scan();
+    assert_eq!(
+        [alone.failures, declared.failures],
+        [
+            ["lib.rs:1:1: unsupported include"],
+            ["lib.rs:2:1: unsupported include"]
+        ]
+    );
 }
 
 #[test]

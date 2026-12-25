@@ -5,10 +5,10 @@
 //! the lab line first, which says that the program is a lab build, names the cfg and ends with two digests of the
 //! native patch set, the linked install's and the build's. The digests are constants of the build, which the
 //! kernel crate's `native` module states, so the line is printed with no file read. Ahead of the line a lab
-//! build sets the three signals a write can be answered with ignored, so the line is its first output and no
-//! write of it ends or stops the process. The line is a notice to the
+//! build sets the three signals a write can be answered with ignored, so the line is its first output and,
+//! where the three are set, no write of it ends or stops the process. The line is a notice to the
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
-//! behind a line that was written. A lab build then reads its arguments: it answers three words, `init` and
+//! behind a line that was written. A lab build then answers its arguments: it answers three words, `init` and
 //! `reset` of its lab module and `run` of its module `run`, and refuses every other invocation
 //! with the refusal behind its lab line and exit status 2. The serving composition of `kestrike::host` stands
 //! behind the host gate and the standby gate, whose lab constructors compile under the lab cfg alone. No
@@ -47,10 +47,10 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 /// The first line a build under the lab cfg prints, up to the pair that ends it: the words that say the program
 /// is a lab build and name the cfg, one space and `patches=`. Behind them the line holds two digests of the
 /// native patch set, the one the linked install's build record states ahead of the one of the checkout the
-/// build read, as `lab::pair` writes them. One act of the process stands ahead of the line, the setting of the
-/// write signals, which reads and writes no file. `answered` hands the line over in one buffer, its line feed
-/// with it, and one `write_all`, so a stream that takes that write whole shows no other writer's bytes inside
-/// the line.
+/// build read, as `lab::pair` writes them. Two acts of the process stand ahead of the line, the collection of
+/// its words and the setting of the write signals, and neither reads or writes a file. `answered` hands the
+/// line over in one buffer, its line feed with it, and one `write_all`, so a stream that takes that write whole
+/// shows no other writer's bytes inside the line.
 #[cfg(kestrike_lab)]
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
