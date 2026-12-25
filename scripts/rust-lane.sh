@@ -189,6 +189,7 @@ esac
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
+readonly CONTRACT_CASE
 # The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg: the cases of
 # its lab module and, behind them, the cases of its word `run`.
 LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
@@ -250,6 +251,7 @@ LIBRARY_TREE_PEAK_MIB=7168
 # The workspace lane requires a separate receipt row for each matched process to verify its peak resident memory
 # against `LIBRARY_PEAK_MIB`.
 UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+' 'cell_unit-[0-9a-f]+')
+readonly LIBRARY_PEAK_MIB LIBRARY_TREE_PEAK_MIB UNIT_TEST_PROCESSES
 # The bound on the peak resident memory of the largest process of one of the workspace lane's build steps, in MiB,
 # where the lane builds on two Cargo jobs, the count the workflow gives the lane's step. That process is the
 # compiler of a test target that holds Kestrike's whole module tree or of the tools crate's library test target,
@@ -313,6 +315,7 @@ MOUNT_CASE=(
   bind::authority_mounts_tests::both_checks_refuse_a_locked_disk_state_directory_that_a_tmpfs_is_mounted_over
   bind::authority_mounts_tests::a_mount_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_and_no_record
 )
+readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
 # QUINT_UNCHECKED keeps EVIDENCE read-only for the lane, including its failure and signal handlers.
 # QUINT_PHYSICAL is the physical path of EVIDENCE for a Quint lane: the deepest existing entry, resolved, and
@@ -973,6 +976,7 @@ unheld_kept() {
 
 peak_bound() {
   local process verdict
+  [ "${#UNIT_TEST_PROCESSES[@]}" -gt 0 ] || fail "scripts/rust-lane.sh lists no test process in UNIT_TEST_PROCESSES"
   for process in "${UNIT_TEST_PROCESSES[@]}"; do
     verdict=$(bash scripts/tool.sh peak-rss own "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB" \
       "$LIBRARY_TREE_PEAK_MIB") || fail "$verdict"
