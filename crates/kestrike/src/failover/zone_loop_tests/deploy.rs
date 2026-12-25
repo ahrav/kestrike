@@ -150,7 +150,7 @@ impl Zone {
         listed(listing);
         warm(&mut fixture, 12);
         match enrolled {
-            true => designate_all(&fixture),
+            true => designate_all(&mut fixture),
             false => super::survey::designate_all_unenrolled(&fixture),
         }
         let mut zone = Self {
@@ -309,7 +309,7 @@ impl Zone {
 }
 
 /// Enrolls a pair for each shard's named standby in its active volume's record.
-pub(super) fn enroll_standbys(fixture: &Fixture) {
+pub(super) fn enroll_standbys(fixture: &mut Fixture) {
     let mut client = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
     for number in 1..=fixture.shards {
         let shard = crate::net::ownership::Shard::new(number).unwrap();
@@ -320,6 +320,7 @@ pub(super) fn enroll_standbys(fixture: &Fixture) {
         let bounds = fixture.zone.bounds.bounds();
         let enrolled = held.value().enroll(standby, pair, bounds).unwrap().unwrap();
         client.replace(&held, enrolled).unwrap();
+        fixture.world.attach(active, instance(standby.get()));
     }
 }
 
@@ -537,6 +538,136 @@ fn an_unreleased_transfer_withholds_the_shard_s_census_steps_until_its_slot_ends
         planned > 0,
         "the lost standby's shard plans its census step once the transfer ends"
     );
+}
+
+#[test]
+fn a_transfer_whose_target_is_lost_ahead_of_its_first_copy_sends_none_and_leaves_the_shard_s_census_steps_to_the_plan()
+ {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    let command = zone.handoff(7);
+    zone.fixture.zone.command(command).unwrap();
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 0));
+    let admitted = zone.record();
+    zone.instance_state(TARGET, InstanceState::Terminated);
+    zone.silent.push(TARGET);
+    let mut planned = Vec::new();
+    for _ in 0..70 {
+        planned.push(census_steps(&zone.step()));
+    }
+    assert_eq!(zone.requests().len(), 0, "no copy leaves for a lost target");
+    assert_eq!(planned.iter().sum::<usize>(), 1, "{planned:?}");
+    let census = super::actuate::census_of(&zone.fixture.store).unwrap();
+    let reserved = census.slot(record_shard()).unwrap().host;
+    assert!(reserved != host(TARGET) && reserved != admitted.owner);
+    let halted = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(
+        (halted.state, halted.reason),
+        (State::Halted, Some(Reason::ProgressUnverified))
+    );
+    assert_eq!(zone.unreleased(), 1, "the halt keeps the action");
+    assert_eq!(zone.record(), admitted, "the owner serves on at its tenure");
+    let id = ExitOperation::new([7; 16]).unwrap();
+    zone.fixture.zone.command(Command::Abandon { id }).unwrap();
+    zone.step();
+    assert_eq!(zone.unreleased(), 0);
+}
+
+#[test]
+fn an_exit_the_owner_reports_ahead_of_the_designation_holds_the_shard_again() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
+    let command = zone.handoff(7);
+    zone.fixture.zone.command(command).unwrap();
+    zone.step();
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 1));
+    zone.instance_state(TARGET, InstanceState::Terminated);
+    zone.silent.push(TARGET);
+    let mut ticks = 0;
+    while census_steps(&zone.survey()) == 0 {
+        zone.step();
+        ticks += 1;
+        assert!(ticks < 30, "the plan takes the shard's census step");
+    }
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    let mut withheld = Vec::new();
+    for _ in 0..30 {
+        withheld.push(census_steps(&zone.step()));
+    }
+    assert_eq!(withheld.iter().sum::<usize>(), 0, "{withheld:?}");
+    assert_eq!(zone.record().standby, Some(host(TARGET)));
+    assert_eq!(zone.unreleased(), 1);
+}
+
+#[test]
+fn a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_only_over_an_exit_in_progress()
+ {
+    use std::collections::BTreeSet;
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    assert_eq!(zone.unreleased(), 1);
+    let shard = zone.record().shard;
+    super::survey::designate_attached(&mut zone.fixture, 1, host(BYSTANDER));
+    assert_eq!(zone.record().standby, Some(host(BYSTANDER)));
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]));
+    zone.exit_status = ExitStatus::Resumed(Resume::Standby);
+    let survey = zone.step();
+    assert_eq!(
+        held_on(&zone, &survey),
+        BTreeSet::new(),
+        "an exit that resumed in place holds nothing"
+    );
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 0));
+}
+
+#[test]
+fn a_target_that_reads_live_again_behind_another_host_s_reservation_leaves_the_shard_to_the_plan() {
+    use std::collections::BTreeSet;
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let shard = zone.record().shard;
+    read_lost(&mut zone, TARGET);
+    let reserved = |zone: &Zone| {
+        let census = super::actuate::census_of(&zone.fixture.store)?;
+        Some(census.slot(shard)?.host)
+    };
+    let mut ticks = 0;
+    while reserved(&zone).is_none() {
+        zone.step();
+        ticks += 1;
+        assert!(ticks < 30, "the plan reserves another host");
+    }
+    assert_ne!(reserved(&zone), Some(host(TARGET)));
+    zone.instance_state(TARGET, InstanceState::Running);
+    zone.silent.retain(|&number| number != TARGET);
+    let live = crate::failover::zone_loop::evidence::HostEvidence::Live;
+    let back = (0..12).map(|_| zone.step()).find(|survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let mut hosts = view.hosts.iter();
+        hosts.any(|view| view.entry.host == host(TARGET) && view.verdict == live)
+    });
+    let back = back.expect("the target reads live again");
+    assert_eq!(zone.record().standby, Some(host(TARGET)));
+    assert_eq!(held_on(&zone, &back), BTreeSet::new());
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]));
+    assert_eq!(zone.unreleased(), 1);
 }
 
 #[test]
@@ -832,7 +963,7 @@ impl Zone {
             let directory = Ok(fixture.directory());
             (fixture.zone).survey(directory, &mut fixture.world, START + step * 10 * S);
         }
-        designate_all(&fixture);
+        designate_all(&mut fixture);
         let mut zone = Self {
             fixture,
             now_us: START + 200 * S,
@@ -1980,7 +2111,7 @@ fn a_named_standby_without_an_enrolled_pair_admits_no_handoff_until_its_pair_enr
     let refused = zone.fixture.zone.deployed().unwrap();
     assert_eq!(refused.decisions, [Decision::Refused(Reason::Enrolling)]);
     assert_eq!(zone.requests().len(), 0);
-    enroll_standbys(&zone.fixture);
+    enroll_standbys(&mut zone.fixture);
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     zone.step();
     let admitted = zone.fixture.zone.deployed().unwrap();
@@ -2681,7 +2812,16 @@ fn actuate_refuses_a_survey_taken_before_a_successful_rebuild_of_the_gate() {
     let refused = cell.zone.actuate(&gate, &planned, cell.now_us, world);
     assert_eq!(refused.err(), Some(Discard::Superseded));
     assert_eq!(stored(&cell), before);
-    let held = surveyed_over(&mut cell, None);
+    let unanswered = surveyed_over(&mut cell, None);
+    assert!(
+        reserves(&unanswered),
+        "a restored transfer whose owner reports no exit leaves its lost target's shard to the plan"
+    );
+    let exiting = Exit {
+        operation: row.id,
+        status: ExitStatus::Received,
+    };
+    let held = surveyed_over(&mut cell, Some((2, exiting)));
     assert!(!reserves(&held), "{:?}", held.plan().steps);
     let world = &mut cell.fixture.world;
     let admitted = cell.zone.actuate(&gate, &held, cell.now_us, world);
@@ -3500,7 +3640,7 @@ fn a_survey_reads_an_owner_in_flight_by_its_unreleased_action_and_by_its_wave_sl
         entry.placement.color = Color([1, 2, 0, 1][entry.host.get() as usize - 1]);
     }
     for (number, standby) in [(1, 1), (2, 4), (3, 3), (4, 3), (5, 1)] {
-        super::survey::designate_attached(&cell.fixture, number, host(standby));
+        super::survey::designate_attached(&mut cell.fixture, number, host(standby));
     }
     for number in 1..=4 {
         cell.fixture.digests.insert(number, OLD);
@@ -4122,7 +4262,7 @@ impl Zone {
             let directory = Ok(fixture.directory());
             (fixture.zone).survey(directory, &mut fixture.world, START + step * 10 * S);
         }
-        designate_all(&fixture);
+        designate_all(&mut fixture);
         let mut zone = Self {
             fixture,
             now_us: START + 200 * S,
@@ -4245,9 +4385,42 @@ fn an_unreleased_transfer_whose_owner_and_target_both_read_lost_holds_no_shard()
     let survey = read_lost(&mut zone, TARGET);
     assert_eq!(
         held_on(&zone, &survey),
-        BTreeSet::from([record.shard]),
-        "a live owner's transfer holds its shard while its target reads lost"
+        BTreeSet::new(),
+        "a live owner that reports no exit of the transfer leaves its shard to the plan"
     );
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    let survey = zone.step();
+    assert_eq!(
+        held_on(&zone, &survey),
+        BTreeSet::from([record.shard]),
+        "a live owner's transfer holds its shard while the owner reports its exit and its target reads lost"
+    );
+    zone.exit = None;
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
+    zone.silent.push(OWNER);
+    let owner_of = |survey: &Survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let mut hosts = view.hosts.iter();
+        hosts.find(|view| view.entry.host == host(OWNER)).cloned()
+    };
+    let unknown = crate::failover::zone_loop::evidence::HostEvidence::Unknown;
+    let unread = (0..12)
+        .map(|_| zone.step())
+        .find(|survey| owner_of(survey).unwrap().verdict == unknown)
+        .expect("the silent owner reads unknown");
+    let last = owner_of(&unread)
+        .unwrap()
+        .report
+        .expect("the owner's last report");
+    assert!(last.entries.iter().all(|entry| entry.exit.is_none()));
+    assert_eq!(
+        held_on(&zone, &unread),
+        BTreeSet::from([record.shard]),
+        "the last report of an owner that reads unknown cannot show what it took since"
+    );
+    zone.silent.retain(|&number| number != OWNER);
+    zone.step();
     let survey = read_lost(&mut zone, OWNER);
     let standing = zone.record();
     assert_eq!(
@@ -4333,8 +4506,26 @@ fn an_unreleased_transfer_whose_owner_reads_lost_beside_an_unenrolled_target_hol
     let survey = zone.step();
     assert_eq!(
         held_on(&zone, &survey),
+        BTreeSet::new(),
+        "a live owner that reports no exit of the transfer leaves its shard to the plan"
+    );
+    for _ in 0..12 {
+        zone.step();
+    }
+    let census = super::actuate::census_of(&zone.fixture.store).unwrap();
+    let reserved = census.slot(record.shard).map(|slot| slot.host);
+    assert_eq!(
+        reserved,
+        Some(host(TARGET)),
+        "the live, unenrolled target stays the one host the plan reserves"
+    );
+    assert_eq!(zone.record().standby, Some(host(TARGET)));
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    let survey = zone.step();
+    assert_eq!(
+        held_on(&zone, &survey),
         BTreeSet::from([record.shard]),
-        "a live owner's transfer holds its shard while its target's pair is unenrolled"
+        "a live owner's transfer holds its shard while the owner reports its exit and its target's pair is unenrolled"
     );
     let survey = read_lost(&mut zone, OWNER);
     let standing = zone.record();
@@ -4443,8 +4634,8 @@ impl Zone {
         config.enroll_inflight_max = 1;
         fixture.zone.bounds = config.validate().unwrap();
         warm(&mut fixture, 12);
-        super::survey::designate_attached(&fixture, 1, host(7));
-        super::survey::designate_attached(&fixture, 2, host(8));
+        super::survey::designate_attached(&mut fixture, 1, host(7));
+        super::survey::designate_attached(&mut fixture, 2, host(8));
         let mut zone = Self {
             fixture,
             now_us: START + 200 * S,
