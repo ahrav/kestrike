@@ -3706,6 +3706,13 @@ fn warm_overdue(
         let (token, _) = held.unwrap_or_else(|| {
             panic!("{entries} entries: premise: the warm attempt submits its slot read")
         });
+        SCRIPT.with_borrow_mut(|script| script.poll.push_back((0, false)));
+        let _ = volume.poll_storage(0, &mut out);
+        out.clear();
+        assert!(
+            crate::storage::gate_fixture::pick_drained(&volume),
+            "{entries} entries: premise: the first tick behind the slot read's submit made an empty, drained pick at T0"
+        );
         assert_eq!(
             root_reads(),
             [0, IO_UNIT as u64],
