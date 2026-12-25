@@ -1973,7 +1973,16 @@ fn quiet<R>(
     let entries = || -> Vec<_> {
         entry_names(setup)
             .into_iter()
-            .map(|name| (fs::read(setup.state.join(&name)).ok(), name))
+            .map(|name| {
+                let path = setup.state.join(&name);
+                let bytes = fs::read(&path).unwrap_or_else(|error| {
+                    panic!(
+                        "{row}: the entry {} cannot be read: {error}",
+                        path.display()
+                    )
+                });
+                (bytes, name)
+            })
             .collect()
     };
     let (unwritten, standing) = (writes(store), entries());
