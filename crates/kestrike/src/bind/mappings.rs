@@ -280,6 +280,30 @@ fn removed_staging(
     (owner, overflow): (u32, u32),
     family: &Family<'_>,
 ) -> Result<u64, Keeping> {
+    let (pinned, meta) = pinned_own(directory, name, (owner, overflow))?;
+    if meta.len() > family.bound {
+        return Err(Keeping::Bound(meta.len()));
+    }
+    if meta.len() > 0 {
+        let file =
+            super::held_directory::reopened(name, &pinned, false).map_err(Keeping::Unopened)?;
+        let proved =
+            (family.whole)(record, &file).map_err(|error| match OtherVolume::of(&error) {
+                true => Keeping::Volume,
+                false => Keeping::Unexamined(error),
+            })?;
+        if !proved {
+            return Err(Keeping::Unproved);
+        }
+    }
+    unlinked(directory, name, &pinned).map(|()| meta.len())
+}
+
+fn pinned_own(
+    directory: &HeldDirectory,
+    name: &OsStr,
+    (owner, overflow): (u32, u32),
+) -> Result<(File, fs::Metadata), Keeping> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let pinned = directory
         .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
@@ -307,27 +331,15 @@ fn removed_staging(
     if meta.nlink() != 1 {
         return Err(Keeping::Linked(meta.nlink()));
     }
-    if meta.len() > family.bound {
-        return Err(Keeping::Bound(meta.len()));
-    }
-    if meta.len() > 0 {
-        let file =
-            super::held_directory::reopened(name, &pinned, false).map_err(Keeping::Unopened)?;
-        let proved =
-            (family.whole)(record, &file).map_err(|error| match OtherVolume::of(&error) {
-                true => Keeping::Volume,
-                false => Keeping::Unexamined(error),
-            })?;
-        if !proved {
-            return Err(Keeping::Unproved);
-        }
-    }
-    let unlinked = match directory.links(name, &pinned) {
+    Ok((pinned, meta))
+}
+
+fn unlinked(directory: &HeldDirectory, name: &OsStr, pinned: &File) -> Result<(), Keeping> {
+    match directory.links(name, pinned) {
         Ok(true) => step(RecordStep::Unlink, || directory.unlink(name)).map_err(Keeping::Unlinked),
         Ok(false) => Err(Keeping::Replaced),
         Err(error) => Err(Keeping::Unexamined(error)),
-    };
-    unlinked.map(|()| meta.len())
+    }
 }
 
 /// A `KeptStaging` is one line of a staging sweep's report: a recognized entry the sweep kept, an entry the
@@ -354,6 +366,8 @@ enum Keeping {
     Bound(u64),
     Unproved,
     Volume,
+    Bytes(u64),
+    Live,
     Replaced,
     Unopened(io::Error),
     Unexamined(io::Error),
@@ -486,6 +500,11 @@ impl std::fmt::Display for Keeping {
             Self::Volume => {
                 f.write_str("a whole record of another volume than the record beside it")
             }
+            Self::Bytes(bytes) => write!(
+                f,
+                "a file of {bytes} bytes, where the write removes an empty file alone"
+            ),
+            Self::Live => f.write_str("an empty file that a write in progress holds locked"),
             Self::Replaced => f.write_str("its name links another file than the one opened"),
             Self::Unopened(error) => write!(f, "its open failed: {error}"),
             Self::Unexamined(error) => write!(f, "its read failed: {error}"),
@@ -1077,9 +1096,7 @@ impl Mappings {
     /// staging name. A failure before the rename leaves `path` unchanged.
     /// The write stages the bytes in an unnamed file of `path`'s directory
     /// and links that file at the staging name `path` plus `.tmp` once it
-    /// is synced. If any entry occupies the staging name, the link fails
-    /// with `AlreadyExists`. The error identifies the staging name; both
-    /// the entry and `path` remain unchanged. If the file system rejects
+    /// is synced. If the file system rejects
     /// `O_TMPFILE`, the write fails with an error identifying `O_TMPFILE`
     /// as the cause. On failure after the link, cleanup unlinks the
     /// staging name if a second lookup still finds the write's file there.
@@ -1224,27 +1241,41 @@ impl Mappings {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(()),
             _ => {}
         }
-        let unproved = Family {
-            names: &|_| true,
-            bound: u64::MAX,
-            whole: &|_, _| Ok(false),
-        };
-        let users = filesystem_user()
+        let judged = filesystem_user()
             .and_then(|user| Ok((user, super::lock::overflow_uid()?)))
-            .map_err(Keeping::Unexamined);
-        let judged = users.and_then(|users| {
-            removed_staging(directory, (&staging, name.as_bytes()), users, &unproved)
-                .map(|_| users.0)
-        });
+            .map_err(Keeping::Unexamined)
+            .and_then(|users| {
+                let (pinned, meta) = pinned_own(directory, &staging, users)?;
+                if meta.len() > 0 {
+                    return Err(Keeping::Bytes(meta.len()));
+                }
+                let held = super::held_directory::reopened(&staging, &pinned, false)
+                    .or_else(|_| super::held_directory::reopened_write_only(&staging, &pinned))
+                    .map_err(Keeping::Unopened)?;
+                match held.try_lock() {
+                    Ok(()) => {}
+                    Err(fs::TryLockError::WouldBlock) => return Err(Keeping::Live),
+                    Err(fs::TryLockError::Error(error)) => return Err(Keeping::Unexamined(error)),
+                }
+                unlinked(directory, &staging, &pinned)
+            });
         let shown = shown.display();
         match judged {
-            Ok(user) => {
-                let proof = Proof(user, 0);
-                let line = format!("removed the staging entry {staging:?} in {shown}: {proof}\n");
-                let _ = io::stderr().write_all(line.as_bytes());
+            Ok(()) => Ok(()),
+            Err(Keeping::Unopened(absent) | Keeping::Unlinked(absent))
+                if absent.kind() == io::ErrorKind::NotFound =>
+            {
                 Ok(())
             }
-            Err(Keeping::Unopened(absent)) if absent.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(
+                Keeping::Unopened(error) | Keeping::Unexamined(error) | Keeping::Unlinked(error),
+            ) => {
+                let text = format!(
+                    "the entry at the staging name {staging:?} in {shown} could not be judged, and the write \
+                     made no step: {error}"
+                );
+                Err(io::Error::new(error.kind(), text))
+            }
             Err(cause) => Err(Precondition::error(
                 format!(
                     "the staging name {staging:?} in {shown} holds an entry this write did not make: {cause}; \
@@ -1265,7 +1296,9 @@ impl Mappings {
     /// behind it, and `PermissionDenied` where the mode does not read back as 0600, as on a file system that
     /// takes no mode. Each leaves the record's name as it stood, with nothing staged.
     pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<File> {
-        Self::kept(path, bytes, true, None)
+        let (parent, name) = HeldDirectory::split(path)?;
+        check_record_name(name)?;
+        Self::kept_in(HeldDirectory::open(parent)?, name, bytes, true, None)
     }
 
     /// Replaces the file at `path` with `bytes` as [`write_private`](Self::write_private) does, for a caller that
@@ -1292,15 +1325,6 @@ impl Mappings {
         read: &File,
     ) -> io::Result<File> {
         Self::kept_in(directory, name, bytes, true, Some(read))
-    }
-
-    /// The write of [`write_kept`](Self::write_kept); with `private` that of
-    /// [`write_private`](Self::write_private), and with `read` as well that of
-    /// [`write_kept_over`](Self::write_kept_over).
-    fn kept(path: &Path, bytes: &[u8], private: bool, read: Option<&File>) -> io::Result<File> {
-        let (parent, name) = HeldDirectory::split(path)?;
-        check_record_name(name)?;
-        Self::kept_in(HeldDirectory::open(parent)?, name, bytes, private, read)
     }
 
     pub(crate) fn kept_in(
@@ -1378,7 +1402,10 @@ impl Mappings {
         private: bool,
         read: Option<&File>,
     ) -> io::Result<File> {
-        Self::published_in(directory, name, bytes, private, read, HeldDirectory::rename)
+        let file =
+            Self::published_in(directory, name, bytes, private, read, HeldDirectory::rename)?;
+        file.unlock()?;
+        Ok(file)
     }
 
     /// The steps of [`installed_in`](Self::installed_in) with `publication` as the rename, for both forms of
@@ -1401,6 +1428,7 @@ impl Mappings {
         let mut staging = name.to_owned();
         staging.push(STAGING_SUFFIX);
         let file = step(RecordStep::Create, || directory.unnamed()).map_err(unnamed_refused)?;
+        file.try_lock()?;
         // The create's mode passes through the process's umask. With `private`, `fchmod` sets 0600 under any umask,
         // and the mode is read back from the same descriptor: a change that did not take refuses here, ahead of
         // the write, with nothing linked.

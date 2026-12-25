@@ -2080,8 +2080,8 @@ fn a_publish_over_a_cut_staging_file_refuses_naming_it_and_keeps_it_and_the_reco
         (std::io::ErrorKind::AlreadyExists, true)
     );
     let named = format!(
-        "the staging name \"record.tmp\" in {} holds an entry this write did not make: bytes its record's \
-         proof refuses",
+        "the staging name \"record.tmp\" in {} holds an entry this write did not make: a file of 21 bytes, \
+         where the write removes an empty file alone",
         dir.display()
     );
     assert!(error.to_string().starts_with(&named), "{error}");

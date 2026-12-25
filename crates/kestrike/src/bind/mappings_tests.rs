@@ -1740,13 +1740,23 @@ fn a_path_write_removes_an_empty_staging_file_of_its_user_and_refuses_naming_eve
     };
     let user = fs::metadata("/proc/thread-self").unwrap().uid();
     let other = user.checked_add(1).unwrap();
-    let rows: [(&str, Plant, Option<u32>, Option<String>); 5] = [
+    let rows: [(&str, Plant, Option<u32>, Option<String>); 6] = [
         ("an empty file of the writer's user", empty, None, None),
+        (
+            "an empty file whose mode withholds reading from its user",
+            |at| {
+                let mut options = fs::OpenOptions::new();
+                options.write(true).create_new(true).mode(0o200);
+                drop(options.open(at).unwrap());
+            },
+            None,
+            None,
+        ),
         (
             "a file that holds bytes",
             |at| fs::write(at, b"a cut write").unwrap(),
             None,
-            Some("bytes its record's proof refuses".to_owned()),
+            Some("a file of 11 bytes, where the write removes an empty file alone".to_owned()),
         ),
         (
             "an empty file with a second name",
@@ -1811,6 +1821,152 @@ fn a_path_write_removes_an_empty_staging_file_of_its_user_and_refuses_naming_eve
             }
         }
     }
+}
+
+#[test]
+fn a_path_write_leaves_the_empty_stage_of_a_write_in_progress_and_that_write_publishes() {
+    use super::mappings::LINKED;
+    use super::record_step::{RecordStep, SCRIPT, Script};
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::{Arc, Mutex};
+    for at_rename in [false, true] {
+        let dir = scratch("live-stage");
+        let path = dir.join("record");
+        Mappings::write_bytes(&path, b"the earlier record").unwrap();
+        let second = Arc::new(Mutex::new(None));
+        let (at, answered) = (path.clone(), Arc::clone(&second));
+        let contend = move || {
+            let written = Mappings::write_kept(&at, b"the second writer's record").map(drop);
+            let written = written.map_err(|error| (error.kind(), error.to_string()));
+            *answered.lock().unwrap() = Some(written);
+        };
+        if at_rename {
+            let mut contend = Some(contend);
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(move |step| {
+                    if step == RecordStep::Rename
+                        && let Some(contend) = contend.take()
+                    {
+                        std::thread::spawn(contend).join().unwrap();
+                    }
+                }),
+            }));
+        } else {
+            LINKED.set(Some(Box::new(contend)));
+        }
+        let first = Mappings::write_kept(&path, b"");
+        SCRIPT.set(None);
+        let free = fs::File::open(&path).unwrap().try_lock().is_ok();
+        let named = fs::metadata(&path).unwrap().ino();
+        let first = first.map(|file| file.metadata().unwrap().ino() == named);
+        let left = (fs::read(&path).unwrap(), dir.join("record.tmp").exists());
+        fs::remove_dir_all(&dir).unwrap();
+        let refused = format!(
+            "the staging name \"record.tmp\" in {} holds an entry this write did not make: an empty file that \
+             a write in progress holds locked; the write leaves that entry and the record as they stand",
+            dir.display()
+        );
+        assert_eq!(
+            second.lock().unwrap().clone(),
+            Some(Err((std::io::ErrorKind::AlreadyExists, refused))),
+            "at the rename {at_rename}: the write that met the first write's linked stage"
+        );
+        assert_eq!(
+            first.map_err(|error| error.to_string()),
+            Ok(true),
+            "at the rename {at_rename}: the first write, with whether the record's name links its file"
+        );
+        assert_eq!(
+            (left, free),
+            ((Vec::new(), false), true),
+            "at the rename {at_rename}: ((the record, an entry at the staging name), the returned file holds \
+             no lock)"
+        );
+    }
+}
+
+#[test]
+fn a_path_write_that_clears_a_leftover_returns_while_standard_error_takes_no_byte() {
+    crate::exact_child::run(
+        "bind::mappings_tests::a_path_write_that_clears_a_leftover_returns_while_standard_error_takes_no_byte",
+        std::time::Duration::from_secs(60),
+        || {
+            use std::io::Write;
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::OpenOptionsExt;
+            let dir = scratch("clear-stalled");
+            let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+            fs::write(&staging, b"").unwrap();
+            let (reader, writer) = std::io::pipe().unwrap();
+            let again = format!("/proc/self/fd/{}", writer.as_raw_fd());
+            let mut filler = fs::OpenOptions::new();
+            let filler = filler.write(true).custom_flags(libc::O_NONBLOCK);
+            let mut filler = filler.open(again).unwrap();
+            for piece in [&[b'.'; 4096][..], b"."] {
+                while filler.write(piece).is_ok() {}
+            }
+            // SAFETY: each call takes descriptors this process holds.
+            let saved = unsafe {
+                let saved = libc::dup(2);
+                assert!(saved > 2 && libc::dup2(writer.as_raw_fd(), 2) == 2);
+                saved
+            };
+            let written = Mappings::write_kept(&path, b"the written record").map(drop);
+            // SAFETY: `saved` is open.
+            unsafe { assert_eq!((libc::dup2(saved, 2), libc::close(saved)), (2, 0)) };
+            drop(reader);
+            let left = (fs::read(&path).unwrap(), staging.exists());
+            fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(written.map_err(|error| error.to_string()), Ok(()));
+            assert_eq!(
+                left,
+                (b"the written record".to_vec(), false),
+                "(the record, an entry at the staging name)"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_path_write_whose_clearing_fails_returns_the_unlink_s_error_and_the_next_write_clears() {
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let dir = scratch("clear-unlink");
+    let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+    Mappings::write_bytes(&path, b"the earlier record").unwrap();
+    fs::write(&staging, b"").unwrap();
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Unlink, Scripted::Errno(libc::EACCES))],
+        reached: Vec::new(),
+        observe: Box::new(|_| ()),
+    }));
+    let failed = Mappings::write_kept(&path, b"the written record").map(drop);
+    SCRIPT.take();
+    let stands = (fs::read(&path).unwrap(), fs::read(&staging).ok());
+    let next = Mappings::write_kept(&path, b"the written record").map(drop);
+    let left = (fs::read(&path).unwrap(), staging.exists());
+    fs::remove_dir_all(&dir).unwrap();
+    let refused = format!(
+        "the entry at the staging name \"record.tmp\" in {} could not be judged, and the write made no step: \
+         Permission denied (os error 13)",
+        dir.display()
+    );
+    assert_eq!(
+        failed.map_err(|error| (error.kind(), error.to_string())),
+        Err((std::io::ErrorKind::PermissionDenied, refused)),
+        "the write whose clearing's unlink failed"
+    );
+    assert_eq!(
+        stands,
+        (b"the earlier record".to_vec(), Some(Vec::new())),
+        "(the record, the staging entry) behind the failed write"
+    );
+    assert_eq!(
+        (next.map_err(|error| error.to_string()), left),
+        (Ok(()), (b"the written record".to_vec(), false)),
+        "the next write, with (the record, an entry at the staging name) behind it"
+    );
 }
 
 #[test]
@@ -2118,7 +2274,6 @@ fn a_create_only_write_links_its_staged_file_at_mode_0600_and_sets_a_mode_change
         || {
             use super::held_directory::HeldDirectory;
             use super::mappings::LINKED;
-            use super::record_step::{RecordStep, SCRIPT, Script};
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
             const WRITTEN: &[u8] = b"the written record";
             let mode = |path: &std::path::Path| {
@@ -2137,36 +2292,20 @@ fn a_create_only_write_links_its_staged_file_at_mode_0600_and_sets_a_mode_change
                 narrowing_mask(&dir);
                 let held = HeldDirectory::open(&dir).unwrap();
                 let (record, staging) = (dir.join("record"), dir.join("record.tmp"));
-                let at_rename = std::rc::Rc::new(std::cell::Cell::new(None));
-                let (staged, looked) = (staging.clone(), std::rc::Rc::clone(&at_rename));
-                SCRIPT.set(Some(Script {
-                    outcomes: Vec::new(),
-                    reached: Vec::new(),
-                    observe: Box::new(move |step| {
-                        if step == RecordStep::Rename {
-                            looked.set(mode(&staged));
-                        }
-                    }),
-                }));
-                if widened {
-                    let staged = staging.clone();
-                    LINKED.set(Some(Box::new(move || {
+                let at_link = std::rc::Rc::new(std::cell::Cell::new(None));
+                let (staged, looked) = (staging.clone(), std::rc::Rc::clone(&at_link));
+                LINKED.set(Some(Box::new(move || {
+                    looked.set(mode(&staged));
+                    if widened {
                         fs::set_permissions(&staged, fs::Permissions::from_mode(0o644)).unwrap();
-                    })));
-                }
+                    }
+                })));
                 let created = match form {
                     "by-path" => Mappings::create_bytes(&record, WRITTEN),
                     _ => Mappings::create_bytes_in(&held, "record".as_ref(), WRITTEN),
                 };
-                SCRIPT.set(None);
                 created.unwrap_or_else(|refused| panic!("{form}, widened {widened}: {refused}"));
-                seen.push((
-                    form,
-                    widened,
-                    at_rename.get(),
-                    mode(&record),
-                    mode(&staging),
-                ));
+                seen.push((form, widened, at_link.get(), mode(&record), mode(&staging)));
                 drop(held);
                 fs::remove_dir_all(dir).unwrap();
             }
@@ -2175,11 +2314,11 @@ fn a_create_only_write_links_its_staged_file_at_mode_0600_and_sets_a_mode_change
                 [
                     ("by-path", false, Some(0o600), Some(0o600), None),
                     ("in-held", false, Some(0o600), Some(0o600), None),
-                    ("by-path", true, Some(0o644), Some(0o600), None),
-                    ("in-held", true, Some(0o644), Some(0o600), None),
+                    ("by-path", true, Some(0o600), Some(0o600), None),
+                    ("in-held", true, Some(0o600), Some(0o600), None),
                 ],
-                "(the form, a mode widened behind the link, the staged file's mode as its rename is reached, \
-                 the published file's mode, the staging name behind the write)"
+                "(the form, a mode widened behind the link, the staged file's mode behind its link, the \
+                 published file's mode, the staging name behind the write)"
             );
         },
     );

@@ -286,7 +286,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 46] = [
+pub(crate) const DECLINED: [Candidate; 48] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -468,6 +468,32 @@ pub(crate) const DECLINED: [Candidate; 46] = [
              through `RouteStepLock::acquire`, and the crate's tests call that; the binder \
              replays an ENI's network state in a release and in a failed bind's rollback, \
              and no profile's plan runs them",
+        ),
+    },
+    Candidate {
+        function: "Mappings::published_in",
+        file: "bind/mappings.rs",
+        kind: Attempt::TryLock,
+        outcome: "`WouldBlock` while another open file holds the lock of the write's unnamed \
+                  staging file",
+        disposition: Disposition::Declined(
+            "the staging file is unnamed and its one descriptor is this call's until the link \
+             behind the attempt, so no other open file holds its lock and the attempt meets \
+             no holder",
+        ),
+    },
+    Candidate {
+        function: "Mappings::cleared",
+        file: "bind/mappings.rs",
+        kind: Attempt::TryLock,
+        outcome: "`AlreadyExists` with a text that names an empty file that a write in progress \
+                  holds locked, while another write of the name stands between its link and \
+                  its rename",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only \
+             `Mappings::write_kept` calls it, and only `Mappings::write`, through \
+             `Mappings::write_bytes`, and the measurement cell's record write call that; the \
+             cell and the crates' tests call `Mappings::write`, and no profile's plan runs them",
         ),
     },
     Candidate {
