@@ -38,6 +38,15 @@ const HELP: &str = concat!(
     "usage: select-tests check [-h]\n\n",
     "Check the committed inventory, registry and catalog against each other and\n",
     "against the crates' sources.\n\n",
+    "Each problem is one line `select-tests: <problem>` on standard error, and a\n",
+    "run with a problem exits 2. Behind the problems, each flaky-quarantine row of\n",
+    "the registry that has a policy gap on the local day is one line\n",
+    "`select-tests: policy gap: <cfg> <target>: <gap>` on standard error. Where the\n",
+    "local day cannot be read and the registry holds such a row, the one gap line\n",
+    "is `select-tests: policy gap: the local day is unknown`. A gap line leaves the\n",
+    "exit as it is: a run with gap lines and no problem exits 0, and it passes. A\n",
+    "run with no problem and no gap writes nothing and exits 0. A run whose write\n",
+    "of these lines fails exits 120.\n\n",
     "optional arguments:\n",
     "  -h, --help  show this help message and exit\n",
 );
@@ -5171,6 +5180,18 @@ const LAID: [&str; 1] = ["storage/device/spdk/hardware_tests/io2"];
 /// tests build in the library's target.
 const LIBRARY_BESIDE: [&str; 1] = ["storage/device/spdk/hardware_tests/io2_journal"];
 
+/// [`laid_roots`] uses each directory list's paired string as the diagnostic suffix for that list.
+const LAID_TREES: [(&[&str], &str); 2] = [
+    (
+        &LAID,
+        "!, which the start tree its module is laid over does not define",
+    ),
+    (
+        &LIBRARY_BESIDE,
+        "!, a root macro of cell_unit, and its module's tests build in the library's target",
+    ),
+];
+
 /// `LATER_ROOTS` names the root macros of `cell_unit` that [`laid_roots`] reports.
 const LATER_ROOTS: [&str; 2] = ["cell_unit_test", "command_unit_test"];
 
@@ -5181,33 +5202,28 @@ const LATER_ROOTS: [&str; 2] = ["cell_unit_test", "command_unit_test"];
 fn laid_roots(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let source = loaded.top.join("crates/kestrike/src");
     let mut files = Vec::new();
-    let laid = LAID.iter().map(|tree| (source.join(tree), true));
-    let beside = LIBRARY_BESIDE.iter().map(|tree| (source.join(tree), false));
-    let mut pending: Vec<(PathBuf, bool)> = laid.chain(beside).collect();
-    while let Some((directory, laid)) = pending.pop() {
+    let mut pending: Vec<(PathBuf, &str)> = LAID_TREES
+        .iter()
+        .flat_map(|(trees, reason)| trees.iter().map(|tree| (source.join(tree), *reason)))
+        .collect();
+    while let Some((directory, reason)) = pending.pop() {
         for (path, kind) in listed(&directory)? {
             if kind.is_dir() {
-                pending.push((path, laid));
+                pending.push((path, reason));
             } else if rust_file(&path) {
-                files.push((path, laid));
+                files.push((path, reason));
             }
         }
     }
     files.sort();
     let mut problems = Vec::new();
-    for (path, laid) in files {
+    for (path, reason) in files {
         let text = rust_source(&path)?;
         if !LATER_ROOTS.iter().any(|name| text.contains(name)) {
             continue;
         }
         let tokens = tokens_of(&path, &text)?;
         let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
-        let reason = match laid {
-            true => "!, which the start tree its module is laid over does not define",
-            false => {
-                "!, a root macro of cell_unit, and its module's tests build in the library's target"
-            }
-        };
         for name in LATER_ROOTS {
             let named = tokens.entries().iter().any(|entry| {
                 matches!(entry.kind(), Token::Ident { .. }) && unraw(word(&text, entry)) == name

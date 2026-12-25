@@ -9,12 +9,12 @@
 //! returns on a block's one read installs as that block.
 
 use super::super::checkpoint::*;
-use super::super::checkpoint_tests::{checkpoint, damaged, entries, loaded, no_suffix};
+use super::super::checkpoint_tests::{checkpoint, damaged, entries, limits, loaded, no_suffix};
 use super::super::confirm_read_tests::{chunk_torn, decode_over, land};
-use super::super::delta::{Cause, Record, identity_of};
-use super::super::delta_tests::{block, packed_at};
+use super::super::delta::{Cause, Packer, Record, identity_of, seal};
+use super::super::delta_tests::{block, packed_at, push, wide};
 use super::super::{CaptureEntry, LoadRefusal};
-use super::{Damaged, Journal, Whole, holes, misread};
+use super::{Damaged, Journal, Unwritten, Whole, holes, misread};
 use crate::storage::record::Crc32c;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -23,6 +23,7 @@ struct Seen {
     damage: Vec<u64>,
     tails: Vec<u64>,
     unread: Vec<u64>,
+    missed: u64,
     /// `removed` lists the indexes of the journal's entries absent from the load's entries.
     removed: Vec<usize>,
     /// `issues` counts each read's issues, in the reads' order.
@@ -34,17 +35,24 @@ fn seen(journal: &Journal, (load, issues): (SlotLoad, Vec<usize>)) -> Seen {
     assert_eq!(load.verdict, Ok(()), "the guard admits the final set");
     let report = &load.suffix;
     let (damage, tails) = (holes(&report.damage), holes(&report.tails));
-    let unread = report.unread.clone();
+    let (unread, missed) = (report.unread.clone(), report.missed);
     let installs = load.installable();
     let kept = loaded(load.load());
     let entries = journal.entries.iter().enumerate();
     let removed = entries.filter(|(_, entry)| !kept.contains(entry));
+    let removed: Vec<usize> = removed.map(|(at, _)| at).collect();
+    assert_eq!(
+        kept.len() + removed.len(),
+        journal.entries.len(),
+        "the load holds each entry of the journal once or leaves it out"
+    );
     Seen {
         installs,
         damage,
         tails,
         unread,
-        removed: removed.map(|(at, _)| at).collect(),
+        missed,
+        removed,
         issues,
     }
 }
@@ -55,6 +63,7 @@ fn whole(removed: &[usize], issues: &[usize]) -> Seen {
         damage: vec![],
         tails: vec![],
         unread: vec![],
+        missed: 0,
         removed: removed.to_vec(),
         issues: issues.to_vec(),
     }
@@ -92,12 +101,12 @@ fn a_damaged_block_between_two_blocks_misread_once_holds() {
     let damaged = Seen {
         installs: false,
         damage: vec![1],
-        ..whole(&[0, 2], &[2, 1])
+        ..whole(&[0, 2], &[2, 2])
     };
     assert_eq!(
         seen(&journal, load),
         damaged,
-        "the next load reads block 1's damage at rest"
+        "the next load reads block 1's damage at rest and block 2, which shows it, twice"
     );
 
     let journal = Journal::of(&[Whole; 3]);
@@ -106,6 +115,104 @@ fn a_damaged_block_between_two_blocks_misread_once_holds() {
         seen(&journal, load),
         whole(&[0, 1, 2], &[1, 1]),
         "control: three whole blocks read right apply every record"
+    );
+}
+
+/// Block 1 is unwritten at the certified end, and block 2 stands in the next read. Block 2's first issue returns an
+/// image that passes its header and chunk checks, which classes block 1 as damage. Its second issue returns the
+/// unwritten block, so the load holds.
+#[test]
+fn a_block_in_another_read_that_classes_a_hole_as_damage_on_its_first_issue_alone_holds() {
+    let journal = Journal::of(&[Whole, Unwritten, Unwritten]);
+    let reads = [(0, 2), (2, 1)];
+    let (kind, mut body) = Record::Insert(wide(2, 16, 2)).body().unwrap();
+    let second = body[80..88].to_vec();
+    body[72..80].copy_from_slice(&second);
+    let mut packer = Packer::default();
+    push(&mut packer, 2, (kind, &body));
+    packer.seal();
+    let overlapping = seal(
+        Crc32c::detect(),
+        block(2),
+        &packer.sealed.pop_front().unwrap(),
+    );
+    let split = Record::Insert(wide(3, 24, 700));
+    let past = Record::Insert(wide(limits().slot_count, 0, 1));
+    let images: [(&str, Vec<u8>); 5] = [
+        ("a block that opens", fitting(&journal, 2)),
+        (
+            "a block with no part",
+            seal(Crc32c::detect(), block(2), &[]).to_vec(),
+        ),
+        ("an insert with one extent twice", overlapping.to_vec()),
+        (
+            "the second block of an insert",
+            packed_at(block(1), [(1, &split)])[1].to_vec(),
+        ),
+        (
+            "an insert past the slot count",
+            packed_at(block(2), [(2, &past)])[0].to_vec(),
+        ),
+    ];
+    for (what, image) in images {
+        let alike = |lsn: u64, _: usize| (lsn == 2).then(|| image.clone());
+        let both = seen(
+            &journal,
+            journal.load_images(journal.decode(1), &reads, alike),
+        );
+        assert_eq!(
+            (both.installs, &both.damage, &both.unread, &both.issues),
+            (false, &vec![1], &vec![], &vec![2, 2]),
+            "{what}: two equal issues class block 1 as damage"
+        );
+        let once = |lsn: u64, issue: usize| (lsn == 2 && issue == 0).then(|| image.clone());
+        let first = seen(
+            &journal,
+            journal.load_images(journal.decode(1), &reads, once),
+        );
+        holds(&first, &[2], what);
+        assert_eq!(first.issues, [2, 2], "{what}");
+    }
+    let load = journal.load(journal.decode(1), &reads, |_, _| false);
+    let tail = Seen {
+        tails: vec![1],
+        ..whole(&[0], &[2, 2])
+    };
+    assert_eq!(seen(&journal, load), tail, "the next load reads the tail");
+}
+
+#[test]
+fn a_failed_or_short_first_read_is_issued_once_where_a_later_block_classes_the_hole_as_damage() {
+    let journal = Journal::of(&[Whole; 3]);
+    let failed = |lsn: u64, _: usize| (lsn == 1).then(Vec::new);
+    let load = journal.load_images(journal.decode(1), &[(0, 1), (1, 1), (2, 1)], failed);
+    let held = Seen {
+        installs: false,
+        damage: vec![1],
+        unread: vec![1],
+        missed: 1,
+        ..whole(&[0, 2], &[1, 1, 1])
+    };
+    assert_eq!(
+        seen(&journal, load),
+        held,
+        "the read of block 1 fails, and block 2 opens in the next read"
+    );
+
+    let journal = Journal::of(&[Whole, Unwritten, Whole, Whole]);
+    let short = |lsn: u64, _: usize| (lsn == 3).then(Vec::new);
+    let load = journal.load_images(journal.decode(1), &[(0, 2), (2, 2)], short);
+    let held = Seen {
+        installs: false,
+        damage: vec![1],
+        unread: vec![3],
+        missed: 1,
+        ..whole(&[0, 2], &[2, 1])
+    };
+    assert_eq!(
+        seen(&journal, load),
+        held,
+        "the read of blocks 2 and 3 returns block 2 alone, which opens"
     );
 }
 
@@ -307,13 +414,7 @@ fn installs_the_first_reads_records_or_holds(reads: &[(u64, u64)]) {
     let pairs: Vec<(Image, Image)> = (firsts.iter())
         .flat_map(|first| seconds.iter().map(move |second| (*first, *second)))
         .collect();
-    let read_of = |lsn: usize| {
-        let holds = |(first, count): &(u64, u64)| (*first..first + count).contains(&(lsn as u64));
-        reads
-            .iter()
-            .position(holds)
-            .expect("a read holds each block")
-    };
+    let read_of = |lsn: usize| super::read_of(reads, lsn);
     let (mut installed, mut held) = (0, 0);
     for (&zero, &one, &two) in pairs
         .iter()
@@ -341,16 +442,23 @@ fn installs_the_first_reads_records_or_holds(reads: &[(u64, u64)]) {
             journal.load_images(journal.decode(1), reads, image),
         );
         let what = format!("{chosen:?} in {reads:?}: {seen:?}");
-        assert!(seen.issues.iter().all(|issues| *issues <= 2), "{what}");
-        let differs =
-            (0..3).any(|lsn| seen.issues[read_of(lsn)] >= 2 && chosen[lsn].0 != second(lsn));
-        if differs {
-            assert!(!seen.installs, "{what}");
-        }
+        let opens = |lsn: usize| [Right, Fitting].contains(&chosen[lsn].0);
+        let expected = super::issues_by_rule(reads, &[opens(0), opens(1), opens(2)], 1);
+        assert_eq!(seen.issues, expected, "{what}");
+        let differs = |lsn: &usize| expected[read_of(*lsn)] == 2 && chosen[*lsn].0 != second(*lsn);
+        let unread: Vec<u64> = (0..3).filter(differs).map(|lsn| lsn as u64).collect();
+        assert_eq!(
+            (&seen.unread, seen.missed),
+            (&unread, unread.len() as u64),
+            "{what}"
+        );
+        let differs = !unread.is_empty();
+        let hole = (0..3).find(|&lsn| !opens(lsn));
+        let damaged = hole.is_some_and(|at| at < 1 || (at..3).any(opens));
+        assert_eq!(seen.installs, !differs && !damaged, "{what}");
         if seen.installs {
-            let opens = |lsn: &usize| [Right, Fitting].contains(&chosen[*lsn].0);
             let mut records: Vec<usize> = (0..3)
-                .take_while(opens)
+                .take_while(|&lsn| opens(lsn))
                 .map(|lsn| {
                     if chosen[lsn].0 == Right {
                         lsn
