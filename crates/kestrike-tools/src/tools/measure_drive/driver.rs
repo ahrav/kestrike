@@ -223,9 +223,10 @@ impl Load {
     /// allowance. A size the tape plans no fill for has no allowance.
     pub(super) fn ended(&mut self, size: usize, cause: Option<Cause>) -> Option<Cause> {
         self.ended += 1;
+        let cause = cause?;
         let size = self.sizes.entry(size).or_default();
-        size.failed += u64::from(cause.is_some());
-        cause.filter(|_| size.failed * LOAD_PLANNED_A_FAILURE > size.planned)
+        size.failed += 1;
+        (size.failed * LOAD_PLANNED_A_FAILURE > size.planned).then_some(cause)
     }
 
     /// The line of the load's progress, where the count of the fills that have ended calls for
