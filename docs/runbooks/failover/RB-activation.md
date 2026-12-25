@@ -195,45 +195,46 @@ the deployment runs on AArch64.
 
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
-| Steps 7, 9 and 10's conditions | Step 7 | 581 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
-| Steps 7, 9 and 10's conditions | Step 9 | 778 | a store client that keeps its observed checkpoint presence across its own restart |
-| Steps 7, 9 and 10's conditions | Step 9 | 827 | the bound of a recovery adopted against its measured figure with its margin |
-| Steps 7, 9 and 10's conditions | Step 10 | 882 | the stated rollout of a change of the report schema |
-| Step 7's entry read | Step 7 | 591 | the read that shows an owner entry's status published after the bound |
-| Step 7's entry read | Step 7 | 600 | the read of the send the bound counts from |
+| Steps 7, 9 and 10's conditions | Step 7 | 582 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
+| Steps 7, 9 and 10's conditions | Step 9 | 779 | a store client that keeps its observed checkpoint presence across its own restart |
+| Steps 7, 9 and 10's conditions | Step 9 | 840 | the bound of a recovery adopted against its measured figure with its margin |
+| Steps 7, 9 and 10's conditions | Step 9 | 833 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
+| Steps 7, 9 and 10's conditions | Step 10 | 895 | the stated rollout of a change of the report schema |
+| Step 7's entry read | Step 7 | 592 | the read that shows an owner entry's status published after the bound |
+| Step 7's entry read | Step 7 | 601 | the read of the send the bound counts from |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
-| Step 11's launch records | Step 11 | 932 | the read of a host's launch record |
+| Step 11's launch records | Step 11 | 945 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables and the command that prints the sets, with their access |
-| Step 11's format sets | Step 11 | 1094 | the read of a release's listed sets and of a build's declared set |
+| Step 11's format sets | Step 11 | 1107 | the read of a release's listed sets and of a build's declared set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler's builds and sets, and the read of a report-sealing build's revision, with their access |
-| Step 11's reconciler builds | Step 11 | 935 | the read of each zone's reconciler build and the set it declares |
-| Step 11's reconciler builds | Step 11 | 1001 | the read of the reconciler's running build, its executables and their sets |
-| Step 11's gate and controller evidence | Step 11 | 1126 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1153 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
-| Step 11's gate and controller evidence | Step 11 | 1180 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1188 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1190 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1197 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 1139 | the read that binds a deployed build's digest to its source revision |
-| Step 11's executables | Step 11 | 1023 | the read of the evaluator's readers for the status schema an executable seals |
-| Step 11's descriptor reads | Step 11 | 1201 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 1314 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 1514 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's reconciler builds | Step 11 | 948 | the read of each zone's reconciler build and the set it declares |
+| Step 11's reconciler builds | Step 11 | 1014 | the read of the reconciler's running build, its executables and their sets |
+| Step 11's gate and controller evidence | Step 11 | 1139 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1166 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 1193 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 1201 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1203 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1210 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1152 | the read that binds a deployed build's digest to its source revision |
+| Step 11's executables | Step 11 | 1036 | the read of the evaluator's readers for the status schema an executable seals |
+| Step 11's descriptor reads | Step 11 | 1214 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 1327 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 1527 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 1507 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 1508 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 1529 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1542 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1556 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1457 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
-| Step 12's preflight reads | Step 12 | 1470 | the read of an owner reader's own reading (check 12.3) |
+| Step 12's clock contract | Step 12 | 1520 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 1521 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 1542 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1555 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1569 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1470 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's preflight reads | Step 12 | 1483 | the read of an owner reader's own reading (check 12.3) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1568 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1585 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1621 | an entry of the table of audited daemon executables, on AArch64 (check 12.12) |
-| Step 12's architecture condition | Step 12 | 1643 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1653 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1581 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1598 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1634 | an entry of the table of audited daemon executables, on AArch64 (check 12.12) |
+| Step 12's architecture condition | Step 12 | 1656 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1666 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -819,6 +820,18 @@ the deployment runs on AArch64.
     holds no verdict of drop, `fall_back` issues no store request. On this tree the cases of the crate's test
     build alone call `bring_up`.
 
+  A composition that drops meets a sixth condition that no code enforces: an incarnation that opens cold behind a
+  committed clear is handed the volume's recovery status of the incarnation that cleared the checkpoint. On this
+  tree that status holds the drop's record in the clearing process alone (`RecoveryStatus::fell_back`), `incarnate`
+  takes the status from its caller (`Composition::recovery`), and a caller whose incarnation is one process gives
+  `RecoveryStatus::NO_ATTEMPT`. The cold incarnation's entry then reads no `entries.load_refusal` and no
+  `entries.load_cause`, and the row `load-refused` does not fire for the clear. A rollout gate halts that restart
+  `load-damage` with no such status: it keeps whether the shard record named a checkpoint at the action's
+  admission (`Action::saved`) and reads the cold open from the entry, `entries.metadata` `open` with no
+  `entries.retention` (`unhealthy` in `failover/rollout/grade.rs`; [RB-wave](RB-wave.md) step 5). A restart that
+  no gate admitted reports the clear in no row. The carrier of the status across a process end and a host reboot:
+  `TBD - BLOCKS EXECUTION`.
+
   Every change that opens a production gate of a sealed kind, whether or not a place of it calls the cold fallback,
   meets one more condition: a measured figure of the bootstrap deadline stands for each kind it gates, on that
   kind's real devices under load and the recovery share's throttle, from the accepted submit to the terminal the
@@ -848,21 +861,21 @@ the deployment runs on AArch64.
   measurement stands, no gate rests on the bound over the SPDK driver.
 - **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders, under a capture policy whose side list holds at least `min(n_max, slot_bound)` entries, whose `slot_bound` is at or above the slot count of its pool and whose `n_max` is at or above the most members that pool can hold,
   a composition that drops meets the first four conditions, and every `Unbrought` that a `bring_up` returns
-  reaches `fall_back`. A change that opens a production gate of a sealed kind carries the bootstrap deadline's
+  reaches `fall_back`. A composition that drops meets the sixth condition as well. A change that opens a production gate of a sealed kind carries the bootstrap deadline's
   measured figure for each kind it gates and, for a kind served over the SPDK driver, stands on the case of a sealed
   warm open over the native fake through the real tick.
 - **Timeout:** none.
 - **Deviation:** a place builds serving duties without one of the four builders, or lets a tenure serve after
   `Duties::capturing` refused its policy: the gate stays closed. A place passes a capture configuration whose side list holds fewer than `min(n_max, slot_bound)` entries, or whose `q_cap`, `n_max` and `slot_bound` are not read: the gate stays closed. A place passes a `slot_bound` below the slot count of its pool or an `n_max` below the most members that pool can hold, or the pool's slot count is not read: the gate stays closed. A place calls the cold fallback with one of the
   first four conditions unmet, or a place calls `bring_up` and leaves an `Unbrought` it returns without the call
-  of `fall_back`: the gate stays closed. A change opens a production gate of a sealed kind with no measured figure
+  of `fall_back`: the gate stays closed. A place calls the cold fallback while no carrier of the sixth condition stands: the gate stays closed. A change opens a production gate of a sealed kind with no measured figure
   of the bootstrap deadline for a kind it gates: the gate stays closed. A change opens a production gate of a
   sealed kind served over the SPDK driver while the case of a sealed warm open over the native fake through the real
   tick does not stand: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** each place that builds serving duties, with its four builder calls and what it does with
-  `Uncaptured`, and the `q_cap`, `n_max` and `slot_bound` of the capture configuration it passes, with the slot count of the pool it serves and the place that count was read at; each place that calls the cold fallback, with the evidence of each of the first four conditions;
+  `Uncaptured`, and the `q_cap`, `n_max` and `slot_bound` of the capture configuration it passes, with the slot count of the pool it serves and the place that count was read at; each place that calls the cold fallback, with the evidence of each of the first four conditions and, for the sixth, the carrier that hands its next incarnation the recovery status;
   each place that calls `bring_up`, with its call of `fall_back` on each `Unbrought` returned; for a change that
   opens a production gate of a sealed kind, the measured figure for each kind it gates and the margin the bound is
   adopted with, and for a kind served over the SPDK driver the case of a sealed warm open over the native fake
