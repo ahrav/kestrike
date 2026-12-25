@@ -514,11 +514,24 @@ on_error() {
   fail "rust-lane.sh failed at line $1: ${2%%$'\n'*}"
 }
 
+RC11_SETS=(rc11 aarch64)
+LINKED_SET=
+
 # Clear prior results before installing the trap so an interrupted run cannot inherit credit from an earlier run.
 EARLIER=()
 case ${1:-} in
   quint) ;;
-  rc11 | verus) EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
+  rc11)
+    EARLIER=("$RECORD" receipt.json credit.json failure.txt exit.txt)
+    for set in "${RC11_SETS[@]:1}"; do
+      if [ -L "$EVIDENCE/$set" ]; then
+        LINKED_SET=$set
+      else
+        EARLIER+=("$set/$RECORD" "$set/receipt.json")
+      fi
+    done
+    ;;
+  verus) EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
   kani | genmc) [ -z "${2:-}" ] || EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
   loom) [ -z "${2:-}" ] || EARLIER=("$RECORD" failure.txt) ;;
   *) [ -z "$RECORD" ] || EARLIER=("$RECORD" failure.txt) ;;
@@ -527,6 +540,10 @@ if [ "${#EARLIER[@]}" -gt 0 ]; then
   for earlier in "${!EARLIER[@]}"; do EARLIER[earlier]=$EVIDENCE/${EARLIER[earlier]}; done
   unlinked=$(set +h; command -p rm -f -- "${EARLIER[@]}" 2>&1) \
     || fail "the lane could not unlink an earlier run's records in the evidence, which its summary reads, and starts no run: ${unlinked//$'\n'/; }"
+fi
+if [ -n "$LINKED_SET" ]; then
+  printf 'rc11: the evidence directory of the set %s is a symbolic link: %q\n' "$LINKED_SET" "$EVIDENCE/$LINKED_SET" >&2
+  exit 2
 fi
 trap on_signal TERM INT
 
@@ -2044,31 +2061,56 @@ herdtools() {
 # library directory, so every herd7 call runs from an empty directory with
 # HERDLIB unset and absolute paths.
 rc11() {
-  local herd test name code options argv work root=$PWD
+  local herd set held log test name code options argv work cleared root=$PWD
+  local -a chosen
   herdtools
   herd=$(command -v herd7) || fail "herd7 is not installed"
   unset HERDLIB
   work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rc11.XXXXXX")
   cd "$work"
-  step identity bash "$root/scripts/tool.sh" judge-rc11 identity --herd7 "$herd" --libdir "$(herd7 -libdir)" \
-    --evidence "$EVIDENCE"
-  mapfile -t options < <(bash "$root/scripts/tool.sh" judge-rc11 options)
-  mkdir -p "$EVIDENCE/graphs"
-  # The judge reads herd-<test>.argv, so the record and the run share one array.
-  for test in "$root"/verification/rc11/litmus/*.litmus; do
-    name=$(basename "$test" .litmus)
-    argv=("$herd" "${options[@]}" -show prop -o "$EVIDENCE/graphs" "$test")
-    printf '%s\n' "${argv[@]}" > "$EVIDENCE/herd-$name.argv"
-    code=0
-    deadline 1m "${argv[@]}" > "$EVIDENCE/herd-$name.txt" 2>&1 || code=$?
-    printf '%s\n' "$code" > "$EVIDENCE/herd-$name.exit"
+  for set in "${RC11_SETS[@]}"; do
+    held=$EVIDENCE log=identity chosen=()
+    [ "$set" = "${RC11_SETS[0]}" ] || held=$EVIDENCE/$set log=identity-$set chosen=(--set "$set")
+    [ ! -d "$held" ] || [ -r "$held" ] \
+      || fail "the lane cannot list the evidence directory of the set $set to unlink an earlier run's records there, and starts no run of the set"
+    cleared=$(set +h; command -p rm -f -- "$held"/herd-*.argv "$held"/herd-*.txt "$held"/herd-*.exit \
+      "$held/exit.txt" "$EVIDENCE/$log.txt" 2>&1) \
+      || fail "the lane could not unlink an earlier run's records of the set $set: ${cleared//$'\n'/; }"
+    if [ -L "$held/graphs" ]; then
+      cleared=$(set +h; command -p rm -f -- "$held/graphs" 2>&1) \
+        || fail "the lane could not unlink the link at the graph directory of the set $set: ${cleared//$'\n'/; }"
+    fi
+    step "$log" bash "$root/scripts/tool.sh" judge-rc11 "${chosen[@]}" identity --herd7 "$herd" \
+      --libdir "$(herd7 -libdir)" --evidence "$held"
+    mapfile -t options < <(bash "$root/scripts/tool.sh" judge-rc11 "${chosen[@]}" options)
+    mkdir -p "$held/graphs"
+    # The judge reads herd-<test>.argv, so the record and the run share one array.
+    for test in "$root/verification/$set/litmus"/*.litmus; do
+      name=$(basename "$test" .litmus)
+      # herd7 opens `<test>.dot` in its `-o` directory for writing. Unlinking the name first keeps herd7 from writing
+      # through a link an earlier run left there.
+      cleared=$(set +h; command -p rm -f -- "$held/graphs/$name.dot" 2>&1) \
+        || fail "the lane could not unlink an earlier run's graph of the test $name: ${cleared//$'\n'/; }"
+      argv=("$herd" "${options[@]}" -show prop -o "$held/graphs" "$test")
+      printf '%s\n' "${argv[@]}" > "$held/herd-$name.argv"
+      code=0
+      deadline 1m "${argv[@]}" > "$held/herd-$name.txt" 2>&1 || code=$?
+      printf '%s\n' "$code" > "$held/herd-$name.exit"
+    done
   done
   cd "$root"
   lock_check
-  code=0
-  bash scripts/tool.sh judge-rc11 judge --evidence "$EVIDENCE" > /dev/null || code=$?
-  printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the RC11 judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
+  for set in "${RC11_SETS[@]}"; do
+    held=$EVIDENCE name=RC11 chosen=()
+    [ "$set" = "${RC11_SETS[0]}" ] || held=$EVIDENCE/$set name=$set chosen=(--set "$set")
+    code=0
+    bash scripts/tool.sh judge-rc11 "${chosen[@]}" judge --evidence "$held" > /dev/null || code=$?
+    printf '%s\n' "$code" > "$held/exit.txt"
+    [ "$code" -eq 0 ] || {
+      printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+      fail "the $name judgment refused: $(bash scripts/tool.sh json-field "$held/report.json" reason)"
+    }
+  done
 }
 
 kani_toolchain() {

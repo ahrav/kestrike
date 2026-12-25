@@ -99,6 +99,10 @@ impl<'l> Stage<'l> {
     }
 }
 
+/// The stage answers the default of `CallerStage::holds`, that it holds no device claim of the controller, so
+/// the stop of the allowed functions that a release makes for a start refused with no port attached reads
+/// the controller's command register and writes nothing: a controller that reads bus mastering on holds
+/// that release as unproven, and `run` keeps the process.
 impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
     type Error = String;
 
