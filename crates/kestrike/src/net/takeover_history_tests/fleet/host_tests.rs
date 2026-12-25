@@ -6069,11 +6069,11 @@ fn starts_behind_a_hold(shard: &ShardReport) -> Vec<(u64, u64, u64)> {
 }
 
 /// Under the fleet's rerun arm the held processes of the lost-alone script rerun with no event of the script. The
-/// script is that of the case above less its `Action::Rerun`: H3's restart over the lost volume holds, and each
-/// rerun of it holds again until the volume is replaced; no process of H0, the shard's standby, ends held; and
-/// behind the replacement H1's fresh activation holds at a kept command. The arm queues the next incarnation of
-/// each held process, so the activation's retry serves s3 cold at `E = 2`, as the scripted rerun's does, and the
-/// lone loss earns its credit. Each start behind a `Held` end
+/// script is that of the case above less its `Action::Rerun`: H3's restart over the lost volume holds, and H3 starts
+/// at least twice behind held ends; no start of H0, the shard's standby, stands behind a held end; and behind the
+/// replacement H1's fresh activation holds at a kept command. The next incarnation of each named held process starts
+/// under the arm, so the activation's retry serves s3 cold at `E = 2`, as the scripted rerun's does, and the lone
+/// loss earns its credit. Each start behind a `Held` end
 /// stands [`HELD_RERUN_ROUNDS`] rounds or more behind the round the held run ended: the queue holds the entry to
 /// that round, which is the earliest the host loop runs it. The host log's count of reruns reads those starts
 /// and the starts behind a `Refused` end together, less one, the activation's retry, which the activation's own
@@ -6110,7 +6110,7 @@ fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_act
     assert_eq!(behind.iter().find(early), None, "{behind:?}");
     let hosts: BTreeSet<u64> = behind.iter().map(|&(host, ..)| host).collect();
     assert_eq!(hosts, BTreeSet::from([H1, H3]), "{behind:?}");
-    // H3's restart over the lost volume held and reran, and a rerun of it that held again reran.
+    // H3's restart over the lost volume held and reran, and a further held run on H3 reran.
     let restarts = behind.iter().filter(|&&(host, ..)| host == H3).count();
     assert!(restarts >= 2, "{behind:?}");
     // H1's fresh activation held, and its one retry started behind that hold.
