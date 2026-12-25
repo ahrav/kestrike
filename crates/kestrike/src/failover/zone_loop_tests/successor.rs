@@ -190,7 +190,7 @@ fn a_deposed_owner_s_host_named_behind_a_takeover_is_succeeded_behind_the_bound(
         tick(&mut cell);
     }
     let owner = take_over(&cell, 1);
-    let served = super::moves::serving(&cell.shard(1));
+    let served = super::deposed::serving(&cell.shard(1));
     let reserved = super::moves::round(&mut cell, owner, &[served]);
     let (designated, named, _) = tick(&mut cell);
     assert_eq!(kinds(&reserved), [("reserve", deposed)]);

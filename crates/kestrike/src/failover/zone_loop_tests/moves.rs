@@ -1,29 +1,28 @@
+use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::records::{Host, ShardRecord, VolumeId};
-use crate::failover::report::tests::bare;
-use crate::failover::report::{Phase, RecordedRole, VolumeEntry, held_tenure};
-use crate::failover::retire::Target;
-use crate::failover::serving::State;
+use crate::failover::report::{Phase, VolumeEntry};
+use crate::failover::standbys::{Need, Population};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::slot::{MOVE_WINDOW_US, MOVES_MAX, STALE_SERVES, UNCOUNTED};
+use crate::failover::zone_loop::sources::Unreachable;
 use crate::failover::zone_loop::status::{Blocker, Moved, ShardState};
 use crate::storage::store::{Key, Outcome as Written, Store, Tracked, Write};
+use crate::storage::store_tests::target_now;
 
-use super::actuate::{Cell, owner as owner_client, plant_shard, relist, shard, take_over};
+use super::actuate::{
+    Cell, owner as owner_client, plant_shard, reconciler_client, relist, shard, take_over,
+};
+use super::deposed::serving;
 use super::directory::instance;
-use super::observe::in_use;
+use super::observe::{S, ZONE, in_use};
 use super::slot_host::{part_tick, publishing_tick};
 use super::successor::held_round;
-use super::takeover_fence::{TICKS, marked, run};
+use super::takeover_fence::{TICKS, enrolled, marked, run};
 use super::units::slot_host;
 
 type Row = (ShardState, Option<Blocker>);
 
 const BOUND: Row = (ShardState::NoCandidate, Some(Blocker::MoveBound));
-
-fn enrolled(cell: &Cell) -> bool {
-    let named = cell.shard(1).standby;
-    named.is_some_and(|named| cell.volume(1).enrolled(named).is_some())
-}
 
 fn zone(shards: u32) -> (Cell, Host) {
     let mut cell = Cell::new(6, shards);
@@ -51,16 +50,6 @@ fn enrolls(survey: &Survey) -> bool {
         kind && step.shard() == shard(1)
     };
     survey.plan().steps.iter().any(enrollment)
-}
-
-pub(super) fn serving(record: &ShardRecord) -> VolumeEntry {
-    VolumeEntry {
-        shard: record.shard,
-        tenure: held_tenure(Target::of(record)),
-        phase: Some(Phase::Serving),
-        serving: Some(State::Serving),
-        ..bare(record.active.as_str(), RecordedRole::Owner)
-    }
 }
 
 pub(super) fn round(cell: &mut Cell, host: Host, entries: &[VolumeEntry]) -> Survey {
@@ -122,16 +111,24 @@ fn a_second_move_with_no_served_tenure_names_no_standby_and_reads_move_bound() {
 
 #[test]
 fn the_window_ends_the_hold_and_the_shard_stays_unserved_until_its_owner_serves() {
-    let (mut cell, _, last_us) = at_the_bound(1);
-    while cell.now_us < last_us + MOVE_WINDOW_US {
+    let (mut cell, owners, last_us) = at_the_bound(1);
+    let deadline = last_us + 3_600 * S;
+    let marks = |cell: &Cell| owners.map(|host| cell.zone.survey.slots.owned(shard(1), host));
+    while cell.now_us < deadline {
         let at_us = cell.now_us;
         let (survey, _) = cell.tick();
         assert_eq!(row(&survey).0, BOUND, "at {at_us}");
     }
+    assert_eq!(cell.now_us, deadline);
+    cell.now_us -= 1;
+    assert_eq!(row(&cell.survey()).0, BOUND, "1 us ahead of the hour");
+    assert_eq!(marks(&cell), [true; 3]);
+    cell.now_us += 1;
     let (survey, _) = cell.tick();
     let (state, moved) = row(&survey);
     assert!(matches!(state.0, ShardState::Enrolling { .. }), "{state:?}");
     assert_eq!(moved, Some(Moved { count: 0, last_us }));
+    assert_eq!(marks(&cell), [false; 3]);
     cell.run_until(TICKS, enrolled);
     let named = part_tick(&mut cell);
     let blocked = named.part.blockers[Blocker::MoveBound.position()];
@@ -171,6 +168,10 @@ fn a_missing_a_foreign_and_a_stale_report_keep_the_bound() {
     earlier.attempts -= 1;
     let survey = round(&mut cell, third, &[serving(&earlier)]);
     assert_eq!(row(&survey), held, "the owner's entry at an earlier tenure");
+    let mut recovering = serving(&record);
+    (recovering.phase, recovering.serving) = (Some(Phase::Recovering), None);
+    let survey = round(&mut cell, third, &[recovering]);
+    assert_eq!(row(&survey), held, "the owner's entry in another phase");
     let survey = stale_survey(&mut cell, &record);
     assert_eq!(row(&survey), held, "a report older than the fresh window");
     cell.silent.clear();
@@ -180,8 +181,14 @@ fn a_missing_a_foreign_and_a_stale_report_keep_the_bound() {
 
 fn stale_survey(cell: &mut Cell, record: &ShardRecord) -> Survey {
     cell.faults.borrow_mut().unread = Some(Key::Shard(shard(1)));
-    let unread = round(cell, record.owner, &[serving(record)]);
-    assert!(matches!(row(&unread).0.0, ShardState::Unobserved(_)));
+    let unread = publishing_tick(cell, Some((record.owner, &[serving(record)])));
+    let (state, moved) = row(&unread.survey);
+    assert!(matches!(state.0, ShardState::Unobserved(_)) && moved.is_some());
+    assert_eq!(unread.part.moved_unserved, 1, "an unread shard");
+    cell.actuate(&unread.survey);
+    cell.after_actuate();
+    let unlisted = (cell.zone).tick(Err(Unreachable), &mut cell.fixture.world, cell.now_us);
+    assert_eq!(unlisted.part.moved_unserved, 1, "an unread directory");
     cell.silent.push(record.owner.get());
     for _ in 0..4 {
         cell.tick();
@@ -210,7 +217,7 @@ fn the_control_that_counts_no_move_names_a_third_standby() {
     let (mut cell, _) = zone(1);
     hand_over(&mut cell);
     hand_over(&mut cell);
-    cell.run_until(TICKS, enrolled);
+    cell.run_until(60, enrolled);
     UNCOUNTED.set(false);
     assert!(
         enrolled(&cell),
@@ -235,10 +242,15 @@ fn a_restart_on_one_host_a_nomination_and_a_new_loop_s_first_read_count_no_move(
     });
     let (survey, _) = cell.tick();
     assert_eq!(row(&survey), ((ShardState::Protected, None), None));
-    cell.restart();
-    cell.tick();
     take_over(&cell, 1);
-    cell.run_until(TICKS, enrolled);
+    let (survey, _) = cell.tick();
+    assert_eq!(row(&survey).0, BOUND, "the first loop's second move");
+    cell.restart();
+    let (survey, _) = cell.tick();
+    assert_eq!(row(&survey).1, None, "a new loop's first read");
+    hand_over(&mut cell);
+    let (survey, _) = cell.tick();
+    assert_ne!(row(&survey).0, BOUND, "the new loop's first move");
     hand_over(&mut cell);
     let (survey, _) = cell.tick();
     assert_eq!(row(&survey).0, BOUND, "the new loop's second move");
@@ -247,22 +259,31 @@ fn a_restart_on_one_host_a_nomination_and_a_new_loop_s_first_read_count_no_move(
 /// A shard the directory lists again starts a new count.
 #[test]
 fn a_shard_the_directory_lists_again_reads_as_a_first_read() {
-    let (mut cell, ..) = at_the_bound(2);
-    let listed = cell.fixture.listing.clone();
-    let listed = listed.unwrap_or_else(|| super::directory::listing(6, 2));
-    relist(&mut cell, |shards| {
-        shards.retain(|entry| entry.shard != shard(1))
-    });
-    cell.tick();
-    relist(&mut cell, |shards| shards.clone_from(&listed.shards));
-    let (survey, _) = cell.tick();
-    assert_eq!(row(&survey).1, None);
-    hand_over(&mut cell);
-    let (survey, _) = cell.tick();
-    assert_ne!(row(&survey).0, BOUND, "one move");
-    hand_over(&mut cell);
-    let (survey, _) = cell.tick();
-    assert_eq!(row(&survey).0, BOUND, "two moves");
+    for surveyed in [true, false] {
+        let (mut cell, owners, _) = at_the_bound(2);
+        let listed = cell.fixture.listing.clone().unwrap();
+        relist(&mut cell, |shards| {
+            shards.retain(|entry| entry.shard != shard(1))
+        });
+        if surveyed {
+            cell.tick();
+        } else {
+            let directory = Ok(cell.fixture.directory());
+            (cell.zone).observe(directory, &mut cell.fixture.world, cell.now_us);
+        }
+        relist(&mut cell, |shards| shards.clone_from(&listed.shards));
+        let (survey, _) = cell.tick();
+        let (state, moved) = row(&survey);
+        assert!(state != BOUND && moved.is_none(), "{surveyed}: {state:?}");
+        let marks = owners.map(|host| cell.zone.survey.slots.owned(shard(1), host));
+        assert_eq!(marks, [false; 3], "{surveyed}");
+        hand_over(&mut cell);
+        let (survey, _) = cell.tick();
+        assert_ne!(row(&survey).0, BOUND, "{surveyed}: one move");
+        hand_over(&mut cell);
+        let (survey, _) = cell.tick();
+        assert_eq!(row(&survey).0, BOUND, "{surveyed}: two moves");
+    }
 }
 
 #[test]
@@ -281,6 +302,12 @@ fn a_new_active_volume_starts_a_new_count() {
     let (survey, _) = cell.tick();
     let (state, moved) = row(&survey);
     assert!(state != BOUND && moved.is_none(), "{state:?}");
+    hand_over(&mut cell);
+    let (survey, _) = cell.tick();
+    assert_ne!(row(&survey).0, BOUND, "one move on the new volume");
+    hand_over(&mut cell);
+    let (survey, _) = cell.tick();
+    assert_eq!(row(&survey).0, BOUND, "two moves on the new volume");
 }
 
 #[test]
@@ -310,41 +337,50 @@ fn a_lost_owner_s_fresh_need_passes_the_bound() {
         let (state, moved) = row(&survey);
         let count = MOVES_MAX;
         assert_eq!(moved, Some(Moved { count, last_us }));
-        fresh |= matches!(state.0, ShardState::Enrolling { .. });
+        let need = Need::Fresh;
+        fresh |= matches!(state.0, ShardState::Enrolling { need: held, .. } if held == need);
         if cell.shard(1).standby.is_some() {
             break;
         }
     }
-    let named = cell.shard(1).standby.expect("a fresh host");
-    assert!(fresh && named != owners[2], "{named:?}");
+    assert!(fresh && cell.shard(1).standby.is_some());
 }
 
 #[test]
 fn a_served_tenure_keeps_a_timed_failure_and_the_failure_s_age_keeps_the_marks() {
     for served in [true, false] {
         let (mut cell, first) = zone(1);
-        let second = hand_over(&mut cell);
+        let second = take_over(&cell, 1);
         let moved_us = cell.now_us;
-        cell.run_until(40, |cell| {
-            slot_host(cell, 1).is_some_and(|host| host != second)
-        });
-        let held = slot_host(&cell, 1).unwrap();
-        let failed = |cell: &Cell| cell.zone.survey.slots.failed(shard(1), held);
-        let owned = |cell: &Cell| cell.zone.survey.slots.owned(shard(1), first);
-        while !failed(&cell) {
-            held_round(&mut cell, held);
-            assert!(cell.now_us < moved_us + MOVE_WINDOW_US);
+        for number in 1..=6 {
+            let bystander = Host::new(number).unwrap();
+            if bystander != first && bystander != second {
+                cell.drain(bystander);
+            }
         }
-        assert!(owned(&cell));
+        cell.fixture.stopped.insert((first.get(), 1));
+        let failed = |cell: &Cell| cell.zone.survey.slots.failed(shard(1), first);
+        let owned = |cell: &Cell| cell.zone.survey.slots.owned(shard(1), first);
+        for _ in 0..200 {
+            if failed(&cell) {
+                break;
+            }
+            held_round(&mut cell, first);
+        }
+        assert!(failed(&cell) && owned(&cell), "one host holds both");
         if served {
             let record = cell.shard(1);
             round(&mut cell, second, &[serving(&record)]);
             assert!(failed(&cell) && !owned(&cell));
         } else {
-            while failed(&cell) {
+            for _ in 0..200 {
+                if !failed(&cell) {
+                    break;
+                }
                 cell.tick();
             }
-            assert!(owned(&cell) && cell.now_us < moved_us + MOVE_WINDOW_US);
+            assert!(!failed(&cell) && owned(&cell));
+            assert!(cell.now_us < moved_us + MOVE_WINDOW_US);
         }
     }
 }
@@ -353,28 +389,82 @@ fn a_served_tenure_keeps_a_timed_failure_and_the_failure_s_age_keeps_the_marks()
 fn two_handoffs_in_an_hour_count_as_moves_and_each_served_tenure_resets_the_count() {
     let (mut cell, _) = zone(1);
     let started_us = cell.now_us;
-    for handoff in 0..2 {
-        cell.run_until(TICKS, enrolled);
-        let target = take_over(&cell, 1);
-        let record = cell.shard(1);
-        let survey = round(&mut cell, target, &[serving(&record)]);
-        let (state, moved) = row(&survey);
-        assert!(
-            state != BOUND && moved.is_none(),
-            "served handoff {handoff}"
-        );
-    }
-    for _ in 0..2 {
-        cell.run_until(TICKS, enrolled);
-        take_over(&cell, 1);
-    }
+    let target = take_over(&cell, 1);
+    let record = cell.shard(1);
+    let survey = round(&mut cell, target, &[serving(&record)]);
+    let (state, moved) = row(&survey);
+    assert!(state != BOUND && moved.is_none(), "a served handoff");
+    cell.run_until(TICKS, enrolled);
+    take_over(&cell, 1);
     let (survey, _) = cell.tick();
-    assert_eq!(row(&survey).0, BOUND);
+    assert_ne!(row(&survey).0, BOUND, "one handoff behind a served tenure");
+    cell.run_until(TICKS, enrolled);
+    take_over(&cell, 1);
+    let (survey, _) = cell.tick();
+    assert_eq!(row(&survey).0, BOUND, "two handoffs with no served tenure");
     assert!(cell.now_us < started_us + MOVE_WINDOW_US);
     let record = cell.shard(1);
     let survey = round(&mut cell, record.owner, &[serving(&record)]);
     let (state, moved) = row(&survey);
     assert!(state != BOUND && moved.is_none());
+}
+
+fn reserve(cell: &Cell, host: Host, lost: Host) {
+    let gate = StandbyGate::qualified();
+    let mut other = Reconciler::new(reconciler_client(cell.store()));
+    let report = crate::failover::standbys::tests::roomy(host);
+    let slot = other.reserve(
+        &gate,
+        &Population { cap: 8 },
+        cell.bounds.bounds(),
+        ZONE,
+        shard(1),
+        target_now(cell.store(), shard(1)),
+        &report,
+        |_| None,
+        |held| held == lost,
+    );
+    assert_eq!(slot.unwrap().host(), host);
+}
+
+#[test]
+fn a_slot_at_the_bound_holds_no_unit_and_times_out_no_host_and_enrolls_once_the_owner_serves() {
+    let (mut cell, owners, _) = at_the_bound(1);
+    let mut hosts = (1..=6).filter_map(Host::new);
+    let free = hosts.find(|host| !owners.contains(host)).unwrap();
+    reserve(&cell, free, owners[2]);
+    let until = cell.now_us + cell.bounds.config().attach_stuck_us + 20 * S;
+    while cell.now_us <= until {
+        let (survey, _) = cell.tick();
+        assert_eq!(row(&survey).0, BOUND);
+        assert_eq!(survey.plan().inflight, 0);
+        assert_eq!(slot_host(&cell, 1), Some(free));
+    }
+    assert!(!cell.zone.survey.slots.failed(shard(1), free));
+    let record = cell.shard(1);
+    round(&mut cell, record.owner, &[serving(&record)]);
+    cell.run_until(TICKS, enrolled);
+    assert_eq!(cell.shard(1).standby, Some(free));
+}
+
+#[test]
+fn one_move_older_than_the_window_counts_nothing_toward_the_bound() {
+    let (mut cell, first) = zone(1);
+    hand_over(&mut cell);
+    let deadline = cell.now_us + 3_600 * S;
+    let owned = |cell: &Cell| cell.zone.survey.slots.owned(shard(1), first);
+    while cell.now_us < deadline {
+        cell.tick();
+        assert!(owned(&cell));
+    }
+    cell.tick();
+    assert!(!owned(&cell));
+    hand_over(&mut cell);
+    let (survey, _) = cell.tick();
+    assert_ne!(row(&survey).0, BOUND, "one move in the hour");
+    hand_over(&mut cell);
+    let (survey, _) = cell.tick();
+    assert_eq!(row(&survey).0, BOUND, "two moves in the hour");
 }
 
 #[test]

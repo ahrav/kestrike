@@ -45,7 +45,8 @@
 //!   the latch's write.
 //! - OWNER-HOLD: the survey names one blocker a shard, and `Zone::assess` answers these ahead of the owner's hold,
 //!   in this order: a retirement request, a volume state, the `SelfSuspect` or `QuorumUnreachable` of
-//!   QUORUM-PREMISE on a `Protected` shard, `StandbyUnknown`, `OwnerNotReady`, the device hold of another attached
+//!   QUORUM-PREMISE on a `Protected` shard, `StandbyUnknown`, `MoveBound`, `OwnerNotReady`, the device hold of
+//!   another attached
 //!   host (DEVICE-HOLD-GUARD), and an enrollment blocker. The gate reads a transfer by its target's
 //!   report and a restart by a fresh report of its host, so the view's blocker is its one reading of a held restart
 //!   of a transfer's outgoing owner. The phase therefore gives a shard on which the gate can watch an action this

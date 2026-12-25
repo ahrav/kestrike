@@ -2,7 +2,8 @@
 //! replaced whole by a rename so a reader sees one tick's complete file.
 //!
 //! - `status.json` (format [`FORMAT`]) renders the tick's `ZoneStatus`: per shard its state, blocker, closed
-//!   cause, census target, exposure, overdue flag and class, and per zone the census length and cap, the cap below the
+//!   cause, census target, exposure, overdue flag, `moved` (`null` or an object with `count` and `last_us`) and
+//!   class, and per zone the census length and cap, the cap below the
 //!   shard count, in-flight count, holds, verdict counts, source completeness, count of unnamed volumes, deploy gate
 //!   state and reason, tick and start time. The census length, the cap below the shard count, the in-flight count,
 //!   the verdict counts, the count of unnamed volumes and the gate are `null` on a tick whose `ZoneStatus` holds

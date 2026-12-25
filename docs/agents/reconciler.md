@@ -1307,9 +1307,10 @@ build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
 of another by name, `Schema { found: <n> }`, ahead of the key lookup and
-the tag. The status line and `status.json` carry the same fields under
-every schema, and the `format` of `status.json` numbers that document
-alone.
+the tag. The `format` of `status.json` numbers that document alone. A
+schema step that adds a count to the zone part adds it to the `part`
+member of `status.json` under the same step, as schema 6 adds
+`moved_unserved` beside format 7's `moved` of a shard row.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
 on standard output, ahead of the status line of the first tick whose

@@ -8,7 +8,8 @@
 //!   `settle` clears the marks of a shard whose count is zero.
 //!   `settle` retains a `Slots::passed` entry while either its timed failure or its mark persists.
 //!   A shard whose count reaches [`MOVES_MAX`] is unserved until a served tenure.
-//!   A shard's stored move count expires when the shard leaves the view.
+//!   `Slots::retain_walks` drops the move count of a shard that an admitted directory omits.
+//!   When `shard.blocker` is `Some(Blocker::MoveBound)`, `Slots::withheld` sets `waited` if the shard has a clock.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -64,7 +65,7 @@ struct Passed {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Moves {
+struct Walk {
     owner: Host,
     volume: VolumeId,
     count: u32,
@@ -76,7 +77,7 @@ struct Moves {
 pub struct Slots {
     clocks: BTreeMap<Shard, Clock>,
     passed: BTreeMap<(Shard, Host), Passed>,
-    moves: BTreeMap<Shard, Moves>,
+    walks: BTreeMap<Shard, Walk>,
 }
 
 impl Slots {
@@ -91,6 +92,12 @@ impl Slots {
     pub(super) fn owner_waits(&mut self, shard: Shard, host: Host) {
         if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
             (clock.unready, clock.waited) = (true, true);
+        }
+    }
+
+    pub(super) fn withheld(&mut self, shard: Shard) {
+        if let Some(clock) = self.clocks.get_mut(&shard) {
+            clock.waited = true;
         }
     }
 
@@ -110,16 +117,20 @@ impl Slots {
     }
 
     pub(super) fn bound(&self, shard: Shard) -> bool {
-        let moves = self.moves.get(&shard);
-        moves.is_some_and(|moves| moves.count >= MOVES_MAX)
+        let walk = self.walks.get(&shard);
+        walk.is_some_and(|walk| walk.count >= MOVES_MAX)
     }
 
     pub(super) fn moved(&self, shard: Shard) -> Option<Moved> {
-        let moves = self.moves.get(&shard).filter(|moves| moves.unserved)?;
+        let walk = self.walks.get(&shard).filter(|walk| walk.unserved)?;
         Some(Moved {
-            count: moves.count,
-            last_us: moves.last_us,
+            count: walk.count,
+            last_us: walk.last_us,
         })
+    }
+
+    pub(super) fn retain_walks(&mut self, listed: impl Fn(Shard) -> bool) {
+        self.walks.retain(|&shard, _| listed(shard));
     }
 
     #[cfg(test)]
@@ -132,7 +143,7 @@ impl Slots {
         Self {
             clocks: BTreeMap::new(),
             passed: passed.collect(),
-            moves: BTreeMap::new(),
+            walks: BTreeMap::new(),
         }
     }
 
@@ -146,7 +157,7 @@ impl Slots {
         let marked = owners
             .iter()
             .map(|&host| ((shard, host), Passed { timed, owned }));
-        let moves = owners.last().map(|&owner| Moves {
+        let walk = owners.last().map(|&owner| Walk {
             owner,
             volume,
             count,
@@ -156,7 +167,7 @@ impl Slots {
         Self {
             clocks: BTreeMap::new(),
             passed: marked.collect(),
-            moves: moves.map(|moves| (shard, moves)).into_iter().collect(),
+            walks: walk.map(|walk| (shard, walk)).into_iter().collect(),
         }
     }
 }
@@ -176,12 +187,12 @@ fn served(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> bool {
 
 fn settle(
     passed: &mut BTreeMap<(Shard, Host), Passed>,
-    moves: &BTreeMap<Shard, Moves>,
+    walks: &BTreeMap<Shard, Walk>,
     stands: impl Fn((Shard, Host), &Failure) -> bool,
 ) {
     passed.retain(|&slot, passed| {
         passed.timed = passed.timed.filter(|failure| stands(slot, failure));
-        passed.owned &= moves.get(&slot.0).is_some_and(|moves| moves.count > 0);
+        passed.owned &= walks.get(&slot.0).is_some_and(|walk| walk.count > 0);
         passed.timed.is_some() || passed.owned
     });
 }
@@ -213,7 +224,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Slots {
             clocks,
             passed,
-            moves,
+            walks,
         } = &mut self.survey.slots;
         let stand = |clock: &mut Clock| {
             clock.since_us = clock.since_us.saturating_add(gap_us).min(now_us);
@@ -226,12 +237,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         let out_us = stuck_us.saturating_mul(2);
-        for held in moves.values_mut() {
-            if now_us.saturating_sub(held.last_us) >= MOVE_WINDOW_US {
-                held.count = 0;
+        for walk in walks.values_mut() {
+            if now_us.saturating_sub(walk.last_us) >= MOVE_WINDOW_US {
+                walk.count = 0;
             }
         }
-        settle(passed, moves, |_, (at_us, ..)| {
+        settle(passed, walks, |_, (at_us, ..)| {
             now_us.saturating_sub(*at_us) < out_us
         });
         let Ok(view) = &observation.zone else {
@@ -239,7 +250,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let at = |shard: Shard| view.shards.binary_search_by_key(&shard, |held| held.shard);
         clocks.retain(|&shard, _| at(shard).is_ok());
-        moves.retain(|&shard, _| at(shard).is_ok());
         let report = |host: Host| {
             let at = (view.hosts).binary_search_by_key(&host, |seen| seen.entry.host);
             at.ok().and_then(|at| view.hosts[at].report.as_ref())
@@ -261,14 +271,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 continue;
             };
             let (owner, volume) = (records.record.owner, records.record.active);
-            let first = Moves {
+            let first = Walk {
                 owner,
                 volume,
                 count: 0,
                 last_us: now_us,
                 unserved: false,
             };
-            let seen = moves.entry(held.shard).or_insert(first);
+            let seen = walks.entry(held.shard).or_insert(first);
             if seen.volume != volume {
                 *seen = first;
             }
@@ -290,7 +300,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         settle(
             passed,
-            moves,
+            walks,
             |(shard, host), (.., volume, of)| match read(shard) {
                 Some(Ok(Some(held))) => {
                     *volume == held.record.active

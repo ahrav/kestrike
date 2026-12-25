@@ -230,7 +230,7 @@ pub enum Blocker {
     /// `ZoneLoop::silent` returned the shard for the survey. The row carries it through the enrollment of a
     /// successor, until the record names another standby.
     StandbySilent,
-    /// `MoveBound` applies when the shard needs a standby and its count of owner changes stands at `MOVES_MAX`.
+    /// `MoveBound` applies when the shard needs a standby and `walk.count >= MOVES_MAX`.
     MoveBound,
 }
 

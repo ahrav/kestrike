@@ -2699,3 +2699,23 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_the_first_
         }
     }
 }
+
+#[test]
+fn the_part_counts_each_row_that_holds_moved_once() {
+    let moved = |count| Some(crate::failover::zone_loop::status::Moved { count, last_us: 7 });
+    let held = ShardStatus {
+        moved: moved(2),
+        ..row(1, ShardState::NoCandidate, Some(0))
+    };
+    let expired = ShardStatus {
+        moved: moved(0),
+        ..row(2, ShardState::Protected, None)
+    };
+    let rows = [
+        (held, None),
+        (expired, None),
+        (row(3, ShardState::Protected, None), None),
+    ];
+    let part = build(&[], &rows, &mut Memory::default(), &wide(), 5);
+    assert_eq!(part.moved_unserved, 2);
+}
