@@ -1650,6 +1650,18 @@ fn slot_reuse_cycles_replace_a_host_every_cycle_and_pass_the_four_verdicts() {
     );
 }
 
+/// Seed 7 at the 24 cycles of the long-run case, judged by the discovery's own admission: the run replaces a host in
+/// every cycle and passes the four verdicts and the quiescent conservation judgment with at most three live
+/// attaches. Fifteen of its cycles are takeovers, and each takeover's fence writes a mark into the volume record.
+/// A mark written into a full record removes the record's leading run; with every mark kept, the marks fill the
+/// record and `record_standby` refuses the attach of cycle 20.
+#[test]
+fn slot_reuse_seed_7_passes_the_four_verdicts_over_24_cycles() {
+    if let Err(refused) = slot_reuse_discovery(7..=7, 24) {
+        panic!("{refused}");
+    }
+}
+
 fn slot_planted(plant: Plant, cycles: u32) -> Report {
     let report = slot_planted_at(plant, (SLOT_SEEDS[0], 1), cycles);
     assert!(
