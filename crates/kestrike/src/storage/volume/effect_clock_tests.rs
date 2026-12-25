@@ -171,8 +171,9 @@ fn fill_after(after_sample: Option<u64>) -> (FillObserved, u32) {
     let writes_submitted = dev.volume.report().writes_submitted - writes_before;
     let pending = dev.volume.table_report().pending;
 
-    // The clock returns to the sample so that the closing poll applies a submitted write's terminal.
-    script.reading.set(Some(SAMPLE));
+    // The closing poll needs a clock reading at or above `SAMPLE` and every accepted reading.
+    let closing = after_sample.map_or(SAMPLE, |at| at.max(SAMPLE));
+    script.reading.set(Some(closing));
     dev.control.tick(64);
     poll(&mut dev);
     drop(fill);
@@ -229,7 +230,11 @@ fn read_scripted(request: Option<u64>, command: Option<u64>) -> (ReadObserved, u
     let live = volume.reads.live();
     let pending = volume.table_report().pending;
 
-    script.reading.set(Some(SAMPLE));
+    let closing = [request, command]
+        .into_iter()
+        .flatten()
+        .fold(SAMPLE, u64::max);
+    script.reading.set(Some(closing));
     control.tick(64);
     let mut out = Vec::with_capacity(8);
     volume.poll_storage(0, &mut out);

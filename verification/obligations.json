@@ -3463,7 +3463,8 @@
         "storage::volume::clock_step_back_tests::the_boot_clock_s_readings_are_accepted_at_every_owner_turn_pass_and_check",
         "storage::volume::effect_clock_tests::an_effect_on_a_reading_below_the_window_end_that_an_earlier_effect_read_is_refused",
         "storage::volume::metadata_submit_clock_tests::a_staged_probe_stays_staged_when_the_clock_steps_back_from_the_window_s_end",
-        "storage::volume::single_reach_gate_tests::a_future_failed_read_under_a_pending_record_fence_records_the_close_at_the_authority_s_sample"
+        "storage::volume::single_reach_gate_tests::a_future_failed_read_under_a_pending_record_fence_records_the_close_at_the_authority_s_sample",
+        "storage::volume::reclaim_tests::a_first_sighting_below_a_check_s_reading_is_not_recorded"
       ],
       "controls": [
         {
@@ -15510,7 +15511,7 @@
       "id": "metadata-submit-admitted-on-its-own-clock-reading",
       "property": "metadata-submit-admitted-on-its-own-clock-reading",
       "transition": "Volume::metadata_step over one staged probe, RESET root write, checkpoint-unit write, checkpoint-unit read-back, suffix block write or warm slot read, at its first submission or kept after one full-queue refusal, under a serving clock the test moves after the latest deadline sample",
-      "invariant": "a submission whose own reading is at the window's exclusive end, absent or below the latest deadline sample submits nothing and keeps the command staged; the same command is submitted on a reading just inside the window or once a Report renewed the window",
+      "invariant": "a submission whose own reading is at the window's exclusive end, absent or below the greatest reading the authority accepted (ServingAuthority::reading), which the latest deadline sample never exceeds, submits nothing and keeps the command staged; the same command is submitted on a reading just inside the window that is at or above that greatest reading, or once a Report renewed the window; behind a submission that read the window's exclusive end, a reading just inside the window lies below it and keeps the command staged",
       "job": "workspace",
       "tests": [
         "storage::volume::metadata_tests::a_staged_probe_is_submitted_only_on_its_own_reading_inside_the_window",

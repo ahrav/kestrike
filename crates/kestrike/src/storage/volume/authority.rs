@@ -128,6 +128,7 @@ pub struct ServingAuthority {
     pub(super) machine: Machine,
     pub(super) clock: Box<dyn ServingClock>,
     pub(super) now: u64,
+    /// Every reading [`Self::reading`] returns is at or above `mark`, the greatest reading it returned before.
     pub(super) mark: std::cell::Cell<u64>,
     /// The latest deadline sample at the last clock fault, `None` before one. Every Report submitted before that
     /// fault carries a submission time at or below it, and [`Volume::submit_report`] submits only at a reading
@@ -383,17 +384,14 @@ impl ServingAuthority {
         self.admit_on(operation, Some(token), self.reading())
     }
 
-    /// One serving-clock reading, `None` when it fails or lies before the latest deadline sample.
+    /// Successful readings are nondecreasing. `reading` returns `None` on clock failure or regression and preserves `mark` in both cases.
     pub(super) fn reading(&self) -> Option<u64> {
-        let floor = self.floor();
-        let now = self.clock.now_us().filter(|now| *now >= floor)?;
+        let now = self.clock.now_us()?;
+        if now < self.mark.get() {
+            return None;
+        }
         self.mark.set(now);
         Some(now)
-    }
-
-    /// `floor` returns the later of the latest deadline sample and `mark`.
-    fn floor(&self) -> u64 {
-        self.now.max(self.mark.get())
     }
 
     /// A Report is eligible only if the clock range remaining after `reading` covers the saturating sum of `report_period` and `report_deadline`.
@@ -871,7 +869,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     ///
     /// The pass reads through [`ServingAuthority::reading`], so a reading below a check's reading since the previous
     /// pass is a clock fault. The fault records the last deadline sample as `faulted_at` and closes the window at
-    /// [`ServingAuthority::floor`], which becomes the sample.
+    /// `mark`. The pass uses the second successful reading as its new deadline sample, or retains `mark` if the
+    /// second call to `reading` returns `None`.
     pub(crate) fn authority_deadlines(&mut self) -> bool {
         let a = &mut self.authority;
         let now = a.reading();
@@ -882,8 +881,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 a.refusal = Some(AuthorityRefusal::Clock);
             }
             a.faulted_at = Some(a.now);
-            a.now = a.floor();
-            // The pass closes the window at the floor before it acknowledges the fault, so the window stays closed if the second clock read unwinds.
+            a.now = a.mark.get();
+            // The pass closes the window at `mark` before it acknowledges the fault, so the window stays closed if the second clock read unwinds.
             a.machine.step(Event::Expire { now: a.now });
             a.clock.clear_suspend();
             a.now = a.reading().unwrap_or(a.now);
@@ -1019,7 +1018,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     ///
     /// # Errors
     ///
-    /// `submit_report` returns `Unsent::Deferred` if the clock is unavailable, ordinals are exhausted, the reading falls below the last sample, the reading is at or below the last clock-fault sample, or the clock range remaining after the reading is shorter than the saturating sum of `report_period` and `report_deadline`. In `PreBoundary`, `Recovering`, or `Serving`, it also defers when `Machine::can_renew(now)` returns `true` and the recorded close satisfies `close >= now` and `close - now < a.bounds.report_period()`. `Unsent::Refused` preserves the refusal from `submit_reservation`: the table's `Refusal` or the driver's `Refusal::Device`.
+    /// `submit_report` returns `Unsent::Deferred` if the clock is unavailable, ordinals are exhausted, the reading falls below an earlier reading, the reading is at or below the last clock-fault sample, or the clock range remaining after the reading is shorter than the saturating sum of `report_period` and `report_deadline`. In `PreBoundary`, `Recovering`, or `Serving`, it also defers when `Machine::can_renew(now)` returns `true` and the recorded close satisfies `close >= now` and `close - now < a.bounds.report_period()`. `Unsent::Refused` preserves the refusal from `submit_reservation`: the table's `Refusal` or the driver's `Refusal::Device`.
     pub(super) fn submit_report(&mut self) -> Result<CommandToken, Unsent> {
         let a = &mut self.authority;
         debug_assert!(a.report.is_none(), "one Report at a time");
@@ -1435,30 +1434,30 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
         let record = self.record_basis();
         let event = match event {
-            Event::Metadata { token, now, kind } if now > own => {
-                let machine = &self.authority.machine;
-                let refused = [own, now]
-                    .into_iter()
-                    .map(|at| machine.metadata(&token, at, kind))
-                    .find(|judged| !matches!(judged, Outcome::Admitted(_)));
-                let state = machine.state();
-                return refused
-                    .unwrap_or(Outcome::Rejected(serving::Rejection::Unsupported { state }));
-            }
-            Event::Metadata { token, kind, .. } if faulted || record => Event::Metadata {
-                token,
-                now: own,
-                kind,
-            },
             Event::Metadata { token, now, kind } => {
-                let live = self.authority.machine.metadata(&token, own, kind);
-                if !matches!(live, Outcome::Admitted(_)) {
-                    return live;
-                }
-                let faulted_at = self.authority.faulted_at;
+                let ahead = now > own;
+                let at = if !ahead && (faulted || record) {
+                    own
+                } else {
+                    let machine = &self.authority.machine;
+                    let live = machine.metadata(&token, own, kind);
+                    if !matches!(live, Outcome::Admitted(_)) {
+                        return live;
+                    }
+                    if ahead {
+                        let state = machine.state();
+                        return match machine.metadata(&token, now, kind) {
+                            Outcome::Admitted(_) => {
+                                Outcome::Rejected(serving::Rejection::Unsupported { state })
+                            }
+                            refused => refused,
+                        };
+                    }
+                    self.authority.faulted_at.map_or(now, |at| now.max(at))
+                };
                 Event::Metadata {
                     token,
-                    now: faulted_at.map_or(now, |at| now.max(at)),
+                    now: at,
                     kind,
                 }
             }

@@ -22,6 +22,43 @@ impl ServingClock for Reading {
     }
 }
 
+/// `Asking` consumes `later` before reentering `authority`, so the nested read observes `later` and the outer read returns the original `time`.
+struct Asking {
+    time: Rc<Cell<u64>>,
+    later: Rc<Cell<Option<u64>>>,
+    authority: Rc<std::cell::OnceCell<std::rc::Weak<ServingAuthority>>>,
+}
+impl ServingClock for Asking {
+    fn now_us(&self) -> Option<u64> {
+        let own = self.time.get();
+        if let Some(later) = self.later.take() {
+            let authority = self.authority.get().and_then(std::rc::Weak::upgrade);
+            self.time.set(later);
+            let nested = authority.expect("the authority").reading();
+            assert_eq!(nested, Some(later), "premise: the nested reading");
+            self.time.set(own);
+        }
+        Some(own)
+    }
+}
+
+/// If `BootClock` returns `None` on any read, `failed` stays set so the test skips the authority assertions.
+struct Watched {
+    clock: crate::storage::BootClock,
+    failed: Rc<Cell<bool>>,
+}
+impl ServingClock for Watched {
+    fn now_us(&self) -> Option<u64> {
+        let read = self.clock.now_us();
+        self.failed.set(self.failed.get() || read.is_none());
+        read
+    }
+
+    fn clear_suspend(&mut self) {
+        self.clock.clear_suspend();
+    }
+}
+
 fn authority(time: &Rc<Cell<u64>>) -> ServingAuthority {
     let bounds = bounds_with(limits(), WINDOW, 0);
     let session = crate::storage::next_session();
@@ -216,13 +253,51 @@ fn a_dispatch_that_reads_below_a_check_s_reading_refuses_and_records_the_clock_f
 }
 
 #[test]
+fn a_reading_that_returns_behind_a_later_one_taken_inside_its_own_clock_read_is_refused() {
+    let (time, later) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
+    let slot = Rc::new(std::cell::OnceCell::new());
+    let clock = Asking {
+        time: Rc::clone(&time),
+        later: Rc::clone(&later),
+        authority: Rc::clone(&slot),
+    };
+    let bounds = bounds_with(limits(), WINDOW, 0);
+    let session = crate::storage::next_session();
+    let machine = Machine::issued(bounds, &session, own());
+    let authority = Rc::new(ServingAuthority::new(
+        bounds,
+        machine,
+        Box::new(clock),
+        session,
+    ));
+    slot.set(Rc::downgrade(&authority)).expect("an empty slot");
+    time.set(10);
+    assert_eq!(authority.reading(), Some(10), "premise: a plain reading");
+    time.set(99);
+    later.set(Some(100));
+    assert_eq!(
+        authority.reading(),
+        None,
+        "the read of 99 returns behind the nested reading of 100"
+    );
+    assert_eq!(later.get(), None, "premise: the nested reading ran");
+    assert_eq!(authority.reading(), None, "99 stays below the nested 100");
+    time.set(100);
+    assert_eq!(authority.reading(), Some(100), "control: the nested value");
+}
+
+#[test]
 fn the_boot_clock_s_readings_are_accepted_at_every_owner_turn_pass_and_check() {
     const TURNS: usize = 4_096;
     let _gated = super::fence::gated();
     let bounds = super::gate_fixture::bounds_of(limits());
     let session = crate::storage::next_session();
     let machine = Machine::issued(bounds, &session, own());
-    let clock = Box::new(crate::storage::BootClock::default());
+    let failed = Rc::new(Cell::new(false));
+    let clock = Box::new(Watched {
+        clock: crate::storage::BootClock::default(),
+        failed: Rc::clone(&failed),
+    });
     let authority = ServingAuthority::new(bounds, machine, clock, session);
     let (arena, storage) = (
         super::bootstrap_tests::arena(),
@@ -250,6 +325,12 @@ fn the_boot_clock_s_readings_are_accepted_at_every_owner_turn_pass_and_check() {
             refused.push((turn, checks, last, sample));
         }
         last = sample;
+    }
+    if failed.get() {
+        eprintln!(
+            "the host's boot clock refused a read, as it does behind a suspend: the case judges no turn"
+        );
+        return;
     }
     assert_eq!(
         refused,
