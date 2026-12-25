@@ -44,7 +44,9 @@ use crate::storage::{
     VolumeWatermarks,
 };
 
-/// The configuration the owner binary's lab cases load, built by the constructors its loader calls.
+/// The configuration the owner binary's lab cases load, built by the constructors its loader calls, but for
+/// its largest object: 1 MiB here, which spans five extents, where the lab cases' object of 253,888 bytes
+/// rests in one. The cases below that are named for the lab configuration plan this sizing.
 fn configured() -> Config {
     let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000).unwrap();
     let bounds = Bounds::new(8, 3, 10_000_000, 100_000, 90_000, 1_000).unwrap();
@@ -82,10 +84,10 @@ fn planned(config: &Config) -> Result<Plan, Refused> {
     Plan::of(config, cpus())
 }
 
-/// The lab configuration's plan: a layout of the least slot count whose prefix is a whole number of root
-/// units and holds an entry for each extent a key may have, a storage that initializes with its index on a
-/// heap platform inside its engine budget, and a dataplane configuration whose arena validates and holds the
-/// configuration's port and clients.
+/// The plan of the lab configuration with an object of 1 MiB ([`configured`]): a layout of the least slot
+/// count whose prefix is a whole number of root units and holds an entry for each extent a key may have, a
+/// storage that initializes with its index on a heap platform inside its engine budget, and a dataplane
+/// configuration whose arena validates and holds the configuration's port and clients.
 #[test]
 fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_arena() {
     let config = configured();
@@ -145,8 +147,9 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!(layout.check_created_on(1 << 18), Ok(()));
 }
 
-/// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
-/// hold the attach shape every serving gate compares, over a device that grants 16 queued commands of 256 KiB.
+/// The serving gate admits the plan of the lab configuration with an object of 1 MiB ([`configured`]): its
+/// storage, its arena and its command table's depth hold the attach shape every serving gate compares, over
+/// a device that grants 16 queued commands of 256 KiB.
 #[test]
 fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
     let plan = planned(&configured()).expect("the lab configuration plans");
@@ -356,7 +359,7 @@ fn a_report_above_the_drivers_largest_command_is_refused_with_the_registrant_key
 #[test]
 fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
-    // The lab configuration's prefix spans 720 units, so a volume of that many units holds no payload.
+    // The prefix of [`configured`] spans 720 units, so a volume of that many units holds no payload.
     let filled = Config {
         volume_bytes: 720 * IO_UNIT as u64,
         ..configured()
