@@ -1762,11 +1762,13 @@ fn a_plan_of_fewer_keys_starts_warm_over_the_volume_of_a_plan_of_the_equal_layou
 ///   held units.
 /// - The side list: the charge of the plan's own policy, an entry for each of those entries.
 ///
-/// The sum is checked ahead of the region's block count, 1,027 by hand, so a higher ceiling fails at the sum.
-/// It leaves under 128 MiB of the start's budget. That remainder is an upper bound of the room for the one term
-/// no value of the plan bounds, the copy of the shard's coverage, and not that room: the same budget also
-/// carries the arena's backing, the attach's arrays and command table and the endpoint's table, which stand
-/// outside the sum.
+/// The case holds three things. The sum stays inside the start's budget, so a ceiling whose full journal takes
+/// the sum past the budget fails there. The region holds 1,027 blocks, the ceiling's 1,024 and the rounding's
+/// three by hand, so a ceiling of another count fails there where its sum still fits. And the sum leaves under
+/// 128 MiB of the budget, so a sum that lost one of its terms fails. That remainder is what the summed terms
+/// leave and no bound, from either side, of the room for the one term no value of the plan bounds, the copy of
+/// the shard's coverage: the same budget carries that copy, the arena's backing, the attach's arrays and command
+/// table and the endpoint's table, which stand outside the sum.
 #[test]
 fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_bounds() {
     let sized = |keys_max| Config {
