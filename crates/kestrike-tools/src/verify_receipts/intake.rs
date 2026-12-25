@@ -460,7 +460,7 @@ pub fn intake_judgment(
     directory: &Path,
     fuzz: &[Text],
     lookups: &mut dyn Lookups,
-) -> Result<(Vec<Refusal>, Object), Fault> {
+) -> Result<(Vec<Refusal>, Object, Files), Fault> {
     let mut refusals = Vec::new();
     let mut refuse = |record: Text, reason: Text| {
         refusals.push(Refusal {
@@ -489,8 +489,10 @@ pub fn intake_judgment(
     };
     let mut kinds = [0usize; INTAKE_KINDS.len()];
     let (mut escapes, mut disagreements, mut unapproved) = (Vec::new(), Vec::new(), Vec::new());
+    let mut admitted = Vec::new();
     for (name, row) in rows.iter() {
-        if !same(row.get("id"), Some(&Value::String(name.clone()))) {
+        let named = same(row.get("id"), Some(&Value::String(name.clone())));
+        if !named {
             let id = shown(row.get("id"));
             refuse(
                 name.clone(),
@@ -542,6 +544,9 @@ pub fn intake_judgment(
             }
             _ => judge.action_gaps(row.get("property_action"))?,
         };
+        if named && gaps.is_empty() {
+            admitted.push((name.clone(), row.clone()));
+        }
         for gap in gaps {
             refuse(name.clone(), gap);
         }
@@ -575,5 +580,5 @@ pub fn intake_judgment(
     extra.insert("open_disagreements", Value::Array(disagreements));
     extra.insert("open_exclusions", Value::Array(unapproved));
     drop(refuse);
-    Ok((refusals, extra))
+    Ok((refusals, extra, admitted.into_iter().collect()))
 }

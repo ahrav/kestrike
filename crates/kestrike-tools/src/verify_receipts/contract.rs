@@ -23,7 +23,7 @@ use std::process::{Child, Output, Stdio};
 
 use super::fault::Fault;
 use super::records::{keyed, malformed, records_of};
-use super::register::{Files, register_rows, try_strict_json};
+use super::register::{Files, try_strict_json};
 use super::report::Refusal;
 use super::shared::{Crash, READ_LIMIT, nonblank};
 use crate::environ::{Environ, get, remove, set};
@@ -471,19 +471,20 @@ pub struct Compared {
 }
 
 /// `contract_command` returns no refusal, null report members and the notice when `base` is
-/// `None`. With a base it reads [`base_contract`], reads the register `verification/intake` under
-/// `top` through [`register_rows`] with a sink that drops each refusal, and returns the refusals
-/// and changes of [`contract_judgment`] with the commit compared. `fuzz` names the fuzz lanes of
+/// `None`. With a base, `contract_command` reads the base contract through [`base_contract`] and
+/// returns the base commit along with the refusals and changes that [`contract_judgment`] reports
+/// for `rows`. `fuzz` names the fuzz lanes of
 /// the tree's inventory, under which the shape rule judges the records of `catalog`; the base's
 /// records are judged under the base's own.
 ///
 /// # Errors
 ///
-/// `contract_command` propagates a [`Fault`] from [`base_contract`], from [`register_rows`]
-/// and from [`contract_judgment`].
+/// `contract_command` propagates a [`Fault`] from [`base_contract`] and from
+/// [`contract_judgment`].
 pub fn contract_command(
     top: &Path,
     catalog: &Value,
+    rows: &Files,
     base: Option<&OsStr>,
     environ: &Environ,
     fuzz: &[Text],
@@ -499,9 +500,7 @@ pub fn contract_command(
         });
     };
     let base = base_contract(top, base, environ)?;
-    let (rows, _) = register_rows(&top.join(REGISTER), &mut |_, _| {})?;
-    let (refusals, changes) =
-        contract_judgment(catalog, &rows, &base.invariants, &base.rows, fuzz)?;
+    let (refusals, changes) = contract_judgment(catalog, rows, &base.invariants, &base.rows, fuzz)?;
     let changes = changes
         .into_iter()
         .map(|change| {

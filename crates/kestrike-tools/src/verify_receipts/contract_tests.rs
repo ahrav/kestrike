@@ -11,10 +11,10 @@ use std::path::Path;
 use super::contract::{
     Change, UNCOMPARED, base_contract, contract_command, contract_judgment, names_record,
 };
-use super::register::Files;
+use super::register::{Files, register_rows};
 use super::report::Refusal;
 use super::shared::READ_LIMIT;
-use super::test_support::{BUFFER_NO_ROOM, ROOM, no_room, padded, wide};
+use super::test_support::{ROOM, no_room, wide};
 use crate::environ::{Environ, get, set};
 use crate::fixtures::tests::script;
 use crate::heap::{limited, refusals};
@@ -25,6 +25,11 @@ use crate::paths::tests::Scratch;
 
 const CATALOG: &str = "verification/obligations.json";
 const INVENTORY: &str = "scripts/test-inventory.json";
+
+fn register(top: &Path) -> Files {
+    let read = register_rows(&top.join("verification/intake"), &mut |_, _| {});
+    read.expect("the register reads").0
+}
 
 fn object(text: &str) -> Object {
     match json::parse(text).unwrap_or_else(|error| panic!("{text}: {error}")) {
@@ -325,6 +330,7 @@ fn no_base_compares_nothing_and_says_so() {
     let compared = contract_command(
         Path::new("/nonexistent"),
         &Value::Null,
+        &Files::default(),
         None,
         &Environ::new(),
         &[],
@@ -363,8 +369,17 @@ fn the_tree_is_judged_against_the_merge_base() {
     write(top, CATALOG, &now);
     commit(top, "head");
     let head = json::parse(&now).unwrap();
-    let compare =
-        || contract_command(top, &head, Some(OsStr::new("side")), &environ(), &[]).unwrap();
+    let compare = || {
+        contract_command(
+            top,
+            &head,
+            &register(top),
+            Some(OsStr::new("side")),
+            &environ(),
+            &[],
+        )
+        .unwrap()
+    };
     let compared = compare();
     assert_eq!(records(&compared.refusals), [r#""moved""#]);
     assert_eq!(
@@ -483,7 +498,14 @@ fn a_base_record_of_the_wrong_shape_is_a_crash_with_the_shape_rule_s_sentence() 
     assert_eq!(crash(read(&number)), unreadable(&number, "1", NEEDS_FIELDS));
     // The command carries the base's crash and judges nothing against that base.
     let head = json::parse(&catalog(&[("moved", "TWO")])).unwrap();
-    let compared = contract_command(top, &head, Some(OsStr::new(&lacking)), &environ(), &[]);
+    let compared = contract_command(
+        top,
+        &head,
+        &register(top),
+        Some(OsStr::new(&lacking)),
+        &environ(),
+        &[],
+    );
     assert_eq!(crash(compared), unreadable(&lacking, "'few'", NEEDS_FIELDS));
 }
 
@@ -541,7 +563,15 @@ fn a_base_record_of_a_fuzz_lane_the_tree_retired_is_read_under_the_base_s_own_la
     commit(top, "retired");
     assert_eq!(read(&base).unwrap().invariants, both);
     let head = json::parse(&catalog(&[("kept", "one")])).unwrap();
-    let compared = contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &[]).unwrap();
+    let compared = contract_command(
+        top,
+        &head,
+        &register(top),
+        Some(OsStr::new(&base)),
+        &environ(),
+        &[],
+    )
+    .unwrap();
     assert!(
         compared.refusals.is_empty(),
         "{:?}",
@@ -566,13 +596,29 @@ fn a_base_record_of_a_fuzz_lane_the_tree_retired_is_read_under_the_base_s_own_la
     let fuzz = [Text::from("fuzz-new")];
     let compare = |head: &str| {
         let head = json::parse(head).unwrap();
-        contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &fuzz).unwrap()
+        contract_command(
+            top,
+            &head,
+            &register(top),
+            Some(OsStr::new(&base)),
+            &environ(),
+            &fuzz,
+        )
+        .unwrap()
     };
     assert!(compare(&renamed("two")).refusals.is_empty());
     assert_eq!(records(&compare(&renamed("TWO")).refusals), [r#""smoke""#]);
     // The caller's lanes are the tree's: without them the tree's own record is refused.
     let head = json::parse(&renamed("two")).unwrap();
-    let laneless = contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &[]).unwrap();
+    let laneless = contract_command(
+        top,
+        &head,
+        &register(top),
+        Some(OsStr::new(&base)),
+        &environ(),
+        &[],
+    )
+    .unwrap();
     let needs = "needs a test or a control".to_owned();
     assert_eq!(
         said(&laneless.refusals),
@@ -604,7 +650,14 @@ fn a_base_record_of_a_fuzz_lane_the_tree_retired_is_read_under_the_base_s_own_la
     let head = json::parse(&old).unwrap();
     for base in [&targeted, &foreign, &absent] {
         assert_eq!(crash(read(base)), needs(base));
-        let compared = contract_command(top, &head, Some(OsStr::new(base)), &environ(), &tree);
+        let compared = contract_command(
+            top,
+            &head,
+            &register(top),
+            Some(OsStr::new(base)),
+            &environ(),
+            &tree,
+        );
         assert_eq!(crash(compared), needs(base));
     }
     for (inventory, reason) in [
@@ -681,7 +734,14 @@ fn a_records_object_or_text_is_refused_item_by_item_and_is_no_empty_catalog() {
     }
     // The command carries the crash, so the tree's changed record is compared with no such base.
     let head = json::parse(&catalog(&[("kept", "NEW")])).unwrap();
-    let compared = contract_command(top, &head, Some(OsStr::new(&object)), &environ(), &[]);
+    let compared = contract_command(
+        top,
+        &head,
+        &register(top),
+        Some(OsStr::new(&object)),
+        &environ(),
+        &[],
+    );
     assert_eq!(
         crash(compared),
         format!("Crash: unreadable {CATALOG} at {object}: record 0: {NEEDS_FIELDS}")
@@ -1101,16 +1161,10 @@ fn a_failed_read_of_the_base_s_inventory_is_a_crash_where_an_absent_inventory_re
 /// A valid catalog of the base whose parse finds no room is a crash that names the file, the
 /// base's commit and the reservation: under the thread's limit the reader is refused the one
 /// reservation of the catalog's wide array, and with the limit lifted the same base is read.
-/// The control is a base catalog that is no JSON ahead of its wide array, which is the crash
-/// of its own fault under the limit, on no refused request, and without it. The base's crash
-/// names the file, the commit and the parser's reservation, so that part rejects a split form
-/// that words a refused reservation as a file that is no document, or that leaves the
-/// reservation out of its sentence. The command passes
-/// the register's fault on as well: a valid row of the working tree whose parse finds no room
-/// ends the comparison as the crash of that entry, where the command's sink drops a refusal,
-/// and with the limit lifted the same tree is compared and refused for nothing.
+/// The control catalog fails on invalid JSON before the parser reaches the wide array, both with
+/// and without the thread's allocation limit.
 #[test]
-fn a_base_catalog_or_a_register_row_whose_parse_finds_no_room_is_a_crash_of_the_command() {
+fn a_base_catalog_whose_parse_finds_no_room_is_a_crash_of_the_command() {
     let widened = |first: &str| {
         format!(
             r#"{{"records": [{}], "samples": {}}}"#,
@@ -1140,52 +1194,4 @@ fn a_base_catalog_or_a_register_row_whose_parse_finds_no_room_is_a_crash_of_the_
     let under = refusals(|| limited(ROOM, || read(&no_json)));
     assert_eq!(under, (blamed.clone(), 0));
     assert_eq!(read(&no_json), blamed);
-
-    let narrow = catalog(&[("kept", "one")]);
-    write(top, CATALOG, &narrow);
-    let base = commit(top, "narrow");
-    let row = format!(
-        r#"{{"id": "wide", "kind": "contract-change", "changed": "kept", "samples": {}}}"#,
-        wide("0", "0")
-    );
-    write(top, "verification/intake/wide.json", &row);
-    let head = json::parse(&narrow).unwrap();
-    let compare = || {
-        let compared = contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &[]);
-        compared
-            .map(|compared| compared.refusals.len())
-            .map_err(|fault| fault.to_string())
-    };
-    let fault = format!(
-        "Crash: unreadable register entry wide.json: {}",
-        no_room(&row)
-    );
-    assert_eq!(refusals(|| limited(ROOM, compare)), (Err(fault), 1));
-    assert_eq!(compare(), Ok(0));
-}
-
-/// The comparison passes on the fault of a register row that the read buffer finds no room
-/// for, also where no invariant changed, so that no row is asked for: the row is valid and
-/// stands padded to twice the thread's limit, and the buffer is refused the one reservation
-/// past that limit. The command's sink drops a refusal, so a scan that words the refused
-/// reservation as the row's own fault ends this comparison with no refusal and no fault. With
-/// the limit lifted the same tree is compared and refused for nothing.
-#[test]
-fn a_register_row_the_read_buffer_finds_no_room_for_is_a_crash_where_no_invariant_changed() {
-    let narrow = catalog(&[("kept", "one")]);
-    let scratch = repository("contract-buffer-no-room", &[(CATALOG, narrow.as_bytes())]);
-    let top = &scratch.0;
-    let base = commit(top, "narrow");
-    let row = padded(r#"{"id": "wide", "kind": "contract-change", "changed": "kept"}"#);
-    write(top, "verification/intake/wide.json", &row);
-    let head = json::parse(&narrow).unwrap();
-    let compare = || {
-        let compared = contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &[]);
-        compared
-            .map(|compared| compared.refusals.len())
-            .map_err(|fault| fault.to_string())
-    };
-    let fault = format!("Crash: unreadable register entry wide.json: {BUFFER_NO_ROOM}");
-    assert_eq!(refusals(|| limited(ROOM, compare)), (Err(fault), 1));
-    assert_eq!(compare(), Ok(0));
 }
