@@ -1464,10 +1464,6 @@ const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 /// Owns the handle of each helper that outlasted [`PATIENCE`]; a later timeout joins the ones that have finished.
 static HELPERS: kept_threads::Kept<()> = kept_threads::Kept::new();
 
-fn bounded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    helped(work).ok().flatten()
-}
-
 fn helped<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> std::io::Result<Option<T>> {
