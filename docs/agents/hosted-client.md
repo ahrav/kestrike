@@ -27,6 +27,17 @@ This runtime serves one owner endpoint: one peer, one engine client, one slot, w
 
 `Option` marks what can be absent. The number 0 never does.
 
+### One owner a process, and what one owner holds
+
+A client process serves one owner. `Config` is refused where its client list, its dataplane's peer list or its slot list holds more than one entry ([Fields](#fields)), and a process takes one start ([One start in a process](#one-start-in-a-process-and-which-failed-starts-may-be-tried-again)). The request driver below serves one engine client for each endpoint it is configured with, and the hosted configuration gives it one. So each owner beyond the first takes one more client process on the client's host, with a network interface of its own, an arena of its own and a polling thread on a CPU of its own.
+
+That cost matters where one owner cannot hold a workload, since the answer is then more owners. An owner's start values are planned from three keys of its configuration, `volume_bytes`, `keys_max` and `object_bytes` (`crates/kestrike/src/host/plan.rs`). Two ceilings stand that no key of that file sets:
+
+- **Keys.** The storage's memory, with its index, is charged to an engine budget of 256 MiB, and the charge grows with the key count and with the volume's payload units. A search over the plan's own constructor, at this tree's constants, finds the largest `keys_max` that plans for an object that rests in one extent: 952,421 keys on a volume of 16 GiB, 917,504 on one of 256 GiB and 870,660 on one of 1 TiB. An object of 1 MiB spans five extents, and such a sizing plans 363,710 keys on 16 GiB.
+- **Volume.** The warm load's guard holds one bit for each object slot and each payload unit of 4 KiB, and the plan holds it to 64 MiB. The same search finds the largest `volume_bytes` that plans just under 2 TiB: 2,199,016,587,264 bytes at 1,024 keys.
+
+A plan refused at either ceiling names the three sizing keys together and not the one to change. A workload above a ceiling takes a second owner, and with it what the first paragraph states.
+
 ### What production use still needs
 
 The hosted client opens no production gate, constructs none and adds none of its own. Linking it changes nothing about which builds can serve. Its own cases run over the bring-up's scripted stages and over a simulated link, and no run on a device stands behind this guide. These controls stand outside it, and each stays closed in a default build:
@@ -119,7 +130,7 @@ This start runs over the native stages with no mark of the boot, and a hosted cl
 - A release freed every hugepage only where it followed a proven stop. No device run of the unproven path stands behind these sentences.
 - The environment can retain hugepages until the process exits: a completed stop need not return those pages, and a service that lives on behind its stop can still have up to the environment's share of them allocated, the pages that left the free count across the environment's stage. The counts do not identify which stage kept a page. A containment or a death by signal shows no return of pages.
 
-**Stated ahead of its code.** A mark of the boot is laid ahead of a start's first use of the arena or a device, kept unless the stop is proved, and read by a later start on that boot, which is refused before it takes the arena or touches a device. This start has no such mark and makes no such refusal. It runs the bring-up's own entry over the native stages and adds no path around the arena's stage, so a mark read there binds it.
+**Stated ahead of its code.** A mark of the boot is laid ahead of a start's first use of the arena or a device, kept unless the stop is proved, and read by a later start on that boot, which is refused before it takes the arena or touches a device. The library holds the mark's three acts (`crates/kestrike/src/bind/boot_mark.rs`), and the lab build's owner start keeps the rule for its own state directory: it reads the mark under the owner lock ahead of its bring-up, and lays one where its configuration lists its host as one that may run without an IOMMU. This start has no such mark and makes no such refusal. It runs the bring-up's own entry over the native stages and adds no path around the arena's stage, so a mark read there binds it.
 
 ### No fork across the runtime's life
 
