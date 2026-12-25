@@ -1079,7 +1079,12 @@ fn recorded(
 /// the list's first row records the first fence under the second one's name, a tool that
 /// takes the first row's expected text for the second fence finds no refusal in that fence's
 /// output and ends with status 1, and so does one that takes an exit status of 1 for no
-/// refusal or looks for the text on standard error alone.
+/// refusal or looks for the text on standard error alone. In the same tree the first fence's
+/// row then names the second fence's probe, which prints the second row's text and not the
+/// first's: the tool ends with status 1 and one line, the first fence's receipt is gone and
+/// the second's holds its bytes. A tool that reads a refusal from any row's expected text
+/// records that run, and one that clears the receipts' directory behind a probe that is not
+/// refused takes the second fence's receipt.
 #[test]
 fn each_fence_of_a_ledger_of_two_is_recorded_from_its_own_row() {
     let one = ((FENCE, PLACE), [IDENTITY, REFUSED], 3, [ASKED, STARTED]);
@@ -1102,6 +1107,14 @@ fn each_fence_of_a_ledger_of_two_is_recorded_from_its_own_row() {
         assert_eq!(kept(&tree.0, beside.1).as_deref(), Some("{}\n"), "{order}");
         recorded(&tree.0, beside, strings, status, started);
         assert_eq!(kept(&tree.0, asked.1), Some(before), "{order}");
+        let crossed = listed(&[row(IDENTITY, OTHER_REFUSED, EXPECT), other_row()]);
+        fs::write(tree.0.join("chaos/ledger.json"), crossed).expect("the ledger is written");
+        let other = kept(&tree.0, OTHER_PLACE);
+        let name = "a probe that prints the other row's text";
+        stopped(&probed(&tree.0, FENCE), 1, name);
+        assert_eq!(kept(&tree.0, PLACE), None, "{name}, behind {order}");
+        assert_eq!(kept(&tree.0, OTHER_PLACE), other, "{name}, behind {order}");
+        assert_eq!(made(&tree.0), [ASKED, OTHER_STARTED], "{name}");
     }
 }
 
