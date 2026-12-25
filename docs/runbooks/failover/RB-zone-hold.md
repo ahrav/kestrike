@@ -181,12 +181,12 @@ hold.
   A restore that writes `false` over a set that the reads since the attempt do not rule out as admitted is a
   clear as well, and the same read comes first, starting at the attempted set's `version` (inclusive) or the
   lower start the Action keeps: while it finds such a run, or cannot show that there is none,
-  instead write the previous content with `zone_hold` `true` at a version above both and stop.
-  Expect the next document to show the restore's `version` in `directory_version` and `true` in
-  `holds.operator`; if that write too is refused, record its refusal in this step's Evidence and write nothing
-  more in this rollback.
-  A run that relies on an inherited hold records its rollback as its end in its Evidence under this step,
-  naming the same execution as the claim.
+  instead the restore takes the previous content with `zone_hold` `true` at a version above both; only behind the
+  fresh read of the refusal that the expected result of the README's rule asks ahead of the `mv`, make that one
+  write as that rule states. Expect the next document to show the restore's `version` in `directory_version` and
+  `true` in `holds.operator`; if that write too is refused, record its refusal in this step's Evidence and write
+  nothing more in this rollback. A run that relies on an inherited hold records its rollback as its end in its
+  Evidence under this step, naming the same execution as the claim.
 - **Evidence:** both versions, and the three things the Action records. For each write through this step, including
   a rollback, keep the compared versions and what the comparison showed, without key material. Record the document
   showing the written `directory_version` and `holds.operator` if seen, and any refusal; mark an unproved outcome
