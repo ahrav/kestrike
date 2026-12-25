@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -140,7 +140,7 @@ recorded as unread.
 ## Reading `owner-attach-ended` beside `need-fresh`
 
 The named owner of a shard whose attach of the active volume ended cannot restart: its restart refuses
-`Local::Ended`, and it parks and publishes no status. A planned transfer can commit to a target whose attach just
+`Local::Ended`, and it parks and publishes nothing behind its `Starting` status. A planned transfer can commit to a target whose attach just
 ended, and a takeover leaves the same record: `transferred` and `taken_over` in `failover/flip.rs` both name the
 new owner, raise `E` by one and clear the standby. So the shard and volume records do not show which write named
 an owner whose attach has ended, and this guide routes the row by the state alone. In either case a third host
@@ -215,11 +215,13 @@ RB-blocker describes), so the entry reads the same label cold and warm, and neit
 unit on a sealed area that the paragraph above names: a cold attach reads it whole and refuses, a warm attach on a
 shard of shared reach reads it as invalid, and a warm attach on a shard of single reach whose two nominal slots read
 invalid reads it whole and refuses as the cold attach does. On a shard of single reach (`Instance` or `Attached`) a bring-up whose authority stands ends as a fault
-with no retirement request, since the record names no spare. Which entry of that bring-up reaches the host report is the supervisor's, which
-ships on no tree, as RB-blocker's section states for every bring-up that parked, held or faulted: where its end is
-published the entry reads `entries.ended` `fault` beside the label with `entries.flip` false, and a report with no
+with no retirement request, since the record names no spare. The host code hands over no final status for that
+fault, as RB-blocker's section states, so no report entry shows the fault for the incarnation that met it. An
+entry that does read `entries.ended` `fault` beside the label, with `entries.flip` false, is that section's
+to escalate, and a report with no
 such entry shows nothing either way. Open RB-blocker at step 1 the same way. On a shard of
-shared reach a bring-up whose serving machine stands parks with a retirement request:
+shared reach a bring-up whose serving machine stands parks with a retirement request, and its park publishes a
+parked status labelled `retire` with no entry. Where an owner entry carries the label,
 `entries.serving` reads a state other than `withdrawn` or `closed`, and the shard's row reads `RetirementRequested`. On
 either reach a bring-up whose authority withdrew with no flip request, or closed, holds with no request. On a shard
 of shared reach the tenure that next attaches the volume raises it; on a shard of single reach that tenure ends as
@@ -331,7 +333,8 @@ no class. The open's printed reason carries the class and the sub-reason behind 
 callers read the sub-reason, and no operator's command prints it. A bring-up held on a refusal of cause `clock`
 attempts one
 line with the reason to a sink its caller owns (`bring_up`), and no shipped caller wires that sink: the supervisor
-of owner processes ships on no tree, and on this tree the cases of the crate's test build alone call `bring_up`
+of owner processes ships on no tree, and on this tree `incarnate` of the host module is the one caller of
+`bring_up` outside test code, hands on the sink its own caller gives, and is called by no default build
 ([RB-activation step 9](RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)).
 The read of the line is `TBD - BLOCKS EXECUTION` until a shipped supervisor, or an equal caller, wires the sink, states where and
 how long its output is kept and how it is read, and supplies a join that can be checked from the alarm's host, shard
