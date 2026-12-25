@@ -4880,13 +4880,6 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
     assert!(refused.stderr.contains(ONE_PATCH), "{}", refused.stderr);
 }
 
-/// The header digest of the install record that the crate's own build selected.
-#[cfg(not(spdk_sys_asan))]
-fn selected_header_digest() -> String {
-    let selected = |install: &Install| install.record == Path::new(env!("SPDK_SYS_INSTALL"));
-    installs().into_iter().find(selected).unwrap().header_digest
-}
-
 /// The build script rejects an install when its header digest differs from the digest in its
 /// record, and its refusal names a digest other than the record's. The header digest covers
 /// `spdk/keyring.h`, which `spdk/nvme.h` includes.
@@ -4901,7 +4894,7 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
         let text = std::fs::read_to_string(native.join(source)).unwrap();
         assert!(!text.contains(included), "{source} names {included}");
     }
-    let recorded = selected_header_digest();
+    let (recorded, _) = crate::generated_tests::selected_digests();
     for (case, changed) in [
         ("warm-headers", "rte_build_config.h"),
         ("warm-included", included),
@@ -4982,7 +4975,8 @@ fn the_build_script_accepts_the_install_under_a_second_prefix_and_refuses_a_modu
         Some(env!("SPDK_SYS_INSTALL")),
         "the copy's build selects another record than the crate's own"
     );
-    let recorded = std::format!(" header digest {}, ", selected_header_digest());
+    let (recorded, _) = crate::generated_tests::selected_digests();
+    let recorded = std::format!(" header digest {recorded}, ");
     assert!(
         handed("SPDK_SYS_PINS").is_some_and(|pins| pins.contains(&recorded)),
         "the copy's build hands Cargo no pins line with{recorded}among:\n{lines}"
