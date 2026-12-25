@@ -1357,7 +1357,7 @@ fn judge_removal(seen: &RemovalSeen) {
         (Damaged | Planted, Replaced) => (complete(own), 1),
         (Damaged | Planted, EvictedRefilled | ReplacedRefilled) => (refused, 1),
         // The intact block's tombstone excludes an invalidated entry too, and behind the damage the successor's fenced
-        // coverage does. The control's damaged run has neither exclusion and fails the byte assertion above.
+        // coverage does. The control's damaged run has neither exclusion and fails the INVALIDATE's assertion above.
         (_, Invalidated | Uncovered) => (Some(Err(LookupError::Missing)), 0),
     };
     assert_eq!(
