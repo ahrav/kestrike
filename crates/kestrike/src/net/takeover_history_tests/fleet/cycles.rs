@@ -22,15 +22,36 @@ use super::draws::{self, Draws, Refusal, Tag};
 use super::faults::{Action, Episode, Reach, Trigger};
 use super::hosts::{BRIEF_ROUNDS, PAUSE_ROUNDS, Scenario};
 use super::topology::{Placing, Topology};
-use super::{Config, Fleet, Live, Purpose, Report, Stopped, replay, run};
+use super::{Config, Fleet, Got, Live, Purpose, Report, Stopped, replay, run};
 use crate::net::observe::{Lenses, Tables, tables};
 
 pub(crate) const ROUNDS: usize = 16;
 pub(crate) const FIRST_ROUND: u64 = 100;
 pub(crate) const SPAN_ROUNDS: u64 = 400;
 pub(crate) const LOSS_ROUNDS: u64 = 120;
-pub(crate) const SLOTS_PER_HOST: usize = 10;
-pub(crate) const RERUN_SLOTS: usize = 2;
+pub(crate) const SLOTS_PER_HOST: usize = 12;
+pub(crate) const RERUN_SLOTS: usize = 4;
+const _: () = assert!(
+    RERUN_SLOTS >= most_owned(&Placing::LARGE),
+    "while a nominated standby waits for the zone loop's mark, each tenure of the owner whose attach the loop ended reruns and parks on a tenure slot of its own, so the slots held out of the draw cover the shards a host owns at boot"
+);
+
+const fn most_owned(layout: &[(usize, usize)]) -> usize {
+    let (mut most, mut i) = (0, 0);
+    while i < layout.len() {
+        let (mut owned, mut j) = (0, 0);
+        while j < layout.len() {
+            owned += (layout[j].0 == layout[i].0) as usize;
+            j += 1;
+        }
+        if owned > most {
+            most = owned;
+        }
+        i += 1;
+    }
+    most
+}
+
 /// The rounds a drawn window of device errors lasts.
 pub(crate) const ERROR_ROUNDS: u64 = 8;
 /// The rounds a drawn link drop or delay lasts.
@@ -957,15 +978,9 @@ impl Fleet<'_> {
             .into_iter()
             .partition(|f| f.purpose == Purpose::Background && cells[f.at].holder == member);
         self.flights = kept;
-        for mut flight in cut {
-            let sent_to = flight.get.tenure;
-            let serving = live[flight.at].as_mut().filter(|s| s.tenure == sent_to);
-            if let (None, Some(serving)) = (flight.get.ended, serving) {
-                serving.observe(&mut self.cells[flight.at].world, &mut flight.get);
-            }
-            match flight.get.ended {
-                Some(ended) => self.land(flight, ended),
-                None => self.interrupt(flight),
+        for flight in cut {
+            if let Some(flight) = self.land_ended(live, flight) {
+                self.interrupt(flight);
             }
         }
     }
@@ -976,7 +991,13 @@ impl Fleet<'_> {
         flight.get.dropped(&mut self.cells[flight.at].world.events);
         match flight.purpose {
             Purpose::Background => self.cycles.work.interrupted += 1,
-            purpose => self.settle(flight.at, (purpose, flight.loss), (false, false, whole)),
+            purpose => {
+                let got = Got {
+                    whole,
+                    ..Got::default()
+                };
+                self.settle(flight.at, (purpose, flight.loss), got);
+            }
         }
         if whole {
             let hit = super::oracles::Admitted::Hit;

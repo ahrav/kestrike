@@ -21,7 +21,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::temp_dir::make_temp_dir;
-use kestrike_tools::{json, python};
+use kestrike_tools::{git, json, python};
 
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
@@ -104,6 +104,20 @@ fn an_altered_admit_verdict_fails_the_command_line_replay() {
     control(&CommandLine, "admit", ADMIT, "base-changed-unnamed");
 }
 
+#[test]
+fn the_runner_s_git_reads_maintenance_auto_as_false_over_the_repository_s_own_setting() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    let said = |words: &[&str]| {
+        let printed = runner::git(&top, words).unwrap_or_else(|failure| panic!("{failure}"));
+        String::from_utf8(printed).expect("git prints UTF-8")
+    };
+    said(&["init", "-q", "-b", "main", "--template="]);
+    said(&["config", "maintenance.auto", "true"]);
+    assert_eq!(said(&["config", "--get", "maintenance.auto"]), "false\n");
+}
+
 /// The two admit rows of a rule the tool adds hold under `script` a copy, written by hand, of
 /// the result of the row `committed`. The replay compares a run with the tool's stated result
 /// alone, so this case holds each copy to that row: its whole `script` member equals the row's.
@@ -143,21 +157,23 @@ const NOTICE: &str = "verify-receipts: saved-join-only: ";
 const CRASH: &str = "verify-receipts: crash: ";
 
 /// `noticed` is the admission's `saved-join-only` notice over one Quint record that no gate
-/// withholds.
+/// withholds. Its reason is what the admission read, the upload's path list, and says
+/// nothing of the artifact's files, which the admission does not read.
 fn noticed() -> String {
     format!(
-        "{NOTICE}aggregation refuses the quint lane and credits none of its 1 records, because the evidence-quint upload carries no shard run"
+        "{NOTICE}aggregation refuses the quint lane and credits none of its 1 records, because the path list of the evidence-quint upload names no shards directory"
     )
 }
 
-/// `unlisted` puts `saved`, names of the join's saved files, in the place of the directory of
-/// the shard runs in the path list of the `evidence-quint` upload, in the workflow of the
-/// pointer cases' fixture at `top`.
-fn unlisted(top: &Path, saved: &[&str]) {
+/// `unlisted` puts `names`, each a path below the join's evidence directory, in the place of
+/// the directory of the shard runs in the path list of the `evidence-quint` upload, in the
+/// workflow of the pointer cases' fixture at `top`: names of the join's saved files, or a
+/// spelling of the directory that the admission reads as no name of it.
+fn unlisted(top: &Path, names: &[&str]) {
     let workflow = fs::read_to_string(top.join(pointer::WORKFLOW)).expect("the workflow reads");
     let line = |name: &&str| format!("            ${{{{ env.EVIDENCE }}}}/{name}\n");
-    let saved: String = saved.iter().map(line).collect();
-    let unlisted = workflow.replace(&line(&"shards"), &saved);
+    let names: String = names.iter().map(line).collect();
+    let unlisted = workflow.replace(&line(&"shards"), &names);
     assert_ne!(
         unlisted, workflow,
         "the fixture's upload lists the directory"
@@ -239,7 +255,7 @@ fn aggregate_rows_with_an_artifact_replay_through_the_command_line() {
 
 #[test]
 fn an_altered_aggregate_verdict_fails_the_command_line_replay() {
-    control(&CommandLine, "aggregate", CHILDREN, "stale-evidence");
+    control(&CommandLine, "aggregate", CHILDREN, "other-revision");
 }
 
 #[test]

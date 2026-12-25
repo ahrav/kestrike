@@ -122,8 +122,8 @@ coded!(IdentityError:
 );
 coded!(SpdkAttachError:
     Config, Authority(error), ExtendedReportUnsupported, ReservationLimits, Mappings, Stale, AlreadyAttached,
-    DeviceLock(error), OverflowUser(refusal: fields), Connect, Identity(part: fields), Limits(error), Geometry,
-    Capture, Qpair [..], HostIdMismatch,
+    OtherController, DeviceLock(error), OverflowUser(refusal: fields), Connect, Identity(part: fields),
+    Limits(error), Geometry, Capture, Qpair [..], HostIdMismatch,
     HostIdUnconfirmed(failure), KernelBinding, Unsupplied [..]
 );
 coded!(AttachError:
@@ -206,8 +206,8 @@ coded!(LoadRefusal:
     OtherEncoding
 );
 coded!(restart::Check = "restart::Check":
-    Records(error), Deposed, RecordedHolder, Lineage(step), Unheld, Fresh, Reach(reach), PastLimit(past: fields),
-    Volume(trigger),
+    Records(error), Deposed, RecordedHolder, Lineage(step), Unheld, Unfenced, Fresh, Reach(reach),
+    PastLimit(past: fields), Volume(trigger),
     Exhausted(refusal), SuffixOnly, Named, Local(local), Driver(driver), Ready(failed), HostId(failed),
     FirstReport(failed), NotHolding(refusal), Unobserved, Bump(error), Preempt(failed), SecondReport(failed),
     NotSole(refusal), Coverage(refused)
@@ -216,13 +216,13 @@ coded!(fresh::Check = "fresh::Check":
     Records(error), Unobserved, Deposed, Restart, Reach(reach), PastLimit(past: fields), Volume(trigger), Origin,
     Exhausted(refusal),
     PageCap, Persist(error), EnrollWrite(error), EnrollRefused(refusal), Bump(error), Local(local), HostId(failed),
-    Register(failed), Acquire(failed), Report(failed), NotSole(refusal), Hold(error), Write(failed), Read(failed),
+    Register(failed), Acquire(failed), Report(failed), NotSole(refusal), Write(failed), Read(failed),
     Activation(fault), Confirm(error), Superseded, Named, Fencing(refusal), Fence(withdraw),
-    UnresolvedPage { page }, Release(error), Retention { original, error }
+    UnresolvedPage { page }, Retention { original, error }
 );
 coded!(takeover::Check = "takeover::Check":
     Records(error), Stale, Restart, PastLimit(past: fields), Exhausted(refusal), Volume(trigger), Predecessor,
-    Local(local),
+    Unfenced, Local(local),
     TakeOver(error), Driver(driver), Ready(failed), HostId(failed), FirstReport(failed), Unparsed(refusal),
     Holder(refusal), Register(failed), Preempt(failed), SecondReport(failed), NotSole(refusal),
     SecondUnparsed(refusal), Superseded, Coverage(refused), SuffixOnly, Named

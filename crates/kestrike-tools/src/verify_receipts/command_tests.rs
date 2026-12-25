@@ -2,10 +2,12 @@
 //! `receipt` and `credit` take the last of two modules.
 
 use std::ffi::OsString;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
-use super::{Checkout, Rejudges, request};
+use super::{Checkout, Rejudges, bounds, imported, request};
 use crate::args::Parsed;
+use crate::heap::{self, refusals};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::arguments::parse;
@@ -13,7 +15,10 @@ use crate::verify_receipts::credit::Refused;
 use crate::verify_receipts::quint_cases::Runner;
 use crate::verify_receipts::quint_declaration::QuintDeclaration;
 use crate::verify_receipts::rejudge::{Expectation, recredit};
+use crate::verify_receipts::shared::READ_LIMIT;
 use crate::verify_receipts::starts::Starts;
+use crate::verify_receipts::test_support::{ROOM, fifo_at, no_room, unwaited, wide};
+use crate::verify_receipts::unheld::LANE_SCRIPT;
 
 fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -164,6 +169,36 @@ fn the_second_judgment_names_a_failing_record_by_256_characters_of_its_id_at_mos
     assert_eq!(reason, cut(line.chars().count() - 256));
 }
 
+#[test]
+fn the_lane_script_s_read_waits_for_no_writer_and_stops_at_the_read_limit() {
+    let scratch = Scratch::new("verify-receipts-bounds");
+    let path = scratch.0.join(LANE_SCRIPT);
+    fs::create_dir(path.parent().expect("the script stands in a directory"))
+        .expect("the directory is made");
+    let read = |top: &Path| {
+        let fault = bounds(top).map(drop);
+        fault.map_err(|fault| fault.to_string())
+    };
+    let shown = path.display();
+    fifo_at(&path);
+    let top = scratch.0.clone();
+    assert_eq!(
+        unwaited(&path, move || read(&top)),
+        Err(format!("ValueError: {shown}: it is no regular file"))
+    );
+    fs::remove_file(&path).expect("the FIFO is removed");
+    let file = File::create_new(&path).expect("the script is new");
+    let longest = usize::try_from(READ_LIMIT + 1).expect("the limit is a length");
+    crate::fixtures::fits(longest).expect("RLIMIT_FSIZE admits a file one byte over the limit");
+    file.set_len(READ_LIMIT + 1).expect("the script grows");
+    assert_eq!(
+        read(&scratch.0),
+        Err(format!(
+            "ValueError: {shown}: it holds more than {READ_LIMIT} bytes"
+        ))
+    );
+}
+
 /// `receipt` and `credit` take the last of two modules, and `admit` takes a line with two:
 /// the reader keeps each occurrence of the option, which `row` reads to refuse a second.
 #[test]
@@ -183,4 +218,113 @@ fn receipt_and_credit_take_the_last_of_two_modules_and_admit_a_line_with_two() {
         assert_eq!(module, Some(Text::from("b_model")), "{command}");
     }
     read(&[&["admit", "--job", "loom"], &twice[..]].concat());
+}
+
+/// The import of a saved receipt whose parse finds no room ends in the command's own crash of
+/// an unreadable receipt, which names the file and the reservation: under the thread's limit
+/// the parser is refused the one reservation of the receipt's wide array, and with the limit
+/// lifted the same receipt is imported. The control is a receipt that is no JSON ahead of its
+/// wide array, which is the crash of its own fault under the limit, on no refused request,
+/// and without it. An import that parsed with the form that takes no refusal would end the
+/// test executable at the refused reservation, through the allocation error handler, and one
+/// that worded the refused reservation as a receipt that is no document would fail the
+/// sentence.
+#[test]
+fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_the_reservation() {
+    let scratch = Scratch::new("verify-receipts-import-no-room");
+    let receipt = |first: &str| format!(r#"{{"job": "loom", "samples": {}}}"#, wide(first, "0"));
+    let path = scratch.0.join("receipt.json");
+    let shown = path.display();
+    let read = || {
+        let read = imported(path.as_os_str());
+        read.map(|read| matches!(read, Value::Object(_)))
+            .map_err(|fault| fault.to_string())
+    };
+
+    fs::write(&path, receipt("0")).expect("the receipt is written");
+    let fault = format!("Crash: unreadable {shown}: {}", no_room(&receipt("0")));
+    assert_eq!(refusals(|| heap::limited(ROOM, read)), (Err(fault), 1));
+    assert_eq!(read(), Ok(true));
+
+    fs::write(&path, receipt("nope")).expect("the receipt is written");
+    let blamed = read();
+    let opens = format!("Crash: unreadable {shown}: ");
+    assert!(
+        matches!(&blamed, Err(fault) if fault.starts_with(&opens) && !fault.contains("fit in memory")),
+        "{blamed:?}"
+    );
+    assert_eq!(refusals(|| heap::limited(ROOM, read)), (blamed, 0));
+}
+
+const LANE: &str = "CONTRACT_CASE=unit::one\nLIBRARY_PEAK_MIB=64\nLIBRARY_TREE_PEAK_MIB=128\n\
+                    UNIT_TEST_PROCESSES=('replay-[0-9a-f]+' 'other-[0-9a-f]+')\n";
+
+fn declared(name: &str, script: &str) -> Result<super::Bounds, String> {
+    let top = Scratch::new(name);
+    std::fs::create_dir(top.0.join("scripts")).expect("the scripts directory is made");
+    std::fs::write(top.0.join(super::LANE_SCRIPT), script).expect("the lane script is written");
+    super::bounds(&top.0).map_err(|fault| format!("{}: {}", fault.class(), fault.reason()))
+}
+
+#[test]
+fn the_lane_s_settings_are_read_where_each_stands_on_one_line() {
+    let bounds = declared("bounds-once", LANE).expect("the script declares each setting once");
+    assert_eq!(bounds.contract_case, "unit::one");
+    assert_eq!(bounds.peak_mib, 64u64.into());
+    assert_eq!(bounds.tree_mib, Some(128u64.into()));
+    assert_eq!(bounds.processes, ["replay-[0-9a-f]+", "other-[0-9a-f]+"]);
+    let untold = LANE.replace("LIBRARY_TREE_PEAK_MIB=128\n", "");
+    let bounds = declared("bounds-no-tree", &untold).expect("the tree's bound may be absent");
+    assert_eq!(bounds.tree_mib, None);
+}
+
+#[test]
+fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
+    for (name, second) in [
+        ("LIBRARY_TREE_PEAK_MIB", "LIBRARY_TREE_PEAK_MIB=4096\n"),
+        (
+            "LIBRARY_TREE_PEAK_MIB",
+            "  LIBRARY_TREE_PEAK_MIB=$((1 << 20))\n",
+        ),
+        (
+            "LIBRARY_TREE_PEAK_MIB",
+            "export LIBRARY_TREE_PEAK_MIB=4096\n",
+        ),
+        (
+            "LIBRARY_TREE_PEAK_MIB",
+            "declare -r -i LIBRARY_TREE_PEAK_MIB=4096\n",
+        ),
+        ("LIBRARY_PEAK_MIB", "\tLIBRARY_PEAK_MIB+=0\n"),
+        ("CONTRACT_CASE", "local CONTRACT_CASE=unit::two\n"),
+        (
+            "UNIT_TEST_PROCESSES",
+            "UNIT_TEST_PROCESSES=('else-[0-9a-f]+')\n",
+        ),
+    ] {
+        let fault = format!("AttributeError: scripts/rust-lane.sh assigns {name} on 2 lines");
+        for script in [format!("{LANE}{second}"), format!("{second}{LANE}")] {
+            let refused = declared("bounds-twice", &script).map(|_| ());
+            assert_eq!(refused, Err(fault.clone()), "{script}");
+        }
+    }
+    let commented = format!("{LANE}# LIBRARY_TREE_PEAK_MIB=4096\nOTHER_LIBRARY_PEAK_MIB=1\n");
+    assert!(declared("bounds-comment", &commented).is_ok());
+}
+
+#[test]
+fn a_process_list_in_another_form_than_single_quoted_patterns_is_a_fault() {
+    let fault = "ValueError: scripts/rust-lane.sh lists UNIT_TEST_PROCESSES in another form than \
+                 patterns in single quotes parted by white space";
+    let listed = "('replay-[0-9a-f]+' 'other-[0-9a-f]+')";
+    assert_eq!(LANE.matches(listed).count(), 1);
+    for other in [
+        "(\"replay-[0-9a-f]+\" \"other-[0-9a-f]+\")",
+        "('replay-[0-9a-f]+' \"other-[0-9a-f]+\")",
+        "('replay-[0-9a-f]+' other-[0-9a-f]+)",
+        "('replay-[0-9a-f]+''other-[0-9a-f]+')",
+        "(replay)",
+    ] {
+        let refused = declared("bounds-list", &LANE.replace(listed, other)).map(|_| ());
+        assert_eq!(refused, Err(fault.to_owned()), "{other}");
+    }
 }

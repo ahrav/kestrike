@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 50 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
-| Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
-| Entry conditions | `{wc_manifest}` is a regular file that root owns and root alone can write, on a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs. The tool refuses a manifest on another type, as on an NFS mount, with `Manifest("file system")`, ahead of any driver write (step 3's Deviation). Where a soak follows the volume, `{bind_state_dir}` is a directory of mode 0700 that belongs to the user that runs the soak, under ancestors that only root or that user can write, outside `/run` and `/var/run`: a reboot empties those two, and the soak refuses a state directory under them. The bind admits a directory that root owns and alone can write, so one directory passes both where the soak runs as root. `{bind_state_dir}` stands on a file system that takes `O_TMPFILE`, with procfs mounted at `/proc`: the tool stages each record of the directory in a file with no name and links it at the record's staging name once it is synced, and where the file system refuses `O_TMPFILE` the bind refuses with a text that names it. Each acquisition of the directory's owner lock removes a whole or empty staging file of the directory's records, and the tool prints one line `kestrike-bind: owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3` for each other entry it finds at a staging name or under another spelling of one: another ASCII case of the name, periods behind it, or bytes outside ASCII in or behind its `.tmp` ending. Where the tool could not read the mount of an entry it kept, that entry's line ends at its cause, `its open failed: the mount of the file <name> or of its directory could not be read: <error>`, and names no step; step 3's Deviation sends that line to an escalation and moves nothing. An entry at a record's own staging name refuses each write of that record until an operator moves it aside as step 3's Deviation states. An entry under another spelling is kept and reported, and refuses no write in a directory that matches names byte for byte. A record that an earlier build published under the staging name of one of the directory's records (`mappings.tmp`, `authority.tmp`, `authority-refused-<digest>.tmp` or `authority-unconfirmed-<digest>.tmp`, each spelled exactly so, with `<digest>` as 64 lowercase hexadecimal digits) is removed as a staging file where it is a regular file of the tool's user with one name that is empty or whole, and that removal prints no line. Move such a file to an unused name that ends in `.legacy`, such as `mappings.tmp.legacy` for `mappings.tmp`, before an upgraded process first takes the directory's owner lock: a bind or a release over the directory, a `kestrike-client` start whose `--mappings` names the directory's mappings file or whose `--state` is the directory, a `kestrike-client check` whose `--state` is the directory, a `kestrike-soak` run whose mappings file stands in the directory, a case of the hardware lane or a `kestrike-measure` command whose state directory is the directory, and the `init` or the `reset` of a lab build of `kestrike-owner` whose configuration names the directory as its `state` each take it, and each sweeps the directory first. The second form of that word, `kestrike-client check requests`, and a request word of `kestrike-client` (`fill`, `put`, `get`, `miss`, `concurrent-gets`, `loaded-stop` or `status`) take no lock of the directory and sweep nothing: each asks the served start of its `--state` over that directory's socket `requests`, and that exchange ends inside its own bound. The line each then writes is not bounded: it can wait on a full output pipe, with no lock held. So neither is a client, neither bars a bind, and neither is one of the processes that take the lock. Make that move with each of those processes stopped and each unit of `{lock_units}`, the units of `{bind_host}` that start one, masked, so that neither a boot nor another unit's dependency starts one, under the guard and by the sequence of step 3's item on a kept staging entry: a mask is set only where every unit's recorded `ActiveState` reads `inactive`, or `failed` beside `MainPID=0`, and where a unit reads any other state no mask is set, nothing moves and that item's escalation holds; `systemctl mask <unit>`, with no `--runtime`, sets a mask that outlasts a boot, `systemctl is-enabled <unit>` prints `masked`, and behind the read-back of each unit and ahead of the first listing `sync -f -- /etc/systemd/system` exits 0, so that the masks stand across a power cut. The order is fixed: the upgraded binaries are installed only behind the masks' sync, which exits 0, and behind the move, whose sync of the directory has returned 0, and the masks stay until that return. An upgraded binary that is installed ahead of the masks' sync can start at a boot behind a power cut that took a mask away, and its first acquire removes the record with the move never made. `{bind_state_dir}` is an absolute path: with `dir='{bind_state_dir}'` as one shell-quoted word, `case "$dir" in /*) printf 'absolute\n' ;; *) printf 'relative\n' ;; esac` prints `absolute`, the read that item makes ahead of its first listing. Run that item's listing, `find "$dir/."` with `wait $!` behind it, once for each of `pattern='mappings.tmp'`, `pattern='authority.tmp'`, `pattern='authority-refused-*.tmp'` and `pattern='authority-unconfirmed-*.tmp'`, and, where each listing's status reads `0`, take each entry a listing names, typing no name, with `name=${found[n]##*/}` for the entry at place `n` of the listing, counted from 0, and `kept="$dir/$name.legacy"`: `LC_ALL=C stat -c '%F %u %h %s %d %i' -- "$dir/$name"` and `sha256sum < "$dir/$name"` print the file's line and its digest; `LC_ALL=C stat -- "$kept"` prints an error that ends `No such file or directory`, and where it prints an entry's status that item names the next name to take; `mv -nT -- "$dir/$name" "$kept"` makes the move; `LC_ALL=C stat -- "$dir/$name"` then prints that error, and the first two reads, made on `"$kept"`, print the line and the digest they printed ahead of the move; and `sync -- "$dir"` exits 0. The move stands across a power cut only behind that sync of the directory: until it has returned 0, a power cut can put the record back under its staging name, where the first upgraded acquire removes it. No mask is lifted ahead of that return: the item states the guard's reads, their evidence and the hand-back of the units. Where the read of the path prints `relative`, where a listing's status reads anything else than `0`, where a read prints anything else than stated, where the `mv` or a `sync` prints an error or exits with another status than 0, where one of them does not return within `{bind_wait}`, or where the sequence was interrupted ahead of the directory sync's return, stop: move nothing further, start none of those processes, keep those units masked, and escalate to `{escalation_owner}` with the reads and the outputs. `{bind_state_dir}` stands on XFS or on ext4 with its journal, on a mount that replays the journal and, on ext4, keeps its write barriers on. `findmnt --nofsroot -no SOURCE,FSTYPE,OPTIONS,MAJ:MIN --target {bind_state_dir}` prints one line that holds the file system's device, its type, its mount options and the mount's device number: the type reads `xfs` or `ext4`, and the options hold none of `norecovery`, `noload`, `nobarrier` and `barrier=0`. For ext4 that line shows no option that the superblock's defaults set, so three more reads follow. `dumpe2fs -h <device>`, with the device that line names, prints a line `Filesystem features:` that holds `has_journal`. `lsblk -dno KNAME,MAJ:MIN <device>`, with the same device, prints one line: the device's name in the kernel, as `nvme1n1p1` or `dm-0`, and the device number that the first read printed for the mount. `cat /proc/fs/ext4/<kernel name>/options`, with that name, prints the options the mount has in force, one a line, those of the defaults among them: it holds the line `barrier` and none of the lines `nobarrier`, `barrier=0`, `norecovery` and `noload`. The record writer's crash claim covers those two file systems alone, as the entry of 2026-12-17 on the record staging scheme in `docs/DECISIONS.md` states, and rests on the journal: a mount with `norecovery` or `noload` replays no journal and is outside the claim. A mount with `nobarrier` or `barrier=0` commits its journal with no flush of the device's write cache: where that cache is volatile, a power cut can lose or reorder the writes the claim rests on, and a journal that is present and replayed does not prevent that, so this runbook takes every such mount as outside the claim, whatever its device. The tool also admits a state directory on another local file system and under those mount options, whose records carry no claim across a power cut. Where the state directory stands on another file system, where the options of either read hold `norecovery`, `noload`, `nobarrier` or `barrier=0`, where an ext4 file system's features hold no `has_journal`, where its options file holds no line `barrier`, or where one of these reads fails, prints an error or prints another form than stated, as where `lsblk` prints another device number than the mount's or `/proc/fs/ext4` holds no entry of that name, the procedure stops here: a read with no answer shows nothing about the mount. Make a bind or a release only where no hosted client ran on the present boot of `{bind_host}`. This rule stands ahead of the first bind and ahead of every release of step 3's Rollback, the first release among them and not a retry alone. Apply it ahead of every stop of a service that opens the volume's namespace: where it bars, stop none of them. From the reads of this rule until step 3 returns, no hosted client is started on `{bind_host}`: a unit's start, a timer, a run in the foreground and a service that hosts the client through the library are each excluded. Where that cannot be kept, stop no service, run no bind and escalate to `{escalation_owner}`. A stop of a hosted client is resolved only where no client start ran on the present boot. A hosted client that ran on this boot leaves its stop unresolved, whatever its end reads, an invocation that ended by its own exit with nothing held among them: this runbook reads no client's end, and no line of a journal, no record and no state of a unit clears one. A client that runs, an invocation that the journal of this boot shows failed, with whatever result, or ended by a signal, and an invocation whose end cannot be read are unresolved, whatever a later start left in the records. A death by any signal, a failed result of any kind, a run in the foreground and an invocation whose journal or record cannot be read each stop the bind and the release. Account for client use of `{bind_host}` since this boot began, including former units and foreground starts. Use the no-client exception only on evidence that no hosted client ran on this boot. The current operator file and an empty process list alone are not that evidence. Where the history, the boot of a record, or a relevant stop cannot be established, make no bind or release, start nothing on `{bind_host}`, leave any holder running and escalate to `{escalation_owner}`. An unresolved stop is escalated the same way, for the host's containment and with the reads: stop nothing. No silence clears a client: a read that prints nothing, a journal with no line of a park and a list of processes with its heading alone each show nothing, and a lack of evidence blocks. A hosted client is every process that starts the hosted runtime: a `kestrike-client` process with `serve` or `start-fail`, read as the first word behind the program's name, and a service that hosts the client through the library under its own program name. A `kestrike-client` process with `check` is no client and bars nothing: it brings no dataplane up and gives its lock back ahead of its line. The evidence that no hosted client ran on this boot is the operator's own account of the boot, recorded in `{evidence_store}` with what it rests on: no unit of a hosted client was started on the host since the boot began, no service that hosts the client through the library ran on it, and nobody ran `kestrike-client` with `serve` or `start-fail` on it. No read shows a run that nobody recorded. Where a hosted client ran on this boot, as a unit such as `{client_unit}`, in the foreground or inside a service that hosts it through the library, no read of this runbook is made to clear it: the stop is unresolved. The unit timeout can end a parked client without further action. Check what happened to this invocation and process; neither the timeout settings nor process exit establish containment. File time alone does not establish a record's boot. The stop is unresolved as well, whatever the account states, where `ps -ww -C kestrike-client -o pid,user,lstart,args` prints a line with `serve` or `start-fail`, whatever its unit and its directories, since no read tells a `serve` that is up from one that parked with no line written; where that read prints a line with `stop`, which runs the words it was given, as a client unit's stop is given; where that read prints a line whose words cannot be read, as one that shows the program's name in brackets; and where a read cannot be made. A read that does not return within `{bind_wait}` is a read that cannot be made. The read of the processes is made on every host. It can bar and it clears nothing: its heading alone shows nothing of a client that ran and ended. Of a `kestrike-client` line the evidence and an escalation carry the words up to and including `--` and none behind it: the words behind `--` are another program's command line, and such arguments can hold a credential. The copy that is saved or sent is the read's output through `sed 's/ -- .*/ --/'`, which cuts each line behind its first `--` that stands as a word of its own; the operator routes by the first word behind the program's name, on the read as it printed. Where the operator file names a client unit `{client_unit}`, the unit's journal of the present boot is read as root, by `journalctl -b --no-pager -u {client_unit}`: a line of a start of the unit, the service manager's line of a failed result, one of the two lines of a park that step 3's Deviation quotes or a line of the client's own, its line of an end among them, which begins `END`, leaves the stop unresolved, whatever the account states. That read can bar and it clears nothing: a journal that holds no line of the unit's start, result or park and no line of the client shows nothing of a client. Where the operator file names a client state directory `{client_state_dir}`, the directory is listed first, as root, by `LC_ALL=C ls -la {client_state_dir}`, which follows no link, and each of its two records, `ready` and `end`, is read only where the listing's line of its name begins with `-`, as a regular file's does: by `LC_ALL=C grep -x 'run=.*' {client_state_dir}/ready {client_state_dir}/end`, with the name of a record that is not read left out, by `LC_ALL=C grep -x 'held=.*' {client_state_dir}/end` and by `LC_ALL=C grep -x 'ok=.*' {client_state_dir}/end`. No read binds a record to a boot: a `ready` record with no `end` record of its `run`, and an `end` record that reads another value than `held=none`, leave the stop unresolved whichever boot wrote them. A record is absent only where its name is no entry of the directory: the listing prints the line of `.` and no line of that name. A name that the listing shows as anything but a regular file, as a symbolic link, to a file or to nothing, a FIFO, a socket, a device or a directory, is an entry whose read cannot be made, and it is not read. An `end` record that the listing shows as a regular file and whose read prints no line of `ok=`, the field that the record's reader requires as its last, is a read that cannot be made. Where both records are absent, they bar nothing and show nothing of a client. Every error of a read of a record that is not absent is a read that cannot be made, and so is a listing that prints no line of `.`. The reads of the records can bar and they clear nothing. Some of these cases are ordinary, and they escalate because this runbook reads no client's end and not because the host is shown faulty: a client that ran once on the boot and ended by its own exit with nothing held; a start refused for its words or its mappings; a unit that started more than once on the boot; a client of another directory; and a held record of an earlier boot. The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns. A hosted client opens no device of the namespace and is stopped by no part of this runbook. `{wc_manifest}`, which the operator file names for `{bind_host}`, is the write-combining manifest that the deployment approving the host's kernel and VFIO modules wrote for the kernel `{bind_host}` runs, named by an absolute path, as a file root owns and alone can write in a directory root owns and alone can write, each name of that path on a local file system of step 2's list. It holds the lines whose forms `kestrike-bind --help` prints: one `kernel=<release>`, the running kernel's release as `uname -r` prints it; one `config_sha256=<hex>`, the SHA-256 of `/boot/config-<release>`; one `patch=<text>`; and one `module=<name>:<file>:<sha256>:<srcversion>` for each approved module, `vfio_pci` among them. `{bind_checkout}`, which the operator file names as well, is the checkout on `{bind_host}` of the revision `kestrike-bind` was built from, named by an absolute path, a tree root owns and alone can write on a local file system, of a type the tool trusts for its own paths (`bind/local_fs.rs`) other than overlayfs, since step 2 runs its script as root. A bind that takes the ENI reads the instance metadata service from the shell it runs in, through a session of IMDSv2 (`Imds::connect`), so it needs three things of the instance: the service's endpoint enabled, an answer to the `PUT` that asks the service for a session token, and a hop limit of that answer that reaches the shell, which is 1 for a shell in the host's own network namespace and one more for each routed hop between the two, as a container's network adds. Step 1 reads the three ahead of the bind. A bind of kind `hdd` of an EBS volume, which this runbook otherwise excludes, is held to its own read of the volume. The owner of that kind takes the volume with no reservation command, on the driver's claim that one host alone reaches it, so no command of the owner keeps a second host off a volume that two can attach. For that bind the volume is an `st1` or `sc1` volume with Multi-Attach off: step 1's read prints `st1` or `sc1`, a tab and `False`, and where it prints anything else, or nothing, the procedure stops there with `{bind_host}` blocked. For an owner's attach behind the bind, the volume, which this runbook binds under kind `ebs`, is a Multi-Attach io2 volume. The bind does not judge the volume type, and step 1 reads the volume's type and its Multi-Attach setting ahead of the bind: where its read prints anything but `io2` and `True`, or nothing, the procedure stops there. The owner's attach refuses a controller that reports bit 0 of CTRATT (support for a 128-bit host identifier) clear with `ExtendedReportUnsupported`, since that kind's ownership rests on NVMe reservations and its attach requires the extended form of the Reservation Report, which a controller offers where that bit is set. So the attach refuses a gp3 volume and an io2 volume without Multi-Attach, which the requirement takes to report that bit clear. A host prepared for a fault-injection profile whose attachment is `single` (`scripts/fis-profiles.json`) has a volume with Multi-Attach disabled: that volume is no Multi-Attach io2 volume, and step 1 stops there. A host bound by this runbook holds a volume with Multi-Attach enabled, and the target of a `single` profile is a volume without it: select no `single` profile on such a host (`docs/agents/ci.md`, under Hardware and FIS). |
+| Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
+| Entry conditions | `{wc_manifest}` is a regular file that root owns and root alone can write, on a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs. The tool refuses a manifest on another type, as on an NFS mount, with `Manifest("file system")`, ahead of any driver write (step 3's Deviation). Where a soak follows the volume, `{bind_state_dir}` is a directory of mode 0700 that belongs to the user that runs the soak, under ancestors that only root or that user can write, outside `/run` and `/var/run`: a reboot empties those two, and the soak refuses a state directory under them. The bind admits a directory that root owns and alone can write, so one directory passes both where the soak runs as root. `{bind_state_dir}` stands on a file system that takes `O_TMPFILE`, with procfs mounted at `/proc`: the tool stages each record of the directory in a file with no name and links it at the record's staging name once it is synced, and where the file system refuses `O_TMPFILE` the bind refuses with a text that names it. Each acquisition of the directory's owner lock removes a whole or empty staging file of the directory's records, and the tool prints one line `kestrike-bind: owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3` for each other entry it finds at a staging name or under another spelling of one: another ASCII case of the name, periods behind it, or bytes outside ASCII in or behind its `.tmp` ending. Where the tool could not read the mount of an entry it kept, that entry's line ends at its cause, `its open failed: the mount of the file <name> or of its directory could not be read: <error>`, and names no step; step 3's Deviation sends that line to an escalation and moves nothing. An entry at a record's own staging name refuses each write of that record until an operator moves it aside as step 3's Deviation states. An entry under another spelling is kept and reported, and refuses no write in a directory that matches names byte for byte. A record that an earlier build published under the staging name of one of the directory's records (`mappings.tmp`, `authority.tmp`, `authority-refused-<digest>.tmp` or `authority-unconfirmed-<digest>.tmp`, each spelled exactly so, with `<digest>` as 64 lowercase hexadecimal digits) is removed as a staging file where it is a regular file of the tool's user with one name that is empty or whole, and that removal prints no line. Move such a file to an unused name that ends in `.legacy`, such as `mappings.tmp.legacy` for `mappings.tmp`, before an upgraded process first takes the directory's owner lock: a bind or a release over the directory, a `kestrike-client` start whose `--mappings` names the directory's mappings file or whose `--state` is the directory, a `kestrike-client check` whose `--state` is the directory, a `kestrike-soak` run whose mappings file stands in the directory, a case of the hardware lane or a `kestrike-measure` command whose state directory is the directory, and the `init` or the `reset` of a lab build of `kestrike-owner` whose configuration names the directory as its `state` each take it, and each sweeps the directory first. The second form of that word, `kestrike-client check requests`, and a request word of `kestrike-client` (`fill`, `put`, `get`, `miss`, `concurrent-gets`, `loaded-stop` or `status`) take no lock of the directory and sweep nothing: each asks the served start of its `--state` over that directory's socket `requests`, and that exchange ends inside its own bound. The line each then writes is not bounded: it can wait on a full output pipe, with no lock held. So neither is a client, neither bars a bind, and neither is one of the processes that take the lock. Make that move with each of those processes stopped and each unit of `{lock_units}`, the units of `{bind_host}` that start one, masked, so that neither a boot nor another unit's dependency starts one, under the guard and by the sequence of step 3's item on a kept staging entry: a mask is set only where every unit's recorded `ActiveState` reads `inactive`, or `failed` beside `MainPID=0`, and where a unit reads any other state no mask is set, nothing moves and that item's escalation holds; `systemctl mask <unit>`, with no `--runtime`, sets a mask that outlasts a boot, `systemctl is-enabled <unit>` prints `masked`, and behind the read-back of each unit and ahead of the first listing `sync -f -- /etc/systemd/system` exits 0, so that the masks stand across a power cut. The order is fixed: the upgraded binaries are installed only behind the masks' sync, which exits 0, and behind the move, whose sync of the directory has returned 0, and the masks stay until that return. An upgraded binary that is installed ahead of the masks' sync can start at a boot behind a power cut that took a mask away, and its first acquire removes the record with the move never made. `{bind_state_dir}` is an absolute path: with `dir='{bind_state_dir}'` as one shell-quoted word, `case "$dir" in /*) printf 'absolute\n' ;; *) printf 'relative\n' ;; esac` prints `absolute`, the read that item makes ahead of its first listing. Run that item's listing, `find "$dir/."` with `wait $!` behind it, once for each of `pattern='mappings.tmp'`, `pattern='authority.tmp'`, `pattern='authority-refused-*.tmp'` and `pattern='authority-unconfirmed-*.tmp'`, and, where each listing's status reads `0`, take each entry a listing names, typing no name, with `name=${found[n]##*/}` for the entry at place `n` of the listing, counted from 0, and `kept="$dir/$name.legacy"`: `LC_ALL=C stat -c '%F %u %h %s %d %i' -- "$dir/$name"` and `sha256sum < "$dir/$name"` print the file's line and its digest; `LC_ALL=C stat -- "$kept"` prints an error that ends `No such file or directory`, and where it prints an entry's status that item names the next name to take; `mv -nT -- "$dir/$name" "$kept"` makes the move; `LC_ALL=C stat -- "$dir/$name"` then prints that error, and the first two reads, made on `"$kept"`, print the line and the digest they printed ahead of the move; and `sync -- "$dir"` exits 0. The move stands across a power cut only behind that sync of the directory: until it has returned 0, a power cut can put the record back under its staging name, where the first upgraded acquire removes it. No mask is lifted ahead of that return: the item states the guard's reads, their evidence and the hand-back of the units. Where the read of the path prints `relative`, where a listing's status reads anything else than `0`, where a read prints anything else than stated, where the `mv` or a `sync` prints an error or exits with another status than 0, where one of them does not return within `{bind_wait}`, or where the sequence was interrupted ahead of the directory sync's return, stop: move nothing further, start none of those processes, keep those units masked, and escalate to `{escalation_owner}` with the reads and the outputs. `{bind_state_dir}` stands on XFS or on ext4 with its journal, on a mount that replays the journal and, on ext4, keeps its write barriers on. `findmnt --nofsroot -no SOURCE,FSTYPE,OPTIONS,MAJ:MIN --target {bind_state_dir}` prints one line that holds the file system's device, its type, its mount options and the mount's device number: the type reads `xfs` or `ext4`, and the options hold none of `norecovery`, `noload`, `nobarrier` and `barrier=0`. For ext4 that line shows no option that the superblock's defaults set, so three more reads follow. `dumpe2fs -h <device>`, with the device that line names, prints a line `Filesystem features:` that holds `has_journal`. `lsblk -dno KNAME,MAJ:MIN <device>`, with the same device, prints one line: the device's name in the kernel, as `nvme1n1p1` or `dm-0`, and the device number that the first read printed for the mount. `cat /proc/fs/ext4/<kernel name>/options`, with that name, prints the options the mount has in force, one a line, those of the defaults among them: it holds the line `barrier` and none of the lines `nobarrier`, `barrier=0`, `norecovery` and `noload`. The record writer's crash claim covers those two file systems alone, as the entry of 2026-12-17 on the record staging scheme in `docs/DECISIONS.md` states, and rests on the journal: a mount with `norecovery` or `noload` replays no journal and is outside the claim. A mount with `nobarrier` or `barrier=0` commits its journal with no flush of the device's write cache: where that cache is volatile, a power cut can lose or reorder the writes the claim rests on, and a journal that is present and replayed does not prevent that, so this runbook takes every such mount as outside the claim, whatever its device. The tool also admits a state directory on another local file system and under those mount options, whose records carry no claim across a power cut. Where the state directory stands on another file system, where the options of either read hold `norecovery`, `noload`, `nobarrier` or `barrier=0`, where an ext4 file system's features hold no `has_journal`, where its options file holds no line `barrier`, or where one of these reads fails, prints an error or prints another form than stated, as where `lsblk` prints another device number than the mount's or `/proc/fs/ext4` holds no entry of that name, the procedure stops here: a read with no answer shows nothing about the mount. Make a bind or a release only where no hosted client ran on the present boot of `{bind_host}`. This rule stands ahead of the first bind and ahead of every release of step 3's Rollback, the first release among them and not a retry alone. Apply it ahead of every stop of a service that opens the volume's namespace: where it bars, stop none of them. From the reads of this rule until step 3 returns, no hosted client is started on `{bind_host}`: a unit's start, a timer, a run in the foreground and a service that hosts the client through the library are each excluded. Where that cannot be kept, stop no service, run no bind and escalate to `{escalation_owner}`. A stop of a hosted client is resolved only where no client start ran on the present boot. A hosted client that ran on this boot leaves its stop unresolved, whatever its end reads, an invocation that ended by its own exit with nothing held among them: this runbook reads no client's end, and no line of a journal, no record and no state of a unit clears one. A client that runs, an invocation that the journal of this boot shows failed, with whatever result, or ended by a signal, and an invocation whose end cannot be read are unresolved, whatever a later start left in the records. A death by any signal, a failed result of any kind, a run in the foreground and an invocation whose journal or record cannot be read each stop the bind and the release. Account for client use of `{bind_host}` since this boot began, including former units and foreground starts. Use the no-client exception only on evidence that no hosted client ran on this boot. The current operator file and an empty process list alone are not that evidence. Where the history, the boot of a record, or a relevant stop cannot be established, make no bind or release, start nothing on `{bind_host}`, leave any holder running and escalate to `{escalation_owner}`. An unresolved stop is escalated the same way, for the host's containment and with the reads: stop nothing. No silence clears a client: a read that prints nothing, a journal with no line of a park and a list of processes with its heading alone each show nothing, and a lack of evidence blocks. A hosted client is every process that starts the hosted runtime: a `kestrike-client` process with `serve` or `start-fail`, read as the first word behind the program's name, and a service that hosts the client through the library under its own program name. A `kestrike-client` process with `check` is no client and bars nothing: it brings no dataplane up and gives its lock back ahead of its line. The evidence that no hosted client ran on this boot is the operator's own account of the boot, recorded in `{evidence_store}` with what it rests on: no unit of a hosted client was started on the host since the boot began, no service that hosts the client through the library ran on it, and nobody ran `kestrike-client` with `serve` or `start-fail` on it. No read shows a run that nobody recorded. Where a hosted client ran on this boot, as a unit such as `{client_unit}`, in the foreground or inside a service that hosts it through the library, no read of this runbook is made to clear it: the stop is unresolved. The unit timeout can end a parked client without further action. Check what happened to this invocation and process; neither the timeout settings nor process exit establish containment. File time alone does not establish a record's boot. The stop is unresolved as well, whatever the account states, where `ps -ww -C kestrike-client -o pid,user,lstart,args` prints a line with `serve` or `start-fail`, whatever its unit and its directories, since no read tells a `serve` that is up from one that parked with no line written; where that read prints a line with `stop`, which runs the words it was given, as a client unit's stop is given; where that read prints a line whose words cannot be read, as one that shows the program's name in brackets; and where a read cannot be made. A read that does not return within `{bind_wait}` is a read that cannot be made. The read of the processes is made on every host. It can bar and it clears nothing: its heading alone shows nothing of a client that ran and ended. Of a `kestrike-client` line the evidence and an escalation carry the words up to and including `--` and none behind it: the words behind `--` are another program's command line, and such arguments can hold a credential. The copy that is saved or sent is the read's output through `sed 's/ -- .*/ --/'`, which cuts each line behind its first `--` that stands as a word of its own; the operator routes by the first word behind the program's name, on the read as it printed. Where the operator file names a client unit `{client_unit}`, the unit's journal of the present boot is read as root, by `journalctl -b --no-pager -u {client_unit}`: a line of a start of the unit, the service manager's line of a failed result, one of the two lines of a park that step 3's Deviation quotes or a line of the client's own, its line of an end among them, which begins `END`, leaves the stop unresolved, whatever the account states. That read can bar and it clears nothing: a journal that holds no line of the unit's start, result or park and no line of the client shows nothing of a client. Where the operator file names a client state directory `{client_state_dir}`, the directory is listed first, as root, by `LC_ALL=C ls -la {client_state_dir}`, which follows no link, and each of its two records, `ready` and `end`, is read only where the listing's line of its name begins with `-`, as a regular file's does: by `LC_ALL=C grep -x 'run=.*' {client_state_dir}/ready {client_state_dir}/end`, with the name of a record that is not read left out, by `LC_ALL=C grep -x 'held=.*' {client_state_dir}/end` and by `LC_ALL=C grep -x 'ok=.*' {client_state_dir}/end`. No read binds a record to a boot: a `ready` record with no `end` record of its `run`, and an `end` record that reads another value than `held=none`, leave the stop unresolved whichever boot wrote them. A record is absent only where its name is no entry of the directory: the listing prints the line of `.` and no line of that name. A name that the listing shows as anything but a regular file, as a symbolic link, to a file or to nothing, a FIFO, a socket, a device or a directory, is an entry whose read cannot be made, and it is not read. An `end` record that the listing shows as a regular file and whose read prints no line of `ok=`, the field that the record's reader requires as its last, is a read that cannot be made. Where both records are absent, they bar nothing and show nothing of a client. Every error of a read of a record that is not absent is a read that cannot be made, and so is a listing that prints no line of `.`. The reads of the records can bar and they clear nothing. Some of these cases are ordinary, and they escalate because this runbook reads no client's end and not because the host is shown faulty: a client that ran once on the boot and ended by its own exit with nothing held; a start refused for its words or its mappings; a unit that started more than once on the boot; a client of another directory; and a held record of an earlier boot. The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns. A hosted client opens no device of the namespace and is stopped by no part of this runbook. `{wc_manifest}`, which the operator file names for `{bind_host}`, is the write-combining manifest that the deployment approving the host's kernel and VFIO modules wrote for the kernel `{bind_host}` runs, named by an absolute path, as a file root owns and alone can write in a directory root owns and alone can write, each name of that path on a local file system of step 2's list. It holds the lines whose forms `kestrike-bind --help` prints: one `kernel=<release>`, the running kernel's release as `uname -r` prints it; one `config_sha256=<hex>`, the SHA-256 of `/boot/config-<release>`; one `patch=<text>`; and one `module=<name>:<file>:<sha256>:<srcversion>` for each approved module, `vfio_pci` among them. `{bind_checkout}`, which the operator file names as well, is a checkout on `{bind_host}` that holds the commit `kestrike-bind` was built from, with `scripts/bind-holders.sh` as that commit holds it, named by an absolute path, a tree root owns and alone can write on a local file system, of a type the tool trusts for its own paths (`bind/local_fs.rs`) other than overlayfs, since step 2 runs its script as root. A bind that takes the ENI reads the instance metadata service from the shell it runs in, through a session of IMDSv2 (`Imds::connect`), so it needs three things of the instance: the service's endpoint enabled, an answer to the `PUT` that asks the service for a session token, and a hop limit of that answer that reaches the shell, which is 1 for a shell in the host's own network namespace and one more for each routed hop between the two, as a container's network adds. Step 1 reads the three ahead of the bind. A bind of kind `hdd` of an EBS volume, which this runbook otherwise excludes, is held to its own read of the volume. The owner of that kind takes the volume with no reservation command, on the driver's claim that one host alone reaches it, so no command of the owner keeps a second host off a volume that two can attach. For that bind the volume is an `st1` or `sc1` volume with Multi-Attach off: step 1's read prints `st1` or `sc1`, a tab and `False`, and where it prints anything else, or nothing, the procedure stops there with `{bind_host}` blocked. For an owner's attach behind the bind, the volume, which this runbook binds under kind `ebs`, is a Multi-Attach io2 volume. The bind does not judge the volume type, and step 1 reads the volume's type and its Multi-Attach setting ahead of the bind: where its read prints anything but `io2` and `True`, or nothing, the procedure stops there. The owner's attach refuses a controller that reports bit 0 of CTRATT (support for a 128-bit host identifier) clear with `ExtendedReportUnsupported`, since that kind's ownership rests on NVMe reservations and its attach requires the extended form of the Reservation Report, which a controller offers where that bit is set. So the attach refuses a gp3 volume and an io2 volume without Multi-Attach, which the requirement takes to report that bit clear. A host prepared for a fault-injection profile whose attachment is `single` (`scripts/fis-profiles.json`) has a volume with Multi-Attach disabled: that volume is no Multi-Attach io2 volume, and step 1 stops there. A host bound by this runbook holds a volume with Multi-Attach enabled, and the target of a `single` profile is a volume without it: select no `single` profile on such a host (`docs/agents/ci.md`, under Hardware and FIS). |
 | Global abort | Step 2 prints a line behind its two headings. Step 2's script exits with another status than 0. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. A stop of a hosted client reads unresolved on the present boot of `{bind_host}`, by the Entry conditions' rule, or the client use of the host since the boot began cannot be established, at any step. |
-| Required access | Root on `{bind_host}` with every capability, in the host's PID namespace and user namespace, and with the host's own `/proc` and `/sys`: the mount table of the shell names `/proc` once and as procfs with no `hidepid`, names `/sys` once and as sysfs, and names no mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys` (steps 1, 2 and 3). The script of step 2 tests `CAP_SYS_PTRACE` and one of `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`, and any other capability the kernel asks for shows as an error line of a scan; `{wc_manifest}` (steps 1 and 3), the checkout `{bind_checkout}` (step 2), `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3); `{ec2_read_role}`, through the profile `{ec2_read_profile}`, for step 1's read of the volume's type and its Multi-Attach setting, which runs where the operator holds that profile. |
+| Required access | Root on `{bind_host}` with every capability, in the host's PID namespace and user namespace, and with the host's own `/proc` and `/sys`: the mount table of the shell names `/proc` once and as procfs with no `hidepid`, names `/sys` once and as sysfs, and names no mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys` (steps 1, 2 and 3). The script of step 2 tests `CAP_SYS_PTRACE` and one of `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`, and any other capability the kernel asks for shows as an error line of a scan; `{wc_manifest}` (steps 1 and 3), the checkout `{bind_checkout}` (step 2), `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3); `{ec2_read_role}`, for step 1's read of the volume's type and its Multi-Attach setting: through the profile `{ec2_read_profile}` for the read's first form, which runs where the operator holds that profile, and without that profile for its second form, which runs where the operator holds the role and not that profile. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | IRREVERSIBLE (step 3, where a process holds the namespace open and the tool's check and its count both miss it: what that process loses does not return; and where a process that holds the namespace open stores to it through a mapping while the tool's count sets the block size: the kernel can drop that store with no error, whatever the tool then answers); step 3 is otherwise REVERSIBLE by a release, which is made only while the Entry conditions' rule still admits one: a hosted client that runs on `{bind_host}` behind the bind bars every release on that boot, and a release of a record of an earlier boot restores no device: it clears the record only where each device the record names stands on its kernel driver; steps 1 and 2 READ-ONLY |
 | Execution ownership | `{oncall}` executes, and makes step 2's read right before step 3. |
@@ -156,6 +156,9 @@ before v6.15. No stable branch was read for a backport of that lock. No run has 
 `kestrike-soak` runs the owner's attach of a volume this runbook bound, and its lines name what it refused and
 what to do. What follows states the soak's inputs and lines as its code holds them.
 
+- Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, and `--version`
+  or `-V` at any place among the words prints the build's revision and one line for each format the soak reads or
+  writes. Any other word exits 2 on a line that names it, ahead of either mode.
 - Its two paths: `KESTRIKE_MAPPINGS`, the `mappings` file of the state directory of this bind, named by that
   last component with no slash behind it, and `KESTRIKE_SOAK_RECEIPT`, a file outside the soak store under a
   name no record of the state directory takes.
@@ -180,16 +183,64 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   a standard error that takes no byte loses that line. The same keys are its receipt's first line, of section
   `inputs`, written with the soak's first record. A run refused before its first receipt write leaves an
   earlier receipt as it stood. That write empties a regular file ahead of its first line, so a write that then
-  fails leaves the file empty or cut short: give each run a receipt path of its own where an earlier receipt
+  fails leaves the file empty or cut short: give each run a receipt path of its own that names another file,
+  since a symbolic link or a hard link to an earlier receipt names the same file, where an earlier receipt
   is evidence to keep. Each receipt line has 30 seconds from the start of its own write. The emptying, the
   `inputs` line and the first record share one such bound, which does not cover the open. A line that fails or
-  outlasts its bound is a failed receipt write, exit 1, and the run's second line names the receipt: it lacks
+  outlasts its bound is a failed receipt write, exit 1, and the run's last line names the receipt: it lacks
   lines of the run, and where the run could not empty the file it still holds an earlier run's. The soak polls
   the volume while a cut's line is being
   written, so a slow receipt takes no time from a read's or a fill's patience. A write that outlasts its bound
   keeps the state directory's owner lock until the write ends, and a next run is refused until then.
   A receipt that is a regular file is locked for its run, so a run on another state directory that names the
   same file exits 2 with `another run holds this receipt`.
+- The receipt's lines, in their order: the `inputs` line; the run line, the first line of section `soak`,
+  written behind the volume's attach, which names the seed, the seconds, the workload's six constants, the
+  device's kind, volume, serial, PCI address and reach, the mappings record's instance and boot and the
+  session the run took from the soak store, and holds no time of day; one cut line for each window; the
+  lifecycle line; and last, behind the teardown, the `concluded` line, which reads `passed`, `failed` with the
+  failure, or `error` with the error. A run refused ahead of its run line writes nothing to its receipt, and a
+  parked run writes no `concluded` line. Read a receipt by its last line and the exit status together: a run
+  line with no `concluded` line is a park, a kill, a power cut or a receipt line that failed, and no pass;
+  `passed` goes with exit 0, `failed` with exit 1 and `error` with exit 2. A last line whose write outlasts
+  its bound can still land whole, so a receipt can end `passed` beside exit 1 with `Receipt`: that is no pass. A receipt that refuses the
+  `concluded` line turns a run with no failure into exit 1. At its open the run asks for room for one block of
+  4,096 bytes: it reserves the block behind a standing regular receipt's end, with no byte written and the
+  length kept,
+  and reads the file size limit; where the file system has no room for it, the run exits 2 with
+  `has no room for a first line`, ahead of the soak store's attempt, and an earlier receipt keeps its bytes.
+  A file system with no call that reserves a block opens a standing receipt with its room unread, and so
+  does a pipe, a terminal or another character device that stands as the receipt.
+  The receipt grows by one cut line a window with no cap and no rotation: a test build over the simulated
+  device wrote about 22 kB a second (79 MB an hour), and no run on a device has measured the rate there.
+- A failed run prints three lines on standard error: the failure, `kestrike-soak: cause:` with the sentence
+  that states why the run failed, and `kestrike-soak: remedy:` with the one act the failure asks for. The act
+  is one of three. The run proves nothing and runs again (`Inconclusive`, `Interrupted`, `NeverServing`),
+  once this process has exited and with a receipt path of its own, since a run at the same receipt path
+  replaces this receipt at its first write. A
+  named step comes first: a format mismatch, a blank device under a committed label, a stale session, whose
+  act is to restore the `soak-store` of the state directory that last attached the volume or to bind a
+  replacement, and a failed receipt line with no withdrawal beside it, whose act is to give the receipt's file
+  system room or make it writable. A failed receipt line beside a withdrawal keeps the volume, as every other
+  failure does. For every other failure the receipt and the volume stay as they stand until someone has read them:
+  start no run, release, bind or zeroing on the volume, and escalate to `{escalation_owner}` with the three
+  lines and the receipt. An operation refused behind a withdrawal on a volume that served reads `Withdrawn`
+  with the withdrawal's cause.
+- What a pass covers: ahead of its last cut the close reads back, once, each record the soak holds, and
+  judges each read as every read of the run. Exit 0 with `concluded: passed` therefore states that the run
+  recorded no failure, that every record the soak held at its close read back whole, and that the teardown
+  ended. It shows nothing of a record that was evicted, expired or invalidated earlier, of a power cut, or of
+  an earlier run on the volume. A run that served and recorded no other failure, and whose authority withdrew
+  by the end of the volume's close, fails `Withdrawn`, whether the withdrawal came ahead of the read-back, inside
+  it, in the cut or the drain behind it, or in the volume's close; beside a failed receipt line the withdrawal
+  joins that failure, and the run's act then keeps the volume. A run whose record window closed ahead of the
+  read-back's end fails
+  `Unrenewed`. The read-back and the drain share one patience from the read-back's first submit attempt: a
+  read-back read still live at its end fails the run `Stalled`, whether or not another record is still unread,
+  and where no read-back read is live there and a record is still unread, the run fails `Inconclusive`.
+  A read whose completion stands at the one poll behind the patience counts as whole, since its bytes are
+  checked: the patience ends the wait for a read that does not come, and the read-back submits no read behind
+  it.
 - The state directory stands on XFS or on ext4 with its journal, as the entry conditions state. Both of its
   checks refuse a tmpfs or a ramfs state directory by the file system type `fstatfs` reports, the path's
   check ahead of the owner lock and the held directory's ahead of the mappings read and the soak store's
@@ -206,14 +257,18 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 8 MiB, with room beside
   it for the memory DPDK itself locks for the device. DPDK's own allocations draw from the same hugepage pool;
   no run on a device has measured either. An `arena:` line whose `Map` failed for lack of memory, or whose
-  `Populate` failed with a bad address, names the pages asked for, their size, the nodes and the error, with
-  the act: reserve that many free pages of that size on those nodes beyond the environment's draw (behind the
-  second, or raise the hugetlb limit of the process's control group), and run again. Every other `arena:` line
-  states its failure with no act: escalate with it. A `registration:` line with `Capacity` names each cause
-  that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below the extent
-  (raise it to the extent and run again); where both held, run again only once a list is free as well.
-- An `attach shape:` line words an effective queue of the driver's that takes fewer than the shape's 16 commands, and a largest transfer
-  below the shape's 262,144-byte buffer; where both hold, the queue's line stands. No input changes the
+  `Populate` failed with a bad address, names the pages asked for, their size, the nodes and the error, and,
+  unless it ends with `arena rollback retained` and a mapping, the act: reserve that many free pages of that
+  size on those nodes beyond the environment's draw (behind the second, or raise the hugetlb limit of the
+  process's control group), and run again. Every other `arena:` line states its failure with no act: escalate
+  with it, and with a line that ends with a retained mapping as well. A `registration:` line with `Capacity`
+  names each cause that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below
+  the extent (raise it to the extent and run again); where both held, run again only once a list is free as
+  well.
+- An `attach shape:` line words a largest transfer of the driver's whose buffer is below the record chunk, and an
+  effective queue that takes fewer commands than the selected shape's table, which holds 16 at a largest
+  transfer of 262,144 bytes or more and 24 at a smaller one whose buffer holds the record chunk; where both hold, the
+  transfer's line stands. No input changes the
   shape, and each run spends a soak store attempt: stop soaking this volume, keep the line and escalate to
   `{escalation_owner}`.
 - The `attach:` line keeps its code, and a second line names the state file at fault: `host.key` (the key
@@ -237,22 +292,51 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   the last copy. Make and restore a copy with no run, bind or owner at work on the state directory, whole,
   into an absent `soak-store`. A run refused behind its store's open has spent an attempt, so its copy is the
   last one too. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
-  bind a replacement volume into a new state directory, or escalate.
+  bind a replacement volume into a new state directory, or escalate. A line
+  `kestrike-soak: soak watermark <path>: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the log stands as it was written`
+  names a watermark log whose header another build wrote. The line rests on the file's first 64 bytes
+  alone, so it shows no damage in the rest of the file and rules none out. Restore
+  nothing over the log and bind no replacement volume for it: run the binary that wrote the log, which reads
+  it or names its damage.
+- A soak run's line that begins `soak store:` or `soak watermark:` and holds
+  `the file <name> stands on another mount than its directory`,
+  `the kernel reports no mount ID for the file <name> or for its directory` or
+  `the mount of the file <name> or of its directory could not be read` is a placement refusal. The soak opens
+  a record and the watermark only on the mount of the store directory it holds: the first text names a file
+  that a mount covers at that name, as a bind mount of another file there does, and the third also names the
+  state directory or the store directory where its path led to another directory than the one the run holds.
+  On a placement refusal keep each file at that
+  name and beneath a mount on it as it stands, restore nothing and start no further run, and escalate to
+  `{escalation_owner}` with the line, the kernel release (`uname -r`) and what `findmnt` prints for that name.
 - One host and one state directory serve a volume, as the crate's registrant table models it; no run on a
-  controller has shown it. A second start's Register can end the first soak. A run that passed its gate
-  leaves its registration holding a type-2 reservation, at exit 0 as at exit 1, and a run whose Acquire the
+  controller has shown it. A second start's Register can end the first soak. The soak does not release its
+  reservation: a run that passed its gate
+  leaves its registration holding a type-2 reservation, at exit 0 as at exit 1, where no other host took it, and
+  a run that ended `Withdrawn` can have seen another holder. A run whose Acquire the
   controller refused leaves its registration alone. An Acquire still pending at `T_PA` ends in the same
   `CommandFailed(Acquire)` with its outcome unknown, and the controller can still grant it: that line is no
   ground for a release or a new bind. A cleanup at a clean end repairs no registration that earlier runs or
   crashes left. The unregistration the soak's teardown names is the DMA arena's.
 - The stop: SIGTERM asks a run to stop in order once the run has printed `owner serving until`; ahead of that
-  line it can end the process where it stands. The receipt's lifecycle line is written ahead of the controller's
+  line it can end the process where it stands. That order holds until the write of the receipt's `concluded`
+  line has returned; the run's last lines on standard error follow it under the signal's inherited action.
+  The receipt's lifecycle line is written ahead of the controller's
   stop, the unregistration and the detach. Where these succeed, a drained stop exits 1 with `Interrupted`, its
   receipt's soak line reading `lifecycle: drained`; where one fails, the run exits 2 behind the same receipt
-  line, and it takes the rule of an abrupt end. Where the soak writes its `concluded` line behind the teardown,
-  the receipt's last line reads `concluded: failed`; a build that writes none ends its receipt at the lifecycle
-  line. SIGINT and SIGHUP end a run where it stands. A parked soak, whose stop the device did not prove, holds
-  its mappings and commands and ignores SIGTERM; a kill, a closed session or a unit's stop timeout ends its
+  line, and it takes the rule of an abrupt end. Where the teardown succeeds, the receipt's last line, where the
+  receipt takes it, reads
+  `concluded: failed` and the run exits 1; where the stop, the unregistration or the detach is refused, the last
+  line, where the receipt takes it, reads `concluded: error` and the run exits 2; a stop between the two
+  attaches of a start writes no line, since it comes ahead of the run line; a build that writes no
+  `concluded` line ends its receipt at the lifecycle
+  line. SIGINT and SIGHUP end a run where it stands. The run's `soak:` notices and its line
+  `owner serving until` have one second each on standard error; a notice whose bound passes can be lost, and
+  the receipt's lifecycle and `concluded` lines then name the close. A parked soak, whose stop the device did not prove, holds
+  its mappings and commands and ignores SIGTERM; ahead of the park's notice it prints the failure it recorded
+  with its cause, or that it recorded none, and then the park's own act: send the process no signal, start no
+  run, release, bind or zeroing on the host, and escalate with the lines. That print stands at the volume's two
+  parks, where its stop stayed unproven or the quiesced volume kept its driver; every other park prints its
+  notice alone. A kill, a closed session or a unit's stop timeout ends its
   custody, so no timeout fences a park. A next run's pass behind a stop is shown on the simulated device alone.
   An abrupt end takes step 3's rule for a killed owner: no release, no new bind, and an escalation to
   `{escalation_owner}`.
@@ -286,7 +370,17 @@ statements, and what does not:
   form step 1 gives, with aws-cli 2.38.0. 1 run against a Multi-Attach io2 volume printed one line, `io2`, a
   tab and `True`; 1 run against a gp3 volume printed one line, `gp3`, a tab and `False`. Each printed nothing
   on standard error and exited 0. The read ran 0 times against an io2 volume without Multi-Attach, 0 times
-  against a volume the provider does not hold or under a profile it denies, and 0 times ahead of a bind.
+  against a volume the provider does not hold or under a profile it denies, and 0 times ahead of a bind. The
+  second form of that read, the one `DescribeVolumes` request to the provider's query interface, ran 2 times, on
+  2026-12-20, inside one minute, outside a run of this runbook and against one Multi-Attach io2 volume. Each
+  ended with status 200, one volume in the reply and that the asked one, `volumeType` `io2`,
+  `multiAttachEnabled` `true` and no error element. The two prints are held by their SHA-256,
+  `2c2c097225e3bc61336ebbeb74eab77ff9a096e7a37fdc21077b2860a689170b` and
+  `aa74ed7f4f4f6b5ef60bc70a4ce6ae7e815eb6ab332d0ad3b5b2187abde895e7`. 0 runs recorded here show the program
+  that sent a request of the second form or the request's transport: that such a request goes over HTTPS with
+  the server's certificate and host name verified rests on step 1's words. The second form ran 0 times against
+  a gp3 volume, 0 times against an io2 volume without Multi-Attach, 0 times against a volume the provider does
+  not hold or under a role it denies, and 0 times ahead of a bind.
 - The Multi-Attach io2 capture: the device acceptance mode ran once against a Multi-Attach io2 volume, on
   2026-12-18, under a build at `daf8fe0c7a`, and read:
   `model="Amazon Elastic Block Store" pci=1d0f:8061 sector_size=512 capacity=17179869184`,
@@ -467,6 +561,24 @@ statements, and what does not:
   read the file; and for a link at the manifest's own name, an absent manifest and a relative path it printed the
   `manifest:` line of each and no `type:` line. They ran 0 times as root and 0 times on a FUSE or network file
   system.
+- Step 2's revision read and its blob read of the recorded revision, as revision 39 writes them: they ran once on
+  one aarch64 host (Linux 6.12, git 2.50.1) as an unprivileged user, with a clone of the repository as
+  `{bind_checkout}` and a `kestrike-bind` built there by the build command of the tool's help. The tool printed
+  `kestrike-bind` and the clone's commit and exited 0, and the blob read with that commit printed two equal lines.
+  With a revision the clone lacks, the blob read printed `fatal: Needed a single revision` and the file's one
+  line. The tool's cases hold its answer, that of a build given no value among them: `unrecorded` in the commit's
+  place and exit 1. A case of the readiness words takes the blob read from step 2's Action and runs it as an
+  unprivileged user over a repository of its own with inert scripts: it prints two equal lines for the script of
+  the revision it is given, and two that differ for the script of another commit and for the script of a commit
+  that a replacement ref puts in the given one's place; an error line and the file's one line for a revision the
+  repository lacks; and, in a partial clone that lacks the commit's trees, an error line and the file's one line
+  with no object fetched. The reads ran 0 times as
+  root, 0 times on a host with a bound volume and 0 times ahead of a bind.
+- Step 3's read of the inspector's revision, `kestrike-inspect --version`: it ran once on one aarch64 host
+  (Linux 6.12) as an unprivileged user, on a `kestrike-inspect` and a `kestrike-bind` of one build by the build
+  command of the tool's help, its build line naming both. Each printed its name and the checkout's commit in its
+  first line and exited 0. The inspector's cases hold its answer, that of a build given no value among them:
+  `unrecorded` in the commit's place and exit 1. The read ran 0 times as root and 0 times behind a bind.
 - The Timeout's read, `kestrike-inspect bind-record`, which holds the reads that revision 17 wrote into step 3's
   Timeout: its code stands under `bind/` with its cases, which run it over a planted root and a record that the
   tool's own writer wrote. In those cases a record of the root's boot and instance that names the volume and the
@@ -562,9 +674,10 @@ statements, and what does not:
   conditions' rule on a host that runs a client. That a start takes the lock of its mappings'
   directory ahead of its read of the mappings, that a
   start refuses mappings that record a storage controller, that a park follows at most one attempt
-  at its line, that the second line follows an attempt at the `end` record, that a release which
-  held at the port's close or a later stage ends its process with status 1 and that neither line
-  shows a device that failed to prove its stop are a reading of the program's code. 0 parks were
+  at its line, that the second line follows an attempt at the `end` record where the starter did not unwind, that a
+  `kestrike-client` start which returns with its release held ends its process with status 1, that
+  the first line does not show a device that failed to prove its stop and that the second does not
+  show a broken host are a reading of the program's code. 0 parks were
   read on a host. The forms of the reads ran on aarch64 hosts (Linux 6.12, systemd 252), as an
   unprivileged user, on no client. `ps -C` with
   `-o pid,user,lstart,args` ran 9 times, 5 of them with `-ww`: beside a process of a named program
@@ -711,6 +824,18 @@ statements, and what does not:
   of `kestrike-bind`. No run recorded here shows the processes that the Entry conditions name taking
   the directory's owner lock, or the lines and exit statuses that step 3's item gives for `kestrike-soak` and
   `kestrike-client`, on a host.
+- The classes of a configured ENI (step 3's Deviation): the repository records 0 runs in which an ENI that a
+  network service configures stayed free of the three classes. Such a run is a validation that
+  `{escalation_owner}` orders on a host that serves no binding, and no act of step 3 on the host that refused:
+  on an Amazon Linux 2023 host with `amazon-ec2-net-utils` and `systemd-networkd`, from the three classes
+  removed on that host alone and read whole and empty, a bind, a release, a DHCP lease renewal and
+  `networkctl reconfigure`, with `ip route show table all` and `ip rule show` of both families read behind each.
+  How the classes are kept away at the start, and what shows the network service's work finished behind each
+  act, are not chosen: no run starts before `{escalation_owner}` names both. While the interface is on
+  `vfio-pci` it has no network device, and a listing that fails there shows nothing. A pass, in which the bind
+  and the release succeed and every class reads whole and empty at each read, bears on a refusal that a class
+  explains, for that image, package, service and configuration alone, and takes effect through a revision of
+  step 3. A returned entry, an unread class or a failed act leaves the escalation open.
 
 ### Step 1: Read the volume's type and name the controller and the namespace
 
@@ -763,7 +888,13 @@ statements, and what does not:
   instance's interfaces, which the tool reads first. The shell's own `printf` hands the token's header to the second
   `curl` on its standard input, so the token stands in no process's arguments; both requests go to the service with
   no proxy and no configuration file of `curl`, and the command prints the second request's status and no token. A
-  shell that traces its commands prints the token on its standard error: run the read with tracing off.
+  shell that traces its commands prints the token on its standard error: run the read with tracing off. Where the
+  operator holds `{ec2_read_role}` and not that profile, the read of the volume's type and its Multi-Attach setting
+  has a second form, made in the first form's place: one `DescribeVolumes` request over HTTPS to the provider's
+  query interface in `{region}`, with the server's certificate and host name verified, for the one volume
+  `{volume_id}`, under `{ec2_read_role}`. The reply is read as that interface sent it: its HTTP status and its XML
+  document. For a bind of kind `hdd` of an EBS volume the read has no second form: where the operator holds no
+  profile `{ec2_read_profile}`, the read is not made, as the Deviation states.
 - **Expected invariant:** the read prints one line: `io2`, a tab and `True`. The block prints one controller name,
   one namespace name, one PCI address and a driver link that ends in `/nvme`, then one line for the namespace, one
   for each of its partitions and one for each of the two character devices, each with its kind and its device
@@ -789,6 +920,15 @@ statements, and what does not:
   - for each of `vfio`, `vfio_pci_core` and `vfio_pci` with no `module=` line, the line
     `/sys/module/<name>/initstate: No such file or directory`: the module is not loaded, and its `srcversion`
     line judges nothing.
+
+  For the second form, the reply meets five expectations: its HTTP status is 200; its `volumeSet` holds exactly one
+  item, and that item's `volumeId` is `{volume_id}`; that item's `volumeType` reads `io2`; its `multiAttachEnabled`
+  reads `true`; and the reply holds no error element. A reply of the second form that meets every expectation
+  stands for the first form's one line, here and wherever this runbook names what step 1's read printed. Every
+  other outcome of the second form, a reply that misses an expectation, an error and no reply among them, stands
+  for a line that is not printed, so the Timeout's sentence and the Deviation hold for the second form as they
+  stand. For a bind of kind `hdd` of an EBS volume no reply of the second form stands for that kind's line,
+  whatever the reply holds.
 - **Timeout:** none; the two blocks' reads return at once, and each request of the metadata read ends at 6 seconds.
   No wait stands in for the line of the volume's read: while that line is not printed, the Deviation holds.
 - **Deviation:** the read printed anything but that one line (another type, `False`, an error line, an empty reply)
@@ -811,7 +951,8 @@ statements, and what does not:
   parameter or writes the manifest. Each such output shows a state the tool refuses ahead of every driver write, but
   for a mount under `/sys/bus`, `/sys/class` or `/sys/module` over no path the tool reads and a second sysfs mount
   at `/sys`, which step 2's read refuses, and but for the block's lines on the manifest's path: the tool judges the
-  owner and mode of the manifest it opens, and neither the names on the way to it nor a file system type. The tool
+  owner and mode of the manifest it opens and the type of the file system it stands on, and neither the names on
+  the way to it nor the types of theirs. The tool
   prints the refusal of its first check that meets the state, its
   kernel check, then its module check, then its posture check:
   - the mount table unreadable, a posture state of its own: `Wc(Kernel)`, whose cause names the mount table;
@@ -873,7 +1014,12 @@ statements, and what does not:
   use of the host since the boot began cannot be established, start nothing, as the Entry conditions state.
 - **Evidence:** the read's command as run with its line, the block's printed lines, and the second block's output.
   The Entry conditions' reads of a hosted client as run, with their output and time, and the operator's account of
-  the client use of the host since the boot began.
+  the client use of the host since the boot began. For the second form, in the place of the command and its line:
+  the request as made, which is its action, the program that sent it with that program's version, that it went over
+  HTTPS with the server's certificate and host name verified, the region, the volume and the role's name, with the
+  reply's HTTP status, the `volumeId` of each item of its `volumeSet`, `volumeType` and `multiAttachEnabled` as the
+  reply holds them, and whether it holds an error element, with that element's code alone; where no reply came,
+  that none came. The kept form holds no credential, signature, token, account or endpoint.
 
 ```sh
 id='{volume_id}'; ctrl=; ns=; bdf=
@@ -970,22 +1116,32 @@ done
   step 1's namespace, its partitions and the two character devices. The first heading holds the names of
   step 1's device lines, and the second heading holds their kinds and their numbers, in hexadecimal
   `major:minor`, as many as step 1 printed device lines; the two lists can stand in another order.
-- **Action:** as root, in the host's PID namespace, from any directory, first read the owners of the script and of
+- **Action:** as root, in the host's PID namespace, from any directory, first make the revision read:
+  `kestrike-bind --version`, by the name step 3 runs the tool by. Step 3 names the tool again, and no read of
+  this runbook records the path or the digest of the file that name finds. The tool's answer opens no file
+  and starts no program of the checkout, and no `git` command runs in the checkout ahead of the two reads below.
+  The first line of the answer holds the revision the tool's build recorded, which is its builder's statement, as
+  `kestrike-bind --help` says of it, or the word `unrecorded`. Then, only where the revision read holds what the
+  Expected invariant states of it, read the owners of the script and of
   each directory on the way to it, `LC_ALL=C namei -l {bind_checkout}/scripts/bind-holders.sh`; then the type of the
   file system of `/` and of each name the kernel passes on the way to the script, one name at a time as the kernel
   resolves the path, the names of each link's target among them:
   `rest={bind_checkout}/scripts/bind-holders.sh; cur=; n=0; case $rest in /*) LC_ALL=C stat -f -c '%t %n' -- / ;; *) echo "path: not absolute"; rest= ;; esac; while [ -n "$rest" ]; do c=${rest%%/*}; if [ "$c" = "$rest" ]; then rest=; else rest=${rest#*/}; fi; case $c in ''|.) continue ;; esac; q=$cur/$c; LC_ALL=C stat -f -c '%t %n' -- "$q" 2>&1; if [ -L "$q" ]; then n=$((n + 1)); if [ "$n" -gt 40 ]; then echo "links: more than 40"; break; fi; if ! t=$(readlink -- "$q"; s=$?; echo .; exit $s); then echo "link: unread: $q"; break; fi; t=${t%.}; t=${t%?}; case $t in /*) cur= ;; esac; rest=$t${rest:+/$rest}; else cur=$q; fi; done`;
   then, only where those two reads hold what the Expected invariant states of them, whether the script's bytes equal
-  the blob of the checkout's `HEAD`, by the blob's ID and the ID of the file's bytes as they stand, which no filter,
-  attribute or index entry of the checkout changes, and that second ID only where the script is a regular file:
-  `git -C {bind_checkout} rev-parse --verify HEAD:scripts/bind-holders.sh; find {bind_checkout}/scripts/bind-holders.sh -maxdepth 0 -type f -exec timeout 10 git -C {bind_checkout} hash-object --no-filters -- scripts/bind-holders.sh \;`;
-  and run the command under these fields where the three reads hold what the Expected invariant states of them. The
+  the blob of the recorded revision, by the blob's ID and the ID of the file's bytes as they stand, which no filter,
+  attribute or index entry of the checkout changes, and that second ID only where the script is a regular file.
+  The lookup of the blob reads the commit as the checkout stores it: it follows no replacement ref, fetches no
+  object and ends at 10 seconds.
+  `<revision>` stands for the 40 or 64 digits of the tool's first line, and for `HEAD` where that line holds `unrecorded`:
+  `GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= timeout 10 git --no-replace-objects -c core.useReplaceRefs=false -C {bind_checkout} rev-parse --verify <revision>:scripts/bind-holders.sh; find {bind_checkout}/scripts/bind-holders.sh -maxdepth 0 -type f -exec timeout 10 git -C {bind_checkout} hash-object --no-filters -- scripts/bind-holders.sh \;`;
+  and run the command under these fields where the four reads hold what the Expected invariant states of them. The
   run opens the script anew behind these reads, and so does each further run of it in this step: keep
-  `{bind_checkout}` unchanged from the first read until the script has returned. Two equal lines show that the
-  script's bytes in the working tree equal the blob that `HEAD` holds at that read, and that alone: no
-  build of `kestrike-bind` records the revision it was built from, so no read here compares `HEAD` with the binary's
-  revision. It runs the script of the checkout `{bind_checkout}`, which the operator file names: the checkout on
-  `{bind_host}` of the revision `kestrike-bind` was built from. `scripts/bind-holders.sh` is the read. It takes the
+  `{bind_checkout}` unchanged from the first read until the script has returned. Two
+  equal lines show that the script's bytes in the working tree equal the blob of the script at the revision
+  the build of `kestrike-bind` recorded, and at the checkout's `HEAD` where it recorded none. They show that of the
+  script alone: a checkout whose `HEAD` is another commit, or whose other files differ, prints the same two lines.
+  It runs the script of the checkout `{bind_checkout}`, which the operator file names.
+  `scripts/bind-holders.sh` is the read. It takes the
   controller's name, refuses a controller that does not list exactly one namespace, and prints two headings: the
   names and the device numbers it looks for. Behind its two headings it prints one line for each descriptor and each
   memory mapping that is open on one of those devices, by device number, with the process it belongs to; one line
@@ -1028,7 +1184,11 @@ done
   namespace of its own, where a mount over a process's directory hides that process with no error and a mount over a
   tree of `/sys` changes the names and numbers the read looks for. `kestrike-bind` judges the paths it reads against
   its own mount table, by its own rules.
-- **Expected invariant:** `namei` prints the script's path and one line for each name on the way to it, each
+- **Expected invariant:** the revision read: `kestrike-bind --version` prints a first line of `kestrike-bind`, a
+  blank and a revision of 40 or 64 hexadecimal digits with no `-dirty` behind them, and exits 0. Or the tool's
+  first line holds the word `unrecorded` in the revision's place and it exits 1: its build recorded no revision,
+  and the blob read compares the script with the `HEAD` of the checkout the operator file names.
+  `namei` prints the script's path and one line for each name on the way to it, each
   line but a link's, whose mode begins with `l`, with the owner `root` and no `w` in the group's and the
   others' places of its mode. The type read prints one line for `/` and one for each name on the way, the names of each
   link's target among them, and no `path:`, `links:` or `link:` line, and each opens with a type of `LOCAL` in `bind/local_fs.rs` but overlayfs, in the hexadecimal `stat`
@@ -1126,7 +1286,14 @@ done
   a refusal of the kernel that the script's tests do not name: the shell lacks a capability, or a security module of
   the host denies the read. Take a root shell with every capability and run this step again. A holder that was
   stopped counts as gone once its `/proc/PID` is gone, or its `status` there reads a zombie (`State:` with `Z`) and
-  `Threads:` 1: until then it can still hold the namespace open, a zombie leader whose other threads run included. A
+  `Threads:` 1: until then it can still hold the namespace open, a zombie leader whose other threads run included.
+  A revision that ends `-dirty`: at the build a tracked file of the tree differed from the commit, and the answer
+  does not say which file. Run no script, and escalate to `{escalation_owner}` with the
+  revision read's output. Any other output of the revision read, as a first line of another form, the usage
+  refusal with exit 2 that a build older than the answer gives, or an exit status
+  of the tool other than 0 behind a revision or other than 1 behind `unrecorded`: the read shows no revision. Run
+  no script, and escalate to `{escalation_owner}` with the output. The older build's refusal is a read with no
+  answer, where `unrecorded` at exit 1 is the tool's own statement that its build was given no value. A
   line of `namei` with another owner than `root`, or with a `w` in the group's or the others' place, on any name but
   a link: another user can change the script that runs as root, and its output shows nothing. Run no script, and
   escalate to `{escalation_owner}` with the lines. A line of the type read that opens with another type, as an
@@ -1135,8 +1302,10 @@ done
   `links: more than 40` or `link: unread:`: the owner and mode that `namei` printed for that name can be what a
   daemon, a server or an overlay's backing layer reports, and its output shows nothing. Run no script, and escalate
   to `{escalation_owner}` with the lines. Two `git` lines that differ: the script in the working tree differs from
-  the blob of `HEAD`; one line: the script is no regular file, a link or a FIFO among them, or its hash passed 10
-  seconds; an error line: `HEAD` holds no such blob, or the read could not compare them. Run no script, and escalate
+  the blob of the recorded revision; one line: the script is no regular file, a link or a FIFO among them, its hash
+  passed 10 seconds, or the lookup of the blob passed 10 seconds; an error line: the checkout holds no such blob at
+  that revision, as a checkout that lacks the commit or, in a partial clone, its trees does, or the read could not
+  compare them. Run no script, and escalate
   to `{escalation_owner}` with the lines and the output of `ls -lnd -- {bind_checkout}/scripts/bind-holders.sh`,
   which runs no program of the checkout's configuration. A line that says the script
   `{bind_checkout}/scripts/bind-holders.sh` does not exist, as `namei` prints it with `No such file or directory`
@@ -1160,8 +1329,10 @@ done
 - **Retry or reconcile:** repeat until a read prints no line behind two headings that hold step 1's device
   lines and exits 0. Each read stands for its own moment only.
 - **Rollback or roll-forward:** none; the step changes nothing.
-- **Evidence:** the output of `namei`, of the type read and of the `git` read, the checkout's revision,
-  `git -C {bind_checkout} rev-parse HEAD`, and each read's output, exit status and time. For a line by name, also
+- **Evidence:** the revision read: the first line of `kestrike-bind --version` with its exit status; where that
+  first line holds `unrecorded`, the evidence says that the script was compared with the checkout's `HEAD` and
+  that the checkout is the operator file's word alone. The output of `namei`, of the type read and of the `git` read of the
+  script, and each read's output, exit status and time. For a line by name, also
   each read the Deviation asks for it, the `readlink`, the `ls -d`, the read of the mapping and the read of the
   path: the command as run, its output, its exit status where it returned, or the time it was given up where it did
   not return within `{bind_wait}`, and the line it was made for, kept in `{evidence_store}` ahead of an escalation.
@@ -1230,7 +1401,10 @@ What the read does not see:
   address that step 1 printed: the command takes the manifest and the volume from the shell, and the operator
   types neither.
 - **Expected invariant:** the tool prints `bound` with the mappings and exits 0, and the read of the record and its
-  devices, made as root in this shell with the inspector of the build that the bind runs,
+  devices, made as root in this shell with the inspector of the build that the bind runs (the first line of
+  `kestrike-inspect --version` holds, behind the program's name, the revision that step 2's revision read printed
+  behind `kestrike-bind`; an inspector that prints another revision is of another build, and this read is made
+  with the bind's; `unrecorded` in both lines shows nothing of either build),
   `kestrike-inspect bind-record --state-dir {bind_state_dir} --volume "$id" --address "$bdf"`, with `--eni` and the
   command's `--eni` value where it gave one, exits 0 and prints four lines and no other: a `record:` line, a
   `boot now:` line, and for step 1's address a `driver:` line that ends in `/vfio-pci` and an `override:` line. For
@@ -1330,8 +1504,19 @@ What the read does not see:
     and a host with a start in every window never does.
   - `kestrike-bind: identity: unverifiable what=processes-listing` and
     `kestrike-bind: identity: unverifiable what=rings-listing`: every listing of the process table the reading
-    allows found a process no earlier one listed, or, for the descriptors, followed a fall of the last task ID;
-    run step 2 and this step again once the starts have stopped.
+    allows found a process no earlier one listed, or, for the descriptors, followed a fall of the last task ID.
+    The tool asks these two causes again by itself: where a reading ended so and no reading of the check found
+    the volume in use, it waits 10 seconds (`LISTING_PAUSE` in `bind/identity.rs`) and makes the whole check again
+    from its first reading, over a fresh mount table. A check is made four times in all at the most for each of a
+    bind's two checks (`UNUSED_TRIES`), whatever mix of these two causes and of the device event of the item on
+    `what=loops` below ended its tries, so three waits at the most stand inside one check. A check whose reading
+    ended on a listing makes its other readings: where they find a use it ends as
+    `kestrike-bind: identity: in-use device=`, and where one of them has no answer for another cause it ends on
+    that cause's line, each with no check made again. So one of these two lines stands behind four whole checks
+    of which the last ended on a listing, and the `asked again` lines ahead of it (the item on `what=loops`) name
+    the cause that ended each earlier check: the host still started a process inside every listing of a reading,
+    the check had no answer, the controller is still on `nvme`, and no later step follows it. Run step 2 and this
+    step again once the starts have stopped.
   - `kestrike-bind: identity: unverifiable what=processes-threads` and
     `kestrike-bind: identity: unverifiable what=rings-threads`: a process started or ended threads through every
     listing of its threads the reading allows; run step 2 and this step again.
@@ -1380,13 +1565,30 @@ What the read does not see:
   - Under each of these labels, where the refusal stays, escalate to `{escalation_owner}` with the output.
   - `kestrike-bind: identity: unverifiable what=loops` behind a bind whose readings waited: the host may have
     sent a device event between the check's two readings of the loop devices, which stand ahead of the three
-    readings of the processes and behind them. The tool prints the same line with no event where a read of the
-    loop devices failed: the host's count of device events was unreadable or moved across every pass over the
-    loop devices, the listing of block devices or a loop device's backing file was unreadable or stood under a
-    mount, or a loop device's backing path read as deleted or named no file that can back one. Under each cause
-    the line is a refusal: the check had no answer, the controller is still on `nvme`, and no later step follows
-    it. Run step 2 and this step again, and where the refusal stays escalate to `{escalation_owner}` with the
-    output.
+    readings of the processes and behind them. The tool asks that cause again by itself, as it asks the two
+    listing causes of the item above: where the count of device events differs between the two readings and no
+    reading found the volume in use, it makes the whole check again from its first reading, over a fresh mount
+    table and with no pause, through four whole checks in all for each of a bind's two checks (`UNUSED_TRIES` in
+    `bind/identity.rs`), a bound that the three causes share. A check whose two loop readings read two counts
+    and that found a use ends as `kestrike-bind: identity: in-use device=`, with no check made again; where a
+    target's or a gadget's listing names another node than the volume's, such a check ends as `what=targets` or
+    `what=gadgets` ahead of the use of an NVMe target passthrough or of an open character node, with no check
+    made again either. Behind the bind, ahead of
+    a refusal's line and beside `bound`, the tool prints
+    `kestrike-bind: identity: asked again what=<cause> count=<n>` on standard error once for each check it made
+    again, where `<cause>` is `loops`, `rings-listing` or `processes-listing`, the cause that ended the check
+    before it, and `<n>` counts them through both of the bind's checks, six at the most; the lines decide
+    nothing, and `bound` or the refusal's line with the exit status decides.
+    This line behind three or more `asked again` lines can mean that one of the three causes ended each of four
+    whole checks and that the count moved in the last of them, as where the host still sends device events behind
+    a boot. The tool prints the same line with no
+    check made again for it where a read of the loop devices failed: the host's count of device
+    events was unreadable or moved across every pass over the loop devices, the listing of block devices or a
+    loop device's backing file was unreadable or stood under a mount, a loop device's backing path read as
+    deleted or named no file that can back one, or the kernel's record of a loop device was unreadable or named
+    another node than that path. Under each cause the line is a refusal: the check had no
+    answer, the controller is still on `nvme`, and no later step follows it. Run step 2 and this step again,
+    and where the refusal stays escalate to `{escalation_owner}` with the output.
   - The tool has printed no line by `{bind_wait}`: it can still be waiting in a reading, with its locks held, and
     can still move the controller. `{bind_wait}` is the point at which a bind that has printed no line is escalated,
     and no proof that the tool has ended. Each of the second check's three readings of the processes waits for a
@@ -1397,9 +1599,17 @@ What the read does not see:
     make, took about 10 microseconds for each process and 4.7 for each open descriptor, and the walk's pass about 40
     for each process. So on a host that holds many open descriptors the passes outweigh the waits, and by the fit of
     those rows a check whose three readings each run to their last window takes 122 s on 400 processes with 8,800
-    descriptors, 307 s on 1,000 with 70,000 and 522 s on 2,000 with 140,000. A site sets `{bind_wait}` at or above
-    that fit for the largest table of its hosts, since a shorter wait escalates a bind that can still answer; the
-    fit is no run, and the longest refusal timed took 232.7 s. `ls -d /proc/[0-9]* | wc -l` prints the host's count
+    descriptors, 307 s on 1,000 with 70,000 and 522 s on 2,000 with 140,000. The tool makes that check again
+    where a device event fell between its two loop readings or a reading of the processes ended on a listing,
+    through four whole checks in all, and it waits 10 seconds ahead of each check that follows a listing, three
+    waits at the most (the items on the two listing labels and on `what=loops` above). So the fit of the second
+    check's closing windows, where each of its four checks runs to its last window, is four times those times,
+    488 s, 1,228 s and 2,088 s, and with its three waits 518 s, 1,258 s and 2,118 s. The first check, which makes
+    no closing pass and can be made four times with three waits of its own as well, 30 s, the rounds of each
+    reading and the bind's other steps come on top, and no run timed them. A site sets `{bind_wait}` at or above
+    the fit of four checks and three waits for the largest table of its
+    hosts, since a shorter wait escalates a bind that can still answer; the fit is no run, no run timed a check
+    made again, and the longest refusal timed took 232.7 s. `ls -d /proc/[0-9]* | wc -l` prints the host's count
     of processes, and the first number of `cat /proc/sys/fs/file-nr` its count of open files, which is a lower bound
     on the descriptors a ring pass reads, since processes can share an open file. Leave it running, signal no
     process, start no new bind and no release, keep the services stopped, take the Timeout's read and escalate to
@@ -1532,14 +1742,25 @@ What the read does not see:
     is the line of a client asked to contain: by its port behind a stop that stayed unproven, by a recovery of
     its transport that passed its deadline, or by the release's watchdog at a passed deadline. That client
     publishes no `end` record. The second,
-    `kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained`,
-    is the line of a client whose release held at or ahead of the registration's undo. It follows an attempt at
-    the `end` record: where that record stands, its `held` names the stage, and the park stands also where the
-    record's publication failed. Each line is a reason to keep custody. Neither shows that the device failed to
-    prove its stop: the release arms its watchdog behind the port's proven stop, so the first line can follow a
-    proven stop, and a release holds ahead of the undo with that stop proven where a pool refuses its release or
-    the watchdog cannot be armed, which gives the second. Each line is written at most once and possibly not at
-    all: the parking thread skips its attempt where it cannot block `SIGXFSZ`, a line the error stream refuses
+    `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`,
+    is the line of a client that ended with no stop of its port proven and could not show its network
+    function's bus mastering off. `kestrike-client` attempts its `end` record ahead of this park where its
+    starter did not unwind, and the park stands also where the record's publication failed; a starter that
+    unwinds parks with no attempt at the record. So a missing record shows either no attempt or a failed
+    publication, and the custody is the same. In that record `failed=none` says that the start came
+    up and `held=none` that the release ran to its end; neither says that the process ended. Each line is a
+    reason to keep custody. The first does not show that the device
+    failed to prove its stop: the release arms its watchdog behind the port's proven stop, so the first line can
+    follow a proven stop. The second does not show a broken host: the start may not have been shown to control
+    the function, in which case its own check read the function's command register and wrote nothing, though
+    the environment's probe may have written to the function before it, or a read of that register may have
+    failed.
+    A release that holds ahead of the undo behind the port's own
+    stop, where a pool refuses its release or the watchdog cannot be armed, ends with status 1 and neither line
+    where the client's own clear of the function reads back. Where it does not, the client parks, with the
+    second line as a best effort: behind its attempt at its `end` record where its starter did not unwind, and
+    with no attempt at the record where it did. Each line is written at most once and possibly not at
+    all: the parking thread skips its attempt where it cannot block `SIGXFSZ` and `SIGPIPE`, a line the error stream refuses
     is dropped, and a `start-fail` run in the foreground has no unit journal. So a journal that holds neither
     line shows nothing: silence does not show a client that is not parked. Read the unit's journal of
     the present boot,
@@ -1547,9 +1768,9 @@ What the read does not see:
     so that a line kept from an earlier, contained boot is not read as an unresolved hold of this one. A client
     with either line in that read wrote that it keeps custody. A line of a park, or an `end` record of the
     client's run whose `held` names a stage, has the operator leave the holder alone and run no release; a
-    `held` stage alone does not prove a park, since a release that held at the port's close or a later stage,
-    behind the registration's undo, and the held release of a start refused ahead of the port's attach each end
-    the process with status 1. In each case the client's stop is unresolved.
+    `held` stage alone does not prove a park, since a `kestrike-client` start which returns with its release
+    held ends its process with status 1 whatever stage its release held at. In each case the
+    client's stop is unresolved.
     Leave that process as it is, and stop no unit: a stop of the unit can end the process at the unit's stop
     timeout
     with the device uncontained. Start nothing on `{bind_host}`, run no bind, run no release, and escalate
@@ -1835,7 +2056,14 @@ What the read does not see:
     `{evidence_store}`; the entry's bytes stay in the directory. Where the cause reads
     `bytes its record's proof refuses` or `<n> bytes, past its record's bound` and the first read's line starts
     with `regular file`, the number of the user the binary runs as (`0` for `kestrike-bind`) and `1`, the entry
-    is a file of that user with one name, which a write cut by a power loss under an earlier build leaves. Every
+    is a file of that user with one name, which a write cut by a power loss under an earlier build leaves. A
+    `watermark.tmp` of `soak-store` with the first cause is such a cut file, a file of a watermark format that
+    the binary does not read, or a whole watermark whose layout or whose `watermark` beside it the sweep's proof
+    refuses. A whole `watermark.tmp` that a build of either watermark format the binary reads left between its
+    link and its rename prints no kept line where the sweep removes it: a table with no mark, whatever stands
+    beside it and with nothing written back; a record's table beside a `watermark`
+    that loads, and a conversion's table beside a `watermark` that holds its marks in its slot count, each once
+    the `watermark` is written back and synced. Every
     other cause or read (a file of another user or of two names, a symbolic link, a directory, a FIFO, a socket,
     a special file, another spelling of a staging name) is an entry that no write of the tool leaves: send the
     evidence to `{escalation_owner}` as well, and go on. `kestrike-soak` prints the same line behind
@@ -1874,6 +2102,9 @@ What the read does not see:
     `kestrike-bind: Eni(Metadata("<path>"))`: the session stood, and the service gave no answer for that path. Run
     step 1's metadata read again in this shell and follow its Deviation; where it prints `200` and `exit 0`, run
     step 2 and this step again, and where the refusal stays, escalate to `{escalation_owner}` with both outputs.
+    In a bind that takes the volume too, `Eni(Metadata("<path>"))` can come from the ENI's second check behind the
+    controller's move to `vfio-pci` and its return to `nvme`: there run step 1 again from its first block ahead
+    of step 2, and take no name from the earlier run.
   - A refusal that a slip of this step's command, or of a file it names, causes prints its first line as each item
     below gives it. Behind it the tool prints `kestrike-bind: cause:` with the condition that failed, with the path,
     option, module or texts compared it holds, and `kestrike-bind: remedy:` with the tool's act for it. A usage line
@@ -1883,8 +2114,9 @@ What the read does not see:
     a module file or a state directory, or boots a kernel, and none makes a release that a remedy line names, as the
     remedies of `AlreadyBound` and of `identity: not-found` do, but the release of a record of another boot that the
     item on `AlreadyBound` gives. The tool wrote no driver attribute ahead of any of
-    them, but in a bind that takes the ENI too, where `Posture`, `Wc(Loaded("<name>"))`, `Eni(NotFound)` and
-    `Eni(Primary)` can come from the ENI's second check behind the controller's move to `vfio-pci` and its return to
+    them, but in a bind that takes the ENI too, where `Posture`, `Wc(Loaded("<name>"))`, `Eni(NotFound)`,
+    `Eni(Primary)`, `Eni(Management)` and each word of `Eni(Unverifiable("<what>"))` but `neighbors` and `network`
+    can come from the ENI's second check behind the controller's move to `vfio-pci` and its return to
     `nvme`: there run step 1 again ahead of step 2, since the controller's name can change. Make the fix, then run
     step 2 and this step again, with step 1's first block ahead of them where the fix changed `--volume`, and its
     second block where the fix changed `--wc-manifest`, since the command takes `id` and `manifest` from those
@@ -1894,7 +2126,8 @@ What the read does not see:
     stop, keep the services stopped, and escalate to `{escalation_owner}` with both outputs.
     - A usage line, `kestrike-bind: <slip>; give --wc-manifest <file> with --volume <id> ...`, with exit 2: an
       argument is unknown, outside its grammar, given twice, without its value or missing, as
-      `--wc-manifest is required` says, and nothing was read. Give the command as the Action writes it.
+      `--wc-manifest is required` says, and nothing was read. The line ends
+      `; --help prints the usage and requirements`. Give the command as the Action writes it.
     - `kestrike-bind: choose one action; give ...`, with exit 2: the cause names `--eni` with no `--peer`, `--peer`
       with no `--eni`, a command that gives none of `--release`, `--volume` and `--eni`, or `--release` with an
       option of a bind, one of them or more. Give the command as the planned bind writes it, which carries no
@@ -1971,6 +2204,22 @@ What the read does not see:
       the bind's rounds of solicitation. Give `--eni` and `--peer` as the operator file gives them for the dataplane
       interface of `{bind_host}`, a secondary one; where the command gave them so, escalate to `{escalation_owner}`
       with the output.
+    - `kestrike-bind: Wc(Interface("<symbol>"))`: the cause names the rule of the kernel's configuration that the
+      symbol stands for, with `/boot/config-<release>`. For `iommu` the tool could not read the IOMMU class: take
+      a root shell of the host's own mount namespace. For every other symbol the kernel as provisioned fails the
+      rule `kestrike-bind --help` states: escalate to `{escalation_owner}` with the output.
+    - `kestrike-bind: Eni(Management)`, `kestrike-bind: Eni(Unverifiable("routes"))` and
+      `kestrike-bind: Eni(Unverifiable("rules"))`, for a bind that takes the ENI: the cause lists, as the `ip`
+      listings of this run read them, the interface's main-table default routes, its routes of other tables and
+      the rules that name it, each in the forms `kestrike-bind --help` states: its entries, `none` or `unread`.
+      Remove no route and no rule. Where `--eni` named another interface than the operator file gives for
+      `{bind_host}`, give that one with the `--peer` values the file gives for it. Otherwise escalate to
+      `{escalation_owner}` with the output: the tool takes the interface only while no class holds an entry, and
+      no run shows what keeps the entries away (What has been run). Where all three classes read `none`, no class
+      explains the refusal, and the escalation is the same.
+    - `kestrike-bind: Eni(Unverifiable("<what>"))` with any other word: the cause names the condition the word
+      stands for. Where `--eni` named another interface than the operator file gives, give that one with the
+      `--peer` values the file gives for it; otherwise escalate to `{escalation_owner}` with the output.
   - Any other refusal, each a refusal of the host's state that prints its first line alone, or a failed driver step,
     which prints the device's state: escalate to `{escalation_owner}` with the output.
   - A return that is neither the Expected invariant nor a refusal with its first line (exit 0 with no `bound` line,
@@ -2032,6 +2281,10 @@ What the read does not see:
   `kestrike-bind: RecordChanged { state_dir: "<directory>" }` refused before any restore, for the cause the
   Deviation states. Run no release again on that print: a release takes the record that `{bind_state_dir}` then
   holds, and while the other owner's operation ran, another bind or release can have changed it. Escalate to
+  `{escalation_owner}` with the output. A release that prints `kestrike-bind: Mappings(Instance)`,
+  `kestrike-bind: Wc(Kernel)`, `kestrike-bind: Wc(Loaded("<name>"))` or
+  `kestrike-bind: Wc(Interface("<symbol>"))` refused before any restore. This sentence holds over the tool's
+  remedy line: run no bind and no release again, leave the record in place, and escalate to
   `{escalation_owner}` with the output. A release
   that prints `Lock(Kind(WouldBlock))`, or one of the other refusals the Deviation states for the lock of
   `{bind_state_dir}`, refused ahead of every restore. It follows the Deviation's read of the lock's
@@ -2063,7 +2316,7 @@ What the read does not see:
   park are read as the Deviation reads them. The first is
   `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`,
   and the second is
-  `kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained`.
+  `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
   Each line is a reason to keep custody. A line of a park, or an `end` record whose `held` names a
   stage, has the operator leave the holder alone and run no release; a `held` stage alone does not
   prove a park. Each line is best effort: it is written at most once and possibly not at all, even

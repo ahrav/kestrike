@@ -260,10 +260,12 @@ impl Fleet<'_> {
                 pair: serving.own,
             };
             table.entries.push(entry);
+            drop(table);
+            serving.detaches = false;
             self.planted = true;
         }
         if self.config.planted(Plant::StaleDeviceEffect) {
-            serving.scripts_conflict = false;
+            serving.fence(false);
             self.planted = true;
         }
         // The first deposed tenure holds its INVALIDATE before its FILL, while its authority still reads Serving: over
@@ -605,12 +607,16 @@ pub(super) fn script(cell: Cell) -> Vec<super::faults::Episode> {
     }
 }
 
-/// s2's record names H5 owner and a third host, other than H0 and H5, standby.
+/// s2's record names H5 as owner and a third host as standby, and s2's recovery history contains an entry for H5.
 fn third_named(fleet: &Fleet<'_>) -> bool {
     let record = fleet.record_now(super::hosts::TAKEN);
     let host = |member: usize| fleet.topology.members[member].host;
     let third = record
         .standby
         .is_some_and(|standby| standby != host(0) && standby != host(super::hosts::TAKER));
-    record.owner == host(super::hosts::TAKER) && third
+    let recovered = fleet.cells[super::hosts::TAKEN]
+        .recoveries
+        .iter()
+        .any(|of| of.host == host(super::hosts::TAKER));
+    record.owner == host(super::hosts::TAKER) && third && recovered
 }

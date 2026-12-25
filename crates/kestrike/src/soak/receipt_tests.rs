@@ -2144,7 +2144,8 @@ const RECORD: &[u8] = b"the retained refusal record";
 
 /// A retained refusal record is a state record, the durable exclusion that later starts of its binding and key
 /// incarnation read: a receipt that names it is refused, the refusal names the record, and the refused open leaves
-/// the record's bytes.
+/// the record's bytes. The mark of the boot is refused the same way at its name, and so is an entry at a name a
+/// removal of the mark sets one aside under, in another ASCII case: each keeps the boot's id it holds.
 #[test]
 fn a_receipt_naming_a_retained_refusal_record_is_refused_and_the_record_survives() {
     let state = state("receipt-refusal-record");
@@ -2154,6 +2155,14 @@ fn a_receipt_naming_a_retained_refusal_record_is_refused_and_the_record_survives
         (
             other_case(REFUSAL, "AUTHORITY-Refused-"),
             &b"the cased refusal record"[..],
+        ),
+        (
+            "cell-unstopped".to_owned(),
+            &b"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"[..],
+        ),
+        (
+            "CELL-UNSTOPPED.4242.aside".to_owned(),
+            &b"f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f"[..],
         ),
     ] {
         let record = state.join(&name);
@@ -2219,7 +2228,8 @@ fn a_receipt_naming_the_record_a_retained_refusal_wrote_is_refused_and_the_recor
 
 /// The refusal matches a record by device and inode, whatever the receipt's name: a hard link and a symbolic link
 /// named `receipt` in another directory, to a retained refusal record or to the atomic writer's staging file of
-/// one, are refused as the record's own name is, and each refusal names the file the receipt links.
+/// one, are refused as the record's own name is, and each refusal names the file the receipt links. A link to
+/// the mark of the boot, or to an entry that a removal of the mark set aside, is refused the same way.
 #[test]
 fn a_receipt_linking_a_retained_refusal_record_or_its_staging_file_is_refused() {
     let state = state("receipt-refusal-link");
@@ -2231,6 +2241,8 @@ fn a_receipt_linking_a_retained_refusal_record_or_its_staging_file_is_refused() 
         REFUSAL.to_owned(),
         format!("{REFUSAL}.tmp"),
         REFUSAL.replacen("authority", "author\u{ad}ity", 1),
+        "cell-unstopped".to_owned(),
+        "cell-unstopped.4242.aside".to_owned(),
     ] {
         let record = state.join(&name);
         for link in ["hard", "symbolic"] {
@@ -2250,7 +2262,7 @@ fn a_receipt_linking_a_retained_refusal_record_or_its_staging_file_is_refused() 
     for (link, name, refusal, kept) in results {
         assert!(
             refusal.is_some(),
-            "the soak refuses a {link} link to a retained refusal record or its staging file {name}"
+            "the soak refuses a {link} link to the record or the staging file {name}"
         );
         let refusal = refusal.unwrap();
         assert!(
@@ -2458,6 +2470,9 @@ fn reserved_names() -> Vec<String> {
         // A regular file named `STORE_DIR` would occupy the path the soak store needs as a directory.
         STORE_DIR.to_owned(),
         "Soak-Store".to_owned(),
+        // The mark of the boot, and a name a removal of the mark sets an entry aside under.
+        "cell-unstopped".to_owned(),
+        "Cell-Unstopped.4242.aside".to_owned(),
     ]);
     names
 }
@@ -3777,46 +3792,55 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
 #[test]
 fn a_receipt_at_an_unlinked_regular_file_opens_through_its_descriptor_path_and_is_emptied_by_its_first_write()
  {
-    let state = state("receipt-unlinked");
-    let named = state.join("sink");
-    fs::write(&named, b"").unwrap();
-    let held = fs::File::open(&named).unwrap();
-    fs::remove_file(&named).unwrap();
-    let through = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
-    let link = state.join("link");
-    std::os::unix::fs::symlink(&through, &link).unwrap();
-    let own = held.metadata().unwrap();
-    let unresolved = fs::canonicalize(&through).err().map(|error| error.kind());
-    let seen = [&through, &link].map(|receipt| {
-        fs::write(&through, b"the previous run's receipt lines").unwrap();
-        let opened = open(receipt, &state).map(|file| {
-            let opened = file.metadata().ok();
-            let opened = opened.map(|opened| (opened.dev(), opened.ino(), opened.len()));
-            let mut file = Receipt::over(file, None, String::new(), Duration::from_secs(20));
-            (opened, put(&mut file, b"a line\n").is_ok())
-        });
-        (opened, fs::read(&through).ok())
-    });
-    drop(held);
-    remove(&state);
-    assert_eq!(own.nlink(), 0, "premise: the file's link count is zero");
-    assert_eq!(
-        unresolved,
-        Some(std::io::ErrorKind::NotFound),
-        "premise: `canonicalize` fails at the descriptor path"
+    in_child(
+        "soak::receipt::tests::a_receipt_at_an_unlinked_regular_file_opens_through_its_descriptor_path_and_is_emptied_by_its_first_write",
+        || {
+            let state = state("receipt-unlinked");
+            let named = state.join("sink");
+            fs::write(&named, b"").unwrap();
+            let held = fs::File::open(&named).unwrap();
+            fs::remove_file(&named).unwrap();
+            let through = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+            let link = state.join("link");
+            std::os::unix::fs::symlink(&through, &link).unwrap();
+            let own = held.metadata().unwrap();
+            let unresolved = fs::canonicalize(&through).err().map(|error| error.kind());
+            let seen = [&through, &link].map(|receipt| {
+                fs::write(&through, b"the previous run's receipt lines").unwrap();
+                let opened = open(receipt, &state).map(|file| {
+                    let opened = file.metadata().ok();
+                    let opened = opened.map(|opened| (opened.dev(), opened.ino(), opened.len()));
+                    let mut file =
+                        Receipt::over(file, None, String::new(), Duration::from_secs(20));
+                    (opened, put(&mut file, b"a line\n").is_ok())
+                });
+                super::super::acceptance_tests::until("the output thread never ended", || {
+                    super::super::output::WRITERS.unfinished() == 0
+                });
+                (opened, fs::read(&through).ok())
+            });
+            drop(held);
+            remove(&state);
+            assert_eq!(own.nlink(), 0, "premise: the file's link count is zero");
+            assert_eq!(
+                unresolved,
+                Some(std::io::ErrorKind::NotFound),
+                "premise: `canonicalize` fails at the descriptor path"
+            );
+            for (opened, kept) in seen {
+                assert_eq!(
+                    opened,
+                    Ok((Some((own.dev(), own.ino(), 32)), true)),
+                    "the open returns the held file with its 32 bytes, and the line is written"
+                );
+                assert_eq!(
+                    kept,
+                    Some(b"a line\n".to_vec()),
+                    "the first write empties the file ahead of its line"
+                );
+            }
+        },
     );
-    for (opened, kept) in seen {
-        assert_eq!(
-            opened,
-            Ok((Some((own.dev(), own.ino(), 32)), true)),
-            "the open returns the held file with its 32 bytes, and the line is written"
-        );
-        assert_eq!(
-            kept,
-            Some(b"a line\n".to_vec()),
-            "the first write empties the file ahead of its line"
-        );
-    }
 }
 
 #[test]
@@ -5016,5 +5040,246 @@ fn a_store_bound_over_itself_around_the_run_s_first_open_or_behind_the_scan_refu
                 not_run("this host refuses a mount in a user and mount namespace");
             }
         },
+    );
+}
+
+fn soft_file_size_limit(soft: u64) {
+    let mut limit = std::mem::MaybeUninit::<libc::rlimit>::zeroed();
+    // SAFETY: `limit` is writable storage for one `rlimit`, which `getrlimit` fills before `assume_init`
+    // reads it, and `setrlimit` reads the changed copy.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, limit.as_mut_ptr()), 0);
+        let mut limit = limit.assume_init();
+        limit.rlim_cur = soft;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+    }
+}
+
+#[test]
+fn a_receipt_whose_file_takes_no_further_block_is_refused_at_the_open_and_keeps_its_bytes() {
+    in_child(
+        "soak::receipt::tests::a_receipt_whose_file_takes_no_further_block_is_refused_at_the_open_and_keeps_its_bytes",
+        || {
+            const EARLIER: &[u8] = b"an earlier run's receipt\n";
+            let state = state("receipt-no-room");
+            let outside = state.with_extension("receipts");
+            fs::create_dir(&outside).unwrap();
+            let lock = OwnerLock::acquire(&state).unwrap();
+            let (standing, fresh) = (outside.join("standing"), outside.join("fresh"));
+            fs::write(&standing, EARLIER).unwrap();
+            assert!(
+                crate::storage::device::connect::file_size_signal_blocked(),
+                "premise: a write past the limit returns EFBIG on this thread"
+            );
+            let stood = EARLIER.len() as u64;
+            let rows = [
+                (&standing, stood),
+                (&standing, stood + 4095),
+                (&standing, stood + 4096),
+                (&fresh, stood),
+                (&fresh, 4095),
+                (&fresh, 4096),
+            ];
+            let seen = rows.map(|(path, limit)| {
+                soft_file_size_limit(limit);
+                let (refused, stages) = staging(|| open_receipt(path, &lock).err());
+                (refused, stages, read(path))
+            });
+            let entries = fs::read_dir(&outside).unwrap().count();
+            drop(lock);
+            fs::remove_dir_all(&outside).unwrap();
+            remove(&state);
+            let full = std::io::Error::from_raw_os_error(libc::EFBIG);
+            let refused = |path: &Path| {
+                Some(format!(
+                    "{} has no room for a first line: {full}",
+                    path.display()
+                ))
+            };
+            let absent = || Err(std::io::ErrorKind::NotFound);
+            assert_eq!(
+                seen,
+                [
+                    (refused(&standing), 0, Ok(EARLIER.to_vec())),
+                    (refused(&standing), 0, Ok(EARLIER.to_vec())),
+                    (None, 0, Ok(EARLIER.to_vec())),
+                    (refused(&fresh), 1, absent()),
+                    (refused(&fresh), 1, absent()),
+                    (None, 1, Ok(Vec::new())),
+                ],
+                "(the refusal, the files the open staged, the bytes at the receipt's name) under a file size \
+                 limit at the standing receipt's 25 bytes, 4,095 bytes past them and 4,096 bytes past them, \
+                 and for an absent receipt at 25, 4,095 and 4,096 bytes"
+            );
+            assert_eq!(
+                entries, 2,
+                "the refused opens leave the standing receipt alone, and the admitted one made the absent"
+            );
+        },
+    );
+}
+
+#[test]
+fn an_append_inside_the_open_s_room_check_stands_behind_the_standing_receipt_s_bytes() {
+    const EARLIER: &[u8] = b"an earlier run's receipt\n";
+    const APPENDED: &[u8] = b"a line another writer appended\n";
+    let state = state("receipt-room-append");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let standing = outside.join("standing");
+    fs::write(&standing, EARLIER).unwrap();
+    let at = standing.clone();
+    BEHIND_END.set(Some(Box::new(move || {
+        let mut other = fs::OpenOptions::new().append(true).open(&at).unwrap();
+        other.write_all(APPENDED).unwrap();
+    })));
+    let opened = open_receipt(&standing, &lock).map(drop);
+    let appended = BEHIND_END.take().is_none();
+    let held = read(&standing);
+    drop(lock);
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert!(
+        appended,
+        "premise: the other writer appended behind the check's read of the receipt's length"
+    );
+    assert_eq!(opened, Ok(()));
+    assert_eq!(
+        held,
+        Ok([EARLIER, APPENDED].concat()),
+        "the open leaves the standing receipt's bytes and the appended line"
+    );
+}
+
+#[test]
+fn a_record_the_last_check_alone_refuses_is_refused_ahead_of_the_room_check() {
+    in_child(
+        "soak::receipt::tests::a_record_the_last_check_alone_refuses_is_refused_ahead_of_the_room_check",
+        || {
+            const RECORD: &[u8] = b"a record";
+            let state = state("receipt-record-ahead-of-room");
+            let store = state.join(STORE_DIR);
+            fs::create_dir(&store).unwrap();
+            let outside = state.with_extension("receipts");
+            fs::create_dir(&outside).unwrap();
+            let lock = OwnerLock::acquire(&state).unwrap();
+            let aside = state.with_extension("record-aside");
+            let receipt = outside.join("receipt");
+            assert!(
+                crate::storage::device::connect::file_size_signal_blocked(),
+                "premise: a write past the limit returns EFBIG on this thread"
+            );
+            let rows = [
+                (store.join("shard-0"), format!("{STORE_DIR}/shard-0")),
+                (state.join(MAPPINGS_NAME), MAPPINGS_NAME.to_owned()),
+                (state.join(REFUSAL), REFUSAL.to_owned()),
+            ];
+            let seen = rows.map(|(record, name)| {
+                fs::write(&record, RECORD).unwrap();
+                std::os::unix::fs::symlink(&record, &receipt).unwrap();
+                let (at, moved) = (record.clone(), aside.clone());
+                BEHIND_OPEN.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+                let (at, moved) = (record.clone(), aside.clone());
+                BEHIND_ALIAS.set(Some(Box::new(move || fs::rename(&moved, &at).unwrap())));
+                soft_file_size_limit(RECORD.len() as u64);
+                let refused = open_receipt(&receipt, &lock).err();
+                soft_file_size_limit(1 << 20);
+                let moved = BEHIND_OPEN.take().is_none() && BEHIND_ALIAS.take().is_none();
+                let kept = read(&record);
+                fs::remove_file(&receipt).unwrap();
+                fs::remove_file(&record).unwrap();
+                (name, moved, refused, kept)
+            });
+            drop(lock);
+            fs::remove_dir(&outside).unwrap();
+            remove(&state);
+            for (name, moved, refused, kept) in seen {
+                assert!(
+                    moved,
+                    "{name}: premise: the record stood aside through the scan and back for the last checks"
+                );
+                assert_eq!(
+                    refused,
+                    Some(format!("KESTRIKE_SOAK_RECEIPT names the {name} record")),
+                    "{name}: under a file size limit at the record's length the record's refusal comes, and \
+                     the room check's would come from a check that ran first"
+                );
+                assert_eq!(
+                    kept,
+                    Ok(RECORD.to_vec()),
+                    "{name}: the record keeps its bytes"
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn a_standing_receipt_that_a_run_opens_and_does_not_write_keeps_its_modification_time() {
+    let state = state("receipt-standing-time");
+    let receipt = state.join("receipt");
+    fs::write(&receipt, b"the previous run's receipt lines\n").unwrap();
+    let earlier = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_501_600);
+    fs::File::options()
+        .write(true)
+        .open(&receipt)
+        .unwrap()
+        .set_modified(earlier)
+        .unwrap();
+    let before = fs::metadata(&receipt).unwrap();
+    let opened = open(&receipt, &state).map(drop);
+    let behind = fs::metadata(&receipt).unwrap();
+    remove(&state);
+    assert_eq!(
+        opened,
+        Ok(()),
+        "premise: the open admits the standing receipt"
+    );
+    assert_eq!(
+        (behind.len(), behind.mtime(), behind.mtime_nsec()),
+        (before.len(), before.mtime(), before.mtime_nsec()),
+        "(the receipt's length, its modification time in seconds and in nanoseconds) behind an open that \
+         wrote no byte"
+    );
+}
+
+#[test]
+fn a_standing_receipt_whose_reservation_fails_behind_a_moved_time_keeps_its_modification_time() {
+    let state = state("receipt-refused-time");
+    let receipt = state.join("receipt");
+    fs::write(&receipt, b"the previous run's receipt lines\n").unwrap();
+    let earlier = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_501_600);
+    fs::File::options()
+        .write(true)
+        .open(&receipt)
+        .unwrap()
+        .set_modified(earlier)
+        .unwrap();
+    let before = fs::metadata(&receipt).unwrap();
+    let seen = [libc::ENOSPC, libc::EOPNOTSUPP].map(|code| {
+        BEHIND_RESERVATION.set(Some(Box::new(move |file: &File| {
+            file.set_modified(earlier + Duration::from_secs(86_400))
+                .unwrap();
+            io::Error::from_raw_os_error(code)
+        })));
+        let opened = open(&receipt, &state).map(drop);
+        let reserved = BEHIND_RESERVATION.take().is_none();
+        let behind = fs::metadata(&receipt).unwrap();
+        (
+            reserved,
+            opened,
+            (behind.len(), behind.mtime(), behind.mtime_nsec()),
+        )
+    });
+    remove(&state);
+    let full = io::Error::from_raw_os_error(libc::ENOSPC);
+    let refused = format!("{} has no room for a first line: {full}", receipt.display());
+    let stood = (before.len(), before.mtime(), before.mtime_nsec());
+    assert_eq!(
+        seen,
+        [(true, Err(refused), stood), (true, Ok(()), stood)],
+        "(the open reached its reservation, the open's result, the receipt's length and modification time) \
+         for a reservation that moved the time by a day and then failed with ENOSPC, and with EOPNOTSUPP"
     );
 }

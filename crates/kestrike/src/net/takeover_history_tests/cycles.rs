@@ -719,6 +719,81 @@ fn designate(world: &World, host: Host) {
     }
 }
 
+/// ATTACH-AFTER-GONE: `readmit` records the fenced entry of `host` gone before it records and enrolls a new attach
+/// for `host`. The replacement local record carries the EXHID of the host's previous record.
+pub(super) fn readmit(world: &mut World, host: Host) {
+    use crate::failover::attachments::Peer;
+    use crate::failover::reconcile::{Binding, Listing, Settle, StandbyGate, enroll_standby};
+    use crate::failover::records::ERA;
+    use crate::failover::takeover::tests::{instance_of, successor_record};
+    let (_, local) = world.host(host);
+    let local = local.0.expect("the returning host's local record");
+    let exhid = local.pair().exhid.bytes()[0];
+    // The owner's ENDED-PREEMPT removes an ended attach's non-holding registration before it drops the pair.
+    let ended = local.pair();
+    (world.reservation.borrow_mut().entries).retain(|entry| entry.holder || entry.pair != ended);
+    rewrite_volume(world, |record| {
+        record.pairs.retain(|recorded| recorded.host != host);
+    });
+    let (gate, volume_id) = (StandbyGate::qualified(), restart_tests::volume_id());
+    let tenure = record_now(world);
+    let mut reconciler = Reconciling::new(store_client(&world.records));
+    let witness = reconciler.detachable(&tenure, volume_id, host, &[]);
+    let witness = witness.expect("the fenced entry's detach witness");
+    let held = volume_now(world);
+    let listed: Vec<String> = (held.live_hosts())
+        .map(|live| instance_of(live).as_str().to_owned())
+        .collect();
+    let settled = [SETTLE_US, 2 * SETTLE_US].map(|at| Listing {
+        at,
+        instances: &listed,
+    });
+    let window = Settle {
+        requested: 0,
+        settle: SETTLE_US,
+    };
+    let released =
+        reconciler.release_attach(&gate, &tenure, &witness, &settled, window, &[], || {
+            Err(crate::failover::attachments::Unlisted)
+        });
+    released.expect("the fenced entry is recorded gone");
+    let unbound: Vec<Peer> = (held.live_hosts())
+        .filter(|live| {
+            (held.live(*live).and_then(|seq| held.event(seq))).is_some_and(|e| e.instance.is_none())
+        })
+        .map(|live| Peer {
+            host: live,
+            instance: instance_of(live),
+        })
+        .collect();
+    let binding = Binding {
+        instance: instance_of(host),
+        unbound: &unbound,
+        listing: Some(&listed),
+    };
+    let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
+    let recorded =
+        reconciler.record_standby(&gate, shard(), volume_id, host, ERA, &bounds, &binding);
+    recorded.expect("the returning host's attach");
+    let mut persisted = None;
+    let enrolled = enroll_standby(
+        &gate,
+        shard(),
+        &holder_of(host),
+        &bounds,
+        &mut store_client(&world.records),
+        |key| {
+            Ok(persisted
+                .insert(successor_record(host, key.encode(), exhid))
+                .clone())
+        },
+    );
+    enrolled.expect("the returning host's enrollment");
+    let record = persisted.expect("the returning host's local record");
+    world.generated.retain(|(known, _)| *known != host);
+    world.generated.push((host, record));
+}
+
 /// `Err` identifies the failed `reserve` or `designate` call, or reports `record.standby` when it differs from
 /// `Some(host)`.
 fn designated_as(world: &World, host: Host) -> Result<(), String> {
@@ -965,6 +1040,9 @@ impl Run<'_> {
         let hosts = [a_host(), c_host(), d_host()];
         let host = hosts.into_iter().find(|host| !excluded.contains(host));
         let host = host.expect("three attached hosts");
+        if volume_now(world).deposed(host).is_some() {
+            readmit(world, host);
+        }
         designate(world, host);
         host
     }
@@ -1074,6 +1152,7 @@ impl Run<'_> {
             Recovery::Takeover => {
                 let standby = self.standby(world);
                 self.unauthorized(world);
+                super::fence_ahead(&world.records, world.shard, standby);
                 self.outage(world, 1);
                 let (taken, _) = world.takeover(standby);
                 let taken = self.refusable(taken, "the standby's takeover")?;
@@ -1088,6 +1167,7 @@ impl Run<'_> {
                 let before = world.evidence();
                 let (mut card, local) = world.host(standby);
                 card.stop_at = Some(3);
+                super::fence_ahead(&world.records, world.shard, standby);
                 let path = takeover_of(&world.records, standby);
                 let taken = path.run(&mut store_client(&world.records), &local, &mut card);
                 let stopped = taken.is_err_and(|r| matches!(r.check, Check::FirstReport(_)));
@@ -1108,6 +1188,7 @@ impl Run<'_> {
                 let standby = self.standby(world);
                 let before = world.evidence();
                 let (mut card, local) = world.host(standby);
+                super::fence_ahead(&world.records, world.shard, standby);
                 let path = takeover_of(&world.records, standby);
                 for arm in [Arm::Pass, Arm::Pass, Arm::Timeout { commit: true }] {
                     world.records.schedule(arm);
@@ -1360,9 +1441,14 @@ fn replace(run: &mut Run<'_>, world: &mut World, serving: &mut Serving<'_>, repl
     if !roles_kept(run, world, &mut reconciler, host, &at) {
         return;
     }
-    match end_latest(&mut reconciler, world, replaced) {
-        Ok(ended) if !ended.named() => {}
-        ended => {
+    let ended = match volume_now(world).deposed(replaced) {
+        Some(_) => None,
+        None => Some(end_latest(&mut reconciler, world, replaced)),
+    };
+    match ended {
+        None => {}
+        Some(Ok(ended)) if !ended.named() => {}
+        Some(ended) => {
             let at = format!("{at}: {ended:?}");
             fail(
                 &mut run.progress,
@@ -1376,7 +1462,7 @@ fn replace(run: &mut Run<'_>, world: &mut World, serving: &mut Serving<'_>, repl
         fail(&mut run.containment, "a replaced host returned", at.clone());
     }
     run.replaced.push(replaced);
-    let seq = (volume_now(world).latest(replaced)).map(|(seq, _)| seq);
+    let seq = (volume_now(world).latest_entry(replaced)).map(|(seq, _)| seq);
     let seq = seq.expect("the ended entry is retained");
     if !ended_stays(run, world, &mut reconciler, (replaced, seq), &at) {
         return;
@@ -1572,7 +1658,7 @@ fn ended_stays(
         refused = matches!(recorded, Err(ReconcileError::Conflict));
     }
     let volume = volume_now(world);
-    let latest = volume.latest(replaced);
+    let latest = volume.latest_entry(replaced);
     let ended = latest.is_some_and(|(at, entry)| at == seq && entry.kind == EventKind::Ended);
     if !refused || !ended {
         let rule = "a host attached again before its ended entry was gone";
@@ -1785,8 +1871,15 @@ fn released(
     let attached_gone = "an entry was recorded gone while its instance is attached";
     if !early {
         let shown = run.attached.clone();
-        let refused =
-            reconciler.release_attach(&gate, &tenure, &witness, &settled(&shown), window, &[]);
+        let refused = reconciler.release_attach(
+            &gate,
+            &tenure,
+            &witness,
+            &settled(&shown),
+            window,
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        );
         if refused != Err(ReconcileError::Conflict) || !still_ended(world) {
             let at = format!("{at}: host {}: on listings that show it", replaced.get());
             fail(&mut run.containment, attached_gone, at);
@@ -1807,8 +1900,15 @@ fn released(
                 [SETTLE_US, 2 * SETTLE_US - 1],
             ] {
                 let early = listings(at, &clean);
-                let released =
-                    reconciler.release_attach(&gate, &tenure, &witness, &early, window, &[]);
+                let released = reconciler.release_attach(
+                    &gate,
+                    &tenure,
+                    &witness,
+                    &early,
+                    window,
+                    &[],
+                    || Err(crate::failover::attachments::Unlisted),
+                );
                 refused &= released == Err(ReconcileError::Conflict);
             }
         }
@@ -1822,8 +1922,15 @@ fn released(
         .filter(|attached| **attached != instance)
         .cloned()
         .collect();
-    let released =
-        reconciler.release_attach(&gate, &tenure, &witness, &settled(&listed), window, &[]);
+    let released = reconciler.release_attach(
+        &gate,
+        &tenure,
+        &witness,
+        &settled(&listed),
+        window,
+        &[],
+        || Err(crate::failover::attachments::Unlisted),
+    );
     run.planted |= early && released.is_ok();
     let after = volume_now(world);
     let gone =
@@ -2226,7 +2333,9 @@ fn tenure(
         let rule = "a recovery changed the generation, the volume or the named checkpoint";
         fail(&mut run.containment, rule, at("the manifest"));
     }
-    let warm = serving.owner.recovery_report().warm;
+    let recovered = serving.owner.recovery_report();
+    super::WARM_READS_PEAK.with(|most| most.set(most.get().max(recovered.warm_reads_peak)));
+    let warm = recovered.warm;
     let failed_units = warm.failed_units;
     if failed_units as usize != run.damaged.intersection(&run.rows).count() {
         let rule = "the recovery's loss report differs from the injected row units";
@@ -2246,7 +2355,8 @@ fn tenure(
         fail(&mut run.safety, rule, at(&entry));
     }
     let restored = resident.len() as u64;
-    let suffix = serving.open_suffix(&world.records);
+    let ends = serving.owner.certified().unwrap_or_default();
+    let suffix = serving.open_certifying(&world.records, &ends);
     let chain = record_now(world).ancestry.as_slice().len();
     if suffix {
         run.suffixes += 1;
@@ -2974,6 +3084,11 @@ impl Run<'_> {
     }
 }
 
+/// `run` reserves one `suffix_bounds().step` of delta-region capacity per chain slot.
+pub(crate) fn delta_blocks() -> u64 {
+    MAX_CHAIN as u64 * super::suffix_bounds().step
+}
+
 /// Runs `config`'s cycles over a fresh shard and judges them.
 ///
 /// # Panics
@@ -2981,6 +3096,7 @@ impl Run<'_> {
 /// When `config` asks for more than [`MAX_CYCLES`] cycles, captures no object or 100 or more, or its fill numbers
 /// reach the leak control's keys or overlap its captured objects, before any cycle runs.
 pub(crate) fn run(config: &Config) -> Report {
+    let _region = crate::storage::warm_sim::regioned(delta_blocks());
     assert!(
         config.cycles <= MAX_CYCLES,
         "a run of {} cycles is past the {MAX_CYCLES} cycles whose boot nonces and leak keys stay distinct",

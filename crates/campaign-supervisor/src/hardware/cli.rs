@@ -10,7 +10,7 @@ use crate::store::{Store, View};
 pub fn run(args: &[OsString]) -> Supervisor {
     match execute(args) {
         Ok((value, exit)) => {
-            let _ = writeln!(std::io::stdout(), "{value}");
+            crate::output::line(&value);
             exit
         }
         Err(error) => {

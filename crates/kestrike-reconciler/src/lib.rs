@@ -26,6 +26,8 @@
 //! ```
 
 pub mod aws;
+pub mod change;
+pub mod check;
 pub mod cli;
 pub mod config;
 pub mod directory;
@@ -40,6 +42,8 @@ pub mod status;
 pub mod verdict;
 
 #[cfg(test)]
+mod aliased_inputs_tests;
+#[cfg(test)]
 mod fixture;
 #[cfg(test)]
 mod fixture_tests;
@@ -52,6 +56,12 @@ mod fixture_tests;
 )]
 mod scratch;
 
-#[cfg(test)]
 #[path = "../../kestrike/src/bind/local_fs.rs"]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the service reads a link's file system type with `type_of` alone"
+    )
+)]
 mod local_fs;
