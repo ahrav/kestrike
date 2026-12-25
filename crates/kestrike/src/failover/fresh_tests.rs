@@ -3185,16 +3185,11 @@ fn a_flipped_record_stays_unnamed_behind_a_refused_foreign_name_and_its_fresh_ac
     assert!(warm.is_none(), "the tenure of an unnamed record opens cold");
 }
 
-/// HOLD-UNDER-NAMED-SHARD at the fresh first acquisition, over one shard record and one volume. A volume record that
-/// names another shard refuses at the record checks as a volume contradiction, before the local record, the
-/// enrollment write, the bump and every device command, with the volume record and the shard record at their one
-/// commit. It requests the flip at the read tenure, as each volume contradiction does; the reconciler's flip refuses
-/// a displaced volume whose record names another shard (NAME-UNDER-NAMED-SHARD in `failover::reconcile`). The same
-/// volume with no shard named, as a shard's first volume has it, and with its own shard named activates.
 #[test]
-fn a_fresh_acquisition_refuses_a_volume_whose_record_names_another_shard_before_its_enrollment() {
+fn a_fresh_acquisition_refuses_a_volume_whose_record_names_another_shard_or_none_before_its_enrollment()
+ {
     let another = Shard::new(shard().get() + 1).unwrap();
-    for (named, activates) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+    for (named, activates) in [(None, false), (Some(shard()), true), (Some(another), false)] {
         let held = VolumeRecord {
             shard: named,
             ..unactivated_record()
@@ -3225,10 +3220,8 @@ fn a_fresh_acquisition_refuses_a_volume_whose_record_names_another_shard_before_
         let refused = ran.unwrap_err();
         assert_eq!(
             (refused.check, refused.flip),
-            (
-                Check::Volume(Trigger::VolumeState),
-                Some(Target::of(&shard_record(0)))
-            )
+            (Check::Deposed, None),
+            "naming {named:?}"
         );
         assert!(
             log.borrow().is_empty(),
@@ -3246,4 +3239,147 @@ fn a_fresh_acquisition_refuses_a_volume_whose_record_names_another_shard_before_
             "neither record takes a write"
         );
     }
+}
+
+/// The record `Reconciler::create_shard` takes for [`shard`] on [`volume_id`].
+fn created() -> ShardRecord {
+    ShardRecord {
+        spare: None,
+        ..shard_record(0)
+    }
+}
+
+/// `one_host` returns a store in which the reconciler created [`shard`] on [`volume_id`] and recorded the owner's
+/// attach. `one_host` also returns the next shard's record, which names the same owner and active volume.
+fn one_host() -> (Shared, ShardRecord) {
+    let store = Shared::new();
+    let mut reconciler = Reconciler::new(client(&store));
+    reconciler.create_shard(created()).unwrap();
+    reconciler
+        .provision(volume_id(), volume_record().layout)
+        .unwrap();
+    reconciler.record_attach(volume_id(), host(), ERA).unwrap();
+    let theirs = ShardRecord {
+        shard: Shard::new(shard().get() + 1).unwrap(),
+        ..created()
+    };
+    (store, theirs)
+}
+
+#[test]
+fn a_second_shard_of_one_host_takes_no_tenure_on_the_volume_its_first_shard_was_created_on() {
+    let (store, theirs) = one_host();
+    let over = Reconciler::new(client(&store)).create_shard(theirs);
+    assert_eq!(over.map(drop), Err(ReconcileError::Conflict));
+    let absent = client(&store).read::<ShardRecord>(Key::Shard(theirs.shard));
+    assert_eq!(absent.map(drop), Err(StoreError::Absent));
+    client(&store).create_shard(theirs).unwrap();
+    let log = Log::default();
+    let mut card = Card::new(&log);
+    let mut local = records(&log);
+    run(&store, &mut plane(), &mut local, &mut card).expect("shard 7 activates");
+    assert_eq!(*log.borrow(), FULL);
+    log.borrow_mut().clear();
+    let commits = crate::failover::restart::tests::commits(&store);
+    let mut second = fresh_client(&store, &mut local);
+    let refused = fresh_of(theirs.shard, holder())
+        .run(
+            &mut second,
+            &mut plane(),
+            &mut local,
+            &mut card,
+            &mut Refusals::default(),
+        )
+        .unwrap_err();
+    drop(second);
+    assert_eq!((refused.check, refused.flip), (Check::Deposed, None));
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+    assert!(!local.refused);
+    assert_eq!(crate::failover::restart::tests::commits(&store), commits);
+    assert!(restart_run(&store, &local, &mut card).is_ok());
+}
+
+/// The two starts of an owner process: the fresh first acquisition and the same-host restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Fresh,
+    Restart,
+}
+
+/// Each start of each shard, keyed by the shard's index in [`served`].
+const STARTS: [(usize, Start); 4] = [
+    (0, Start::Fresh),
+    (0, Start::Restart),
+    (1, Start::Fresh),
+    (1, Start::Restart),
+];
+
+/// `served` runs `starts` in order over one local record and one device, for [`shard`] at index 0 and `theirs` at
+/// index 1. A shard holds a right to serve after a step while the stored shard record names the `(g, owner, E)`
+/// of the last session that a start of the shard returned. `served` returns whether [`shard`] held a right after
+/// some step, and whether both shards held one after the same step.
+fn served(store: &Shared, theirs: Shard, starts: &[(usize, Start)]) -> (bool, bool) {
+    let shards = [shard(), theirs];
+    let log = Log::default();
+    let mut card = Card::new(&log);
+    let mut local = records(&log);
+    let mut sessions = [None, None];
+    let (mut first, mut both) = (false, false);
+    for &(at, start) in starts {
+        let granted = match start {
+            Start::Fresh => {
+                let mut client = fresh_client(store, &mut local);
+                let ran = fresh_of(shards[at], holder()).run(
+                    &mut client,
+                    &mut plane(),
+                    &mut local,
+                    &mut card,
+                    &mut Refusals::default(),
+                );
+                ran.ok().map(|activated| activated.session().target())
+            }
+            Start::Restart => {
+                let ran = restart::tests::restart_of(shards[at], holder()).run(
+                    &mut client(store),
+                    &local,
+                    &mut card,
+                );
+                ran.ok().map(|restarted| restarted.session().target())
+            }
+        };
+        if granted.is_some() {
+            sessions[at] = granted;
+        }
+        let serves = [0, 1].map(|at| {
+            let stored = restart::tests::shard_now_of(store, shards[at]);
+            sessions[at] == Some(Target::of(&stored))
+        });
+        first |= serves[0];
+        both |= serves[0] && serves[1];
+    }
+    (first, both)
+}
+
+/// The 5,460 sequences of one to six starts of two shards of one host, `4 + 16 + 64 + 256 + 1024 + 4096`, run
+/// over the store of [`one_host`] after a store writer that reads only shard records created shard 8's record.
+/// Both shards hold a right to serve after the same step in 0 sequences. Shard 7 holds a right in the 4,368
+/// sequences that contain its fresh acquisition: 5,460 less the `3 + 9 + 27 + 81 + 243 + 729 = 1,092` sequences
+/// over the three other starts.
+#[test]
+fn no_sequence_of_starts_of_two_shards_of_one_host_leaves_both_a_right_to_serve_one_volume() {
+    let (mut sequences, mut first, mut both) = (0, 0, 0);
+    for length in 1..=6 {
+        for code in 0..4_usize.pow(length) {
+            let starts: Vec<_> = (0..length)
+                .map(|step| STARTS[code / 4_usize.pow(step) % 4])
+                .collect();
+            let (store, theirs) = one_host();
+            client(&store).create_shard(theirs).unwrap();
+            let (served_first, served_both) = served(&store, theirs.shard, &starts);
+            sequences += 1;
+            first += usize::from(served_first);
+            both += usize::from(served_both);
+        }
+    }
+    assert_eq!((sequences, both, first), (5_460, 0, 4_368));
 }

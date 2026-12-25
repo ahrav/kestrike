@@ -6,9 +6,11 @@
 use core::num::{NonZeroU16, NonZeroU32};
 
 use crate::failover::reconcile::{ReconcileError, Reconciler};
-use crate::failover::records::{Namespace, ShardRecord, VolumeId};
-use crate::failover::sim::host;
-use crate::net::ownership::ShardGeneration;
+use crate::failover::records::{
+    Namespace, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+};
+use crate::failover::sim::{host, layout};
+use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Shared};
 use crate::storage::store::{Client, Key, StoreError};
 use crate::storage::store_tests::{OWNER, SPARE, client, record, shard, stored};
@@ -254,5 +256,53 @@ fn a_replay_after_a_bump_and_a_spare_returns_the_stored_record() {
             stored: held,
         },
         "a moved record still refuses another owner's creation"
+    );
+}
+
+fn volume_commits(store: &Shared, volume: VolumeId) -> usize {
+    store.0.borrow().commit_count(&Key::Volume(volume))
+}
+
+fn stored_volume(store: &Shared, volume: VolumeId) -> VolumeRecord {
+    let item = store.0.borrow().current(&Key::Volume(volume)).cloned();
+    VolumeRecord::decode(&item.unwrap().value).unwrap()
+}
+
+#[test]
+fn a_create_cut_behind_its_volume_record_is_taken_up_by_no_retry_of_either_shard() {
+    let store = Shared::new();
+    let first = creation().active;
+    let other = Shard::new(shard().get() + 1).unwrap();
+    let theirs = ShardRecord {
+        shard: other,
+        ..creation()
+    };
+    Reconciler::new(client(&store))
+        .provision_for(shard(), first, layout())
+        .unwrap();
+    let orphan = stored_volume(&store, first);
+    let retried = provisioner(&store).create_shard(creation()).map(drop);
+    let taken = provisioner(&store).create_shard(theirs).map(drop);
+    let records = |key| store.0.borrow().current(&key).is_some();
+
+    assert_eq!(
+        (orphan.state, orphan.shard),
+        (VolumeState::Provisioning, Some(shard())),
+        "premise: the record the cut create left names its shard"
+    );
+    assert_eq!(
+        (retried, taken),
+        (Err(ReconcileError::Conflict), Err(ReconcileError::Conflict)),
+        "the same shard's retry, then the other shard's create"
+    );
+    assert_eq!(
+        (records(Key::Shard(shard())), records(Key::Shard(other))),
+        (false, false),
+        "neither shard record exists"
+    );
+    assert_eq!(
+        (stored_volume(&store, first), volume_commits(&store, first)),
+        (orphan, 1),
+        "the volume record keeps its one commit"
     );
 }
