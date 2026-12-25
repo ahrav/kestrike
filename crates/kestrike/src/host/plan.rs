@@ -70,16 +70,21 @@
 //! The layout holds four checkpoint slots for every sizing, one above the format's least, and the records' rule
 //! for a created volume holds it on the configuration's volume: a sizing on which four do not fit is refused,
 //! and none plans with three. A tenure publishes each checkpoint into a slot it has not named before, so a
-//! tenure publishes four at the most. The capture policy starts a pass 60 seconds behind the last pass's start,
-//! whether or not the tenure changed anything since, and for a publication the suffix asks; it holds a pass to
-//! the storage's slot count and its side list to the keys the index admits. A tenure therefore spends its slots
-//! in four ceilings, and the start a fifth ceiling brings is refused for want of a slot. A fresh tenure's suffix
-//! opens behind its first publication, so a restart ahead of that opens cold, with none of the tenure's
-//! objects, and a change that lands inside its first pass ends that pass unpublished, which puts the first
-//! publication at the second ceiling. From the refused start the tenure's roll is due. Where the shard record
-//! names a standby, the roll is the planned restart that ends the tenure, and the roll cap of 10 seconds
-//! bounds each try of it: a roll that has not withdrawn the tenure inside the cap resumes the tenure in place.
-//! Where the record names none, no roll starts and the tenure serves on to its journal's bound.
+//! tenure publishes four at the most. A pass is due 60 seconds behind the last pass's start, whether or not the
+//! tenure changed anything since, for a publication the suffix asks, and where a roll asks its start; the policy
+//! holds a pass to the storage's slot count and its side list to the keys the index admits. A pass that writes a
+//! unit of its stage spends its slot, whether or not it publishes, and one that ends ahead of its first unit
+//! write spends none. An idle tenure therefore spends its slots in four ceilings, and the start its fifth ceiling
+//! brings is refused for want of a slot. A fresh tenure's suffix opens behind its first publication, so a
+//! restart ahead of that opens cold, with none of the tenure's objects, and a change that lands inside its first
+//! pass ends that pass unpublished: ahead of the pass's first unit write it spends no slot, which puts the first
+//! publication at the second ceiling and, under a steady load, the refused start at the sixth. From the refused
+//! start the tenure's roll is due. A roll starts where the duties' conditions of its start hold, among them a
+//! standby that the shard record names and a suffix of the tenure in that record. A roll that starts is the
+//! planned restart that ends the tenure, and the roll cap of 10 seconds bounds each try of it: a roll that has
+//! not withdrawn the tenure inside the cap resumes the tenure in place. Where the record names no standby, no
+//! roll starts and the tenure serves on to its journal's bound. A fresh tenure that has named no checkpoint
+//! holds no suffix, so it does not roll either, whatever the record names.
 //!
 //! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
 //! bounds' margins and no more than 1,024. A tenure's suffix holds at most the region's blocks from its own
@@ -220,7 +225,7 @@ const RECEIVE: (u32, u32) = (1024, 600);
 /// Checkpoint slots of the volume's layout, one above the format's least. A tenure publishes into a slot it has
 /// not named before, so the count bounds a tenure's publications.
 const SLOTS: u64 = 4;
-/// The capture policy's time ceiling, in nanoseconds of the turn clock: a pass starts this long behind the last
+/// The capture policy's time ceiling, in nanoseconds of the turn clock: a pass is due this long behind the last
 /// pass's start, whether or not the tenure changed anything since.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
 /// The interval between the unit writes of a capture pass, in nanoseconds.
@@ -340,8 +345,11 @@ fn layout(keys: u64, largest: u64) -> Result<Layout, String> {
 /// The slot bound is the pool's own count, which a pass's start holds the pool to. A pass checkpoints the
 /// published objects, of which the index admits `keys`, and the side list holds an entry and a word for each
 /// of them, so the duties' rule that the side list covers a pass's snapshot holds and no removal ahead of a
-/// pass's cursor overflows it. The duties feed the byte trigger nothing, so a pass starts on the time ceiling
-/// alone, or for a publication the suffix asks.
+/// pass's cursor overflows it. A pass is due on the time ceiling, for a publication the suffix asks, which the
+/// duties count as the byte trigger, and where a roll asks its start. The duties feed the byte trigger no changed
+/// bytes, so it stands at its type's bound. The side list covers a pass, so no pass is boosted, and the three
+/// values that size the boost's reserve bind nothing: the decision delay and the removal rate stand at the least
+/// the policy's constructor admits, and the fast interval at the paced one.
 fn capture(keys: usize, slots: usize) -> CaptureConfig {
     CaptureConfig {
         n_max: keys,
