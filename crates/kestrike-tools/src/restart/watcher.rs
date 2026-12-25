@@ -427,7 +427,9 @@ fn trim() {
             .compare_exchange(last, now, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
     {
-        // SAFETY: `malloc_trim` takes one integer and moves no block that a caller holds.
+        // SAFETY: `malloc_trim` takes one integer and moves no block that a caller holds. It
+        // takes the allocator's locks: the SAFETY sentence at the handlers' registration in
+        // `arrange` states what that asks of the process.
         unsafe { libc::malloc_trim(0) };
     }
 }
