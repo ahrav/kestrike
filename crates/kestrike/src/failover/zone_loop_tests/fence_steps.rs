@@ -56,7 +56,8 @@ impl Fence {
         Self::until(|cell, owner| {
             let entry = cell.volume(1).latest_entry(owner).map(|(seq, _)| seq);
             let volume = cell.shard(1).active;
-            entry.is_some_and(|seq| cell.zone.clean.contains_key(&(volume, seq)))
+            let shard = cell.shard(1).shard;
+            entry.is_some_and(|seq| cell.zone.clean.contains_key(&(shard, volume, seq)))
         })
     }
 
