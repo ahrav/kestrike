@@ -949,7 +949,8 @@ counts of `caught_rules` sum to at most `caught`, and a profile that
 stores `history` as false and is no control counts no caught and no
 missed run. `sweep` holds the same for a profile it binds that the
 archive's listing classes as neither a control nor a history with a
-declared failure, whatever the row stores, ahead of its first write. A
+declared failure, whatever the row stores, ahead of its manifests and of
+any write to `sweep.json`. A
 failed check or a profile from the
 [healthy catalog](src/campaign/calibration/controls.rs) marked as a control
 holds all three commands with exit 4. `sweep` also exits 4 for a profile
