@@ -574,10 +574,10 @@ zero, false or empty. `release.on_target` and an operation's `exiting` read
 which is unknown and neither zero nor false. `abandoned` lists at most 32
 operations: where `abandoned_omitted` is above zero the list is cut, and
 the operations it leaves out are read from the controller's action log.
-`abandoned` holds the abandons of the gate that published it: a gate that a
-new process or a reopen over an unhalted gate built holds of an earlier
-gate's abandons an abandoned canary alone, so the controller's action log
-stays the record of each earlier abandon.
+`abandoned` holds the abandons of the gate that published it and of each
+gate whose record it took: a gate that took the record of the gate before it
+lists that gate's abandons too, and an abandon of a gate whose record was not
+handed on stands in the controller's action log alone.
 
 ```sh
 sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '{format, zone, tick, observed_us, gate}'

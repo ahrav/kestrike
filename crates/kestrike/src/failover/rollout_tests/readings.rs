@@ -343,21 +343,63 @@ fn a_gate_ahead_of_its_rebuild_publishes_the_halt_it_carries() {
 }
 
 #[test]
+fn a_successor_lists_the_abandon_that_the_gate_before_it_took() {
+    let (mut gate, mut world, abandoned) = wave_to(2, 2);
+    let freed = step(
+        &mut gate,
+        &mut world,
+        vec![Command::Abandon { id: abandoned.id }],
+    );
+    assert_eq!(freed.decisions, [Decision::Accepted]);
+    let listed = |reading: GateReading| -> Vec<ExitOperation> {
+        reading.abandoned.iter().map(|row| row.id).collect()
+    };
+    assert_eq!(
+        listed(read(&gate, &mut world, &freed)),
+        [abandoned.id],
+        "the gate that took the abandon lists it"
+    );
+    let mut next = super::handover::successor(&gate, &world);
+    let first = step(&mut next, &mut world, Vec::new());
+    assert_eq!(
+        listed(read(&next, &mut world, &first)),
+        [abandoned.id],
+        "the gate that took the record of the first lists the same operation"
+    );
+}
+
+#[test]
 fn the_abandoned_list_keeps_its_last_rows_and_counts_the_rest() {
-    let (mut gate, mut world) = (gate(), solo_zone());
     let total = 33_u8;
-    let commands = (1..=total).rev().flat_map(|id| {
-        let abandon = Command::Abandon { id: operation(id) };
-        [handoff(&world, 1, id), abandon]
-    });
-    let commands: Vec<Command> = commands.collect();
-    let outcome = tick(&mut gate, &mut world, commands);
-    let abandons = outcome.decisions.iter().skip(1).step_by(2);
-    assert!(abandons.eq(std::iter::repeat_n(&Decision::Accepted, usize::from(total))));
-    let reading = read(&gate, &mut world, &outcome);
-    let listed: Vec<ExitOperation> = reading.abandoned.iter().map(|row| row.id).collect();
+    let abandon = |gate: &mut Gate, world: &mut World, ids: std::ops::RangeInclusive<u8>| {
+        let commands = ids.rev().flat_map(|id| {
+            let abandon = Command::Abandon { id: operation(id) };
+            [handoff(world, 1, id), abandon]
+        });
+        let commands: Vec<Command> = commands.collect();
+        let outcome = tick(gate, world, commands);
+        let abandons = outcome.decisions.iter().skip(1).step_by(2);
+        let sent = outcome.decisions.len() / 2;
+        assert!(abandons.eq(std::iter::repeat_n(&Decision::Accepted, sent)));
+        outcome
+    };
     let last: Vec<ExitOperation> = (1..total).rev().map(operation).collect();
-    assert_eq!((listed, reading.abandoned_omitted), (last, 1));
+    for handed in [0, 2] {
+        let (mut gate, mut world) = (gate(), solo_zone());
+        let own = total - handed;
+        if handed > 0 {
+            abandon(&mut gate, &mut world, own + 1..=total);
+            gate = super::handover::successor(&gate, &world);
+        }
+        let outcome = abandon(&mut gate, &mut world, 1..=own);
+        let reading = read(&gate, &mut world, &outcome);
+        let listed: Vec<ExitOperation> = reading.abandoned.iter().map(|row| row.id).collect();
+        assert_eq!(
+            (listed, reading.abandoned_omitted),
+            (last.clone(), 1),
+            "of {handed} rows handed on, the later heads the list and the earlier is counted"
+        );
+    }
 }
 
 #[test]

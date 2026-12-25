@@ -97,7 +97,8 @@ abandoned action is accounted for.
   as step 2's target proof states; until it exists the controller's own abandons cannot be listed, so step 4
   cannot let dispatch resume: keep it stopped and escalate to `{escalation_owner}`. `gate.abandoned` in
   `status.json` lists the abandons that the gate now open holds and whose request can still run, the
-  controller's own among them (step 4). An abandon that an earlier gate took stands in that log alone.
+  controller's own among them (step 4). A gate that took the record of the gate before it lists that gate's
+  abandons too, and an abandon of a gate whose record was not handed on stands in that log alone.
 - **Expected invariant:** the controller sends no new renewal of the wave's authorization, and no deploy command
   of the zone leaves the controller. A `Start` or a `Rollback` of the release that the controller sent before
   the stop and whose decision is unread can still install a later authorization (`Gate::start`).
@@ -262,8 +263,9 @@ abandoned action is accounted for.
   that the gate holds and whose request can still run: its `id`, `host`, `shard`, `generation` and `attempts`,
   with `exiting`, whether a fresh report of that host shows the operation's exit in progress
   ([reading the reconciler status](README.md#reading-the-reconciler-status)). The list holds the abandons of
-  the gate that published it, at most 32 with the rest counted in `gate.abandoned_omitted`; an abandon that an
-  earlier gate took reads from the controller's action log alone (step 1).
+  the gate that published it and of each gate whose record it took, at most 32 with the rest counted in
+  `gate.abandoned_omitted`; an abandon of a gate whose record was not handed on reads from the controller's
+  action log alone (step 1).
 - **Action:** keep the dispatch stopped and read, for each abandoned action of the target proof, the controller's
   own included, until one of these shows. A tick leaves an operation out of `gate.abandoned` where its own view
   holds the shard's record at a later tenure than the operation's, and a tick with no such record lists it

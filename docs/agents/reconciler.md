@@ -1211,7 +1211,7 @@ The files:
   6 on, and a reader that requires it refuses a document of a lower
   format by its `format`.
 
-  The member `gate` holds one deploy phase's reading of the gate (`Reading`
+  The member `gate` holds one deploy phase's reading of the gate (`GateReading`
   in `crates/kestrike/src/failover/rollout/gate/reading.rs`). Every member
   is of the tick that gave `state`: the loop keeps the reading it took
   behind that tick, so a rebuild or a command that reaches the gate
