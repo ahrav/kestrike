@@ -352,7 +352,14 @@ fn a_late_write_of_the_fence_ends_the_alarm_on_its_tick(paired: bool, closes: Ev
     let (written, before) = seen.split_last().expect("a tick");
     let fence =
         |(_, outcomes): &(u64, Vec<Outcome>)| outcomes.iter().any(alarmed(host, Reason::Fence));
+    let waits = |(_, outcomes): &(u64, Vec<Outcome>)| {
+        let release =
+            |of: &&Outcome| matches!(of.step, Step::ReleaseAttach { host: of, .. } if of == host);
+        let mut releases = outcomes.iter().filter(release);
+        releases.any(|of| of.verdict != Verdict::Alarm(Reason::Fence))
+    };
     assert!(before.iter().all(fence), "the wait alarms until the write");
+    assert!(!before.iter().any(waits), "a release waits past the bound");
     assert!(!fence(written), "the tick of the write alarms");
     let held = case.cell.volume(1);
     let latest = held.latest(host).map(|(_, entry)| entry.kind);

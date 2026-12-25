@@ -661,7 +661,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             shards,
             unnamed,
         };
-        self.forget_relisted(&zone);
+        let rows = zone.volumes.iter().flatten();
+        self.forget_relisted(&zone, rows.map(|row| (row.volume, &row.attachments[..])));
         Observation {
             complete,
             answered: answered && looked_up,

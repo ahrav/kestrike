@@ -52,7 +52,7 @@ use crate::failover::loss::{FenceMark, Phase, Request};
 use crate::failover::reconcile::{
     Deposition, Displacement, Judged, Leftovers, Listing, ReconcileError, Settle, StandbyGate,
     UNREAD, bound as bound_instance, end_binds, fence_waits, foreign as other_shard,
-    mark_successor, shows_marked, unrecorded as foreign,
+    mark_successor, reclaims, shows_marked, unrecorded as foreign,
 };
 use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::retire::Target;
@@ -276,7 +276,7 @@ pub(super) fn rows_of(view: &ZoneView, volume: VolumeId) -> impl Iterator<Item =
 pub(super) fn relisted_steps(tick: &Tick<'_>) -> Vec<Step> {
     let mut steps = Vec::new();
     for view in &tick.ordered {
-        let Some(held) = records(tick.view, view.shard) else {
+        let Ok(Some(held)) = &view.records else {
             continue;
         };
         let (shard, volume) = (view.shard, &held.active);
@@ -808,22 +808,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    pub(super) fn forget_relisted(&mut self, view: &ZoneView) {
+    pub(super) fn forget_relisted<'a>(
+        &mut self,
+        view: &ZoneView,
+        listed: impl Iterator<Item = (VolumeId, &'a [String])>,
+    ) {
         if self.clean.is_empty() {
             return;
         }
         let peers = view.directory.peers();
         let volumes: BTreeSet<VolumeId> = self.clean.keys().map(|&(_, volume, _)| volume).collect();
         let mut rows: BTreeMap<VolumeId, Vec<&String>> = BTreeMap::new();
-        for row in view.volumes.iter().flatten() {
-            if volumes.contains(&row.volume) {
-                rows.entry(row.volume).or_default().extend(&row.attachments);
-            }
-        }
-        for (volume, ids) in &view.sighted {
-            if volumes.contains(volume) {
-                rows.entry(*volume).or_default().extend(ids);
-            }
+        for (volume, ids) in listed.filter(|(volume, _)| volumes.contains(volume)) {
+            rows.entry(volume).or_default().extend(ids);
         }
         self.clean.retain(|&(shard, volume, seq), kept| {
             let Some(rows) = rows.get(&volume) else {
@@ -867,7 +864,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `owe_mark` adds `volume` to `doubts` at the loop's first read of `record`'s shard while a fence waits on the
     /// volume, because an ended loop can have left the fence's last write in flight.
     pub(super) fn owe_mark(&mut self, record: &ShardRecord, volume: &VolumeRecord) {
-        if !self.doubts.read.insert(record.shard) {
+        let writable =
+            reclaims(record, volume.volume).is_ok() && !other_shard(volume, record.shard);
+        if !writable || !self.doubts.read.insert(record.shard) {
             return;
         }
         let mut hosts = volume.events.iter().map(|event| event.host);
@@ -913,22 +912,40 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(records) = records(tick.view, shard) else {
             return (Verdict::Wait(Reason::Unreported), None);
         };
-        let record = records.record;
-        let volume = record.active;
         let latest = records.active.latest_entry(host);
         let bound = latest.and_then(|(seq, event)| Some((seq, event.instance?)));
         let Some((seq, instance)) = bound else {
             return (Verdict::Wait(Reason::Moved), None);
         };
+        let (waited, entry) = (waited(records, host), waiting(&records.record, seq));
+        let own = (host, seq, instance);
+        match self.release(gate, tick, records, own, budget, effects) {
+            (Verdict::Wait(reason), reclaim) => {
+                (self.fencing(tick, waited, entry, reason), reclaim)
+            }
+            ran => ran,
+        }
+    }
+
+    fn release(
+        &mut self,
+        gate: &StandbyGate,
+        tick: &mut Tick<'_>,
+        records: &ShardRecords,
+        (host, seq, instance): (Host, u32, InstanceId),
+        budget: &mut Budget,
+        effects: &mut impl ControlPlane,
+    ) -> (Verdict, Option<Reclaim>) {
+        let record = records.record;
+        let (shard, volume) = (record.shard, record.active);
         let fenced = takes_mark(records, host);
         let waited = waited(records, host);
-        let entry = waiting(&record, seq);
         let Some(survey) = listing(tick.view, volume) else {
             self.unread(volume);
-            return (self.fencing(tick, waited, entry, Reason::Unlisted), None);
+            return (Verdict::Wait(Reason::Unlisted), None);
         };
         if self.unread_now.contains(&volume) {
-            return (self.fencing(tick, waited, entry, Reason::Unlisted), None);
+            return (Verdict::Wait(Reason::Unlisted), None);
         }
         let sighted = seen(&tick.fresh, volume);
         if survey
@@ -936,43 +953,43 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .chain(sighted)
             .any(|id| id == instance.as_str())
         {
-            return (self.fencing(tick, waited, entry, Reason::Moved), None);
+            return (Verdict::Wait(Reason::Moved), None);
         }
         let config = self.bounds.config();
         let (settle_us, tick_us) = (config.detach_settle_us, config.tick_us);
         let requested = match self.requests.get(&(volume, seq)) {
             Some(sent) => match sent.returned_us {
                 Some(returned) => returned,
-                None => return (self.fencing(tick, waited, entry, Reason::Settling), None),
+                None => return (Verdict::Wait(Reason::Settling), None),
             },
             None => tick.started_us.saturating_add(tick_us),
         };
         let requested = match self.detached.get(&(volume, instance)) {
             Some(sent) => match sent.returned_us {
                 Some(returned) => requested.max(returned),
-                None => return (self.fencing(tick, waited, entry, Reason::Settling), None),
+                None => return (Verdict::Wait(Reason::Settling), None),
             },
             None => requested,
         };
         let at = tick.surveyed_us;
         if at.saturating_sub(requested) < settle_us {
-            return (self.fencing(tick, waited, entry, Reason::Settling), None);
+            return (Verdict::Wait(Reason::Settling), None);
         }
         if !tick.fresh.contains_key(&volume) {
             match effects.attachments(&volume) {
                 Ok(read) => self.saw(&mut tick.fresh, volume, &read),
                 Err(Unlisted) => {
                     self.unread(volume);
-                    return (self.fencing(tick, waited, entry, Reason::Unlisted), None);
+                    return (Verdict::Wait(Reason::Unlisted), None);
                 }
             }
         }
         let sighted = || seen(&tick.fresh, volume);
         if sighted().any(|id| id == instance.as_str()) {
-            return (self.fencing(tick, waited, entry, Reason::Moved), None);
+            return (Verdict::Wait(Reason::Moved), None);
         }
         if sighted().any(|id| InstanceId::new(id).is_none()) {
-            return (self.fencing(tick, waited, entry, Reason::Unlisted), None);
+            return (Verdict::Wait(Reason::Unlisted), None);
         }
         let peers = tick.view.directory.peers();
         let held = &records.active;
@@ -982,7 +999,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         if waited && shows_marked(held, survey.iter().chain(sighted())) {
             self.clean.remove(&(shard, volume, seq));
-            return (self.fencing(tick, waited, entry, Reason::Moved), None);
+            return (Verdict::Wait(Reason::Moved), None);
         }
         let marks = |listings: &[&[String]]| {
             let set = record.standby.map(|standby| (standby, host));
@@ -1009,13 +1026,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 attempt,
             };
             self.clean.insert((shard, volume, seq), kept);
-            return (self.fencing(tick, waited, entry, Reason::Settling), None);
+            return (Verdict::Wait(Reason::Settling), None);
         };
         let settled = kept
             .at
             .filter(|&first| at.saturating_sub(first) >= settle_us);
         let Some(first) = settled else {
-            return (self.fencing(tick, waited, entry, Reason::Settling), None);
+            return (Verdict::Wait(Reason::Settling), None);
         };
         if fenced {
             return self.mark(
@@ -1062,16 +1079,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         match released {
             Ok(()) => {
                 self.clean.remove(&(shard, volume, seq));
-                self.deposing.remove(&entry);
+                self.deposing.remove(&waiting(&record, seq));
                 (Verdict::Advance, Some(Reclaim::Gone))
-            }
-            Err(ReconcileError::Conflict) => {
-                self.telemetry.events.failed(ReconcileError::Conflict);
-                (self.fencing(tick, waited, entry, Reason::Moved), None)
             }
             Err(ReconcileError::Unlisted) => {
                 self.unread(volume);
-                (self.fencing(tick, waited, entry, Reason::Unlisted), None)
+                (Verdict::Wait(Reason::Unlisted), None)
             }
             Err(error) => {
                 if error.may_commit() {
@@ -1240,19 +1253,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.deposing.remove(&waiting(record, seq));
                 (Verdict::Advance, None)
             }
-            Err(ReconcileError::Conflict) => {
-                self.telemetry.events.failed(ReconcileError::Conflict);
-                (
-                    self.fencing(tick, true, waiting(record, seq), Reason::Moved),
-                    None,
-                )
-            }
             Err(ReconcileError::Unlisted) => {
                 self.unread(volume);
-                (
-                    self.fencing(tick, true, waiting(record, seq), Reason::Unlisted),
-                    None,
-                )
+                (Verdict::Wait(Reason::Unlisted), None)
             }
             Err(error) => {
                 if error.may_commit() {
