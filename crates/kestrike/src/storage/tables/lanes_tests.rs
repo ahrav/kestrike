@@ -94,7 +94,7 @@ fn serial(tables: &mut Tables<'_>, live: &Pool, restored: &Restored) {
     };
     tables.bind_naming(slot, restored.key, restored.expiry, naming);
     live.capture_insert(&capture, slot);
-    if tables.state.note_deadline(restored.expires_at_s) {
+    if tables.note_deadline(slot, restored.expires_at_s) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     let installed =
@@ -234,6 +234,11 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
         atomics(tables.generations),
         atomics(tables.versions),
         atomics(tables.steps),
+        tables
+            .expiry_zones
+            .iter()
+            .map(|&bound| u64::from(bound))
+            .collect(),
         vec![
             u64::from(tables.domain.head),
             u64::from(tables.domain.tail),
@@ -242,6 +247,7 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
             tables.state.ledger.resident as u64,
             u64::from(tables.state.earliest_deadline),
             u64::from(tables.state.pass_earliest),
+            u64::from(tables.state.zone_earliest),
             live.insert_step.load(Ordering::Relaxed),
             live.eligible.load(Ordering::Relaxed) as u64,
             u64::from(live.deadline_bound.load(Ordering::Relaxed)),

@@ -24,13 +24,13 @@ use crate::index::{IndexConfig, Ratio};
 const SECOND: u64 = 1_000_000_000;
 
 /// Publishes `n` with a deadline of `deadline` seconds.
-fn publish(storage: &Storage<TestPlatform>, n: u8, deadline: u64) -> usize {
+pub(super) fn publish(storage: &Storage<TestPlatform>, n: u8, deadline: u64) -> usize {
     super::lookup_tests::publish(storage, key(n), deadline * SECOND, &body(n)).slot_index()
 }
 
 /// As `ready`, with the index at a quarter load, so a table full of
 /// residents does not meet `IndexFull` under an unlucky hash key.
-fn roomy(slots: usize) -> Storage<TestPlatform> {
+pub(super) fn roomy(slots: usize) -> Storage<TestPlatform> {
     let slot_count = slots;
     let limits = [slots];
     let fills = [2usize];
@@ -51,11 +51,11 @@ fn roomy(slots: usize) -> Storage<TestPlatform> {
     storage
 }
 
-fn expire(storage: &Storage<TestPlatform>) -> super::expire::ExpiryReport {
+pub(super) fn expire(storage: &Storage<TestPlatform>) -> super::expire::ExpiryReport {
     storage.expire_step(&mut generous()).unwrap()
 }
 
-fn removed(report: &super::expire::ExpiryReport) -> Option<usize> {
+pub(super) fn removed(report: &super::expire::ExpiryReport) -> Option<usize> {
     match report.commit {
         Some(Commit::Evicted { victim, .. }) => Some(victim.slot_index()),
         _ => None,
@@ -63,7 +63,7 @@ fn removed(report: &super::expire::ExpiryReport) -> Option<usize> {
 }
 
 /// Queues `samples`, each in seconds.
-fn ticks(storage: &Storage<TestPlatform>, samples: &[Option<u64>]) {
+pub(super) fn ticks(storage: &Storage<TestPlatform>, samples: &[Option<u64>]) {
     let scaled: Vec<Option<u64>> = samples
         .iter()
         .map(|sample| sample.map(|s| s * SECOND))
@@ -405,10 +405,14 @@ fn a_run_wraps_within_one_call_and_stops_at_its_funded_limit() {
         .collect();
     assert_eq!(slots, [0, 1, 2], "the fixture's slots");
     ticks(&storage, &[Some(50), Some(50)]);
+    // A walk to a slot past slot 1 leaves 10 as the running least of the
+    // one zone: the least deadline behind the cursor.
     let set_cursor = |at: usize| {
         let live = storage.live_pool().unwrap();
         let mut access = live.lock().unwrap();
-        access.tables().state.cursor_expiry = at;
+        let tables = access.tables();
+        tables.state.cursor_expiry = at;
+        tables.state.zone_earliest = 10;
     };
     let four = SELECT_MIN + storage.commit_bundle() + 3 * SELECT_PER_VISIT;
     // From slot 5: slots 5, 6, 7 and 0 are funded; slot 1's expired
@@ -655,9 +659,10 @@ fn a_chosen_candidate_names_the_next_expired_resident() {
 enum Omit {
     /// The bind as the pool makes it.
     Nothing,
-    /// The pass's least and the published bound, with its atomic copy, go back to their values before the bind.
+    /// The pass's least, the cursor zone's least and the published bound, with its atomic copy, go back to their
+    /// values before the bind.
     Both,
-    /// Only the pass's least goes back, so the published bound stays lowered.
+    /// Only the two running leasts go back, so the published bound stays lowered.
     PassMinimum,
 }
 
@@ -670,7 +675,9 @@ enum Omit {
 /// visits, `slot < cursor`, and `ceil(count / visits)` calls reach it; the
 /// extra call covers the step's one error, a bind that lowers the bound
 /// after the step's unlocked read. The bind folds its deadline into the
-/// pass's running least as well as into the published bound, so the wrap on
+/// pass's running least and into the running least of the cursor's zone,
+/// which the visit of the zone's last slot folds into the pass's, as well
+/// as into the published bound, so the wrap on
 /// the way publishes a bound at or below the bind's deadline.
 ///
 /// The sample is the bind's deadline, between it and every other resident's.
@@ -679,7 +686,7 @@ enum Omit {
 /// the resident is never reached; a sample at or past the other deadlines
 /// would run the sweep regardless and mask the fault. With
 /// `Omit::PassMinimum` the step runs, and the wrap publishes the pass's
-/// least, above the bind's deadline.
+/// least, above the bind's deadline, from the two running leasts.
 fn bind_behind_the_cursor(omit: Omit) {
     const BIND: u64 = 20;
     const LATER: u64 = 100;
@@ -695,7 +702,11 @@ fn bind_behind_the_cursor(omit: Omit) {
         let mut access = live.lock().unwrap();
         let tables = access.tables();
         tables.state.cursor_expiry = cursor;
-        (tables.state.pass_earliest, tables.state.earliest_deadline)
+        (
+            tables.state.pass_earliest,
+            tables.state.earliest_deadline,
+            tables.state.zone_earliest,
+        )
     };
     let slot = publish(&storage, 13, BIND);
     assert_eq!(slot, 12, "the bind lands behind the cursor");
@@ -707,10 +718,16 @@ fn bind_behind_the_cursor(omit: Omit) {
         match omit {
             Omit::Nothing => {}
             Omit::Both => {
-                (tables.state.pass_earliest, tables.state.earliest_deadline) = before;
+                (
+                    tables.state.pass_earliest,
+                    tables.state.earliest_deadline,
+                    tables.state.zone_earliest,
+                ) = before;
                 live.publish_deadline_bound(before.1);
             }
-            Omit::PassMinimum => tables.state.pass_earliest = before.0,
+            Omit::PassMinimum => {
+                (tables.state.pass_earliest, tables.state.zone_earliest) = (before.0, before.2);
+            }
         }
     }
     let minimum = SELECT_MIN + storage.commit_bundle();

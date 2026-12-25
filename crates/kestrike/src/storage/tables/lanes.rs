@@ -5,15 +5,15 @@
 //! Invariants owned by this module:
 //!
 //! - DISJOINT-LANES: lane boundaries are multiples of 64 slots, so each lane's tails, keys, portable pairs, policy
-//!   links and level-0 free words are `&mut` slices no other lane holds; each lane also borrows only its own range of
+//!   links, level-0 free words and expiry zone bounds are `&mut` slices no other lane holds; each lane also borrows only its own range of
 //!   the records and the atomic per-slot words, and refuses a slot outside its range by panic before a write.
 //! - CHECK-BEFORE-WRITE: a binding writes nothing unless the writer's session admits its record, its slot is free and
 //!   its incarnation lies above the one the slot's `Free` word last issued, so a refusal leaves the tables as the
 //!   lane found them.
 //! - FOLD-ONCE: [`Tables::fold_lanes`] applies every effect a lane leaves pending exactly once: the summary bits of
 //!   each level-0 word a lane emptied, the lane's policy sublist spliced at the domain head in lane order, the slot
-//!   ledger, the capture membership count, the insertion clock at the last step a lane gave and the earliest
-//!   deadline.
+//!   ledger, the capture membership count, the insertion clock at the last step a lane gave, the earliest
+//!   deadline and the running least of the expiry cursor's zone, which takes that zone's bound as the lanes left it.
 //!   A lane installs with the capture lock and the pool gate held by the caller, so the result equals installing the
 //!   same bindings one at a time in lane order.
 
@@ -30,7 +30,10 @@ use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::slot::Record;
 use super::super::tables::SlotState;
 use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY};
-use super::Tables;
+use super::{EXPIRY_ZONE, Tables};
+
+// A lane owns the zone bounds of its slots because a zone is the 64 slots of one level-0 free word.
+const _: () = assert!(EXPIRY_ZONE == 64);
 
 /// One lane's share of the slot tables for slots `[start, end)`.
 pub(crate) struct Lane<'t> {
@@ -43,6 +46,8 @@ pub(crate) struct Lane<'t> {
     lifetimes: &'t mut [u32],
     next: &'t mut [u32],
     free: &'t mut [u64],
+    /// The deadline bounds of the lane's zones, one per level-0 free word.
+    zones: &'t mut [u32],
     generations: &'t [AtomicU64],
     versions: &'t [AtomicU64],
     steps: &'t [AtomicU64],
@@ -95,6 +100,7 @@ impl<'t> Tables<'t> {
             (&mut *self.tails, &mut *self.keys, &mut *self.deadlines);
         let (mut lifetimes, mut next) = (&mut *self.lifetimes, &mut *self.policy_next);
         let mut free = &mut self.free_slots[..leaves];
+        let mut zones = &mut self.expiry_zones[..leaves];
         let (records, generations, versions, steps_of) =
             (self.records, self.generations, self.versions, self.steps);
         reserve.iter().enumerate().map(move |(k, &steps)| {
@@ -128,6 +134,7 @@ impl<'t> Tables<'t> {
                 lifetimes: cut(&mut lifetimes, n),
                 next: cut(&mut next, n),
                 free: cut(&mut free, words),
+                zones: cut(&mut zones, words),
                 generations: &generations[shared.clone()],
                 versions: &versions[shared.clone()],
                 steps: &steps_of[shared],
@@ -184,6 +191,10 @@ impl<'t> Tables<'t> {
         live.insert_step.store(clock, Ordering::Relaxed);
         live.eligible.fetch_add(installed, Ordering::Relaxed);
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
+        // The lanes lowered their zones' bounds; the cursor's zone folds its bound, so the bound that zone's last
+        // visit stores covers a binding a lane installed behind the cursor.
+        let cursor_zone = self.expiry_zones[self.state.cursor_expiry / EXPIRY_ZONE];
+        self.state.zone_earliest = self.state.zone_earliest.min(cursor_zone);
         installed > 0 && self.state.note_deadline(earliest)
     }
 }
@@ -286,6 +297,8 @@ impl Lane<'_> {
         self.steps[local].store(self.step.0, Ordering::Relaxed);
         let folded = &mut self.folded;
         folded.earliest = folded.earliest.min(restored.expires_at_s);
+        let zone = &mut self.zones[local / EXPIRY_ZONE];
+        *zone = (*zone).min(restored.expires_at_s);
         if folded.head == POLICY_NONE {
             folded.tail = slot as u32;
         } else {
