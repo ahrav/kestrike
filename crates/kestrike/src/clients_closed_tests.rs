@@ -231,7 +231,16 @@ pub(crate) fn members(files: &Files) -> Result<BTreeMap<String, String>, String>
             "Cargo.toml: workspace members {listed:?}, where the guard reads [\"crates/*\"]"
         ));
     }
-    if root.lines().any(|line| line.trim() == "[package]") {
+    let package = |line: &str| {
+        let header = line.split('#').next().unwrap_or("").trim();
+        let name = header
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'));
+        name.and_then(|name| name.split('.').next())
+            .map(|first| first.trim().trim_matches(['"', '\'']).trim())
+            .is_some_and(|first| first == "package" || first == "project")
+    };
+    if root.lines().any(package) {
         return Err("Cargo.toml: a [package] table, whose targets the guard does not read".into());
     }
     let mut found: BTreeMap<String, String> = BTreeMap::new();
@@ -1098,4 +1107,34 @@ fn a_comment_behind_a_value_fails_the_form_rule_by_its_line() {
         text.replacen(SERDE, &format!("{SERDE}subtle-twin = \"1 # one\"\n"), 1)
     });
     assert_eq!(form_findings(&quoted, OPTIONAL), [""; 0]);
+}
+
+#[test]
+fn a_root_package_table_fails_the_census_in_each_spelling_of_its_header() {
+    let files = workspace();
+    let finding = "Cargo.toml: a [package] table, whose targets the guard does not read";
+    for header in [
+        "[package]",
+        "[package] # the root's own",
+        "[ package ]",
+        "[\"package\"]",
+        "['package']",
+        "[project]",
+        "[package.metadata]",
+    ] {
+        let plant = edited(files.clone(), "Cargo.toml", |text| {
+            format!("{text}\n{header}\nname = \"root\"\n")
+        });
+        assert_eq!(members(&plant), Err(finding.to_owned()), "{header}");
+    }
+    for header in [
+        "# [package]",
+        "[workspace.package] # [package]",
+        "[packages]",
+    ] {
+        let plant = edited(files.clone(), "Cargo.toml", |text| {
+            format!("{text}\n{header}\n")
+        });
+        assert!(members(&plant).is_ok(), "{header}");
+    }
 }
