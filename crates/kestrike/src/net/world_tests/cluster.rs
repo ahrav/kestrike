@@ -1673,11 +1673,35 @@ struct Put {
     probe: bool,
 }
 
+/// What a partition's last judgments leave standing while no method that
+/// can change the partition runs.
+///
+/// UNTOUCHED: a partition's storage tables, the media of its device, its
+/// registry and the acknowledgments its binding walk reads change only
+/// inside a method of [`Cell`] that takes the partition mutably, and each
+/// such method but the ones that judge or read out (`advance`, `check`,
+/// `conserve`, `account`, `take_probe`, `take_collected`, `audits` and
+/// `absorb`) calls [`Part::touch`] first. So while a judgment stands,
+/// judging again reads the state the judgment read. `set_clocks` moves the
+/// storage's clock, which no lens of a judgment reads.
+#[derive(Default)]
+struct Standing {
+    /// The conservation rule passed on the tables as they are.
+    conserved: bool,
+    /// The stopped boundary passed on the media, the index and the registry
+    /// as they are, and the walk of the bound records behind it read every
+    /// record and refused none: the key, owner and version of each header
+    /// it read, in the walk's order.
+    walked: Option<Vec<(u8, u8, u32)>>,
+}
+
 /// One owner's partition of the cluster: its scene, the operations its
 /// sessions hold, and the checks of its stopped boundaries.
 struct Part<'s, 'm> {
     cell: u8,
     scene: Scene<'s, 'm>,
+    /// The judgments that stand until the next [`Part::touch`].
+    standing: Standing,
     owner_due: u64,
     service_due: u64,
     /// Each client polled since its last read or outcome collection, so
@@ -1763,10 +1787,13 @@ trait Cell {
     fn next_due(&self, now: u64) -> Option<u64>;
     fn advance(&mut self, now: u64, checker: &Checker);
     /// Runs the registry and media check on the partition's state, and
-    /// fails an index binding that [`Checker::binding_rule`] refuses.
+    /// fails an index binding that [`Checker::binding_rule`] refuses. A
+    /// partition whose last such check passed and that no method touched
+    /// since runs the binding rule alone, over the headers that check read.
     fn check(&mut self, checker: &Checker);
     /// Judges the partition's storage tables with the conservation rule,
-    /// recording a failure in `checker`; returns whether the rule ran. The
+    /// recording a failure in `checker`; returns whether the rule ran, or
+    /// its last pass stands on tables no method touched since. The
     /// default, for a partition that holds no storage, returns `false`.
     fn conserve(&mut self, _checker: &Checker) -> bool {
         false
@@ -1861,6 +1888,34 @@ trait Cell {
 }
 
 impl<'s, 'm> Part<'s, 'm> {
+    /// Ends what stands judged of the partition (UNTOUCHED): the caller is
+    /// about to run code that can change what a judgment read.
+    fn touch(&mut self) {
+        self.standing = Standing::default();
+    }
+
+    /// Whether the last stopped boundary stands and the binding rule
+    /// refuses none of the headers its walk read. The rule reads the
+    /// checker, which another partition's action can change, so each
+    /// stopped boundary runs it over the standing headers, and a header it
+    /// refuses sends the caller to the walk, which reads the object whole.
+    /// The plant's late effect is read from each header as the walk reads
+    /// it.
+    fn stands(&mut self, checker: &Checker) -> bool {
+        let Some(headers) = &self.standing.walked else {
+            return false;
+        };
+        let mut late = self.late;
+        for &(key, owner, version) in headers {
+            late |= owner == self.cell && names(&self.unremoved, key, version);
+            if checker.binding_rule(key, version, owner).is_some() {
+                return false;
+            }
+        }
+        self.late = late;
+        true
+    }
+
     fn inbound(&self, side: usize, net: usize) -> bool {
         self.scene.nets[net].borrow().receivable(side) > 0
     }
@@ -2349,25 +2404,41 @@ impl Cell for Part<'_, '_> {
     }
 
     fn check(&mut self, checker: &Checker) {
-        let media = self.scene.media();
-        if let Err(failure) = boundary(&media, &self.registry, &mut self.lenses) {
-            checker.first.record(failure);
-        }
         self.accounts_due = true;
+        if self.stands(checker) {
+            return;
+        }
+        self.standing.walked = None;
+        let media = self.scene.media();
+        // The boundary's last step is the conservation rule over the
+        // tables, so a boundary that passes leaves that rule standing too.
+        let passed = match boundary(&media, &self.registry, &mut self.lenses) {
+            Ok(_) => true,
+            Err(failure) => {
+                checker.first.record(failure);
+                false
+            }
+        };
+        self.standing.conserved |= passed;
         // The header names the upload, so only an object whose header
         // names a binding a rule refuses is rebuilt in full. The plant's
         // late effect is read from each header before the rule is, from
         // this partition's own acknowledgments. A refused binding ends the
         // walk, and the run then has a failure and reads no effect.
         let mut late = self.late;
+        let mut headers = Vec::new();
         let refused = self.find_bound(|_, _, payload| {
             let (key, owner, version) = header(payload)?;
+            headers.push((key, owner, version));
             late |= owner == self.cell && names(&self.unremoved, key, version);
             checker
                 .binding_rule(key, version, owner)
                 .filter(|_| decoded(payload).is_some())
         });
         self.late = late;
+        if passed && matches!(refused, Ok(None)) {
+            self.standing.walked = Some(headers);
+        }
         if let Some(Some(rule)) = checker.settled(refused) {
             checker.violation(rule);
         }
@@ -2386,14 +2457,21 @@ impl Cell for Part<'_, '_> {
     }
 
     fn conserve(&mut self, checker: &Checker) -> bool {
+        if self.standing.conserved {
+            return true;
+        }
         let before = self.lenses.judgments();
-        if let Err(failure) = conserved(self.scene.storage, &mut self.lenses) {
-            checker.first.record(failure);
+        match conserved(self.scene.storage, &mut self.lenses) {
+            Ok(()) => self.standing.conserved = true,
+            Err(failure) => {
+                checker.first.record(failure);
+            }
         }
         self.lenses.judgments() > before
     }
 
     fn apply(&mut self, event: &Candidate, now: u64, checker: &mut Checker, plant: Plant) -> u64 {
+        self.touch();
         let bytes = event.0;
         if !matches!(bytes[1], PREPARE | SUPPLY | OUTCOME | READ)
             || bytes[0] != Domain::Workload as u8
@@ -2488,6 +2566,7 @@ impl Cell for Part<'_, '_> {
         probe: bool,
         now: u64,
     ) -> u64 {
+        self.touch();
         let Ok(id) = self.scene.clients[client].get(key_bytes(key), 0, 1 << 20, now, WAIT_US)
         else {
             return REFUSED;
@@ -2507,6 +2586,7 @@ impl Cell for Part<'_, '_> {
     }
 
     fn put(&mut self, key: u8, version: u32, object: Vec<u8>, probe: bool, now: u64) -> u64 {
+        self.touch();
         let named = CacheVersion(match self.store {
             Some(_) => cache_version(version),
             None => 0,
@@ -2535,6 +2615,7 @@ impl Cell for Part<'_, '_> {
     }
 
     fn invalidate(&mut self, key: u8, now: u64, checker: &mut Checker, plant: Plant) -> u64 {
+        self.touch();
         if self.store.is_some() {
             return self.request_invalidation(key, checker, plant);
         }
@@ -2575,6 +2656,7 @@ impl Cell for Part<'_, '_> {
     }
 
     fn cancel(&mut self, client: usize, key: u8) -> u64 {
+        self.touch();
         let session = &self.scene.clients[client];
         let Some(get) = self.gets[client]
             .iter()
@@ -2588,6 +2670,7 @@ impl Cell for Part<'_, '_> {
     }
 
     fn set_faults(&mut self, links: Faults, device: DeviceFaults, release: TxRelease) {
+        self.touch();
         for net in &self.scene.nets {
             let mut net = net.borrow_mut();
             net.set_faults(0, links);
@@ -2624,6 +2707,7 @@ impl Cell for Part<'_, '_> {
     }
 
     fn retired(&mut self) -> bool {
+        self.touch();
         for client in 0..CLIENTS {
             let scene = &mut self.scene;
             self.retiring[client].retain(|&id| !scene.clients[client].retire(id));
@@ -2690,6 +2774,7 @@ impl Cell for Part<'_, '_> {
     }
 
     fn take_draw_errors(&mut self) {
+        self.touch();
         for net in &self.scene.nets {
             net.borrow_mut().take_draw_error();
         }
@@ -2735,6 +2820,7 @@ impl Cell for Part<'_, '_> {
     }
 
     fn rest(&mut self, until: u64) {
+        self.touch();
         self.resting = until;
         self.owner_due = self.owner_due.max(until);
         self.service_due = self.service_due.max(until);
@@ -2749,6 +2835,7 @@ impl Cell for Part<'_, '_> {
     }
 
     fn compact(&mut self, checker: &Checker) -> usize {
+        self.touch();
         self.registry.retire(|_, label| match upload_of(label) {
             Some((key, version)) => checker
                 .keys
@@ -2772,10 +2859,12 @@ impl Cell for Part<'_, '_> {
     }
 
     fn leak(&mut self) {
+        self.touch();
         self.leak = true;
     }
 
     fn corrupt(&mut self, keys: u8) -> bool {
+        self.touch();
         (0..keys).any(|key| super::bundle::change_published(&self.scene, KEY_BASE + key))
     }
 }
@@ -3812,6 +3901,7 @@ fn nest<'c>(
             let part = Part {
                 cell: cell as u8,
                 scene,
+                standing: Standing::default(),
                 owner_due: start,
                 service_due: start,
                 polled: [false; CLIENTS],

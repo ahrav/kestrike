@@ -2669,11 +2669,11 @@ fn held_world(cell: Held) -> super::Cluster<'static> {
     world
 }
 
-/// An owner whose index binds a version it reported as not published, one
-/// an invalidation removed, or one its own acknowledged INVALIDATE covers,
-/// fails its next stopped boundary, with no GET of the key.
-#[test]
-fn a_binding_of_a_version_reported_as_not_published_fails_the_boundary_check() {
+/// Drives one partition of the broad shape at root 1 until its upload of
+/// key 0 at version 0 publishes and a stopped boundary passes, then hands
+/// `judge` the partition, the checker that recorded the upload and the
+/// time.
+fn after_a_published_upload(judge: &mut dyn FnMut(&mut dyn super::Cell, &Checker, u64)) {
     let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
     let mut bound = false;
     super::nest(
@@ -2714,42 +2714,87 @@ fn a_binding_of_a_version_reported_as_not_published_fails_the_boundary_check() {
             );
             cell.advance(now, &checker);
             assert_eq!(checker.first.get(), None);
-            let rules = [
-                "an owner binds a version it reported as not published",
-                "an owner binds a version an invalidation removed",
-            ];
-            for (removed, rule) in [false, true].into_iter().zip(rules) {
-                let mut judged = self::checker(1, 1);
-                judged.keys = checker.keys.clone();
-                let upload = judged.keys[0].uploads.get_mut(&0).unwrap();
-                upload.no_effect = !removed;
-                upload.removed = removed;
-                cell.advance(now, &judged);
-                assert_eq!(
-                    judged.first.get(),
-                    Some(super::Failure::Violation(Obligation::History, rule))
-                );
-            }
-            // The bound version covered by its owner's acknowledged
-            // INVALIDATE fails the boundary; another owner's leaves it.
-            let mut judged = self::checker(1, 1);
-            judged.keys = checker.keys.clone();
-            judged.acknowledged(0, 0, 1);
-            cell.advance(now, &judged);
-            assert_eq!(judged.first.get(), None, "another owner's acknowledgment");
-            judged.acknowledged(0, 0, 0);
-            cell.advance(now, &judged);
-            assert_eq!(
-                judged.first.get(),
-                Some(super::Failure::Violation(
-                    Obligation::History,
-                    "an owner binds a version an acknowledged invalidation covered"
-                ))
-            );
+            judge(&mut **cell, &checker, now);
             bound = true;
         },
     );
     assert!(bound);
+}
+
+/// An owner whose index binds a version it reported as not published, one
+/// an invalidation removed, or one its own acknowledged INVALIDATE covers,
+/// fails its next stopped boundary, with no GET of the key.
+#[test]
+fn a_binding_of_a_version_reported_as_not_published_fails_the_boundary_check() {
+    after_a_published_upload(&mut |cell, checker, now| {
+        let rules = [
+            "an owner binds a version it reported as not published",
+            "an owner binds a version an invalidation removed",
+        ];
+        for (removed, rule) in [false, true].into_iter().zip(rules) {
+            let mut judged = self::checker(1, 1);
+            judged.keys = checker.keys.clone();
+            let upload = judged.keys[0].uploads.get_mut(&0).unwrap();
+            upload.no_effect = !removed;
+            upload.removed = removed;
+            cell.advance(now, &judged);
+            assert_eq!(
+                judged.first.get(),
+                Some(super::Failure::Violation(Obligation::History, rule))
+            );
+        }
+        // The bound version covered by its owner's acknowledged
+        // INVALIDATE fails the boundary; another owner's leaves it.
+        let mut judged = self::checker(1, 1);
+        judged.keys = checker.keys.clone();
+        judged.acknowledged(0, 0, 1);
+        cell.advance(now, &judged);
+        assert_eq!(judged.first.get(), None, "another owner's acknowledgment");
+        judged.acknowledged(0, 0, 0);
+        cell.advance(now, &judged);
+        assert_eq!(
+            judged.first.get(),
+            Some(super::Failure::Violation(
+                Obligation::History,
+                "an owner binds a version an acknowledged invalidation covered"
+            ))
+        );
+    });
+}
+
+/// A stopped boundary that passed stands only until a method changes what
+/// it read. Behind a compaction that retired the bound object's registry
+/// entry, the next boundary fails the binding as unexpected; behind a
+/// changed payload byte of the bound object, it fails the record's checks.
+/// A `compact` or a `corrupt` that left the boundary standing would pass
+/// both.
+#[test]
+fn a_change_of_what_a_boundary_read_fails_the_next_boundary() {
+    after_a_published_upload(&mut |cell, checker, now| {
+        let mut judged = self::checker(1, 1);
+        judged.keys = checker.keys.clone();
+        judged.keys[0].retired_below = 1;
+        cell.compact(&judged);
+        cell.advance(now, &judged);
+        assert_eq!(
+            judged.first.get(),
+            Some(super::Failure::Violation(
+                Obligation::History,
+                "an unexpected binding"
+            ))
+        );
+    });
+    after_a_published_upload(&mut |cell, checker, now| {
+        assert!(cell.corrupt(1), "the plant changed the bound object");
+        cell.advance(now, checker);
+        assert_eq!(
+            checker.first.get(),
+            Some(super::Failure::Violation(
+                Obligation::Bytes,
+                crate::net::observe::UNCHECKED_RECORD
+            ))
+        );
+    });
 }
 
 /// An invalidation that removed bytes naming a version no upload of the
@@ -4215,8 +4260,10 @@ fn a_unit_leaked_through_a_partition_fails_the_free_runs() {
     }
 }
 
-/// Every partition judges conservation once per emission: once after each
-/// applied turn and once after each clock move.
+/// Every partition's tables stand judged at every emission, once after each
+/// applied turn and once after each clock move: the conservation rule ran
+/// at that emission, or its last pass stands on tables no method of the
+/// partition touched since.
 #[test]
 fn every_partition_judges_conservation_after_every_turn_and_clock_move() {
     let ran = run_root(shape("cluster-broad").unwrap(), 1);
