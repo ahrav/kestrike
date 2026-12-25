@@ -14808,7 +14808,11 @@ fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_
                     host,
                     target,
                 },
-                Step::End { shard, host: lost },
+                Step::End {
+                    shard,
+                    host: lost,
+                    fenced: false,
+                },
             ];
             let stored = |fleet: &Fleet<'_>| {
                 let store = fleet.store.0.borrow();
@@ -14943,7 +14947,7 @@ fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_
         effects.borrow_mut().before = Some((volume, ends));
         let ended = fleet.run_hosts(live, slots);
         let own = |step: &Step| match *step {
-            Step::End { shard, host }
+            Step::End { shard, host, .. }
             | Step::Detach { shard, host }
             | Step::ReleaseAttach { shard, host } => (shard, host) == (placed.shard, before.owner),
             _ => false,
@@ -14962,7 +14966,17 @@ fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_
     let (shard, host) = (before.shard, before.owner);
     let unknown = StepVerdict::Wait(Reason::Unknown);
     let release = Step::ReleaseAttach { shard, host };
-    assert_eq!(steps[0], (Step::End { shard, host }, unknown));
+    assert_eq!(
+        steps[0],
+        (
+            Step::End {
+                shard,
+                host,
+                fenced: true
+            },
+            unknown
+        )
+    );
     assert!(
         steps[1..].iter().all(|(step, _)| *step == release),
         "{steps:?}"
@@ -18198,9 +18212,9 @@ fn window_step(tenure: Windowed, fails: bool) -> bool {
             Windowed::Fenced | Windowed::Unfenced => {
                 let serving = live[at].as_mut().expect("the boot tenure");
                 let own = serving.own;
+                serving.fence(tenure == Windowed::Fenced);
                 let mut table = serving.reservation.borrow_mut();
                 table.entries.retain(|entry| entry.pair != own);
-                serving.scripts_conflict = tenure == Windowed::Fenced;
             }
         }
         fleet.cells[at].erroring = 1;
@@ -18671,7 +18685,7 @@ fn h0_lost_beside_a_stray(crash: bool, stray: bool) -> Report {
 fn ends_of_h0_on_s0(report: &Report) -> Vec<crate::failover::zone_loop::actuate::Verdict> {
     use crate::failover::zone_loop::plan::Step;
     let s0 = report.shards[0].placement.shard.get();
-    let of_h0 = |stepped: &&super::reconcile::Stepped| matches!(stepped.step, Step::End { shard, host } if shard.get() == s0 && host.get() == H0);
+    let of_h0 = |stepped: &&super::reconcile::Stepped| matches!(stepped.step, Step::End { shard, host, .. } if shard.get() == s0 && host.get() == H0);
     (report.recon.outcomes.iter().filter(of_h0))
         .map(|stepped| stepped.verdict)
         .collect()

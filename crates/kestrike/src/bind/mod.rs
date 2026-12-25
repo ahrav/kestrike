@@ -148,6 +148,24 @@
 //!   that another owner's directory, when given, records. A release takes
 //!   every recorded device's lock, then refuses when a given other owner's
 //!   directory records one of those devices, before it restores anything.
+//!   Every replay of an ENI's network state, in a release and in a failed
+//!   bind's rollback, also holds the host's one route-step lock, an entry
+//!   of the device lock directory (`RouteStepLock` in `lock.rs`), from
+//!   ahead of its read of the host's routes to behind its last route
+//!   command, so of two owners' releases at once neither's route commands
+//!   write over a route the other's wrote, where the later one's read
+//!   lists the earlier one's routes (`HostRoutes` in `eni.rs` states what
+//!   a read can leave out). Each `ip` that writes a replay's routes holds
+//!   the lock's open file to its exit, so the lock stands until the replay
+//!   has returned and every such `ip` has exited. That lock is taken last,
+//!   behind the owner lock and the device locks, and nothing is acquired
+//!   under it. It waits for its holder, for 180 seconds at the most, where
+//!   every other lock of the module refuses at once, and a holder keeps it
+//!   for one route read and the route commands behind it. A route of the recorded key that
+//!   another program adds behind the release's read can still be written
+//!   over by the `replace`, since the kernel's replace writes over the
+//!   first route of the key whatever device holds it. The host-wide lock
+//!   does not close that case.
 //!   The state directory must reside on a local file system type.
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
@@ -364,6 +382,8 @@ mod release_retry_record_tests;
 #[cfg(test)]
 mod release_same_key_tests;
 #[cfg(test)]
+mod release_two_owners_tests;
+#[cfg(test)]
 mod reloaded_module_tests;
 #[cfg(test)]
 mod rename_tests;
@@ -382,6 +402,8 @@ mod rings_closing_tests;
 mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
+#[cfg(test)]
+mod route_step_lock_tests;
 #[cfg(test)]
 mod staging_sweep_tests;
 mod starts;
