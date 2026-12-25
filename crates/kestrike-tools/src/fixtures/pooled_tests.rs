@@ -1366,23 +1366,32 @@ fn a_start_that_blocks_past_the_limit_ends_the_starts_child() {
 /// has no process to signal. `launched` returns ten seconds behind the cut with an error that
 /// says the start stayed out.
 ///
-/// The body runs in the role that `signalled_role` starts: this case, started again in a
-/// process of its own.
+/// The body runs in the role that `signalled_role` starts: the case `name`, started again in a
+/// process of its own under the variable `start`. The role requires of its own process the
+/// arguments of one exact case on one test thread, written here apart from the words the rerun
+/// gives. With `planted`, the stand-in's first line stands in the role's directory ahead of the
+/// start, as a start that ran its program leaves it, so the role's last assertion fails.
 #[cfg(target_os = "linux")]
-#[test]
-fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
+fn a_start_that_stays_out(name: &str, start: &str, planted: bool) {
     use super::super::quint::{Cause, Failure};
     use std::sync::mpsc;
 
-    let Some(directory) = signalled_role(
-        "a_start_that_stays_out_is_reported_and_starts_no_job_once_released",
-        "KESTRIKE_POOL_LATE_START",
-    ) else {
+    let Some(directory) = signalled_role(name, start) else {
         return;
     };
+    let role = format!("fixtures::pooled::tests::{name}");
+    let given: Vec<String> = std::env::args().skip(1).collect();
+    assert_eq!(
+        given,
+        ["--exact", "--test-threads=1", role.as_str()],
+        "the role runs as one exact case on one test thread"
+    );
     let quint = directory.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
     let ran = directory.join("ran");
+    if planted {
+        fs::write(&ran, "ran\n").expect("the planted line is written");
+    }
     let (release, held) = mpsc::channel::<()>();
     let (resumed, ended) = mpsc::channel::<()>();
     let set = move |command: &mut std::process::Command| {
@@ -1429,6 +1438,51 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
+    a_start_that_stays_out(
+        "a_start_that_stays_out_is_reported_and_starts_no_job_once_released",
+        "KESTRIKE_POOL_LATE_START",
+        false,
+    );
+}
+
+/// The planted mutation: a role whose last assertion fails, on the stand-in's line that stands
+/// ahead of the start. The role is a child of the case that started it, and that case fails on
+/// the child's failed run: its message opens with the assertion that the child's case passes
+/// and holds the child's own report, with the role's failed assertion and libtest's summary of
+/// one failed case. A case that took the planted role's run as a pass would return here with
+/// no failure.
+#[cfg(target_os = "linux")]
+#[test]
+fn negative_control_a_role_whose_last_assertion_fails_fails_the_case_that_started_it() {
+    const NAME: &str =
+        "negative_control_a_role_whose_last_assertion_fails_fails_the_case_that_started_it";
+    const START: &str = "KESTRIKE_POOL_LATE_START_PLANTED";
+    if crate::restart::started_again(START).is_some() {
+        a_start_that_stays_out(NAME, START, true);
+        return;
+    }
+    let failed = std::panic::catch_unwind(|| a_start_that_stays_out(NAME, START, true))
+        .expect_err("the planted role's run was taken as a pass");
+    let message = failed
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| failed.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(
+        message.starts_with("the child's case passes:"),
+        "the case failed otherwise than on its child's run: {message}"
+    );
+    for line in [
+        "the start ran its program behind its worker's return",
+        "test result: FAILED. 0 passed; 1 failed;",
+    ] {
+        assert!(message.contains(line), "{line:?} in {message}");
+    }
+}
+
 /// The case holds a child of another thread ahead of its program for the reap limit of the cut.
 /// Such a child holds each start through `fork` of its process whose child's end of the socket
 /// pair it inherited, so the case runs in a process of its own.
@@ -1443,7 +1497,7 @@ fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_de
 
     const NAME: &str =
         "a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_descriptors";
-    const START: &str = "KESTRIKE_POOL_LATE_START_BESIDE_A_HOLDER";
+    const START: &str = "KESTRIKE_POOL_HELD_START";
     let Some(directory) = started_alone(START, &case_id(module_path!(), NAME)) else {
         let command =
             std::process::Command::new(std::env::current_exe().expect("the test executable"));
@@ -1589,15 +1643,6 @@ fn a_start_released_inside_the_wait_behind_its_cut_starts_no_quint() {
     drop(passes);
 }
 
-/// The limit is ten minutes, which a start beside other cases returns inside. Such a start is a
-/// `fork` of the test process, which can take minutes once that process has grown to many
-/// gigabytes, and it can wait for a child that another thread forked meanwhile to run its
-/// program or end. Two channels order the start's setter and the cut's clock. The first clock
-/// reading sends its word and then requires the setter's word inside the limit, so the pause
-/// behind that reading ends where the start's setter runs. The setter requires the reading's word
-/// before it goes on, so the start returns behind a reading of the cut. A cut that takes its first
-/// reading inside `launched` has the start's thread beside its pause; a cut that takes it ahead of
-/// that thread pauses the limit out with no setter, and the case fails at that reading.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_start_through_started_that_stays_out_starts_no_job_once_released() {
@@ -1700,6 +1745,15 @@ fn a_running_job_holds_no_permit() {
     );
 }
 
+/// The limit is ten minutes, which a start beside other cases returns inside. Such a start is a
+/// `fork` of the test process, which can take minutes once that process has grown to many
+/// gigabytes, and it can wait for a child that another thread forked meanwhile to run its
+/// program or end. Two channels order the start's setter and the cut's clock. The first clock
+/// reading sends its word and then requires the setter's word inside the limit, so the pause
+/// behind that reading ends where the start's setter runs. The setter requires the reading's word
+/// before it goes on, so the start returns behind a reading of the cut. A cut that takes its first
+/// reading inside `launched` has the start's thread beside its pause; a cut that takes it ahead of
+/// that thread pauses the limit out with no setter, and the case fails at that reading.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_pause_behind_the_cuts_first_clock_reading_refuses_no_start_that_returns_inside_its_limit() {

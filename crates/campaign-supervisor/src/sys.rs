@@ -2863,6 +2863,14 @@ pub(crate) mod tests {
         answered_each(&[call], answer);
     }
 
+    /// The system calls through which the C library's `poll` enters the
+    /// kernel: `ppoll`, and on x86-64 `poll` as well. A filter that answers
+    /// [`super::PollSet::poll`] names each of them.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) const POLLS: &[libc::c_long] = &[libc::SYS_ppoll, libc::SYS_poll];
+    #[cfg(not(target_arch = "x86_64"))]
+    pub(crate) const POLLS: &[libc::c_long] = &[libc::SYS_ppoll];
+
     /// The kernel admits one listener among a thread's filters, so one
     /// filter reports every system call of `calls` to `answer`. Returns
     /// the listener's descriptor number.
@@ -3994,17 +4002,13 @@ pub(crate) mod tests {
         }
         let signals = super::Signals::open().expect("premise: the signal descriptor opens");
         let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
-        #[cfg(target_arch = "x86_64")]
-        let polls = [libc::SYS_ppoll, libc::SYS_poll];
-        #[cfg(not(target_arch = "x86_64"))]
-        let polls = [libc::SYS_ppoll];
         let calls = [
             libc::SYS_fgetxattr,
             libc::SYS_fcntl,
             libc::SYS_rt_sigtimedwait,
             libc::SYS_wait4,
         ];
-        let calls = [calls.as_slice(), polls.as_slice()].concat();
+        let calls = [calls.as_slice(), POLLS].concat();
         let flags = u64::try_from(libc::F_GETFL).unwrap();
         answered_each(&calls, move |data| {
             let other = i64::from(data.nr) == libc::SYS_fcntl && data.args[1] != flags;
@@ -4049,10 +4053,6 @@ pub(crate) mod tests {
         }
         let signals = super::Signals::open().expect("premise: the signal descriptor opens");
         let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
-        #[cfg(target_arch = "x86_64")]
-        let polls = [libc::SYS_ppoll, libc::SYS_poll];
-        #[cfg(not(target_arch = "x86_64"))]
-        let polls = [libc::SYS_ppoll];
         let calls = [
             libc::SYS_fcntl,
             libc::SYS_rt_sigtimedwait,
@@ -4060,7 +4060,7 @@ pub(crate) mod tests {
             libc::SYS_kill,
             libc::SYS_waitid,
         ];
-        let calls = [calls.as_slice(), polls.as_slice()].concat();
+        let calls = [calls.as_slice(), POLLS].concat();
         let flags = u64::try_from(libc::F_GETFL).unwrap();
         answered_each(&calls, move |data| {
             let other = i64::from(data.nr) == libc::SYS_fcntl && data.args[1] != flags;
