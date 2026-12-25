@@ -358,10 +358,10 @@ fn a_report_that_withdraws_the_authority_behind_the_read_back_fails_the_close_wi
     );
 }
 
-type ReservingSoak<'s, 'a, W> =
+pub(crate) type ReservingSoak<'s, 'a, W> =
     Soak<'s, 'a, TestPlatform, crate::storage::gate_fixture::Reserving, W>;
 
-fn serving<'s, 'a, W: std::io::Write>(
+pub(crate) fn serving<'s, 'a, W: std::io::Write>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
     config: SoakConfig,
@@ -392,7 +392,7 @@ fn serving<'s, 'a, W: std::io::Write>(
     (soak, control, registry)
 }
 
-fn leave_a_report_out<W: std::io::Write>(
+pub(crate) fn leave_a_report_out<W: std::io::Write>(
     soak: &mut ReservingSoak<'_, '_, W>,
     registry: &crate::storage::gate_fixture::Control,
 ) {
@@ -439,7 +439,7 @@ pub(crate) fn another_host_holds(registry: &crate::storage::gate_fixture::Contro
     });
 }
 
-fn answer_from_the_quiesce(
+pub(crate) fn answer_from_the_quiesce(
     registry: &crate::storage::gate_fixture::Control,
 ) -> std::rc::Rc<std::cell::Cell<u32>> {
     use std::cell::Cell;
@@ -872,7 +872,7 @@ fn a_read_the_device_never_answers_at_the_close_s_read_back_fails_the_run_stalle
 }
 
 #[test]
-fn a_published_key_the_close_finds_no_way_to_read_back_within_its_patience_ends_the_run_inconclusive()
+fn a_read_back_that_another_reader_s_leases_block_is_recorded_inconclusive_and_ends_on_their_credits()
  {
     let storage = heap_storage_limited_on(512 << 10, 64 << 10, 8, 2);
     let arena = arena_on(TestPlatform::heap(4096), 16, 8);
@@ -887,9 +887,19 @@ fn a_published_key_the_close_finds_no_way_to_read_back_within_its_patience_ends_
     let began = std::time::Instant::now();
     let ended = soak.close();
     assert_eq!(
-        ended.failure,
+        ended.replaced,
         Some(SoakFailure::Inconclusive),
         "another reader holds both lease credits, so the read-back's lookup of key 0 is never admitted: {}",
+        lifecycle(&ended)
+    );
+    assert_eq!(
+        ended.failure,
+        Some(SoakFailure::Credits {
+            leases: 0,
+            reported: Some(2)
+        }),
+        "the close's cut then counts the other reader's two credits against an empty ledger, and that \
+         failure's act keeps the volume: {}",
         lifecycle(&ended)
     );
     assert!(began.elapsed() >= patience, "{:?}", began.elapsed());
@@ -2261,6 +2271,19 @@ fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_cl
     let mut causes = std::collections::BTreeSet::new();
     for (failure, act) in rows {
         covered[kind(&failure)] = true;
+        let unwritten_alone = matches!(
+            failure,
+            SoakFailure::Receipt {
+                withdrawn: None,
+                ..
+            }
+        );
+        assert_eq!(
+            failure.reruns(),
+            matches!(act, Act::Rerun) || unwritten_alone,
+            "{failure:?}: the act is a rerun for the three kinds whose remedy says so and for a failed \
+             receipt line with no withdrawal, whose step ends in a rerun"
+        );
         for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
             let receipt = std::path::Path::new("receipts/soak");
             let (status, printed) = crate::soak::soak_status(Ok(Some((failure, reach))), receipt);

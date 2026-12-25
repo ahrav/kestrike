@@ -209,6 +209,20 @@ macro_rules! rerun {
 }
 
 impl SoakFailure {
+    /// A `true` result means the remedy calls for another soak run.
+    pub(crate) fn reruns(&self) -> bool {
+        matches!(
+            self,
+            Self::Inconclusive
+                | Self::Interrupted
+                | Self::NeverServing
+                | Self::Receipt {
+                    withdrawn: None,
+                    ..
+                }
+        )
+    }
+
     pub fn remedy(&self, reach: Reach) -> &'static str {
         let single = reach != Reach::Shared;
         match self {

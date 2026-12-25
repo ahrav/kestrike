@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 49 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -226,11 +226,18 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   start no run, release, bind or zeroing on the volume, and escalate to `{escalation_owner}` with the three
   lines and the receipt. An operation refused behind a withdrawal on a volume that served reads `Withdrawn`
   with the withdrawal's cause.
+- A second failure inside the close: the first failure a run records is the run's, with one rule for its
+  close. Where the recorded failure's act is a rerun (`Interrupted`, `Inconclusive`, or a failed receipt line
+  with no withdrawal beside it) and the close then meets a failure whose act names a step or keeps the volume,
+  the later failure is the run's, and its act is the one to follow. The lifecycle line names the earlier one
+  under `replaced`, and a fourth line, `kestrike-soak: replaced:`, names it with its cause ahead of the three
+  lines of the failure. A failure that a volume that never served explains replaces nothing. Ahead of the
+  close, and for two failures whose acts are of one kind, the first failure stands.
 - What a pass covers: ahead of its last cut the close reads back, once, each record the soak holds, and
   judges each read as every read of the run. Exit 0 with `concluded: passed` therefore states that the run
   recorded no failure, that every record the soak held at its close read back whole, and that the teardown
   ended. It shows nothing of a record that was evicted, expired or invalidated earlier, of a power cut, or of
-  an earlier run on the volume. A run that served and recorded no other failure, and whose authority withdrew
+  an earlier run on the volume. A run that served and recorded no other failure, or one whose act is a rerun, and whose authority withdrew
   by the end of the volume's close, fails `Withdrawn`, whether the withdrawal came ahead of the read-back, inside
   it, in the cut or the drain behind it, or in the volume's close; beside a failed receipt line the withdrawal
   joins that failure, and the run's act then keeps the volume. A run whose record window closed ahead of the

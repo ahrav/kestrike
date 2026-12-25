@@ -1076,6 +1076,12 @@ fn failure_lines(failure: &SoakFailure, act: &str) -> String {
     )
 }
 
+pub(super) fn replaced_line(replaced: &SoakFailure) -> String {
+    format!(
+        "kestrike-soak: replaced: {replaced:?}: {replaced}. The close then met the failure this run ends with, whose act comes ahead of a rerun"
+    )
+}
+
 pub(super) fn composed<'c>(
     reach: Reach,
     client: &'c mut super::store::SoakClient,

@@ -54,6 +54,8 @@ mod receipt;
 mod run_lines;
 #[cfg(test)]
 mod scripted;
+#[cfg(test)]
+mod second_failure_tests;
 pub(crate) mod store;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
@@ -454,6 +456,7 @@ pub enum Closed<'s, 'a, P: Platform, D: Disk> {
 pub struct Ended<'s, 'a, P: Platform, D: Disk, W> {
     pub closed: Closed<'s, 'a, P, D>,
     pub failure: Option<SoakFailure>,
+    pub replaced: Option<SoakFailure>,
     pub receipt: W,
 }
 
@@ -498,6 +501,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     /// The feed position of the last invalidation that returned `Ok`: positions go only to those, in order, so every lower one returned `Ok` and the soak advances coverage to each as it is assigned.
     feed: u64,
     failure: Option<SoakFailure>,
+    replaced: Option<SoakFailure>,
     named: bool,
     cancelled: u64,
     stalled: u64,
@@ -596,6 +600,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             refused: 0,
             feed: 0,
             failure: None,
+            replaced: None,
             named: false,
             cancelled: 0,
             stalled: 0,
@@ -670,7 +675,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// The first failure stands. A recorded `Receipt` with no withdrawal cause takes the cause of a later `Withdrawn`.
+    /// The first failure stands, with two exceptions. A recorded `Receipt` with no withdrawal cause takes the
+    /// cause of a later `Withdrawn`. During close, a failure with `reruns() == false` replaces a recorded
+    /// failure with `reruns() == true`, and `replaced` keeps the earlier one.
     fn fail(&mut self, failure: SoakFailure) {
         let withdrawal = self
             .volume
@@ -689,6 +696,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             ) => SoakFailure::Receipt { error, withdrawn },
             (failure, _) => failure,
         };
+        let closing = self.closing;
+        // During close, a recorded rerun takes precedence over an incoming failure caused by the volume
+        // never serving.
+        let reruns =
+            failure.reruns() || (!self.witnesses.served && failure.follows_from_not_serving());
         match (&mut self.failure, failure) {
             (
                 Some(SoakFailure::Receipt {
@@ -697,6 +709,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }),
                 SoakFailure::Withdrawn { cause },
             ) => *withdrawn = Some(cause),
+            (Some(recorded), failure) if closing && recorded.reruns() && !reruns => {
+                self.replaced = Some(std::mem::replace(recorded, failure));
+            }
             (recorded, failure) => {
                 recorded.get_or_insert(failure);
             }
@@ -1347,18 +1362,22 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     fn overdue(&mut self, now: u64) {
+        let mut first = None;
         for read in &mut self.reads {
             debug_assert!(read.deadline >= read.admitted_at);
             if now >= read.deadline && !read.stalled {
                 read.stalled = true;
                 self.stalled += 1;
-                self.failure.get_or_insert(SoakFailure::Stalled {
+                first.get_or_insert(SoakFailure::Stalled {
                     run: read.run,
                     id: read.id,
                     op: read.op,
                     deadline: read.deadline,
                 });
             }
+        }
+        if let Some(stalled) = first {
+            self.fail(stalled);
         }
     }
 
@@ -1754,8 +1773,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             ),
             _ => String::new(),
         };
+        let replaced = match &self.replaced {
+            Some(replaced) => format!(", \"replaced\": \"{replaced:?}\""),
+            None => String::new(),
+        };
         let line = format!(
-            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}{record}}}}}",
+            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}{record}{replaced}}}}}",
             self.reason(),
             self.volume.session(),
             self.volume.tenure_session(),
@@ -1775,6 +1798,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.missing,
         );
         self.record(&line, None, false);
+        if let Some(replaced) = &self.replaced {
+            bound::complain(bound::replaced_line(replaced));
+        }
         Ended {
             closed: if drained {
                 Closed::Drained(self.volume)
@@ -1782,6 +1808,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 Closed::Retained(self.volume)
             },
             failure: self.failure,
+            replaced: self.replaced,
             receipt: self.receipt,
         }
     }

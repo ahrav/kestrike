@@ -211,11 +211,26 @@ the one poll behind the patience counts as whole, since its bytes are
 checked: the patience ends the wait for a read that does not come, and the
 read-back submits no read behind it. A withdrawal of the run's authority
 that the close learns of, up to the end of the volume's close, fails a run
-that served and recorded no other failure `Withdrawn`. Beside a failed
+that served `Withdrawn` where it recorded no other failure, or one whose
+act is a rerun. Beside a failed
 receipt line the withdrawal joins that failure, and the run's act then
 keeps the volume. A run has served once its authority reads Serving at a
 poll ahead of its close; a run that first serves inside its close has
 admitted no fill and no read, and it fails.
+
+The first failure a run records is the run's, with one rule for its close.
+Where the recorded failure's act is a rerun (`Interrupted`,
+`Inconclusive`, or a failed receipt line with no withdrawal beside it) and
+the close then meets a failure whose act names a step or keeps the volume,
+the later failure is the run's: wrong bytes of a read that was still out,
+a read still out at its deadline, a withdrawal, a refusal at the volume's
+gate, or lease credits the ledger does not hold. The lifecycle line then
+names the later failure under `failure` and the earlier one under
+`replaced`, and one line `kestrike-soak: replaced:` on standard error
+names the earlier one with its cause, ahead of the three lines of the
+failure. A failure that a volume that never served explains replaces
+nothing. Ahead of the close, and for two failures whose acts are of one
+kind, the first failure stands.
 
 The soak run opens the receipt after it acquires the state directory's owner
 lock and before it accesses a device. The open refuses a block device, a
@@ -286,7 +301,9 @@ Exit status, each with what stands behind it:
      ended inconclusive. Standard error holds three lines: the failure,
      `kestrike-soak: cause:` with the sentence that states why the run
      failed, and `kestrike-soak: remedy:` with the one act the failure
-     asks for. The act is one of three: the run proves nothing and runs
+     asks for. Where a failure of the close replaced an earlier one whose
+     act was a rerun, a line `kestrike-soak: replaced:` ahead of the three
+     names the earlier one. The act is one of three: the run proves nothing and runs
      again, once this process has exited and with a receipt path of its
      own; a named step comes first; or the receipt and the volume stay
      as they stand until someone has read them. A receipt that refuses the
@@ -347,7 +364,9 @@ ends the program's wait for a write, and the run goes on. The write itself
 can still complete: the stream can hold the first part of a text whose bound
 passed, and a write in flight at the bound can still arrive. A close that a
 SIGTERM asked for reads from the receipt's lifecycle and `concluded` lines,
-which name `Interrupted`, whatever standard error took of its notice.
+which name `Interrupted`, whatever standard error took of its notice. Where
+the close met a failure that replaced it, the lifecycle line names
+`Interrupted` under `replaced`.
 A line that standard error refuses, or does not take within the bound,
 leaves the exit status as it stands. The answer's writes to standard output
 and standard error have no bound of their own. A descriptor 1 that is closed
