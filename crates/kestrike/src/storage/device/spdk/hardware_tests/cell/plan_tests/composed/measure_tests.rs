@@ -1,8 +1,11 @@
 use std::collections::HashMap;
 
+use super::cell::binding::{RecordStep, Scripted};
+use super::cell::commands_tests::listed;
 use super::cell::inputs_tests::{admitted, given};
+use super::cell::measure_steps_tests::identity_of;
 use super::cell::measure_tests::on_low_cpus;
-use super::cell::owner_tests::Scratch;
+use super::cell::owner_tests::{Scratch, scripted};
 use super::cell::tools::sha256_of;
 use super::file::COMPOSED;
 use super::input::Composed;
@@ -88,6 +91,49 @@ fn the_composed_file_is_published_under_its_name_with_a_sealed_copy_and_an_earli
         "{refused}"
     );
     assert!(dir.join(COMPOSED).is_dir());
+}
+
+/// If the directory sync after installation fails, `published` returns an error and removes `COMPOSED` if the name still identifies the installed file. If another writer replaces `COMPOSED` before the sync, `published` preserves the replacement's inode and contents.
+#[test]
+fn a_failed_publication_removes_its_own_file_and_leaves_one_that_took_the_composed_name() {
+    let text = "{\"form\":1}\n";
+    let unsynced = || vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let failed = (RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO)));
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let publish = || published(dir, text).map(drop);
+    let (refused, reached) = scripted(unsynced(), Box::new(|_| {}), publish);
+    assert!(reached.contains(&failed), "premise: {reached:?}");
+    assert_eq!(listed(dir), [""; 0], "the publication's own file");
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.starts_with("cell-composed was not published: "),
+        "{refused}"
+    );
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (named, side) = (dir.join(COMPOSED), dir.join("side"));
+    std::fs::write(&side, "another writer's lines\n").unwrap();
+    let theirs = identity_of(&side);
+    let mut arrived = false;
+    let arrive = {
+        let named = named.clone();
+        move |step: RecordStep| {
+            if step == RecordStep::DirectorySync && !arrived {
+                arrived = true;
+                std::fs::rename(&side, &named).unwrap();
+            }
+        }
+    };
+    let publish = || published(dir, text).map(drop);
+    let (refused, reached) = scripted(unsynced(), Box::new(arrive), publish);
+    assert!(reached.contains(&failed), "premise: {reached:?}");
+    let kept = std::fs::read_to_string(&named).ok();
+    assert_eq!(kept.as_deref(), Some("another writer's lines\n"));
+    assert_eq!(identity_of(&named), theirs, "by its inode");
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(listed(dir), [COMPOSED]);
 }
 
 #[test]
