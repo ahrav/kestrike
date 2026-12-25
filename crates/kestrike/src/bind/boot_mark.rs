@@ -1,21 +1,31 @@
-//! The mark of the boot: the entry [`BOOT_MARK_NAME`] of an owner's state directory, which holds the id of the
-//! boot in which a process took the directory's device and whose stop no process has proven since. A device
+//! The mark of the boot: the entry [`BOOT_MARK_NAME`] of an owner's state directory, which holds the id of a
+//! boot in which a process may have taken the directory's device with no stop of it proven since. The
+//! measurement cell's owner lays it ahead of its attach or behind a stop it could not prove, so a mark can
+//! stand where no device was taken. A device
 //! with no IOMMU in front of it can go on writing the memory an ended process held, so a start that finds a
-//! mark of the running boot takes no memory for a device and touches none. The mark names a boot; the mark
-//! of the instance a bind bound is another record ([`InstanceMark`](super::InstanceMark)), held in the
-//! mappings file, and the two share the boot id's form alone.
+//! mark of the running boot takes no memory for a device and touches none. The mark names a boot. The mark
+//! of the instance a bind bound ([`InstanceMark`](super::InstanceMark)) is another record: it names a kernel
+//! device object, and no file holds it. The boot id's form is the one the mappings record's boot field has.
 //!
 //! Invariants:
 //!
-//! - ONE-RECORD: the mark is the record the measurement cell's commands lodge and read under the same name,
-//!   and its bytes are judged in one place, [`MarkedBoot::of`], which those commands call. So an owner's
+//! - ONE-RECORD: the mark is the record the measurement cell's commands lodge and read under the same name.
+//!   [`MarkedBoot::of`] judges its bytes for an owner's admission and for the cell's checks of a stale mark,
+//!   which reach it through the cell's binding file. So an owner's
 //!   start and the cell's start, measure and stop read one record to learn that a driver of an earlier
-//!   process may still reach the device.
+//!   process may still reach the device. Two other judgments of the same bytes stand, and a change of the
+//!   rule reaches them too: the one the cell's binding file holds for a tree whose bind module judges no
+//!   mark, and the one of the performance contract's check crate, which builds on the standard library
+//!   alone. The cell's install compares a mark with the boot's id byte for byte.
 //! - REFUSED-BY-BOOT: [`OwnerLock::admit_boot`] refuses a mark that holds the running boot's id, a mark that
 //!   holds no boot's id, and any mark where the running boot's id is no boot's id or was not read. A mark that
-//!   holds the well-formed id of another boot is stale: that boot ended, and with it every device's reach
-//!   into memory, so the admission removes it. The admission takes the boot's id and nothing else: no option,
-//!   environment word or flag of its caller lifts a mark of the running boot.
+//!   holds the well-formed id of another boot is stale, and the admission removes it: the rule takes the end
+//!   of that boot, which a reboot of the host brings, as the end of every device's reach into the memory of
+//!   its processes. The two ids show another boot and nothing of a device. The admission takes the boot's id
+//!   and nothing else: no option,
+//!   environment word or flag of its caller lifts a mark of the running boot. The mark holds a boot's id and
+//!   no host's: a state directory is one host's own, and the admission judges a mark that another host laid
+//!   in it by its boot alone.
 //! - CREATE-ONLY: [`OwnerLock::lay_boot_mark`] writes and syncs a file that has no name and links it at the
 //!   mark's name, so the lay replaces no entry and stages none: an entry that stands at the name stays as it
 //!   stood, and the lay refuses. Behind the directory's sync the lay looks at the name once more and answers
@@ -120,8 +130,8 @@ impl fmt::Display for BootMarkRefusal {
         match self {
             Self::Current => write!(
                 f,
-                "{BOOT_MARK_NAME} holds this boot's id: a process took this state directory's device in this \
-                 boot and no stop of it was proven; {reboot}"
+                "{BOOT_MARK_NAME} holds this boot's id: a process may have taken this state directory's device in \
+                 this boot, and no stop of it was proven; {reboot}"
             ),
             Self::Malformed => write!(
                 f,
