@@ -992,9 +992,8 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
 /// transport with no stop, is released behind the release that hands it back. The stopped body behind a
 /// release that is held at the caller's detach, with both stops proven and the registration undone, is
 /// released with the held stage in its line, and the reading says that the owner lock stays with the
-/// process. A reading that releases every end, one that
-/// releases an unwind, one that lets the unwind pass, which ends the case's thread, and one that reads a
-/// held release as whole each fail it.
+/// process. A reading that releases every end, one that releases an unwind, one that lets the unwind pass,
+/// which ends the case's thread, and one that reads a held release as whole each fail it.
 #[test]
 fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() {
     use ReleaseStage::{
@@ -1592,10 +1591,9 @@ fn a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took() {
 /// DRAINED, the line that names an unwritten line. Standard output's handoff took the open's line, and its
 /// write fails in the drain thread once the run's last line stands written on standard error. The end still
 /// says so on standard error: behind the run's own line stands one line that names standard output's last
-/// tally, one
-/// line taken and that line failed, and the status is the one for a line that was not written whole. An
-/// end that reads the tallies ahead of the drain's end names nothing, since no failure stood yet, and
-/// fails the case.
+/// tally, one line taken and that line failed, and the status is the one for a line that was not written
+/// whole. An end that reads the tallies ahead of the drain's end names nothing, since no failure stood
+/// yet, and fails the case.
 #[test]
 fn a_line_that_fails_in_its_drain_behind_the_run_s_last_line_is_named_on_standard_error() {
     let err = Kept::default();
