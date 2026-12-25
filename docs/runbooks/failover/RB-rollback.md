@@ -253,7 +253,9 @@ that holds a present expiry pair is refused with the clock named as its cause
 ([RB-activation check 12.12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)). The same hold stands on
 a build with the entry while the writer's record cannot be made. The volume's state is kept and nothing is
 deleted. The way back is the build whose table holds the entry or, where the record alone is missing, the record's
-unit (`systemctl restart kestrike-clock-record.service`).
+unit (`systemctl restart kestrike-clock-record.service`). Where the daemon's own start is refused,
+`systemctl status kestrike-clock.service` shows it and that unit's journal names the check that failed: correct
+chronyd's configuration and restart chronyd, and the unit tries again each second.
 
 A rollback rewinds nothing: each restart bumps `E`, and the store client's watermark refuses a lower version,
 `(g, E)` or page fence (`storage/store/watermark.rs`). Attempt counters, record versions, coverage fences and
