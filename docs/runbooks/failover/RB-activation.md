@@ -1341,7 +1341,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
     the directories above them, and write access to neither. A segment (by default `DEFAULT_SEGMENT`) or a marker device (by default
     `DEFAULT_MARKER`) that the reader cannot open at its construction stays absent for the reader's life on
     x86-64, and a
-    path created behind the start of the cache's process but ahead of the reader's construction is read. On
+    path created behind the start of the cache's process but ahead of the reader's construction is read. So on x86-64, where the reader opens each input once, both paths are readable by the owner's user ahead of the owner's start, as reads 1 and 2 of check 12.2 show. On
     AArch64 a reader that opened its two paths itself (`SegmentV2::open`) opens the segment's path again ahead
     of each admission of a writer, at most once in 100 ms and only while no process is admitted: it takes the
     file the path names where that is another file than the one it holds or it holds none, judged by the new
@@ -1535,10 +1535,10 @@ blocked for a host that lacks one of the three conditions of its Pass.
     same decision governs it: where no source shows that the error bound and the drift rate a host's daemon
     declares hold that host's realtime error, on each host that wrote the retained state, for as long across
     that state's lineage as a carried pair can survive, and on each recovering host, the step passes only beside
-    that recorded decision, and without it the line reads blocked.
+    that recorded decision, and without it the line reads blocked. The daemon's declared bound starts from chronyd's root dispersion, which grows at chronyd's `maxclockerror`, 1 ppm by default. So on each host, on either architecture, the record holds three reads of chronyd, and the decision stands in for none of them: chronyd's configuration holds a `maxclockerror` line whose value equals the daemon's `--max-drift-rate` (the unit of `crates/kestrike/clock-daemon` gives the daemon 50 and starts it only beside the line `maxclockerror 50`); chronyd's start, as `systemctl show --timestamp=us -p ExecMainStartTimestamp chronyd.service` prints it, is later than the last change of the file that holds the line, as `stat -c %y` prints it, since a running chronyd keeps the value it started with; and chronyd's configuration holds no `refclock PHC` line, since the daemon counts the error of the network card's hardware clock only with `--phc-ref-id` and `--phc-interface`, which the unit does not give. Where one of the three fails, the daemon's bound is too narrow between two updates of chronyd, a reader trusts an interval that may not hold the time, and the line reads blocked.
     - Pass: a source shows that the error bound and the drift rate each host's daemon declares hold so, or the
       record holds the maintainers' decision to accept late service under a stated clock-fault budget for those
-      values.
+      values; and on each host the three reads of chronyd pass.
     - Blocked: the read of a source for a daemon's declared values: `TBD - BLOCKS EXECUTION`.
   - 12.9 The suspend premise takes the same form: the reader detects a suspend only where it lasts longer than
     twice the suspend-bracket limit the owner passes to `SegmentV2::open`, and behind a shorter one it can keep
@@ -1578,7 +1578,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
     read `Stale` once the monotonic clock passes that snapshot's `void_after`, and show no update of the new
     daemon for the life of the cache's process. On AArch64 a reader that opened its paths itself takes the
     file made anew at its next admission (check 12.1), and the daemon's unit of check 12.12 keeps the
-    directory with `RuntimeDirectoryPreserve=yes`.
+    directory with `RuntimeDirectoryPreserve=yes`. A reader holds the marker device that it opened first, on either architecture: where that device's driver is bound again on a host, each owner process of that host is restarted.
     - Pass: the deployment's evidence binds each owner reader's paths to the daemon's segment and the
       hypervisor's device, and shows that the segment's file outlives each stop of the daemon: the daemon
       unit's `RuntimeDirectory=` beside `RuntimeDirectoryPreserve=yes`, or what else keeps the file.
@@ -1609,14 +1609,14 @@ blocked for a host that lacks one of the three conditions of its Pass.
     read 3 ends in the member `writer`, which names what its reader found (`admitted` behind a record whose living
     process runs that executable; the readme lists each word, and each act it names beside a word changes the host and is no part of this step). An owner's build whose table holds the entry takes a present expiry pair for each FILL it publishes under a trusted reading inside its contract's width, so behind the audited daemon an AArch64 volume stores a deadline with each fill. From the first such fill a start of that volume with no trusted reading holds it, with the clock named as its cause; a volume that only builds without the entry filled holds no deadline and opened empty at such a start. A daemon that is replaced in service by a build outside the
     table turns each owner's readings untrusted while the owner still serves, at the first reading that falls 100 ms or more behind the look that opened the sample the owner's reader holds: put the audited
-    build back ahead of the owner's next start. The lock keeps a second process of the audited build out. What is left is a program that is no daemon of that build and that root or the user `chrony` lets write into the segment's directory, a link from the vendor's path `/var/run/clockbound/shm0` to the segment among them: no such writer and no such link stands on a host with an owner, since two writers of one segment can leave a mixed body that no reader sees. Two premises stand there that no check of the repository holds: no program that is no daemon of that build writes to the segment's file, and the daemon is started by its unit alone, since it opens the segment's path a second time behind its lock. The vendor's daemon does not run beside this one on a host: the two share chronyd, and each start of either resets chronyd's sources. Where the probe prints `writer=record-refused:segment` beside a running owner, the record names another file than the one at the reader's path; an owner takes a segment file made anew at its next admission and needs no restart. Where the record cannot be made, or an owner's build whose table holds no entry is rolled back to, each AArch64 volume whose entries carry a deadline is held at its next start, with the clock named as its cause and its state kept: the way back is the record's unit (`systemctl restart kestrike-clock-record.service`) or the build whose table holds the entry, and the volume keeps every record and every byte it holds. Until the audited build stands again, a warm load that needs the clock is
+    build back ahead of the owner's next start. The lock keeps a second process of the audited build out. What is left is a program that is no daemon of that build and that root or the user `chrony` lets write into the segment's directory, a link from the vendor's path `/var/run/clockbound/shm0` to the segment among them: no such writer and no such link stands on a host with an owner, since two writers of one segment can leave a mixed body that no reader sees. Two premises stand there that no check of the repository holds: no program that is no daemon of that build writes to the segment's file, and the daemon is started by its unit alone, since it opens the segment's path a second time behind its lock. The vendor's daemon does not run beside this one on a host: the two share chronyd, and each start of either resets chronyd's sources. The two premises and this rule each have a read on the host, which the readme states with its command under "What second writer is left", and the record holds what each printed: the vendor's unit reads `disabled` or `masked`, or the host holds no such unit file, and it reads `inactive`; the daemon's unit reads the shipped `ExecStart` and no override file beside its fragment; and no process but that unit's main one holds the segment's file open for writing or maps it. A daemon that does not stay up is started again each second, and each start resets chronyd's sources, so chronyd does not synchronize while the loop lasts: two starts within five seconds took chronyd 24 s to synchronize on one host, where one start takes 5 to 9 s. Its remedy is to stop the daemon's unit, let chronyd synchronize and start the unit, an act that changes the host and is no part of this step. Where the probe prints `writer=record-refused:segment` beside a running owner, the record names another file than the one at the reader's path; an owner takes a segment file made anew at its next admission and needs no restart. Where the record cannot be made, or an owner's build whose table holds no entry is rolled back to, each AArch64 volume whose entries carry a deadline is held at its next start, with the clock named as its cause and its state kept: the way back is the record's unit (`systemctl restart kestrike-clock-record.service`) or the build whose table holds the entry, and the volume keeps every record and every byte it holds. Until the audited build stands again, a warm load that needs the clock is
     refused with the clock named as its cause, and the volume and its records stay. Under a reader that reads untrusted throughout, as an owner's build whose table holds no entry does on AArch64, a restart that no earlier
     refusal ends opens empty with no operator, since no entry written under that reader survives; a present
     pair or a failed data unit ends it unloadable and held.
     - Pass: no host that runs an owner process of a deployment enabled for warm recovery runs on AArch64; or
       each such AArch64 host runs a daemon executable whose digest is an entry of the table in the build of
       each owner process, of each build its supervisor would start there and of the probe, carries the
-      two units, and gave a probe run whose read 3 is trusted and ends in `writer=admitted`.
+      two units and passes the three reads of this check's premises, and gave a probe run whose read 3 is trusted and ends in `writer=admitted`.
     - Blocked: a warm deployment on an AArch64 host that lacks one of the three, a host whose daemon
       executable has another digest than the table's entry among them.
   - 12.13 x86-64, the daemon's writer: the trusted reading rests on a premise that the repository does not
@@ -1687,7 +1687,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   which stands in for the missing source of that bound alone and waives no other check of this step, and a source
   shows that each such host does not suspend or that each of its suspends lasts longer than twice the
   suspend-bracket limit its owner processes pass to their readers, or the record holds that decision for the
-  suspend premise; a pass of the three reads is a necessary condition of a trusted reading and no more.
+  suspend premise, and on each host chronyd's `maxclockerror` equals the daemon's `--max-drift-rate`, chronyd started behind the last change of the file that holds that line, and chronyd's configuration holds no `refclock PHC` line; a pass of the three reads is a necessary condition of a trusted reading and no more.
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the
   contract's maximum uncertainty, up to a bound the change names, which the probe takes as `--wait-ms` and counts
   from its start across every attempt; a change that names no bound leaves read 3 blocked on a host where the wait
@@ -1704,7 +1704,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   none as well: that input stays absent for the reader's life, so read 3 fails at that reading.
 - **Deviation:** a host of a deployment enabled for warm recovery runs on AArch64 and lacks one of the three
   conditions of check 12.12's Pass: a daemon executable whose digest is an entry of the table of audited
-  executables, the two units that run the daemon and record the writer, or a probe run whose read 3 is trusted and ends in
+  executables, the two units that run the daemon and record the writer with the three reads of that check's premises, or a probe run whose read 3 is trusted and ends in
   `writer=admitted`; a daemon is replaced in service by a build outside that table; on x86-64, a host's daemon executable has
   no reading of its writer in machine order, a reading shows a body store ahead of the odd generation's store, a
   body store behind the even generation's store or a non-temporal store, its digest cannot be read, or its digest
@@ -1739,7 +1739,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   across that state's lineage, and each recovering host, and the record holds no decision of the maintainers to
   accept late service under a stated clock-fault budget for that bound; no source shows that such a host does not
   suspend or that each of its suspends lasts longer than twice the suspend-bracket limit, and the record holds no
-  such decision for the suspend premise; or a read this step owes fails or reads blocked: the gate stays closed.
+  such decision for the suspend premise; on a host of either architecture chronyd's configuration holds no `maxclockerror` line at the daemon's `--max-drift-rate`, chronyd started ahead of the last change of the file that holds that line, or chronyd's configuration holds a `refclock PHC` line; or a read this step owes fails or reads blocked: the gate stays closed.
 - **Retry or reconcile:** The retake rule, which no check of the list reads: a change, before step 13 is signed, of any input this step
   records takes this step again: a host's architecture; its daemon's running executable, with which the daemon's
   package, version and build, its build inputs and the reading of its writer in machine order stand; its daemon's
@@ -1856,7 +1856,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
     hold the realtime error of each host that wrote the retained state, across that state's lineage, and of each
     recovering host, or the words that no source shows them, or the words that the read was not made beside a
     recorded decision; and, where no source shows them, the maintainers' recorded decision to accept late service
-    with its stated clock-fault budget, or the words that none is recorded, in which case the line reads blocked.
+    with its stated clock-fault budget, or the words that none is recorded, in which case the line reads blocked; and for each host the `maxclockerror` line with its file, that file's last change beside chronyd's start, the daemon's `--max-drift-rate`, and the words that chronyd's configuration holds no `refclock PHC` line.
   - 12.9: the suspend-bracket limit each owner process passes to its reader, with the read of the source that
     shows that each host that wrote the retained state and each recovering host does not suspend or suspends for
     longer than twice that limit, or the words that no source shows it, or the words that the read was not made
@@ -1872,7 +1872,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   - 12.12: for each host its architecture; for each AArch64 host of a warm deployment, the digest of the
     daemon's running executable, the entry of that digest in the table of each owner build the record holds
     and of the probe's build, each by the build's source revision, the two units as `systemctl cat` prints
-    them on the host, the record's line, and the probe run whose read 3 is trusted and ends in
+    them on the host, what the three reads of the check's premises printed, the record's line, and the probe run whose read 3 is trusted and ends in
     `writer=admitted`.
   - 12.13: the daemon's package, version and build, or the words that no package is deployed; for an executable
     built from source its source revision, lock, profile and toolchain; the running executable's digest; the

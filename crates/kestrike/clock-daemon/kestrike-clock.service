@@ -14,7 +14,12 @@ RuntimeDirectory=kestrike-clock
 RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=yes
 ExecStartPre=+/bin/chmod a+r /dev/vmclock0
-ExecStartPre=+/bin/rm -f /run/kestrike-clock-writer
+ExecStartPre=+/bin/rm -rf /run/kestrike-clock-writer
+# Removes a segment file whose size is not the segment's 80 bytes. A daemon that ended between its write of the header and its
+# write of the body leaves such a file, and the next daemon maps the file as it finds it.
+ExecStartPre=/bin/sh -c 'f=/run/kestrike-clock/shm0; [ ! -e "$$f" ] || [ "$$(stat -c %%s "$$f")" = 80 ] || rm -f "$$f"'
+# The daemon's bound grows from chronyd's root dispersion, so chronyd's maxclockerror must equal --max-drift-rate below.
+ExecStartPre=/bin/grep -rqsx "maxclockerror 50" /etc/chrony.conf /etc/chrony.d
 ExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50
 Restart=always
 RestartSec=1

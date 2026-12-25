@@ -7,10 +7,11 @@
    "in": [
     "\nWants=kestrike-clock-record.service\n",
     "\nRuntimeDirectory=kestrike-clock\nRuntimeDirectoryMode=0750\nRuntimeDirectoryPreserve=yes\n",
-    "\nExecStartPre=+/bin/chmod a+r /dev/vmclock0\nExecStartPre=+/bin/rm -f /run/kestrike-clock-writer\n",
-    "\nExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50\nRestart=always\n"
+    "\nExecStartPre=+/bin/chmod a+r /dev/vmclock0\nExecStartPre=+/bin/rm -rf /run/kestrike-clock-writer\n",
+    "\nExecStartPre=/bin/sh -c 'f=/run/kestrike-clock/shm0; [ ! -e \"$$f\" ] || [ \"$$(stat -c %%s \"$$f\")\" = 80 ] || rm -f \"$$f\"'\n",
+    "\nExecStartPre=/bin/grep -rqsx \"maxclockerror 50\" /etc/chrony.conf /etc/chrony.d\nExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50\nRestart=always\nRestartSec=1\n"
    ],
-   "count": {"ExecStartPre=": 2, "ExecStart=": 1}
+   "count": {"ExecStartPre=": 4, "ExecStart=": 1}
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
@@ -19,7 +20,7 @@
    "in": [
     "\nBindsTo=kestrike-clock.service\nAfter=kestrike-clock.service\n",
     "ExecStart=/bin/sh -c 'new=/run/kestrike-clock-writer.new; until pid=$$(systemctl show -p MainPID --value kestrike-clock.service) && ",
-    "/usr/local/bin/kestrike-inspect clock-writer --pid \"$$pid\" --segment /run/kestrike-clock/shm0 > \"$$new\" && [ -s \"$$new\" ] && mv -f \"$$new\" /run/kestrike-clock-writer; do sleep 1; done'\n",
+    "/usr/local/bin/kestrike-inspect clock-writer --pid \"$$pid\" --segment /run/kestrike-clock/shm0 > \"$$new\" && [ -s \"$$new\" ] && mv -fT \"$$new\" /run/kestrike-clock-writer; do sleep 1; done'\n",
     "\nTimeoutStartSec=30\nRestart=on-failure\nRestartSec=1\n"
    ],
    "count": {"ExecStart=": 1}
@@ -78,7 +79,12 @@
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
    "document": "crates/kestrike/clock-daemon/README.md",
    "region": [{"section": "## The units"}],
-   "in": ["Do not run the vendor's daemon beside this one on a host."]
+   "in": [
+    "removes a segment file whose size is not the segment's 80 bytes",
+    "holds the line `maxclockerror 50`",
+    "where the unit gives the daemon 50 ppm (`--max-drift-rate 50`)",
+    "Do not run the vendor's daemon beside this one on a host."
+   ]
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
@@ -96,8 +102,21 @@
    "in": [
     "Install it at `/usr/local/bin/kestrike-clockbound`, the path the unit's `ExecStart=` names",
     "Install `kestrike-inspect` at `/usr/local/bin/kestrike-inspect`, the path the record's unit names",
+    "Write the line `maxclockerror 50` to `/etc/chrony.d/90-kestrike-clock.conf` and run",
+    "`systemctl restart chronyd`, ahead of the unit's first start",
     "Name `After=kestrike-clock-record.service` and `Wants=kestrike-clock-record.service` in each owner's",
     "Read `/run/kestrike-clock-writer`"
+   ]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## What second writer is left"}],
+   "in": [
+    "`lsof /run/kestrike-clock/shm0`, run as root",
+    "`systemctl show -p ExecStart,DropInPaths kestrike-clock.service`",
+    "`systemctl is-enabled clockbound.service`",
+    "`systemctl is-active clockbound.service` prints `inactive`"
    ]
   }
  ]
