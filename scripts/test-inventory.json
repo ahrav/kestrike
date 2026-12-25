@@ -3638,6 +3638,7 @@
             "host::standby_tests::a_live_witness_of_a_newer_tenure_takes_over_ahead_of_the_retry_at_the_mark",
             "host::standby_tests::a_mark_starts_no_takeover_of_an_unenrolled_or_unnamed_host_or_behind_another_owner",
             "host::standby_tests::a_standby_started_again_inside_the_fence_takes_over_at_its_first_role_read_of_the_mark",
+            "host::standby_tests::a_raise_ahead_of_the_write_at_the_mark_refuses_it_and_the_next_role_read_takes_the_present_attempt",
             "host::standby_tests::a_standing_nomination_s_attempt_stays_inside_the_nomination_window_over_one_missed_renewal",
             "host::standby_tests::a_takeover_at_the_mark_whose_owner_leaves_the_record_ahead_of_its_write_commits_nothing",
             "host::standby_tests::a_witness_of_an_older_target_leaves_the_kept_refusal_armed_before_and_after_the_mark",

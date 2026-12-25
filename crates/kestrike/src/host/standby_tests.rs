@@ -561,6 +561,44 @@ fn a_takeover_at_the_mark_whose_owner_leaves_the_record_ahead_of_its_write_commi
 }
 
 #[test]
+fn a_raise_ahead_of_the_write_at_the_mark_refuses_it_and_the_next_role_read_takes_the_present_attempt()
+ {
+    let store = store(shard_record(), marked(with_c()));
+    let registry = own_holds();
+    let now = Cell::new(999);
+    let raised = ShardRecord {
+        attempts: shard_record().attempts + 1,
+        ..shard_record()
+    };
+    let armed = Cell::new(true);
+    let raises = || {
+        if armed.replace(false) {
+            rewrite(&store, |_| raised);
+        }
+    };
+    let stood = stood(
+        &store,
+        &Standby {
+            on_local: Some(&raises),
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, stop| {
+            if period == 2 {
+                assert_eq!(shard_now(&store), raised, "the first write commits nothing");
+                assert!(commands(&registry).is_empty());
+            }
+            stop.store(period == 4, Ordering::Release);
+            None
+        },
+        &no_persist,
+    );
+    assert_eq!((stood.exit, stood.periods), (None, 2));
+    assert_eq!(stood.recovery.attempts, Some(2));
+    assert_eq!(shard_now(&store), taken(&raised, c_host()));
+    assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
+}
+
+#[test]
 fn a_mark_starts_no_takeover_of_an_unenrolled_or_unnamed_host_or_behind_another_owner() {
     let named = |standby| ShardRecord {
         standby,
@@ -571,6 +609,20 @@ fn a_mark_starts_no_takeover_of_an_unenrolled_or_unnamed_host_or_behind_another_
         ..shard_record()
     };
     let both = with_c_and_b();
+    let (spare, _) = shard_record().spare.expect("the fixture names a spare");
+    let elsewhere = ShardRecord {
+        active: spare,
+        spare: None,
+        checkpoint: None,
+        cut: 0,
+        ancestry: Default::default(),
+        ..shard_record()
+    };
+    let generation = elsewhere.generation.get() + 1;
+    let flipped = ShardRecord {
+        generation: crate::net::ownership::ShardGeneration::new(generation).unwrap(),
+        ..elsewhere
+    };
     let rows = [
         (
             "no enrolled pair",
@@ -586,6 +638,13 @@ fn a_mark_starts_no_takeover_of_an_unenrolled_or_unnamed_host_or_behind_another_
             c_host(),
         ),
         ("a mark of an earlier owner", behind, both, c_host()),
+        ("a mark on another volume", elsewhere, with_c(), c_host()),
+        (
+            "a mark of the generation before",
+            flipped,
+            with_c(),
+            c_host(),
+        ),
     ];
     for (row, record, volume, host) in rows {
         let store = store(record, marked(volume));
