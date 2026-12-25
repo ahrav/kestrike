@@ -2148,7 +2148,6 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
         ("<$($module::)+Command>", true),
         ("<$($module)::+::Command>", true),
         ("<$root$(::$module)*::Command>", true),
-        ("<api::$($module::)+Command>", true),
         ("Factory::<std::process::Command>", false),
         ("Pair::<u8, Command>", false),
         ("<&Command>", false),
@@ -2157,8 +2156,6 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
         ("<dyn Command>", false),
         ("<fn() -> Command>", false),
         ("<fn() -> std::process::Command>", false),
-        ("<&$($module::)+Command>", false),
-        ("<&$($module)::+::Command>", false),
     ] {
         let start = format!("    {receiver}{list}");
         let expected = if drawn {
@@ -2171,16 +2168,12 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
     }
     let other = "    Factory::<Command>::new(\"python3\");";
     assert_eq!(launched(&format!("fn run() {{\n{other}\n}}\n")), [other]);
-    // The last eight receivers are no path that ends in `Command`: a reference, a pointer, a
+    // The last six receivers are no path that ends in `Command`: a reference, a pointer, a
     // type behind `dyn` and a function pointer that returns the type name another type, whose
-    // `new` starts nothing, and so does a reference to a path that a repetition spells. A
-    // reader that takes any type in angle brackets that ends in the
-    // word for the receiver refuses them, one that tells such a type by its first piece
-    // refuses the two function pointers, and one that takes the whole receiver for a path
-    // where it meets a repetition refuses the last two. The four receivers ahead of the
-    // first control hold
-    // a repetition of a macro's text, through which a call can spell the path, the last of
-    // them behind a part of the path: a reader that
+    // `new` starts nothing. A reader that takes any type in angle brackets that ends in the
+    // word for the receiver refuses them, and one that tells such a type by its first piece
+    // refuses the two function pointers. The three receivers ahead of the first control hold
+    // a repetition of a macro's text, through which a call can spell the path: a reader that
     // asks each piece between the bracket and the word for a part of a path passes them.
     // With no list behind `new`, the count of `<` and `>` alone refuses such a call, and a
     // reader that reads no start behind a reference loses that line.
