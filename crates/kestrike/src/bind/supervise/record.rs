@@ -56,8 +56,9 @@
 //! and nothing of it is read back into a start. Each `at_us` is a reading of the boot clock of the boot that
 //! wrote its line, and the core numbers a volume's incarnations within a boot. The file outlives a boot and
 //! holds no mark between two boots' lines, so the times and the incarnations of two lines compare only
-//! where both lines are of one boot. No code of the tree truncates or removes the record: it grows by its
-//! lines.
+//! where both lines are of one boot. The record grows by its lines until a reset of the state directory
+//! empties it in place, and the open file with it ([`reset_files`], [`emptied_in_place`]); no other code of
+//! the tree truncates or removes either.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -327,7 +328,8 @@ fn unterminated(file: &File) -> io::Result<bool> {
 }
 
 /// Sets `file`, the record's descriptor as [`HeldDirectory::regular_placed`] opened it, to append: each write
-/// then goes to the file's end as it stands at that write (LINES-WHOLE). The one `fcntl` sets the status
+/// then goes to the file's end as it stands at that write (LINES-WHOLE), also behind a reset that emptied the
+/// file in place. The one `fcntl` sets the status
 /// flags to `O_APPEND` alone, which takes away the `O_NONBLOCK` that open leaves, a flag a regular file does
 /// not read.
 ///
@@ -346,4 +348,84 @@ fn appending(file: &File) -> io::Result<()> {
     // SAFETY: `file` is a descriptor the caller holds open across the call; `F_SETFL` takes the flags by
     // value and touches no memory.
     kept_threads::descriptor::wrapped("fcntl", || unsafe { raw(libc::SYS_fcntl, words) })
+}
+
+/// The two record files of the state directory `state` that stand, each opened for writing, for a reset to
+/// empty behind its removals: the supervisor's record and the open file. Each name is read through the held
+/// directory with no link followed, and `kept` names the files a reset keeps, by device and inode, each with
+/// the words a refusal names it by. The device, the inode and the link count are those of the opened file,
+/// which is the file [`emptied_in_place`] empties.
+///
+/// A reset takes and reads no lock of a supervisor: that lock is the state directory's (ONE-SUPERVISOR),
+/// and a reset runs under the owner lock, which an owner holds for its whole run. So a reset runs with no
+/// supervisor over the directory, or between two children of one that runs.
+///
+/// # Errors
+///
+/// As text for the caller's operator, with no file emptied: an entry under one of the two names that cannot
+/// be read or opened, that is no regular file, that is a file of `kept` under another name, or that has
+/// more than one link, since a second name of a file that is emptied in place would lose its bytes.
+pub(crate) fn reset_files(
+    state: &HeldDirectory,
+    kept: &[((u64, u64), &str)],
+) -> Result<Vec<(&'static str, File)>, String> {
+    let mut records = Vec::new();
+    for name in [RECORD_NAME, OPEN_NAME] {
+        let unread = |error: io::Error| {
+            format!(
+                "supervisor's records: the entry {name:?} cannot be read, and nothing is removed: {error}"
+            )
+        };
+        let entry = match state.link_metadata(name.as_ref()) {
+            Ok(entry) => entry,
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(unread(error)),
+        };
+        if !entry.file_type().is_file() {
+            return Err(format!(
+                "supervisor's records: the entry {name:?} of the state directory is no regular file, and a \
+                 reset empties records alone; nothing is removed"
+            ));
+        }
+        let file = state.regular(name.as_ref(), true).map_err(|error| {
+            format!(
+                "supervisor's records: the entry {name:?} does not open, and nothing is removed: {error}"
+            )
+        })?;
+        let opened = file.metadata().map_err(unread)?;
+        let numbers = (opened.dev(), opened.ino());
+        if let Some((_, what)) = kept.iter().find(|(file, _)| *file == numbers) {
+            return Err(format!(
+                "supervisor's records: the entry {name:?} of the state directory is {what} under another name, \
+                 which a reset keeps; nothing is removed"
+            ));
+        }
+        if opened.nlink() != 1 {
+            return Err(format!(
+                "supervisor's records: the entry {name:?} of the state directory has more than one link, and \
+                 a reset empties it in place; nothing is removed"
+            ));
+        }
+        records.push((name, file));
+    }
+    Ok(records)
+}
+
+/// Empties each file of `records`, which [`reset_files`] opened, in place: the file keeps its name and its
+/// inode. A supervisor that runs across the reset writes its next line at the record's new end, since its
+/// descriptor appends, and replaces the open file whole at its child's next open line. Where the record
+/// ended in a part of a line ahead of the reset, that supervisor's next line follows a carriage return and a
+/// line feed at the file's start, which a reader passes over (LINES-WHOLE).
+///
+/// # Errors
+///
+/// As text for the caller's operator: the first file that did not empty, with the files behind it as they
+/// stood, which a further reset empties.
+pub(crate) fn emptied_in_place(records: Vec<(&'static str, File)>) -> Result<(), String> {
+    for (name, file) in records {
+        file.set_len(0).map_err(|error| {
+            format!("supervisor's records: the entry {name:?} was not emptied: {error}")
+        })?;
+    }
+    Ok(())
 }
