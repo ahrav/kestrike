@@ -1564,8 +1564,12 @@ pub(super) fn release_right<P: Platform>(storage: &Storage<P>, id: AllocationId)
 }
 
 #[inline]
-pub(super) fn record_failed_write<P: Platform>(storage: &Storage<P>, span: ExtentLocator) {
-    storage.pool().failed_writes.record(span);
+pub(super) fn record_failed_write<P: Platform>(storage: &Storage<P>, span: ExtentLocator) -> u64 {
+    if storage.pool().failed_writes.record(span) {
+        word::WRITE_FAILED
+    } else {
+        word::WRITE_MARKS
+    }
 }
 
 /// A slot's lifetime word under the two writes that end a command of a
@@ -1609,9 +1613,13 @@ forward_write_word!(loom::sync::atomic::AtomicU64);
 /// while its caps admit it. The
 /// `failed_write_model` loom kernel runs this body against that return.
 #[inline(always)]
-pub(super) fn write_ended<W: WriteWord>(slot_word: &W, failed: bool, last: bool) {
-    if failed {
-        slot_word.fetch_or(word::WRITE_FAILED, Ordering::Relaxed);
+pub(super) fn write_ended<W: WriteWord>(slot_word: &W, failed: u64, last: bool) {
+    debug_assert!(
+        failed == 0 || failed == word::WRITE_FAILED || failed == word::WRITE_MARKS,
+        "a write command ends with no mark, the failed-write mark or both write marks"
+    );
+    if failed != 0 {
+        slot_word.fetch_or(failed, Ordering::Relaxed);
     }
     if last {
         let previous = slot_word.fetch_sub(word::REF, Ordering::Release);
@@ -1620,7 +1628,7 @@ pub(super) fn write_ended<W: WriteWord>(slot_word: &W, failed: bool, last: bool)
             "a write set ended without its right"
         );
         debug_assert!(
-            !failed || previous & word::WRITE_FAILED != 0,
+            previous & failed == failed,
             "a device failure released its write right ahead of its mark"
         );
     }
@@ -1638,7 +1646,7 @@ pub(super) fn write_ended<W: WriteWord>(slot_word: &W, failed: bool, last: bool)
 pub(super) fn end_write<P: Platform>(
     storage: &Storage<P>,
     id: AllocationId,
-    failed: bool,
+    failed: u64,
     last: bool,
 ) {
     let pool = storage.pool();

@@ -1,6 +1,7 @@
 mod actuate;
 mod charge;
 pub(crate) mod config;
+mod confirmed_ends;
 pub(crate) mod deploy;
 mod deposed;
 mod detach_guard;
@@ -32,5 +33,6 @@ mod turns;
 mod units;
 mod unnamed_spare;
 mod unserved;
+mod unserved_end;
 mod wide_record;
 pub(crate) mod world;
