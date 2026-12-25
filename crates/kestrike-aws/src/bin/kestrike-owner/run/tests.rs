@@ -21,6 +21,7 @@ use kestrike::bind::{Host, OwnerLock};
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::Config;
 use kestrike::host::link::Incarnation;
+use kestrike::host::plan::Plan;
 use kestrike::native::{
     Cause, DataplaneError, Ended, EnvError, Held, RegistrationError, RegistrationStep,
     ReleaseReport, ReleaseStage, StartError,
@@ -374,7 +375,11 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
 /// ONE-CPU: a run behind its plan leaves its thread permitted one CPU, one of those it was permitted ahead
 /// of the run, and a run that a refusal ends ahead of its plan leaves its thread's CPUs as they were. The
 /// bound run goes on to the bring-up, which refuses the mappings of another instance with nothing acquired:
-/// status 1, and no entry of the two directories changes. A start that binds no thread fails it.
+/// status 1, and no entry of the two directories changes. The CPU is the one the start is given as the
+/// owner's: the case gives a start the highest CPU its thread is permitted, with a plan whose recovery set
+/// leaves that CPU out, on a thread it first bound to the lowest, and that thread is left permitted the
+/// highest alone. A start that binds no thread fails it, and so does one that binds its thread to the CPU
+/// it runs on or to any other CPU of the recovery set.
 #[test]
 fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     let _locks = locking();
@@ -393,6 +398,32 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     );
     assert_eq!(behind.len(), 1, "{:?}", cpus(&behind));
     assert!(cpus(&behind).iter().all(|&cpu| ahead.contains(cpu)));
+    let (lowest, highest) = (cpus(&ahead)[0], cpus(&ahead)[ahead.len() - 1]);
+    let mut recovery = ahead;
+    recovery.remove(highest);
+    let loaded = Config::load(&config).expect("the lab configuration loads");
+    let plan = Plan::of(&loaded, recovery).expect("the lab configuration plans");
+    let read = Words::read(&words(&line(&config, "1", "none"))).expect("the one form");
+    let given = || {
+        let one = CpuSet::from_cpus(&[lowest]).expect("a CPU of the mask");
+        one.apply_current().expect("the bind to the lowest CPU");
+        let (host, mut lines) = (Host::system(), Vec::new());
+        let start = Start {
+            host: &host,
+            identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
+            err: &mut lines,
+        };
+        let (end, line) = start.started(&read, &loaded, &plan, highest as u32);
+        let behind = CpuSet::current().expect("the thread's affinity mask");
+        (end, line, cpus(&behind))
+    };
+    let (end, line, behind) = {
+        let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+        std::thread::scope(|scope| scope.spawn(given).join().expect("the start's thread"))
+    };
+    let unstarted = line.starts_with("the dataplane did not start: Inventory(");
+    assert!(end == End::Failed && unstarted, "{end:?}: {line}");
+    assert_eq!(behind, [highest]);
     assert_eq!(snapshot([&files, &state]), before);
     removed([files, state]);
 }

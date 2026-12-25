@@ -243,8 +243,15 @@ impl Start<'_> {
     /// The start behind the accepted values, to the run's end and its last line (ONE-CPU,
     /// MARK-BEFORE-MEMORY, KEPT-IN-REACH): the thread's bind to the owner's CPU, the dataplane's values, the
     /// stop guard, the owner lock, and under the mark's rule the mappings and the dataplane with the owner's
-    /// stage. An end ahead of the bring-up is [`End::Failed`] with what failed, or [`End::Marked`].
-    fn started(&self, words: &Words, config: &Config, plan: &Plan, owner: u32) -> (End, String) {
+    /// stage. An end ahead of the bring-up is [`End::Failed`] with what failed, or [`End::Marked`]. `owner`
+    /// is the CPU the plan's recovery set leaves out, and the one CPU the thread is bound to.
+    pub(crate) fn started(
+        &self,
+        words: &Words,
+        config: &Config,
+        plan: &Plan,
+        owner: u32,
+    ) -> (End, String) {
         let failed = |what: String| (End::Failed, what);
         let bound = CpuSet::from_cpus(&[owner as usize]).map(|one| one.apply_current());
         match bound {
