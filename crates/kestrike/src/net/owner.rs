@@ -338,7 +338,8 @@ impl DropReason {
     pub const COUNT: usize = Self::Declined as usize + 1;
 }
 
-/// Counters over the owner's life, beside `capture_lost`, which reads a count of the storage's pool.
+/// Counters over the owner's life, beside `capture_lost`, which reads a count of the storage's pool, and
+/// `maintenance_evicted` and `maintenance_expired`, which read the storage's totals of evictions and of expiries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OwnerReport {
     /// Datagrams the transport reported received, each counted once in `handled` or `dropped` while no turn has
