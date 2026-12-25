@@ -6,6 +6,7 @@ use std::io;
 
 use super::samples::{Op, Outcome, Pair, Patches, Phase, Row, Samples};
 use super::{Counters, Poll, Port};
+use crate::heap;
 
 /// The fixture rows of the form, with 64 digits in the place of the workload's digest. The run's
 /// fifth admitted call is the read-back of the steady fill, which writes no row, so the rows'
@@ -470,4 +471,69 @@ fn the_lines_of_names_state_each_text_in_the_one_escaped_form_byte_for_byte() {
         "}}\n",
     ];
     assert_eq!(String::from_utf8(out).expect("UTF-8"), written.concat());
+}
+
+/// A line of the client's names far past the bound is refused as a line one byte past it
+/// is, and the writer keeps no more of it than of a line at the bound. One name of 100,002
+/// bytes stands in each line, a quote, a backslash and 100,000 times U+0001: the line states
+/// the quote and the backslash as two bytes each and each U+0001 as the six of `\u0001`,
+/// 600,004 bytes between the name's quotes, so the header of 233 bytes with an empty name
+/// holds 600,237 with this one, the opening line of 116 holds 600,120 and the closing line
+/// of 102 holds 600,106. The refusal states that whole length, no byte of the line is
+/// written, and the call asks the allocator for the 65,536 bytes of a line at the bound and
+/// for under 1,024 bytes more, which hold its refusal.
+///
+/// The case rejects a writer that builds the line, a name's escaped text or the list of the
+/// names whole ahead of its length check, each of which asks the allocator for the name's
+/// 600,004 bytes at the least, one that turns one of the three lines alone to a bounded
+/// room, one whose count of a line ends at the bound or at the first piece past it, and one
+/// that counts a name's own bytes or its characters.
+#[test]
+fn a_line_far_past_the_bound_is_refused_by_its_whole_length_from_the_room_of_one_line() {
+    let digest = "0".repeat(64);
+    let header = format!(
+        r#"{{"form":2,"kind":"io2-served","seed":1,"workload_sha256":"{digest}","run":"fixture","members":{{"":7}},"zero_unix_us":0,"patches":null,"caller":"polling","debug_assertions":false}}"#
+    );
+    let opening = r#"{"phase":"steady","begin_us":100,"counters":[null,null,null,null,null,null],"handle_counters":{"":7},"poll_turns":3}"#;
+    let closing = r#"{"phase":"read_back","end_us":100,"counters":[null,null,null,null,null,null],"handle_counters":{"":7}}"#;
+    // Each line with an empty name in the client's place, its length with the long name
+    // there, and the name its refusal gives it.
+    let frames = [
+        (header.as_str(), 600_237, "the header"),
+        (opening, 600_120, "the opening line of steady"),
+        (closing, 600_106, "the closing line of read_back"),
+    ];
+    let named = BTreeMap::from([(format!("\"\\{}", "\u{1}".repeat(100_000)), 7)]);
+    for (frame, bytes, what) in frames {
+        assert_eq!(frame.len() + 2 + 2 + 6 * 100_000, bytes, "{what}");
+        // The opening line's count of 3 is a runtime's, and the closing line states none.
+        let poll = match what {
+            "the opening line of steady" => Poll::Runtime(Some(3)),
+            _ => Poll::Unstated,
+        };
+        let counters = Counters {
+            port: Port::default(),
+            handle: named.clone(),
+            poll,
+        };
+        let mut out = Vec::new();
+        let mut samples = Samples::new(&mut out, false, None);
+        let (written, asked) = heap::asked(|| match what {
+            "the header" => samples.header("io2-served", 1, &digest, "fixture", &named, 0),
+            "the opening line of steady" => samples.begin(Phase::Steady, 100, &counters, Some(3)),
+            _ => samples.end(Phase::ReadBack, 100, &counters, None),
+        });
+        let refused = written.expect_err("a line past the bound is refused");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{what}");
+        let reason = format!(
+            "{what} holds {bytes} bytes, and a line that holds the client's names holds at \
+             most 65536"
+        );
+        assert_eq!(refused.to_string(), reason);
+        assert!(out.is_empty(), "{what}: {} bytes are written", out.len());
+        assert!(
+            asked < 65_536 + 1_024,
+            "{what}: the call asks the allocator for {asked} bytes"
+        );
+    }
 }
