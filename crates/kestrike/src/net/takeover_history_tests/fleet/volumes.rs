@@ -10,8 +10,9 @@
 //! action.
 //!
 //! A replacement's shard record names no checkpoint until a tenure of the replacement publishes one. Its first
-//! tenure attaches cold and holds a capture policy whose first pass is due at its open (`Fleet::duties_of`), so it
-//! publishes one, and a restart or a takeover that reads the record after that Publish carries a warm source of it.
+//! tenure attaches cold and holds a capture policy (`Fleet::duties_of`), and a cold tenure's first publication is
+//! due at its open under any capture policy (`Duties::settle`), so it publishes one, and a restart or a takeover
+//! that reads the record after that Publish carries a warm source of it.
 //! One that reads the record before it, or over owners a case builds with no capture policy (`Fleet::plain`),
 //! builds no warm source (`WarmSource::new`), and its tenure attaches cold as the fresh
 //! activation's does: the bring-up formats a volume no tenure formatted and rewrites the roots of one that a tenure
