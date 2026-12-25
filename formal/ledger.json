@@ -379,12 +379,12 @@
       "evidence": [
         {
           "path": "quint/README.md",
-          "line": 3511,
+          "line": 2956,
           "quote": "the model has no quarantine for a stale payload attempt"
         },
         {
           "path": "quint/README.md",
-          "line": 2651,
+          "line": 2273,
           "quote": "Without `END`, a live older attempt can revert a reused payload"
         },
         {
@@ -458,7 +458,7 @@
         },
         {
           "path": "crates/kestrike/src/host/renewal.rs",
-          "line": 251,
+          "line": 252,
           "quote": "Err(_) => Event::Expire { now: sent_at },"
         }
       ],
@@ -727,12 +727,12 @@
         },
         {
           "path": "crates/kestrike/src/host/duties_capture.rs",
-          "line": 989,
+          "line": 990,
           "quote": "let room = (cut.bytes().saturating_add(cut.turn_reserve())).saturating_add(kept);"
         },
         {
           "path": "crates/kestrike/src/host/duties_capture.rs",
-          "line": 1011,
+          "line": 1012,
           "quote": "copied = copied && cut.push(entry, &budget).is_ok();"
         }
       ],
@@ -1000,12 +1000,12 @@
       "evidence": [
         {
           "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
-          "line": 633,
+          "line": 639,
           "quote": "load.excluded.extend(removed);"
         },
         {
           "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
-          "line": 726,
+          "line": 732,
           "quote": "fate[member] = named.binary_search(&identity).map_or(later, |_| EXCLUDED);"
         },
         {
@@ -1023,17 +1023,17 @@
       "evidence": [
         {
           "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
-          "line": 774,
+          "line": 780,
           "quote": "A later level supersedes; in one level an earlier entry that is not superseded is withheld, and so is its peer,"
         },
         {
           "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
-          "line": 781,
+          "line": 787,
           "quote": "if fate[earlier] != 2 {"
         },
         {
           "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
-          "line": 782,
+          "line": 788,
           "quote": "(fate[earlier], fate[later]) = (1, fate[later].max(1));"
         }
       ],
@@ -1061,7 +1061,7 @@
         },
         {
           "path": "crates/kestrike/src/storage/checkpoint.rs",
-          "line": 1227,
+          "line": 1229,
           "quote": "let end = log.head().saturating_add(bounds.step).min(log.capacity());"
         }
       ],
@@ -1326,7 +1326,7 @@
       "intent": {
         "kind": "doc",
         "path": "crates/kestrike/src/failover/records.rs",
-        "line": 508,
+        "line": 518,
         "quote": "Whether an entry of this kind admits its host's listed attachment: an attach or an ended entry. A gone entry admits none (ENDED-GRANTS-NOTHING)."
       },
       "status": "unchecked",
