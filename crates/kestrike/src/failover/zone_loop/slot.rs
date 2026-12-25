@@ -32,7 +32,7 @@ struct Clock {
 #[derive(Debug, Clone, Default)]
 pub struct Slots {
     clocks: BTreeMap<Shard, Clock>,
-    failed: BTreeMap<(Shard, Host), (u64, Reached)>,
+    failed: BTreeMap<(Shard, Host), (u64, Reached, VolumeId)>,
 }
 
 impl Slots {
@@ -54,8 +54,10 @@ impl Slots {
     }
 
     #[cfg(test)]
-    pub(crate) fn failing(failed: &[(Shard, Host)]) -> Self {
-        let failed = failed.iter().map(|&slot| (slot, (0, Reached::Reserved)));
+    pub(crate) fn failing(volume: VolumeId, failed: &[(Shard, Host)]) -> Self {
+        let failed = failed
+            .iter()
+            .map(|&slot| (slot, (0, Reached::Reserved, volume)));
         Self {
             clocks: BTreeMap::new(),
             failed: failed.collect(),
@@ -92,7 +94,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         let out_us = stuck_us.saturating_mul(2);
-        failed.retain(|_, (at_us, _)| now_us.saturating_sub(*at_us) < out_us);
+        failed.retain(|_, (at_us, ..)| now_us.saturating_sub(*at_us) < out_us);
         let Ok(view) = &observation.zone else {
             return failed.keys().copied().collect();
         };
@@ -108,8 +110,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             !matches!(verdict, Some(HostEvidence::Live | HostEvidence::Lost))
         };
         let read = |shard: Shard| at(shard).ok().map(|at| &view.shards[at].records);
-        failed.retain(|&(shard, host), _| match read(shard) {
-            Some(Ok(Some(held))) => !waits_on(report(host), shard, held.record.active),
+        failed.retain(|&(shard, host), (.., volume)| match read(shard) {
+            Some(Ok(Some(held))) => {
+                *volume == held.record.active && !waits_on(report(host), shard, *volume)
+            }
             Some(Ok(None) | Err(_)) => true,
             None => false,
         });
@@ -179,7 +183,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             if now_us.saturating_sub(clock.since_us) > bound_us {
                 clocks.remove(&held.shard);
-                failed.insert((held.shard, host), (now_us, clock.reached));
+                failed.insert((held.shard, host), (now_us, clock.reached, record.active));
             } else {
                 clocks.insert(held.shard, clock);
             }

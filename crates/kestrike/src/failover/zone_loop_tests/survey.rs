@@ -4384,7 +4384,7 @@ fn plan_silent_under(
         stuck: &BTreeSet::new(),
         overdue: &BTreeSet::new(),
         silent,
-        slots: &Slots::failing(failed),
+        slots: &Slots::failing(scene.shards[0].record.active, failed),
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
@@ -4564,6 +4564,21 @@ fn an_enrolled_slot_host_of_a_shard_that_names_no_standby_fails_at_the_attach_bo
     let mut failed = |at_us: u64| cell.zone.slots(&scene.observation(), START + at_us).len();
     let read = [0, wait_us + 1, stuck_us, stuck_us + 1].map(&mut failed);
     assert_eq!(read, [0, 0, 0, 1]);
+}
+
+#[test]
+fn a_slot_s_failure_leaves_with_the_shard_s_active_volume() {
+    let enrolled = lineage(&[(host(12), c_pair())]);
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(13), enrolled)]);
+    scene.shards[0].active.volume = volume(1);
+    scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+    let mut cell = super::actuate::Cell::new(6, 1);
+    let wait_us = cell.bounds.standby_silent_us();
+    let mut failed =
+        |scene: &Scene, at_us| cell.zone.slots(&scene.observation(), START + at_us).len();
+    assert_eq!([0, wait_us + 1].map(|at_us| failed(&scene, at_us)), [0, 1]);
+    (scene.shards[0].record.active, scene.shards[0].active.volume) = (volume(2), volume(2));
+    assert_eq!(failed(&scene, wait_us + 2), 0);
 }
 
 /// MOVE-EXCLUDED, for the capacity end. Shard 1's volume is full and its current census entry names host 12, which
