@@ -20,14 +20,15 @@ The comment at the head of each program's source file states what the program
 takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
 `kestrike-client`, `kestrike-inspect`, `kestrike-record`, `kestrike-soak` and
 `kestrike-measure`, and `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
-is the file of `kestrike-owner`. Of these programs, `kestrike-bind` and
-`kestrike-record` answer `--help`, with the text of
-`crates/kestrike/help/kestrike-bind.md` and of
-`crates/kestrike/help/kestrike-record.txt`.
+is the file of `kestrike-owner`. Of these programs, `kestrike-bind`,
+`kestrike-record` and `kestrike-soak` answer `--help`, with the text of
+`crates/kestrike/help/kestrike-bind.md`, of
+`crates/kestrike/help/kestrike-record.txt` and of
+`crates/kestrike/help/kestrike-soak.txt`.
 Run with `--help` as its only argument, each of the others prints one line or
-its usage and exits 2; `kestrike-soak` does so while its variables are unset.
-It reads environment variables and no argument, so `--help` does not stop a
-run whose variables are set. The header
+its usage and exits 2. `kestrike-soak` reads its inputs from the environment,
+and `--help` on its command line prints the help text and starts no run, also
+while those variables are set. The header
 `crates/kestrike-c/include/kestrike.h` states the C interface's calls, and
 [docs/agents/c-interface.md](docs/agents/c-interface.md) states what else a
 caller relies on.
@@ -87,6 +88,14 @@ cargo build --locked --release -p kestrike --features measure --bin kestrike-mea
 This command leaves the five programs of the second command as that command
 built them.
 
+The commands above give a build no source revision. Each of the five programs
+of the second command then answers `--version` with `<program> unrecorded`
+and its format lines, names `KESTRIKE_SOURCE_REVISION` on the error stream and
+exits 1.
+The text on `--version` in `crates/kestrike/help/kestrike-bind.md` gives the
+command that records the revision for `kestrike-bind`; the variable it sets,
+given to the second command above, records it for each of the five programs.
+
 ## A first result without a device
 
 `kestrike_version`, a call of the C library, returns the generation of the
@@ -125,6 +134,11 @@ the directory:
 target/release/kestrike-client check --state DIR
 # RESULT {"ok": false, "open": null, "reason_code": "check:record", "format_version": null, "first_hit_ms": null, "refill_s": null}
 ```
+
+A directory under `/tmp`, as `mktemp -d` makes one, does not fit: `/tmp` is
+writable by others. For a `DIR` that breaks the rule, `check` prints
+`check:state` as its reason code, and its line on the error stream names the
+directory that breaks it and what `check` read of that directory.
 
 `check:record` says that `check` found no whole `end` record it accepts in the
 directory, the record that `kestrike-client serve` publishes there as it ends.
