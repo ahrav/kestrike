@@ -471,23 +471,22 @@ pub struct Compared {
 }
 
 /// `contract_command` returns no refusal, null report members and the notice when `base` is
-/// `None`. With a base, `contract_command` reads the base contract through [`base_contract`] and
-/// returns the base commit along with the refusals and changes that [`contract_judgment`] reports
-/// for `rows`. `fuzz` names the fuzz lanes of
+/// `None`. With a base, `contract_command` calls [`base_contract`] and returns the refusals
+/// and changes from [`contract_judgment`] for the caller's register snapshot `rows`, along with the compared commit. `fuzz` names the fuzz lanes of
 /// the tree's inventory, under which the shape rule judges the records of `catalog`; the base's
 /// records are judged under the base's own.
 ///
 /// # Errors
 ///
-/// `contract_command` propagates a [`Fault`] from [`base_contract`] and from
-/// [`contract_judgment`].
+/// `contract_command` propagates a [`Fault`] from [`base_contract`]
+/// and from [`contract_judgment`].
 pub fn contract_command(
     top: &Path,
     catalog: &Value,
-    rows: &Files,
     base: Option<&OsStr>,
     environ: &Environ,
     fuzz: &[Text],
+    rows: &Files,
 ) -> Result<Compared, Fault> {
     let mut extra = Object::new();
     let Some(base) = base else {

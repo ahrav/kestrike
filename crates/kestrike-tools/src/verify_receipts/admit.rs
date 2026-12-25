@@ -612,7 +612,7 @@ fn judged(
         &mut sources,
     )?;
     let (ratchet, listed) = ratchet_judgment(catalog, &path(top, CONTROL_LESS), &checkout.fuzz)?;
-    let compared = contract_command(top, catalog, &rows, base, environ, &checkout.fuzz)?;
+    let compared = contract_command(top, catalog, base, environ, &checkout.fuzz, &rows)?;
     if let Some(notice) = compared.notice {
         notices.push_str(notice);
         notices.push('\n');
