@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 49 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -156,9 +156,11 @@ before v6.15. No stable branch was read for a backport of that lock. No run has 
 `kestrike-soak` runs the owner's attach of a volume this runbook bound, and its lines name what it refused and
 what to do. What follows states the soak's inputs and lines as its code holds them.
 
-- Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, and `--version`
-  or `-V` at any place among the words prints the build's revision and one line for each format the soak reads or
-  writes. Any other word exits 2 on a line that names it, ahead of either mode.
+- Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, `build` as the
+  one word prints the SHA-256 of the program's executable and the format set it declares and exits 0, or 1 where
+  the executable could not be read or the print could not be prepared or written, and `--version` or `-V` at any
+  place among the words prints the build's revision and one line for each format the soak reads or writes. Any
+  other word exits 2 on a line that names it, ahead of either mode.
 - Its two paths: `KESTRIKE_MAPPINGS`, the `mappings` file of the state directory of this bind, named by that
   last component with no slash behind it, and `KESTRIKE_SOAK_RECEIPT`, a file outside the soak store under a
   name no record of the state directory takes.
