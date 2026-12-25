@@ -360,6 +360,8 @@ pub enum Reason {
     Attacher,
     /// The fence reached its deadline, `ZoneBounds::fence_us` (`FENCE_PERIODS × detach_settle_us`) after its start,
     /// or `ZoneLoop::stage_past` returned true (FENCE-STAGE in `zone_loop::replace`).
+    /// For `Step::Detach` when `relisted(view, shard, host)` is true, `ZoneLoop::actuate` preserves
+    /// `Verdict::Alarm(_)` and maps `Verdict::Advance` and `Verdict::Wait(_)` to `Verdict::Alarm(Reason::Fence)`.
     Fence,
     EntryCap,
 }
