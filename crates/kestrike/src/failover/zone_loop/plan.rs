@@ -1248,7 +1248,8 @@ impl<'a> Zone<'a> {
 
     /// Only the owner reaches the device of an `Instance` or `Attached` record ([`standbys::need`]). A `Shared` record
     /// needs a live named standby attached to the active volume whose reports show its process waiting
-    /// (SILENT-STANDBY).
+    /// (SILENT-STANDBY). When the survey reads the active volume's listing whole, that listing must include the
+    /// standby host's directory instance (LISTED-STANDBY).
     fn protected(&self, records: &ShardRecords) -> bool {
         let record = &records.record;
         record.reach != Reach::Shared
@@ -1257,7 +1258,19 @@ impl<'a> Zone<'a> {
                     && !standbys::standby_ended(record, &records.active, standby)
                     && !unfinished(records, standby)
                     && self.silent(records).is_none()
+                    && self.omitted(records).is_none()
             })
+    }
+
+    fn omitted(&self, records: &ShardRecords) -> Option<Host> {
+        let record = &records.record;
+        let attached = |standby: Host| {
+            self.verdict(standby) == HostEvidence::Live
+                && !standbys::standby_ended(record, &records.active, standby)
+                && !unfinished(records, standby)
+        };
+        let standby = record.standby.filter(|_| record.reach == Reach::Shared)?;
+        (attached(standby) && self.listed(records, standby) == Some(false)).then_some(standby)
     }
 
     /// SILENT-STANDBY: the record's standby where its shard is in the context's silent set.
@@ -1645,6 +1658,24 @@ impl<'a> Zone<'a> {
             None if self.displaced(records).is_some() => Need::Standby,
             None if self.silent(records).is_some() => Need::Standby,
             None => {
+                // LISTED-STANDBY: a whole listing that omits the standby host's directory instance gives the shard
+                // its `Attach` step while the active volume's health is known.
+                if let Some(host) = self.omitted(records) {
+                    let need = Need::Standby;
+                    let phase = EnrollPhase::Recorded;
+                    let step = Step::Attach {
+                        shard,
+                        host,
+                        target: Target::of(record),
+                    };
+                    let (blocker, work) = match judged.health {
+                        None => (Some(Blocker::ControlPlaneUnavailable), Work::Idle),
+                        Some(_) => (host_side, Work::InFlight(need, step)),
+                    };
+                    let state = ShardState::Enrolling { need, phase, host };
+                    let (plan, _, silent) = done(state, blocker);
+                    return (plan, work, silent);
+                }
                 return match protected {
                     true => done(
                         ShardState::Protected,

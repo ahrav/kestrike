@@ -147,7 +147,7 @@ impl Zone {
         listed(listing);
         warm(&mut fixture, 12);
         match enrolled {
-            true => designate_all(&fixture),
+            true => designate_all(&mut fixture),
             false => super::survey::designate_all_unenrolled(&fixture),
         }
         let mut zone = Self {
@@ -306,7 +306,7 @@ impl Zone {
 }
 
 /// Enrolls a pair for each shard's named standby in its active volume's record.
-pub(super) fn enroll_standbys(fixture: &Fixture) {
+pub(super) fn enroll_standbys(fixture: &mut Fixture) {
     let mut client = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
     for number in 1..=fixture.shards {
         let shard = crate::net::ownership::Shard::new(number).unwrap();
@@ -317,6 +317,7 @@ pub(super) fn enroll_standbys(fixture: &Fixture) {
         let bounds = fixture.zone.bounds.bounds();
         let enrolled = held.value().enroll(standby, pair, bounds).unwrap().unwrap();
         client.replace(&held, enrolled).unwrap();
+        fixture.world.attach(active, instance(standby.get()));
     }
 }
 
@@ -817,7 +818,7 @@ impl Zone {
             let directory = Ok(fixture.directory());
             (fixture.zone).survey(directory, &mut fixture.world, START + step * 10 * S);
         }
-        designate_all(&fixture);
+        designate_all(&mut fixture);
         let mut zone = Self {
             fixture,
             now_us: START + 200 * S,
@@ -1953,7 +1954,7 @@ fn a_named_standby_without_an_enrolled_pair_admits_no_handoff_until_its_pair_enr
     let refused = zone.fixture.zone.deployed().unwrap();
     assert_eq!(refused.decisions, [Decision::Refused(Reason::Enrolling)]);
     assert_eq!(zone.requests().len(), 0);
-    enroll_standbys(&zone.fixture);
+    enroll_standbys(&mut zone.fixture);
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     zone.step();
     let admitted = zone.fixture.zone.deployed().unwrap();
@@ -3473,7 +3474,7 @@ fn a_survey_reads_an_owner_in_flight_by_its_unreleased_action_and_by_its_wave_sl
         entry.placement.color = Color([1, 2, 0, 1][entry.host.get() as usize - 1]);
     }
     for (number, standby) in [(1, 1), (2, 4), (3, 3), (4, 3), (5, 1)] {
-        super::survey::designate_attached(&cell.fixture, number, host(standby));
+        super::survey::designate_attached(&mut cell.fixture, number, host(standby));
     }
     for number in 1..=4 {
         cell.fixture.digests.insert(number, OLD);
@@ -4092,7 +4093,7 @@ impl Zone {
             let directory = Ok(fixture.directory());
             (fixture.zone).survey(directory, &mut fixture.world, START + step * 10 * S);
         }
-        designate_all(&fixture);
+        designate_all(&mut fixture);
         let mut zone = Self {
             fixture,
             now_us: START + 200 * S,
@@ -4412,8 +4413,8 @@ impl Zone {
         config.enroll_inflight_max = 1;
         fixture.zone.bounds = config.validate().unwrap();
         warm(&mut fixture, 12);
-        super::survey::designate_attached(&fixture, 1, host(7));
-        super::survey::designate_attached(&fixture, 2, host(8));
+        super::survey::designate_attached(&mut fixture, 1, host(7));
+        super::survey::designate_attached(&mut fixture, 2, host(8));
         let mut zone = Self {
             fixture,
             now_us: START + 200 * S,

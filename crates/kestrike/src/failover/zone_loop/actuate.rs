@@ -203,6 +203,11 @@
 //!   When the replacement receipt records the shard's named spare as created at the generation after the shard
 //!   record's, the attach step waits `Moved` ahead of its census read (SPARE-CLOSES-ATTACH in
 //!   `failover::reconcile`).
+//! - LISTED-STANDBY: the attach step sends its request for an enrolled entry when the shard record it read names
+//!   the entry's host standby and the volume listing it read omits that host's instance. The step applies every
+//!   other check of STANDBY-WRITE-ORDER to that entry. The census slot is optional for this request, because the
+//!   shard record names the host. `Zone::omitted` in `zone_loop::plan` plans the step. The request restores the
+//!   attachment recorded in the volume record.
 //! - REQUEST-RETURNED: the loop reads a request as returned at the first survey after the call that sent it. The
 //!   attach and detach calls are synchronous and a survey follows the previous `actuate` on the same loop, so a
 //!   survey time that the caller reads at the survey's entry is at or after the request's return or deadline,
@@ -597,13 +602,15 @@ impl Unrequestable {
 /// The attach step's preconditions for a request, as far as the volume record `held` decides them: the record
 /// accepts census reservations of `shard`, the shard the step acts for, so it names no other shard
 /// (HOLD-UNDER-NAMED-SHARD in `failover::flip`), `host` holds a live, unenrolled entry bound to `instance`, the
-/// instance the directory lists for the host, and BIND-AT-ATTACH holds of the whole record. Returns the entry's
+/// instance the directory lists for the host, and BIND-AT-ATTACH holds of the whole record. When `named` is true,
+/// the shard record names `host` standby and an enrolled entry passes (LISTED-STANDBY). Returns the entry's
 /// sequence number, or the first refusal in the order of [`Unrequestable`].
 pub(super) fn requestable(
     held: &VolumeRecord,
     shard: Shard,
     host: Host,
     instance: InstanceId,
+    named: bool,
 ) -> Result<u32, Unrequestable> {
     if !reservable(held) || nameable(held, shard).is_err() {
         return Err(Unrequestable::Unreservable);
@@ -613,7 +620,7 @@ pub(super) fn requestable(
     if bound.is_some_and(|bound| bound != instance) {
         return Err(Unrequestable::Rebound);
     }
-    if held.enrolled(host).is_some() {
+    if held.enrolled(host).is_some() && !named {
         return Err(Unrequestable::Enrolled);
     }
     if bound.is_none() {
@@ -1417,7 +1424,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let alarms = |shard: Shard, host: Host| {
             let read = records(view, shard).zip(view.directory.host(host));
             let refused = read.and_then(|(held, entry)| {
-                requestable(&held.active, shard, host, entry.instance).err()
+                let named = held.record.standby == Some(host);
+                requestable(&held.active, shard, host, entry.instance, named).err()
             });
             refused.is_some_and(|refused| matches!(refused.verdict(), Verdict::Alarm(_)))
         };
@@ -1558,7 +1566,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     let requested = || {
                         let listed = view.directory.host(host);
                         listed.is_some_and(|entry| {
-                            requestable(volume, held.shard, host, entry.instance).is_ok()
+                            requestable(volume, held.shard, host, entry.instance, false).is_ok()
                         })
                     };
                     let waits = !withheld && own && requested();
@@ -2090,14 +2098,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(true) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),
         }
-        if let Err(verdict) = self.slot(shard, host, target) {
-            return (verdict, None);
-        }
+        let named = tenure.standby == Some(host);
+        // LISTED-STANDBY: naming `host` as standby makes the census slot optional for its enrolled entry.
+        let slotted = match self.slot(shard, host, target) {
+            Ok(_) => true,
+            Err(Verdict::Wait(Reason::Moved)) if named => false,
+            Err(verdict) => return (verdict, None),
+        };
         let read = match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
             Ok(read) => read,
             Err(error) => return (self.failed(error.into()), None),
         };
-        let seq = match requestable(read.value(), shard, host, instance) {
+        if !slotted && read.value().enrolled(host).is_none() {
+            return (Verdict::Wait(Reason::Moved), None);
+        }
+        let seq = match requestable(read.value(), shard, host, instance, named) {
             Ok(seq) => seq,
             Err(refused) => return (refused.verdict(), None),
         };

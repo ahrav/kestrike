@@ -16,7 +16,7 @@ use super::takeover_fence::{
     nominated_tick, owner_step, run,
 };
 use super::takeover_set::{attach, marked_owner};
-use super::world::DetachFault;
+use super::world::{AttachFault, DetachFault};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wait {
@@ -129,7 +129,14 @@ impl Case {
             Wait::ListingUnread => world.faults.volumes = held,
             Wait::ListingLate => world.faults.late.1 = held,
             Wait::InstancesUnread => world.faults.instances = held,
-            Wait::StandbyUnlisted => list(&mut self.cell, row(standby), !held),
+            Wait::StandbyUnlisted => {
+                list(&mut self.cell, row(standby), !held);
+                let requests = &mut self.cell.fixture.world.faults.attach;
+                requests.clear();
+                if held {
+                    requests.extend(vec![AttachFault::Unlanded; 4 * TICKS]);
+                }
+            }
             Wait::NoRoom => plant_volume(&self.cell, 1, |record| {
                 record.events.retain(|entry| entry.host != planted(77));
                 while held && record.events.len() < MAX_EVENTS {

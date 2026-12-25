@@ -214,8 +214,19 @@ fn plenty(number: u64) -> HostReport {
 impl Scene {
     pub(super) fn new(shards: Vec<ShardRecords>) -> Self {
         let hosts = hosts();
-        let scene_volumes: Vec<VolumeId> =
-            shards.iter().map(|records| records.record.active).collect();
+        let enrolled = |records: &ShardRecords| {
+            let standby = records.record.standby;
+            let pair = |host: &Host| records.active.enrolled(*host).is_some();
+            let listed: Vec<u64> = standby
+                .iter()
+                .filter(|host| pair(host))
+                .map(|host| host.get())
+                .collect();
+            listed
+        };
+        let volumes = (shards.iter())
+            .map(|records| listed(records.record.active, &enrolled(records)))
+            .collect();
         let listing = Listing {
             version: 1,
             zone: ZONE,
@@ -236,7 +247,7 @@ impl Scene {
             listing,
             shards,
             census: Census::empty(ZONE),
-            volumes: (scene_volumes.iter()).map(|&id| listed(id, &[])).collect(),
+            volumes,
         }
     }
 
@@ -2126,7 +2137,7 @@ pub(super) fn designate_unenrolled(fixture: &Fixture, number: u32, standby: Host
 }
 
 /// [`designate_unenrolled`] with the standby's pair enrolled for its attach, as a completed enrollment leaves it.
-pub(super) fn designate_attached(fixture: &Fixture, number: u32, standby: Host) {
+pub(super) fn designate_attached(fixture: &mut Fixture, number: u32, standby: Host) {
     designate_unenrolled(fixture, number, standby);
     let mut owner = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
     let read = owner
@@ -2139,6 +2150,12 @@ pub(super) fn designate_attached(fixture: &Fixture, number: u32, standby: Host) 
     let bounds = fixture.zone.bounds.bounds();
     let enrolled = held.value().enroll(standby, pair, bounds).unwrap().unwrap();
     owner.replace(&held, enrolled).unwrap();
+    let (active, listed) = (read.value().active, instance(standby.get()));
+    let mut rows = fixture.world.volumes.iter();
+    let shown = |row: &ListedVolume| row.attachments.iter().any(|id| id == listed.as_str());
+    if !rows.any(|row| row.volume == active && shown(row)) {
+        fixture.world.attach(active, listed);
+    }
 }
 
 /// The pair a fixture standby enrolls for its live attach of `volume`: the EXHID of its host number under that
@@ -2153,9 +2170,10 @@ pub(super) fn standby_pair(
     }
 }
 
-pub(super) fn designate_all(fixture: &Fixture) {
+pub(super) fn designate_all(fixture: &mut Fixture) {
     for number in 1..=fixture.shards {
-        designate_attached(fixture, number, fixture_standby(fixture, number));
+        let standby = fixture_standby(fixture, number);
+        designate_attached(fixture, number, standby);
     }
 }
 
@@ -2184,7 +2202,7 @@ fn satisfied(plan: &Plan) -> bool {
 fn a_satisfied_zone_plans_nothing_for_a_thousand_ticks() {
     let mut fixture = roomy_fixture(4, 3);
     fixture.waiting = true;
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     let before = fixture.commits();
     for step in 0..1_000 {
         let survey = surveyed(&mut fixture, START + step * 10 * S);
@@ -2880,6 +2898,7 @@ fn a_named_standby_whose_entry_is_gone_or_absent_keeps_its_slot_and_records_a_ne
             let (seq, _) = active.latest(host(16)).unwrap();
             let entry = active.events.iter_mut().find(|event| event.seq == seq);
             entry.unwrap().kind = EventKind::Gone;
+            scene.volumes = vec![listed(volume(1), &[])];
         }
         assert!(scene.shards[0].active.live(host(16)).is_none());
         scene.census = census_of(&[(scene.shards[0].record, 16)]);
@@ -5665,6 +5684,7 @@ fn the_exposure_clock_follows_the_survey_and_the_directory() {
     attached.push(EventKind::Attach, standby, ERA).unwrap();
     enrolled(&mut attached, standby);
     owner.replace(&held, attached).unwrap();
+    fixture.world.attach(active, instance(standby.get()));
     surveyed(&mut fixture, START + 95 * S);
     assert_eq!(exposure(&fixture, 1, START + 95 * S), None);
     let mut retired = fixture.listing.clone().unwrap();
@@ -5685,7 +5705,7 @@ fn only_a_survey_closes_an_open_exposure_clock() {
         let mut fixture = roomy_fixture(4, 1);
         warm(&mut fixture, 1);
         let standby = host(3);
-        designate_attached(&fixture, 1, standby);
+        designate_attached(&mut fixture, 1, standby);
         if sampled {
             let protected = surveyed(&mut fixture, START + 10 * S).status().clone();
             assert_eq!(protected.shards[0].state, ShardState::Protected);
@@ -5849,7 +5869,7 @@ fn the_exposure_clock_runs_from_the_first_unprotected_tick_to_designation() {
     let past = surveyed(&mut fixture, START + 450 * S + 1).status().clone();
     assert_eq!(row(&past), (Some(450 * S + 1), true));
     assert_eq!(past.started_us, START);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     let protected = surveyed(&mut fixture, START + 460 * S).status().clone();
     assert_eq!(row(&protected), (None, false));
     // The named standby, host 3, goes unanswered. Its fresh last report keeps it live; once that report is stale a
@@ -5904,7 +5924,7 @@ fn a_cap_below_the_shard_count_is_reported_and_a_slotless_shard_reads_census_ful
     }
     assert!(reserves(survey.plan()).is_empty());
     // Designating the slot's host and enrolling its pair keep the census entry and end the enrollment in flight.
-    designate_attached(&fixture, 1, host(1));
+    designate_attached(&mut fixture, 1, host(1));
     let designated = surveyed(&mut fixture, START + 60 * S).status().clone();
     assert_eq!((designated.census, designated.inflight), (Some(1), Some(0)));
     // Three of four hosts unanswered exceed the largest partition and a quarter of the hosts: the zone host hold.
@@ -6092,7 +6112,7 @@ fn a_failed_census_read_keeps_each_clock_and_an_initial_shard_runs_none() {
 fn a_shard_with_a_live_named_standby_runs_no_exposure_clock_while_its_volume_is_impaired() {
     let mut fixture = roomy_fixture(4, 1);
     fixture.waiting = true;
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     let impaired = crate::failover::zone_loop::evidence::VolumeCondition {
         state: crate::failover::zone_loop::evidence::ListedVolumeState::InUse,
         status: crate::failover::zone_loop::evidence::VolumeStatus::Impaired,
@@ -6190,7 +6210,7 @@ fn an_unobserved_directory_keeps_each_exposure_clock_and_the_held_cap_warning() 
     assert_eq!(refused.plan().holds, refused.status().holds);
 
     let mut protected = roomy_fixture(4, 1);
-    designate_all(&protected);
+    designate_all(&mut protected);
     warm(&mut protected, 3);
     let outage = protected
         .zone
@@ -9678,6 +9698,7 @@ fn a_slotless_named_standbys_stuck_attach_ends_only_once_the_record_names_anothe
     active.push(EventKind::Attach, host(12), ERA).unwrap();
     enrolled(active, host(12));
     renamed.shards[0].record.standby = Some(host(12));
+    renamed.volumes = vec![listed(volume(1), &[12])];
     for verdict in [HostEvidence::Live, HostEvidence::Lost] {
         renamed.verdicts.insert(13, verdict);
         let plan = plan_stuck(&renamed, &stuck);
