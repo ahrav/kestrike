@@ -47,7 +47,8 @@ The workload file: its last member is composition, an object of exactly retired_
 4294967296). The member's text runs from the comma ahead of its key through its closing brace; the file with
 that text cut is a workload file as the cell's measure command reads it. A file with the member at another
 place, with two, or with none is refused. The run names the SHA-256 of the whole file, the member included, in
-its tape, its samples, its record and cell-composed.
+its tape, its samples, its record and cell-composed. The input check reads the file once, and measure-composed
+tape and measure-composed judge read a sealed copy of the bytes it read.
 Each tenure's storage holds the volume's watermarks: one free slot, retired_units as the retired allowance, and
 a low mark of the reserve plus rates.concurrency times the largest object's units plus retired_units. The plan
 is refused where retired_units is below those units or the low mark is above the units an empty payload can
@@ -110,6 +111,7 @@ pub(super) struct Checked {
     cpus: Cpus,
     hugepages: Option<serde_json::Value>,
     targets: Option<Pinned>,
+    workload: Pinned,
     limit_us: u64,
 }
 
@@ -204,7 +206,9 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         .map(|targets| regular(targets).and_then(|read| Pinned::of(&read)))
         .transpose()
         .map_err(|_| "KESTRIKE_CELL_TARGETS")?;
+    let workload = Pinned::of(&bytes).map_err(|_| "KESTRIKE_CELL_WORKLOAD")?;
     let inputs = Inputs {
+        workload: workload.path(),
         targets: targets.as_ref().map(Pinned::path),
         ..inputs
     };
@@ -223,6 +227,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         cpus,
         hugepages,
         targets,
+        workload,
         limit_us,
     })
 }
@@ -406,6 +411,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         cpus,
         hugepages,
         targets,
+        workload,
         limit_us,
     } = match checked(var) {
         Ok(checked) => checked,
@@ -586,7 +592,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     };
     let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);
     parted(sealing.or(custody), unstopped);
-    drop((tools, targets));
+    drop((tools, targets, workload));
     exit
 }
 

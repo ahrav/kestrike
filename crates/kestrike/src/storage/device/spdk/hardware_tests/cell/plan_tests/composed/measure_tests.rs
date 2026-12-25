@@ -393,6 +393,51 @@ fn the_tape_and_the_judge_start_measure_composed_with_their_words_and_refuse_a_n
 }
 
 #[test]
+fn the_tape_and_the_judge_read_the_bytes_the_input_check_read_behind_an_edit_and_a_replacement() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
+    let source = scratch.path().join("composed.json");
+    std::fs::create_dir(&read.inputs.state).unwrap();
+    let [golden, seen, other] = ["golden", "seen", "other"].map(|name| scratch.path().join(name));
+    std::fs::write(&golden, TAPE).unwrap();
+    let copied = format!(
+        "while [ $# -gt 1 ]; do [ \"$1\" = --workload ] && cat \"$2\" > {}; shift; done",
+        shell_word(&seen)
+    );
+    let handed = |body: &str| {
+        let _ = std::fs::remove_file(&seen);
+        stand_in(&read.inputs, &format!("{copied}; {body}"));
+    };
+    let opened = || std::fs::read_to_string(&seen).ok();
+    let edit = || std::fs::write(&source, format!("{WORKLOAD} ")).unwrap();
+    let replace = || {
+        std::fs::write(&other, PLAIN).unwrap();
+        std::fs::rename(&other, &source).unwrap();
+    };
+    let changes: [&dyn Fn(); 2] = [&edit, &replace];
+    for change in changes {
+        change();
+        assert_ne!(std::fs::read_to_string(&source).unwrap(), WORKLOAD);
+        handed(&format!("cat {}", shell_word(&golden)));
+        let tape = taped(
+            (&read.inputs, &sh()),
+            &read.composed,
+            (&mut clock(), u64::MAX),
+        );
+        assert_eq!(opened().as_deref(), Some(WORKLOAD), "the tape's word");
+        assert_eq!(tape, Taped::read(TAPE, None));
+        handed("true");
+        let files = (golden.as_path(), golden.as_path());
+        let judging = (&read.inputs, &sh());
+        let lines = judged(judging, "made-composed", files, (&mut clock(), u64::MAX));
+        assert_eq!(opened().as_deref(), Some(WORKLOAD), "the judge's word");
+        assert_eq!(lines, Ok(Vec::new()));
+    }
+}
+
+#[test]
 fn the_usage_text_names_the_case_s_path_the_member_s_keys_and_the_budget_s_range() {
     let module = module_path!();
     let module = module.split_once("::").unwrap().1;
