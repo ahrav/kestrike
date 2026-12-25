@@ -767,6 +767,12 @@ fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_braces_spells
 /// constant and no value for the other two, and passes all three. The call of the last
 /// source never closes: the search reads on inside it, and the start draws its line, where
 /// a reader that finds no value behind such a call passes it.
+///
+/// Where the value inside the group names the interpreter, the value behind the group is
+/// read as well: a compiler takes that one. The constant of the last two sources holds the
+/// interpreter's absolute path behind a call whose group holds `python3` and `git` in turn,
+/// and each draws the constant's own line. A reader that takes the value inside the group
+/// alone holds the bare name for the first constant and draws no line for it.
 #[test]
 fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_round_or_square_brackets_spells()
 {
@@ -797,6 +803,10 @@ fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_round_or_squa
     }
     let open = format!("const P: ty!( = \"python3\";\n\nfn run() {{\n{start}\n}}\n");
     assert_eq!(launched(&open), [start]);
+    for inside in ["python3", "git"] {
+        let held = format!("const P: ty!(= \"{inside}\";) = \"/usr/bin/python3\";");
+        assert_eq!(launched(&format!("{held}\n")), [held.as_str()], "{inside}");
+    }
 }
 
 #[test]
@@ -1892,7 +1902,9 @@ fn a_parameter_ahead_of_as_brings_its_word_behind_a_word_use_that_is_no_keyword(
 /// parameter `$use` ahead of a path, a `;` in a group that may stand no time, and a `;`
 /// that separates the turns of a repetition inside the import's braces. Each start draws
 /// its line: a reader that opens no walk at a parameter passes the first, and one that ends
-/// an import at every `;` passes the other two. Each source's macro has a matcher that names
+/// an import at every `;` passes the other two. None of the seven draws a line with the
+/// values of the two constants changed about: a reader that refuses each start behind such
+/// a word draws one. Each source's macro has a matcher that names
 /// the parameters of its text, and none where the text names no parameter.
 #[test]
 fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
@@ -1939,6 +1951,8 @@ fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
     ] {
         let (source, start) = started_under(matcher, constant, values, text, "T");
         assert_eq!(launched(&source), [start], "{text}");
+        let (source, _) = started_under(matcher, constant, ["git", "python3"], text, "T");
+        assert_eq!(launched(&source), [] as [&str; 0], "{text}");
     }
 }
 

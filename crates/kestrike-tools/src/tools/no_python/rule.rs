@@ -687,7 +687,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   path names it: module paths do not tell two constants apart. A constant's value is read
 ///   behind a type that a macro's call spells, a word, `!` and the group, whichever of the
 ///   three kinds of bracket opens it, and a value inside such a group in round brackets
-///   that names the interpreter counts as the constant's. A brace of another kind that
+///   that names the interpreter counts as the constant's, beside the value behind the
+///   group where the group's `)` stands directly behind the inner value's `;`. A brace of
+///   another kind that
 ///   stands in the type outside square brackets and outside such a group, as that of a
 ///   const argument in `Name<{ N }>`, ends the
 ///   search for the value, and a start by such a constant passes. A name that a `use` renames
@@ -738,7 +740,8 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   around the list behind `new` or in its argument's path, and can hide one
 ///   as well, as in `Command::new($($module::PROGRAM)::+)`. A receiver in angle brackets
 ///   that holds a repetition ahead of `Command`, as `<$($module::)+Command>`, counts as a
-///   path to it. Not each such form hides its
+///   path to it. A receiver that a repetition spells in no angle brackets, as in
+///   `$($module::Command)::+::new("python3")`, still hides its start. Not each such form hides its
 ///   start: `Command::new::<($($t)>+)>("python3")` and
 ///   `$($module::)*Command::new("python3")` draw their lines;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
@@ -1114,7 +1117,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                     let named = |index: usize| text(index).is_some_and(program);
                     stops = Some(valued(pieces.len(), kind, named, &mut room)?);
                 }
-                let equals = stops.as_ref()?[name];
+                let ends = stops.as_ref()?;
+                let equals = ends[name];
                 let value = equals + 1;
                 if !mark(equals, b'=') {
                     continue;
@@ -1122,8 +1126,19 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 let literal = text(value).filter(|_| mark(value + 1, b';'));
                 let python = literal.is_some_and(program);
                 kept(&mut declared, (constant, python), &mut room)?;
-                if python && literal.is_some_and(|path| path.starts_with(b"/")) {
-                    kept(&mut named, pieces[value].0, &mut room)?;
+                // A value that names the interpreter inside a call's round group, with the
+                // group's `)` directly behind its `;`, stands ahead of the value that a
+                // compiler takes. The search from that `)` ends at that value, and the
+                // reader reads it as well.
+                let outer = match python && mark(value + 2, b')') {
+                    true => Some(ends[value + 2] + 1).filter(|outer| mark(outer - 1, b'=')),
+                    false => None,
+                };
+                for value in [Some(value), outer].into_iter().flatten() {
+                    let path = text(value).filter(|_| mark(value + 1, b';'));
+                    if python && path.is_some_and(|path| program(path) && path.starts_with(b"/")) {
+                        kept(&mut named, pieces[value].0, &mut room)?;
+                    }
                 }
             }
             // A cooked literal may open with a backslash at a line's end, ahead of its `#!`.
