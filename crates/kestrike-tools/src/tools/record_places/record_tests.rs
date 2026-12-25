@@ -61,6 +61,17 @@ fn the_span_that_opens_first_holds_the_marks_inside_it() {
 }
 
 #[test]
+fn single_curved_marks_delimit_nothing_and_double_curved_marks_a_quotation() {
+    let text = "`src/a.rs`: ‘single marked words’ ‘outer “inner” words’ \"kept\" it’s\n";
+    let record = read(text);
+    assert_eq!(
+        record.places,
+        [place(1, "src/a.rs", "inner"), place(1, "src/a.rs", "kept")]
+    );
+    assert_eq!(record.faults, []);
+}
+
+#[test]
 fn the_cell_word_is_counted_and_is_no_place() {
     let record =
         read("its cell reads \"not stated\"\n`src/a.rs`: \"not stated\" \"not stated here\"\n");

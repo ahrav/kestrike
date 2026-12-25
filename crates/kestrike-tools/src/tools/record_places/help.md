@@ -9,9 +9,11 @@ checkout's top level, which `scripts/tool.sh` sets to its own checkout. Both rea
 records from the working tree.
 
 The form of a record. On a line, a code span runs from a backtick to the next backtick, and a
-quotation runs from a straight quotation mark to the next one, or from an opening curved mark
-to the next closing curved mark. The span that opens first holds every mark inside it as text,
-so a quotation keeps its backticks and a quotation in curved marks keeps its straight marks. A
+quotation runs from a straight quotation mark to the next one, or from an opening double
+curved mark to the next closing double curved mark. A single curved mark, the form of an
+apostrophe, opens and closes nothing. The span that opens first holds every mark inside it as
+text, so a quotation keeps its backticks and a quotation in double curved marks keeps its
+straight marks. A
 code span names a path where it holds two or more parts joined by `/`, each of ASCII letters,
 digits, `.`, `_` and `-` and none of them `.` or `..`. A quotation is a place of the path named
 last before it in its section; a line that starts with `#` starts a section. A quotation behind
