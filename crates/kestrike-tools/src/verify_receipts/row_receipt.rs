@@ -122,9 +122,11 @@ fn above(place: &Path, read: Identity) -> Vec<(u64, u64)> {
 
 /// `holds` says whether the directory `inside` holds a place with the identities `above`: its
 /// own identity, by `read`, is one of them. It compares no name, so a closed directory that a
-/// second mount shows under another name holds the places below that name as well. A
-/// directory that `read` cannot read holds nothing by its identity; its resolved name, which
-/// the callers compare beside it, still does.
+/// second mount shows under another name holds the places below that name as well. The
+/// callers give it a closed directory's resolved name: a name that no reading takes, as the
+/// empty path by which the library's entry names the checkout, is then read as the directory
+/// it resolves to. A directory that `read` cannot read holds nothing by its identity; its
+/// resolved name, which the callers compare beside it, still does.
 fn holds(inside: &Path, above: &[(u64, u64)], read: Identity) -> bool {
     read(inside).is_ok_and(|inside| above.contains(&inside))
 }
@@ -189,17 +191,18 @@ impl Place {
     }
 
     /// `enclosed` refuses a place that lies, at the time of the call, inside one of the closed
-    /// directories, each read again by the name under which the placement read it: its
-    /// resolved name opens the place's, or its identity is one above the place, as [`holds`]
-    /// tells it. A name that came to lead, behind the placement, to
+    /// directories, each resolved again from the name under which the placement read it: its
+    /// resolved name opens the place's, or the identity of the directory at that resolved
+    /// name is one above the place, as [`holds`] tells it. A name that came to lead, behind the placement, to
     /// a directory that holds the receipt's place makes the receipt a file of the tree, of a
     /// Git directory or of the evidence. A closed directory that no longer resolves holds no
     /// place.
     fn enclosed(&self) -> Result<(), Fault> {
         let above = above(&self.path, self.read);
         let held = |inside: &&PathBuf| {
-            realpath(inside.as_path()).is_ok_and(|inside| self.path.starts_with(inside))
-                || holds(inside, &above, self.read)
+            realpath(inside.as_path()).is_ok_and(|inside| {
+                self.path.starts_with(&inside) || holds(&inside, &above, self.read)
+            })
         };
         match self.closed.iter().find(held) {
             None => Ok(()),
@@ -305,7 +308,7 @@ pub(super) fn placed_by(
     let identities = above(&place, read);
     for inside in closed {
         let resolved = realpath(inside).map_err(|error| Fault::system(inside, &error))?;
-        if place.starts_with(&resolved) || holds(inside, &identities, read) {
+        if place.starts_with(&resolved) || holds(&resolved, &identities, read) {
             let inside = resolved.display();
             return Err(refusal(format!(
                 "--receipt {shown} lies inside {inside}: a receipt is written outside the tree, its Git directories and the lane's evidence"
