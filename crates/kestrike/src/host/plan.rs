@@ -145,12 +145,12 @@
 //!   case holds them.
 //! - The retired allowance counts the units of every retired version until they return, whatever still holds
 //!   them: two retired objects of the largest charge stand at the allowance, and every claim beside them is
-//!   refused as storage pressure until the units of one return. An eviction's victim must
-//!   fit the allowance beside the units already retired, and one that does not keeps the eviction's hand until
-//!   they return: a victim of the largest charge fits beside one retired object of that charge and not beside
-//!   two. The allowance and the structural floor are sized from the storage's largest object, which for an
-//!   `object_bytes` above one extent's payload is an object no fill of this storage places, so both then stand
-//!   above what a stored object charges.
+//!   refused as storage pressure until the units of one return. An eviction's victim must fit the allowance
+//!   beside the units already retired and one unit more while any unit is retired, and one that does not keeps
+//!   the eviction's hand until they return: a victim of the largest charge fits beside no retired unit, and not
+//!   beside one retired object of that charge. The allowance and the structural floor are sized from the
+//!   storage's largest object, which for an `object_bytes` above one extent's payload is an object no fill of
+//!   this storage places, so both then stand above what a stored object charges.
 //! - The low-unit mark is the structural floor itself, with no margin above it for the two raw terms of the
 //!   headroom's read that the watermark's own text names.
 //! - [`Plan::owner`] holds the plan's own starts alone. The endpoint's start admits PUT slots over a storage
