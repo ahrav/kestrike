@@ -336,9 +336,22 @@ fn the_judge_restates_the_digest_in_the_samples_it_is_given_and_copies_no_row() 
     );
     let mut samples = files.samples.clone().into_bytes();
     let composed = files.composed.as_bytes();
-    judged(files.workload.as_bytes(), &mut samples, composed, None).unwrap();
+    let whole = judged(files.workload.as_bytes(), &mut samples, composed, None).unwrap();
     assert_eq!(
         String::from_utf8(samples).unwrap(),
         changed(&files.samples, &own, &inner)
+    );
+    let spaced = Files {
+        samples: changed(
+            &files.samples,
+            "\"workload_sha256\":\"",
+            "\"workload_sha256\": \"",
+        ),
+        ..files
+    };
+    assert_eq!(
+        spaced.judged(None),
+        Ok(whole),
+        "a header with a space behind a colon"
     );
 }

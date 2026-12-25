@@ -682,3 +682,31 @@ fn a_run_with_a_member_that_its_limit_cuts_in_steady_ends_its_text_with_an_open_
     assert!(rows > 0 && count(&steady["rows"]) == rows, "{steady}");
     assert!(count(&steady["issued"]["get"]) > 0, "{steady}");
 }
+
+#[test]
+fn a_run_whose_invalidation_history_exceeds_its_budget_is_cut_ahead_of_its_first_open() {
+    use super::input_tests::{TAPE, WORKLOAD};
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 3_600_000_000);
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let mut now = FIRST_US;
+    let member = Member {
+        attach_budget: 8 * 48 - 1,
+        ..composed.member
+    };
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        member: Some(member),
+    };
+    let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+        now += STEP_US;
+        Some(now)
+    });
+    let cut = ran.cell.cut.map(|cut| cut.what);
+    let over = "composition: the invalidation history exceeds the attach budget";
+    assert_eq!((cut.as_deref(), ran.cell.opens.len()), (Some(over), 0));
+}

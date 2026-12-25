@@ -577,7 +577,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         match self.member {
             Some(member) => {
                 let loaded = u64::try_from(self.tape.load().len()).unwrap_or(u64::MAX);
-                let attach_budget = member.room(loaded).unwrap_or(0);
+                let over = "composition: the invalidation history exceeds the attach budget";
+                let attach_budget = member.room(loaded).ok_or_else(|| Cut::new(over))?;
                 let member = Member {
                     attach_budget,
                     ..member

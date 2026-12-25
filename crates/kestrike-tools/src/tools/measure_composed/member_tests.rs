@@ -24,6 +24,14 @@ fn the_split_takes_and_refuses_each_file_of_the_cell_s_members_fixtures_as_their
     let mut listed = Vec::new();
     for line in list.lines() {
         let words: Vec<&str> = line.split(' ').collect();
+        let lettered = |name: &str| {
+            name.bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+        };
+        assert!(
+            words[0].strip_suffix(".json").is_some_and(lettered),
+            "{line}"
+        );
         listed.push(words[0].to_owned());
         let split = split(&read(words[0]));
         match words[1..] {

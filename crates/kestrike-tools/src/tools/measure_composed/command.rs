@@ -11,6 +11,7 @@ use super::member::{Split, split};
 use super::tape::{self, Refusal};
 use super::third::{ACKED, Composed, Row};
 use crate::measure::judge;
+use crate::measure::reader::{self, Value};
 use crate::measure::samples::{Op, Outcome, PhaseName, Samples};
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
@@ -126,14 +127,24 @@ pub fn judged(
     if third.phases.len() != 5 || third.phases.iter().any(|phase| phase.elapsed_us.is_none()) {
         return stated("holds fewer than five closed phases");
     }
-    let named = format!("\"workload_sha256\":\"{digest}\"");
-    let end = samples.iter().position(|&byte| byte == b'\n');
-    let header = end.and_then(|end| std::str::from_utf8(&samples[..end]).ok());
-    let named_at = header.filter(|line| line.matches(&named).count() == 1);
-    let Some(at) = named_at.and_then(|line| line.find(&named)) else {
+    let end = samples
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .unwrap_or(samples.len());
+    let sampled_of = match reader::parse(&samples[..end]) {
+        Ok(Value::Object(members)) => members.into_iter().find_map(|(key, value)| match value {
+            Value::Text(text) if key == "workload_sha256" => Some(text),
+            _ => None,
+        }),
+        _ => None,
+    };
+    let header = std::str::from_utf8(&samples[..end]).unwrap_or("");
+    let digits = header
+        .find(&digest)
+        .filter(|_| header.matches(&digest).count() == 1);
+    let Some(digits) = digits.filter(|_| sampled_of.as_deref() == Some(digest.as_str())) else {
         return Err("the samples file names another workload file's digest".to_owned());
     };
-    let digits = at + named.len() - 1 - digest.len();
     samples[digits..digits + digest.len()].copy_from_slice(read.sha256().as_bytes());
     let sampled = Samples::read(samples).map_err(|why| format!("the samples file: {why}"))?;
     let head = sampled.header();

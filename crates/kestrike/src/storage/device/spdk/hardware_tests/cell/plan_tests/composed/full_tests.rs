@@ -16,7 +16,9 @@ const FULL: &str = "verification/measurement/targets/workload-ebs-full.json";
 fn the_full_volume_file_passes_the_input_check_at_its_budget_and_the_cell_s_budget_refuses_it() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let start = include_str!("../../binding.rs") == include_str!("../../binding_start.rs");
-    if start && !root.join("verification/measurement/targets").exists() {
+    let targets = std::fs::symlink_metadata(root.join("verification/measurement/targets"));
+    let absent = targets.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    if start && absent {
         let said = "composed: the start tree holds no verification/measurement/targets, so the full-volume file is read in the head's tree alone\n";
         std::io::stderr().write_all(said.as_bytes()).unwrap();
         return;

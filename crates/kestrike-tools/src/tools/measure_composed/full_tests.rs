@@ -62,6 +62,10 @@ fn the_full_volume_file_reads_with_its_member_and_seed_one_s_tape_holds_both_wor
         at += 1;
     }
     assert_eq!(at, 1200 * 300);
+    assert!(
+        loaded > 300_000,
+        "{loaded} of {at} open rows get a loaded key"
+    );
     let share = loaded / 100;
     for (word, count) in [("invalidate", invalidates), ("replace", replaces)] {
         assert!(
