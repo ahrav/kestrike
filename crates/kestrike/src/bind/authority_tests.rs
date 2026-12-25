@@ -2048,7 +2048,9 @@ fn state_with_the_marker_cut_short(row: &str, stored: &LocalRecord) -> Setup {
 /// to the key's incarnation and to no epoch. The records of a replaced binding, of another key incarnation and of
 /// both refuse `Local::Binding` with neither target. They return that refusal for the same stored record with no
 /// marker beside it, and beside a marker cut short, whose read refuses `Local::Unreadable`: the restart returns
-/// the mismatch and not that refusal. The caller's check decides ahead of the marker as well: the records of the
+/// the mismatch and not that refusal. They return it as well where the attachment they expect retained a refusal
+/// of its own, whose marker stands beside the stored record's: the stored record's mismatch decides, and no marker
+/// of the expected identity flips. The caller's check decides ahead of the marker as well: the records of the
 /// retaining attachment, over a volume record that enrolls no pair for the host, refuse `Local::Unenrolled` with
 /// neither target beside a marker that reads whole and beside such a marker cut short. The rows hold the refusal
 /// a run returns, and none observes whether a run opens the marker.
@@ -2128,6 +2130,21 @@ fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_reta
                     run(&state_with_the_marker_cut_short(&row, &original)),
                     marked,
                     "{row}: the refusal of the same record beside a marker that cannot be read"
+                );
+                let both = MarkedState {
+                    name: attachment,
+                    stored: original.clone(),
+                    expecting: Some((binding.clone(), *key)),
+                    enrolled: true,
+                    refusal: *refusal,
+                    expected_marked: true,
+                }
+                .directory();
+                assert_eq!(
+                    run(&both),
+                    marked,
+                    "{row}: the refusal of the same record where the attachment the records expect retained a \
+                     refusal as well"
                 );
             }
         }
@@ -2287,6 +2304,8 @@ fn a_restart_over_the_owner_lock_judges_its_holder_and_its_enrollment_ahead_of_a
 /// attachment of `stored` retained. The sequence reads it through the bare owner lock, or through the directory's
 /// fresh records under the binding and the key `expecting` holds. `enrolled` says whether the volume record enrolls
 /// the pair of the sequence's own record for its host, and `refusal` is what the sequence's local read returns.
+/// Where `expected_marked`, the directory also holds a refusal marker of the identity `expecting` holds, which is
+/// another than that of `stored`.
 struct MarkedState {
     name: &'static str,
     stored: LocalRecord,
@@ -2296,13 +2315,17 @@ struct MarkedState {
     )>,
     enrolled: bool,
     refusal: Local,
+    expected_marked: bool,
 }
 
 impl MarkedState {
     /// The state directory of [`state_of`] for `stored` and its marker. The marker stands and reads whole: the
     /// lock's bare read, which applies no holder, enrollment or expected-identity check to the stored record,
-    /// returns `Local::Retained`.
+    /// returns `Local::Retained`. Where `expected_marked`, the fresh records of the row retain a refusal for a
+    /// record of the identity they expect, with the pair's host ID of `stored`, and that second marker stands and
+    /// decodes as that record.
     fn directory(&self) -> Setup {
+        use crate::failover::fresh::LocalRecords;
         use crate::failover::restart::LocalSource;
         let setup = state_of(&self.stored, true);
         assert_eq!(
@@ -2311,6 +2334,27 @@ impl MarkedState {
             "{}: premise: the marker stands and reads",
             self.name
         );
+        if self.expected_marked {
+            let mut records = self
+                .fresh_records(&setup)
+                .expect("a marker of the expected identity is a row of the fresh records");
+            let exhid = self.stored.pair().exhid.bytes();
+            let expected =
+                LocalRecord::fresh(records.binding.clone(), records.key, || Some(exhid)).unwrap();
+            records.retain_refusal(&expected).unwrap();
+            assert_ne!(
+                marker_path(&setup, &expected),
+                marker_path(&setup, &self.stored),
+                "{}: premise: the expected identity's marker is another file than the stored record's",
+                self.name
+            );
+            assert_eq!(
+                LocalRecord::decode(&fs::read(marker_path(&setup, &expected)).unwrap()),
+                Ok(expected),
+                "{}: premise: the expected identity's marker stands and reads",
+                self.name
+            );
+        }
         setup
     }
 
@@ -2326,7 +2370,8 @@ impl MarkedState {
 }
 
 /// The state directories that the takeover's and the single-reach restart's cases read, for a sequence whose own
-/// record is `own`. Each holds one stored record beside the marker that record's attachment retained.
+/// record is `own`. Each holds one stored record beside the marker that record's attachment retained, and two
+/// hold a second marker.
 ///
 /// Four read as a refusal the sequence's attachment retained, `Local::Retained`: `own` under the bare owner lock;
 /// `own` under the fresh records of its binding and key, and of its binding and a key of its incarnation under
@@ -2337,7 +2382,9 @@ impl MarkedState {
 ///
 /// Four refuse `Local::Binding` as the record and the marker of another attachment: under the bare owner lock a
 /// record bound to another volume and one bound to another instance, and under the fresh records the record of
-/// `own` read for a replaced binding and for another key incarnation under the stored epoch.
+/// `own` read for a replaced binding and for another key incarnation under the stored epoch. Two more hold those
+/// two rows of the fresh records again, where the identity the records expect retained a refusal of its own beside
+/// the stored record's: the mismatch of the stored record still refuses `Local::Binding`.
 ///
 /// Two hold the record and the marker of `own` where the volume record enrolls no pair for the host, under the
 /// bare owner lock and under the fresh records of its binding and key, and refuse `Local::Unenrolled`: the
@@ -2346,6 +2393,11 @@ fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
     use crate::failover::identity::{Epoch, Incarnation, Key};
     use crate::failover::record::Binding;
     let (binding, pair) = (own.binding().clone(), own.pair());
+    let replaced = Binding {
+        attachment: "attach-replacement".into(),
+        ..binding.clone()
+    };
+    let later = Key::new(pair.key.epoch(), Incarnation::new(900).unwrap());
     let rebound =
         |binding| LocalRecord::fresh(binding, pair.key, || Some(pair.exhid.bytes())).unwrap();
     let lock = |name, stored, enrolled, refusal| MarkedState {
@@ -2354,6 +2406,7 @@ fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
         expecting: None,
         enrolled,
         refusal,
+        expected_marked: false,
     };
     let fresh = |name, binding, key, refusal| MarkedState {
         name,
@@ -2361,6 +2414,7 @@ fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
         expecting: Some((binding, key)),
         enrolled: true,
         refusal,
+        expected_marked: false,
     };
     vec![
         lock(
@@ -2425,19 +2479,34 @@ fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
         },
         fresh(
             "the fresh records of a replaced binding",
-            Binding {
-                attachment: "attach-replacement".into(),
-                ..binding.clone()
-            },
+            replaced.clone(),
             pair.key,
             Local::Binding,
         ),
         fresh(
             "the fresh records of another key incarnation",
-            binding,
-            Key::new(pair.key.epoch(), Incarnation::new(900).unwrap()),
+            binding.clone(),
+            later,
             Local::Binding,
         ),
+        MarkedState {
+            expected_marked: true,
+            ..fresh(
+                "the fresh records of a replaced binding that retained a refusal as well",
+                replaced,
+                pair.key,
+                Local::Binding,
+            )
+        },
+        MarkedState {
+            expected_marked: true,
+            ..fresh(
+                "the fresh records of another key incarnation that retained a refusal as well",
+                binding,
+                later,
+                Local::Binding,
+            )
+        },
     ]
 }
 
