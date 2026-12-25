@@ -15230,6 +15230,10 @@ enum Beside {
     EarlierPair,
     /// The candidate's entry binds no instance.
     Unbound,
+    /// What stands is the row of the exit, and the step's read of the census fails as unavailable.
+    CensusUnread,
+    /// What stands is the row of the exit, and the step's read of the other shard's record fails as unavailable.
+    OtherUnread,
 }
 
 /// Writes what `row` holds beside the candidate's entry: the zone's census and the record of the shard after
@@ -15302,7 +15306,7 @@ fn stand_beside(store: &Shared, row: Beside) {
 /// record, and a retry over the gone entry succeeds and writes nothing. `relisted` gives the witness of the gone
 /// entry and writes nothing.
 ///
-/// In every other row each step refuses `ForeignVolume` and sends no write request to any key: with no census,
+/// In eleven other rows each step refuses `ForeignVolume` and sends no write request to any key: with no census,
 /// with a census that lists no slot of the shard, with the shard's slot on another host, with the other shard's
 /// slot on the host as well, with the other shard's record naming the host standby, owner or holder of its
 /// spare, with no record of the other shard, with a pair pinned to the entry, with a pair pinned to an earlier
@@ -15312,11 +15316,35 @@ fn stand_beside(store: &Shared, row: Beside) {
 /// The two rows with a pair hold no gone entry, since a gone mark follows the drop of the host's pair, so
 /// `relisted` and the retry of the gone mark over a gone entry are judged in the other rows. `end_attach`, which
 /// takes no zone, refuses the live entry in the row of the exit too.
+///
+/// Two more rows stand what the row of the exit stands and fail one read of the step's own store as unavailable,
+/// the census in the one and the other shard's record in the other. There each step returns the store's error
+/// and sends no write request, and the entry stays as it was, where a step that reads a failed read as a refuted
+/// exit refuses `ForeignVolume`. `end_attach` makes neither read and refuses `ForeignVolume` in both.
 #[test]
 fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_own_candidate_alone()
 {
     use crate::failover::reconcile::Judged;
     use crate::storage::store::sim::{Recorder, Request};
+    use crate::storage::store::{Item, Store, Unavailable, Write};
+    /// A recording store that answers a read of its key, where it holds one, as unavailable.
+    struct Unread(Recorder, Option<Key>);
+    impl Store for Unread {
+        fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+            match self.1 == Some(*key) {
+                true => Err(Unavailable),
+                false => self.0.read(key),
+            }
+        }
+
+        fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+            self.0.write(key, write)
+        }
+
+        fn namespace(&self) -> crate::failover::records::Namespace {
+            self.0.namespace()
+        }
+    }
     let gate = &StandbyGate::qualified();
     let active = record().active;
     let third = host(SPARE);
@@ -15331,10 +15359,17 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         |store: &Shared| (stored_volume(store, active).latest(third)).map(|(_, event)| event.kind);
     let foreign: Result<(), ReconcileError> = Err(ReconcileError::ForeignVolume);
     let (volume_key, shard_key) = (Key::Volume(active), Key::Shard(sid()));
-    // A reconciler over a store that records its requests, from behind its client's opening.
-    let recorded = |store: &Shared| {
+    // A reconciler over a store that records its requests, from behind its client's opening, and that fails the
+    // one read `row` names.
+    let recorded = |store: &Shared, row: Beside| {
         let recorder = Recorder::new(store);
-        let opened = Client::open(AsReconciler(recorder.clone()), MemLog::default()).unwrap();
+        let unread = match row {
+            Beside::CensusUnread => Some(Key::Standbys(ZONE)),
+            Beside::OtherUnread => another_shard().map(Key::Shard),
+            _ => None,
+        };
+        let failing = Unread(recorder.clone(), unread);
+        let opened = Client::open(AsReconciler(failing), MemLog::default()).unwrap();
         recorder.take();
         (Reconciler::new(opened), recorder)
     };
@@ -15425,12 +15460,22 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         Beside::Pinned,
         Beside::EarlierPair,
         Beside::Unbound,
+        Beside::CensusUnread,
+        Beside::OtherUnread,
     ];
     for row in rows {
         let exits = row == Beside::Exit;
+        // What a step that does not take the entry returns: the store's error where its read failed.
+        let refusal = match row {
+            Beside::CensusUnread | Beside::OtherUnread => {
+                ReconcileError::Store(StoreError::Unavailable)
+            }
+            _ => ReconcileError::ForeignVolume,
+        };
+        let refused: Result<(), ReconcileError> = Err(refusal);
         let live = world(row, EventKind::Attach);
         let seq = latest_seq(&live, SPARE);
-        let (mut step, sent) = recorded(&live);
+        let (mut step, sent) = recorded(&live, row);
         let plain = step.end_attach(gate, sid(), active, third, seq).map(drop);
         assert_eq!(
             (plain, writes(&sent), kind(&live)),
@@ -15438,7 +15483,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
             "{row:?}: the end that takes no zone"
         );
         let end = |store: &Shared| {
-            let (mut step, sent) = recorded(store);
+            let (mut step, sent) = recorded(store, row);
             let ended = step.end_attach_bound(
                 gate,
                 ZONE,
@@ -15454,7 +15499,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         };
         let expected = match exits {
             true => ((Ok(()), vec![volume_key, shard_key]), EventKind::Ended),
-            false => ((foreign, vec![]), EventKind::Attach),
+            false => ((refused, vec![]), EventKind::Attach),
         };
         assert_eq!(
             (end(&live), kind(&live).unwrap()),
@@ -15464,13 +15509,13 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
 
         let ended = world(row, EventKind::Ended);
         let again = end(&ended);
-        let (mut step, sent) = recorded(&ended);
+        let (mut step, sent) = recorded(&ended, row);
         let given = step.detachable(ZONE, &shard_held(&ended), active, third, &[]);
         let given = (given, writes(&sent));
         let instance = crate::failover::sim::instance_of_host(third);
         let witness = Detachable::forged(ZONE, active, third, seq, instance);
         let release = |store: &Shared| {
-            let (mut step, sent) = recorded(store);
+            let (mut step, sent) = recorded(store, row);
             let held = shard_held(store);
             let released =
                 step.release_attach(gate, &held, &witness, &settled, SETTLE, &[], unlisted);
@@ -15488,10 +15533,10 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
                 EventKind::Gone,
             ),
             false => (
-                (foreign, vec![]),
-                (Err(ReconcileError::ForeignVolume), vec![]),
-                (foreign, vec![]),
-                (foreign, vec![]),
+                (refused, vec![]),
+                (Err(refusal), vec![]),
+                (refused, vec![]),
+                (refused, vec![]),
                 EventKind::Ended,
             ),
         };
@@ -15505,17 +15550,17 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
             continue;
         }
         let gone = world(row, EventKind::Gone);
-        let (mut step, sent) = recorded(&gone);
+        let (mut step, sent) = recorded(&gone, row);
         let relisted = step.relisted(ZONE, &shard_held(&gone), active, third, &[]);
         let relisted = (relisted.map(drop), writes(&sent));
         let witness = Detachable::forged(ZONE, active, third, seq, instance);
-        let (mut step, sent) = recorded(&gone);
+        let (mut step, sent) = recorded(&gone, row);
         let held = shard_held(&gone);
         let retried = step.release_attach(gate, &held, &witness, &settled, SETTLE, &[], unlisted);
         let retried = (retried, writes(&sent));
         let expected = match exits {
             true => (Ok(()), vec![]),
-            false => (foreign, vec![]),
+            false => (refused, vec![]),
         };
         assert_eq!(
             (relisted, retried, kind(&gone)),
