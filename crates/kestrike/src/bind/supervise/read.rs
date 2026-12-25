@@ -22,7 +22,12 @@
 //!   mappings record binds, so a key is returned only beside an assignment of that volume. The read judges
 //!   no instance: a supervision names none to hold the assignment's to.
 //! - CLASS-NAMED: a refusal is a [`Refused`], whose text names the step that refused and holds no byte of a
-//!   file. A held lock is a refusal as every other is: the read has no form without the lock.
+//!   file. A held lock is a refusal as every other is: the read has no form without the lock. The shell
+//!   says a refusal through `Shell::say`, on the stream a supervision hands it for its own lines
+//!   (`Supervision::err`), and writes nothing of it into the record, whose kinds of line stay `start`, `end`,
+//!   `line` and `cut`. The line is the prefix of every line of the shell, `agent none:` and the class's
+//!   word, closed by one line feed as each line of the shell is. A class's word holds no line feed and no
+//!   carriage return, so the refusal is one line to a reader that splits at the line feed alone.
 
 use std::fmt;
 use std::path::Path;
