@@ -145,6 +145,24 @@ fn the_driver_s_file_prints_the_seven_lines() {
     assert_eq!(noted(&ended), [note]);
 }
 
+/// The lines of a driver's file take their kind from the workload file given. Under a workload
+/// file of the kind `io9`, with the driver's file that the fixture makes for that workload
+/// file, the command prints the seven lines, each a target of `io9`. The fixture writes its
+/// header's kind from the workload file it is made for: a header of the cases' own kind is
+/// refused here as another kind than the workload file's.
+#[test]
+fn a_driver_s_file_of_another_kind_prints_the_seven_lines_of_that_kind() {
+    let other = WORKLOAD.replace("\"kind\": \"io2-served\"", "\"kind\": \"io9\"");
+    assert_ne!(other, WORKLOAD);
+    let desk = Desk::new();
+    desk.put("workload.json", &other);
+    let other = Workload::read(other.as_bytes()).expect("the workload reads");
+    let ended = desk.lines(&driver_for(&other, SEED), &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let rows: Vec<String> = ROWS.iter().map(|row| format!("io9.{row}")).collect();
+    assert_eq!(targets(&ended.out), rows);
+}
+
 /// A driver's file that ends in a `failed` line prints no line and exits 1 with the line's phase,
 /// key, cause and offset, whether the driver stopped behind a closed phase or inside an open one.
 #[test]
