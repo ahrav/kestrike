@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -446,8 +446,14 @@
   `configuration file: its group or others may write it` or
   `configuration file: the reopen of the checked file through /proc/thread-self/fd: Permission denied (os error 13)`,
   where the edit's write changed the file's owner or
-  mode. The service prints `Permission denied (os error 13)` directly behind `configuration file: ` for a
-  directory of the path that its user cannot search, which this edit's write does not change. Record a `configuration file: ...` line that names a line and a column by the exit status and its
+  mode. An executable that prints the reopen line prints `Permission denied (os error 13)` directly behind
+  `configuration file: ` only for a directory of the path that its user cannot search, which this edit's
+  write does not change. An executable of an earlier build prints that shorter line for a file its user
+  cannot read as well, and the line does not tell the two apart. So behind the shorter line read the owner,
+  the group and the mode of `{config}` and of the previous file as this step kept it,
+  `sudo stat -c '%U %G %a' -- FILE` on each: where the two readings differ and the reading of `{config}`
+  denies the service's user the read, the line names a check that this edit failed. Where the readings are
+  equal, where one of them is not at hand, or where `{config}` grants that user the read, it names none. Record a `configuration file: ...` line that names a line and a column by the exit status and its
   opening words alone, and copy no word of it, as
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules: a line that an
   earlier build wrote can quote a value of the file. Every other line names a check that this edit did not
