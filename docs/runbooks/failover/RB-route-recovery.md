@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -309,14 +309,14 @@ cannot restore and for the recovery clock's refused verdict, and the entry's cau
 `entries.load_cause` reads `clock` where the warm stage refused the load on the recovery clock's verdict or the
 warm install refused a pair the clock withholds, and `saved` or `limit` for every other check; the row
 `load-refused-clock` fires on the cause `clock`. The clock's verdict gives the refusal only where no earlier
-refusal stands at that load, so an earlier refusal keeps its own label and cause, or none, under an untrusted
+refusal stands, so an earlier refusal keeps its own label and cause, or none, under an untrusted
 clock: where the slot's verdict refuses nothing, a load with an unread unit and a clock error reads `unreadable`,
 and a load whose slot decode withheld an entry reads `unrestorable` with the cause `saved`.
 [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states the clock's
 prerequisite and its preflight. At this revision the shipped reader reads untrusted on AArch64 with the daemon or
-without it. A load there whose pairs are all absent opens with an empty cache and no operator, each entry
-`omitted`, never `expired`; one present pair, from another host or provider, holds it `unrestorable` with
-the cause `clock` at each start. While an owner's reader reads the clock untrusted, the owner acknowledges and
+without it. Where no earlier refusal stands, a load there of absent pairs and no failed data unit opens empty
+with no operator, each kept entry `omitted`, never `expired`; a present pair or a failed data unit holds it
+`unrestorable` with the cause `clock`. While an owner's reader reads the clock untrusted, the owner acknowledges and
 serves each FILL with no portable expiry pair (`Absent::Untrusted` of `portable` in
 `storage/portable/expiry.rs`), no object written in that span is installed at the next load, and no report row shows
 it: read a load behind such a span as a cold start for its objects.
@@ -598,7 +598,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
     it once; one that is open and returns a short or foreign read reads so at that reading, and the next reading
     reads the device again where it passes the reader's earlier checks;
   - the writer's order on AArch64: at this revision the shipped reader reads untrusted there with the daemon or
-    without it, so a warm load there that holds a present pair is refused; it is the cause only where
+    without it, so a warm load that may hold a present pair is refused; it is the cause only where
     every earlier check of the reader's verdict passed;
   - a reading outside the contract: a status other than synchronized or free-running, a passed void-after
     instant, disruption support off, no snapshot behind the reader's floor, a segment of another layout version,
