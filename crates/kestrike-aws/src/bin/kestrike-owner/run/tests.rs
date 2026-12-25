@@ -461,8 +461,11 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
 /// running boot's id at the bring-up; it is gone behind a release, and it stands behind a kept custody. The
 /// boot's next start is then refused as marked with the bring-up not called, on a listed host and on an
 /// unlisted one, and the next boot's start removes the mark and reaches its bring-up. A listed start whose
-/// boot does not read ends ahead of the bring-up. A rule that lays the mark behind the bring-up, that lifts
-/// it behind a kept custody, or that calls the bring-up of a marked boot fails it.
+/// boot does not read ends ahead of the bring-up, and so does one whose lay refuses, as for a boot id that is
+/// no boot's id: the bring-up is not called and nothing stands at the mark's name. A lift that refuses, as
+/// where the bring-up left another file at the mark's name, comes back beside the release, and that entry
+/// stays. A rule that lays the mark behind the bring-up, that lifts it behind a kept custody, that calls the
+/// bring-up of a marked boot or behind a refused lay, or that drops a lift's refusal fails it.
 #[test]
 fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_the_boot_s_next_start()
  {
@@ -524,6 +527,26 @@ fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_t
         ruled(Some(EARLIER), true, false),
         (released, Some(Some(EARLIER.to_owned())), None),
         "the next boot"
+    );
+    let unlaid = "Failed: cell-unstopped is not laid: the host's boot id is malformed";
+    assert_eq!(
+        ruled(Some("no boot's id"), true, false),
+        (unlaid.to_owned(), None, None)
+    );
+    let displacing = || {
+        std::fs::remove_file(&mark).expect("the laid mark's entry");
+        std::fs::write(&mark, EARLIER).expect("another file at the mark's name");
+        Custody::Released(7)
+    };
+    let unlifted = match guarded(&lock, Some(BOOT), true, displacing) {
+        Ok((Custody::Released(7), Some(unlifted))) => unlifted.to_string(),
+        _ => "the rule gave no release with a lift's refusal beside it".to_owned(),
+    };
+    let displaced =
+        "cell-unstopped is not removed: its name links another file than the one to remove";
+    assert_eq!(
+        (unlifted.as_str(), read()),
+        (displaced, Some(EARLIER.to_owned()))
     );
     drop(lock);
     removed([files, state]);
