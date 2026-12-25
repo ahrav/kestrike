@@ -41,7 +41,12 @@ pub(crate) struct Change {
     pub(crate) report: Report,
 }
 
+#[cfg(test)]
 pub(crate) fn change_record(base: &Base, ordinal: u64, change: &Change) -> String {
+    format!("{}\n", change_value(base, ordinal, change))
+}
+
+fn change_value(base: &Base, ordinal: u64, change: &Change) -> Value {
     let side = |side: &Side| {
         json!({
             "serial": side.serial,
@@ -61,7 +66,7 @@ pub(crate) fn change_record(base: &Base, ordinal: u64, change: &Change) -> Strin
             json!({"ordinal": ordinal, "code": code, "elapsed_us": elapsed_us}),
         ),
     };
-    let value = json!({
+    json!({
         "form": FORM,
         "run": base.run,
         "cycle": base.cycle,
@@ -71,8 +76,7 @@ pub(crate) fn change_record(base: &Base, ordinal: u64, change: &Change) -> Strin
         "report": report,
         "observed": !open.is_null(),
         "open": open,
-    });
-    format!("{value}\n")
+    })
 }
 
 fn side(value: &Value) -> Option<Side> {
@@ -189,11 +193,6 @@ pub(crate) fn unfinished(base: &Base) -> Result<(), String> {
 }
 
 /// `changed` returns `None` where no entry stands at `cell-generation.<ordinal>`.
-///
-/// # Errors
-///
-/// `changed` returns `held`'s error for the record. It also rejects a parsed JSON value whose serialization plus
-/// a newline differs from [`change_record`]'s output.
 pub(crate) fn changed(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Change>, String> {
     let Some(value) = held(dir, GENERATION, ordinal, base)? else {
         return Ok(None);
@@ -207,7 +206,11 @@ pub(crate) fn changed(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Ch
             report,
         });
     change
-        .filter(|change| change_record(base, ordinal, change) == format!("{value}\n"))
+        .filter(|change| {
+            let own = change_value(base, ordinal, change);
+            let named = |(name, member): (&String, &Value)| value.get(name) == Some(member);
+            own.as_object().is_some_and(|own| own.iter().all(named))
+        })
         .map(Some)
         .ok_or_else(|| {
             let name = record_name(GENERATION, ordinal);
@@ -216,8 +219,6 @@ pub(crate) fn changed(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Ch
 }
 
 /// `recorded` returns `None` for an event other than `Replace`, for a refused `open` and for `Arm::Control`.
-/// Otherwise it returns whether `cell-generation.<ordinal>` stands, its former generation equals the generation
-/// of an accepted open record of `ordinal - 1`, and its successor generation equals `open.generation`.
 ///
 /// # Errors
 ///
@@ -324,6 +325,14 @@ pub(crate) enum Unsuperseded {
 thread_local! {
     static SUCCESSOR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static ADMITTED: std::cell::Cell<Option<Intent>> = const { std::cell::Cell::new(None) };
+    static LAUNCHED: std::cell::Cell<Option<super::inputs::Launch>> =
+        const { std::cell::Cell::new(None) };
+    static REPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn reported(unopened: &Result<(), Vec<String>>) {
+    REPORTED.set(matches!(unopened, Err(reasons) if reasons.is_empty()));
 }
 
 #[cfg(test)]
@@ -467,6 +476,9 @@ fn change<L>(
     if ending(dir, last, &read).map_err(refused)? != Some((0, true)) {
         return Err(refused(format!("start {last} did not end by a clean stop")));
     }
+    if !super::exercise::entered(dir, last, &read).map_err(refused)? {
+        return Err(refused(format!("start {last} left no tenure record")));
+    }
     let stated = stated.ok_or_else(|| {
         refused("the device's kind states no volume ahead of its bind".to_owned())
     })?;
@@ -484,6 +496,12 @@ fn change<L>(
             "the store's shard record names another volume than the cache's name".to_owned(),
         ));
     }
+    if successor.is_none() && held.active.replacen("vol-", "vol", 1) != former {
+        return Err(refused(
+            "the store's shard record names another volume active than the former device's"
+                .to_owned(),
+        ));
+    }
     let intent = Intent {
         ordinal,
         former: side_of(former, &held),
@@ -495,12 +513,17 @@ fn change<L>(
     published(dir, &intent_name, &intent_record(base, &intent))?;
     let line = identity(base, &device.serial, &device.namespace);
     let replaced = |line: &str| {
+        if standing(dir, base).as_deref() != Some(former) {
+            let moved = format!("{IDENTITY} changed behind its admission");
+            return Err(Unsuperseded::Failed(moved));
+        }
         super::state::publish(dir, IDENTITY, line.as_bytes())
             .map_err(|error| Unsuperseded::Failed(format!("{IDENTITY}: {:?}", error.kind())))
     };
     if successor.is_some() {
         replaced(&line)?;
         ADMITTED.set(Some(intent));
+        LAUNCHED.set(base.launch.clone());
         return Ok(());
     }
     let admit = |held: &Held| {
@@ -629,6 +652,9 @@ pub(crate) fn observed_by<L>(
             "the owner of start {first} left no failed end record"
         )));
     }
+    if !super::exercise::entered(dir, first, base).map_err(refused)? {
+        return Err(refused(format!("start {first} left no tenure record")));
+    }
     let began = started(dir, first, base).map_err(refused)?;
     let elapsed_us = now_us.and_then(|now| now.checked_sub(began.monotonic_us));
     let admit = |held: &Held| {
@@ -657,14 +683,25 @@ pub(crate) type Locked<'l> =
 pub(crate) fn between_by(
     var: super::commands::Var<'_>,
     (owner, boot): (u32, Option<String>),
+    launch: Option<super::inputs::Launch>,
     locked: Locked<'_>,
 ) -> Result<(), Unsuperseded> {
-    use super::commands::{BUSY, LIFECYCLE, lifecycle, pinned, state_held, within};
+    use super::commands::{BUSY, LIFECYCLE, launch_of, lifecycle, pinned, state_held, within};
     let refused = Unsuperseded::Refused;
     let exercise = Exercise::read(var).map_err(refused)?;
     let held = state_held(&exercise.base.state, owner).map_err(refused)?;
+    let reopened = launch_of(&held).map_err(refused)?;
+    if launch
+        .as_ref()
+        .is_some_and(|first| first.state != reopened.state)
+    {
+        return Err(refused(
+            "the state directory is another than the first owner's start held".to_owned(),
+        ));
+    }
     let base = Base {
         state: pinned(&held),
+        launch,
         ..exercise.base
     };
     let cycle = lifecycle(&within(&held)).map_err(|error| match error.kind() {
@@ -685,7 +722,7 @@ pub(crate) fn between_by(
 fn between(var: super::commands::Var<'_>, intent: &Intent) -> Result<(), Unsuperseded> {
     let host = super::binding::Host::system();
     let boot = host.instance_and_boot().map(|(_, boot)| boot);
-    between_by(var, (0, boot), &|lock, base, boot| {
+    between_by(var, (0, boot), LAUNCHED.take(), &|lock, base, boot| {
         let store = Store {
             held: &super::binding::shard_held,
             superseded: &super::binding::superseded,
@@ -710,10 +747,12 @@ pub(crate) fn started_by(
         Err(reason) => return super::commands::exited(2, &reason),
     };
     ADMITTED.set(None);
+    REPORTED.set(false);
     SUCCESSOR.set(successor);
     let first = pass(var);
     SUCCESSOR.set(None);
-    let Some(intent) = ADMITTED.take().filter(|_| first == 1) else {
+    let refused_open = REPORTED.replace(false) && first == 1;
+    let Some(intent) = ADMITTED.take().filter(|_| refused_open) else {
         return first;
     };
     if let Some((exit, why)) = told(between(&intent)) {
