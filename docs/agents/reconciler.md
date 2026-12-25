@@ -1772,7 +1772,10 @@ path the unit's `ExecStart=` names, and the unit file as
 `/etc/systemd/system/kestrike-reconciler.service`. The status reader entry
 of that step states the install of the executable, from the staged copy
 that root makes beside the path to the digest read at the path ahead of
-any start: follow it there. For the first
+any start: follow it there. On a zone whose gate is open the entry also
+compares the staged executable's declared format set with the release's
+target and with the builds of the zone's hosts ahead of the rename, and a
+comparison that fails or cannot be read holds the install. For the first
 reconciler that the zone has had, create the state directory and run `init`
 once as the service's user; an upgrade or a rollback of the executable runs
 no `init`, and neither does a host that takes the zone over from another
