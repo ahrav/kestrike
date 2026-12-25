@@ -185,7 +185,9 @@ fn routed<T: std::fmt::Debug, E: std::fmt::Debug>(
 
 /// STALE-REQUEST-REFUSED across shards. The first shard's request is refused by the second shard's admission and
 /// by each of its writes: the flip, the spare retirement where the volume record reads retired, where the shard
-/// record names the spare and where it names the volume in no role, and the store client's spare removal. Each
+/// record names the spare and where it names the volume in no role, each through `retire_spare` and through
+/// `judge_spare`, the judgment that the replacement of a volume calls by itself, and the store client's spare
+/// removal. Each
 /// refusal is the stale target's, ahead of every write, and the table stands as it was. The flip and the spare
 /// retirement refuse ahead of their first store request, so the flip gives the stale refusal also where the
 /// second shard's record stands a generation later, which a flip that read that record first would answer as a
@@ -223,6 +225,10 @@ fn another_shard_s_request_is_refused_before_any_write(
     };
     let retire =
         |client, request: &Retirement| Reconciler::new(client).retire_spare(other(), request);
+    let judge = |client, request: &Retirement| {
+        let judged = Reconciler::new(client).judge_spare(other(), request);
+        judged.map(drop)
+    };
     let removal = |mut client: Client<Recorder, MemLog>, request: &Retirement| {
         let read = client.read::<ShardRecord>(Key::Shard(other())).unwrap();
         client.retire(&read, request)
@@ -262,6 +268,21 @@ fn another_shard_s_request_is_refused_before_any_write(
         (
             "the spare retirement of a volume the shard record names in no role",
             routed(unnamed, spare, retire),
+            (stale.clone(), Vec::new()),
+        ),
+        (
+            "the spare judgment over a retired volume record",
+            routed(retire_spare_record, spare, judge),
+            (stale.clone(), Vec::new()),
+        ),
+        (
+            "the spare judgment of the spare the shard record names",
+            routed(|_| (), spare, judge),
+            (stale.clone(), Vec::new()),
+        ),
+        (
+            "the spare judgment of a volume the shard record names in no role",
+            routed(unnamed, spare, judge),
             (stale, Vec::new()),
         ),
         (
