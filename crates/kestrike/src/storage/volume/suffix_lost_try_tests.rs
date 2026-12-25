@@ -313,9 +313,9 @@ fn negative_control_a_step_whose_applies_land_fails_the_lost_try_check() {
 /// placement landed and whose write of the log finds the mutex held, behind the reservation's commit, counts that
 /// try, returns the committed read and leaves the log as it was, closed. The repeat, with the mutex free, reuses
 /// the reservation with no store write and opens the log at the store's ends, and a further open over the opened
-/// log lands its try and opens nothing; neither counts. The four calls share one value of counts, so each raise
-/// adds to what the value holds. Each call's decision that the record is spent reads false, and the pool's count
-/// of the owner thread's lost tries stays at 0.
+/// log lands its try and opens nothing; neither counts. The four calls share one value that starts from six
+/// distinct counts, so each raise adds one to what its member holds and leaves the other members. Each call's
+/// decision that the record is spent reads false, and the pool's count of the owner thread's lost tries stays at 0.
 #[test]
 fn an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the_log() {
     let storage = leaked();
@@ -326,7 +326,15 @@ fn an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the
     let read = lane.read::<ShardRecord>(record()).unwrap();
     let own = Own::of(read.value());
     let bounds = bounds(1);
-    let mut lost = LostTries::default();
+    let start = LostTries {
+        sample: 1,
+        continuation: 2,
+        certification: 3,
+        extension: 4,
+        placement: 5,
+        open: 6,
+    };
+    let mut lost = start;
 
     let busy = storage.pool().capture_lock().unwrap();
     let (opened, spent) = open_suffix(
@@ -340,8 +348,8 @@ fn an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the
     let (read, opened) = opened.unwrap();
     drop(busy);
     let placement = LostTries {
-        placement: 1,
-        ..LostTries::default()
+        placement: 6,
+        ..start
     };
     assert_eq!(
         (opened, spent, lost, commits() - before),
@@ -360,7 +368,7 @@ fn an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the
     let (read, opened) = opened.unwrap();
     drop(held.borrow_mut().take());
     let both = LostTries {
-        open: 1,
+        open: 7,
         ..placement
     };
     assert_eq!(
