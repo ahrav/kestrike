@@ -7,6 +7,7 @@ use crate::failover::report::Restart;
 const SEEDS: u64 = 160;
 const STEPS: usize = 28;
 const FIRST: &str = "the first gate";
+const REOPENED: &str = "the gate of a reopen ahead of its first tick";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -127,12 +128,26 @@ fn opening(seed: u64, crowded: bool) -> (usize, Vec<Timed>) {
             0,
             even(vec![
                 handoff(1),
+                Step::Alarm(true),
                 Step::Crowd(true),
                 complete(0),
                 Step::Crowd(false),
+                Step::Alarm(false),
+                Step::Resume,
             ]),
         ),
-        1 => (0, even(vec![handoff(1), complete(0)])),
+        1 => (
+            0,
+            even(vec![
+                handoff(1),
+                Step::Alarm(true),
+                Step::Alarm(false),
+                Step::Omit(1),
+                Step::List,
+                complete(0),
+                Step::Resume,
+            ]),
+        ),
         2 => (
             0,
             even(vec![
@@ -184,8 +199,10 @@ fn opening(seed: u64, crowded: bool) -> (usize, Vec<Timed>) {
         ),
         _ => return (seed as usize / 8 % 4, Vec::new()),
     };
-    if matches!(seed % 8, 1) || crowded {
-        steps[0].2 = Some(0);
+    if crowded {
+        steps[1].2 = Some(0);
+    } else if seed % 8 == 1 {
+        steps[4].2 = Some(0);
     }
     (logged, steps)
 }
@@ -249,6 +266,21 @@ fn succeed(
     let mut successor = Gate::new(bounds);
     successor.rebuild(log, moves, source.handover(), now_us)?;
     Ok((kept, successor))
+}
+
+fn reopened(source: &Gate, bounds: Bounds, now_us: u64, left: usize) -> Option<Gate> {
+    source.halt()?;
+    let mut log = source.logged();
+    if log.is_empty() {
+        return None;
+    }
+    log.remove(left % log.len());
+    let moves: Vec<(Host, MoveId)> = (source.host_moves())
+        .map(|moving| (moving.host, moving.id))
+        .collect();
+    let mut gate = Gate::succeeding(bounds, source);
+    gate.rebuild(log, moves, None, now_us).ok()?;
+    Some(gate)
 }
 
 struct Run {
@@ -389,6 +421,8 @@ fn run(shape: Shape, steps: &[Timed]) -> Option<String> {
             .map(|pair| pair.successor.clone());
         let mut sources = vec![(FIRST, gate.clone(), left)];
         sources.extend(ticked.map(|gate| ("a successor behind its first tick", gate, None)));
+        let reopen = left.and_then(|left| reopened(&gate, bounds, now_us, left));
+        sources.extend(reopen.map(|gate| (REOPENED, gate, None)));
         let mut unticked = None;
         for (of, source, left) in sources {
             match succeed(&source, bounds, now_us, left) {
