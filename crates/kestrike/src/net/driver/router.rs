@@ -11,6 +11,7 @@
 //! - STANDBY RECOVERY, in a slot of more than one endpoint: the walk stops at an endpoint that admits, so a standby listed behind the serving endpoint is offered nothing, and one that reads up over a session the route has left, over one the engine ended or under its slot's fault holds no opening time. The leaving of the endpoint that served is the one event that shows the slot needs it. So when the record of an endpoint leaves up with no fault of its own, its generation was SEEN HOLDING the slot's route or the endpoint still holds it, and no other endpoint of the slot reads up and holds the route, the slot begins standby recovery, in [`Router::signal`]. Each other endpoint that reads up is first shown what an unrouted refusal shows, which takes its record down for one opening time, one under the slot's fault and one with no active session among them. Then each other endpoint of the slot, and no endpoint of another slot, has its record hastened, as [`Record::hastened`] states, once. While the slot recovers, [`Router::check`] classifies each counted activation behind the READY's check of the declared shard, the READY to an opening that was in flight at the leaving among them: an endpoint that reads up and holds the route ends the recovery, and one that reads up and does not is shown the unrouted refusal, so the policy's due tick opens a session with it one opening time later, with no further offer. A showing is the policy's decision alone: it opens no session, offers no request, ends no fault and hastens no one. So these showings start at most one opening of an endpoint each opening time while the time one opening time behind the showing stays below the clock's last value, which bounds the policy's starts for that endpoint and not its handshake frames, the openings behind a lost session or the sum over the slot, and an opening the endpoint leaves unanswered is followed on the policy's backoff. A leaving begins nothing where another endpoint of the slot reads up and holds the route, or where the generation that left was not seen holding it and does not hold it at the leaving: a deposed endpoint that answers at a lower tenure returns to up at each opening and leaves up at the next offer it refuses, and the slot's other endpoints keep their records and their backoff. A faulted endpoint served nothing, so its record's leaving up at a passed-over offer begins nothing either. Idleness begins no recovery, a recovery under way goes on without another offer, and a slot of one endpoint begins none.
 //! - NO ENDPOINT READS UP BETWEEN TWO CHECKS WHILE ITS SLOT RECOVERS: the recovery's beginning shows every other endpoint that reads up the refusal, and the endpoint that left reads down or opening. Each later activating READY is classified in its own turn, ahead of the next endpoint's poll, where its endpoint ends the recovery or is shown the refusal. The policy brings a record up at an activating READY alone, and an unrouted refusal takes a record that reads up down. So the armed check reads the one endpoint whose READY it classifies: no other endpoint of the slot reads up there, also where a response of a standing session bound a withdrawn route again, and the endpoint that ends a recovery is the one whose READY holds the route.
 //! - SEEN HOLDING is a latch of one generation: [`Router::check`] sets it where it reads the session as holding the slot's route at its counted activation and clears it at the endpoint's next counted activation, and an endpoint that still holds the route at its leaving qualifies whatever the latch reads. The latch is what qualifies a serving endpoint whose session the engine ended, or whose route was withdrawn or raised by a successor no slot lists, since such an endpoint no longer holds the route when its record leaves up.
+//! - THE ROWS' WORD: `rows_changed` reads false only where no member of an endpoint's row, as [`Router::row`] gives it beside its client's observer, was written since the word was last taken, so a caller that reads false holds rows that still stand. The word is true from the build and is set at each place the driver writes a member or calls the engine where the call can write one: the READY check's verdict, here; the session policy's action, here; and, in the driver's turn, a poll that accepted a datagram, dropped one or left its client's state other than it found it, and an INVALIDATE the engine left unsent. A signal that decides no action sets nothing: it changes the policy's record, which is no member of a row. Nothing but the take clears the word. A later writer of a row's member owes a set beside its write. The word rests on one premise about the engine's client, which is read from its code: of the calls the driver makes on a client, only its poll, its `session`, its `abandon_opening` and an `invalidate` at a spent send sequence write what its observer reads.
 //!
 //! The READY check rests on the engine client's own merge: an activating READY has reached the shared shard routes under the shard it named before this module reads it, and a route keeps its place for the table's life. The driver's build therefore holds a place of the table for each slot's declared shard as its last refusal, ahead of its first turn, and refuses a table that cannot give each of them one. No frame of another shard takes a held place, whatever brings it and however many shards an endpoint announces over the table's life: the shards no slot declares share the spare places, one for each endpoint in a table of slots plus endpoints, and the table refuses the frames of each further one. The router itself reads the table and never changes it.
 
@@ -73,6 +74,8 @@ pub(super) struct Router {
     peers: Box<[Peer]>,
     /// The shard routes every endpoint's client shares, which the router reads and never changes.
     routes: Arc<ShardRoutes>,
+    /// THE ROWS' WORD, as the module's list states it: true from the build, set at each place that list names, and cleared by its take alone.
+    rows_changed: bool,
 }
 
 impl Router {
@@ -107,7 +110,20 @@ impl Router {
             slots,
             peers,
             routes,
+            rows_changed: true,
         }
+    }
+
+    /// Sets THE ROWS' WORD: a call that can write a member of an endpoint's row was made.
+    #[inline]
+    pub(super) fn mark_rows(&mut self) {
+        self.rows_changed = true;
+    }
+
+    /// Takes THE ROWS' WORD: returns it and leaves it false.
+    #[inline]
+    pub(super) fn take_rows_changed(&mut self) -> bool {
+        std::mem::take(&mut self.rows_changed)
     }
 
     pub(super) fn slots(&self) -> u32 {
@@ -149,6 +165,8 @@ impl Router {
     #[cold]
     #[inline(never)]
     fn counted(&mut self, endpoint: usize, seen: SessionObserved, now_us: u64) {
+        // THE ROWS' WORD: the verdict's two members are written below.
+        self.rows_changed = true;
         let peer = &mut self.peers[endpoint];
         peer.activations = seen.activations;
         let slot = peer.slot as usize;
@@ -262,6 +280,8 @@ impl Router {
             Some(Action::Abandon) => clients[endpoint].abandon_opening(),
             None => {}
         }
+        // THE ROWS' WORD: each action is a call that writes its client's session. A signal that decides none changes the policy's record alone, which is no member of a row.
+        self.rows_changed |= action.is_some();
         #[cfg(test)]
         let left = left && !planted(Plant::NoReset);
         if left {
