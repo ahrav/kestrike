@@ -171,11 +171,11 @@ fn listed(moved: &Moved) -> (Value, bool) {
         .into_iter()
         .map(|(campaign, root)| {
             let dir = state::roots(&moved.dir).join(campaign);
-            let listing = snapshot::confirmed(&dir)
+            let listing = unstopped()
+                .and_then(|()| snapshot::confirmed(&dir))
                 .and_then(|confirmed| snapshot::listing(&program, &dir, confirmed, Halt::OnStop))
                 .and_then(|(_, listing)| {
-                    let shaped =
-                        listing["findings"].is_array() && listing["release_blockers"].is_array();
+                    let shaped = snapshot::arrays(&listing).is_some();
                     shaped.then_some(listing).ok_or_else(|| {
                         "campaign findings printed no findings and release_blockers arrays"
                             .to_owned()
@@ -261,8 +261,16 @@ fn retire(
         return Ok(if complete { EXIT_DONE } else { EXIT_UNLISTED });
     };
     let args = moved.dispose_args(&disposal.root, &disposal.finding)?;
+    unstopped()?;
     let program = build::campaign(&moved.dir, &moved.build);
     Ok(disposed(&program, &args, out, err))
+}
+
+fn unstopped() -> Result<(), String> {
+    if signal::stopping() {
+        return Err("a stop was requested, so no command of the build was started".into());
+    }
+    Ok(())
 }
 
 pub fn run(options: &Retire) -> u8 {

@@ -296,20 +296,25 @@ pub fn confirmed(root: &Path) -> Result<u64, String> {
     }
 }
 
+/// `arrays` returns `Some((findings, release_blockers))` when both
+/// members of a `campaign findings` listing are JSON arrays and `None`
+/// otherwise.
+pub fn arrays(listing: &Value) -> Option<(&Vec<Value>, &Vec<Value>)> {
+    Some((
+        listing["findings"].as_array()?,
+        listing["release_blockers"].as_array()?,
+    ))
+}
+
 /// Whether a `campaign findings` listing shows every finding resolved and
 /// no release blocker. A listing without both arrays is unresolved.
 pub fn resolved(listing: &Value) -> bool {
-    let rows = listing["findings"].as_array();
-    let blockers = listing["release_blockers"].as_array();
-    match (rows, blockers) {
-        (Some(rows), Some(blockers)) => {
-            blockers.is_empty()
-                && rows
-                    .iter()
-                    .all(|row| row["resolved"].as_bool() == Some(true))
-        }
-        _ => false,
-    }
+    arrays(listing).is_some_and(|(rows, blockers)| {
+        blockers.is_empty()
+            && rows
+                .iter()
+                .all(|row| row["resolved"].as_bool() == Some(true))
+    })
 }
 
 fn report(program: &Path, args: &[&str], halt: Halt) -> Result<(Vec<u8>, Value), String> {
@@ -376,13 +381,12 @@ pub fn listing(
     halt: Halt,
 ) -> Result<(Vec<u8>, Value), String> {
     let confirm = dir.join("confirm/state");
-    match std::fs::symlink_metadata(&confirm) {
-        Ok(meta) if meta.file_type().is_dir() => report(
+    match file::existing_private_dir(&confirm) {
+        Ok(()) => report(
             program,
             &["findings", "--state", &confirm.to_string_lossy()],
             halt,
         ),
-        Ok(_) => Err(format!("{} is not a directory", confirm.display())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && confirmed == 0 => Ok((
             NO_FINDINGS.as_bytes().to_vec(),
             json!({"findings": [], "release_blockers": []}),
@@ -837,6 +841,56 @@ mod tests {
             std::fs::read(receipt.join("sentinel")).expect("the sentinel"),
             b"x"
         );
+        std::fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    #[test]
+    fn a_listing_refuses_a_confirm_state_behind_a_link_or_open_to_other_writers() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let state = scratch("listing-private");
+        let program = state.join("campaign");
+        let started = state.join("started");
+        crate::file::script(
+            &program,
+            &format!(
+                "#!/bin/sh\necho started >> '{}'\necho '{}'\n",
+                started.display(),
+                super::NO_FINDINGS
+            ),
+        );
+        let own = crate::state::roots(&state).join("own");
+        let other = crate::state::roots(&state).join("other");
+        crate::file::private_dir(&own).expect("the root");
+        crate::file::private_dir(&other.join("confirm/state")).expect("another root's state");
+        let confirm = own.join("confirm");
+        std::os::unix::fs::symlink(other.join("confirm"), &confirm).expect("a link");
+        let refused = |wrong: &str| {
+            let refusal = super::listing(&program, &own, 0, Halt::OnStop).expect_err(wrong);
+            assert!(
+                refusal.starts_with(&format!("{}: ", confirm.join("state").display())),
+                "{wrong}: {refusal}"
+            );
+            refusal
+        };
+        let linked = refused("a linked confirm lists another root's findings");
+        assert!(linked.ends_with("is not a directory"), "{linked}");
+        std::fs::remove_file(&confirm).expect("the link leaves");
+        crate::file::private_dir(&confirm.join("state")).expect("the root's own state");
+        let mode = |mode| {
+            std::fs::set_permissions(confirm.join("state"), std::fs::Permissions::from_mode(mode))
+                .expect("the mode");
+        };
+        mode(0o770);
+        let shared = refused("a state that its group can write is listed");
+        assert!(
+            shared.ends_with("is writable by its group or other users"),
+            "{shared}"
+        );
+        assert!(!started.exists(), "a refused state starts no command");
+        mode(0o700);
+        let (bytes, _) =
+            super::listing(&program, &own, 0, Halt::OnStop).expect("a private state is listed");
+        assert_eq!(bytes, format!("{}\n", super::NO_FINDINGS).into_bytes());
         std::fs::remove_dir_all(&state).expect("cleanup");
     }
 

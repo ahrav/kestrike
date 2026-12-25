@@ -3103,6 +3103,94 @@ mod tests {
     }
 
     #[test]
+    fn a_releasing_stint_that_selects_the_named_build_judges_that_builds_pair() {
+        for refused in [false, true] {
+            let dir = crate::file::scratch(&format!("release-named-{refused}"));
+            let (mut runner, serving, fetched) = with_a_fetched_fallback(&dir);
+            let read = document(vec!["a".into()]);
+            runner.probed.insert(
+                Pair::new(&fetched.build, &read.profiles),
+                Verdict::Refused("refused".to_owned()),
+            );
+            let named = build_on_disk(&dir, "third");
+            runner.latest = Some((read.clone(), named.clone()));
+            let verdict = if refused {
+                Verdict::Refused("no bounds".to_owned())
+            } else {
+                Verdict::Admitted
+            };
+            runner
+                .probed
+                .insert(Pair::new(&named.build, &read.profiles), verdict);
+            runner.compose().expect("the stint composes");
+            let (force, error) = if refused {
+                let refusal = format!(
+                    "the profile probe of builds/{} refused the copy: no bounds",
+                    named.build
+                );
+                (&serving, Some(refusal))
+            } else {
+                (&named, None)
+            };
+            assert_eq!(
+                (runner.fetched.as_ref(), in_force(&runner)),
+                (None, Some(force)),
+                "named build refused {refused}: the refused fetched build is forgotten, and \
+                 the stint judges the pair of the build current.json names"
+            );
+            assert_eq!(
+                runner.copy_error, error,
+                "named build refused {refused}: the stint names the released build's refusal \
+                 where it judged the named build's pair"
+            );
+            std::fs::remove_dir_all(&dir).expect("cleanup");
+        }
+    }
+
+    #[test]
+    fn a_stint_beside_the_fetch_of_the_fetched_builds_id_selects_the_build_in_force() {
+        let dir = crate::file::scratch("same-id-compose");
+        let (mut runner, serving, fetched) = with_a_fetched_fallback(&dir);
+        let named = Commit {
+            campaign: crate::file::sha256(b"another binary"),
+            ..fetched.clone()
+        };
+        let read = document(vec!["b".into()]);
+        runner.latest = Some((read.clone(), named.clone()));
+        admit(&mut runner, &read, &serving);
+        assert_eq!(
+            runner.wanted(),
+            Some(Pair::new(&fetched.build, &read.profiles)),
+            "with no fetch of its id, the installed binary stays the runner's choice"
+        );
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        runner.fetch = Some(super::Fetching {
+            commit: named,
+            handle: std::thread::spawn(move || {
+                let _ = released.recv();
+                Ok(())
+            }),
+        });
+        runner.compose().expect("the stint composes");
+        let copy = runner.assignment.clone().expect("a copy in force");
+        release.send(()).expect("the fetch returns");
+        let fetching = runner.fetch.take().expect("the fetch");
+        let _ = fetching.handle.join();
+        assert_eq!(
+            (&copy.commit, &copy.document.profiles),
+            (&serving, &read.profiles),
+            "while the fetch of that id runs, the stint selects the build in force and \
+             judges its pair"
+        );
+        assert_eq!(
+            runner.fetched.as_ref(),
+            Some(&fetched),
+            "current.json names the fetched build's id, so it stays the candidate"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
     fn the_stint_that_releases_a_refused_build_accepts_no_copy_of_a_changed_document() {
         let dir = crate::file::scratch("release-changed");
         let mut runner = runner(&dir);
@@ -4334,15 +4422,66 @@ mod tests {
             .pause(
                 Phase::Blocked,
                 "a cause".to_owned(),
-                Duration::from_secs(600),
+                Duration::from_secs(10),
             )
             .expect("the wait");
         assert!(
-            began.elapsed() < Duration::from_secs(60),
+            began.elapsed() < Duration::from_secs(5),
             "a fetch that returns inside the wait ends it beside a copy in force: {:?}",
             began.elapsed()
         );
         assert!(runner.fetch.is_none() && runner.record.is_none());
+        assert!(runner.fetched.is_some(), "the returned build is kept");
+        let began = Instant::now();
+        runner
+            .pause(Phase::Blocked, "a cause".to_owned(), short)
+            .expect("the wait");
+        assert!(
+            began.elapsed() >= short,
+            "a kept fetched build ends a later wait, so the wake repeats: {:?}",
+            began.elapsed()
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_blocked_wait_ends_on_a_verdict_returned_during_it() {
+        let dir = crate::file::scratch("blocked-verdict");
+        let mut runner = runner(&dir);
+        let commit = installed(&mut runner);
+        let read = document(vec!["a".into()]);
+        runner.latest = Some((read.clone(), commit.clone()));
+        runner.record_started = Some((Instant::now(), runner.stint_seconds()));
+        let pair = Pair::new(&commit.build, &read.profiles);
+        runner.probe = Some(Probing {
+            pair: pair.clone(),
+            handle: finished(Ok(Verdict::Admitted)),
+            stale: false,
+        });
+        let began = Instant::now();
+        runner
+            .pause(
+                Phase::Blocked,
+                "a cause".to_owned(),
+                Duration::from_secs(10),
+            )
+            .expect("the wait");
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "a verdict that returns inside the wait ends it: {:?}",
+            began.elapsed()
+        );
+        assert_eq!(runner.probed.get(&pair), Some(&Verdict::Admitted));
+        let short = Duration::from_millis(300);
+        let began = Instant::now();
+        runner
+            .pause(Phase::Blocked, "a cause".to_owned(), short)
+            .expect("the wait");
+        assert!(
+            began.elapsed() >= short,
+            "a kept verdict ends a later wait, so the wake repeats: {:?}",
+            began.elapsed()
+        );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 

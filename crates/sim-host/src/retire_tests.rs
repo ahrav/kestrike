@@ -120,15 +120,19 @@ impl Fixture {
         dir
     }
 
-    fn run(&self, disposal: Option<(&str, &str)>) -> (Result<u8, String>, String, String) {
-        let options = Retire {
+    fn options(&self, disposal: Option<(&str, &str)>) -> Retire {
+        Retire {
             state: self.state.clone(),
             build: self.build.clone(),
             disposal: disposal.map(|(root, finding)| Disposal {
                 root: root.into(),
                 finding: finding.into(),
             }),
-        };
+        }
+    }
+
+    fn run(&self, disposal: Option<(&str, &str)>) -> (Result<u8, String>, String, String) {
+        let options = self.options(disposal);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let ended = retire(&options, INSTANCE, &mut out, &mut err);
         let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("a text stream");
@@ -184,17 +188,16 @@ fn the_dispose_call_writes_under_the_confirm_state_of_the_root_that_was_checked(
             .join(&campaign)
             .join("confirm")
             .join("state");
-        let expected: Vec<OsString> = vec![
-            "dispose".into(),
-            "--state".into(),
-            confirm.into(),
-            "--finding".into(),
-            "f1".into(),
-            "--disposition".into(),
-            "resolved".into(),
-            "--evidence".into(),
-            format!("the assignment moved to build {}", fixture.assigned).into(),
-        ];
+        let expected: Vec<OsString> =
+            include_str!("../../campaign-supervisor/testdata/retire-dispose.args")
+                .lines()
+                .map(|word| {
+                    word.replace("{state}", &confirm.to_string_lossy())
+                        .replace("{finding}", "f1")
+                        .replace("{build}", &fixture.assigned)
+                        .into()
+                })
+                .collect();
         assert_eq!(
             checked.dispose_args(&campaign, "f1"),
             Ok(expected),
@@ -672,6 +675,78 @@ fn each_end_of_dispose_gives_its_exit_and_both_streams_are_passed_on() {
     }
 }
 
+struct Full;
+
+impl Write for Full {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_dispose_whose_output_cannot_be_passed_on_keeps_its_exit_and_names_the_stream() {
+    let fixture = Fixture::new("retire-unpassed", "echo 'the disposition'");
+    let campaign = key('1', INSTANCE);
+    fixture.record(
+        Some(&fixture.copy),
+        None,
+        &[root('1', INSTANCE, &fixture.build)],
+    );
+    fixture.confirm_state(&campaign);
+    let options = fixture.options(Some((&campaign, "f1")));
+    let mut err = Vec::new();
+    let ended = retire(&options, INSTANCE, &mut Full, &mut err);
+    assert_eq!(
+        ended,
+        Ok(0),
+        "dispose exited 0, so another exit would report another outcome of the write"
+    );
+    let err = String::from_utf8(err).expect("a text stream");
+    assert!(
+        err.starts_with("sim-host retire: the output of campaign dispose was not passed on: ")
+            && err.lines().count() == 1,
+        "one line says that the disposition dispose printed was not passed on: {err}"
+    );
+    assert_eq!(fixture.started().len(), 1, "dispose starts once");
+    fixture.remove();
+}
+
+#[test]
+fn a_dispose_whose_descendant_holds_its_output_exits_10_after_five_seconds() {
+    let fixture = Fixture::new("retire-held-pipe", "sleep 60 &\necho 'the disposition'");
+    let campaign = key('1', INSTANCE);
+    fixture.record(
+        Some(&fixture.copy),
+        None,
+        &[root('1', INSTANCE, &fixture.build)],
+    );
+    fixture.confirm_state(&campaign);
+    let began = std::time::Instant::now();
+    let (ended, out, err) = fixture.run(Some((&campaign, "f1")));
+    let waited = began.elapsed();
+    assert_eq!(
+        ended,
+        Ok(10),
+        "a dispose whose output did not end leaves the outcome of its write unknown"
+    );
+    assert_eq!(out, "", "nothing dispose wrote is printed");
+    assert_eq!(
+        err,
+        "sim-host retire: campaign dispose left a process holding its output; the outcome of \
+         the write is unknown\n"
+    );
+    assert!(
+        (Duration::from_secs(5)..Duration::from_secs(30)).contains(&waited),
+        "the pipes get 5 seconds behind the exit, and the descendant's 60 are not waited: \
+         {waited:?}"
+    );
+    fixture.remove();
+}
+
 #[test]
 fn a_dispose_that_cannot_start_exits_10_and_names_the_failed_start() {
     let fixture = Fixture::new("retire-no-start", NO_FINDINGS);
@@ -738,17 +813,19 @@ fn a_root_whose_confirmed_lines_have_no_confirm_state_is_named_with_the_count() 
 #[test]
 fn a_listing_without_its_two_arrays_is_an_error_of_its_root() {
     let (bare, null, lone) = ("1".repeat(32), "2".repeat(32), "3".repeat(32));
-    let listing = r#"{"findings":[{"id":"f1","resolved":true}],"release_blockers":[]}"#;
+    let typed = "5".repeat(32);
+    let listing = r#"{"findings":[{"id":"f1","resolved":true,"blocker":false,"dispositions":[{"number":1,"decision":"release-blocker","evidence":"held"},{"number":2,"decision":"resolved","evidence":"moved"}]}],"release_blockers":[]}"#;
     let body = format!(
         "case \"$3\" in *{bare}*) echo '{{}}';; \
          *{null}*) echo '{{\"findings\":null,\"release_blockers\":[]}}';; \
          *{lone}*) echo '{{\"findings\":[]}}';; \
+         *{typed}*) echo '{{\"findings\":[],\"release_blockers\":{{}}}}';; \
          *) echo '{listing}';; esac"
     );
     let fixture = Fixture::new("retire-shape", &body);
-    let roots = ['1', '2', '3', '4'].map(|digit| root(digit, INSTANCE, &fixture.build));
+    let roots = ['1', '2', '3', '4', '5'].map(|digit| root(digit, INSTANCE, &fixture.build));
     fixture.record(Some(&fixture.copy), None, &roots);
-    for digit in ['1', '2', '3', '4'] {
+    for digit in ['1', '2', '3', '4', '5'] {
         fixture.confirm_state(&key(digit, INSTANCE));
     }
     let (ended, out, _) = fixture.run(None);
@@ -761,14 +838,18 @@ fn a_listing_without_its_two_arrays_is_an_error_of_its_root() {
     let error = "campaign findings printed no findings and release_blockers arrays";
     let row = |digit: char| json!({"campaign": key(digit, INSTANCE), "confirmation": "idle", "pending": false});
     let (mut first, mut second, mut third, mut fourth) = (row('1'), row('2'), row('3'), row('4'));
+    let mut fifth = row('5');
     first["error"] = json!(error);
     second["error"] = json!(error);
     third["error"] = json!(error);
     fourth["listing"] = serde_json::from_str(listing).expect("the valid listing");
+    fifth["error"] = json!(error);
     assert_eq!(
         document["roots"],
-        json!([first, second, third, fourth]),
-        "a listing that holds its findings and lacks its release blockers is no listing"
+        json!([first, second, third, fourth, fifth]),
+        "a listing that holds its findings and lacks its release blockers, or holds them as \
+         another type, is no listing, and a listing with both arrays is printed with each \
+         finding's numbered dispositions"
     );
     fixture.remove();
 }
@@ -802,19 +883,28 @@ fn a_state_directory_that_others_can_write_is_refused_and_starts_no_child() {
         !crate::file::exists(&absent.state).expect("the path is read"),
         "a check that creates the state directory would leave one behind a mistyped path"
     );
-    std::fs::set_permissions(&fixture.state, std::fs::Permissions::from_mode(0o770))
-        .expect("a group-writable state directory");
-    refused(
-        &fixture,
-        &campaign,
-        "is writable by its group or other users",
-        "a binary under a directory that another user can write is started",
-    );
+    let own = fixture.state.display();
+    let named = format!("{own}: {own} is writable by its group or other users");
+    for mode in [0o770, 0o1770] {
+        std::fs::set_permissions(&fixture.state, std::fs::Permissions::from_mode(mode))
+            .expect("a group-writable state directory");
+        for disposal in [None, Some((campaign.as_str(), "f1"))] {
+            let (ended, _, _) = fixture.run(disposal);
+            assert_eq!(
+                ended,
+                Err(named.clone()),
+                "mode {mode:o}, {disposal:?}: a binary under a state directory that another \
+                 user can write is started, or the refusal names another directory"
+            );
+        }
+    }
     assert_eq!(
         fixture.started(),
         listed,
         "no child starts from the shared directory"
     );
+    std::fs::set_permissions(&fixture.state, std::fs::Permissions::from_mode(0o700))
+        .expect("the directory is the user's alone again");
     fixture.remove();
 }
 
@@ -889,4 +979,102 @@ fn a_directory_without_state_json_is_refused_by_the_files_path() {
          stands between the read of the copy in force and the write",
     );
     fixture.remove();
+}
+
+#[test]
+fn a_binary_that_fails_its_digest_is_named_ahead_of_a_missing_state_json() {
+    let fixture = Fixture::new("retire-order-digest", NO_FINDINGS);
+    let program = build::campaign(&fixture.state, &fixture.build);
+    let mut script = std::fs::read(&program).expect("the stand-in campaign");
+    script.extend_from_slice(b"echo changed\n");
+    std::fs::write(&program, script).expect("a changed binary");
+    refused(
+        &fixture,
+        &key('1', INSTANCE),
+        "differs from its recorded SHA-256",
+        "state.json is read ahead of the build's digests, so the hash of the binary stands \
+         between the read of the copy in force and the write",
+    );
+    assert_eq!(fixture.started(), Vec::<String>::new());
+    fixture.remove();
+}
+
+#[test]
+fn a_directory_that_fails_its_check_is_named_ahead_of_every_read() {
+    type Named = fn(&Fixture) -> PathBuf;
+    let rows: [(&str, Named); 4] = [
+        ("builds", |fixture| build::builds(&fixture.state)),
+        ("build", |fixture| {
+            build::dir(&fixture.state, &fixture.build)
+        }),
+        ("assignments", |fixture| state::assignments(&fixture.state)),
+        ("roots", |fixture| state::roots(&fixture.state)),
+    ];
+    for (name, named) in rows {
+        let fixture = Fixture::new(&format!("retire-order-{name}"), NO_FINDINGS);
+        let campaign = key('1', INSTANCE);
+        fixture.confirm_state(&campaign);
+        std::fs::write(build::record(&fixture.state, &fixture.build), "{")
+            .expect("a damaged commit record");
+        let shared = named(&fixture);
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o770))
+            .expect("a group-writable directory");
+        let own = shared.display();
+        for disposal in [None, Some((campaign.as_str(), "f1"))] {
+            let (ended, _, _) = fixture.run(disposal);
+            assert_eq!(
+                ended,
+                Err(format!(
+                    "{own}: {own} is writable by its group or other users"
+                )),
+                "{name}, {disposal:?}: a file under a directory that another user can write \
+                 is read ahead of the directory's check"
+            );
+        }
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o700))
+            .expect("the directory is the user's alone again");
+        fixture.remove();
+    }
+}
+
+#[test]
+fn a_removed_directory_stays_absent_behind_both_forms() {
+    type Named = fn(&Fixture) -> PathBuf;
+    let rows: [(&str, Named, Result<u8, &str>); 2] = [
+        ("roots", |fixture| state::roots(&fixture.state), Ok(0)),
+        (
+            "builds",
+            |fixture| build::builds(&fixture.state),
+            Err("is not on disk"),
+        ),
+    ];
+    for (name, named, outcome) in rows {
+        let fixture = Fixture::new(&format!("retire-absent-{name}"), NO_FINDINGS);
+        let campaign = key('1', INSTANCE);
+        fixture.record(
+            Some(&fixture.copy),
+            None,
+            &[root('1', INSTANCE, &fixture.build)],
+        );
+        let removed = named(&fixture);
+        if removed.exists() {
+            std::fs::remove_dir_all(&removed).expect("the directory is removed");
+        }
+        for disposal in [None, Some((campaign.as_str(), "f1"))] {
+            let (ended, _, _) = fixture.run(disposal);
+            match (&ended, outcome) {
+                (Ok(code), Ok(expected)) => assert_eq!(*code, expected, "{name}, {disposal:?}"),
+                (Err(refusal), Err(cause)) => {
+                    assert!(refusal.contains(cause), "{name}, {disposal:?}: {refusal}");
+                }
+                _ => panic!("{name}, {disposal:?}: {ended:?}"),
+            }
+            assert!(
+                !crate::file::exists(&removed).expect("the path is read"),
+                "{name}, {disposal:?}: a check that creates the directory leaves one behind a \
+                 removed one"
+            );
+        }
+        fixture.remove();
+    }
 }

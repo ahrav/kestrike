@@ -10,6 +10,7 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -710,6 +711,10 @@ pub const CASES: &[(&str, fn())] = &[
         "retire_exits_2_where_the_listing_document_cannot_be_written",
         retire_exits_2_where_the_listing_document_cannot_be_written,
     ),
+    (
+        "retire_starts_no_child_behind_a_stop_request",
+        retire_starts_no_child_behind_a_stop_request,
+    ),
 ];
 
 const SIM_HOST: &str = env!("CARGO_BIN_EXE_sim-host");
@@ -718,6 +723,8 @@ const WAIT: Duration = Duration::from_secs(60);
 struct Metadata {
     address: String,
     id: Arc<Mutex<Option<String>>>,
+    held: Arc<AtomicBool>,
+    asked: Arc<AtomicUsize>,
 }
 
 impl Metadata {
@@ -726,6 +733,9 @@ impl Metadata {
         let address = listener.local_addr().expect("its address").to_string();
         let id = Arc::new(Mutex::new(id.map(str::to_owned)));
         let served = Arc::clone(&id);
+        let held = Arc::new(AtomicBool::new(false));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (holding, counting) = (Arc::clone(&held), Arc::clone(&asked));
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -743,6 +753,12 @@ impl Metadata {
                     && request.contains("\r\nX-aws-ec2-metadata-token-ttl-seconds: 60\r\n");
                 let read = request.starts_with("GET /latest/meta-data/instance-id")
                     && request.contains("\r\nX-aws-ec2-metadata-token: a-token\r\n");
+                if read {
+                    counting.fetch_add(1, Ordering::SeqCst);
+                    while holding.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
                 let body = match (token, read, id) {
                     (true, _, _) => Some("a-token".to_owned()),
                     (false, true, Some(id)) => Some(id),
@@ -758,7 +774,12 @@ impl Metadata {
                 let _ = stream.write_all(reply.as_bytes());
             }
         });
-        Self { address, id }
+        Self {
+            address,
+            id,
+            held,
+            asked,
+        }
     }
 
     fn set(&self, id: &str) {
@@ -2322,7 +2343,7 @@ fn a_sweep_that_cannot_start_waits_before_its_retry() {
     let until = case.current()["retry"]["until_ms"]
         .as_u64()
         .expect("the failed start's stored deadline");
-    let after = sim_host::host::boot_ms();
+    let after = fake::boot_ms();
     let started = case.events("sweep", "start").len();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the execute bit");
     case.wait_for("the retry", |case| {
@@ -10264,5 +10285,46 @@ fn retire_exits_2_where_the_listing_document_cannot_be_written() {
     assert!(
         printed.starts_with("sim-host retire: standard output: "),
         "the refusal names standard output: {printed}"
+    );
+}
+
+fn retire_starts_no_child_behind_a_stop_request() {
+    let case = Case::new("retire-stopped");
+    let (first, old, _) = moved_state(&case);
+    let stopped = "a stop was requested, so no command of the build was started";
+    for disposal in [None, Some((old.as_str(), "f1"))] {
+        let metadata = Metadata::serve(Some("i-0000000a"));
+        metadata.held.store(true, Ordering::SeqCst);
+        let mut command = retire_command(&case, &first, disposal);
+        command.env(sim_host::instance::METADATA, &metadata.address);
+        let running = Running(Some(command.spawn().expect("retire starts")));
+        case.wait_for("the read of the instance id", |_| {
+            metadata.asked.load(Ordering::SeqCst) > 0
+        });
+        signal(&running, libc::SIGTERM);
+        metadata.held.store(false, Ordering::SeqCst);
+        let ended = running.take().wait_with_output().expect("retire ends");
+        let printed = String::from_utf8_lossy(&ended.stderr);
+        if disposal.is_some() {
+            assert_eq!(
+                (ended.status.code(), ended.stdout.as_slice()),
+                (Some(2), &[][..]),
+                "a dispose that starts behind a stop leaves its write unknown: {printed}"
+            );
+            assert_eq!(printed, format!("sim-host retire: {stopped}\n"));
+        } else {
+            assert_eq!(ended.status.code(), Some(1), "{printed}");
+            let document: Value = serde_json::from_slice(&ended.stdout).expect("a document");
+            assert_eq!(
+                document["roots"],
+                json!([{"campaign": old, "confirmation": "idle", "pending": false,
+                        "error": stopped}]),
+                "a listing that starts behind a stop is cut by it"
+            );
+        }
+    }
+    assert!(
+        case.events("dispose", "start").is_empty(),
+        "a dispose started behind the stop"
     );
 }
