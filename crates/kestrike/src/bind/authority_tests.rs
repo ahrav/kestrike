@@ -2043,7 +2043,9 @@ fn state_with_the_marker_cut_short(row: &str, stored: &LocalRecord) -> Setup {
 /// retained. The state directory holds the sample attachment's record beside the marker that attachment retained,
 /// and the restart reads both through the directory's own fresh records, over each record of [`records_at_e_2`].
 /// The records of the retaining attachment refuse `Local::Retained` with the flip of the read tenure and no
-/// recovery hint, over a record with either defect as over the one the restart completes on. The records of a
+/// recovery hint, over a record with either defect as over the one the restart completes on, and so do its records
+/// under a key of the same incarnation and another epoch: the records hold the stored record to the key's
+/// incarnation and to no epoch. The records of a
 /// replaced binding, of another key incarnation and of both refuse `Local::Binding` with neither target: the
 /// refusal they return for the same stored record with no marker beside it, and beside a marker cut short, which
 /// a read of it refuses as `Local::Unreadable`, so the restart refuses the mismatch with no read of the marker.
@@ -2052,7 +2054,7 @@ fn state_with_the_marker_cut_short(row: &str, stored: &LocalRecord) -> Setup {
 /// target beside such a marker.
 #[test]
 fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_retained() {
-    use crate::failover::identity::{Incarnation, Key};
+    use crate::failover::identity::{Epoch, Incarnation, Key};
     use crate::failover::records::VolumeRecord;
     use crate::failover::restart::Check;
     use crate::failover::restart::tests::volume_record;
@@ -2071,6 +2073,12 @@ fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_reta
             "the retaining attachment",
             original.binding().clone(),
             retaining,
+            Local::Retained,
+        ),
+        (
+            "the retaining attachment under a key of another epoch",
+            original.binding().clone(),
+            Key::new(Epoch::new(6).unwrap(), retaining.incarnation()),
             Local::Retained,
         ),
         (
@@ -2305,15 +2313,17 @@ impl MarkedState {
 }
 
 /// The state directories that the takeover's and the single-reach restart's cases read, for a sequence whose own
-/// record is `own`. Three hold a refusal that reads as the one the sequence's attachment retained: `own` under the
-/// bare owner lock, `own` under the fresh records of its binding and key, and under the bare owner lock a record of
-/// another attachment ID on the instance and volume of `own` with the pair of `own`, since the holder's check
-/// compares no attachment ID and the live attach entry stands in for it. The others read as the record and the
-/// marker of another attachment: under the bare owner lock a record bound to another volume, one bound to another
-/// instance and the record of `own` where the volume record does not enroll its pair, and under the fresh records
-/// the record of `own` read for a replaced binding and for another key incarnation.
+/// record is `own`. Four hold a refusal that reads as the one the sequence's attachment retained: `own` under the
+/// bare owner lock; `own` under the fresh records of its binding and key, and of its binding and a key of its
+/// incarnation under another epoch, since the records hold the stored record to the key's incarnation alone; and
+/// under the bare owner lock a record of another attachment ID on the instance and volume of `own` with the pair
+/// of `own`, since the holder's check compares no attachment ID and the live attach entry stands in for it. The
+/// others read as the record and the marker of another attachment: under the bare owner lock a record bound to
+/// another volume, one bound to another instance and the record of `own` where the volume record does not enroll
+/// its pair, and under the fresh records the record of `own` read for a replaced binding and for another key
+/// incarnation under the stored epoch.
 fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
-    use crate::failover::identity::{Incarnation, Key};
+    use crate::failover::identity::{Epoch, Incarnation, Key};
     use crate::failover::record::Binding;
     let (binding, pair) = (own.binding().clone(), own.pair());
     let rebound =
@@ -2379,6 +2389,12 @@ fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
             Local::Retained,
         ),
         fresh(
+            "the fresh records of the retaining attachment under a key of another epoch",
+            binding.clone(),
+            Key::new(Epoch::new(6).unwrap(), pair.key.incarnation()),
+            Local::Retained,
+        ),
+        fresh(
             "the fresh records of a replaced binding",
             Binding {
                 attachment: "attach-replacement".into(),
@@ -2390,7 +2406,7 @@ fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
         fresh(
             "the fresh records of another key incarnation",
             binding,
-            Key::attachment(Incarnation::new(900).unwrap()),
+            Key::new(pair.key.epoch(), Incarnation::new(900).unwrap()),
             Local::Binding,
         ),
     ]
