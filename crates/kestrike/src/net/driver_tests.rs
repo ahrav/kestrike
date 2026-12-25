@@ -19,11 +19,11 @@ use crate::storage::{CacheVersion, EngineBudget, Storage};
 
 use super::client::route::ShardRoutes;
 use super::client::{Client, ClientConfig, ClientError, SessionState};
-use super::datagram::PeerId;
+use super::datagram::{Datagrams, PeerId};
 use super::driver::{
     Counters, Driver, DriverConfig, DriverError, DriverMemory, KeyFunction, Limits, Object,
-    OperationId, Outcome, PeerMemory, Refusal, Request, SessionPolicy, Slot, Standing, Submit,
-    Taken, Terminal,
+    OperationId, Outcome, PeerMemory, PeerRow, Refusal, Request, SessionPolicy, Slot, Standing,
+    Submit, Taken, Terminal,
 };
 use super::fetch::{FetchCoreError, Releases};
 use super::frame::{Kind, Status};
@@ -141,6 +141,8 @@ pub(super) enum Plant {
     RecoveryKept,
     /// An endpoint with no active session reads as holding its slot's route.
     SessionlessHolds,
+    /// A poll that can have written a member of its endpoint's row sets no word.
+    PollUnmarked,
 }
 
 thread_local! {
@@ -166,6 +168,18 @@ impl Drop for Planted {
 fn plant(plant: Plant) -> Planted {
     PLANT.set(Some(plant));
     Planted
+}
+
+/// THE ROWS' WORD, held behind a turn of `driver`: takes the word and reads the rows, and where the word read false holds the rows equal to `kept`, the rows behind the turn before; it then keeps this turn's rows there and returns the word. Each scene's round calls it behind its driver's turn, so a case that drives a path in a turn whose word reads false rejects a driver that writes a member of a row on that path and sets no word.
+fn rows_kept<'m, D: Datagrams<'m>>(driver: &mut Driver<'m, D>, kept: &mut Vec<PeerRow>) -> bool {
+    let changed = driver.peers_changed();
+    let rows: Vec<PeerRow> = driver.peers().collect();
+    assert!(
+        changed || rows == *kept,
+        "a row changed under a word that read false: {kept:?} became {rows:?}"
+    );
+    *kept = rows;
+    changed
 }
 
 /// A second client of the owner on a link of its own, the owner's peer 1 under a session of its own. A case begins an upload through it and leaves the upload unfinished, which holds a fill of the upload's key open at the owner while the driver asks for that key.
@@ -220,6 +234,8 @@ struct Scene<'s, 'm> {
     allocated: usize,
     /// The most source slots a device reference held behind a turn of the driver, read while the datagrams that turn sent stand on the link, ahead of the owner's receive.
     in_flight: usize,
+    /// The driver's rows behind its last turn, which [`rows_kept`] holds the next turn's rows against.
+    rows: Vec<PeerRow>,
 }
 
 /// A boot nonce of sixteen `byte`s, so both ends send the same frames in every run.
@@ -445,6 +461,7 @@ fn scene_of(
         last_hello: 0,
         allocated: 0,
         in_flight: 0,
+        rows: Vec::new(),
     };
     afresh(|| body(scene));
 }
@@ -717,6 +734,7 @@ impl<'m> Scene<'_, 'm> {
             last_hello,
             allocated,
             in_flight,
+            rows,
             ..
         } = self;
         let mut next = None;
@@ -738,6 +756,7 @@ impl<'m> Scene<'_, 'm> {
             let before = crate::instrument::allocations();
             next = driver.turn(now);
             *allocated += crate::instrument::allocations() - before;
+            rows_kept(driver, rows);
             let lent = driver.client().sources().iter();
             *in_flight = (*in_flight).max(lent.filter(|slot| slot.device_held()).count());
             // Every datagram the link queued toward the owner is in flight here at least once, since the owner receives after the driver's turn. One that a link rule or a link fault dropped at its send was taken, never queued, and is recorded nowhere below.
