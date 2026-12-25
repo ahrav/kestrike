@@ -2582,15 +2582,15 @@ fn the_cell_s_git_reads_fetch_no_missing_object_and_follow_no_replacement() {
     told(&source, &["replace", &first, &second]);
     told(&source, &["config", "core.useReplaceRefs", "true"]);
     assert_eq!(parent(&first), own, "the read followed the replacement");
-    let unguarded = std::process::Command::new("git")
+    let mut unguarded = std::process::Command::new("git");
+    unguarded
         .arg("-C")
         .arg(&source)
         .args(["rev-parse", &format!("{first}^{{tree}}")])
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env_remove("GIT_NO_REPLACE_OBJECTS")
-        .output()
-        .expect("git starts");
+        .env_remove("GIT_NO_REPLACE_OBJECTS");
+    let unguarded = output_quiet(&mut unguarded).expect("git starts");
     assert_eq!(
         String::from_utf8_lossy(&unguarded.stdout).trim_end(),
         other,
