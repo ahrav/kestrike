@@ -189,11 +189,15 @@ fn routed<T: std::fmt::Debug, E: std::fmt::Debug>(
 /// refusal is the stale target's, ahead of every write, and the table stands as it was. The flip and the spare
 /// retirement refuse ahead of their first store request, so the flip gives the stale refusal also where the
 /// second shard's record stands a generation later, which a flip that read that record first would answer as a
-/// flip already made. The removal's one request is the row's own read of the record it judges. An admission that
-/// compares `(g, owner, E)` and the volume alone admits the request under each row but that one, since the two
-/// records are equal in both, and each step then writes: the flip moves the second shard to its spare, and the
-/// retirement clears that shard's spare and retires the volume. `admit` is the admission the first two rows
-/// judge.
+/// flip already made. The removal's one request is the row's own read of the record it judges.
+///
+/// Which guard each row tests: the admission (`Retirement::admit`) holds the two admission rows, where `admit`
+/// stands in for it, and the store client's removal. An admission that compares `(g, owner, E)` and the volume
+/// alone admits the request in the two admission rows, since the two records are equal in both. The flip and the
+/// spare retirement hold their own test of the issuing shard, ahead of their first store request. The rows of
+/// the record a generation later, of the retired volume record and of the volume the shard record names in no
+/// role are there because the admission does not decide them: the flip answers a later generation from the
+/// generation, and the spare retirement writes in those two cases under any `(g, owner, E)`.
 fn another_shard_s_request_is_refused_before_any_write(
     admit: fn(&Retirement, &ShardRecord) -> Result<Admitted, Stale>,
 ) {
