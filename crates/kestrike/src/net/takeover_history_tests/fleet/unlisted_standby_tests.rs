@@ -26,8 +26,8 @@ fn owner_changes(case: &Case) -> Vec<usize> {
 }
 
 #[test]
-fn a_standby_attachment_dropped_ahead_of_the_owner_s_loss_is_requested_again_and_its_shard_settles()
-{
+fn a_standby_attachment_dropped_ahead_of_the_owner_s_crash_is_requested_again_and_its_shard_settles()
+ {
     for root in ROOTS {
         for lead in LEADS {
             for (cell, member) in PLACED {
@@ -36,6 +36,11 @@ fn a_standby_attachment_dropped_ahead_of_the_owner_s_loss_is_requested_again_and
                 let (case, report) = (&row.case, &row.report);
                 assert_eq!(owner_changes(case), SETTLED, "{name}: {:?}", case.trace);
                 assert_eq!(case.refused, 0, "{name}");
+                assert!(
+                    case.requested >= 1 && !case.gone,
+                    "{name}: {}",
+                    case.requested
+                );
                 assert!(case.flips.iter().all(|&flips| flips == 0), "{name}");
                 let others = (0..3).filter(|other| *other != cell);
                 let beside = others.map(|other| case.not_live[other]).max().unwrap();
@@ -72,6 +77,11 @@ fn an_attach_request_that_never_lands_leaves_the_shard_behind_its_fence_and_move
             assert_eq!(case.not_live[0], OBSERVE as u32, "{name}");
             assert_eq!(case.not_live[3..], [0, 0, 0], "{name}");
             assert_eq!(case.refused, 0, "{name}");
+            assert!(
+                case.requested >= 2 && case.gone,
+                "{name}: {}",
+                case.requested
+            );
             assert!(case.flips.iter().all(|&flips| flips == 0), "{name}");
             assert_eq!(report.verdicts.one_owner, Verdict::Pass, "{name}");
             assert_eq!(report.credit().rule(), Some(oracles::UNSETTLED), "{name}");

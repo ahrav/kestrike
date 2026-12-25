@@ -391,13 +391,13 @@ impl World {
         if let Some(store) = &self.store {
             let item = store.0.borrow().current(&Key::Volume(volume)).cloned();
             let held = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
-            let standby = {
+            let standbys: Vec<Host> = {
                 let held = store.0.borrow();
                 let shards = held.keys().filter(|key| matches!(key, Key::Shard(_)));
                 let records =
                     shards.filter_map(|key| ShardRecord::decode(&held.current(key)?.value).ok());
-                let mut naming = records.filter(|record| record.active == volume);
-                naming.find_map(|record| record.standby)
+                let naming = records.filter(|record| record.active == volume);
+                naming.filter_map(|record| record.standby).collect()
             };
             let recorded = held.is_some_and(|held| {
                 let replacement = held.pairs.is_empty()
@@ -410,7 +410,7 @@ impl World {
                         entry.is_some_and(|entry| {
                             entry.kind == EventKind::Attach
                                 && entry.instance == Some(instance)
-                                && (held.enrolled(host).is_none() || standby == Some(host))
+                                && (held.enrolled(host).is_none() || standbys.contains(&host))
                         })
                     })
             });

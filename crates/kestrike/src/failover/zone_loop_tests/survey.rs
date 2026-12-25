@@ -2953,6 +2953,46 @@ fn a_named_standby_the_listing_omits_takes_its_attach_step_only_under_a_known_he
     assert_eq!(state_of(&unjudged, 1), unknown);
 }
 
+#[test]
+fn an_entry_host_that_displaces_an_omitted_standby_leaves_it_its_attach_step_while_the_owner_is_not_live()
+ {
+    let bounds = bounds_with(|config| config.enroll_inflight_max = 1);
+    let mut scene = Scene::new(vec![
+        records(1, OWNER, Some(16), volume_record()),
+        reattached(2, 17),
+    ]);
+    scene.volumes[0] = listed(volume(1), &[]);
+    let slots = [
+        (shard_record(1, OWNER, None), 12),
+        (shard_record(2, OWNER, None), 17),
+    ];
+    scene.census = census_of(&slots);
+    let kept = [(shard(2), host(17), Target::of(&scene.shards[1].record))];
+    let attach = Step::Attach {
+        shard: shard(1),
+        host: host(16),
+        target: Target::of(&scene.shards[0].record),
+    };
+    let displacing = scene.plan_holding(&bounds, &kept);
+    assert!(!displacing.steps.contains(&attach), "{displacing:?}");
+    let ShardState::Enrolling { host: slot, .. } = displacing.shards[0].state else {
+        panic!("{:?}", displacing.shards[0]);
+    };
+    assert_eq!(slot, host(12), "under a live owner the entry host enrolls");
+    for verdict in [HostEvidence::Lost, HostEvidence::Unknown] {
+        scene.verdicts.insert(OWNER, verdict);
+        let plan = scene.plan_holding(&bounds, &kept);
+        assert!(plan.steps.contains(&attach), "{verdict:?}: {plan:?}");
+        let requesting = ShardState::Enrolling {
+            need: Need::Standby,
+            phase: EnrollPhase::Recorded,
+            host: host(16),
+        };
+        assert_eq!(plan.shards[0].state, requesting, "{verdict:?}");
+        assert!(plan.inflight <= 1, "{verdict:?}");
+    }
+}
+
 /// A named standby's current slot that records a new attach, or attaches the live unenrolled entry the record shows
 /// again, holds an in-flight unit: at `enroll_inflight_max = 1` a second shard that needs a standby reserves nothing.
 #[test]

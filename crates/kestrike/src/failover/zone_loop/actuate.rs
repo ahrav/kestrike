@@ -2100,11 +2100,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let named = tenure.standby == Some(host);
         // LISTED-STANDBY: naming `host` as standby makes the census slot optional for its enrolled entry.
-        let slotted = match self.slot(shard, host, target) {
-            Ok(_) => true,
-            Err(Verdict::Wait(Reason::Moved)) if named => false,
-            Err(verdict) => return (verdict, None),
+        let zone = self.bounds.config().zone;
+        let slotted = match self.reconciler.read_census(zone) {
+            Ok(census) => {
+                let slot = Slot::held(&census, shard, host);
+                slot.is_some_and(|slot| slot.target() == target)
+            }
+            Err(StoreError::Absent) if named => false,
+            Err(error) => return (self.failed(error.into()), None),
         };
+        if !slotted && !named {
+            return (Verdict::Wait(Reason::Moved), None);
+        }
         let read = match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
             Ok(read) => read,
             Err(error) => return (self.failed(error.into()), None),

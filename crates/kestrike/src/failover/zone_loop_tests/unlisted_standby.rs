@@ -2,13 +2,14 @@
 
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::retire::Target;
+use crate::failover::sim::host;
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::status::{EnrollPhase, ShardState};
 use crate::storage::store::Key;
 
-use super::actuate::{Cell, owner, shard};
+use super::actuate::{Cell, owner, plant_volume, shard};
 use super::directory::instance;
 use super::observe::S;
 use super::world::AttachFault;
@@ -82,8 +83,7 @@ fn a_named_standby_the_listing_omits_reads_unprotected_and_takes_its_attach_requ
 }
 
 #[test]
-fn a_refused_request_keeps_the_shard_unprotected_with_its_clock_running_under_every_owner_verdict()
-{
+fn a_refused_request_keeps_the_shard_unprotected_with_its_clock_running_while_its_owner_is_lost() {
     for hosts in [3, 6] {
         let (mut cell, standby) = protected(hosts);
         let refusals = [AttachFault::Refuse; 64];
@@ -182,4 +182,52 @@ fn a_named_standby_s_unenrolled_entry_still_waits_for_its_census_slot() {
     let outcomes = cell.actuate(&moved);
     assert_eq!(verdicts(&outcomes), [Verdict::Wait(Reason::Moved)]);
     assert_eq!(cell.attach_calls().len(), calls);
+}
+
+#[test]
+fn the_request_goes_out_for_a_named_standby_where_the_store_holds_no_census() {
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    let owner = cell.shard(1).owner;
+    let standby = (1..=6).map(host).find(|at| *at != owner).unwrap();
+    super::survey::designate_attached(&mut cell.fixture, 1, standby);
+    plant_volume(&cell, 1, |held| {
+        for entry in &mut held.events {
+            entry.instance = Some(instance(entry.host.get()));
+        }
+    });
+    for _ in 0..20 {
+        cell.tick();
+    }
+    let (survey, _) = cell.tick();
+    assert_eq!(row(&survey), (ShardState::Protected, None));
+    assert!(super::actuate::census_of(cell.store()).is_none());
+    unlist(&mut cell, standby);
+    let calls = cell.attach_calls().len();
+    let (survey, outcomes) = cell.tick();
+    assert_eq!(survey.plan().steps, [attach_of(&cell, standby)]);
+    assert_eq!(verdicts(&outcomes), [Verdict::Advance]);
+    assert_eq!(cell.attach_calls().len(), calls + 1);
+    assert!(super::actuate::census_of(cell.store()).is_none());
+    let (survey, _) = cell.tick();
+    assert_eq!(row(&survey), (ShardState::Protected, None));
+    cell.clean();
+}
+
+#[test]
+fn a_named_standby_s_enrolled_entry_that_binds_another_instance_alarms_and_takes_no_request() {
+    let (mut cell, standby) = protected(6);
+    let other = (1..=6).find(|n| host(*n) != standby && host(*n) != cell.shard(1).owner);
+    plant_volume(&cell, 1, |held| {
+        let seq = held.live(standby).unwrap();
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = Some(instance(other.unwrap() + 20));
+    });
+    unlist(&mut cell, standby);
+    let calls = cell.attach_calls().len();
+    let (survey, outcomes) = cell.tick();
+    assert_eq!(survey.plan().steps, [attach_of(&cell, standby)]);
+    assert_eq!(verdicts(&outcomes), [Verdict::Alarm(Reason::Binding)]);
+    assert_eq!(cell.attach_calls().len(), calls);
+    assert!(cell.volume(1).enrolled(standby).is_some());
 }

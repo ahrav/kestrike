@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use crate::failover::evidence::Pair;
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::VolumeEntry;
-use crate::failover::zone_loop::tests::world::AttachFault;
+use crate::failover::zone_loop::tests::world::{AttachFault, Event, World as ZoneDouble};
 use crate::host::link::Status;
 use crate::storage::Readiness;
 
@@ -57,6 +57,7 @@ pub(crate) struct Case {
     pub(crate) sync: Option<u64>,
     pub(crate) gone: bool,
     pub(crate) refused: u32,
+    pub(crate) requested: usize,
     pub(crate) armed: Option<u64>,
     /// The round of the event.
     pub(crate) event: Option<u64>,
@@ -367,22 +368,40 @@ impl Fleet<'_> {
         let of = self.topology.members[member];
         let zone = self.zone_of(at);
         let double = self.double(zone).expect("the case's zone double");
+        let listed = |double: &ZoneDouble| {
+            let mut rows = double.volumes.iter().filter(|row| row.volume == volume);
+            rows.any(|row| row.attachments.iter().any(|id| id == of.instance.as_str()))
+        };
         if arming {
+            assert!(
+                listed(double),
+                "the standby's attachment is listed at arming"
+            );
             double.detach(volume, of.instance);
+            assert!(
+                !listed(double),
+                "the drop takes the attachment off the listing"
+            );
             if with(|case| case.unlanded) == Some(true) {
                 let unlanded = [AttachFault::Unlanded; 1024];
                 double.faults.attach.extend(unlanded);
             }
         }
-        let mut rows = double.volumes.iter().filter(|row| row.volume == volume);
-        let shown = rows.any(|row| row.attachments.iter().any(|id| id == of.instance.as_str()));
+        let shown = listed(double);
+        let sent = Event::Attach(volume, of.instance);
+        let requested = (double.log.borrow().iter())
+            .filter(|event| **event == sent)
+            .count();
         let sync = with(|case| {
             (case.target, case.gone) = (Some((volume, of.host)), !shown);
+            case.requested = requested;
             let since = round - case.armed.unwrap_or(round);
             case.sync.is_some_and(|period| since.is_multiple_of(period))
         });
-        for cell in (0..self.cells.len()).filter(|_| sync == Some(true)) {
-            self.reread_hosts(cell);
+        if sync == Some(true) {
+            for cell in 0..self.cells.len() {
+                self.reread_hosts(cell);
+            }
         }
     }
 

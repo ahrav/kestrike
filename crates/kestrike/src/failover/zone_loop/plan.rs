@@ -1262,6 +1262,10 @@ impl<'a> Zone<'a> {
             })
     }
 
+    fn resumes(&self, records: &ShardRecords) -> bool {
+        self.verdict(records.record.owner) == HostEvidence::Live || self.omitted(records).is_none()
+    }
+
     fn omitted(&self, records: &ShardRecords) -> Option<Host> {
         let record = &records.record;
         let attached = |standby: Host| {
@@ -1655,12 +1659,13 @@ impl<'a> Zone<'a> {
         let host_side = self.host_side(records, owner);
         let need = match need_of(records, |host| self.lost(host)) {
             Some(need) => need,
-            None if self.displaced(records).is_some() => Need::Standby,
+            None if self.displaced(records).is_some() && self.resumes(records) => Need::Standby,
             None if self.silent(records).is_some() => Need::Standby,
             None => {
                 // LISTED-STANDBY: a whole listing that omits the standby host's directory instance gives the shard
                 // its `Attach` step while the active volume's health is known.
-                if let Some(host) = self.omitted(records) {
+                let omitted = (!protected).then(|| self.omitted(records)).flatten();
+                if let Some(host) = omitted {
                     let need = Need::Standby;
                     let phase = EnrollPhase::Recorded;
                     let step = Step::Attach {
@@ -3494,8 +3499,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         match work {
             Work::InFlight(_, Step::Designate { .. }) | Work::Start(_) if withheld => {}
             // UNITS: a slot that asked and found no unit free takes no attach record and no attach request.
-            Work::InFlight(_, Step::RecordAttach { .. } | Step::Attach { .. })
-                if shards[at].unit == Unit::Waiting => {}
+            Work::InFlight(_, Step::RecordAttach { host, .. } | Step::Attach { host, .. })
+                if shards[at].unit == Unit::Waiting
+                    && census
+                        .slot(shards[at].shard)
+                        .is_some_and(|slot| slot.host == host) => {}
             Work::InFlight(need, step) => flight.push((need, step)),
             Work::Start(start) => queue.push((at, start)),
             Work::Idle => {}
