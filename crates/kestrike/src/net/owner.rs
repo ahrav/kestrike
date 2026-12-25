@@ -2073,6 +2073,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.serve.live_gets()
     }
 
+    /// The volume's read operation records a read holds now.
+    #[cfg(test)]
+    pub(super) fn read_live(&self) -> u32 {
+        self.volume.read_shape().read_live
+    }
+
     /// See [`ServeCore::lift_get_bound`].
     #[cfg(test)]
     pub(super) fn lift_get_bound(&mut self) {

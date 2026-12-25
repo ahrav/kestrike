@@ -373,6 +373,51 @@ fn a_cancelled_get_counts_toward_the_bound_until_its_record_is_released() {
     });
 }
 
+/// A GET whose read is drained counts toward the bound until its release. Four GETs of one chunk each are admitted and the device runs while no client acknowledges: the four reads complete and are drained, so no read operation record is held, and the four GET records stay live. A fresh GET on a free wire slot of peer 1, inside its peer's share with two slots free, then ends request pressure under the cause `reads`, and the volume accepts no read for it. A bound that counted the read operation records held, in the place of the live GETs, would admit it.
+#[test]
+fn a_get_whose_read_is_drained_counts_toward_the_bound_while_it_waits_for_its_acknowledgement() {
+    scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
+        let reads = |scene: &Scene<'_, '_>| {
+            let volume = scene.owner.volume_report();
+            (volume.reads_submitted, volume.reads_waited, volume.complete)
+        };
+        let before = reads(&scene);
+        four_live(&mut scene);
+        scene.turns(8);
+        let after = reads(&scene);
+        assert_eq!(
+            (after.0 - before.0, after.2 - before.2),
+            (4, 4),
+            "each of the four reads took one command and completed"
+        );
+        assert_eq!(
+            (
+                scene.owner.read_live(),
+                scene.owner.live_gets(),
+                scene.live()
+            ),
+            (0, 4, 4),
+            "no read operation record is held beside four live GETs, which no client acknowledged"
+        );
+        let fifth = scene.get(1, request(1, 1), 1);
+        scene.inject(1, &fifth);
+        scene.polls(2);
+        assert_eq!(errors(&scene.sent(1), &fifth), [Status::RequestPressure]);
+        let causes = PressureRefusals {
+            busy: 0,
+            peer: 0,
+            table: 0,
+            reads: 1,
+        };
+        assert_eq!(scene.owner.serve_report().refused_pressure, causes);
+        assert_eq!(
+            (scene.owner.live_gets(), scene.live(), reads(&scene)),
+            (4, 4, after),
+            "the refusal admits no record and starts no read"
+        );
+    });
+}
+
 /// The bound reads the response buffers where they back fewer GETs than the read operation records. A volume that reads six commands ahead takes eight buffers a read, so the scene's sixteen back two GETs over its four read operation records. With one GET of each peer live, a third, inside its peer's share with two slots free, ends request pressure. A bound of the read operation records alone would admit it.
 #[test]
 fn the_bound_counts_the_response_buffers_where_they_back_fewer_gets_than_the_read_operations() {
