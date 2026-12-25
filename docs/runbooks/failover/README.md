@@ -1037,16 +1037,23 @@ The rules below state what each part shows and where the edit stops:
   status and the count of that file's lines that open with
   `kestrike-reconciler: candidate`. On exit 2 remove the two names that part
   3's `prepared` line printed and stop: the line names the failed check or
-  the refusal, and the rule for refusal lines below says where it is read.
-  One exit 2 is no stop: for a unit stopped over
-  a directory file that fails a check,
+  the refusal, and the rule for refusal lines below says where it is read. Where
+  the line that that rule reads holds, for the candidate or for a directory
+  file, one of the three messages of the file's owner and permission checks that
+  the expected result names, first follow the expected result for the line,
+  ahead of the removal and of the stop: what it owes on such a line, its reading
+  of the file and its report or its escalation, is owed on reading the line, in
+  the journal or in `$refusal`, ahead of every stop of this section and with no
+  rename made, and the expected result's three are a condition of its restore
+  alone. One exit 2 is no stop: for a unit stopped over a directory file that
+  fails a check,
   `uncompared: it passes the directory file's checks, and directory file ... fails one: ...`,
-  naming `{directory_file}` and the error its journal names, stands in place
-  of exit 0 for the repair that
+  naming `{directory_file}` and the error its journal names, stands in place of
+  exit 0 for the repair that
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
-  approves by a comparison of the two files; `$kept` is then the failing file.
-  A start applies one check more than a tick or `check`: with no
-  `population_cap` in `{config}` it refuses a file that lists no shard.
+  approves by a comparison of the two files; `$kept` is then the failing file. A
+  start applies one check more than a tick or `check`: with no `population_cap`
+  in `{config}` it refuses a file that lists no shard.
 - Expected result: the next document reads the new `directory_version`. A file
   the loop refuses leaves the shards `Unobserved` with source `Succession` (a
   succession refusal) or `Directory` (a failed check), and the journal names the
@@ -1075,26 +1082,30 @@ The rules below state what each part shows and where the edit stops:
   a shorter timeout, as one tick, bounds the admission of a good file alone,
   and the document two above the baseline can come later than that. Then release `{directory_lock}`, change nothing, and escalate to the contact
   that the runbook's Escalation row names, with the baseline, the counts and the last
-  document. The document reads the same for a file that the loop could not
-  read, and the journal's line for that tick names the cause. A line is the
-  line of this file and of that document only where three things are shown.
-  The unit: take `ActiveState` and `InvocationID` in one reply of
-  `systemctl show -p ActiveState -p InvocationID kestrike-reconciler`, ahead
-  of the journal's read and again ahead of the restore. Both replies read
+  document. Behind that release, where the journal can be read by the baseline
+  `InvocationID`, read it for a line of the directory file with one of the three
+  messages that the report below names, and follow the rule of that report for a
+  line that is read; an exit that reads no such line owes no report by it and
+  shows nothing of the file's permissions. The document reads the same for a
+  file that the loop could not read, and the journal's line for that tick names
+  the cause. A line is the line of this file and of that document only where
+  three things are shown. The unit: take `ActiveState` and `InvocationID` in one
+  reply of `systemctl show -p ActiveState -p InvocationID kestrike-reconciler`,
+  ahead of the journal's read and again ahead of the restore. Both replies read
   `active` and one `InvocationID`; a reply that lacks either value is a reading
   that failed, and a unit in another state, or under another ID, is classified
-  by [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+  by
+  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
   ahead of any repair. The second reply shows the unit active at that read and
   no later. The journal is read by the recorded ID,
-  `journalctl _SYSTEMD_INVOCATION_ID=<the recorded ID>`.
-  The path: the line prints the path that the loop read, as
-  `directory file <path>: ...`, and that path is `{directory_file}`.
-  The tick: where the document's `tick` reads N, a failed read or a failed
-  check of that tick prints its line ahead of the journal's status line
-  `tick=N` and behind its status line of the tick before, or behind the
-  journal's start for the run's first tick, and a refusal by succession
-  prints its line behind the status line `tick=N` and ahead of the next
-  tick's. A line at another place is another tick's. Where the line reads
+  `journalctl _SYSTEMD_INVOCATION_ID=<the recorded ID>`. The path: the line
+  prints the path that the loop read, as `directory file <path>: ...`, and that
+  path is `{directory_file}`. The tick: where the document's `tick` reads N, a
+  failed read or a failed check of that tick prints its line ahead of the
+  journal's status line `tick=N` and behind its status line of the tick before,
+  or behind the journal's start for the run's first tick, and a refusal by
+  succession prints its line behind the status line `tick=N` and ahead of the
+  next tick's. A line at another place is another tick's. Where the line reads
   `a key file must belong to this process's user and grant no group or other permission`,
   or the file is found readable by its group or others, first follow the case of
   a readable key file in
