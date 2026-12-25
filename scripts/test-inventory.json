@@ -990,6 +990,12 @@
             "failover::report::alarm_tests::emitters::the_status_builder_gives_the_status_rows",
             "failover::report::alarm_tests::emitters::the_status_builder_gives_the_wave_halted_row",
             "failover::report::alarm_tests::emitters::the_store_client_alarm_gives_the_watermark_rows",
+            "failover::report::alarm_tests::first_reading::a_count_the_contract_resets_at_the_writer_boot_counts_no_first_reading_from_zero",
+            "failover::report::alarm_tests::first_reading::a_first_reading_above_zero_behind_a_report_with_no_entry_of_its_tenure_fires_read_defect_once",
+            "failover::report::alarm_tests::first_reading::a_first_reading_of_zero_or_of_no_activated_tenure_adds_nothing",
+            "failover::report::alarm_tests::first_reading::a_first_reading_stays_the_baseline_where_the_monitor_does_not_hold_the_preceding_report",
+            "failover::report::alarm_tests::first_reading::a_reading_held_from_an_earlier_boot_comes_first_behind_a_reboot_inside_the_tenure",
+            "failover::report::alarm_tests::first_reading::an_entry_of_the_tenure_in_the_preceding_report_keeps_the_baseline_whatever_it_reads",
             "failover::report::alarm_tests::flat::a_boot_counter_s_run_holds_one_writer_boot",
             "failover::report::alarm_tests::flat::a_change_of_tenure_starts_a_new_series",
             "failover::report::alarm_tests::flat::a_flat_count_fires_at_its_window_and_not_one_report_before",
@@ -3889,13 +3895,16 @@
             "net::coverage_tests::production_refuses_a_chunk_longer_than_the_span",
             "net::coverage_tests::production_refuses_every_get_reserve_break",
             "net::coverage_tests::production_serves_a_get_over_every_row_under_its_fault_profile",
+            "net::coverage_tests::production_starts_at_the_slots_past_the_put_cap_and_refuses_one_buffer_short",
             "net::coverage_tests::removing_a_sole_covering_row_fails_coverage_and_names_its_pairs",
             "net::coverage_tests::the_model_declares_the_factor_table_and_its_one_constraint",
             "net::coverage_tests::the_rows_cover_every_satisfiable_pair_over_the_whole_product",
             "net::driver::table_sequences_tests::every_sequence_of_six_calls_keeps_the_table_bounded_and_each_ticket_to_its_own_request",
             "net::driver::table_sequences_tests::negative_control_a_table_that_forgets_generations_lets_a_ticket_reach_another_request",
             "net::driver_tests::a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_as_a_full_index",
+            "net::driver_tests::a_put_still_waiting_at_its_deadline_never_starts_and_ends_not_started",
             "net::driver_tests::a_settled_put_keeps_its_outcome",
+            "net::driver_tests::an_admitted_put_due_ahead_of_its_first_frame_ends_expired_with_or_without_a_cancel",
             "net::driver_tests::an_invalidate_is_acknowledged_only_by_the_invalidated_that_names_its_request",
             "net::driver_tests::an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline",
             "net::driver_tests::an_unsettled_sent_put_ends_as_possibly_published_and_begins_once",
@@ -4042,6 +4051,9 @@
             "net::geometry_tests::ib_buffer_index_boundaries_match_the_wide_model_to_the_top_of_u64",
             "net::get_bound_tests::a_cancelled_get_counts_toward_the_bound_until_its_record_is_released",
             "net::get_bound_tests::a_get_past_the_read_backed_count_ends_request_pressure_while_put_slots_stand_free",
+            "net::get_bound_tests::a_get_refused_at_the_read_backed_count_moves_request_pressure_and_its_reads_cause_alone",
+            "net::get_bound_tests::a_get_under_the_last_generation_ends_counter_exhausted_at_the_bound_as_below_it",
+            "net::get_bound_tests::a_get_whose_read_is_drained_counts_toward_the_bound_while_it_waits_for_its_acknowledgement",
             "net::get_bound_tests::a_table_whose_every_slot_a_read_backs_refuses_at_the_bound_as_it_does_without_it",
             "net::get_bound_tests::negative_control_a_lifted_get_bound_admits_a_fifth_get_that_ends_read_ops_pressure",
             "net::get_bound_tests::the_bound_counts_the_response_buffers_where_they_back_fewer_gets_than_the_read_operations",
@@ -5475,6 +5487,7 @@
             "storage::conservation::tests::sequences_whole_and_partly_held_pass",
             "storage::conservation::tests::the_free_run_reader_matches_the_allocators_free_set_on_a_fragmented_volume",
             "storage::conservation::tests::the_free_slot_copy_covers_level_0_of_a_64_and_a_65_slot_set",
+            "storage::conservation::tests::the_free_slot_copy_covers_the_third_level_0_word_of_a_129_slot_set",
             "storage::conservation::tests::the_free_slot_set_and_the_raw_free_term_of_a_live_storage_fail_by_their_own_fault",
             "storage::coverage_hull_tests::a_hull_only_the_page_makes_blocks_fills_before_its_write_is_issued",
             "storage::device::acceptance_tests::a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_bytes",
@@ -6855,6 +6868,8 @@
             "storage::volume::read_ahead_tests::a_header_failure_with_three_commands_ahead_drains_after_their_terminals",
             "storage::volume::read_ahead_tests::commands_ahead_finishing_newest_first_deliver_in_payload_order",
             "storage::volume::read_ahead_tests::negative_control_a_reader_that_takes_the_newer_command_ahead_first_delivers_out_of_order",
+            "storage::volume::read_drained_tests::a_cancelled_read_is_not_drained_while_the_device_holds_its_command",
+            "storage::volume::read_drained_tests::a_read_whose_last_terminal_applied_is_drained",
             "storage::volume::read_share_tests::a_deferred_kept_grant_submits_in_its_call_when_the_share_has_room_for_both",
             "storage::volume::read_share_tests::a_grant_after_the_share_frees_waits_behind_a_waiting_read",
             "storage::volume::read_share_tests::a_hand_off_retry_that_found_the_share_with_room_defers_no_newcomer",
@@ -7552,10 +7567,23 @@
         "tools"
       ],
       "required": {
+        "kestrike_tools": {
+          "modules": [
+            "kani"
+          ],
+          "tests": [
+            "kani::judge::tests::the_committed_list_names_each_local_package_that_a_path_dependency_reaches",
+            "kani::judge::tests::a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_of_the_judge",
+            "kani::surface::tests::a_kani_path_in_a_package_that_a_path_dependency_reaches_refuses",
+            "kani::surface::tests::a_path_dependency_on_a_package_outside_the_judge_s_list_refuses_by_the_package",
+            "kani::surface::tests::a_listed_package_with_tracked_files_that_no_path_dependency_reaches_refuses"
+          ]
+        },
         "tools": {
           "modules": [
             "probe_fence",
-            "runbook_commands"
+            "runbook_commands",
+            "verify_receipts_replay"
           ],
           "tests": [
             "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
@@ -7568,7 +7596,13 @@
             "probe_fence::a_fence_id_that_stands_twice_ends_the_tool_ahead_of_both_commands",
             "probe_fence::a_receipt_for_another_command_than_its_row_s_reads_stale",
             "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
-            "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step"
+            "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
+            "verify_receipts_replay::declaration::the_admission_refuses_a_declaration_that_repeats_a_member_as_unreadable",
+            "verify_receipts_replay::declaration::a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no_run",
+            "verify_receipts_replay::declaration::a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob_spelling",
+            "verify_receipts_replay::admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_while_the_upload_lists_no_shards_directory",
+            "verify_receipts_replay::declaration::an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_crash",
+            "verify_receipts_replay::declaration::the_admission_passes_the_declaration_it_read_where_a_refused_one_replaces_it_behind_its_lookup"
           ]
         }
       }
