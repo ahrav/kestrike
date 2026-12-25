@@ -1311,7 +1311,9 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
 /// Two clients that each keep four GETs in flight are refused none. A session holds four request slots, and
 /// with a peer's share of the owner's table at four the owner admits each GET a client's session lets it send;
 /// under a share of two it refuses two of a client's four for request pressure in every round trip. One client
-/// publishes four objects, and both then send GETs of them for 400 rounds, a new one for each that ends.
+/// publishes four objects, and both then send GETs of them for 400 rounds, a new one for each that ends. Each
+/// client holds four in flight and ends more than a hundred, and every GET sent is read to its end: each ends
+/// complete.
 #[test]
 fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
     let config = six_keys();
@@ -1320,7 +1322,9 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
     let object = vec![0x5A_u8; 1024];
     let (mut upload, mut published, mut rounds) = (None, 0_u8, 0_u32);
     let mut flights: [Vec<RequestId>; 2] = [Vec::new(), Vec::new()];
-    let (mut sent, mut ends) = (0_u8, Vec::new());
+    // Each client's ends, and the most GETs it held in flight at the end of a round.
+    let mut ends: [Vec<Fetched>; 2] = [Vec::new(), Vec::new()];
+    let (mut sent, mut peaks) = (0_u8, [0_usize; 2]);
     let script = &mut |round: &mut Round<'_, '_>| {
         if published < 4 {
             let key = object_key(published + 1);
@@ -1330,18 +1334,17 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
             return;
         }
         rounds += 1;
-        if rounds > 400 {
-            round.stop.store(true, Ordering::Relaxed);
-            return;
-        }
-        for (client, flights) in round.clients.iter_mut().zip(&mut flights) {
+        // GETs are sent for 400 rounds, and the tenure stops once each GET sent has ended.
+        let sending = rounds <= 400;
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            let flights = &mut flights[peer];
             flights.retain(|&id| {
                 while client.take(id).is_some() {}
                 let outcome = client.outcome(id);
-                ends.extend(outcome);
+                ends[peer].extend(outcome);
                 outcome.is_none() || !client.retire(id)
             });
-            while flights.len() < 4 {
+            while sending && flights.len() < 4 {
                 let key = object_key(sent % 4 + 1);
                 let Ok(id) = client.get(key, 1 << 16, 1 << 20, round.now, 2_000_000) else {
                     break;
@@ -1349,11 +1352,18 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
                 sent = sent.wrapping_add(1);
                 flights.push(id);
             }
+            peaks[peer] = peaks[peer].max(flights.len());
+        }
+        if !sending && flights.iter().all(Vec::is_empty) {
+            round.stop.store(true, Ordering::Relaxed);
         }
     };
     let fresh = (Role::Fresh, &volume);
     let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
     assert_eq!(exit, Exit::Stopped);
-    assert!(ends.len() > 200, "{}", ends.len());
-    assert_eq!(ends, vec![Fetched::Complete; ends.len()]);
+    assert_eq!(peaks, [4, 4]);
+    for ends in &ends {
+        assert!(ends.len() > 100, "{}", ends.len());
+        assert_eq!(*ends, vec![Fetched::Complete; ends.len()]);
+    }
 }
