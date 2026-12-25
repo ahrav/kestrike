@@ -1469,16 +1469,18 @@ fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
 /// names. It reads no variable of the diff step's `env`: a step's `env` reaches that step alone.
 /// `printenv` prints the value of each variable it finds, in the order of its arguments, and exits 1
 /// where it misses one. Neither name is `main`, the diff step's `BASE_REF`, so each printed value
-/// tells its variable.
+/// tells its variable. The base branch's name holds a `$`, as a branch's name may, and the child
+/// reads it whole: the environment hands a name over as data, where a line of the body's text
+/// that set it would have the shell expand it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_child_process_of_the_first_steps_body_reads_both_names_and_no_variable_of_the_diff_step() {
     let body = "printenv BASE_BRANCH DEFAULT_BRANCH GH_TOKEN BASE_REF HEAD_SHA";
     let read = End {
-        stdout: "release\ntrunk\n".to_owned(),
+        stdout: "re$lease\ntrunk\n".to_owned(),
         ..compared(1, "")
     };
-    assert_eq!(left(children::first_step(body, "release", "trunk")), read);
+    assert_eq!(left(children::first_step(body, "re$lease", "trunk")), read);
 }
 
 /// A step's `env` reaches that step alone, and the harness clears the environment ahead of the
