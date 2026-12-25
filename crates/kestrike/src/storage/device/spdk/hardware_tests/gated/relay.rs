@@ -6,8 +6,8 @@ use std::rc::Rc;
 use super::super::cell::cap::Capped;
 use crate::storage::{
     AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange, Fenced,
-    LossWord, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits, SingleReach,
-    SubmitRefusal,
+    LossLatch, LossWord, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits,
+    SingleReach, SubmitRefusal,
 };
 
 /// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, and at each `geometry` and `drained` call.
@@ -226,7 +226,12 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
     }
 
     fn loss_word(&self) -> Option<LossWord> {
-        self.disk.loss_word()
+        if !self.lost.get() {
+            return self.disk.loss_word();
+        }
+        let mut latch = LossLatch::default();
+        latch.latch();
+        Some(latch.word())
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
