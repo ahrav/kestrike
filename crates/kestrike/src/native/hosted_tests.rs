@@ -5181,6 +5181,37 @@ fn a_start_refuses_a_cut_staged_record_by_name_and_leaves_the_records_as_they_st
     assert_eq!(left, stood, "the records and the staged file stand");
 }
 
+/// A start that keeps two staging entries names both in its one refusal: a part for each entry, each with
+/// its own cause and act, `; ` between them, in the order of the directory's listing, which the file system
+/// gives. A refusal that named the first kept entry alone, or that wrote the act once behind the last part,
+/// fails here.
+#[test]
+fn a_start_names_each_kept_staging_entry_in_its_one_refusal() {
+    let client = Client::new("serve", false);
+    mappings(false)
+        .write(&client.bound.join("mappings"))
+        .unwrap();
+    let cut = b"format=1\nword=ser";
+    staged_record(&client.state.join("ready.tmp"), cut);
+    staged_record(&client.state.join("end.tmp"), cut);
+    let refused = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
+    let part = |name: &str| {
+        format!(
+            "kept the staging entry {name:?} in {}: bytes its record's proof refuses; see RB-bind-volume \
+             step 3",
+            client.state.display()
+        )
+    };
+    let (ready, end) = (part("ready.tmp"), part("end.tmp"));
+    let either = [
+        format!("the state directory: {ready}; {end}"),
+        format!("the state directory: {end}; {ready}"),
+    ];
+    let line = refused.unwrap_err();
+    assert!(either.contains(&line), "{line}");
+    assert!(client.state.join("ready.tmp").exists() && client.state.join("end.tmp").exists());
+}
+
 #[test]
 fn a_start_refuses_a_staged_record_cut_at_a_pair_boundary_by_name() {
     for (name, whole) in published_records() {
