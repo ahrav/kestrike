@@ -21,7 +21,12 @@ impl<C: Clocks> Lane<'_, C> {
     /// group completes the close; otherwise containment follows the stop proof. The grace starts
     /// with a 1 ms pause and doubles each pause up to the smaller of [`POLL`] and the remaining
     /// grace. `grace` records the
-    /// outcome or reason for skipping SIGTERM. `close_requested` dates the request. The caller owns
+    /// outcome or reason for skipping SIGTERM. `close_requested` dates the request. A case that
+    /// still stands behind its grace leaves `device_stop` in `entry`: the sentence that names the
+    /// stop of its device functions as unproven, with the port and the PCI functions that the
+    /// entry's `mappings` holds. The custody text of its group, held or left killed, carries
+    /// that sentence behind its own words and ahead of the clause that a failed marker write
+    /// adds. The caller owns
     /// the stop reason, supplies the original checked declaration and its unmodified entry, and calls
     /// [`Lane::end`] on success or error. The claim remains spent if a later clock read or send fails.
     ///
@@ -47,6 +52,7 @@ impl<C: Clocks> Lane<'_, C> {
         }
         supervised.claim_close(case, entry)?;
         let mut exit = None;
+        let mut unproven = None;
         let grace = if !case.closes_on_sigterm {
             "not requested: the case does not close on SIGTERM"
         } else if entry.get("ready").is_none() {
@@ -69,10 +75,14 @@ impl<C: Clocks> Lane<'_, C> {
             if exit.is_some() {
                 "exited within grace"
             } else {
+                unproven = Some(device_stop(entry));
                 "alive after grace"
             }
         };
         entry.insert("grace", Value::String(Text::from(grace)));
+        if let Some(unproven) = unproven {
+            entry.insert("device_stop", Value::String(unproven));
+        }
         if exit == Some(0) && !self.survivors(child, entry)? {
             return Ok(());
         }
@@ -243,6 +253,40 @@ impl<C: Clocks> Lane<'_, C> {
         };
         (report(Value::Object(request), ack, answer), ack)
     }
+}
+
+/// The sentence of a ready case that outlived its grace behind SIGTERM. Its process may hold
+/// itself because a device function's stop is not shown, and the lane cannot tell which, so the
+/// sentence names the stop of the case's device functions as unproven. It names the port by the
+/// `address` of the entry's `mappings`, `unnamed` where that is no text, and the PCI functions by
+/// their `functions`, as `repr` prints a flat array of texts, the form the lane's start writes. Any
+/// other `functions` reads `unreadable`: the sentence is built ahead of the group's stop, so it
+/// reads the kind of each item of the outer array and descends into no value. An entry whose
+/// `mappings` is no object names no port.
+fn device_stop(entry: &Object) -> Text {
+    let named = match entry.get("mappings") {
+        Some(Value::Object(mappings)) => {
+            let port = match mappings.get("address") {
+                Some(Value::String(address)) => address.clone(),
+                _ => Text::from("unnamed"),
+            };
+            let functions = match mappings.get("functions") {
+                Some(list @ Value::Array(items))
+                    if items.iter().all(|item| matches!(item, Value::String(_))) =>
+                {
+                    repr(list)
+                }
+                _ => "unreadable".to_owned(),
+            };
+            text!("port ", port, ", PCI functions ", functions)
+        }
+        _ => Text::from("no mappings file names its port"),
+    };
+    text!(
+        "the stop of the case's device functions is unproven: the ready case outlived its grace \
+         behind SIGTERM; ",
+        named
+    )
 }
 
 fn report(request: Value, ack: bool, answer: Text) -> Object {
