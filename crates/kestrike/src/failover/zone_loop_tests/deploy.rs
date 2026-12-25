@@ -6500,3 +6500,100 @@ fn a_reopen_over_a_latched_halt_reads_as_a_rebuild_wait_and_hands_on_the_rows_it
     zone.rebuild(Vec::new());
     assert_eq!(read(&zone), (Some(true), before));
 }
+
+#[test]
+fn the_gate_holds_each_action_of_a_phase_whose_outcome_an_unread_survey_displaced() {
+    let closed = Zone::new();
+    assert!(closed.fixture.zone.unreleased().is_none());
+    for wave in [false, true] {
+        let mut zone = Zone::new();
+        for number in 1..=zone.fixture.hosts {
+            zone.fixture.digests.insert(number, OLD);
+        }
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.step();
+        let command = match wave {
+            true => zone.start(),
+            false => zone.handoff(7),
+        };
+        zone.fixture.zone.command(command).unwrap();
+        zone.step();
+        let phase = zone.fixture.zone.deployed().unwrap().clone();
+        assert_eq!(phase.decisions.len(), 1, "wave {wave}");
+        assert_eq!(phase.admitted.len(), 1, "wave {wave}: {phase:?}");
+        for tick in 0..5 {
+            zone.unread();
+            let displaced = zone.fixture.zone.deployed().unwrap();
+            let read = (displaced.decisions.len(), displaced.admitted.len());
+            assert_eq!(read, (0, 0), "wave {wave}, tick {tick}");
+            let held: Vec<_> = (zone.fixture.zone.unreleased().unwrap()).copied().collect();
+            assert_eq!(held, phase.admitted, "wave {wave}, tick {tick}");
+        }
+        if wave {
+            zone.restart_owner();
+            for _ in 0..3 {
+                zone.step();
+            }
+            assert_eq!(zone.fixture.zone.unreleased().unwrap().count(), 0);
+        }
+    }
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    let id = ExitOperation::new([7; 16]).unwrap();
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.fixture.zone.command(Command::Abandon { id }).unwrap();
+    zone.step();
+    let phase = zone.fixture.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(
+            phase.decisions[..],
+            [Decision::Admitted(_), Decision::Accepted]
+        ),
+        "{phase:?}"
+    );
+    assert_eq!(phase.admitted, []);
+    zone.unread();
+    assert_eq!(zone.fixture.zone.unreleased().unwrap().count(), 0);
+}
+
+#[test]
+fn a_shard_that_needs_a_host_gets_it_on_a_tick_with_an_actuation_and_on_no_survey_without_one() {
+    use crate::failover::standbys::Need;
+    let stored = |cell: &Actuated| {
+        let now = cell.snapshot();
+        (now.shards, now.census)
+    };
+    let needs = |survey: &Survey| match state_of(survey.plan(), 1).0 {
+        ShardState::Enrolling { need, .. } => Some(need),
+        _ => None,
+    };
+    for need in [Need::Standby, Need::Fresh] {
+        let mut cell = Actuated::new(6, 1);
+        if need == Need::Fresh {
+            let owner = cell.shard(1).owner;
+            cell.lose(owner.get());
+        }
+        let mut planned = cell.survey();
+        for _ in 0..60 {
+            if needs(&planned) == Some(need) && reserved(&planned).is_some() {
+                break;
+            }
+            cell.now_us += 10 * S;
+            planned = cell.survey();
+        }
+        let read = state_of(planned.plan(), 1);
+        assert_eq!(needs(&planned), Some(need), "{read:?}");
+        let before = stored(&cell);
+        for tick in 0..30 {
+            cell.now_us += 10 * S;
+            planned = cell.survey();
+            assert_eq!(needs(&planned), Some(need), "{need:?}, tick {tick}");
+            assert!(reserved(&planned).is_some(), "{need:?}, tick {tick}");
+            assert_eq!(stored(&cell), before, "{need:?}, tick {tick}");
+        }
+        cell.actuate(&planned);
+        assert_ne!(stored(&cell), before, "{need:?}");
+    }
+}

@@ -403,6 +403,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.deploy.as_ref()?.last.as_ref()
     }
 
+    /// `unreleased` returns the unreleased actions of the open phase's gate, oldest first ([`Gate::unreleased`]).
+    /// `unreleased` returns `None` while the phase is closed.
+    /// A caller reads the set after a survey replaces a phase's outcome and before the next [`ZoneLoop::actuate`].
+    /// A later deploy phase can verify an action, and a verified action leaves the set.
+    /// The set holds each action that the replaced outcome admitted and that the gate holds unverified.
+    pub fn unreleased(&self) -> Option<impl Iterator<Item = &Action> + '_> {
+        let deploy = self.deploy.as_ref()?;
+        Some(deploy.gate.unreleased())
+    }
+
     /// The open deploy phase's gate. The fleet model reads the gate's unreleased actions through it to judge a
     /// release against what the hosts did; the phase's status publishes the gate's state and reason alone.
     #[cfg(test)]
