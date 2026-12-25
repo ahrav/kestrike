@@ -1,0 +1,307 @@
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::num::NonZeroUsize;
+use std::rc::Rc;
+
+use super::cell::ops::{Class, Op, Ops, Outcome, Request};
+use super::cell::owner::{Cut, ENGINE_BUDGET};
+use super::cell::owner_tests::shape;
+use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, counted};
+use super::ops::{Counted, Ended, Word, taken};
+use super::rig::substitute;
+use super::rig_tests::member;
+
+#[derive(Clone, Copy)]
+enum Answer {
+    Now(Outcome),
+    Later(u32, Outcome),
+}
+
+struct Scripted {
+    answers: HashMap<u64, VecDeque<Answer>>,
+    flights: Vec<(u64, u32, Outcome)>,
+    log: Rc<RefCell<Vec<String>>>,
+}
+
+impl Scripted {
+    fn over(answers: &[(u64, &[Answer])], log: &Rc<RefCell<Vec<String>>>) -> Self {
+        Self {
+            answers: (answers.iter())
+                .map(|&(key, answers)| (key, answers.iter().copied().collect()))
+                .collect(),
+            flights: Vec::new(),
+            log: Rc::clone(log),
+        }
+    }
+}
+
+impl Ops for Scripted {
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.log.borrow_mut().push(format!("start {}", request.key));
+        let scripted = (self.answers.get_mut(&request.key)).and_then(VecDeque::pop_front);
+        match scripted.unwrap_or(Answer::Later(1, Outcome::Acked)) {
+            Answer::Now(outcome) => Some(outcome),
+            Answer::Later(settles, outcome) => {
+                self.flights.push((id, settles, outcome));
+                None
+            }
+        }
+    }
+
+    fn poll(&mut self) {
+        self.log.borrow_mut().push("poll".to_owned());
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.log.borrow_mut().push("settle".to_owned());
+        for flight in &mut self.flights {
+            flight.1 -= 1;
+        }
+        let due = |&(id, left, outcome): &(u64, u32, Outcome)| (left == 0).then_some((id, outcome));
+        ended.extend(self.flights.iter().filter_map(due));
+        self.flights.retain(|&(_, left, _)| left > 0);
+    }
+}
+
+const CLASSES: [Class; 1] = [Class {
+    metadata: 8,
+    body: 64,
+}];
+
+fn fill(key: u64, version: u64) -> Row {
+    row(Op::Fill, key, version)
+}
+
+fn row(op: Op, key: u64, version: u64) -> Row {
+    Row {
+        offset_us: None,
+        request: Request {
+            op,
+            key,
+            version,
+            class: 0,
+        },
+    }
+}
+
+fn bounds(filling: bool) -> Bounds {
+    Bounds {
+        concurrency: NonZeroUsize::new(2).unwrap(),
+        cut_us: u64::MAX,
+        cut: "limit",
+        phase: "load",
+        filling,
+        ends: Ends::AtPoll,
+    }
+}
+
+struct Looped {
+    ran: Result<u64, Cut>,
+    samples: Vec<(Word, Sample)>,
+    calls: Vec<(u64, u64)>,
+    log: Vec<String>,
+    tally: super::ops::Tally,
+}
+
+fn looped(rows: &[Row], answers: &[(u64, &[Answer])], filling: bool) -> Looped {
+    let storage = substitute(&shape(), false, member(ENGINE_BUDGET).retired_units).unwrap();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let now = Cell::new(0u64);
+    let tick = || {
+        now.set(now.get() + 1);
+        Some(now.get())
+    };
+    let readings = RefCell::new(Vec::new());
+    let mut call_clock = || {
+        let at = tick();
+        readings.borrow_mut().extend(at);
+        if readings.borrow().len() % 2 == 1 {
+            log.borrow_mut().push("call".to_owned());
+        }
+        at
+    };
+    let mut turn_clock = tick;
+    let ended = Ended::default();
+    let scripted = Scripted::over(answers, &log);
+    let of = (storage, CLASSES.as_slice());
+    let mut ops = Counted::over(scripted, of, &mut call_clock, &ended, filling).unwrap();
+    let mut samples = Vec::new();
+    let mut take = |sample: Sample| {
+        let word = taken(&ended, sample.op, sample.key).ok_or_else(|| Cut::new("no word"))?;
+        samples.push((word, sample));
+        Ok(())
+    };
+    let tape = (rows, CLASSES.as_slice());
+    let ran = counted(
+        &mut ops,
+        &mut turn_clock,
+        tape,
+        Mode::Closed,
+        bounds(filling),
+        &mut take,
+    );
+    let tally = ops.tally.clone();
+    drop(ops);
+    let readings = readings.into_inner();
+    Looped {
+        ran: ran.map(|(end_us, _)| end_us),
+        samples,
+        calls: readings.chunks(2).map(|pair| (pair[0], pair[1])).collect(),
+        log: Rc::try_unwrap(log).unwrap().into_inner(),
+        tally,
+    }
+}
+
+fn holds(sample: &Sample, calls: &[(u64, u64)]) -> usize {
+    let inside = |&&(from, to): &&(u64, u64)| sample.start_us < from && to < sample.end_us;
+    calls.iter().filter(inside).count()
+}
+
+#[test]
+fn a_maintenance_call_stands_outside_the_span_of_each_operation_that_ends_in_the_turn_it_started_in()
+ {
+    let rows: Vec<Row> = (0..6).map(|key| fill(key, 1)).collect();
+    let answers: [(u64, &[Answer]); 2] = [
+        (1, &[Answer::Now(Outcome::Error)]),
+        (4, &[Answer::Later(3, Outcome::Acked)]),
+    ];
+    let ran = looped(&rows, &answers, false);
+    assert_eq!(ran.ran.as_ref().err(), None);
+    assert_eq!(ran.samples.len(), 6);
+    assert!(ran.calls.len() >= 3, "{:?}", ran.calls);
+    for &(from, to) in &ran.calls {
+        assert_eq!(
+            to,
+            from + 1,
+            "the loop reads the clock between no call's two readings"
+        );
+    }
+    for (_, sample) in &ran.samples {
+        let held = holds(sample, &ran.calls);
+        match sample.key {
+            4 => assert_eq!(held, 2, "a fill in flight over two turns' ends: {sample:?}"),
+            _ => assert_eq!(held, 0, "{sample:?} {:?}", ran.calls),
+        }
+    }
+    let calls: u64 = ran.tally.maintained.values().map(|&(calls, _)| calls).sum();
+    let spent: u64 = ran.tally.maintained.values().map(|&(_, us)| us).sum();
+    assert_eq!(calls, ran.calls.len() as u64);
+    assert_eq!(
+        spent,
+        ran.calls.iter().map(|&(from, to)| to - from).sum::<u64>()
+    );
+    let settles = ran.log.iter().filter(|event| *event == "settle").count();
+    assert_eq!(
+        ran.calls.len(),
+        settles - 1,
+        "one call behind each settle but the last"
+    );
+    let first = ran.log.iter().position(|event| event == "call").unwrap();
+    assert!(ran.log[..first].contains(&"settle".to_owned()));
+}
+
+#[test]
+fn a_refused_fill_of_the_load_starts_again_behind_the_next_call_and_an_error_cuts() {
+    let rows: Vec<Row> = (0..4).map(|key| fill(key, 1)).collect();
+    let once: [(u64, &[Answer]); 1] = [(1, &[Answer::Now(Outcome::Refused)])];
+    let ran = looped(&rows, &once, true);
+    assert_eq!(ran.ran.as_ref().err(), None);
+    let acked =
+        |(word, sample): &(Word, Sample)| (*word, sample.outcome) == (Word::Fill, Outcome::Acked);
+    assert!(
+        ran.samples.len() == 4 && ran.samples.iter().all(acked),
+        "{:?}",
+        ran.samples
+    );
+    assert_eq!(ran.tally.restarted, 1);
+    assert_eq!(
+        ran.tally.refused.values().sum::<u64>(),
+        1,
+        "{:?}",
+        ran.tally.refused
+    );
+    assert_eq!(ran.tally.issued, [0, 4, 0, 0]);
+    let starts: Vec<usize> = (ran.log.iter().enumerate())
+        .filter(|(_, event)| *event == "start 1")
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(starts.len(), 2, "{:?}", ran.log);
+    let between = &ran.log[starts[0]..starts[1]];
+    assert!(between.contains(&"settle".to_owned()), "{between:?}");
+    assert_eq!(
+        between.last().map(String::as_str),
+        Some("call"),
+        "{between:?}"
+    );
+
+    let passed = looped(&rows, &once, false);
+    assert_eq!(passed.ran.as_ref().err(), None);
+    assert_eq!(passed.tally.restarted, 0);
+    let refused = |(_, sample): &&(Word, Sample)| sample.outcome == Outcome::Refused;
+    assert_eq!(passed.samples.iter().filter(refused).count(), 1);
+
+    let failed: [(u64, &[Answer]); 1] = [(2, &[Answer::Later(1, Outcome::Error)])];
+    let cut = looped(&rows, &failed, true).ran.unwrap_err();
+    assert_eq!(cut.what, "load: fill of key 2 error");
+
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut bare = Scripted::over(&once, &log);
+    let mut now = 0u64;
+    let mut clock = || {
+        now += 1;
+        Some(now)
+    };
+    let tape = (rows.as_slice(), CLASSES.as_slice());
+    let cut = counted(
+        &mut bare,
+        &mut clock,
+        tape,
+        Mode::Closed,
+        bounds(true),
+        &mut |_| Ok(()),
+    );
+    assert_eq!(cut.unwrap_err().what, "load: fill of key 1 refused");
+}
+
+#[test]
+fn a_replace_is_a_fill_of_version_two_or_more_and_each_refusal_is_counted_by_its_cause() {
+    let rows = [
+        fill(0, 1),
+        row(Op::Invalidate, 0, 1),
+        fill(1, 7),
+        fill(2, 9),
+        fill(3, 1),
+        row(Op::Get, 5, 1),
+    ];
+    let answers: [(u64, &[Answer]); 5] = [
+        (
+            0,
+            &[
+                Answer::Later(2, Outcome::Error),
+                Answer::Later(1, Outcome::Acked),
+            ],
+        ),
+        (1, &[Answer::Later(1, Outcome::Refused)]),
+        (2, &[Answer::Later(1, Outcome::Acked)]),
+        (3, &[Answer::Later(1, Outcome::Error)]),
+        (5, &[Answer::Now(Outcome::Hit)]),
+    ];
+    let ran = looped(&rows, &answers, false);
+    assert_eq!(ran.ran.as_ref().err(), None);
+    let ended = |key: u64, word: Word| {
+        let found = (ran.samples.iter()).find(|(held, sample)| sample.key == key && *held == word);
+        found.map(|(_, sample)| sample.outcome)
+    };
+    assert_eq!(ended(0, Word::Fill), Some(Outcome::Refused));
+    assert_eq!(ended(0, Word::Invalidate), Some(Outcome::Acked));
+    assert_eq!(ended(1, Word::Replace), Some(Outcome::Refused));
+    assert_eq!(ended(2, Word::Replace), Some(Outcome::Acked));
+    assert_eq!(ended(3, Word::Fill), Some(Outcome::Error));
+    assert_eq!(ended(5, Word::Get), Some(Outcome::Hit));
+    let causes: Vec<(&str, u64)> = (ran.tally.refused.iter())
+        .map(|(cause, &times)| (cause.as_str(), times))
+        .collect();
+    assert_eq!(causes, [("publication", 1), ("revoked", 1)]);
+    assert_eq!(ran.tally.issued, [1, 2, 1, 2]);
+    assert_eq!((ran.tally.history, ran.tally.absent), (0, 1));
+}

@@ -1,0 +1,255 @@
+use super::cell::inputs::Workload;
+use super::cell::ops::Op;
+use super::input::{Composed, MEMBER, Member, split};
+use super::tape::Taped;
+use crate::storage::layout::ObjectGeometry;
+
+pub(super) const WORKLOAD: &str = include_str!("fixtures/workload.json");
+pub(super) const TAPE: &str = include_str!("fixtures/tape.jsonl");
+const PLAIN: &str = include_str!("../../fixtures/workload.json");
+
+const MEMBER_TEXT: &str = ",
+  \"composition\": {
+    \"retired_units\": 150,
+    \"invalidate_share\": 0.25,
+    \"replace_share\": 0.3,
+    \"attach_budget_bytes\": 268435456
+  }";
+
+fn with_member(member: &str) -> String {
+    assert!(WORKLOAD.contains(MEMBER_TEXT));
+    WORKLOAD.replace(MEMBER_TEXT, member)
+}
+
+fn refusal(text: &str) -> String {
+    match split(text.as_bytes()) {
+        Ok(_) => panic!("split takes {text}"),
+        Err(refused) => refused,
+    }
+}
+
+#[test]
+fn the_split_cuts_the_member_s_text_and_leaves_a_workload_file_the_cell_reads() {
+    let read = split(WORKLOAD.as_bytes()).unwrap();
+    assert_eq!(read.plain, WORKLOAD.replace(MEMBER_TEXT, ""));
+    assert_eq!(
+        read.member,
+        Member {
+            retired_units: 150,
+            invalidate_share: (25, 100),
+            replace_share: (3, 10),
+            attach_budget: 1 << 28,
+        }
+    );
+    assert!(Workload::parse(read.plain.as_bytes()).is_ok());
+    let whole = Workload::parse(WORKLOAD.as_bytes()).unwrap_err();
+    assert_eq!(whole, "composition: the key is unknown");
+    let (head, tail) = WORKLOAD.split_once(MEMBER_TEXT).unwrap();
+    let member = "\"composition\" :\t{\"retired_units\":150,\"invalidate_share\":0.25,\"replace_share\":0.3,\"attach_budget_bytes\":268435456}";
+    let spaced = format!("{head} , {member}\r\n{tail}");
+    let read = split(spaced.as_bytes()).unwrap();
+    assert_eq!(read.plain, format!("{head} \r\n{tail}"));
+}
+
+#[test]
+fn the_split_refuses_a_file_without_the_member_a_member_at_another_place_and_a_second_one() {
+    assert_eq!(refusal(PLAIN), "composition: the key is missing");
+    assert_eq!(refusal("[]"), "is not an object");
+    let member = MEMBER_TEXT.strip_prefix(',').unwrap();
+    let first = with_member("").replacen("\n  \"kind\"", &format!("{member},\n  \"kind\""), 1);
+    assert_eq!(
+        refusal(&first),
+        "composition: the member is not the file's last"
+    );
+    let twice = with_member(&format!("{MEMBER_TEXT}{MEMBER_TEXT}"));
+    assert!(refusal(&twice).contains("repeats"), "{}", refusal(&twice));
+    let escaped = WORKLOAD.replace("\"composition\"", "\"compositio\\u006e\"");
+    assert_eq!(
+        refusal(&escaped),
+        "composition: its text is not a plain last member"
+    );
+    assert!(refusal(&format!("{WORKLOAD}x")).starts_with("byte "));
+}
+
+#[test]
+fn the_split_holds_the_member_to_its_four_keys_and_their_ranges() {
+    let member = |retired: &str, invalidate: &str, replace: &str, budget: &str| {
+        with_member(&format!(
+            ",\n  \"{MEMBER}\": {{\"retired_units\": {retired}, \"invalidate_share\": {invalidate}, \"replace_share\": {replace}, \"attach_budget_bytes\": {budget}}}"
+        ))
+    };
+    assert!(split(member("1", "0", "0", "268435456").as_bytes()).is_ok());
+    assert!(split(member("4294967295", "0.5", "0.5", "4294967296").as_bytes()).is_ok());
+    let cases = [
+        (
+            member("0", "0", "0", "268435456"),
+            "composition.retired_units: is not an integer from 1 to 4294967295",
+        ),
+        (
+            member("4294967296", "0", "0", "268435456"),
+            "composition.retired_units: is not an integer from 1 to 4294967295",
+        ),
+        (
+            member("1", "1", "0", "268435456"),
+            "composition.invalidate_share: is not a decimal from 0 to below 1 in 0 to 9 digits",
+        ),
+        (
+            member("1", "0", "0.1234567891", "268435456"),
+            "composition.replace_share: is not a decimal from 0 to below 1 in 0 to 9 digits",
+        ),
+        (
+            member("1", "0.5", "0.51", "268435456"),
+            "composition.replace_share: sums with invalidate_share to more than 1",
+        ),
+        (
+            member("1", "0", "0", "134217728"),
+            "composition.attach_budget_bytes: is not a power of two from 268435456 to 4294967296",
+        ),
+        (
+            member("1", "0", "0", "268435457"),
+            "composition.attach_budget_bytes: is not a power of two from 268435456 to 4294967296",
+        ),
+        (
+            member("1", "0", "0", "8589934592"),
+            "composition.attach_budget_bytes: is not a power of two from 268435456 to 4294967296",
+        ),
+    ];
+    for (text, refused) in cases {
+        assert_eq!(refusal(&text), refused);
+    }
+    let fifth = with_member(&MEMBER_TEXT.replace(
+        "\"retired_units\": 150,",
+        "\"retired_units\": 150, \"more\": 1,",
+    ));
+    assert_eq!(refusal(&fifth), "composition.more: the key is unknown");
+    let three = with_member(&MEMBER_TEXT.replace("\"retired_units\": 150,", ""));
+    assert_eq!(
+        refusal(&three),
+        "composition.retired_units: the key is missing"
+    );
+}
+
+#[test]
+fn a_composed_file_names_its_own_digest_and_its_tape_s_new_keys_size_the_plan() {
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    assert_eq!(
+        composed.sha256,
+        "43f2316945b2f17f20273716113f2d5958a7134c95c52e551d77cc7ef42ff1a5"
+    );
+    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+    assert_eq!(tape.header().workload_sha256, composed.sha256);
+    let plan = composed.workload.plan("run", 1 << 30, u64::MAX);
+    let sized = composed.sized(&plan, &tape).unwrap();
+    assert_eq!((plan.shape.keys, sized.shape.keys), (8, 11));
+    let moved = |from: &str, to: &str| {
+        let text = TAPE.replacen(from, to, 1);
+        assert_ne!(text, TAPE, "{from}");
+        let tape = Taped::read(&text, None).unwrap();
+        composed.sized(&plan, &tape).unwrap_err()
+    };
+    let unfilled = "which is neither a filled key in its class nor a get of the next new key";
+    assert!(
+        moved(
+            "[166666,\"invalidate\",5,1,1]",
+            "[166666,\"invalidate\",8,0,1]"
+        )
+        .contains(unfilled)
+    );
+    assert!(moved("[0,\"replace\",0,0,2]", "[0,\"replace\",0,1,2]").contains(unfilled));
+    assert!(moved("[333333,\"get\",8,0,1]", "[333333,\"get\",9,0,1]").contains(unfilled));
+    assert!(moved("[null,\"get\",5,1,1]", "[null,\"get\",5,0,1]").contains("saturation row 0"));
+}
+
+#[test]
+fn the_population_is_held_to_the_weighted_mean_charge_of_its_classes() {
+    let composed = |population: u64| {
+        let text = WORKLOAD.replace(
+            "\"population_objects\": 8",
+            &format!("\"population_objects\": {population}"),
+        );
+        Composed::parse(text.as_bytes()).unwrap()
+    };
+    let fits = |population: u64| {
+        let composed = composed(population);
+        let plan = composed.workload.plan("run", 1 << 30, u64::MAX);
+        let (_, config, _) = plan.shape.plan(false).unwrap();
+        let offered = config.geometry().payload_units() - config.volume().reserve_units;
+        let units = |bytes: u64| {
+            ObjectGeometry::new(bytes, &config.record())
+                .unwrap()
+                .total_units()
+        };
+        let (small, large) = (units(4096 + 64), units(200_000 + 256));
+        let fits =
+            u128::from(population) * u128::from(small + 3 * large) <= u128::from(offered) * 4;
+        (fits, composed.held(&plan), population * small <= offered)
+    };
+    let (mean, held, least) = fits(6_000);
+    assert!(mean && least);
+    assert_eq!(held, Ok(()));
+    let (mean, held, least) = fits(8_000);
+    assert!(!mean && least, "the smallest class alone would fit");
+    let refused = held.unwrap_err();
+    assert!(
+        refused.starts_with(
+            "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 8000 objects charge "
+        ),
+        "{refused}"
+    );
+}
+
+#[test]
+fn the_tape_reads_both_words_in_the_open_section_alone_and_in_their_written_form() {
+    let tape = Taped::read(TAPE, None).unwrap();
+    let words: Vec<(Op, u64, u64)> = (tape.open().iter())
+        .map(|row| (row.request.op, row.request.key, row.request.version))
+        .collect();
+    assert_eq!(words[0], (Op::Fill, 0, 2));
+    assert_eq!(words[1], (Op::Invalidate, 5, 1));
+    assert_eq!(words[2], (Op::Get, 8, 1));
+    assert_eq!(words[17], (Op::Fill, 1, 19));
+    assert_eq!(words.iter().filter(|(op, ..)| *op == Op::Fill).count(), 5);
+    assert_eq!(
+        words
+            .iter()
+            .filter(|(op, ..)| *op == Op::Invalidate)
+            .count(),
+        3
+    );
+    assert!(tape.got(2) && !tape.got(0) && !tape.got(1));
+    assert_eq!(tape.open()[1].offset_us, Some(166_666));
+    let refused = |from: &str, to: &str| {
+        let text = TAPE.replacen(from, to, 1);
+        assert_ne!(text, TAPE, "{from}");
+        Taped::read(&text, None).unwrap_err()
+    };
+    for (from, to) in [
+        ("[null,\"fill\",1,1,1]", "[null,\"invalidate\",1,1,1]"),
+        ("[null,\"get\",5,1,1]", "[null,\"replace\",5,1,2]"),
+        ("[0,\"replace\",0,0,2]", "[0,\"replace\",0,0,1]"),
+        (
+            "[166666,\"invalidate\",5,1,1]",
+            "[166666,\"invalidate\",5,1,2]",
+        ),
+        (
+            "[166666,\"invalidate\",5,1,1]",
+            "[166666, \"invalidate\",5,1,1]",
+        ),
+        (
+            "[166666,\"invalidate\",5,1,1]",
+            "[166667,\"invalidate\",5,1,1]",
+        ),
+        ("[166666,\"invalidate\",5,1,1]", "[166666,\"remove\",5,1,1]"),
+    ] {
+        assert!(
+            refused(from, to).ends_with(": a row"),
+            "{to}: {}",
+            refused(from, to)
+        );
+    }
+    let counted = Taped::read(TAPE, Some([8, 17, 8])).unwrap_err();
+    assert!(
+        counted.contains("section open declares 18 rows"),
+        "{counted}"
+    );
+}

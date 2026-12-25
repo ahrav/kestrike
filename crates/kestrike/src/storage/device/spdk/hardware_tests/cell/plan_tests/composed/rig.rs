@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -6,6 +7,7 @@ use super::cell::device::{Spdk, io_shape};
 use super::cell::owner::{CellRig, Cut, Refused, Shape, variant};
 use super::cell::shape::Planner;
 use super::cell::sim::Sim;
+use super::input::Member;
 use super::plan::watermarked;
 use crate::native::ArenaRegistration;
 use crate::storage::portable::scripted::ScriptedClock;
@@ -14,12 +16,6 @@ use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, Disk, EngineBudget, PlacementConfig, ReadEvent, ServingAuthority, Storage, Volume,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Composition {
-    pub(super) retired_units: u64,
-    pub(super) attach_budget: usize,
-}
 
 pub(super) trait Budgeted<'a>: CellRig<'a> {
     fn attach_under<'s>(
@@ -80,12 +76,15 @@ impl<'a, 'l> Budgeted<'a> for Spdk<'a, 'l> {
 
 static SUBSTITUTES: Mutex<Vec<&'static Storage<TestPlatform>>> = Mutex::new(Vec::new());
 
-pub(super) fn substitutes() -> usize {
-    let kept = SUBSTITUTES.lock().unwrap_or_else(PoisonError::into_inner);
-    kept.len()
+thread_local! {
+    static MADE: Cell<u64> = const { Cell::new(0) };
 }
 
-fn substitute(
+pub(super) fn made() -> u64 {
+    MADE.get()
+}
+
+pub(super) fn substitute(
     shape: &Shape,
     warm: bool,
     retired_units: u64,
@@ -107,42 +106,31 @@ fn substitute(
     let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(storage));
     let mut kept = SUBSTITUTES.lock().unwrap_or_else(PoisonError::into_inner);
     kept.push(storage);
+    MADE.set(MADE.get() + 1);
     Ok(storage)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Call {
-    Authority,
-    Made { warm: bool },
-    Attach { warm: bool },
 }
 
 pub(super) struct Composed<'r, R> {
     rig: &'r mut R,
     shape: &'r Shape,
-    composition: Composition,
+    member: Member,
     warm: bool,
+    drawn: bool,
     made: Option<(bool, &'static Storage<TestPlatform>)>,
     attached: Option<&'static Storage<TestPlatform>>,
-    pub(super) calls: Vec<Call>,
 }
 
 impl<'r, R> Composed<'r, R> {
-    pub(super) fn over(rig: &'r mut R, shape: &'r Shape, composition: Composition) -> Self {
+    pub(super) fn over(rig: &'r mut R, shape: &'r Shape, member: Member) -> Self {
         Self {
             rig,
             shape,
-            composition,
+            member,
             warm: false,
+            drawn: false,
             made: None,
             attached: None,
-            calls: Vec::new(),
         }
-    }
-
-    pub(super) fn opening(&mut self, warm: bool) {
-        self.warm = warm;
-        self.made = None;
     }
 
     pub(super) fn attached(&self) -> Option<&'static Storage<TestPlatform>> {
@@ -150,9 +138,22 @@ impl<'r, R> Composed<'r, R> {
     }
 
     fn make(&mut self, warm: bool) -> Result<&'static Storage<TestPlatform>, Refused> {
-        let storage = substitute(self.shape, warm, self.composition.retired_units)?;
-        self.calls.push(Call::Made { warm });
-        Ok(storage)
+        substitute(self.shape, warm, self.member.retired_units)
+    }
+}
+
+pub(super) trait Opening {
+    fn opening(&mut self, _warm: bool) {}
+}
+
+impl Opening for Sim<'_> {}
+
+impl Opening for Spdk<'_, '_> {}
+
+impl<R> Opening for Composed<'_, R> {
+    fn opening(&mut self, warm: bool) {
+        (self.warm, self.drawn) = (warm, false);
+        self.made = None;
     }
 }
 
@@ -205,17 +206,16 @@ impl<'a, R: Budgeted<'a>> CellRig<'a> for Composed<'_, R> {
 
     fn planner(&self) -> Planner {
         Planner {
-            budget: self.composition.attach_budget,
+            budget: self.member.attach_budget,
             ..self.rig.planner()
         }
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
-        if self.made.is_none() {
+        if !std::mem::replace(&mut self.drawn, true) {
             let warm = self.warm;
             self.made = Some((warm, self.make(warm)?));
         }
-        self.calls.push(Call::Authority);
         self.rig.authority()
     }
 
@@ -237,9 +237,8 @@ impl<'a, R: Budgeted<'a>> CellRig<'a> for Composed<'_, R> {
             Some((made, storage)) if made == warm => storage,
             _ => self.make(warm)?,
         };
-        self.calls.push(Call::Attach { warm });
         self.attached = Some(storage);
-        let budget = self.composition.attach_budget;
+        let budget = self.member.attach_budget;
         let volume: RigVolume<'static, 'a, Self::Disk> =
             self.rig.attach_under(storage, authority, budget)?;
         Ok(volume)

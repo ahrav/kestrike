@@ -1,0 +1,477 @@
+use std::cell::Cell;
+
+use serde_json::Value;
+
+use super::cell::ops::SHARDS;
+use super::cell::owner::{Opened, Shape};
+use super::cell::owner_tests::Scratch;
+use super::cell::phases::{self, PHASES, Plan};
+use super::cell::phases_tests::{FIRST_US, WARM_TAPE, planned};
+use super::cell::sim::Sim;
+use super::cell::tape::Tape;
+use super::cell::tools::sha256_of;
+use super::input::Composed;
+use super::rig::made;
+use super::run::{Given, Ran, five_phases};
+use super::tape::Taped;
+use crate::storage::seeded::SplitMix64;
+use crate::storage::test_platform::TestPlatform;
+
+const STEP_US: u64 = 250;
+
+fn plain_run(plan: &Plan) -> (Ran, u64) {
+    let (scratch, tape) = (Scratch::new(), Taped::read(WARM_TAPE, None).unwrap());
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let now = Cell::new(FIRST_US);
+    let given = Given {
+        plan,
+        tape: &tape,
+        member: None,
+    };
+    let ran = five_phases(&mut rig, scratch.path(), &given, || {
+        now.set(now.get() + STEP_US);
+        Some(now.get())
+    });
+    (ran, now.get())
+}
+
+fn cell_run(plan: &Plan) -> (phases::Ran, u64) {
+    let (scratch, tape) = (Scratch::new(), Tape::parse(WARM_TAPE).unwrap());
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let now = Cell::new(FIRST_US);
+    let ran = phases::five_phases(&mut rig, scratch.path(), plan, &tape, || {
+        now.set(now.get() + STEP_US);
+        Some(now.get())
+    });
+    (ran, now.get())
+}
+
+#[test]
+fn a_run_with_no_member_equals_the_cell_s_five_phases_reading_for_reading() {
+    let whole = planned(200_000);
+    let cut = Plan {
+        limit_us: FIRST_US + 2_500_000,
+        ..whole.clone()
+    };
+    for (plan, ends) in [(whole, None), (cut, Some("limit"))] {
+        let from = made();
+        let (mine, mine_at) = plain_run(&plan);
+        let (cell, cell_at) = cell_run(&plan);
+        assert_eq!(cell.cut.as_ref().map(|cut| cut.what.as_str()), ends);
+        assert_eq!(mine.cell.cut, cell.cut);
+        assert_eq!(mine.cell.samples.text(), cell.samples.text());
+        assert_eq!(mine.cell.opens, cell.opens);
+        assert_eq!(mine.cell.peaks, cell.peaks);
+        assert_eq!(mine.cell.drained, cell.drained);
+        assert_eq!(mine.cell.written, cell.written);
+        assert_eq!(mine.cell.busy.len(), cell.busy.len());
+        assert_eq!(mine.cell.restart_wait_us, cell.restart_wait_us);
+        assert_eq!(mine_at, cell_at, "the runs read the clock as often");
+        assert_eq!((mine.composed, made()), (None, from));
+        if ends.is_none() {
+            let opened: Vec<Opened> = cell.opens.iter().map(|open| open.open).collect();
+            assert_eq!(opened, [Opened::Cold, Opened::Warm, Opened::Cold]);
+            assert!(cell.samples.whole() && cell.samples.text().lines().count() > 40);
+        }
+    }
+}
+
+const FULL_SEED: u64 = 7;
+const FULL_RATE: u64 = 100;
+const FULL_BYTES: u64 = 64 << 20;
+
+fn full_workload(population: u64, retired_units: u64, concurrency: u32) -> String {
+    format!(
+        concat!(
+            r#"{{"kind":"made-full","inputs":[],"sizes":{{"object_bytes":[8192,15743,241011,8076],"#,
+            r#""metadata_bytes":[48,48,48,0],"weights":[1,1,1,1],"large_object_bytes":241011,"#,
+            r#""volume_gib":1,"population_objects":{population},"keys":"uniform"}},"#,
+            r#""rates":{{"concurrency":{concurrency},"requests_per_second":{rate},"miss_share":0.05,"raw_flush":false}},"#,
+            r#""durations":{{"steady_s":4,"saturation_s":1,"restart_span_s":2,"refill_cap_s":3600}},"#,
+            r#""seeds":[{seed}],"composition":{{"retired_units":{retired_units},"invalidate_share":0.05,"#,
+            r#""replace_share":0.1,"attach_budget_bytes":268435456}}}}"#
+        ),
+        population = population,
+        concurrency = concurrency,
+        rate = FULL_RATE,
+        seed = FULL_SEED,
+        retired_units = retired_units,
+    )
+}
+
+fn full_tape(workload: &str, population: u64) -> String {
+    let mut draws = SplitMix64::new(FULL_SEED);
+    let class = |key: u64| SplitMix64::new(key ^ 0x5eed).next_u64() % 4;
+    let digest = sha256_of(workload.as_bytes());
+    let mut text = format!(
+        "{{\"form\":1,\"kind\":\"made-full\",\"seed\":{FULL_SEED},\"workload_sha256\":\"{digest}\"}}\n"
+    );
+    text.push_str(&format!("{{\"section\":\"load\",\"rows\":{population}}}\n"));
+    for key in 0..population {
+        text.push_str(&format!("[null,\"fill\",{key},{},1]\n", class(key)));
+    }
+    let rows = FULL_RATE * 4;
+    text.push_str(&format!(
+        "{{\"section\":\"open\",\"rows\":{rows},\"rate\":{FULL_RATE}}}\n"
+    ));
+    let mut misses = 0;
+    for i in 0..rows {
+        let offset = i * 1_000_000 / FULL_RATE;
+        let (point, key) = (draws.next_u64() % 100, draws.next_u64() % population);
+        let (word, key, version) = match point {
+            ..5 => {
+                misses += 1;
+                ("get", population + misses - 1, 1)
+            }
+            5..10 => ("invalidate", key, 1),
+            10..20 => ("replace", key, i + 2),
+            20.. => ("get", key, 1),
+        };
+        text.push_str(&format!(
+            "[{offset},\"{word}\",{key},{},{version}]\n",
+            class(key)
+        ));
+    }
+    text.push_str(&format!(
+        "{{\"section\":\"saturation\",\"rows\":{population}}}\n"
+    ));
+    for _ in 0..population {
+        let key = draws.next_u64() % population;
+        text.push_str(&format!("[null,\"get\",{key},{},1]\n", class(key)));
+    }
+    text
+}
+
+fn full_plan(population: u64, retired_units: u64, concurrency: u32) -> (Composed, Plan) {
+    let text = full_workload(population, retired_units, concurrency);
+    let composed = Composed::parse(text.as_bytes()).unwrap();
+    let plan = (composed.workload).plan("made-full-1", FULL_BYTES, 3_600_000_000);
+    (composed, plan)
+}
+
+fn full_run(population: u64, retired_units: u64, concurrency: u32) -> (Plan, Ran) {
+    let text = full_workload(population, retired_units, concurrency);
+    let (composed, plan) = full_plan(population, retired_units, concurrency);
+    let tape = Taped::read(&full_tape(&text, population), None).unwrap();
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let mut now = FIRST_US;
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        member: Some(composed.member),
+    };
+    let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+        now += STEP_US;
+        Some(now)
+    });
+    (plan, ran)
+}
+
+fn ruled(retired_units: u64, concurrency: u32) -> u64 {
+    let held = |population: u64| {
+        let (composed, plan) = full_plan(population, retired_units, concurrency);
+        composed.held(&plan).is_ok()
+    };
+    let (mut low, mut high) = (1, 4096);
+    assert!(held(low) && !held(high));
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        match held(middle) {
+            true => low = middle,
+            false => high = middle,
+        }
+    }
+    low
+}
+
+const OUTSIDE: [&str; 4] = ["load", "steady", "saturation", "refill"];
+const MUTATIONS: [&str; 3] = ["fill", "replace", "invalidate"];
+
+fn lines(ran: &Ran) -> Vec<Value> {
+    let text = ran.composed.as_deref().expect("a composed text");
+    assert!(text.ends_with('\n'));
+    let parsed = |line: &str| serde_json::from_str(line).unwrap_or_else(|_| panic!("{line}"));
+    text.lines().map(parsed).collect()
+}
+
+fn phased(ran: &Ran, phase: &str) -> Value {
+    let found = (lines(ran).into_iter()).find(|line| line["phase"] == phase);
+    found.unwrap_or_else(|| panic!("{phase} ran"))
+}
+
+fn count(value: &Value) -> u64 {
+    value.as_u64().unwrap_or_else(|| panic!("a count: {value}"))
+}
+
+fn refused(phased: &Value) -> Vec<(String, u64)> {
+    let causes = phased["refused"].as_object().expect("the causes");
+    (causes.iter())
+        .map(|(cause, times)| (cause.clone(), count(times)))
+        .collect()
+}
+
+fn largest_units(shape: &Shape) -> u64 {
+    let (_, config, _) = shape.plan(false).unwrap();
+    config.largest_geometry().total_units()
+}
+
+#[test]
+fn a_full_volume_at_the_rule_s_population_acks_each_fill_replace_and_invalidation_outside_the_warm_tenure()
+ {
+    assert_eq!(SHARDS, 1);
+    let slots = 8;
+    let retired_units = (u64::from(slots) + 1) * largest_units(&full_plan(1, 59, slots).1.shape);
+    assert_eq!(retired_units, 531);
+    let population = ruled(retired_units, slots);
+    let (_, config, _) = (full_plan(population, retired_units, slots).1.shape)
+        .plan(false)
+        .unwrap();
+    let offered = config.geometry().payload_units() - config.volume().reserve_units;
+    assert!(population * 17 <= offered && (population + 1) * 17 > offered);
+    let from = made();
+    let (plan, ran) = full_run(population, retired_units, slots);
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!(made(), from + 3, "one storage for each open");
+    assert!(plan.shape.keys > population);
+    for phase in OUTSIDE {
+        let phased = phased(&ran, phase);
+        let causes = refused(&phased);
+        let allowed =
+            |(cause, _): &(String, u64)| ["begin InProgress", "revoked"].contains(&cause.as_str());
+        assert!(causes.iter().all(allowed), "{phase} {phased}");
+        let caused: u64 = causes.iter().map(|(_, times)| times).sum();
+        let unacked: u64 = (MUTATIONS.iter())
+            .map(|word| count(&phased["ended"][word]["refused"]))
+            .sum();
+        assert_eq!(
+            unacked + count(&phased["restarted"]),
+            caused,
+            "{phase} {phased}"
+        );
+        for word in MUTATIONS {
+            assert_eq!(
+                count(&phased["ended"][word]["error"]),
+                0,
+                "{phase} {phased}"
+            );
+        }
+        assert_eq!(count(&phased["history"]), 0, "{phase} {phased}");
+        assert!(
+            count(&phased["ended"]["fill"]["acked"]) > 0,
+            "{phase} {phased}"
+        );
+        assert!(count(&phased["evicted"]) > 0, "{phase} {phased}");
+    }
+    let steady = phased(&ran, "steady");
+    for word in ["replace", "invalidate"] {
+        assert!(count(&steady["ended"][word]["acked"]) > 0, "{steady}");
+    }
+    for phase in ["load", "refill"] {
+        let acked = count(&phased(&ran, phase)["ended"]["fill"]["acked"]);
+        assert_eq!(acked, population, "{phase}");
+    }
+
+    let restart = phased(&ran, "restart");
+    let open = count(&restart["open"]) as usize;
+    assert_eq!(ran.cell.opens[open].open, Opened::Warm);
+    let in_progress: u64 = (refused(&restart).iter())
+        .map(|(cause, times)| {
+            assert_eq!(cause, "begin InProgress", "{restart}");
+            times
+        })
+        .sum();
+    let unacked: u64 = (MUTATIONS.iter())
+        .map(|word| count(&restart["ended"][word]["refused"]))
+        .sum();
+    let history = count(&restart["history"]);
+    assert!(history > 0 && history + in_progress == unacked, "{restart}");
+    let acked = MUTATIONS.map(|word| count(&restart["ended"][word]["acked"]));
+    let absent = count(&restart["absent"]);
+    assert_eq!(acked, [0, 0, absent], "{restart}");
+    assert!(absent > 0, "{restart}");
+    assert_eq!(count(&restart["evicted"]), 0);
+}
+
+#[test]
+fn a_load_that_overfills_the_volume_starts_each_refused_fill_again_and_acks_each_key() {
+    let population = 3000;
+    let (_, ran) = full_run(population, 59, 8);
+    assert_eq!(ran.cell.cut, None);
+    let (load, refill) = (phased(&ran, "load"), phased(&ran, "refill"));
+    for phased in [&load, &refill] {
+        let pressed = |(cause, _): &(String, u64)| cause == "reserve RetiredPressure";
+        assert!(refused(phased).iter().all(pressed), "{phased}");
+        assert!(count(&phased["evicted"]) > 0, "{phased}");
+        assert_eq!(count(&phased["issued"]["fill"]), population);
+        assert_eq!(count(&phased["ended"]["fill"]["error"]), 0);
+    }
+    let caused = |phased: &Value| refused(phased).iter().map(|(_, times)| times).sum::<u64>();
+    assert!(caused(&load) > 0, "{load}");
+    assert_eq!(count(&load["restarted"]), caused(&load));
+    let ended = ["acked", "refused"].map(|word| count(&load["ended"]["fill"][word]));
+    assert_eq!(ended, [population, 0], "{load}");
+    assert!(count(&load["evicted"]) > population / 2, "{load}");
+    assert!(caused(&refill) > 0, "{refill}");
+    let ended = ["acked", "refused"].map(|word| count(&refill["ended"]["fill"][word]));
+    assert_eq!(ended, [population - caused(&refill), caused(&refill)]);
+    assert_eq!(count(&refill["restarted"]), 0);
+    let samples = ran.cell.samples.text();
+    let fills = |phase: &str, outcome: &str| {
+        let opening = format!("{{\"phase\":\"{phase}\",\"begin_us\"");
+        let rows = samples
+            .lines()
+            .skip_while(|line| !line.starts_with(&opening));
+        let rows = rows.skip(1).take_while(|line| line.starts_with('['));
+        rows.filter(|line| line.ends_with(&format!("\"{outcome}\"]")))
+            .count() as u64
+    };
+    assert_eq!(
+        [fills("load", "acked"), fills("load", "refused")],
+        [population, 0]
+    );
+    assert_eq!(fills("refill", "refused"), caused(&refill));
+
+    let (_, single) = full_run(population, 118, 1);
+    assert_eq!(single.cell.cut, None);
+    for phase in OUTSIDE {
+        let phased = phased(&single, phase);
+        assert!(refused(&phased).is_empty(), "{phase} {phased}");
+    }
+    let acked = count(&phased(&single, "load")["ended"]["fill"]["acked"]);
+    assert_eq!(acked, population);
+}
+
+#[test]
+fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_each_mutation_s_row()
+{
+    let population = ruled(531, 8);
+    let (plan, ran) = full_run(population, 531, 8);
+    assert_eq!(ran.cell.cut, None);
+    let lines = lines(&ran);
+    let run = &lines[0];
+    let members: Vec<&str> = (run.as_object().unwrap().keys())
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        members,
+        [
+            "attach_budget_bytes",
+            "form",
+            "kind",
+            "low_units",
+            "reserve_units",
+            "retired_units",
+            "run",
+            "seed",
+            "workload_sha256"
+        ]
+    );
+    let figures = [
+        "form",
+        "retired_units",
+        "reserve_units",
+        "low_units",
+        "attach_budget_bytes",
+        "seed",
+    ];
+    assert_eq!(
+        figures.map(|key| count(&run[key])),
+        [1, 531, 1, 1 + 8 * 59 + 531, 1 << 28, FULL_SEED]
+    );
+    assert_eq!(
+        (run["run"].as_str(), run["kind"].as_str()),
+        (Some(plan.run.as_str()), Some("made-full"))
+    );
+    let header = ran.cell.samples.text().lines().next().unwrap();
+    let header: Value = serde_json::from_str(header).unwrap();
+    assert_eq!(run["workload_sha256"], header["workload_sha256"]);
+    let digest = sha256_of(full_workload(population, 531, 8).as_bytes());
+    assert_eq!(run["workload_sha256"], digest.as_str());
+
+    let mut rows = 0;
+    let mut phases = Vec::new();
+    for line in &lines[1..] {
+        if let Some(row) = line.as_array() {
+            let word = row[3].as_str().unwrap();
+            assert!(["replace", "invalidate"].contains(&word), "{line}");
+            assert!(["acked", "refused", "error"].contains(&row[6].as_str().unwrap()));
+            assert!(count(&row[1]) <= count(&row[2]), "{line}");
+            rows += 1;
+            continue;
+        }
+        assert_eq!(count(&line["rows"]), rows, "{line}");
+        let mutated: u64 = (["replace", "invalidate"].iter())
+            .flat_map(|word| line["ended"][word].as_object().unwrap().values())
+            .map(count)
+            .sum();
+        assert_eq!(mutated, rows, "{line}");
+        rows = 0;
+        phases.push(line.clone());
+    }
+    assert_eq!(rows, 0, "no row stands behind the last phase line");
+    let named: Vec<&str> = phases
+        .iter()
+        .map(|line| line["phase"].as_str().unwrap())
+        .collect();
+    assert_eq!(named, PHASES);
+    let opens: Vec<u64> = phases.iter().map(|line| count(&line["open"])).collect();
+    assert_eq!(opens, [0, 0, 0, 1, 2]);
+    assert_eq!(ran.cell.opens.len(), 3);
+    for line in &phases {
+        let phase = line["phase"].as_str().unwrap();
+        let members: Vec<&str> = (line.as_object().unwrap().keys())
+            .map(String::as_str)
+            .collect();
+        let named = [
+            "absent",
+            "elapsed_us",
+            "ended",
+            "evicted",
+            "history",
+            "issued",
+            "maintained",
+            "open",
+            "phase",
+            "refused",
+            "restarted",
+            "rows",
+        ];
+        assert_eq!(members, named, "{phase}");
+        for word in ["get", "fill", "invalidate", "replace"] {
+            let ended = line["ended"][word].as_object().unwrap();
+            let outcomes: Vec<&str> = ended.keys().map(String::as_str).collect();
+            assert_eq!(
+                outcomes,
+                ["acked", "error", "hit", "mismatched", "miss", "refused"]
+            );
+            let sum: u64 = ended.values().map(count).sum();
+            assert_eq!(sum, count(&line["issued"][word]), "{phase} {word}");
+        }
+        let busy = ran.cell.busy_in(phase).unwrap();
+        assert_eq!(count(&line["elapsed_us"]), busy.span_us, "{phase}");
+        let maintained = line["maintained"].as_object().unwrap();
+        assert_eq!(maintained.keys().collect::<Vec<_>>(), ["open"], "{phase}");
+        let (calls, us) = (
+            count(&maintained["open"]["calls"]),
+            count(&maintained["open"]["us"]),
+        );
+        assert_eq!(
+            us,
+            calls * STEP_US,
+            "each call stands between two readings {STEP_US} us apart"
+        );
+        assert!(calls > 0 && us < busy.span_us, "{phase}");
+    }
+    let restart = &phases[3];
+    let issued = count(&restart["issued"]["replace"]);
+    assert!(issued > 0 && count(&restart["ended"]["replace"]["refused"]) == issued);
+    let steady = &phases[1];
+    let replaced = ["acked", "refused"].map(|word| count(&steady["ended"]["replace"][word]));
+    assert!(replaced[0] > 0 && replaced[0] + replaced[1] == count(&steady["issued"]["replace"]));
+    let samples = ran.cell.samples.text();
+    assert!(!samples.contains("replace") && !samples.contains("invalidate"));
+}

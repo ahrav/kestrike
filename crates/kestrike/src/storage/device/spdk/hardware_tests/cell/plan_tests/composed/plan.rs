@@ -1,5 +1,4 @@
 use super::cell::owner::Shape;
-use crate::failover::records::Layout;
 use crate::index::ValidatedIndex;
 use crate::storage::{ConfigError, StorageConfig, ValidatedConfig, VolumeWatermarks};
 
@@ -7,7 +6,6 @@ const MIN_FREE_SLOTS: usize = 1;
 
 /// `low_units` holds the placeable ceiling and then the structural floor. `config` holds the floor.
 pub(super) struct Watermarked {
-    pub(super) layout: Layout,
     pub(super) config: ValidatedConfig,
     pub(super) index: ValidatedIndex,
     pub(super) low_units: [u64; 2],
@@ -36,7 +34,7 @@ pub(super) fn watermarked(
     warm: bool,
     retired_units: u64,
 ) -> Result<Watermarked, String> {
-    let (layout, planned, index) = shape.plan(warm)?;
+    let (_, planned, index) = shape.plan(warm)?;
     let refused = |error: ConfigError| format!("storage config: {error:?}");
     let marks = |low_units| VolumeWatermarks {
         low_units,
@@ -52,7 +50,6 @@ pub(super) fn watermarked(
         .map_err(refused)?;
     config.volume.maintenance = Some(marks(floor));
     Ok(Watermarked {
-        layout,
         config: config.validate().map_err(refused)?,
         index,
         low_units: [ceiling, floor],
