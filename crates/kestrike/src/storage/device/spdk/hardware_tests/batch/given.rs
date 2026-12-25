@@ -71,12 +71,12 @@ record cell-batch.<run>.<cycle> there, which counts against that bound; a record
 printed is read by no later run and may be removed. A state directory that is yet
 to be made keeps nothing: an input is then refused by its own last name alone.
 The name of the run's record and the fixed names at which a step of the run removes or replaces an entry by
-name (cell-record, cell-samples, cell-identity, cell-unstopped, cell-owner, cell-owner-scope, mappings and
-cell-release), each with its staging name, are also looked up through any link there: an input that one of
-them resolves to is refused, as in a directory that folds case the file stored under another spelling of the
-name. The names the state directory keeps by a prefix, cell-batch. and the soak store's, are compared as they
-are spelled: in a state directory that folds case, an input stored under another spelling of such a name is
-not refused, so name a state directory that folds no case.
+name (cell-record, cell-samples, cell-identity, cell-unstopped, cell-owner, cell-owner-scope, mappings,
+cell-release and cell-discard), each with its staging name, are also looked up through any link there: an
+input that one of them resolves to is refused, as in a directory that folds case the file stored under
+another spelling of the name. The names the state directory keeps by a prefix, cell-batch. and the soak
+store's, are compared as they are spelled: in a state directory that folds case, an input stored under
+another spelling of such a name is not refused, so name a state directory that folds no case.
 Behind its admission and ahead of its first removal the command walks both paths again, against the directory
 its admission lock holds, and compares devices and inodes: an input whose path is gone, or leads to another
 file than the one the first walk opened, is refused there. The second walk reads no byte again. The command
@@ -123,8 +123,8 @@ pub(super) struct Given {
     pub(super) workload_file: Identity,
 }
 
-/// The fixed names of the state directory at which a step of the run removes or replaces an entry by name, each by the cell's own constant: the cell's record and samples, which the cell's `begun` removes; the identity record of the admission; the stop mark, which a tenure's custody unlinks and installs; the owner file and its scope, which the zeroing, the opens and the clean stop remove and publish; the mappings record of the bind; and the handoff directory. The lock file is none of them: the run opens it and removes or replaces no entry there.
-const ACTED: [&str; 8] = [
+/// The fixed names of the state directory at which a step of the run removes or replaces an entry by name, each by the cell's own constant: the cell's record and samples, which the cell's `begun` removes; the identity record of the admission; the stop mark, which a tenure's custody unlinks and installs; the owner file and its scope, which the zeroing, the opens and the clean stop remove and publish; the mappings record of the bind; the handoff directory; and the discard's name, to which the cell's discard moves the mappings record and which it unlinks. The lock file is none of them: the run opens it and removes or replaces no entry there.
+const ACTED: [&str; 9] = [
     super::super::cell::record::RECORD,
     super::super::cell::record::SAMPLES,
     super::super::cell::record::IDENTITY,
@@ -133,6 +133,7 @@ const ACTED: [&str; 8] = [
     state::SCOPE,
     crate::bind::MAPPINGS_NAME,
     binding::HANDOFF,
+    binding::DISCARD,
 ];
 
 /// The names that a gate looks up in the state directory for the run of `base`: the name of the run's record and each name of [`ACTED`], and each one's staging name, which a publication at the name writes and renames.
