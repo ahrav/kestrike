@@ -5,9 +5,14 @@
 //!
 //! - REFUSE-BEFORE-ACCESS: the command line, the configuration, the key file and every value with a
 //!   constructor of its own (`Plan::of`) are judged, in that order, ahead of the owner lock and of the first
-//!   device or port, and a refusal of any of them ends the run with the status of a refusal. The key file is
-//!   loaded for the configuration's own clients and PUT grant (`PrincipalKeys::of`). The dataplane's values
-//!   come from the judged plan alone, by one call (`Plan::dataplane`).
+//!   device or port, and a refusal of any of them ends the run with the status of a refusal. The
+//!   configuration is loaded through the admission the lab's other two words pass (`lab_provision`), which
+//!   judges its places with it: the state directory by the walk that holds it private to its user, and the
+//!   configuration and the key file under no name that a record write, the lock's sweep or the mark of the
+//!   boot takes. So the lock is taken in an admitted directory alone, and its sweep removes no file the run
+//!   was given. The key file is loaded for the configuration's own clients and PUT grant
+//!   (`PrincipalKeys::of`). The dataplane's values come from the judged plan alone, by one call
+//!   (`Plan::dataplane`).
 //! - ONE-CPU: the owner's CPU is sampled once, beside the recovery CPUs that leave it out
 //!   (`plan::recovery_cpus`), and the start binds its thread to it behind the plan and ahead of every step
 //!   below. The dataplane's start pins the owner's thread to the CPU it reads the thread on, so it pins the
@@ -43,7 +48,7 @@ use kestrike::bind::{BootMarkRefusal, Host, OwnerLock};
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::Config;
 use kestrike::host::keys::PrincipalKeys;
-use kestrike::host::lab::LabStop;
+use kestrike::host::lab::{LabStop, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::native::{Ended, Returned, bring_up};
@@ -214,10 +219,10 @@ impl Start<'_> {
             let _ = writeln!(self.err, "kestrike-owner: {}", usage());
             return End::Refused.status();
         };
-        let config = match Config::load(&words.config) {
-            Ok(config) => config,
+        let config = match lab_provision(&words.config, self.host) {
+            Ok((_, config)) => config,
             Err(refused) => {
-                let line = format!("the configuration is refused: {refused:?}");
+                let line = format!("the configuration is refused: {refused}");
                 return self.ended(End::Refused, line);
             }
         };

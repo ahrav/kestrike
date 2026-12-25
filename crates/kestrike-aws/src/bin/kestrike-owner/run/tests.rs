@@ -319,14 +319,15 @@ const UNSTARTED: &str = "kestrike-owner: run: the dataplane did not start: Inven
 
 /// REFUSE-BEFORE-ACCESS: a configuration that does not load, a key file that does not load, a key file that
 /// holds a key for one of the configuration's two clients alone, a second configuration of the same host
-/// whose `put` line grants a principal that is no client of it, which the grant's rule refuses, and a
-/// configuration whose port the wire's constructor refuses each end the run with status 2 and one line, the
-/// refusal. A run that hands the key source no grant, or its clients as the grant, fails the case at the
-/// ungranted configuration. Each refused run stands with no owner lock held and no lock file in the state
-/// directory and leaves every entry of the two directories as it stood, so a run that takes the lock ahead of
-/// a refusal, the plan's among them, leaves the lock's file and fails the case. The last run, of the host's
-/// own configuration, stands under the lock the case then holds: behind accepted values it ends at that lock
-/// with status 1 and changes no entry.
+/// whose `put` line grants a principal that is no client of it, a configuration that stands under a record's
+/// staging name in its own state directory, and a configuration whose port the wire's constructor refuses
+/// each end the run with status 2 and one line, the refusal. The grant and the place are refused by the
+/// admission the lab's other two words pass (`lab_provision`), in its words. Each refused run stands with no
+/// owner lock held and no lock file in the state directory and leaves every entry of the two directories as
+/// it stood, so a run that takes the lock ahead of a refusal, the plan's among them, leaves the lock's file
+/// and fails the case; a run that takes it over the configuration at the staging name also has the lock's
+/// sweep remove that file. The last run, of the host's own configuration, stands under the lock the case
+/// then holds: behind accepted values it ends at that lock with status 1 and changes no entry.
 #[test]
 fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock() {
     let _locks = locking();
@@ -353,9 +354,19 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
     assert!(text.contains("\nput=11;12\n"), "{text}");
     let ungranted = files.join("ungranted.conf");
     private(&ungranted, &text.replace("\nput=11;12\n", "\nput=11;13\n"));
-    let unknown = "kestrike-owner: run: the key file is refused: Put(Unknown { principal: 13 })\n";
+    let unknown = "kestrike-owner: run: the configuration is refused: the clients' keys are refused: \
+                   Put(Unknown { principal: 13 })\n";
     let refused = kept(dirs, &line(&ungranted, "1", "none"));
     assert_eq!(refused, (2, unknown.to_owned()));
+    // A configuration under a record's staging name in its own state directory, which the lock's sweep
+    // removes where it reads as a whole record: the place is refused and the file stays, byte for byte.
+    let staged = state.join("mappings.tmp");
+    private(&staged, &text);
+    let refused = kept(dirs, &line(&staged, "1", "none"));
+    let unplaced = "kestrike-owner: run: the configuration is refused: the name of the configuration is a \
+                    staging name, which a record write removes\n";
+    assert_eq!(refused, (2, unplaced.to_owned()));
+    std::fs::remove_file(&staged).expect("the case's own file");
     // The owner's source ports run from its base port, and none lies past 65535.
     let unwired = changed(&config, "unwired.conf", "port=4000\n", "port=65535\n");
     let (status, lines) = kept(dirs, &line(&unwired, "1", "none"));

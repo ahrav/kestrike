@@ -6,11 +6,14 @@
 //!
 //! 1. The command line is read: `N` is the incarnation its starter assigns the run, and `LABEL` the label of
 //!    the volume's last end, or `none`. Another form ends the run with status 2 and the usage text.
-//! 2. The configuration at `FILE` is loaded, then the key file its `keys` line names, for that
-//!    configuration's own clients and PUT grant, and then every value of the start that has a constructor of
-//!    its own is built from the configuration (`Plan::of`: the wire's ports and client addresses, the
-//!    storage's sizing, the arena's pools). A refusal of any ends the run with status 2 and the refusal,
-//!    ahead of the owner lock and of the first device or port.
+//! 2. The configuration at `FILE` is loaded and its places are admitted, as for `init` and `reset`
+//!    (`lab_provision`): its state directory is private to its user, and neither the configuration nor the key
+//!    file stands under a name that a record write, the owner lock's sweep or the mark of the boot takes. Then
+//!    the key file its `keys` line names is loaded, for that configuration's own clients and PUT grant, and
+//!    then every value of the start that has a constructor of its own is built from the configuration
+//!    (`Plan::of`: the wire's ports and client addresses, the storage's sizing, the arena's pools). A refusal
+//!    of any ends the run with status 2 and the refusal, ahead of the owner lock and of the first device or
+//!    port.
 //! 3. The start binds its thread to the owner's CPU, which it sampled once beside the recovery CPUs, installs
 //!    the stop guard and takes the state directory's owner lock. An end here is status 1.
 //! 4. Under the lock it reads the mark of the boot. A mark of the running boot, or one it cannot tell stale,
@@ -29,7 +32,9 @@
 //!
 //! What a run keeps:
 //!
-//! - It constructs no gate, opens no store and runs no recovery.
+//! - It constructs no gate, opens no store's record and runs no recovery. The admission of its places holds
+//!   the state directory, and the store's directory where one stands, by a descriptor each and reads no entry
+//!   of the store.
 //! - The dataplane's values come from the judged plan by one call, and nothing of them is read from the
 //!   configuration a second time.
 //! - A mark of the running boot is lifted by a proven stop of this process alone, and a mark of another boot
