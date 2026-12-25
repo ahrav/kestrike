@@ -5738,6 +5738,7 @@
             "storage::device::spdk::quiet::tests::an_invalid_or_failed_access_inside_the_disable_is_refused_where_it_is_made",
             "storage::device::spdk::quiet::tests::negative_control_a_proof_that_certifies_unread_lifts_the_mark_over_bus_mastering_set",
             "storage::device::spdk::quiet::tests::ready_is_awaited_ahead_of_the_disable_where_an_enabled_controller_reads_it_clear",
+            "storage::device::spdk::quiet::tests::registers_that_read_all_zeroes_are_refused_at_the_capabilities_with_nothing_written",
             "storage::device::spdk::quiet::tests::registers_that_read_invalid_behind_an_open_that_returned_are_refused",
             "storage::device::spdk::quiet::tests::the_device_file_s_registers_lie_at_the_controller_s_offsets_and_its_write_is_the_configuration_s",
             "storage::device::spdk::quiet::tests::the_proof_disables_an_enabled_controller_in_the_table_s_order_and_lifts_the_mark_last",

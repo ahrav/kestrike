@@ -8,7 +8,7 @@
 //! | 2 | the function's shape: no function-level reset | the bit reads set, a capability list that does not read to its end, a failed read |
 //! | 3 | the function's device file, opened through its group | a busy group, a refused request |
 //! | 4 | the command register | all zeroes, all ones, memory decoding clear, bus mastering set, a failed read |
-//! | 5 | the low word of the controller's capabilities, which holds its timeout, and its configuration and status | all ones, a failed read |
+//! | 5 | the low word of the controller's capabilities, which holds its timeout, and its configuration and status | all ones, a failed read, a capabilities' low word with no queue size |
 //! | 6 | where the enable bit reads set: ready awaited where it reads clear, the bit written clear, the status polled until ready reads clear | a wait passes its count of reads, an invalid or failed read, a failed write |
 //! | 7 | the certificate: configuration and status by [`disable_proven`], then the command register | a mismatch, an invalid or failed read |
 //! | 8 | every descriptor of the function closed | a close fails |
@@ -40,6 +40,8 @@ use crate::native::{BUS_MASTER, Command, DeviceFile, MEMORY, Unopened};
 /// Controller Capabilities, whose low word holds the timeout field, at [`TIMEOUT_SHIFT`].
 const CAPABILITIES: u64 = 0x00;
 const TIMEOUT_SHIFT: u32 = 24;
+/// The maximum queue entries field of the capabilities' low word: the entries of the controller's largest queue less one, which no controller reports as zero. A low word that reads zero there is no read of a controller's capabilities.
+const QUEUE_ENTRIES: u32 = 0xffff;
 /// The unit of the timeout field.
 const TIMEOUT_UNIT: Duration = Duration::from_millis(500);
 /// Controller Configuration.
@@ -204,6 +206,10 @@ fn certified(
         "capabilities' low word",
         registers.capabilities(),
     )?;
+    if capabilities & QUEUE_ENTRIES == 0 {
+        let why = "the capabilities' low word reads no queue size";
+        return Err(Refusal::at(Step::Registers, why));
+    }
     let configuration = read(Step::Registers, "configuration", registers.configuration())?;
     let status = read(Step::Registers, "status", registers.status())?;
     if configuration & enable != 0 {

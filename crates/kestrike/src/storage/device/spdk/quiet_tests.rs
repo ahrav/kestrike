@@ -645,6 +645,20 @@ fn registers_that_read_invalid_behind_an_open_that_returned_are_refused() {
     }
 }
 
+/// Step 5: registers that read all zeroes behind a quiet command register are no controller's. Their enable bit reads clear and their ready bit reads clear, so a proof that judged them by those two alone would write nothing and certify them; the capabilities' low word, whose queue size no controller reports as zero, is refused where it is read, ahead of the configuration and of the branch on the enable bit.
+#[test]
+fn registers_that_read_all_zeroes_are_refused_at_the_capabilities_with_nothing_written() {
+    let scene = Scene {
+        capabilities: 0,
+        configuration: 0,
+        status: 0,
+        ..Scene::killed()
+    };
+    let why = "the capabilities' low word reads no queue size";
+    let left = refuses(scene, (Step::Registers, why), &[]);
+    assert_eq!(left.log, ORDER[..5]);
+}
+
 /// Step 6, the first wait: an enabled controller whose ready never sets is refused when the wait has taken its count of reads, 1,000 reads 10 ms apart on the scripted clock, with nothing written.
 #[test]
 fn a_ready_that_never_sets_is_refused_at_the_wait_s_count_with_nothing_written() {
