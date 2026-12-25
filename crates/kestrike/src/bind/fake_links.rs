@@ -1,10 +1,11 @@
 //! The links and addresses a scripted `ip` lists: a typed description of
-//! each device and of each address, and the texts `ip` prints for them,
-//! the JSON of a link listing and of an address listing and the line of
-//! `ip -o link show` for a device.
+//! each device and of each address, and the JSON `ip` prints for them, in
+//! a link listing (`ip -json -details link show`) and in the address
+//! listing of one device (`ip -json -details -N addr show dev <name>`).
 //!
 //! A case describes the host's devices once, and both link listings a
-//! restore reads show the same host. The JSON follows the member order and the
+//! restore reads show the same host; a capture's case describes the ENI's
+//! link and its addresses once. The JSON follows the member order and the
 //! string escapes of iproute2's writer from 6.1.0 to 6.10.0: `"`, `\` and
 //! the five control characters it names print as escapes, and every other
 //! byte as it stands.
@@ -82,11 +83,11 @@ impl Link {
     }
 }
 
-/// `ip` prints this lifetime for an address that never expires.
+/// The lifetime `ip` prints for an address that never expires.
 pub(super) const FOREVER: u32 = u32::MAX;
 
-/// `ip -json -details -N addr show` emits one object per address in
-/// `addr_info`.
+/// One address of a device, an object of the member `addr_info` in the
+/// device's address listing.
 #[derive(Debug, Clone)]
 pub(super) struct Address {
     /// `inet` or `inet6`.
@@ -131,6 +132,30 @@ impl Address {
         }
     }
 
+    pub(super) fn inet6(local: &str, prefix: u32, scope: &str) -> Self {
+        Self {
+            family: "inet6".to_owned(),
+            scope: scope.to_owned(),
+            label: None,
+            ..Self::inet(local, prefix, "")
+        }
+    }
+
+    pub(super) fn family(mut self, family: &str) -> Self {
+        self.family = family.to_owned();
+        self
+    }
+
+    pub(super) fn unaddressed(mut self) -> Self {
+        self.local = None;
+        self
+    }
+
+    pub(super) fn peer(mut self, peer: &str) -> Self {
+        self.peer = Some(peer.to_owned());
+        self
+    }
+
     pub(super) fn metric(mut self, metric: u32) -> Self {
         self.metric = Some(metric);
         self
@@ -141,13 +166,38 @@ impl Address {
         self
     }
 
+    pub(super) fn scope(mut self, scope: &str) -> Self {
+        self.scope = scope.to_owned();
+        self
+    }
+
     pub(super) fn flag(mut self, flag: &str) -> Self {
         self.flags.push(flag.to_owned());
         self
     }
 
+    pub(super) fn protocol(mut self, protocol: &str) -> Self {
+        self.protocol = Some(protocol.to_owned());
+        self
+    }
+
+    pub(super) fn label(mut self, label: &str) -> Self {
+        self.label = Some(label.to_owned());
+        self
+    }
+
+    pub(super) fn unlabeled(mut self) -> Self {
+        self.label = None;
+        self
+    }
+
     pub(super) fn lifetimes(mut self, valid: u32, preferred: u32) -> Self {
         self.lifetimes = (valid, preferred);
+        self
+    }
+
+    pub(super) fn with(mut self, members: &str) -> Self {
+        self.members.push_str(members);
         self
     }
 
@@ -186,10 +236,14 @@ impl Address {
     }
 }
 
+/// The fixture's ENI as a capture's listing shows it: `ens6` at the
+/// interface index 3, with no alternative name and no alias.
 pub(super) fn ens6() -> Link {
     Link::ether(3, "ens6", ENI_MAC)
 }
 
+/// The one address of the fixture's ENI: 10.0.1.5/24 at metric 1003 with
+/// its broadcast address, global and dynamic, both lifetimes 3000 seconds.
 pub(super) fn ens6_address() -> Address {
     Address::inet("10.0.1.5", 24, "ens6")
         .metric(1003)
@@ -198,23 +252,25 @@ pub(super) fn ens6_address() -> Address {
         .lifetimes(3000, 3000)
 }
 
+/// The command line of a capture's address listing of the device `name`.
 pub(super) fn address_listing(name: &str) -> String {
     format!("ip -json -details -N addr show dev {name}")
 }
 
+/// What the address listing of `link` prints where the device holds
+/// `addresses`: one array and a newline, the device's link object as `-N`
+/// prints it with the member `addr_info` behind its other members.
 pub(super) fn addressed(link: &Link, addresses: &[Address]) -> String {
     format!("[{}]\n", object(link, Some(addresses)))
 }
 
+/// Scripts `kernel` to show `link` with `addresses` in a capture's address
+/// listing of that device.
 pub(super) fn script_addresses(kernel: &FakeKernel, link: &Link, addresses: &[Address]) {
     let mut outputs = kernel.outputs.borrow_mut();
     outputs.insert(
         address_listing(&link.name),
         Some(addressed(link, addresses)),
-    );
-    outputs.insert(
-        format!("ip -6 -o link show dev {}", link.name),
-        Some(printed(std::slice::from_ref(link))),
     );
 }
 
@@ -299,37 +355,6 @@ fn object(link: &Link, addresses: Option<&[Address]>) -> String {
         let _ = write!(device, ",\"addr_info\":[{}]", printed.join(","));
     }
     device + "}"
-}
-
-/// What `ip -o link show` prints for `links`, as iproute2 6.10.0 prints a
-/// device: one line each, the alias and each alternative name behind a
-/// backslash, and an alias as it stands, with its newlines.
-pub(super) fn printed(links: &[Link]) -> String {
-    let mut listing = String::new();
-    for link in links {
-        let lower = link.lower.as_ref().map(|lower| format!("@{lower}"));
-        let address =
-            (link.address.as_ref()).map(|address| format!("{address} brd ff:ff:ff:ff:ff:ff"));
-        let _ = write!(
-            listing,
-            "{}: {}{}: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group \
-             {} qlen 1000\\    link/{} {}",
-            link.index,
-            link.name,
-            lower.unwrap_or_default(),
-            link.group,
-            link.kind,
-            address.unwrap_or_default(),
-        );
-        if let Some(alias) = &link.alias {
-            let _ = write!(listing, "\\    alias {alias}");
-        }
-        for name in &link.altnames {
-            let _ = write!(listing, "\\    altname {name}");
-        }
-        listing.push('\n');
-    }
-    listing
 }
 
 /// Scripts `kernel` to list `links` in each link listing a restore reads:

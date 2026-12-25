@@ -17,10 +17,10 @@
 use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
 use super::eni::NetState;
-use super::fake_links::{LINKS, VERSION};
-use super::fixture::{ENS6_ADDRESS, FakeMetadata, Fixture, ROUTE_READ};
+use super::fake_links::{self, Address, LINKS, VERSION};
+use super::fixture::{FakeMetadata, Fixture, ROUTE_READ};
 
-const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
+const SHOW_ADDR: &str = "ip -json -details -N addr show dev ens6";
 
 /// What one bind and release showed: the configuration the bind recorded
 /// and every command line the fake kernel ran during the release, in order.
@@ -115,11 +115,21 @@ fn a_recorded_word_ip_batch_cannot_pass_fails_the_network_step_with_nothing_repl
 fn release_replays_the_recorded_multiset_after_a_down_link() {
     let seen = bind_then_release(|fixture, kernel| {
         fixture.file("sys/class/net/ens6/flags", "0x1002\n");
+        let later = |local: &str| {
+            Address::inet(local, 24, "ens6")
+                .broadcast("10.0.1.255")
+                .flag("secondary")
+                .flag("noprefixroute")
+        };
         kernel.outputs.borrow_mut().insert(
             SHOW_ADDR.into(),
-            Some(format!(
-                "{ENS6_ADDRESS}3: ens6    inet 10.0.1.6/24 brd 10.0.1.255 scope global secondary noprefixroute ens6\n\
-                 3: ens6    inet 10.0.1.7/24 metric 77 brd 10.0.1.255 scope global secondary noprefixroute ens6\n"
+            Some(fake_links::addressed(
+                &fake_links::ens6(),
+                &[
+                    fake_links::ens6_address(),
+                    later("10.0.1.6"),
+                    later("10.0.1.7").metric(77),
+                ],
             )),
         );
     });

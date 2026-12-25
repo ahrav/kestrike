@@ -1,13 +1,12 @@
 use super::binder::{BindError, BindRequest, EniRequest};
 use super::binder_tests::{ALLOWLISTED, PEERS, neighbors_untouched, new_binder, untouched};
 use super::eni::{EniClass, EniClasses, EniError};
-use super::fake_links;
-use super::fixture::{ENI, ENS6_ADDRESS, ENS6_LINK, FakeKernel, FakeMetadata, Fixture};
+use super::fake_links::{self, Address};
+use super::fixture::{ENI, ENI_MAC, FakeKernel, FakeMetadata, Fixture};
 
 const ROUTES: &str = "ip -4 -o route show table all dev ens6";
 const RULES: &str = "ip -4 -o rule show";
-const ADDRESSES: &str = "ip -4 -o addr show dev ens6";
-const LINK6: &str = "ip -6 -o link show dev ens6";
+const DEVICE: &str = "ip -json -details -N addr show dev ens6";
 const ROUTES6: &str = "ip -6 -o route show table all dev ens6";
 const RULES6: &str = "ip -6 -o rule show";
 
@@ -25,6 +24,18 @@ fn set(kernel: &FakeKernel, command: &str, output: Option<String>) {
     kernel.outputs.borrow_mut().insert(command.into(), output);
 }
 
+fn set_addresses(kernel: &FakeKernel, addresses: &[Address]) {
+    fake_links::script_addresses(kernel, &fake_links::ens6(), addresses);
+}
+
+fn labeled() -> Address {
+    fake_links::ens6_address().label("ens6:1")
+}
+
+fn label_with_a_newline() -> Address {
+    fake_links::ens6_address().label("ens6\nwords behind a newline")
+}
+
 fn listed(entries: &[&str]) -> EniClass {
     EniClass {
         listed: entries.iter().map(|entry| (*entry).to_owned()).collect(),
@@ -38,69 +49,68 @@ fn unread(class: &EniClass) -> bool {
 
 #[test]
 fn the_capture_returns_its_first_refusal_over_the_listings_of_a_configured_second_interface() {
-    let labeled = ENS6_ADDRESS.replace("dynamic ens6", "dynamic ens6:1");
-    let stray = format!("{ENS6_ADDRESS}words behind a newline\n");
     let both = format!("{HOST_RULES}{POLICY_RULE}");
     let every = || Some(format!("{MAIN}{POLICY}{LOCAL}"));
     let refused = |what| Err(EniError::Unverifiable(what));
+    let plain = fake_links::ens6_address;
     type Row<'a> = (
         &'a str,
         Option<String>,
-        &'a str,
+        Address,
         &'a str,
         Result<(), EniError>,
     );
     let rows: [Row<'_>; 8] = [
-        (
-            "every class",
-            every(),
-            ENS6_ADDRESS,
-            &both,
-            refused("routes"),
-        ),
+        ("every class", every(), plain(), &both, refused("routes")),
         (
             "the policy routes alone",
             Some(format!("{POLICY}{LOCAL}")),
-            ENS6_ADDRESS,
+            plain(),
             HOST_RULES,
             refused("routes"),
         ),
         (
             "the rule and the default",
             Some(format!("{MAIN}{LOCAL}")),
-            ENS6_ADDRESS,
+            plain(),
             &both,
             refused("rules"),
         ),
         (
             "the default alone",
             Some(format!("{MAIN}{LOCAL}")),
-            ENS6_ADDRESS,
+            plain(),
             HOST_RULES,
             Ok(()),
         ),
         (
             "the kernel's entries alone",
             Some(LOCAL.into()),
-            ENS6_ADDRESS,
+            plain(),
             HOST_RULES,
             Ok(()),
         ),
-        ("a failed run", None, ENS6_ADDRESS, &both, refused("ip")),
+        ("a failed run", None, plain(), &both, refused("ip")),
         (
             "a labeled address",
             every(),
-            &labeled,
+            labeled(),
             &both,
             refused("label"),
         ),
-        ("a stray line", every(), &stray, &both, refused("text")),
+        (
+            "a label with a newline",
+            every(),
+            label_with_a_newline(),
+            &both,
+            refused("label"),
+        ),
     ];
-    for (name, routes, addresses, rules, expected) in rows {
+    for (name, routes, address, rules, expected) in rows {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
         set(&kernel, ROUTES, routes);
-        set(&kernel, ADDRESSES, Some(addresses.into()));
+        set_addresses(&kernel, &[address]);
         set(&kernel, RULES, Some(rules.into()));
         let state = fixture.host.net_state(&kernel, "ens6");
         assert_eq!(state.map(drop), expected, "{name}");
@@ -231,8 +241,9 @@ fn a_class_reads_none_only_where_the_capture_read_its_listings_whole() {
     assert_eq!(classes.rules, none);
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
+    fixture.file("proc/thread-self/net/if_inet6", "");
     set(&kernel, RULES, Some(format!("{HOST_RULES}{POLICY_RULE}")));
-    set(&kernel, LINK6, None);
+    set(&kernel, RULES6, None);
     let (state, classes) = read(&fixture, &kernel);
     assert_eq!(state, Err(EniError::Unverifiable("ip")));
     assert!(
@@ -248,38 +259,25 @@ fn a_class_reads_none_only_where_the_capture_read_its_listings_whole() {
     );
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
-    set(
-        &kernel,
-        LINK6,
-        Some(ENS6_LINK.replace("3: ens6:", "4: ens7:")),
-    );
+    let other = fake_links::Link::ether(4, "ens7", ENI_MAC);
+    let listing = fake_links::addressed(&other, &[fake_links::ens6_address()]);
+    set(&kernel, DEVICE, Some(listing));
     let (state, classes) = read(&fixture, &kernel);
     assert_eq!(state, Err(EniError::Unverifiable("ip")));
-    assert_eq!(
-        (&classes.defaults, &classes.tables),
-        (&none, &none),
-        "the route listings stand whole beside another device's link line"
-    );
-    assert!(
-        unread(&classes.rules),
-        "no link line of the device lists its altnames: {classes:?}"
-    );
-    for (name, addresses, refusal) in [
-        (
-            "a labeled address",
-            ENS6_ADDRESS.replace("dynamic ens6", "dynamic ens6:1"),
-            "label",
-        ),
-        (
-            "a stray line",
-            format!("{ENS6_ADDRESS}words behind a newline\n"),
-            "text",
-        ),
+    for class in [&classes.defaults, &classes.tables, &classes.rules] {
+        assert!(
+            unread(class),
+            "an address listing of another device gives no address and no name: {classes:?}"
+        );
+    }
+    for (name, address, refusal) in [
+        ("a labeled address", labeled(), "label"),
+        ("a label with a newline", label_with_a_newline(), "label"),
     ] {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
         set(&kernel, ROUTES, Some(format!("{MAIN}{POLICY}{LOCAL}")));
-        set(&kernel, ADDRESSES, Some(addresses));
+        set_addresses(&kernel, &[address]);
         let (state, classes) = read(&fixture, &kernel);
         assert_eq!(state, Err(EniError::Unverifiable(refusal)), "{name}");
         assert_eq!(classes, EniClasses::default(), "{name}");
@@ -304,10 +302,10 @@ fn the_ipv6_listings_and_the_altnames_feed_the_classes() {
         ROUTES6,
         Some(format!("{derived}{default}\n{policy}\n")),
     );
-    set(
+    fake_links::script_addresses(
         &kernel,
-        LINK6,
-        Some(format!("{}\\    altname enp0s6\n", ENS6_LINK.trim_end())),
+        &fake_links::ens6().altname("enp0s6"),
+        &[fake_links::ens6_address()],
     );
     let rules6 = "0:\tfrom all lookup local\n32765:\tfrom all iif enp0s6 lookup 10001\n\
                   32766:\tfrom all lookup main\n";
@@ -697,14 +695,24 @@ fn a_rule_is_listed_for_each_word_the_capture_refuses_it_for() {
 #[test]
 fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
     let policy6 = "2001:db8::/64 table 10001 proto static metric 1024 pref medium";
-    let link = ENS6_LINK.trim_end();
-    type Row<'a> = (&'a str, &'a str, String, &'a str, bool, bool);
+    let aliased = |alias: &str| {
+        fake_links::addressed(
+            &fake_links::ens6().alias(alias),
+            &[fake_links::ens6_address()],
+        )
+    };
+    let one = fake_links::addressed(&fake_links::ens6(), &[fake_links::ens6_address()]);
+    let object = one
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix("]\n"))
+        .expect("one array and a newline");
+    type Row<'a> = (&'a str, &'a str, String, Option<&'a str>, bool, bool);
     let rows: [Row<'_>; 7] = [
         (
             "a route with no value behind via",
             ROUTES6,
             format!("{DERIVED6}2001:db8::/64 via\n"),
-            "routes",
+            Some("routes"),
             false,
             true,
         ),
@@ -712,33 +720,33 @@ fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
             "whitespace outside ASCII",
             ROUTES6,
             format!("{DERIVED6}2001:db8::/64 proto a\u{a0}b metric 5\n"),
-            "routes",
+            Some("routes"),
             false,
             true,
         ),
         (
-            "a second link line of the device",
-            LINK6,
-            format!("{link}\n{link}\n"),
-            "ip",
-            true,
+            "the device's object twice in the address listing",
+            DEVICE,
+            format!("[{object},{object}]\n"),
+            Some("ip"),
+            false,
             false,
         ),
         (
-            "a stray line behind the link line",
-            LINK6,
-            format!("{link}\nwords of an alias\n"),
-            "text",
+            "words behind a newline of the alias",
+            DEVICE,
+            aliased("x\nwords of an alias"),
+            None,
             true,
-            false,
+            true,
         ),
         (
-            "an indexed line that names the device behind the link line",
-            LINK6,
-            format!("{link}\n7: from all lookup ens6\n"),
-            "rules",
+            "a rule's text that names the device behind a newline of the alias",
+            DEVICE,
+            aliased("x\n7: from all lookup ens6"),
+            None,
             true,
-            false,
+            true,
         ),
         (
             "a policy route in both listings",
@@ -746,7 +754,7 @@ fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
             format!(
                 "local ::1 dev lo table local proto kernel metric 0 pref medium\n{policy6} dev ens6\n"
             ),
-            "routes",
+            Some("routes"),
             true,
             true,
         ),
@@ -756,7 +764,7 @@ fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
             String::from(
                 "local ::1 dev lo table local proto kernel metric 0 pref medium\ndefault proto static metric 5\\\tnexthop via fe80::1 dev ens6 weight 1\n",
             ),
-            "routes",
+            Some("routes"),
             false,
             true,
         ),
@@ -769,7 +777,8 @@ fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
         }
         set(&kernel, command, Some(output));
         let (state, classes) = read(&fixture, &kernel);
-        assert_eq!(state, Err(EniError::Unverifiable(refusal)), "{name}");
+        let expected = refusal.map_or(Ok(()), |word| Err(EniError::Unverifiable(word)));
+        assert_eq!(state, expected, "{name}");
         assert_eq!(
             (
                 classes.defaults.whole,
@@ -782,7 +791,7 @@ fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
         if both {
             assert_eq!(classes.tables, whole(&[policy6]), "{name}");
         }
-        if command == LINK6 {
+        if command == DEVICE {
             assert!(classes.rules.listed.is_empty(), "{name}: {classes:?}");
         }
     }

@@ -8,7 +8,9 @@
 //! printed for an ENA device, with the fixture's names in the place of the
 //! host's.
 
-use super::listing::{FLOOR, Refusal, Value, Version, admitted, arrays, device_at, links};
+use super::listing::{
+    FLOOR, Refusal, Value, Version, addressed, admitted, arrays, device_at, links,
+};
 
 /// The link listing of iproute2 6.1.0 for a host with a loopback device
 /// and an ENA device with three alternative names. It prints no
@@ -443,4 +445,188 @@ fn a_bridge_s_timers_and_a_link_netnsid_of_minus_one_leave_the_listing_its_devic
         named_in(&[own, &holder]),
         Err(Refusal::Held { index: 6, by: 11 })
     );
+}
+
+fn addresses_of(objects: &str) -> Result<Vec<String>, Refusal> {
+    let output = format!("[{{\"ifindex\":6,\"ifname\":\"ens6\",\"addr_info\":[{objects}]}}]\n");
+    let [device] = arrays(&output)?;
+    addressed(&device, "ens6").map(|device| device.addresses)
+}
+
+fn inet(members: &str) -> String {
+    format!("{{\"family\":\"inet\"{members}}}")
+}
+
+const PLAIN: &str = ",\"local\":\"10.0.1.5\",\"prefixlen\":24,\"scope\":\"0\",\"label\":\"ens6\"";
+
+#[test]
+fn an_address_of_addr_info_is_taken_member_by_member_with_its_recorded_words() {
+    let leased = inet(
+        ",\"local\":\"10.0.1.5\",\"prefixlen\":24,\"metric\":1003,\"broadcast\":\"10.0.1.255\",\
+         \"scope\":\"0\",\"dynamic\":true,\"noprefixroute\":true,\"label\":\"ens6\",\
+         \"valid_life_time\":3000,\"preferred_life_time\":3000",
+    );
+    let second = inet(
+        ",\"local\":\"10.0.1.6\",\"prefixlen\":32,\"scope\":\"0\",\"secondary\":true,\
+         \"label\":\"ens6\",\"valid_life_time\":4294967295,\"preferred_life_time\":-1",
+    );
+    let link_local = "{\"family\":\"inet6\",\"local\":\"fe80::811:22ff:fe33:4455\",\
+                      \"prefixlen\":64,\"scope\":\"253\",\"protocol\":\"3\",\"deprecated\":true}";
+    let taken = |objects: &str, words: &[&str]| {
+        let expected: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        assert_eq!(addresses_of(objects), Ok(expected), "{objects}");
+    };
+    taken("", &[]);
+    taken(
+        &leased,
+        &["10.0.1.5/24 brd 10.0.1.255 metric 1003 noprefixroute"],
+    );
+    taken(
+        &format!("{leased},{link_local},{second}"),
+        &[
+            "10.0.1.5/24 brd 10.0.1.255 metric 1003 noprefixroute",
+            "10.0.1.6/32",
+        ],
+    );
+    taken(link_local, &[]);
+    taken(&inet(PLAIN), &["10.0.1.5/24"]);
+    taken(
+        &inet(",\"local\":\"10.0.1.5\",\"prefixlen\":0,\"scope\":\"0\",\"label\":\"ens6\""),
+        &["10.0.1.5/0"],
+    );
+    taken(
+        &inet(&format!("{PLAIN},\"metric\":4294967295")),
+        &["10.0.1.5/24 metric 4294967295"],
+    );
+    taken(
+        &inet(&format!("{PLAIN},\"valid_life_time\":1.5e3")),
+        &["10.0.1.5/24"],
+    );
+}
+
+#[test]
+fn an_address_outside_its_row_refuses_under_the_word_of_its_first_fault() {
+    let with = |members: &str| inet(&format!("{PLAIN}{members}"));
+    let less = |member: &str| {
+        let kept: Vec<&str> = (PLAIN.split(',').skip(1))
+            .filter(|kept| !kept.starts_with(&format!("\"{member}\"")))
+            .collect();
+        inet(&format!(",{}", kept.join(",")))
+    };
+    let swapped = |from: &str, to: &str| inet(&PLAIN.replace(from, to));
+    let loopback = ",\"local\":\"127.0.0.2\",\"prefixlen\":8,\"scope\":\"0\"";
+    let rows: Vec<(String, &str)> = vec![
+        ("7".to_owned(), "addresses"),
+        ("\"inet\"".to_owned(), "addresses"),
+        (format!("{{{}}}", &PLAIN[1..]), "addresses"),
+        (format!("{{\"family\":2{PLAIN}}}"), "addresses"),
+        (format!("{{\"family\":\"link\"{PLAIN}}}"), "addresses"),
+        (less("label"), "label"),
+        (
+            swapped("\"label\":\"ens6\"", "\"label\":\"ens6:1\""),
+            "label",
+        ),
+        (swapped("\"label\":\"ens6\"", "\"label\":6"), "label"),
+        (
+            inet(&format!("{loopback},\"deprecated\":true,\"label\":\"lo\"")),
+            "label",
+        ),
+        (
+            inet(&format!(
+                "{loopback},\"deprecated\":true,\"label\":\"ens6\""
+            )),
+            "scope",
+        ),
+        (
+            swapped("\"local\":\"10.0.1.5\"", "\"local\":167772421"),
+            "addresses",
+        ),
+        (
+            swapped("\"local\":\"10.0.1.5\"", "\"local\":\"10.0.1\""),
+            "addresses",
+        ),
+        (
+            swapped("\"local\":\"10.0.1.5\"", "\"local\":\"fe80::1\""),
+            "addresses",
+        ),
+        (swapped("\"prefixlen\":24", "\"prefixlen\":33"), "addresses"),
+        (
+            swapped("\"prefixlen\":24", "\"prefixlen\":\"24\""),
+            "addresses",
+        ),
+        (swapped("\"prefixlen\":24", "\"prefixlen\":-1"), "addresses"),
+        (
+            swapped("\"prefixlen\":24", "\"prefixlen\":24.0"),
+            "addresses",
+        ),
+        (with(",\"metric\":4294967296"), "addresses"),
+        (with(",\"metric\":\"5\""), "addresses"),
+        (with(",\"metric\":1.5"), "addresses"),
+        (with(",\"broadcast\":\"10.0.1\""), "addresses"),
+        (with(",\"broadcast\":167772671"), "addresses"),
+        (swapped("\"scope\":\"0\"", "\"scope\":\"253\""), "scope"),
+        (swapped("\"scope\":\"0\"", "\"scope\":\"global\""), "scope"),
+        (swapped("\"scope\":\"0\"", "\"scope\":0"), "scope"),
+        (less("scope"), "scope"),
+        (with(",\"noprefixroute\":false"), "addresses"),
+        (with(",\"secondary\":\"true\""), "addresses"),
+        (with(",\"dynamic\":false"), "addresses"),
+        (with(",\"valid_life_time\":\"forever\""), "addresses"),
+        (with(",\"preferred_life_time\":true"), "addresses"),
+        (with(",\"address\":\"10.0.1.6\""), "peer"),
+        (with(",\"deprecated\":true"), "deprecated"),
+        (with(",\"deprecated\":false"), "deprecated"),
+        (with(",\"anycast\":\"10.0.1.0\""), "addresses"),
+        (with(",\"protocol\":\"5\""), "addresses"),
+        (with(",\"tentative\":true"), "addresses"),
+        (with(",\"ifa_flags\":\"800\""), "addresses"),
+        (with(",\"stable-privacy\":true"), "addresses"),
+        (
+            with(",\"deprecated\":true,\"address\":\"10.0.1.6\""),
+            "deprecated",
+        ),
+        (
+            with(",\"address\":\"10.0.1.6\",\"deprecated\":true"),
+            "peer",
+        ),
+        (with(",\"tentative\":true,\"deprecated\":true"), "addresses"),
+        (inet(",\"local\":\"10.0.1.5\",\"label\":\"ens6\""), "scope"),
+        (less("local"), "addresses"),
+        (less("prefixlen"), "addresses"),
+    ];
+    for (object, word) in rows {
+        assert_eq!(
+            addresses_of(&object),
+            Err(Refusal::Address(word)),
+            "{object}"
+        );
+    }
+    let listed = |output: &str| {
+        let [device] = arrays(output)?;
+        addressed(&device, "ens6").map(|device| device.altnames)
+    };
+    let own = "{\"ifindex\":6,\"ifname\":\"ens6\",\"altnames\":[\"enp0s6\"],\"addr_info\":[]}";
+    assert_eq!(listed(&format!("[{own}]\n")), Ok(vec!["enp0s6".to_owned()]));
+    for (output, refusal) in [
+        ("[]\n".to_owned(), Refusal::Device),
+        (format!("[{own},{own}]\n"), Refusal::Device),
+        (
+            "[{\"ifindex\":7,\"ifname\":\"ens7\",\"addr_info\":[]}]\n".to_owned(),
+            Refusal::Device,
+        ),
+        (
+            "[{\"ifindex\":6,\"ifname\":\"ens6\"}]\n".to_owned(),
+            Refusal::Member("addr_info"),
+        ),
+        (
+            "[{\"ifindex\":6,\"ifname\":\"ens6\",\"addr_info\":{}}]\n".to_owned(),
+            Refusal::Member("addr_info"),
+        ),
+        (
+            "[{\"ifname\":\"ens6\",\"addr_info\":[]}]\n".to_owned(),
+            Refusal::Member("ifindex"),
+        ),
+    ] {
+        assert_eq!(listed(&output), Err(refusal), "{output}");
+    }
 }

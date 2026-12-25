@@ -15,9 +15,7 @@ use std::time::Duration;
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
 use super::fake_links;
-use super::fixture::{
-    ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ,
-};
+use super::fixture::{ENI_BDF, ENI_MAC, FakeKernel, FakeMetadata, Fixture, ROUTE_READ};
 use super::host::Kernel;
 use super::replay_control::lists;
 
@@ -495,9 +493,16 @@ fn each_restore_batch_orders_the_mtu_link_addresses_and_routes() {
     let binder = new_binder(&fixture);
     let mut outputs = binder.kernel.outputs.borrow_mut();
     outputs.insert(
-        "ip -4 -o addr show dev ens6".into(),
-        Some(format!(
-            "{ENS6_ADDRESS}3: ens6    inet 10.0.1.6/24 brd 10.0.1.255 scope global secondary noprefixroute ens6\n"
+        fake_links::address_listing("ens6"),
+        Some(fake_links::addressed(
+            &fake_links::ens6(),
+            &[
+                fake_links::ens6_address(),
+                fake_links::Address::inet("10.0.1.6", 24, "ens6")
+                    .broadcast("10.0.1.255")
+                    .flag("secondary")
+                    .flag("noprefixroute"),
+            ],
         )),
     );
     outputs.insert(

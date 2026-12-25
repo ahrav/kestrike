@@ -132,20 +132,20 @@ fn ipv6_reads(fixture: &Fixture) -> Vec<String> {
 fn the_ipv6_address_table_is_probed_and_read_in_the_thread_s_view() {
     const LOCAL: &str = "00000000000000000000000000000001 01 80 10 80       lo\n";
     const GLOBAL: &str = "26001f18000000000000000000000005 03 80 00 80     ens6\n";
-    let link_alone = ["ip -6 -o link show dev ens6"];
+    let no_command: [&str; 0] = [];
     let thread = split();
     thread.file("proc/thread-self/net/if_inet6", LOCAL);
     assert_ne!(
         ipv6_reads(&thread),
-        link_alone,
+        no_command,
         "the table present in the thread's view alone: the IPv6 reads run"
     );
     let leader = split();
     leader.file("proc/self/net/if_inet6", LOCAL);
     assert_eq!(
         ipv6_reads(&leader),
-        link_alone,
-        "the table present in the leader's view alone: the link line alone"
+        no_command,
+        "the table present in the leader's view alone: the IPv6 program runs no command"
     );
     let kernel = FakeKernel::new(&thread.host);
     thread.file("proc/thread-self/net/if_inet6", GLOBAL);
@@ -157,7 +157,7 @@ fn the_ipv6_address_table_is_probed_and_read_in_the_thread_s_view() {
     leader.file("proc/self/net/if_inet6", GLOBAL);
     assert_eq!(
         ipv6_reads(&leader),
-        link_alone,
+        no_command,
         "the same address in the leader's table alone"
     );
 }

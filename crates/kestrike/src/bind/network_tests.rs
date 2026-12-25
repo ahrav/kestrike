@@ -62,10 +62,10 @@ use super::binder_tests::{
     ALLOWLISTED, PEERS, bind_eni, neighbors_untouched, new_binder, observed, untouched,
 };
 use super::eni::{Eni, EniError, NetState};
-use super::fake_links;
+use super::fake_links::{self, Address};
 use super::fixture::{
-    BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME,
-    output_quiet, status_quiet, temp_base, tmpfs_or_temp_dir,
+    BDF, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME, output_quiet,
+    status_quiet, temp_base, tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::kind::DeviceRequest;
@@ -125,13 +125,31 @@ pub(super) struct Attribute {
     pub(super) name: &'static str,
     pub(super) outputs: &'static [(&'static str, &'static str)],
     pub(super) inet6: Option<&'static str>,
+    pub(super) device: Option<fn() -> String>,
     pub(super) detail: &'static str,
 }
 
-const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
+impl Attribute {
+    pub(super) fn planted(&self) -> Vec<(String, String)> {
+        let texts = (self.outputs.iter())
+            .map(|(command, output)| ((*command).to_owned(), (*output).to_owned()));
+        let device = (self.device).map(|device| (fake_links::address_listing("ens6"), device()));
+        texts.chain(device).collect()
+    }
+}
+
+fn leased() -> Address {
+    Address::inet("10.0.1.5", 24, "ens6")
+        .metric(1003)
+        .broadcast("10.0.1.255")
+}
+
+fn listed(link: &fake_links::Link, address: Address) -> String {
+    fake_links::addressed(link, &[address])
+}
+
 const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
 const SHOW_RULE: &str = "ip -4 -o rule show";
-const SHOW_LINK: &str = "ip -6 -o link show dev ens6";
 const SHOW_ROUTE6: &str = "ip -6 -o route show table all dev ens6";
 const SHOW_RULE6: &str = "ip -6 -o rule show";
 const MAIN_ROUTE: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n";
@@ -142,47 +160,46 @@ pub(super) const LINK_LOCAL: &str = "fe800000000000000000000000000005 03 40 20 8
 pub(super) const ATTRIBUTES: [Attribute; 13] = [
     Attribute {
         name: "scope",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope link ens6\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| listed(&fake_links::ens6(), leased().scope("253"))),
         detail: "scope",
     },
     Attribute {
         name: "label",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global ens6:x\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| listed(&fake_links::ens6(), leased().label("ens6:x"))),
         detail: "label",
     },
     Attribute {
         name: "peer",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5 peer 10.0.1.6/32 scope global ens6\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| {
+            let peered = Address::inet("10.0.1.5", 32, "ens6").peer("10.0.1.6");
+            listed(&fake_links::ens6(), peered)
+        }),
         detail: "peer",
     },
     Attribute {
         name: "deprecated",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global deprecated dynamic ens6\\       valid_lft 3000sec preferred_lft 0sec\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| {
+            let deprecated = leased()
+                .flag("deprecated")
+                .flag("dynamic")
+                .lifetimes(3000, 0);
+            listed(&fake_links::ens6(), deprecated)
+        }),
         detail: "deprecated",
     },
     Attribute {
         name: "unrecognized-word",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global tentative ens6\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| listed(&fake_links::ens6(), leased().flag("tentative"))),
         detail: "addresses",
     },
     Attribute {
@@ -192,6 +209,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n10.8.0.0/16 via 10.0.1.1 table 7\n",
         )],
         inet6: None,
+        device: None,
         detail: "routes",
     },
     Attribute {
@@ -201,6 +219,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\nlocal 10.0.1.9 table local proto kernel scope host src 10.0.1.5\n",
         )],
         inet6: None,
+        device: None,
         detail: "routes",
     },
     Attribute {
@@ -210,6 +229,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "0:\tfrom all lookup local\n32765:\tfrom 10.0.1.5 lookup 7\n32766:\tfrom all lookup main\n",
         )],
         inet6: None,
+        device: None,
         detail: "rules",
     },
     Attribute {
@@ -219,27 +239,29 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "0:\tfrom all lookup local\n32765:\tfrom all iif ens6 lookup 7\n32766:\tfrom all lookup main\n",
         )],
         inet6: None,
+        device: None,
         detail: "rules",
     },
     Attribute {
         name: "rule-altname",
-        outputs: &[
-            (
-                SHOW_LINK,
-                "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\\    altname enp0s6\n",
-            ),
-            (
-                SHOW_RULE,
-                "0:\tfrom all lookup local\n32765:\tfrom all oif enp0s6 lookup 7\n32766:\tfrom all lookup main\n",
-            ),
-        ],
+        outputs: &[(
+            SHOW_RULE,
+            "0:\tfrom all lookup local\n32765:\tfrom all oif enp0s6 lookup 7\n32766:\tfrom all lookup main\n",
+        )],
         inet6: None,
+        device: Some(|| {
+            listed(
+                &fake_links::ens6().altname("enp0s6"),
+                fake_links::ens6_address(),
+            )
+        }),
         detail: "rules",
     },
     Attribute {
         name: "ipv6-beyond-link-local",
         outputs: &[],
         inet6: Some("fec00000000000000000000000000005 03 40 40 80     ens6\n"),
+        device: None,
         detail: "ipv6",
     },
     Attribute {
@@ -249,6 +271,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "fe80::/64 proto kernel metric 256 pref medium\n2001:db8::/64 table 7 metric 1024 pref medium\n",
         )],
         inet6: None,
+        device: None,
         detail: "routes",
     },
     Attribute {
@@ -258,6 +281,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "0:\tfrom all lookup local\n32765:\tfrom all iif ens6 lookup 7\n32766:\tfrom all lookup main\n",
         )],
         inet6: None,
+        device: None,
         detail: "rules",
     },
 ];
@@ -595,12 +619,12 @@ fn refused_with(attribute: &Attribute, result: &Result<Mappings, BindError>) -> 
 fn refused_at_first_capture(attribute: &'static Attribute) {
     let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
-    for (command, output) in attribute.outputs {
+    for (command, output) in attribute.planted() {
         binder
             .kernel
             .outputs
             .borrow_mut()
-            .insert((*command).into(), Some((*output).into()));
+            .insert(command, Some(output));
     }
     let line = attribute.inet6.unwrap_or_default();
     fixture.file(
@@ -625,11 +649,11 @@ fn refused_at_first_capture(attribute: &'static Attribute) {
 fn refused_between_captures(attribute: &'static Attribute) {
     let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
-    for (command, output) in attribute.outputs {
-        let first = binder.kernel.outputs.borrow().get(*command).cloned();
+    for (command, output) in attribute.planted() {
+        let first = binder.kernel.outputs.borrow().get(&command).cloned();
         binder.kernel.queued.borrow_mut().insert(
-            (*command).into(),
-            [first.unwrap_or(Some(String::new())), Some((*output).into())].into(),
+            command,
+            [first.unwrap_or(Some(String::new())), Some(output)].into(),
         );
     }
     let table = fixture.root.join("proc/thread-self/net/if_inet6");
@@ -682,9 +706,16 @@ fn supported_bind_and_release() {
     let binder = new_binder(&fixture);
     let mut outputs = binder.kernel.outputs.borrow_mut();
     outputs.insert(
-        SHOW_ADDR.into(),
-        Some(format!(
-            "{ENS6_ADDRESS}3: ens6    inet 10.0.1.6/24 brd 10.0.1.255 scope global secondary noprefixroute ens6\\       valid_lft forever preferred_lft forever\n"
+        fake_links::address_listing("ens6"),
+        Some(fake_links::addressed(
+            &fake_links::ens6(),
+            &[
+                fake_links::ens6_address(),
+                Address::inet("10.0.1.6", 24, "ens6")
+                    .broadcast("10.0.1.255")
+                    .flag("secondary")
+                    .flag("noprefixroute"),
+            ],
         )),
     );
     outputs.insert(
@@ -758,12 +789,12 @@ fn release_restores_what_the_record_holds() {
         .unwrap();
     for name in ["label", "other-table", "rule-address", "ipv6-other-table"] {
         let attribute = ATTRIBUTES.iter().find(|a| a.name == name).unwrap();
-        for (command, output) in attribute.outputs {
+        for (command, output) in attribute.planted() {
             binder
                 .kernel
                 .outputs
                 .borrow_mut()
-                .insert((*command).into(), Some((*output).into()));
+                .insert(command, Some(output));
         }
     }
     fixture.file(

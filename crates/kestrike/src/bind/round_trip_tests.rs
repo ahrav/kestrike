@@ -15,10 +15,31 @@ use std::net::Ipv4Addr;
 use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, untouched};
 use super::eni::EniError;
+use super::fake_links;
 use super::fixture::{ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, ROUTE_READ};
 use super::mappings::Mappings;
 
-const ADDRESSES: &str = "ip -4 -o addr show dev ens6";
+const ADDRESSES: &str = "ip -json -details -N addr show dev ens6";
+
+fn inet(local: &str, prefix: u32) -> fake_links::Address {
+    fake_links::Address::inet(local, prefix, "ens6")
+}
+
+fn lines(addresses: &[fake_links::Address]) -> String {
+    fake_links::addressed(&fake_links::ens6(), addresses)
+}
+
+fn primary_address() -> fake_links::Address {
+    inet("10.0.1.5", 24).broadcast("10.0.1.255")
+}
+
+fn primary() -> String {
+    lines(&[primary_address()])
+}
+
+fn bare_primary() -> fake_links::Address {
+    primary_address().flag("noprefixroute")
+}
 
 const ROUTES: &str = "ip -4 -o route show table all dev ens6";
 
@@ -204,17 +225,21 @@ fn the_fixed_eni_state_round_trips_through_the_record_to_release() {
 /// would come back from release as a plain global address.
 #[test]
 fn an_address_release_cannot_restore_refuses_the_bind() {
-    let primary = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
     let mut admitted = Vec::new();
+    let second = || inet("10.0.20.1", 24).broadcast("10.0.20.255");
     for unrestorable in [
-        "3: ens6    inet 10.0.20.1 peer 10.0.20.2/32 scope global ens6\\       valid_lft forever preferred_lft forever\n",
-        "3: ens6    inet 10.0.20.1/24 brd 10.0.20.255 scope link ens6\\       valid_lft forever preferred_lft forever\n",
-        "3: ens6    inet 10.0.20.1/24 brd 10.0.20.255 scope host ens6\\       valid_lft forever preferred_lft forever\n",
-        "3: ens6    inet 10.0.20.1/24 brd 10.0.20.255 scope global ens6:1\\       valid_lft forever preferred_lft forever\n",
-        "3: ens6    inet 10.0.20.1/24 brd 10.0.20.255 scope global deprecated dynamic ens6\\       valid_lft 300sec preferred_lft 0sec\n",
+        inet("10.0.20.1", 32).peer("10.0.20.2"),
+        second().scope("253"),
+        second().scope("254"),
+        second().label("ens6:1"),
+        second()
+            .flag("deprecated")
+            .flag("dynamic")
+            .lifetimes(300, 0),
     ] {
         let state = State::listed("10.0.1.0/24 proto kernel scope link src 10.0.1.5\n");
-        let outcome = round_trip(&state, format!("{primary}{unrestorable}"));
+        let listing = lines(&[primary_address(), unrestorable.clone()]);
+        let outcome = round_trip(&state, listing);
         if !matches!(outcome, Err(BindError::Eni(EniError::Unverifiable(_)))) {
             admitted.push(format!(
                 "{unrestorable:?} was admitted and released as {outcome:?}"
@@ -247,7 +272,7 @@ fn a_route_with_a_locked_mtu_round_trips_through_the_record_to_release() {
             .collect(),
         route_lines: format!("{}\n{}\n", main[0], main[1]),
     };
-    let primary = "3: ens6    inet 10.0.1.5/24 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+    let primary = lines(&[inet("10.0.1.5", 24)]);
     let replayed = round_trip(&state, primary.to_owned()).unwrap();
     assert_eq!(replayed, expected(&state));
 }
@@ -266,7 +291,7 @@ fn a_route_through_a_nexthop_object_refuses_the_bind() {
                       10.9.0.0/16 nhid 7 via 10.0.1.1\n\
                       10.8.0.0/16 via 10.0.1.1 proto static\n",
     );
-    let primary = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+    let primary = primary();
     install(&binder.kernel, &state, primary.to_owned());
     // The kernel refuses this replay once the device returned to `ena`.
     binder.kernel.outputs.borrow_mut().insert(
@@ -305,7 +330,7 @@ fn a_route_listed_with_its_nexthop_id_alone_refuses_the_bind() {
                       10.9.0.0/16 nhid 9\n\
                       10.8.0.0/16 via 10.0.1.1 proto static\n",
     );
-    let primary = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+    let primary = primary();
     install(&binder.kernel, &state, primary.to_owned());
     // The kernel refuses a device beside a nexthop ID.
     binder.kernel.outputs.borrow_mut().insert(
@@ -329,8 +354,6 @@ fn a_route_listed_with_its_nexthop_id_alone_refuses_the_bind() {
     }
 }
 
-const PRIMARY: &str = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
-
 const PREFIX_ROUTE: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5\n";
 
 /// A main-table unicast route with a scope word binds, and release replays
@@ -338,7 +361,7 @@ const PREFIX_ROUTE: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5\n";
 #[test]
 fn a_main_table_unicast_route_with_a_scope_binds_and_replays_unchanged() {
     let state = State::listed(format!("{PREFIX_ROUTE}10.5.5.5 scope host\n"));
-    let replayed = round_trip(&state, PRIMARY.to_owned()).expect("the unicast route binds");
+    let replayed = round_trip(&state, primary()).expect("the unicast route binds");
     let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };
     assert_eq!(
         replayed.routes,
@@ -358,7 +381,7 @@ fn a_main_table_multicast_route_binds_and_replays_unchanged() {
     let state = State::listed(format!(
         "{PREFIX_ROUTE}multicast 239.1.0.0/16 scope link \n"
     ));
-    let replayed = round_trip(&state, PRIMARY.to_owned()).expect("the multicast route binds");
+    let replayed = round_trip(&state, primary()).expect("the multicast route binds");
     let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };
     assert_eq!(
         replayed.routes,
@@ -416,37 +439,20 @@ fn released_beside(
 /// does not know, which release would drop.
 #[test]
 fn each_unrestorable_address_attribute_refuses_with_its_detail() {
-    let primary = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
-    let lifetimes = "\\       valid_lft forever preferred_lft forever\n";
     let mut wrong = Vec::new();
+    let second = || inet("10.0.20.1", 24).broadcast("10.0.20.255");
     for (attributes, detail) in [
-        ("10.0.20.1 peer 10.0.20.2/32 scope global ens6", "peer"),
-        ("10.0.20.1/24 brd 10.0.20.255 scope link ens6", "scope"),
-        ("10.0.20.1/24 brd 10.0.20.255 scope global ens6:1", "label"),
-        (
-            "10.0.20.1/24 brd 10.0.20.255 scope global deprecated ens6",
-            "deprecated",
-        ),
-        (
-            "10.0.20.1/24 brd 10.0.20.255 scope global home ens6",
-            "addresses",
-        ),
-        (
-            "10.0.20.1/24 brd 10.0.20.255 scope global nodad ens6",
-            "addresses",
-        ),
-        (
-            "10.0.20.1/24 brd 10.0.20.255 scope global autojoin ens6",
-            "addresses",
-        ),
-        (
-            "10.0.20.1/24 brd 10.0.20.255 proto static scope global ens6",
-            "addresses",
-        ),
+        (inet("10.0.20.1", 32).peer("10.0.20.2"), "peer"),
+        (second().scope("253"), "scope"),
+        (second().label("ens6:1"), "label"),
+        (second().flag("deprecated"), "deprecated"),
+        (second().flag("home"), "addresses"),
+        (second().flag("nodad"), "addresses"),
+        (second().flag("autojoin"), "addresses"),
+        (second().protocol("4"), "addresses"),
     ] {
         let state = State::listed("10.0.1.0/24 proto kernel scope link src 10.0.1.5\n");
-        let line = format!("3: ens6    inet {attributes}{lifetimes}");
-        let outcome = round_trip(&state, format!("{primary}{line}"));
+        let outcome = round_trip(&state, lines(&[primary_address(), attributes.clone()]));
         if !matches!(outcome, Err(BindError::Eni(EniError::Unverifiable(named))) if named == detail)
         {
             wrong.push(format!("{attributes:?} wanted {detail:?}, got {outcome:?}"));
@@ -470,7 +476,7 @@ fn a_route_with_a_minimum_retransmission_timeout_refuses_the_bind() {
                       10.9.0.0/16 via 10.0.1.1 rto_min lock 40ms\n\
                       10.8.0.0/16 via 10.0.1.1 proto static\n",
     );
-    let primary = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+    let primary = primary();
     install(&binder.kernel, &state, primary.to_owned());
     // `ip` refuses this replay: "lock" is no value of `rto_min`.
     binder.kernel.outputs.borrow_mut().insert(
@@ -504,7 +510,7 @@ fn a_route_with_a_minimum_retransmission_timeout_refuses_the_bind() {
 /// listed, binds.
 #[test]
 fn a_route_with_an_unlocked_minimum_retransmission_timeout_refuses_the_bind() {
-    let primary = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+    let primary = primary();
     for (metric, refused) in [("rto_min 40ms", true), ("window 2000", false)] {
         let fixture = Fixture::new(4096);
         let binder = new_binder(&fixture);
@@ -544,7 +550,7 @@ fn a_main_table_route_ip_replays_into_the_local_table_refuses_the_bind() {
         "anycast 10.5.5.0 scope link",
     ] {
         let state = State::listed(format!("{PREFIX_ROUTE}{typed}\n"));
-        match round_trip(&state, PRIMARY.to_owned()) {
+        match round_trip(&state, primary()) {
             Err(BindError::Eni(EniError::Unverifiable("routes"))) => {}
             outcome => admitted.push(format!(
                 "main-table route {typed:?} was admitted; release: {outcome:?}"
@@ -562,7 +568,7 @@ fn bind_over_route(route: &str) -> (Fixture, super::binder::Binder<FakeKernel>) 
     let state = State::listed(format!(
         "10.0.1.0/24 proto kernel scope link src 10.0.1.5 \n{route} \n10.7.0.0/16 via 10.0.1.1 proto static \n"
     ));
-    let primary = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+    let primary = primary();
     install(&binder.kernel, &state, primary.to_owned());
     binder
         .kernel
@@ -605,7 +611,7 @@ fn a_route_with_count_metrics_binds_and_replays_unchanged() {
     let state = State::listed(format!(
         "{PREFIX_ROUTE}10.9.0.0/16 via 10.0.1.1 mtu 1400 advmss 1360\n"
     ));
-    let replayed = round_trip(&state, PRIMARY.to_owned()).expect("the route binds");
+    let replayed = round_trip(&state, primary()).expect("the route binds");
     let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };
     assert_eq!(
         replayed.routes,
@@ -649,7 +655,7 @@ fn a_route_with_a_metric_ip_lists_and_refuses_as_input_refuses_the_bind() {
             "10.0.1.0/24 proto kernel scope link src 10.0.1.5\n{route}\n\
                  10.8.0.0/16 via 10.0.1.1 proto static\n"
         ));
-        let primary = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+        let primary = primary();
         install(&binder.kernel, &state, primary.to_owned());
         // `ip` refuses this replay: the words are no input of the metric.
         binder
@@ -701,7 +707,7 @@ fn a_route_with_a_metric_ip_takes_back_round_trips_through_the_record_to_release
             .collect(),
         route_lines: format!("{}\n{}\n{}\n", main[0], main[1], main[2]),
     };
-    let primary = "3: ens6    inet 10.0.1.5/24 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+    let primary = lines(&[inet("10.0.1.5", 24)]);
     let replayed = round_trip(&state, primary.to_owned()).unwrap();
     assert_eq!(replayed, expected(&state));
 }
@@ -723,7 +729,7 @@ fn a_route_with_a_flag_word_ip_lists_and_refuses_as_input_refuses_the_bind() {
             "10.0.1.0/24 proto kernel scope link src 10.0.1.5\n{route}\n\
                  10.8.0.0/16 via 10.0.1.1 proto static\n"
         ));
-        let primary = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+        let primary = primary();
         install(&binder.kernel, &state, primary.to_owned());
         // `ip` refuses this replay: the flag word is no input.
         binder
@@ -773,7 +779,7 @@ fn a_route_with_the_onlink_flag_round_trips_through_the_record_to_release() {
             .collect(),
         route_lines: format!("{}\n{}\n", main[0], main[1]),
     };
-    let primary = "3: ens6    inet 10.0.1.5/24 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+    let primary = lines(&[inet("10.0.1.5", 24)]);
     let replayed = round_trip(&state, primary.to_owned()).unwrap();
     assert_eq!(replayed, expected(&state));
 }
@@ -796,7 +802,7 @@ fn a_route_listed_with_a_hardware_flag_refuses_the_bind() {
                  10.8.0.0/16 via 10.0.1.1 proto static\n\
                  {route}\n"
         ));
-        let primary = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+        let primary = primary();
         install(&binder.kernel, &state, primary.to_owned());
         // `ip` refuses this replay: "Error: either "to" is duplicate, or "offload" is a garbage."
         binder
@@ -842,7 +848,7 @@ fn a_route_listed_with_a_route_offload_flag_refuses_the_bind() {
                  10.8.0.0/16 via 10.0.1.1 proto static\n\
                  {route}\n"
         ));
-        let primary = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+        let primary = primary();
         install(&binder.kernel, &state, primary.to_owned());
         // `ip` refuses this replay: "Error: either "to" is duplicate, or "rt_trap" is a garbage."
         binder
@@ -868,8 +874,6 @@ fn a_route_listed_with_a_route_offload_flag_refuses_the_bind() {
         }
     }
 }
-
-const LIFETIME: &str = "ens6\\       valid_lft forever preferred_lft forever\n";
 
 /// A state whose device holds 10.0.1.5/24 and `second`/8 at scope global,
 /// with the routes Linux 6.12 lists for the two, and its address listing.
@@ -902,9 +906,7 @@ fn two_prefixes(second: Ipv4Addr) -> (State, String) {
             .collect(),
         route_lines,
     };
-    let address_lines = format!(
-        "3: ens6    inet 10.0.1.5/24 scope global {LIFETIME}3: ens6    inet {second}/8 scope global {LIFETIME}"
-    );
+    let address_lines = lines(&[inet("10.0.1.5", 24), inet(&second.to_string(), 8)]);
     (state, address_lines)
 }
 
@@ -945,9 +947,6 @@ fn route_commands(batch: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The primary address without its prefix route, so only listed routes reach a gateway.
-const BARE_PRIMARY: &str = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global noprefixroute ens6\\       valid_lft forever preferred_lft forever\n";
-
 /// Release replays host-scope routes, then link-scope routes, then the
 /// others, each group in listed order, because the kernel resolves a
 /// gateway only through a route of a nearer scope. The listing puts every
@@ -963,7 +962,7 @@ fn release_replays_each_route_after_the_routes_that_reach_its_gateway() {
                   10.2.0.0/16 via 10.0.1.1 proto static \n\
                   10.0.1.0/24 proto via scope link src 10.0.1.5 \n\
                   10.64.0.0/16 via 10.0.1.1 onlink \n";
-    let batch = released_batch(BARE_PRIMARY, listed).expect("the bind");
+    let batch = released_batch(&lines(&[bare_primary()]), listed).expect("the bind");
     assert_eq!(
         route_commands(&batch),
         [
@@ -994,7 +993,8 @@ fn a_device_less_host_route_in_the_eni_listing_is_passed_over() {
         "unreachable 10.4.0.0/16 rto_min lock 40ms",
     ] {
         let listed = format!("{PREFIX_ROUTE}{route} \n10.3.0.0/16 via 10.0.1.1 \n");
-        let batch = released_batch(PRIMARY, &listed).unwrap_or_else(|| panic!("{route}: refused"));
+        let batch =
+            released_batch(&primary(), &listed).unwrap_or_else(|| panic!("{route}: refused"));
         assert_eq!(
             route_commands(&batch),
             [
@@ -1036,7 +1036,7 @@ fn a_device_less_host_route_under_a_recorded_route_s_key_refuses_the_bind() {
         "blackhole 10.99.0.0/16 nhid 8",
         "blackhole 10.99.0.0/16 metric",
     ] {
-        assert_eq!(released_batch(PRIMARY, &listed(host)), None, "{host}");
+        assert_eq!(released_batch(&primary(), &listed(host)), None, "{host}");
     }
     for host in [
         "blackhole 10.9.0.0/16 metric 6",
@@ -1050,7 +1050,10 @@ fn a_device_less_host_route_under_a_recorded_route_s_key_refuses_the_bind() {
         "blackhole 10.99.0.0/16 proto nhid",
         "blackhole 10.99.0.0/16 nhid 8 via 10.1.1.1 dev d1",
     ] {
-        assert!(released_batch(PRIMARY, &listed(host)).is_some(), "{host}");
+        assert!(
+            released_batch(&primary(), &listed(host)).is_some(),
+            "{host}"
+        );
     }
 }
 
@@ -1072,7 +1075,8 @@ fn a_route_s_realm_binds_only_in_the_numeric_forms_ip_reads_back() {
     ] {
         let route = format!("10.8.0.0/16 via 10.0.1.1 {realm}");
         let listed = format!("{PREFIX_ROUTE}{route} \n");
-        let batch = released_batch(PRIMARY, &listed).unwrap_or_else(|| panic!("{realm}: refused"));
+        let batch =
+            released_batch(&primary(), &listed).unwrap_or_else(|| panic!("{realm}: refused"));
         assert!(
             route_commands(&batch).contains(&route),
             "{realm}: {batch:?}"
@@ -1089,7 +1093,7 @@ fn a_route_s_realm_binds_only_in_the_numeric_forms_ip_reads_back() {
         "realms 5",
     ] {
         let listed = format!("{PREFIX_ROUTE}10.8.0.0/16 via 10.0.1.1 {realm} \n");
-        assert_eq!(released_batch(PRIMARY, &listed), None, "{realm}");
+        assert_eq!(released_batch(&primary(), &listed), None, "{realm}");
     }
 }
 
@@ -1114,7 +1118,7 @@ fn a_route_with_a_tunnel_encapsulation_refuses_the_bind() {
         "10.9.0.0/16  encap ip id 5 src 0.0.0.0 dst 192.0.2.1 ttl 0 tos 0 \\\terspan_opts 2:0:1:63 via 10.0.1.1",
     ] {
         let listed = format!("{PREFIX_ROUTE}{route} \n");
-        assert_eq!(released_batch(PRIMARY, &listed), None, "{route}");
+        assert_eq!(released_batch(&primary(), &listed), None, "{route}");
     }
 }
 
@@ -1133,7 +1137,7 @@ fn a_route_listed_without_the_scope_replay_would_change_refuses_the_bind() {
         "10.7.0.0/16 proto scope",
     ] {
         let listed = format!("{PREFIX_ROUTE}{route} \n");
-        assert_eq!(released_batch(PRIMARY, &listed), None, "{route}");
+        assert_eq!(released_batch(&primary(), &listed), None, "{route}");
     }
     for route in [
         "10.7.0.0/16 scope link",
@@ -1143,7 +1147,8 @@ fn a_route_listed_without_the_scope_replay_would_change_refuses_the_bind() {
         "10.7.0.0/16 via 10.0.1.1 proto static metric 5",
     ] {
         let listed = format!("{PREFIX_ROUTE}{route} \n");
-        let batch = released_batch(PRIMARY, &listed).unwrap_or_else(|| panic!("{route}: refused"));
+        let batch =
+            released_batch(&primary(), &listed).unwrap_or_else(|| panic!("{route}: refused"));
         assert!(
             route_commands(&batch).iter().any(|run| run == route),
             "{route}: {batch:?}"
@@ -1174,7 +1179,8 @@ fn a_name_that_spells_a_refused_word_is_a_value_and_binds() {
         "10.8.0.0/16 proto metric scope link",
     ] {
         let listed = format!("{PREFIX_ROUTE}{route} \n");
-        let batch = released_batch(PRIMARY, &listed).unwrap_or_else(|| panic!("{route}: refused"));
+        let batch =
+            released_batch(&primary(), &listed).unwrap_or_else(|| panic!("{route}: refused"));
         assert!(
             route_commands(&batch).iter().any(|run| run == route),
             "{route}: {batch:?}"
@@ -1182,7 +1188,7 @@ fn a_name_that_spells_a_refused_word_is_a_value_and_binds() {
     }
     // A state flag stands where an attribute may, and release replays the route without it.
     let listed = format!("{PREFIX_ROUTE}10.8.0.0/16 via 10.0.1.1 proto dead dead linkdown \n");
-    let batch = released_batch(PRIMARY, &listed).expect("the flagged route binds");
+    let batch = released_batch(&primary(), &listed).expect("the flagged route binds");
     assert!(
         route_commands(&batch).contains(&"10.8.0.0/16 via 10.0.1.1 proto dead".to_owned()),
         "{batch:?}"
@@ -1194,7 +1200,7 @@ fn a_name_that_spells_a_refused_word_is_a_value_and_binds() {
         "10.8.0.0/16 via 10.0.1.1 proto trap offload",
     ] {
         let listed = format!("{PREFIX_ROUTE}{route} \n");
-        assert_eq!(released_batch(PRIMARY, &listed), None, "{route}");
+        assert_eq!(released_batch(&primary(), &listed), None, "{route}");
     }
 }
 
@@ -1207,7 +1213,7 @@ fn a_name_that_spells_a_refused_word_is_a_value_and_binds() {
 #[test]
 fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
     let listed = format!("{PREFIX_ROUTE}10.8.0.0/16 via 10.0.1.1 dev ens6 \n");
-    let batch = released_batch(PRIMARY, &listed).expect("a route line that names its device");
+    let batch = released_batch(&primary(), &listed).expect("a route line that names its device");
     assert_eq!(
         route_commands(&batch),
         [PREFIX_ROUTE.trim_end()],
@@ -1237,7 +1243,7 @@ fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
         "10.8.0.0/16 via 10.0.1.1 proto zebra\u{2003}onlink",
     ] {
         let listed = format!("{PREFIX_ROUTE}{route} \n");
-        assert_eq!(released_batch(PRIMARY, &listed), None, "{route}");
+        assert_eq!(released_batch(&primary(), &listed), None, "{route}");
     }
     for route in [
         "10.8.0.0/16 via inet6 fe80::1",
@@ -1251,7 +1257,8 @@ fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
         "multicast 239.2.0.0/16 via inet6 fe80::1 scope link",
     ] {
         let listed = format!("{PREFIX_ROUTE}{route} \n");
-        let batch = released_batch(PRIMARY, &listed).unwrap_or_else(|| panic!("{route}: refused"));
+        let batch =
+            released_batch(&primary(), &listed).unwrap_or_else(|| panic!("{route}: refused"));
         assert!(
             route_commands(&batch).iter().any(|run| run == route),
             "{route}: {batch:?}"
@@ -1271,7 +1278,7 @@ fn a_route_with_a_listed_rtt_or_rttvar_refuses_the_bind() {
         "rtt lock 300ms",
     ] {
         let listed = format!("{PREFIX_ROUTE}10.8.0.0/16 via 10.0.1.1 {metric} \n");
-        assert_eq!(released_batch(PRIMARY, &listed), None, "{metric}");
+        assert_eq!(released_batch(&primary(), &listed), None, "{metric}");
     }
 }
 
@@ -1309,7 +1316,7 @@ fn two_routes_under_one_replace_key_refuse_the_bind() {
             "{PREFIX_ROUTE}{} \n10.3.0.0/16 via 10.0.1.1 \n{} \n",
             pair[0], pair[1]
         );
-        assert_eq!(released_batch(PRIMARY, &listed), None, "{pair:?}");
+        assert_eq!(released_batch(&primary(), &listed), None, "{pair:?}");
     }
     for pair in [
         [
@@ -1334,7 +1341,8 @@ fn two_routes_under_one_replace_key_refuse_the_bind() {
         ],
     ] {
         let listed = format!("{PREFIX_ROUTE}{} \n{} \n", pair[0], pair[1]);
-        let batch = released_batch(PRIMARY, &listed).unwrap_or_else(|| panic!("{pair:?}: refused"));
+        let batch =
+            released_batch(&primary(), &listed).unwrap_or_else(|| panic!("{pair:?}: refused"));
         let routes = route_commands(&batch);
         for route in pair {
             assert!(routes.iter().any(|run| run == route), "{pair:?}: {batch:?}");
@@ -1360,7 +1368,7 @@ fn a_host_route_listed_by_its_type_alone_is_judged_as_one_listed_under_the_devic
         "blackhole 10.99.0.0/16 nhid 8 nexthop via 10.1.1.1 dev d1 weight 1",
         "blackhole 10.99.0.0/16 nhid 8 via 10.0.1.1 dev ens6 table 7",
     ] {
-        let batch = released_beside(PRIMARY, &listed, &format!("{host} \n"));
+        let batch = released_beside(&primary(), &listed, &format!("{host} \n"));
         assert_eq!(batch, None, "{host}");
     }
     for host in [
@@ -1371,10 +1379,10 @@ fn a_host_route_listed_by_its_type_alone_is_judged_as_one_listed_under_the_devic
         "blackhole 10.99.0.0/16 table 7 src 10.0.1.5",
         "blackhole 10.99.0.0/16 nhid 8 via 10.1.1.1 dev d1 table 7",
     ] {
-        let batch = released_beside(PRIMARY, &listed, &format!("{host} \n"));
+        let batch = released_beside(&primary(), &listed, &format!("{host} \n"));
         assert!(batch.is_some(), "{host}");
         let both = format!("{listed}{host} \n");
-        let batch = released_beside(PRIMARY, &both, &format!("{host} \n"));
+        let batch = released_beside(&primary(), &both, &format!("{host} \n"));
         assert!(batch.is_some(), "{host}, listed both ways");
     }
 }
@@ -1398,10 +1406,10 @@ fn a_route_of_another_device_the_bind_or_release_would_change_refuses_the_bind()
         "10.50.0.0/16 via 10.1.1.1 dev d1 src 10.0.1.5",
         "10.50.0.0/16 src 10.0.1.5 \\\tnexthop via 10.1.1.1 dev d1 weight 1 \\\tnexthop via 10.2.1.1 dev d2 weight 1",
     ] {
-        let batch = released_beside(PRIMARY, &listed, &format!("{host} \n"));
+        let batch = released_beside(&primary(), &listed, &format!("{host} \n"));
         assert_eq!(batch, None, "{host}");
     }
-    let alone = released_beside(PRIMARY, &listed, "").expect("the bind");
+    let alone = released_beside(&primary(), &listed, "").expect("the bind");
     let others = "10.0.1.0/24 dev ens6 proto kernel scope link src 10.0.1.5 \n\
         10.9.0.0/16 via 10.0.1.1 dev ens6 metric 5 \n\
         local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n\
@@ -1415,7 +1423,7 @@ fn a_route_of_another_device_the_bind_or_release_would_change_refuses_the_bind()
         10.60.0.0/16 \\\tnexthop via 10.1.1.1 dev d1 weight 1 \\\tnexthop via 10.2.1.1 dev d2 weight 1 \n\
         10.70.0.0/16 nhid 8 via 10.1.1.1 dev d1 \n";
     assert_eq!(
-        released_beside(PRIMARY, &listed, others),
+        released_beside(&primary(), &listed, others),
         Some(alone),
         "routes the bind and release leave alone"
     );
@@ -1435,7 +1443,7 @@ fn a_route_of_the_device_listed_only_in_the_complete_listing_refuses_the_bind() 
         "10.5.0.0/16 nhid 5",
         "10.5.0.0/16 nhid 5 proto static metric 20",
     ] {
-        let batch = released_beside(PRIMARY, PREFIX_ROUTE, &format!("{host} \n"));
+        let batch = released_beside(&primary(), PREFIX_ROUTE, &format!("{host} \n"));
         assert_eq!(batch, None, "{host}");
     }
 }
@@ -1451,19 +1459,19 @@ fn a_route_of_the_device_listed_only_in_the_complete_listing_refuses_the_bind() 
 /// `out` took no word of its route.
 #[test]
 fn a_table_s_or_a_program_s_name_in_a_seg6local_block_takes_no_word_of_its_route() {
-    let alone = released_beside(PRIMARY, PREFIX_ROUTE, "").expect("the bind");
+    let alone = released_beside(&primary(), PREFIX_ROUTE, "").expect("the bind");
     for host in [
         "10.50.0.0/16  encap seg6local action End.DT4 vrftable in dev vrf100 scope link",
         "10.50.0.0/16  encap seg6local action End.DT4 vrftable metric dev other0 scope link",
     ] {
-        let batch = released_beside(PRIMARY, PREFIX_ROUTE, &format!("{host} \n"));
+        let batch = released_beside(&primary(), PREFIX_ROUTE, &format!("{host} \n"));
         assert_eq!(batch.as_ref(), Some(&alone), "{host}");
     }
     for refused in [
         "10.50.0.0/16 \\\tnexthop encap seg6local action End.DT4 vrftable out dev ens6 weight 1 \\\tnexthop via 10.1.1.1 dev d1 weight 1",
         "10.50.0.0/16  encap seg6local action End.BPF endpoint out dev other0 scope link",
     ] {
-        let batch = released_beside(PRIMARY, PREFIX_ROUTE, &format!("{refused} \n"));
+        let batch = released_beside(&primary(), PREFIX_ROUTE, &format!("{refused} \n"));
         assert_eq!(batch, None, "{refused}");
     }
 }
@@ -1483,7 +1491,7 @@ fn a_table_s_or_a_program_s_name_in_a_seg6local_block_takes_no_word_of_its_route
 fn a_table_s_name_behind_lookup_in_a_seg6_block_takes_no_word_of_its_route() {
     const BLOCK: &str = "encap seg6 mode encap segs 1 [ fc00::1 ] lookup";
     let listed = format!("{PREFIX_ROUTE}10.9.0.0/16 via 10.0.1.1 \n");
-    let bound = |host: &str| released_beside(PRIMARY, &listed, &format!("{host} \n")).is_some();
+    let bound = |host: &str| released_beside(&primary(), &listed, &format!("{host} \n")).is_some();
     let hosts = [
         format!("10.50.0.0/16  {BLOCK} nexthop via 10.1.1.1 dev d1 src 10.0.1.5"),
         format!("10.9.0.0/16  {BLOCK} metric via 10.1.1.1 dev d1"),
@@ -1519,7 +1527,7 @@ fn a_table_s_name_behind_lookup_in_a_seg6_block_takes_no_word_of_its_route() {
 #[test]
 fn a_route_with_a_program_s_annotation_is_read_by_none_of_its_attributes() {
     let listed = format!("{PREFIX_ROUTE}10.9.0.0/16 via 10.0.1.1 \n");
-    let bound = |host: &str| released_beside(PRIMARY, &listed, &format!("{host} \n")).is_some();
+    let bound = |host: &str| released_beside(&primary(), &listed, &format!("{host} \n")).is_some();
     let refused = [
         "10.60.0.0/16 \\\tnexthop encap bpf in audit out dev ens6 weight 1 \\\tnexthop via 10.1.1.1 dev d1 weight 1",
         "10.9.0.0/16  encap bpf in policy metric 7 hook.o via 10.1.1.1 dev d1",
@@ -1561,7 +1569,7 @@ fn a_route_with_a_program_s_annotation_is_read_by_none_of_its_attributes() {
 #[test]
 fn a_route_with_a_program_s_annotation_refuses_the_bind_whatever_its_words_read_as() {
     let listed = format!("{PREFIX_ROUTE}10.9.0.0/16 via 10.0.1.1 \n");
-    let bound = |host: &str| released_beside(PRIMARY, &listed, &format!("{host} \n")).is_some();
+    let bound = |host: &str| released_beside(&primary(), &listed, &format!("{host} \n")).is_some();
     let refused = [
         "blackhole 10.99.0.0/16 encap bpf in policy nexthop hook.o:[entry] src 10.0.1.5",
         "blackhole 10.50.0.0/16 encap bpf out audit metric src 10.0.1.5",
@@ -1595,7 +1603,7 @@ fn a_route_with_a_program_s_annotation_refuses_the_bind_whatever_its_words_read_
 #[test]
 fn a_tunnel_s_source_inside_a_next_hop_is_not_the_route_s_preferred_source() {
     let listed = format!("{PREFIX_ROUTE}10.9.0.0/16 via 10.0.1.1 metric 5 \n");
-    let bound = |host: &str| released_beside(PRIMARY, &listed, &format!("{host} \n")).is_some();
+    let bound = |host: &str| released_beside(&primary(), &listed, &format!("{host} \n")).is_some();
     let own = "10.50.0.0/16 src 10.0.1.5 \\\tnexthop encap ip id 5 src 10.1.1.5 dst 192.0.2.1 ttl 0 tos 0 via 10.1.1.1 dev d1 weight 1 \\\tnexthop via 10.2.1.1 dev d2 weight 1";
     let block = "10.50.0.0/16 \\\tnexthop encap ip id 5 src 10.0.1.5 dst 192.0.2.1 ttl 0 tos 0 via 10.1.1.1 dev d1 weight 1 \\\tnexthop via 10.2.1.1 dev d2 weight 1";
     assert_eq!(
@@ -1619,7 +1627,7 @@ fn a_tunnel_s_source_inside_a_next_hop_is_not_the_route_s_preferred_source() {
 #[test]
 fn a_table_inside_an_encapsulation_is_not_the_table_of_a_route_whose_source_is_the_eni_s() {
     let listed = format!("{PREFIX_ROUTE}10.9.0.0/16 via 10.0.1.1 metric 5 \n");
-    let bound = |host: &str| released_beside(PRIMARY, &listed, &format!("{host} \n")).is_some();
+    let bound = |host: &str| released_beside(&primary(), &listed, &format!("{host} \n")).is_some();
     let hops = "\\\tnexthop encap seg6local action End.T table 7 via 10.1.1.1 dev d1 weight 1 \\\tnexthop via 10.2.1.1 dev d2 weight 1";
     let plain = "\\\tnexthop via 10.1.1.1 dev d1 weight 1 \\\tnexthop via 10.2.1.1 dev d2 weight 1";
     assert_eq!(
@@ -1648,54 +1656,51 @@ fn a_table_inside_an_encapsulation_is_not_the_table_of_a_route_whose_source_is_t
 /// no route to its gateway.
 #[test]
 fn a_gateway_route_binds_only_when_release_replays_a_route_to_its_gateway() {
-    let second = |flags: &str| {
-        format!(
-            "{PRIMARY}3: ens6    inet 10.0.5.5/24 brd 10.0.5.255 scope global {flags}ens6\\       valid_lft forever preferred_lft forever\n"
-        )
+    let second = |flags: &[&str]| {
+        let second = inet("10.0.5.5", 24).broadcast("10.0.5.255");
+        let second = (flags.iter()).fold(second, |second, flag| second.flag(flag));
+        lines(&[primary_address(), second])
     };
     for (addresses, routes) in [
-        (PRIMARY.to_owned(), "10.9.0.0/16 via 10.0.5.1"),
-        (PRIMARY.to_owned(), "10.9.0.0/16 via 10.0.1.1 scope link"),
+        (primary(), "10.9.0.0/16 via 10.0.5.1"),
+        (primary(), "10.9.0.0/16 via 10.0.1.1 scope link"),
         (
-            PRIMARY.to_owned(),
+            primary(),
             "10.0.5.0/24 tos 0x10 scope link \n10.9.0.0/16 via 10.0.5.1",
         ),
         (
-            PRIMARY.to_owned(),
+            primary(),
             "multicast 10.0.5.0/24 scope link \n10.9.0.0/16 via 10.0.5.1",
         ),
         (
-            PRIMARY.to_owned(),
+            primary(),
             "10.0.5.0/24 via 10.0.1.1 \n10.9.0.0/16 via 10.0.5.1",
         ),
         (
-            PRIMARY.to_owned(),
+            primary(),
             "10.0.5.1 scope link \n10.9.0.0/16 via 10.0.5.1 scope link",
         ),
-        (PRIMARY.to_owned(), "10.9.0.0/16 via inet6 2001:db8::1"),
-        (second("noprefixroute "), "10.9.0.0/16 via 10.0.5.1"),
+        (primary(), "10.9.0.0/16 via inet6 2001:db8::1"),
+        (second(&["noprefixroute"]), "10.9.0.0/16 via 10.0.5.1"),
     ] {
         let listed = format!("{PREFIX_ROUTE}{routes} \n");
         assert_eq!(released_batch(&addresses, &listed), None, "{routes}");
     }
     for (addresses, routes) in [
-        (PRIMARY.to_owned(), "10.9.0.0/16 via 10.0.5.1 onlink"),
+        (primary(), "10.9.0.0/16 via 10.0.5.1 onlink"),
         (
-            PRIMARY.to_owned(),
+            primary(),
             "10.9.0.0/16 via 10.0.5.1 \n10.0.5.0/24 scope link",
         ),
         (
-            PRIMARY.to_owned(),
+            primary(),
             "10.9.0.0/16 via 10.0.6.1 \n10.0.6.0/24 via 10.0.5.1 scope link \n10.0.5.1 scope host",
         ),
-        (PRIMARY.to_owned(), "10.9.0.0/16 via 10.0.1.5"),
-        (PRIMARY.to_owned(), "10.9.0.0/16 via 10.0.1.5 scope link"),
-        (PRIMARY.to_owned(), "10.9.0.0/16 via inet6 fe80::1"),
-        (
-            PRIMARY.to_owned(),
-            "10.9.0.0/16 via inet6 2001:db8::1 onlink",
-        ),
-        (second(""), "10.9.0.0/16 via 10.0.5.1"),
+        (primary(), "10.9.0.0/16 via 10.0.1.5"),
+        (primary(), "10.9.0.0/16 via 10.0.1.5 scope link"),
+        (primary(), "10.9.0.0/16 via inet6 fe80::1"),
+        (primary(), "10.9.0.0/16 via inet6 2001:db8::1 onlink"),
+        (second(&[]), "10.9.0.0/16 via 10.0.5.1"),
     ] {
         let listed = format!("{PREFIX_ROUTE}{routes} \n");
         assert!(
@@ -1713,24 +1718,21 @@ fn a_gateway_route_binds_only_when_release_replays_a_route_to_its_gateway() {
 /// primary of its own prefix.
 #[test]
 fn a_secondary_address_brings_no_prefix_route_to_a_gateway() {
-    let beside =
-        |second: &str| format!("{BARE_PRIMARY}3: ens6    inet {second} scope global {LIFETIME}");
+    let beside = |second: fake_links::Address| lines(&[bare_primary(), second]);
+    let later = || inet("10.0.1.6", 24).broadcast("10.0.1.255");
     let route = "10.9.0.0/16 via 10.0.1.1 \n";
     assert_eq!(
-        released_batch(&beside("10.0.1.6/24 brd 10.0.1.255"), route),
+        released_batch(&beside(later()), route),
         None,
         "a later address of the primary's prefix"
     );
     assert_eq!(
-        released_batch(
-            &beside("10.0.1.6/24 brd 10.0.1.255").replace("global ens6", "global secondary ens6"),
-            route
-        ),
+        released_batch(&beside(later().flag("secondary")), route),
         None,
         "the same address listed as a secondary"
     );
     assert!(
-        released_batch(&beside("10.0.1.6/25 brd 10.0.1.127"), route).is_some(),
+        released_batch(&beside(inet("10.0.1.6", 25).broadcast("10.0.1.127")), route).is_some(),
         "the primary of a longer prefix: refused"
     );
 }
@@ -1742,18 +1744,21 @@ fn a_secondary_address_brings_no_prefix_route_to_a_gateway() {
 /// prefix.
 #[test]
 fn an_address_of_a_zero_network_brings_no_prefix_route_to_a_gateway() {
-    let beside =
-        |address: &str| format!("{BARE_PRIMARY}3: ens6    inet {address} scope global {LIFETIME}");
-    for (address, gateway) in [
-        ("192.0.2.1/0", "198.51.100.1"),
-        ("10.0.0.5/4", "10.0.1.1"),
-        ("0.1.2.3/24", "0.1.2.1"),
+    let beside = |local: &str, prefix: u32| lines(&[bare_primary(), inet(local, prefix)]);
+    for (local, prefix, gateway) in [
+        ("192.0.2.1", 0, "198.51.100.1"),
+        ("10.0.0.5", 4, "10.0.1.1"),
+        ("0.1.2.3", 24, "0.1.2.1"),
     ] {
         let route = format!("10.9.0.0/16 via {gateway} \n");
-        assert_eq!(released_batch(&beside(address), &route), None, "{address}");
+        assert_eq!(
+            released_batch(&beside(local, prefix), &route),
+            None,
+            "{local}/{prefix}"
+        );
     }
     assert!(
-        released_batch(&beside("1.0.0.5/8"), "10.9.0.0/16 via 1.0.1.1 \n").is_some(),
+        released_batch(&beside("1.0.0.5", 8), "10.9.0.0/16 via 1.0.1.1 \n").is_some(),
         "an address of 1.0.0.0/8: refused"
     );
 }
@@ -1766,7 +1771,7 @@ fn binds_with(path: &str, text: &str, route: &str) -> bool {
     let binder = new_binder(&fixture);
     fixture.file(path, text);
     let state = State::listed(format!("{PREFIX_ROUTE}{route} \n"));
-    install(&binder.kernel, &state, PRIMARY.to_owned());
+    install(&binder.kernel, &state, primary());
     match bind_eni(&binder, None, &FakeMetadata::new()) {
         Err(BindError::Eni(EniError::Unverifiable("routes"))) => {
             assert!(untouched(&binder), "the refused bind wrote");
@@ -1827,10 +1832,14 @@ fn a_route_through_an_ipv6_gateway_binds_only_where_a_new_device_starts_with_ipv
 /// becomes the primary, whichever is the lower number.
 #[test]
 fn release_assigns_a_primary_address_before_a_lower_numbered_secondary() {
-    let addresses = "3: ens6    inet 10.0.1.9/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n\
-                     3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global secondary ens6\\       valid_lft forever preferred_lft forever\n";
+    let addresses = lines(&[
+        inet("10.0.1.9", 24).broadcast("10.0.1.255"),
+        inet("10.0.1.5", 24)
+            .broadcast("10.0.1.255")
+            .flag("secondary"),
+    ]);
     let routes = "10.0.1.0/24 proto kernel scope link src 10.0.1.9 \n";
-    let batch = released_batch(addresses, routes).expect("the bind");
+    let batch = released_batch(&addresses, routes).expect("the bind");
     let assigned: Vec<&str> = batch
         .iter()
         .filter_map(|run| run.strip_prefix("ip addr replace "))
@@ -1872,16 +1881,16 @@ fn release_orders_a_recorded_route_by_its_scope_whatever_its_other_words() {
     }
 }
 
-/// A name that holds a space outside ASCII is one word to `ip` and several
-/// to the capture, so an address line with one refuses the bind.
 #[test]
-fn an_address_line_with_a_space_outside_ascii_refuses_the_bind() {
-    let address = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global\u{2003}dynamic ens6\\       valid_lft forever preferred_lft forever\n";
-    let outcome = round_trip(&State::listed(PREFIX_ROUTE), address.to_owned());
+fn an_address_scope_named_with_a_space_outside_ascii_refuses_the_bind() {
+    let address = primary_address()
+        .scope("global\u{2003}dynamic")
+        .flag("dynamic");
+    let outcome = round_trip(&State::listed(PREFIX_ROUTE), lines(&[address]));
     assert!(
         matches!(
             outcome,
-            Err(BindError::Eni(EniError::Unverifiable("addresses")))
+            Err(BindError::Eni(EniError::Unverifiable("scope")))
         ),
         "{outcome:?}"
     );

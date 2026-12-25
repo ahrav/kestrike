@@ -32,15 +32,16 @@ use std::time::{Duration, Instant};
 
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
+use super::fake_links;
 use super::fixture::{
-    Action, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, lock_requests,
+    Action, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, lock_requests,
 };
 use super::host::{Kernel, SysfsKernel};
 use super::lock::{DeviceLock, LOCK_NAME, ROUTE_STEP_LOCK, RouteStepLock};
 use crate::exact_child;
 
 /// The listing of the ENI's addresses that a bind's capture reads.
-const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
+const SHOW_ADDR: &str = "ip -json -details -N addr show dev ens6";
 /// The listing of the ENI's routes that a bind's capture reads.
 const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
 /// The routes of the watched replays' record, in listing order: the prefix
@@ -115,9 +116,10 @@ const DEVICE_LOCKS: &str = "the device lock directory";
 /// addresses and the routes [`ROUTES`], whose replay takes two route
 /// batches.
 fn two_route_batches(binder: &Binder<FakeKernel>) {
-    let second = "3: ens6    inet 10.0.3.5/24 brd 10.0.3.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+    let second = fake_links::Address::inet("10.0.3.5", 24, "ens6").broadcast("10.0.3.255");
+    let listed = fake_links::addressed(&fake_links::ens6(), &[fake_links::ens6_address(), second]);
     let mut outputs = binder.kernel.outputs.borrow_mut();
-    outputs.insert(SHOW_ADDR.into(), Some(format!("{ENS6_ADDRESS}{second}")));
+    outputs.insert(SHOW_ADDR.into(), Some(listed));
     outputs.insert(SHOW_ROUTE.into(), Some(ROUTES.join("\n") + "\n"));
 }
 

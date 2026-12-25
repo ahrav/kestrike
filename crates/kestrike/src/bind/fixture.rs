@@ -1392,14 +1392,6 @@ pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &str) -> S
     entry + "\n"
 }
 
-/// The fixture ENI's address line as `ip -4 -o addr show dev ens6` prints it.
-#[cfg(test)]
-pub(super) const ENS6_ADDRESS: &str = "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global dynamic ens6\\       valid_lft 3000sec preferred_lft 3000sec\n";
-
-/// The fixture ENI's link line as `ip -o link show dev ens6` prints it.
-#[cfg(test)]
-pub(super) const ENS6_LINK: &str = "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n";
-
 /// The command lines of the route read a restore of the fixture's ENI runs
 /// between its addresses and its routes, in the order it runs them: the
 /// ENI's routes by its interface index and every IPv4 route of the host,
@@ -1563,10 +1555,6 @@ impl FakeKernel {
                 Some(fake_links::VERSION_LINE.to_owned()),
             ),
             (
-                "ip -4 -o addr show dev ens6".to_owned(),
-                Some(ENS6_ADDRESS.to_owned()),
-            ),
-            (
                 "ip -4 -o route show table all dev ens6".to_owned(),
                 Some("10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n".to_owned()),
             ),
@@ -1582,26 +1570,6 @@ impl FakeKernel {
             (
                 "ip -6 -o route show table all".to_owned(),
                 Some(LOOPBACK6_LOCAL.to_owned()),
-            ),
-            (
-                "ip -4 -o link show dev ens6".to_owned(),
-                Some(ENS6_LINK.to_owned()),
-            ),
-            (
-                "ip -4 -o link show dev ens7".to_owned(),
-                Some(ENS6_LINK.replace("3: ens6", "4: ens7")),
-            ),
-            (
-                "ip -6 -o link show dev ens6".to_owned(),
-                Some(ENS6_LINK.to_owned()),
-            ),
-            (
-                "ip -6 -o link show dev ens7".to_owned(),
-                Some(ENS6_LINK.replace("3: ens6", "4: ens7")),
-            ),
-            (
-                "ip -4 -o addr show dev ens7".to_owned(),
-                Some("4: ens7    inet 10.0.1.7/24 brd 10.0.1.255 scope global ens7\n".to_owned()),
             ),
             (
                 fake_links::address_listing("ens6"),
