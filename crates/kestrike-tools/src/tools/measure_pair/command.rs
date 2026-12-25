@@ -203,8 +203,9 @@ the offer of every call whose time has come. Beside a
 driver's file a workload file whose restart_span_s is above its steady_s is refused. The hit
 gate's file is refused where its header names another workload than request-weighted or
 large-object, the two the cell runs, where its header differs
-from the workload file, whose weights it states under either name, so that a header of the
-large-object workload is taken beside a workload file of that workload's weights alone, where
+from the workload file, whose weights it states under either name: the command ties no name to
+weights, so the file of a run of the large-object workload, whose header states the weights 0, 0,
+1 and 0, is taken beside a workload file of those weights alone, where
 its header plans more than 4,194,304 requests, the most one run of
 the cell plans, where it holds another count of lines than its header plans, where a
 line's intended send or record is off the schedule its rate and seed give or its source is not

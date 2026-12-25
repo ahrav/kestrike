@@ -977,6 +977,11 @@ fn a_plan_above_the_cell_s_request_limit_is_refused_by_its_header() {
 /// the same and no entry stands at the record's path. Beside a workload file of its own
 /// weights it is taken and prints the four hit-latency lines, the lines that the same samples
 /// print under a header that names `request-weighted`.
+///
+/// The control is taken as well: the fixture's own file, of equal weights, under a header that
+/// names `large-object`, beside the fixture's workload file. It prints the fixture's four
+/// lines, where a reader that held the name `large-object` to the weights 0, 0, 1 and 0
+/// refuses it.
 #[test]
 fn a_header_of_the_large_object_workload_is_taken_beside_a_workload_file_of_its_weights() {
     let weighed = WORKLOAD.replace("\"weights\": [1, 1, 1, 1]", "\"weights\": [0, 0, 1, 0]");
@@ -987,15 +992,28 @@ fn a_header_of_the_large_object_workload_is_taken_beside_a_workload_file_of_its_
         "{}",
         nominal[0]
     );
-    let mut lines = nominal.clone();
-    lines[0] = lines[0].replace(
-        "\"workload\":\"request-weighted\"",
-        "\"workload\":\"large-object\"",
-    );
-    assert_ne!(
-        lines[0], nominal[0],
-        "the header names the large-object workload"
-    );
+    // `lines` under a header that names the large-object workload, its weights as they were.
+    let renamed = |lines: &[String]| {
+        let mut lines = lines.to_vec();
+        lines[0] = lines[0].replace(
+            "\"workload\":\"request-weighted\"",
+            "\"workload\":\"large-object\"",
+        );
+        assert!(
+            lines[0].contains("\"workload\":\"large-object\""),
+            "{}",
+            lines[0]
+        );
+        lines
+    };
+    let lines = renamed(&nominal);
+    let rows = ["p50", "p90", "p99", "large-p99"];
+    let rows = rows.map(|row| format!("io2-served.hit-latency-{row}"));
+    let targets = |out: &str| -> Vec<String> {
+        let named = out.lines();
+        let named = named.map(|line| line.split('"').nth(3).expect("a line names its target"));
+        named.map(str::to_owned).collect()
+    };
 
     let desk = Desk::new();
     let refused = desk.lines(&lines, &[]);
@@ -1004,16 +1022,22 @@ fn a_header_of_the_large_object_workload_is_taken_beside_a_workload_file_of_its_
     assert!(refused.err[0].ends_with(reason), "{:?}", refused.err);
     desk.unrecorded(&text(&lines), &refused);
 
+    let fixture = gate();
+    assert!(
+        fixture[0].contains("\"weights\":[1,1,1,1]"),
+        "{}",
+        fixture[0]
+    );
+    let control = desk.lines(&renamed(&fixture), &[]);
+    assert_eq!(control.code, 0, "{:?}", control.err);
+    assert_eq!(targets(&control.out), rows, "{}", control.out);
+    let named = desk.lines(&fixture, &[]);
+    assert_eq!(control.out, named.out, "the workload's name moves no line");
+
     desk.put("workload.json", &weighed);
     let taken = desk.lines(&lines, &[]);
     assert_eq!(taken.code, 0, "{:?}", taken.err);
-    let targets = taken.out.lines();
-    let targets: Vec<&str> = targets
-        .map(|line| line.split('"').nth(3).expect("a line names its target"))
-        .collect();
-    let rows = ["p50", "p90", "p99", "large-p99"];
-    let rows = rows.map(|row| format!("io2-served.hit-latency-{row}"));
-    assert_eq!(targets, rows, "{}", taken.out);
+    assert_eq!(targets(&taken.out), rows, "{}", taken.out);
     let named = desk.lines(&nominal, &[]);
     assert_eq!(taken.out, named.out, "the workload's name moves no line");
 }
