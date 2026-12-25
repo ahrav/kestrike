@@ -850,3 +850,35 @@ fn a_bound_roll_starts_no_drain_while_the_volume_clock_reads_what_the_next_load_
         assert_eq!(left.exit, Exit::Stopped, "{reading:?}");
     }
 }
+
+#[test]
+fn a_volume_clock_that_turns_between_the_check_and_the_stop_resumes_the_restart_at_the_withdrawal()
+{
+    let control = unrequested();
+    for reading in [WIDE, DISRUPTED] {
+        let (left, kept) = with_cell(&CLOCK_READS, None, || {
+            with_cell(&FILL_AFTER_RESUME, true, || {
+                composed(restart_request, vec![hosted()], &Rc::default(), |slot| {
+                    let duties = slot.as_ref().expect("the harness keeps its duties");
+                    if duties.planned_state() == Some(crate::failover::planned::State::Sealed) {
+                        CLOCK_READS.with(|cell| cell.set(Some(reading)));
+                    }
+                })
+            })
+        });
+        assert_eq!(bindings(), [Binding::Accept], "{reading:?}");
+        assert_eq!(kept.refused.get(), Some(clocked(reading)), "{reading:?}");
+        assert!(
+            left.drained && kept.begun.get().is_some_and(|begun| begun >= 1),
+            "{reading:?}: the first admission passed and the restart drained"
+        );
+        assert_eq!(left.resumed, Some(Resume::Store), "{reading:?}");
+        let resumed = ExitStatus::Resumed(Resume::Store);
+        assert_eq!(left.status, Some(resumed), "{reading:?}");
+        assert_eq!(left.exit, Exit::Stopped, "{reading:?}");
+        assert!(left.admission_open && left.session_kept, "{reading:?}");
+        assert_eq!(left.filled, Some(true), "{reading:?}");
+        assert_eq!((left.commands_after, left.medium_after), (None, None));
+        assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+    }
+}

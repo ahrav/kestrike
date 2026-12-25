@@ -626,13 +626,14 @@ fn requested_with(
             let filled = Cell::new(None::<bool>);
             let mut filling: super::tests::Filling<'_> = None;
             let volume_clock = stage.clock.clone();
-            let mut clocked = false;
+            let mut clocked = None;
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
-                    if let Some(reading) = CLOCK_READS.with(Cell::get).filter(|_| !clocked) {
+                    let reads = CLOCK_READS.with(Cell::get);
+                    if let Some(reading) = reads.filter(|_| reads != clocked) {
                         volume_clock.queue(&[reading]);
                     }
-                    clocked = true;
+                    clocked = reads;
                     if super::roll_tests::resumed_reason().is_some() {
                         resumed_for.set(resumed_for.get() + 1);
                         let fills = FILL_AFTER_RESUME.with(Cell::get) && filled.get().is_none();
