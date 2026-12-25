@@ -549,7 +549,8 @@ pub enum Reason {
     /// A reported build or the target fails to read a format version the other writes. An owned shard's stored
     /// record version falls outside the write range of the restart target or of the shard's named standby build.
     Incompatible,
-    /// A shard of a watched action reports a refused or held restart, a hold or a retirement request. The gate
+    /// A shard of a watched action reports a refused or held restart, a hold or a retirement request, or holds an
+    /// active volume whose record names another shard, which every sequence of the shard refuses. The gate
     /// watches each unreleased action, and each restart of the installed release from its basic evidence to its full
     /// evidence while its host owns the shard.
     /// Before the first install the gate watches each restart it holds short of full evidence (HANDED).
@@ -836,7 +837,7 @@ pub struct HostFact<'a> {
 /// may name the owner's hold on every other such shard as well (PASS-SHARE in `zone_loop::deploy`); the gate reads
 /// it on a watched action's shard alone.
 /// `enrolled` holds when the active volume record shows a live attach of the record's named standby with an
-/// enrolled pair and names the record's shard or none.
+/// enrolled pair.
 #[derive(Debug, Clone, Copy)]
 pub struct ShardFact<'a> {
     pub shard: Shard,
@@ -4393,8 +4394,8 @@ fn owner_ready(record: &ShardRecord, observation: &Observation<'_>) -> Result<()
     Ok(())
 }
 
-/// The halt a shard's own state shows: a held replacement, or a held restart, a hold or a retirement request on a
-/// shard of a watched action, which `acted` tells.
+/// The halt a shard's own state shows: a held replacement, or a held restart, a hold, a retirement request or an
+/// active volume whose record names another shard on a shard of a watched action, which `acted` tells.
 fn shard_halt(fact: &ShardFact<'_>, acted: &dyn Fn(Shard) -> bool) -> Option<Reason> {
     let held =
         fact.state == ShardState::ReplacementHeld || fact.blocker == Some(Blocker::CorrelatedHold);
@@ -4404,7 +4405,12 @@ fn shard_halt(fact: &ShardFact<'_>, acted: &dyn Fn(Shard) -> bool) -> Option<Rea
     let refused = fact.state == ShardState::RetirementRequested
         || matches!(
             fact.blocker,
-            Some(Blocker::RestartHeld | Blocker::RecordedHolderHold | Blocker::DeviceFailureHold)
+            Some(
+                Blocker::RestartHeld
+                    | Blocker::RecordedHolderHold
+                    | Blocker::DeviceFailureHold
+                    | Blocker::VolumeNamedElsewhere
+            )
         );
     #[cfg(test)]
     let refused = refused

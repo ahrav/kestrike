@@ -914,7 +914,8 @@ impl Plan {
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
     /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
-    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, and an `Alarm(Fence)` for each host
+    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted` and each step in `Plan::deferred`, and
+    /// an `Alarm(Fence)` for each host
     /// of `Plan::awaited` whose wait reaches the fence's bound (`ZoneLoop::overdue_steps`). An earlier `Alarm(Fence)`
     /// of the call counts as that host's outcome.
     ///

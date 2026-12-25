@@ -44,7 +44,8 @@
 //!   held, and that tick's phase admits and sends nothing. The view reads the survey's evidence of the hold, not
 //!   the latch's write.
 //! - OWNER-HOLD: the survey names one blocker a shard, and `Zone::assess` answers these ahead of the owner's hold,
-//!   in this order: a retirement request, a volume state, the `SelfSuspect` or `QuorumUnreachable` of
+//!   in this order: another shard's name on the active volume's record, a retirement request, a volume state, the
+//!   `SelfSuspect` or `QuorumUnreachable` of
 //!   QUORUM-PREMISE on a `Protected` shard, `StandbyUnknown`, `OwnerNotReady`, the device hold of another attached
 //!   host (DEVICE-HOLD-GUARD), and an enrollment blocker. The gate reads a transfer by its target's
 //!   report and a restart by a fresh report of its host, so the view's blocker is its one reading of a held restart
@@ -108,7 +109,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
-use crate::failover::reconcile::{StandbyGate, foreign};
+use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::Host;
 use crate::failover::report::HostReport;
 use crate::failover::rollout::grade::target;
@@ -543,8 +544,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let records = seen.records.as_ref().ok().and_then(Option::as_ref);
                 let enrolled = records.is_some_and(|records| {
                     let standby = records.record.standby;
-                    !foreign(&records.active, records.record.shard)
-                        && standby.is_some_and(|standby| records.active.enrolled(standby).is_some())
+                    standby.is_some_and(|standby| records.active.enrolled(standby).is_some())
                 });
                 let latching = matches!(row.state, ShardState::Replacing { .. })
                     && records.is_some_and(|records| self.hold_due(records));
@@ -615,15 +615,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let observation = self.gate_view(survey, view, now_us, self.designates(survey));
         let blockers = (observation.shards.iter()).map(|fact| (fact.shard, fact.blocker));
         Some(blockers.collect())
-    }
-
-    /// Tests read each shard's [`ShardFact::enrolled`] from the deploy phase's gate view for the `survey` tick.
-    #[cfg(test)]
-    pub(crate) fn gate_enrolled(&self, survey: &Survey, now_us: u64) -> Option<Vec<(Shard, bool)>> {
-        let view = survey.observation().zone.as_ref().ok()?;
-        let observation = self.gate_view(survey, view, now_us, self.designates(survey));
-        let enrolled = (observation.shards.iter()).map(|fact| (fact.shard, fact.enrolled));
-        Some(enrolled.collect())
     }
 
     /// What the gate answers on `survey` under two views: one whose pass reads the owner's hold of every shard, then

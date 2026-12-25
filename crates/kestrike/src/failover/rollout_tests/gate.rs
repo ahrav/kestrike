@@ -1586,7 +1586,7 @@ fn the_spacing_bound_delays_a_host_s_next_shard() {
 #[test]
 fn each_halt_input_latches_until_a_resume_that_finds_it_cleared() {
     type Spoil = fn(&mut World, &Action);
-    let cases: [(&str, Spoil, Reason, bool); 14] = [
+    let cases: [(&str, Spoil, Reason, bool); 15] = [
         (
             "restart refused",
             |world, _| world.entry(1).recovery.outcome = Some(RecoveryOutcome::Refused),
@@ -1608,6 +1608,22 @@ fn each_halt_input_latches_until_a_resume_that_finds_it_cleared() {
                 let state = (
                     ShardState::RetirementRequested,
                     Some(Blocker::RetirementRequested),
+                );
+                world.states.insert(shard(1), state);
+            },
+            Reason::RestartRefused,
+            true,
+        ),
+        (
+            "an active volume whose record names another shard",
+            |world, _| {
+                let volume = world.records[&shard(1)].active;
+                let state = (
+                    ShardState::NamedElsewhere {
+                        volume,
+                        shard: shard(2),
+                    },
+                    Some(Blocker::VolumeNamedElsewhere),
                 );
                 world.states.insert(shard(1), state);
             },

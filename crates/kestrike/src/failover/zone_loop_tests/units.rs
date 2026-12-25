@@ -1238,5 +1238,9 @@ fn a_start_over_a_volume_whose_record_names_another_shard_leaves_its_unit_and_it
         );
         assert_eq!(plan.shards[0].state, named_elsewhere, "{plan:?}");
         assert_eq!(plan.refused, [], "{plan:?}");
+        let own: Vec<&Step> = (plan.steps.iter())
+            .filter(|step| step.shard() == shard(1))
+            .collect();
+        assert!(own.is_empty(), "a step of the named shard: {own:?}");
     }
 }

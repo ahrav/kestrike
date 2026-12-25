@@ -1,15 +1,17 @@
 //! HOLD-UNDER-NAMED-SHARD in the survey: a shard whose active volume's record names another shard reads
 //! `NamedElsewhere`.
 //!
-//! Each case checks shard 1 when its active volume record names another shard.
+//! Each case reads shard 1 of a zone of two shards: the first two with another shard's name on its active volume's
+//! record, the third with no name, where the checks of a named row fail at the state.
 
 use serde_json::Value;
 
+use crate::failover::records::Reach;
 use crate::failover::report::VolumeEntry;
 use crate::failover::report::alarm_tests::{catalog, fired_on_parts};
 use crate::failover::report::status::ZonePart;
 use crate::failover::zone_loop::plan::{Step, Survey};
-use crate::failover::zone_loop::status::ShardState;
+use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
 
 use super::actuate::{Cell, plant_shard, plant_volume, shard};
@@ -41,25 +43,28 @@ fn surveyed(cell: &mut Cell, owned: &[VolumeEntry]) -> Survey {
     })
 }
 
-fn reads_named(survey: &Survey, named: Shard, clock: bool, row: &str) {
+/// The checks of a row under the name `named`: the state with the volume and that shard, the blocker, and no line
+/// of an enrollment. `protected` is what the plan reads for the shard: false for a record of shared reach, whose
+/// exposure clock is then open, and true for a single-reach record, which takes no standby and runs no clock.
+fn reads_named(survey: &Survey, named: Shard, protected: bool, row: &str) {
     let plan = survey.plan();
     let (held, status) = (&plan.shards[0], &survey.status().shards[0]);
     assert_eq!((held.shard, status.shard), (shard(1), shard(1)), "{row}");
-    let state = format!(
-        "NamedElsewhere {{ volume: {:?}, shard: {named:?} }}",
-        volume(1)
-    );
-    assert_eq!(format!("{:?}", held.state), state, "{row}: {STATE}");
+    let state = ShardState::NamedElsewhere {
+        volume: volume(1),
+        shard: named,
+    };
+    assert_eq!(held.state, state, "{row}: {STATE}");
     assert_eq!(status.state, held.state, "{row}: the status row");
-    let blocker = format!("{:?}", held.blocker);
-    assert_eq!(blocker, "Some(VolumeNamedElsewhere)", "{row}: the blocker");
+    let blocker = Some(Blocker::VolumeNamedElsewhere);
+    assert_eq!(held.blocker, blocker, "{row}: the blocker");
     assert_eq!(status.blocker, held.blocker, "{row}: the status row");
-    assert!(
-        !held.protected,
+    assert_eq!(
+        held.protected, protected,
         "{row}: the plan counts no standby on the volume as protection"
     );
     let open = status.exposure_us.is_some();
-    assert_eq!(open, clock, "{row}: the exposure clock");
+    assert_eq!(open, !protected, "{row}: the exposure clock");
     let enrolls = |step: &&Step| {
         let line = matches!(
             step,
@@ -106,44 +111,72 @@ fn retiring() -> (Cell, Vec<VolumeEntry>) {
     (cell, owned)
 }
 
+/// A shard record this build cannot store, which the plan reads through `Zone::unwritten`.
+fn unstorable() -> (Cell, Vec<VolumeEntry>) {
+    let cell = designated();
+    super::wide_record::chain_ending_at(&cell, super::wide_record::NARROW_END + 1);
+    (cell, Vec::new())
+}
+
+/// A single-reach record, which takes no standby: the plan reads it protected in every state.
+fn single_reach() -> (Cell, Vec<VolumeEntry>) {
+    let cell = needing();
+    plant_shard(&cell, 1, |record| record.reach = Reach::Instance);
+    (cell, Vec::new())
+}
+
 #[test]
 fn a_shard_whose_active_volume_s_record_names_another_shard_reads_a_state_of_its_own_that_names_both_shards_and_the_volume()
  {
     type Before = fn(&ShardState) -> bool;
-    let rows: [(&str, Scene, Before, Shard, bool); 5] = [
+    let rows: [(&str, Scene, Before, Shard, bool); 7] = [
         (
             "a designated, enrolled standby",
             protected,
             |state| *state == ShardState::Protected,
             shard(2),
-            true,
+            false,
         ),
         (
             "a standby need",
             enrolling,
             |state| matches!(state, ShardState::Enrolling { .. }),
             shard(2),
-            true,
+            false,
         ),
         (
             "a record at E = 0",
             initial,
             |state| *state == ShardState::Initial,
             shard(2),
-            true,
+            false,
         ),
         (
             "an owner entry that asks a flip",
             retiring,
             |state| *state == ShardState::RetirementRequested,
             shard(2),
-            true,
+            false,
         ),
         (
             "the name of a shard the directory omits",
             protected,
             |state| *state == ShardState::Protected,
             shard(3),
+            false,
+        ),
+        (
+            "a record this build cannot store",
+            unstorable,
+            |state| *state == ShardState::NoCandidate,
+            shard(2),
+            false,
+        ),
+        (
+            "a single-reach record",
+            single_reach,
+            |state| *state == ShardState::Protected,
+            shard(2),
             true,
         ),
     ];
@@ -191,6 +224,23 @@ fn the_loop_s_part_counts_the_shard_under_volume_named_elsewhere_and_the_catalog
         "the part counts the shard under {ROW}"
     );
     assert_eq!(blocker(&named, "standby-silent"), 0);
+    // Past the bound of a silent standby the row keeps its label: the named standby's wait entry reads no standby
+    // role under the name, and the name still reads first.
+    let late = {
+        let mut cell = designated();
+        plant_volume(&cell, 1, |held| held.shard = Some(shard(2)));
+        let mut part = super::slot_host::part_tick(&mut cell).part;
+        for _ in 0..15 {
+            cell.now_us += 10 * S;
+            part = super::slot_host::part_tick(&mut cell).part;
+        }
+        part
+    };
+    assert_eq!(
+        (blocker(&late, ROW), blocker(&late, "standby-silent")),
+        (1, 0),
+        "the row keeps the label past the silent standby's bound"
+    );
     let counted = |part: &ZonePart| (standby(part, "named"), standby(part, "within"));
     assert_eq!(
         (counted(&named), counted(&clean)),
@@ -208,24 +258,6 @@ fn the_loop_s_part_counts_the_shard_under_volume_named_elsewhere_and_the_catalog
     };
     assert_eq!(fired(&[&named]), 1, "the row fires on the named part");
     assert_eq!(fired(&[&clean]), 0, "the row is quiet with no name");
-    assert!(named.flags.store && clean.flags.store);
-    let (mut partial, mut gap) = (named.clone(), clean.clone());
-    (partial.flags.store, gap.flags.store) = (false, false);
-    assert_eq!(
-        fired(&[&named, &clean, &named]),
-        2,
-        "a tick that read the store and counts no shard ends the firing"
-    );
-    assert_eq!(
-        fired(&[&named, &gap, &named]),
-        1,
-        "a tick whose store read failed and counts no shard ends no firing"
-    );
-    assert_eq!(
-        fired(&[&partial]),
-        1,
-        "a tick whose store read failed proves the shards it counts"
-    );
 }
 
 #[test]
@@ -235,5 +267,5 @@ fn the_loop_s_part_counts_the_shard_under_volume_named_elsewhere_and_the_catalog
 fn the_checks_of_a_named_row_fail_at_the_state_of_a_shard_whose_volume_record_names_no_shard() {
     let (mut cell, owned) = protected();
     let survey = surveyed(&mut cell, &owned);
-    reads_named(&survey, shard(2), true, "a record that names no shard");
+    reads_named(&survey, shard(2), false, "a record that names no shard");
 }

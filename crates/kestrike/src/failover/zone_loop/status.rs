@@ -11,8 +11,9 @@
 //!   (`OwnerNotReady`), `NoCandidate` (`DeviceFailureHold`) from the device-hold guard, then `Enrolling`,
 //!   `NoCandidate` or `Closed` (`AttachClosed`) from the enrollment. `NamedElsewhere` reads ahead of every other
 //!   state the two records decide: every sequence refuses a volume whose record names another shard
-//!   (HOLD-UNDER-NAMED-SHARD in `failover::flip`), the flip that serves a retirement request and the flip of a
-//!   replacement among them, so the plan holds no step of a replacement or of an enrollment for such a shard. A
+//!   (HOLD-UNDER-NAMED-SHARD in `failover::flip`), and the flip that serves a retirement request and the flip of a
+//!   replacement refuse it as the volume they displace (NAME-UNDER-NAMED-SHARD in `failover::reconcile`), so the
+//!   plan holds no step of a replacement or of an enrollment for such a shard. A
 //!   shard whose named standby reads silent
 //!   (SILENT-STANDBY in `plan`) carries `StandbySilent` from the device-hold guard on: it reads `Enrolling` where
 //!   a host holds or takes its census slot, and `StandbySilent` in place of each other reading the device-hold
@@ -61,8 +62,9 @@
 //! - EXPOSURE: [`Exposure`] holds one clock per shard, and only
 //!   [`ZoneLoop::survey`](crate::failover::zone_loop::ZoneLoop::survey) opens or closes one: a survey opens a
 //!   `Shared` shard's clock when it reads the shard without a live named standby whose pair is enrolled for its live
-//!   attach of the active volume, or with one that reads silent (SILENT-STANDBY in `zone_loop::silent`), and closes
-//!   it when it reads the shard with one that does not. A survey that assesses a record of
+//!   attach of the active volume, with one that reads silent (SILENT-STANDBY in `zone_loop::silent`), or over an
+//!   active volume whose record names another shard (`NamedElsewhere`), and closes it when it reads such a standby
+//!   waiting over an active volume whose record names the shard or none. A survey that assesses a record of
 //!   `Instance` or `Attached` reach closes the shard's clock in every state `Zone::assess` gives the shard
 //!   (`Zone::protected` in `plan`). A survey that reads the shard `Initial` removes its clock; a `Shared` shard at
 //!   `E = 0` that an earlier
@@ -153,8 +155,9 @@ pub enum ShardState {
     /// The owner's entry for the active volume at the record's tenure requests a flip.
     RetirementRequested,
     /// The record of the shard's active volume, `volume`, names another shard, `shard` (HOLD-UNDER-NAMED-SHARD in
-    /// `failover::flip`). Every sequence refuses such a volume: no owner serves the shard on it, the plan holds no
-    /// step of a replacement or of an enrollment for the shard, and a standby the record names protects nothing.
+    /// `failover::flip`). Every sequence refuses such a volume at its next read of the two records: a serving owner
+    /// withdraws, the plan holds no step of a replacement or of an enrollment for the shard, and a standby the
+    /// record names protects nothing.
     /// The state names the volume and the other shard beside the row's own.
     NamedElsewhere {
         volume: VolumeId,

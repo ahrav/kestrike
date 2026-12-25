@@ -278,7 +278,8 @@
 //!   census entry reserves the attachment being admitted. `Zone::attachable` counts every entry: the replacement
 //!   uses a different volume, so its attachment on the shard's census host costs a slot in addition to the active
 //!   volume's reservation.
-//! - LOSS-NEEDS-EVIDENCE, CORRELATED-HOLD: for a shard with no retirement request and no receipt of a later
+//! - LOSS-NEEDS-EVIDENCE, CORRELATED-HOLD: for a shard whose active volume's record names no other shard, with no
+//!   retirement request and no receipt of a later
 //!   generation (ONE-STATE in `zone_loop::status` orders those first), `Zone::assess` passes a lost active volume to
 //!   `loss::decide` only once the loss is decided, and reads `LossUnconfirmed` before. A loss beside another
 //!   impaired or lost volume of the zone is confirmed by `VolumeJudgement::confirmed`, whether or not this tick's
@@ -469,8 +470,9 @@ pub enum Unit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub steps: Vec<Step>,
-    /// END-BINDS: an `End` of each stuck entry whose end has no instance to bind (`Zone::refused`). The plan holds no
-    /// step for such an entry, and `ZoneLoop::actuate` reports each of these with `Alarm(Binding)`, the line that
+    /// The `End` and `Detach` lines the plan refuses: an `End` of each stuck entry whose end has no instance to bind
+    /// (END-BINDS, `Zone::ends_stuck`), and the `End` or `Detach` that `Zone::fence` refuses. The plan holds no
+    /// step for such a line, and `ZoneLoop::actuate` reports each of these with `Alarm(Binding)`, the line that
     /// names the entry's host, and runs nothing for it.
     pub refused: Vec<Step>,
     /// Each `End` in `Plan::capped` yields an `Alarm(EntryCap)` verdict.

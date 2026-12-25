@@ -152,7 +152,8 @@ impl OwnerView {
             (false, Some(false)) => self.fresh = None,
             _ => {}
         }
-        // A retired own volume shows a later tenure, which outranks a regressed shard read in the same observation.
+        // A retired view withdraws `Flipped` ahead of a regressed shard read in the same observation, in each of
+        // the three cases that set `retired`.
         if self.retired {
             cause = Some(Cause::Flipped);
         }
