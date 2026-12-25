@@ -525,14 +525,16 @@ first two say what the cell's act on the device must cover ahead of the cycle's 
   Over a unit 8 that an earlier cycle activated, the hold's two images are one. Where the reading reads
   the unit whole as that one image, its unit states `same` true, and the held unit's fact is
   `check:held-unit`, since such a unit shows neither a kept write nor a landed
-  one. Where that cycle's second start opens, the check behind it prints `check:held-unit` as the
-  reason of its `RESULT`, and its `READING` line states the unit. The member `same` is the equality of the trip record's two images, piece for piece, and tells
+  one. Where that cycle's second start opens, the cell's own check passes and no fact of the reading
+  ahead of the held unit's fails (`Report::verdict` in `reading.rs`), the check behind it prints
+  `check:held-unit` as the reason of its `RESULT`, and its `READING` line states the unit. The member `same` is the equality of the trip record's two images, piece for piece, and tells
   nothing of the bytes the reading read: a reader reads the unit's `whole` first, and a unit whose `whole`
   is `torn` is torn whatever `same` states. Where `whole` is the image the hold requires, `same` tells such
   a cycle from one that showed a kept write. The activation admits the unit
   whatever it holds: the fresh sequence issues no read of the device ahead of the record's write, and the
   step writes the unit, reads it back and holds the read-back to the bytes it wrote (`Fresh::activate` in
-  `crates/kestrike/src/failover/fresh.rs`; `ActivationStep` in `activation.rs`). Zeros over unit 8 alone are admitted.
+  `crates/kestrike/src/failover/fresh.rs`; `ActivationStep` in `activation.rs`). Zeros are such other bytes, and the activation admits a unit 8 of
+  zeros; the next rule states what the root area holds beside it.
 - **The root area holds no root of an earlier cycle ahead of a cycle of any state.** The open behind
   the activation probes both root slots and refuses a valid root at or above the tenure's session with
   `StaleSession`, writing nothing (`decide` in `crates/kestrike/src/storage/recovery/root.rs`). Under one
@@ -540,7 +542,12 @@ first two say what the cell's act on the device must cover ahead of the cycle's 
   of a cycle that goes past its activation is refused, whether or not unit 8 was given other bytes. Over a
   root area of zeros, bytes 0 to 32,767, the start formats anew and opens cold. A cycle of
   `activation-write` ends its first start at its hold ahead of that probe. Its second start takes the
-  cache's restart sequence and opens, so it issues the probe: the cycle needs the root area of zeros
+  cache's restart sequence, whose own bump activates the second epoch, and then opens, so it issues the
+  probe under that later session. The probe refuses `StaleSession` over a valid root at or above that
+  session, as a root that the second start of an earlier cycle wrote is. Over valid roots below it, as
+  where the first start of an earlier cycle alone wrote the head, the start resets the root pair under
+  its own session and keeps the format ID of the highest root it found (`Decision::Reset` in `decide`).
+  Over a root area of zeros it formats anew and opens cold. So the cycle needs the root area of zeros
   beside unit 8.
 - **A root slot's write is not the bytes an earlier cycle left, and a suffix block's second image comes
   from what the block records.** A root block carries the format ID, sixteen bytes that a formatting draws
