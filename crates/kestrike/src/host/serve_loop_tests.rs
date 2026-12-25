@@ -59,7 +59,7 @@ pub(crate) struct Stage<'w, D: crate::storage::Disk = Reserving> {
     /// another reading.
     pub(crate) clock: ClockScript,
     /// The drain bound each `serve` and `teardown` of the stage takes.
-    patience: u64,
+    pub(crate) patience: u64,
 }
 
 /// The world outside the owner: each round advances the link and the clock cell, polls the client and ticks the

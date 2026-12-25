@@ -110,6 +110,12 @@ enum Planted {
     Unnamed,
     Named,
     Relabelled,
+    Reached,
+    Unread,
+    Incomplete,
+    Impatient,
+    Unheld,
+    Stopped,
 }
 
 thread_local! {
@@ -182,7 +188,13 @@ fn damage(left: &Left) {
             | Planted::Pending
             | Planted::Unnamed
             | Planted::Named
-            | Planted::Relabelled,
+            | Planted::Relabelled
+            | Planted::Reached
+            | Planted::Unread
+            | Planted::Incomplete
+            | Planted::Impatient
+            | Planted::Unheld
+            | Planted::Stopped,
         )
         | None => {}
     }
@@ -367,6 +379,14 @@ fn stored_record(store: &Shared) -> ShardRecord {
     let store = store.0.borrow();
     let item = (store.current(&Key::Shard(shard()))).expect("the store holds the shard record");
     ShardRecord::decode(&item.value).expect("the shard record decodes")
+}
+
+fn covered_by(acknowledged: &[crate::storage::page_coverage::Entry]) -> Vec<u8> {
+    let object = |(key, _): &crate::storage::page_coverage::Entry| {
+        let mut keys = KEYS;
+        keys.find(|n| object_key(*n) == *key)
+    };
+    acknowledged.iter().filter_map(object).collect()
 }
 
 struct Faulty {
@@ -639,10 +659,9 @@ fn tenure(
                     }
                     tick_fills(storage, now);
                     publications.set(published(&duties));
-                    for (key, _) in duties.acknowledged() {
-                        let acknowledged = keys.iter().find(|n| object_key(**n) == *key);
-                        covers_acked.borrow_mut().extend(acknowledged);
-                    }
+                    covers_acked
+                        .borrow_mut()
+                        .extend(covered_by(duties.acknowledged()));
                     let position = storage.with_suffix(|log| (log.idle(), log.durable()));
                     let record = stored_record(&store);
                     let session = owner.tenure().get();
@@ -843,12 +862,19 @@ fn tenure(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Named {
+    Unread,
+    Nothing,
+    Checkpoint,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Opened {
     Live {
         reason: String,
         warm: bool,
-        named: bool,
+        named: Named,
         installed: String,
         served: BTreeMap<u8, Got>,
     },
@@ -859,11 +885,23 @@ enum Opened {
     Panicked(String),
 }
 
-fn read_keys<D: crate::storage::Disk>(mut stage: Stage<'_, D>) -> Opened {
+fn read_keys<D: crate::storage::Disk>(stage: Stage<'_, D>) -> Opened {
+    read_keys_then(stage, None)
+}
+
+type After<'f, 'w, D> = &'f mut dyn FnMut(&mut TestOwner<'w, D>, u64) -> bool;
+
+fn read_keys_then<'w, D: crate::storage::Disk>(
+    mut stage: Stage<'w, D>,
+    mut after: Option<After<'_, 'w, D>>,
+) -> Opened {
     let owner = stage.owner.as_mut().expect("a Live stage holds its owner");
     let warm = owner.warm_committed();
-    let named =
-        crate::host::serve::named_read(owner).is_some_and(|read| read.value().checkpoint.is_some());
+    let named = match crate::host::serve::named_read(owner) {
+        None => Named::Unread,
+        Some(read) if read.value().checkpoint.is_some() => Named::Checkpoint,
+        Some(_) => Named::Nothing,
+    };
     let reason = format!("{} {}", owner.open_reason(), path_of(warm));
     let installed = format!("{:?}", owner.recovery_report().warm.installed);
     let keys: Vec<u8> = KEYS.collect();
@@ -874,6 +912,7 @@ fn read_keys<D: crate::storage::Disk>(mut stage: Stage<'_, D>) -> Opened {
         _ => None,
     };
     let answered = Cell::new(0);
+    let done = Cell::new(after.is_none());
     let (ended, _) = stage.serve_until(
         |rounds, _, stop| {
             let active = rounds.client.borrow().state() == SessionState::Active;
@@ -894,11 +933,17 @@ fn read_keys<D: crate::storage::Disk>(mut stage: Stage<'_, D>) -> Opened {
                 pending = None;
             }
             answered.set(served.len());
-            if served.len() == keys.len() {
+            if served.len() == keys.len() && done.get() {
                 stop.store(true, Ordering::Release);
             }
         },
-        |_, _| {
+        |owner, now| {
+            if let Some(after) = after.as_mut()
+                && answered.get() == keys.len()
+                && !done.get()
+            {
+                done.set(after(owner, now));
+            }
             ending
                 .filter(|gets| answered.get() >= *gets)
                 .map(|_| Exit::Deposed)
@@ -931,6 +976,16 @@ fn probed<D: crate::storage::Disk>(
 
 const KIND: &str = "KIND: the single-reach tenure's";
 
+fn enrolled_under(
+    before: &ShardRecord,
+    left: &ShardRecord,
+) -> Option<crate::failover::records::Label> {
+    use crate::failover::records::LabelState;
+    let committed =
+        |record: &ShardRecord| (record.label).filter(|label| label.state == LabelState::Committed);
+    committed(before).or_else(|| committed(left))
+}
+
 fn other_kind(
     stage: &Stage<'_, crate::storage::device::sim::SimDisk>,
     kind: Kind,
@@ -952,9 +1007,11 @@ fn other_kind(
         }) => Labeled::Pending(id),
         Some(Label { id, .. }) => Labeled::Committed(id),
     };
-    let committed = stored_record(&stage.store).label;
-    let enrolled = committed.filter(|label| label.state == LabelState::Committed);
-    if owner.window_basis() != Some(crate::storage::Basis::Record) {
+    let committed = stored_record(&stage.store);
+    let enrolled = enrolled_under(before, &committed);
+    if committed.reach != kind.0 {
+        Some(format!("{KIND} record states {:?}", committed.reach))
+    } else if owner.window_basis() != Some(crate::storage::Basis::Record) {
         Some(format!("{KIND} basis reads {:?}", owner.window_basis()))
     } else if owner.volume_label() != stood {
         let label = owner.volume_label();
@@ -964,7 +1021,7 @@ fn other_kind(
     } else if owner.volume_format_id() != enrolled.map(|label| label.id) {
         let format = owner.volume_format_id();
         Some(format!(
-            "{KIND} device holds format {format:?} under the record's {committed:?}"
+            "{KIND} device holds format {format:?} under the record's {enrolled:?}"
         ))
     } else if unit != Some(blocks) {
         Some(format!(
@@ -1056,7 +1113,8 @@ fn path_of(warm: bool) -> &'static str {
     if warm { "warm" } else { "cold" }
 }
 
-fn path_mark(warm: bool, named: bool) -> Option<String> {
+fn path_mark(warm: bool, named: Named) -> Option<String> {
+    let named = named == Named::Checkpoint;
     (warm != named).then(|| {
         format!(
             "PATH: the restart opened {} where the record it read asks a {} open",
@@ -1072,8 +1130,13 @@ fn hits(served: &BTreeMap<u8, Got>) -> usize {
         .count()
 }
 
-fn cut_path_mark(named: bool, cut: &ShardRecord) -> Option<String> {
+fn cut_path_mark(named: Named, cut: &ShardRecord) -> Option<String> {
     let left = cut.checkpoint.is_some();
+    let named = match named {
+        Named::Unread => return Some("PATH: the restart was handed no record read".to_owned()),
+        Named::Nothing => false,
+        Named::Checkpoint => true,
+    };
     (named != left).then(|| {
         format!(
             "PATH: the restart read a record that names {} checkpoint where the cut left one that names {}",
@@ -3523,13 +3586,64 @@ fn control_a_cut_record_read_as_pending_fails_the_label_premise_of_the_instance_
 }
 
 #[test]
+fn a_tenure_s_format_is_held_to_the_label_its_record_held_ahead_of_the_acquisition() {
+    use crate::failover::records::{Label, LabelState};
+    use crate::storage::FormatId;
+    let stood = stored_record(&single_store(Reach::Instance));
+    let record = |label| ShardRecord { label, ..stood };
+    let label = |state, byte| Label {
+        state,
+        id: FormatId([byte; 16]),
+    };
+    let (held, other) = (
+        label(LabelState::Committed, 1),
+        label(LabelState::Committed, 2),
+    );
+    let pending = label(LabelState::Pending, 1);
+    for (before, left, enrolled) in [
+        (Some(held), Some(other), Some(held)),
+        (Some(held), None, Some(held)),
+        (Some(pending), Some(other), Some(other)),
+        (None, Some(other), Some(other)),
+        (None, Some(pending), None),
+        (None, None, None),
+    ] {
+        assert_eq!(
+            enrolled_under(&record(before), &record(left)),
+            enrolled,
+            "{before:?} ahead of the acquisition and {left:?} behind it"
+        );
+    }
+}
+
+#[test]
 fn control_a_restart_handed_neither_the_warm_source_nor_the_named_read_fails_the_path_of_the_instance_reach_sweep()
  {
     let unnamed = single_reach_under(Planted::Unnamed, 1, PLAIN);
     let failure = failure_of("plain", &unnamed);
-    let mark = "PATH: the restart read a record that names no checkpoint where the cut left one that names one";
+    let mark = "PATH: the restart was handed no record read";
     assert!(failure.contains(mark), "{failure}");
-    assert!(unnamed.marked("PATH") > 0);
+    assert_eq!(unnamed.marked("PATH"), unnamed.rows.len());
+}
+
+#[test]
+fn control_a_restart_handed_no_record_read_fails_the_path_of_the_instance_reach_cold_sweep_at_every_cut()
+ {
+    let unnamed = planted(Planted::Unnamed, || {
+        swept(1, 0, 4, PLAIN, Base::Blank(INSTANCE))
+    });
+    let ahead: Vec<&Row> = unnamed.rows.iter().filter(|row| !row.named).collect();
+    assert!(!ahead.is_empty(), "premise");
+    let unread = "PATH: the restart was handed no record read";
+    let unmarked = (ahead.iter())
+        .filter(|row| !row.marks.iter().any(|mark| mark == unread))
+        .count();
+    assert_eq!(
+        unmarked,
+        0,
+        "of {} cuts whose record names no checkpoint",
+        ahead.len()
+    );
 }
 
 #[test]
