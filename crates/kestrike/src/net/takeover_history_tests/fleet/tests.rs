@@ -241,6 +241,7 @@ fn the_digest_changes_with_every_part_of_a_report() {
                 actor: 6,
                 step: Step::Detach { shard, host },
                 verdict: Verdict::Wait(Reason::Settling),
+                sent: false,
             });
         }),
     ];
@@ -3247,10 +3248,11 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
     );
     use crate::storage::page_coverage::SHRINKS;
     use crate::storage::warm_sim::{
-        FLOORLESS, HOLD_SKIPS_RESTORE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT, RETAIN_ABSENT,
+        FLOORLESS, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT,
+        RETAIN_ABSENT,
     };
     type Control = std::thread::LocalKey<std::cell::Cell<bool>>;
-    let controls: [(&Control, &str); 7] = [
+    let controls: [(&Control, &str); 8] = [
         (&SHRINKS, "the coverage merge's SHRINKS is armed"),
         (
             &HOLD_SKIPS_RESTORE,
@@ -3258,6 +3260,10 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
         ),
         (&REFUSE_ABSENT, "the warm load's REFUSE_ABSENT is armed"),
         (&RETAIN_ABSENT, "the warm load's RETAIN_ABSENT is armed"),
+        (
+            &KEPT_PAIRS_ALONE,
+            "the warm load's KEPT_PAIRS_ALONE is armed",
+        ),
         (&OVER_RESERVE, "the warm load's OVER_RESERVE is armed"),
         (&NO_QUEUE, "the suffix's NO_QUEUE is armed"),
         (&FLOORLESS, "the suffix's FLOORLESS is armed"),
@@ -6405,7 +6411,7 @@ fn the_attach_closed_witness_needs_a_committed_version_that_ends_the_third_attac
             .collect()
     };
     let (end, detach, release) = (Reclaim::End, Reclaim::Detach, Reclaim::Release);
-    assert_eq!(steps(h0), [end, end, detach, end, release]);
+    assert_eq!(steps(h0), [end, end, end, detach, release]);
     assert_eq!(steps(h1), [detach, release]);
     assert_eq!(hosts::expected(&misnamed), unrun);
 }
@@ -6547,7 +6553,11 @@ fn an_end_on_the_surveyed_volume_is_logged_after_the_shard_s_active_volume_moved
         let placement = fleet.cells[hosts::ATTACH_CELL].placement;
         let shard = placement.shard;
         let mut survey = fleet.survey_turn(0);
-        survey.edit().plan.steps.push(Step::End { shard, host: h1 });
+        survey.edit().plan.steps.push(Step::End {
+            shard,
+            host: h1,
+            fenced: false,
+        });
         let other = VolumeId::new("vol-0f00000000000000f").expect("a volume ID");
         let mut store = fleet.store.clone();
         let flip = move || {
@@ -6602,6 +6612,7 @@ fn an_end_that_commits_with_an_unknown_reply_is_logged_and_a_lost_one_is_not() {
         let end = Step::End {
             shard: placement.shard,
             host: h1,
+            fenced: false,
         };
         let mut survey = fleet.survey_turn(0);
         survey.edit().plan.steps.push(end);
@@ -6811,12 +6822,12 @@ fn a_write_the_store_forces_over_another_client_s_end_lists_nothing() {
 const UNLISTED_HORIZON: u64 = 900;
 
 /// Control: with s2's serving duties built with no control plane (`Plant::Unlisted`), the owner's polls stay
-/// unobserved, its reclaim drops no pair, and the loop never detaches or releases H1. Every shard settles while the
+/// unobserved. The takeover fence detaches H1 while preserving its recorded pair. Every shard settles while the
 /// reclaim of H1 stays due, so the run does not end: past the settle bound it stalls at the host scenario's settle
 /// under a horizon of [`UNLISTED_HORIZON`] rounds, inside which the unplanted run ends. The control reads the stalled
 /// fleet: the plant fired, every shard settled inside the bound and the phase ran past it, a reclaim is due, a
-/// committed version ends H1's attach and none drops its pair, and the loop logged its `End` of H1 and neither a
-/// `Detach` nor a `ReleaseAttach` of it.
+/// committed version ends H1's attach and none drops its pair, and the loop logged its `End` and then its `Detach`
+/// of H1.
 #[test]
 fn control_s2_s_duties_without_a_control_plane_leave_the_third_attach_unreclaimed() {
     use super::reconcile::{REPAIR_SETTLE_ROUNDS, Reclaim};
@@ -6864,7 +6875,7 @@ fn control_s2_s_duties_without_a_control_plane_leave_the_third_attach_unreclaime
     assert!(since - phase.started > REPAIR_SETTLE_ROUNDS, "{phase:?}");
     assert!(unwinding, "the reclaim of H1 is due");
     assert!(ended && !dropped, "H1's attach ended and its pair stayed");
-    assert_eq!(phases, [Reclaim::End]);
+    assert_eq!(phases, [Reclaim::End, Reclaim::Detach]);
 }
 
 /// A tenure's control plane lists what the fleet published last: a listed volume's attachments, `Unlisted` for a

@@ -56,7 +56,8 @@ impl Fence {
         Self::until(|cell, owner| {
             let entry = cell.volume(1).latest_entry(owner).map(|(seq, _)| seq);
             let volume = cell.shard(1).active;
-            entry.is_some_and(|seq| cell.zone.clean.contains_key(&(volume, seq)))
+            let shard = cell.shard(1).shard;
+            entry.is_some_and(|seq| cell.zone.clean.contains_key(&(shard, volume, seq)))
         })
     }
 
@@ -433,6 +434,7 @@ fn an_owners_end_with_its_directory_instance_bound_by_another_entry_alarms_bindi
     let end = Step::End {
         shard: cell.shard(1).shard,
         host: owner,
+        fenced: true,
     };
     let plan = survey.edit().plan;
     (plan.steps, plan.refused) = (vec![end], Vec::new());
@@ -600,9 +602,10 @@ fn an_owners_end_reads_the_newest_listing_an_earlier_step_of_the_call_read() {
         let outcomes = cell.actuate(&survey);
         cell.after_actuate();
         let ended = verdict(&outcomes, end);
-        let expected = match shows && read {
-            true => Verdict::Advance,
-            false => Verdict::Wait(Reason::Moved),
+        let expected = match (shows, read) {
+            (true, true) => Verdict::Advance,
+            (false, _) => Verdict::Wait(Reason::Moved),
+            (_, false) => Verdict::Wait(Reason::Unlisted),
         };
         assert_eq!(ended, Some(expected), "{case}");
         let live = cell.volume(1).live(owner).is_some();

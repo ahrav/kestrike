@@ -4,12 +4,7 @@
 //!
 //! - END-NAMED: when `Reconciler::end_attach_bound` returns a witness that is `named`, `end` returns
 //!   `Wait(Moved)` with `EndedNamed`. The tick's loss evidence takes only the ends that advance, and the shard's later
-//!   steps wait for the next survey. The end of the record's owner under the takeover fence is its one exception:
-//!   `end` takes `Reconciler::end_deposed`, whose shard record must name the witness's `(g, owner, E)` and standby. The
-//!   owner's `Detach` and `ReleaseAttach` steps then send its detach and write the mark (`ZoneLoop::mark`), and
-//!   alarm `Fence` from `FENCE_PERIODS` settle times past the fence's first detach request, or past the first survey
-//!   that shows the ended entry before a request. `ZoneLoop::unlisted` applies the same bound while the survey's
-//!   listing of the volume is unread.
+//!   steps wait for the next survey.
 //! - DETACH-LISTED: `detach` requests a detach only with a fresh witness for the surveyed entry, a `Detachable` from
 //!   `Reconciler::detachable` for an ended entry or a `Relisted` from `Reconciler::relisted` for a gone one
 //!   (DETACH-RELISTED), and a listing, read in the same step, that shows the witness's instance. The witness is
@@ -55,41 +50,51 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::{FenceMark, Phase, Request};
 use crate::failover::reconcile::{
-    Deposition, Displacement, Leftovers, Listing, ReconcileError, Settle, StandbyGate, UNREAD,
-    bound as bound_instance, end_binds, mark_sheds, unrecorded as foreign,
+    Deposition, Displacement, Judged, Leftovers, Listing, ReconcileError, Settle, StandbyGate,
+    UNREAD, bound as bound_instance, end_binds, fence_waits, mark_successor, shows_marked,
+    unrecorded as foreign,
 };
-use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
-    Budget, Reason, Reclaim, Tick, Verdict, listing, records,
+    Budget, Reason, Reclaim, Tick, Verdict, lane, listing, records,
 };
 use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
-use crate::failover::zone_loop::observe::{ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::{Step, hold_due, marked, nominated, peers, pending};
+use crate::failover::zone_loop::observe::{HostView, ShardRecords, ZoneView};
+use crate::failover::zone_loop::plan::{
+    Step, hold_due, marked, nominated, owner_serves, peers, pending, takes_mark,
+};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
 
-/// The first qualifying listing that omits an ended entry's bound instance: the entry's shard, the listing's survey
-/// time, the bound instance, and every identifier the listing returned.
+/// The first qualifying listing that omits an ended entry's bound instance: the listing's survey time, the bound
+/// instance, and every identifier the listing returned.
 #[derive(Debug, Clone)]
 pub(crate) struct Kept {
-    pub(super) shard: Shard,
     at: u64,
     instance: InstanceId,
     ids: Vec<String>,
+    attempt: Option<(Target, Host)>,
 }
 
-/// Kept listings by volume and entry sequence number.
-pub(crate) type Clean = BTreeMap<(VolumeId, u32), Kept>;
+/// `Clean` distinguishes kept listings of the same volume and entry sequence number by shard.
+pub(crate) type Clean = BTreeMap<(Shard, VolumeId, u32), Kept>;
 
 pub(crate) type Confirmed = BTreeMap<(VolumeId, u32), Shard>;
 
-/// Each `(volume, seq)` entry pairs the owner-fence shard with the `Sent` value that `fence_due` consults.
-pub(crate) type Deposing = BTreeMap<(VolumeId, u32), (Shard, Sent)>;
+/// A displaced host's entry under one tenure of its shard record: the shard, the target, the volume and the entry's
+/// sequence number.
+pub(crate) type Waiting = (Shard, Target, VolumeId, u32);
 
-pub(crate) type Nominated = BTreeMap<(VolumeId, u32), (Shard, u64)>;
+pub(crate) type Deposing = BTreeMap<Waiting, Sent>;
+
+pub(crate) type Nominated = BTreeMap<Waiting, (u64, bool)>;
+
+fn waiting(record: &ShardRecord, seq: u32) -> Waiting {
+    (record.shard, Target::of(record), record.active, seq)
+}
 
 fn unread(view: &ZoneView, shard: Shard) -> bool {
     let mut listed = view.shards.iter().filter(|held| held.shard == shard);
@@ -243,6 +248,25 @@ pub(super) enum Fenced {
 
 pub(crate) type Fresh = BTreeMap<VolumeId, Vec<Vec<String>>>;
 
+fn waited(records: &ShardRecords, host: Host) -> bool {
+    takes_mark(records, host) || fence_waits(&records.active, records.record.owner, host)
+}
+
+pub(crate) type Shown = BTreeMap<Shard, (VolumeId, Vec<String>)>;
+
+fn closed(held: &VolumeRecord, id: &str) -> bool {
+    let Some(shown) = InstanceId::new(id) else {
+        return true;
+    };
+    let mut hosts = held.events.iter().map(|event| event.host);
+    hosts.any(|host| {
+        (held.latest_entry(host)).is_some_and(|(_, entry)| {
+            matches!(entry.kind, EventKind::Ended | EventKind::Gone)
+                && entry.instance == Some(shown)
+        })
+    })
+}
+
 pub(super) fn seen(fresh: &Fresh, volume: VolumeId) -> impl Iterator<Item = &String> + Clone {
     fresh.get(&volume).into_iter().flatten().flatten()
 }
@@ -289,7 +313,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         });
         self.forget_seen(seen);
         let listed: BTreeSet<VolumeId> = rows.iter().map(|row| row.volume).collect();
-        let kept = self.clean.keys().map(|&(volume, _)| volume);
+        let kept = self.clean.keys().map(|&(_, volume, _)| volume);
         let fenced = self.fences.values().map(|fencing| fencing.witness.volume());
         let watched: BTreeSet<VolumeId> = kept.chain(fenced).collect();
         for volume in watched.difference(&listed) {
@@ -306,7 +330,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         seen: impl Iterator<Item = (VolumeId, &'a [String])> + Clone,
     ) {
         let of = |volume: VolumeId| (seen.clone()).filter(move |(at, _)| *at == volume);
-        self.clean.retain(|(volume, _), kept| {
+        self.clean.retain(|(_, volume, _), kept| {
             let instance = kept.instance.as_str();
             let shown = |id: &String| id == instance || InstanceId::new(id).is_none();
             !of(*volume).any(|(_, ids)| ids.iter().any(shown))
@@ -322,7 +346,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// of each fence of `volume`.
     pub(super) fn unread(&mut self, volume: VolumeId) {
         self.unread_now.insert(volume);
-        self.clean.retain(|(held, _), _| *held != volume);
+        self.clean.retain(|(_, held, _), _| *held != volume);
         let fenced = self.fences.values_mut();
         let fenced = fenced.filter(|fencing| fencing.witness.volume() == volume);
         fenced.for_each(|fencing| fencing.kept = None);
@@ -343,11 +367,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .collect();
         self.unfenced.extend(dropped);
         self.fences.retain(|shard, _| named.contains(shard));
-        self.clean.retain(|_, kept| named.contains(&kept.shard));
+        self.clean.retain(|(shard, ..), _| named.contains(shard));
     }
 
     pub(super) fn saw(&mut self, fresh: &mut Fresh, volume: VolumeId, ids: &[String]) {
-        self.clean.retain(|(held, _), kept| {
+        self.clean.retain(|(_, held, _), kept| {
             let shown = |id: &String| id == kept.instance.as_str() || InstanceId::new(id).is_none();
             *held != volume || !ids.iter().any(shown)
         });
@@ -392,16 +416,31 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         Ok(Some(row.instance))
     }
 
-    /// When `Self::binding` returns `Ok(Some(_))` and the volume listing is missing, `end` returns `Wait(Unlisted)`.
-    /// For `Ok(Some(_))` with a volume listing, `end` passes `Reconciler::end_attach_bound` the survey data that
-    /// `Zone::end_unlisted` passes to `end_refused`.
+    /// `newest` returns the last listing of `volume` that a step of this call read, or else the survey's listing. It
+    /// returns `None` when `unread_now` holds `volume` or an identifier fails [`InstanceId::new`].
+    pub(super) fn newest<'t>(&self, tick: &'t Tick<'_>, volume: VolumeId) -> Option<&'t [String]> {
+        let read = tick.fresh.get(&volume).and_then(|read| read.last());
+        let newest = match read {
+            _ if self.unread_now.contains(&volume) => None,
+            Some(read) => Some(&read[..]),
+            None => listing(tick.view, volume),
+        };
+        newest.filter(|ids| ids.iter().all(|id| InstanceId::new(id).is_some()))
+    }
+
+    fn standby_view<'a>(tick: &Tick<'a>, record: &ShardRecord) -> Option<&'a HostView> {
+        let mut views = tick.view.hosts.iter();
+        views.find(|view| Some(view.entry.host) == record.standby)
+    }
+
+    /// When `Self::binding` returns `Ok(Some(_))` and [`Self::newest`] returns `None`, `end` returns `Wait(Unlisted)`.
     /// `end` returns `Alarm(Binding)` where `Reconciler::end_attach_bound` returns `RowUnlisted`.
     pub(super) fn end(
         &mut self,
         gate: &StandbyGate,
         tick: &mut Tick<'_>,
-        shard: Shard,
-        host: Host,
+        (shard, host): (Shard, Host),
+        fenced: bool,
     ) -> (Verdict, Option<Reclaim>) {
         let Some(records) = records(tick.view, shard) else {
             return (Verdict::Wait(Reason::Unreported), None);
@@ -410,8 +449,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(seq) = records.active.live(host) else {
             return (Verdict::Wait(Reason::Moved), None);
         };
-        if host == records.record.owner {
-            let (record, held) = (records.record, &records.active);
+        if fenced {
+            let record = records.record;
+            let standby = Self::standby_view(tick, &record);
+            let held = &records.active;
             let bound = held.event(seq).and_then(|event| event.instance);
             let row = tick.view.directory.host(host).map(|row| row.instance);
             let lookup = match (bound, row) {
@@ -422,10 +463,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             // At actuation, `nominated` adds `elapsed_us` (time since the survey) to the recovery attempt's
             // reported age.
             let elapsed_us = tick.now_us.checked_sub(tick.surveyed_us);
-            let standby = record.standby.and_then(|standby| {
-                let mut views = tick.view.hosts.iter();
-                views.find(|view| view.entry.host == standby)
-            });
             let stands = |(view, elapsed_us)| nominated(&self.bounds, view, &record, elapsed_us);
             if !standby.zip(elapsed_us).is_some_and(stands) {
                 return (Verdict::Wait(Reason::Moved), None);
@@ -436,12 +473,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if foreign(held, &peers, sighted.chain(surveyed)) {
                 return (Verdict::Alarm(Reason::Foreign), None);
             }
-            let newest = match tick.fresh.get(&volume).and_then(|read| read.last()) {
-                _ if self.unread_now.contains(&volume) => UNREAD,
-                Some(read) => read,
-                None => surveyed,
+            let Some(newest) = self.newest(tick, volume) else {
+                return (Verdict::Wait(Reason::Unlisted), None);
             };
-            let ended = (self.deposed(gate, tick, &record, &peers)).and_then(|witness| {
+            let ended = (self.deposed(gate, tick, &record, host, &peers)).and_then(|witness| {
                 let ended = (self.reconciler).end_deposed(gate, &witness, lookup, &peers, newest);
                 ended.map_err(|error| match error {
                     ReconcileError::RowUnlisted => {
@@ -454,6 +489,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return match ended {
                 Ok(()) => {
                     self.confirmed.insert((volume, seq), shard);
+                    if host != record.owner {
+                        tick.ended.insert((shard, host));
+                    }
                     (Verdict::Advance, Some(Reclaim::Ended))
                 }
                 Err(verdict) => (verdict, None),
@@ -466,15 +504,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (rows, listed) = match lookup {
             None => (Vec::new(), &[][..]),
             Some(_) => {
-                let Some(listed) = listing(tick.view, volume) else {
+                let Some(listed) = self.newest(tick, volume) else {
                     self.unread(volume);
                     return (Verdict::Wait(Reason::Unlisted), None);
                 };
                 (peers(tick.view.directory.hosts().iter()), listed)
             }
         };
-        let ended =
-            (self.reconciler).end_attach_bound(gate, shard, volume, host, seq, &rows, listed);
+        let served = owner_serves(tick.view, records);
+        let judged = match (served, records.active.enrolled(host)) {
+            (true, _) => Judged::Served(Target::of(&records.record)),
+            (false, None) => Judged::Unpaired,
+            (false, Some(_)) => Judged::Exempt,
+        };
+        let ended = (self.reconciler)
+            .end_attach_bound(gate, shard, volume, host, seq, &rows, listed, judged);
         if ended.is_ok() {
             self.confirmed.insert((volume, seq), shard);
         }
@@ -630,28 +674,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Moved), None);
         };
         let gone = event.kind == EventKind::Gone;
-        let owner = host == record.owner;
+        let fenced = takes_mark(records, host);
         let now_us = tick.now_us;
         let settling = |instance| self.detach_settling(&(volume, instance), now_us);
-        let marked = owner && records.active.deposed(host).is_some();
-        let contradicted = move |verdict: Verdict| match (marked, verdict) {
-            (true, Verdict::Wait(_)) => Verdict::Alarm(Reason::Fence),
-            (_, verdict) => verdict,
-        };
+        let marked = fenced && records.active.deposed(host).is_some();
         if event.instance.is_some_and(settling) {
-            let verdict = self.fencing(tick, owner, (volume, seq, shard), Reason::Settling);
-            return (contradicted(verdict), None);
+            let verdict = self.fencing(tick, fenced, waiting(&record, seq), Reason::Settling);
+            return (verdict, None);
         }
         let surveyed = |at: u32, bound: InstanceId| at == seq && Some(bound) == event.instance;
         let peers = tick.view.directory.peers();
-        let deposed = match owner {
-            true => match self.deposed(gate, tick, &record, &peers) {
+        let deposed = match fenced {
+            true => match self.deposed(gate, tick, &record, host, &peers) {
                 Ok(witness) => Some(witness),
-                Err(verdict) => return (contradicted(verdict), None),
+                Err(verdict) => return (verdict, None),
             },
             false => None,
         };
-        let (ended, relisted) = if owner {
+        let (ended, relisted) = if fenced {
             (None, None)
         } else if gone {
             match self.reconciler.relisted(&record, volume, host, &peers) {
@@ -674,47 +714,42 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             (Some(witness), ..) => Witness::Ended(witness),
             (_, Some(witness), _) => Witness::Relisted(witness),
             (.., Some(bound)) if surveyed(bound.seq(), bound.instance()) => Witness::Deposed(bound),
-            _ => return (contradicted(Verdict::Wait(Reason::Moved)), None),
+            _ => return (Verdict::Wait(Reason::Moved), None),
         };
         let instance = witness.instance();
         let listed = effects.attachments(&volume);
         if let Ok(ids) = &listed {
             self.saw(&mut tick.fresh, volume, ids);
         }
-        let entry = (volume, seq, shard);
+        let entry = waiting(&record, seq);
+        let unreadable = |ids: &[String]| ids.iter().any(|id| InstanceId::new(id).is_none());
         match listed {
             Err(Unlisted) => {
                 self.unread(volume);
-                return (
-                    contradicted(self.fencing(tick, owner, entry, Reason::Unlisted)),
-                    None,
-                );
+                return (self.fencing(tick, fenced, entry, Reason::Unlisted), None);
+            }
+            Ok(ids) if fenced && !marked && unreadable(&ids) => {
+                return (self.fencing(tick, fenced, entry, Reason::Unlisted), None);
             }
             Ok(ids) if ids.iter().any(|id| id == instance.as_str()) => {}
-            Ok(ids) if ids.iter().any(|id| InstanceId::new(id).is_none()) => {
-                return (
-                    contradicted(self.fencing(tick, owner, entry, Reason::Unlisted)),
-                    None,
-                );
+            Ok(ids) if unreadable(&ids) => {
+                return (self.fencing(tick, fenced, entry, Reason::Unlisted), None);
             }
             Ok(_) => return (Verdict::Advance, None),
         }
         let sighted = seen(&tick.fresh, volume);
         let survey = listing(tick.view, volume).unwrap_or_default();
         // A foreign attachment invalidates the fence the owner's mark would certify.
-        if owner && !marked && foreign(&records.active, &peers, sighted.chain(survey)) {
+        if fenced && !marked && foreign(&records.active, &peers, sighted.chain(survey)) {
             return (Verdict::Alarm(Reason::Foreign), None);
         }
         if !budget.shared_calls_left() {
-            return (
-                contradicted(self.fencing(tick, owner, entry, Reason::Budget)),
-                None,
-            );
+            return (self.fencing(tick, fenced, entry, Reason::Budget), None);
         }
         match self.confirm_ends(gate, shard, &records.active, seq, budget) {
             Ok(()) => {}
             Err(Verdict::Wait(reason)) => {
-                return (contradicted(self.fencing(tick, owner, entry, reason)), None);
+                return (self.fencing(tick, fenced, entry, reason), None);
             }
             Err(verdict) => return (verdict, None),
         }
@@ -726,8 +761,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         self.detached.insert((volume, instance), sent);
         (self.detach_turns).insert((volume, instance), (shard, tick.now_us));
-        if owner {
-            self.deposing.entry((volume, seq)).or_insert((shard, sent));
+        if fenced || !gone {
+            self.deposing.entry(entry).or_insert(sent);
         }
         if !gone {
             self.request(volume, seq, shard, tick.now_us);
@@ -738,9 +773,93 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             DetachReply::Unknown => (Verdict::Wait(Reason::Unknown), Reclaim::DetachUnknown),
         };
-        match marked || (owner && self.fence_due(tick, (volume, seq))) {
+        match fenced && self.fence_due(tick, entry) {
             true => (Verdict::Alarm(Reason::Fence), Some(reclaim)),
             false => (verdict, Some(reclaim)),
+        }
+    }
+
+    pub(super) fn forget_relisted(&mut self, view: &ZoneView) {
+        if self.clean.is_empty() {
+            return;
+        }
+        let peers = view.directory.peers();
+        let read = (view.shards.iter()).filter_map(|held| held.records.as_ref().ok()?.as_ref());
+        for held in read {
+            let volume = held.record.active;
+            let listed = (view.volumes.iter().flatten())
+                .filter(|row| row.volume == volume)
+                .flat_map(|row| &row.attachments);
+            let refused = (view.sighted.iter()).filter(|(at, _)| *at == volume);
+            let rows = listed.chain(refused.flat_map(|(_, ids)| ids));
+            self.forget_contradicted(held, &peers, rows);
+        }
+    }
+
+    fn forget_contradicted<'a>(
+        &mut self,
+        records: &ShardRecords,
+        peers: &[Peer],
+        rows: impl Iterator<Item = &'a String> + Clone,
+    ) {
+        let held = &records.active;
+        if !shows_marked(held, rows.clone()) && !foreign(held, peers, rows) {
+            return;
+        }
+        let of = (records.record.shard, records.record.active);
+        self.clean.retain(|&(shard, volume, seq), _| {
+            let host = held.event(seq).map(|event| event.host);
+            (shard, volume) != of || !host.is_some_and(|host| waited(records, host))
+        });
+    }
+
+    pub(super) fn mark_barriers(&mut self, gate: &StandbyGate, tick: &Tick<'_>, awaited: &[Step]) {
+        let fencing = |held: &ShardRecords| {
+            let shard = held.record.shard;
+            held.active.live(held.record.owner).is_none()
+                || awaited.iter().any(|step| step.shard() == shard)
+        };
+        (self.shown).retain(|shard, _| {
+            unread(tick.view, *shard) || records(tick.view, *shard).is_some_and(fencing)
+        });
+        let peers = tick.view.directory.peers();
+        for view in &tick.ordered {
+            let held = records(tick.view, view.shard).filter(|held| fencing(held));
+            let Some(held) = held.filter(|held| held.record.storable()) else {
+                continue;
+            };
+            let volume = held.record.active;
+            let survey: Option<Vec<String>> = match listing(tick.view, volume) {
+                Some(ids) => Some(ids.to_vec()),
+                None => {
+                    let rows: Vec<String> = sighted(tick, volume).map(str::to_owned).collect();
+                    (!rows.is_empty()).then_some(rows)
+                }
+            };
+            let fresh = tick.fresh.get(&volume).into_iter().flatten();
+            self.forget_contradicted(held, &peers, fresh.clone().flatten());
+            let mut before = (self.shown.get(&view.shard))
+                .filter(|(at, _)| *at == volume)
+                .map_or(&[][..], |(_, ids)| &ids[..]);
+            let mut relisted = false;
+            let mut last = None;
+            for ids in survey.iter().chain(fresh) {
+                relisted |= (ids.iter()).any(|id| !before.contains(id) && closed(&held.active, id));
+                (before, last) = (ids, Some(ids));
+            }
+            let barred = match relisted {
+                true => self.reconciler.bar_mark(gate, &held.record),
+                false => Ok(()),
+            };
+            match (barred, last) {
+                (Ok(()), Some(ids)) => {
+                    self.shown.insert(view.shard, (volume, ids.clone()));
+                }
+                (Err(error), _) => {
+                    self.failed(error);
+                }
+                (Ok(()), None) => {}
+            }
         }
     }
 
@@ -787,14 +906,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some((seq, instance)) = bound else {
             return (Verdict::Wait(Reason::Moved), None);
         };
-        let owner = host == record.owner;
-        let entry = (volume, seq, shard);
+        let fenced = takes_mark(records, host);
+        let entry = waiting(&record, seq);
         let Some(survey) = listing(tick.view, volume) else {
             self.unread(volume);
-            return (self.fencing(tick, owner, entry, Reason::Unlisted), None);
+            return (self.fencing(tick, fenced, entry, Reason::Unlisted), None);
         };
         if self.unread_now.contains(&volume) {
-            return (self.fencing(tick, owner, entry, Reason::Unlisted), None);
+            return (self.fencing(tick, fenced, entry, Reason::Unlisted), None);
         }
         let sighted = seen(&tick.fresh, volume);
         if survey
@@ -802,80 +921,91 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .chain(sighted)
             .any(|id| id == instance.as_str())
         {
-            return (self.fencing(tick, owner, entry, Reason::Moved), None);
+            return (self.fencing(tick, fenced, entry, Reason::Moved), None);
         }
         let config = self.bounds.config();
         let (settle_us, tick_us) = (config.detach_settle_us, config.tick_us);
         let requested = match self.requests.get(&(volume, seq)) {
             Some(sent) => match sent.returned_us {
                 Some(returned) => returned,
-                None => return (self.fencing(tick, owner, entry, Reason::Settling), None),
+                None => return (self.fencing(tick, fenced, entry, Reason::Settling), None),
             },
             None => tick.started_us.saturating_add(tick_us),
         };
         let requested = match self.detached.get(&(volume, instance)) {
             Some(sent) => match sent.returned_us {
                 Some(returned) => requested.max(returned),
-                None => return (self.fencing(tick, owner, entry, Reason::Settling), None),
+                None => return (self.fencing(tick, fenced, entry, Reason::Settling), None),
             },
             None => requested,
         };
         let at = tick.surveyed_us;
         if at.saturating_sub(requested) < settle_us {
-            return (self.fencing(tick, owner, entry, Reason::Settling), None);
+            return (self.fencing(tick, fenced, entry, Reason::Settling), None);
         }
         if !tick.fresh.contains_key(&volume) {
             match effects.attachments(&volume) {
                 Ok(read) => self.saw(&mut tick.fresh, volume, &read),
                 Err(Unlisted) => {
                     self.unread(volume);
-                    return (self.fencing(tick, owner, entry, Reason::Unlisted), None);
+                    return (self.fencing(tick, fenced, entry, Reason::Unlisted), None);
                 }
             }
         }
-        let sighted = seen(&tick.fresh, volume);
-        if sighted.clone().any(|id| id == instance.as_str()) {
-            return (self.fencing(tick, owner, entry, Reason::Moved), None);
+        let sighted = || seen(&tick.fresh, volume);
+        if sighted().any(|id| id == instance.as_str()) {
+            return (self.fencing(tick, fenced, entry, Reason::Moved), None);
         }
-        if sighted.clone().any(|id| InstanceId::new(id).is_none()) {
-            return (self.fencing(tick, owner, entry, Reason::Unlisted), None);
+        if sighted().any(|id| InstanceId::new(id).is_none()) {
+            return (self.fencing(tick, fenced, entry, Reason::Unlisted), None);
         }
         let peers = tick.view.directory.peers();
         let held = &records.active;
-        if owner && foreign(held, &peers, survey.iter().chain(sighted)) {
-            self.clean.remove(&(volume, seq));
+        let waited = waited(records, host);
+        if waited && foreign(held, &peers, survey.iter().chain(sighted())) {
+            self.clean.remove(&(shard, volume, seq));
             return (Verdict::Alarm(Reason::Foreign), None);
         }
-        let sheds = |listings: &[&[String]]| mark_sheds(held, host, Some(instance), listings);
-        let blocks = |kept: &Kept| {
-            let full = held.events.len() >= MAX_EVENTS;
-            full && sheds(&[survey]).is_some() && sheds(&[&kept.ids, survey]).is_none()
-        };
-        let stale = |kept: &Kept| foreign(held, &peers, kept.ids.iter()) || blocks(kept);
-        if owner && self.clean.get(&(volume, seq)).is_some_and(stale) {
-            self.clean.remove(&(volume, seq));
+        if waited && shows_marked(held, survey.iter().chain(sighted())) {
+            self.clean.remove(&(shard, volume, seq));
+            return (self.fencing(tick, fenced, entry, Reason::Moved), None);
         }
-        let Some(kept) = self.clean.get(&(volume, seq)) else {
+        let marks = |listings: &[&[String]]| {
+            let set = record.standby.map(|standby| (standby, host));
+            set.and_then(|set| mark_successor(held, set, instance, &peers, listings))
+        };
+        let blocks =
+            |kept: &Kept| marks(&[survey]).is_some() && marks(&[&kept.ids, survey]).is_none();
+        let named = record.standby.filter(|_| fenced);
+        let attempt = named.map(|standby| (Target::of(&record), standby));
+        let moved = |kept: &Kept| kept.attempt != attempt;
+        let stale =
+            |kept: &Kept| moved(kept) || foreign(held, &peers, kept.ids.iter()) || blocks(kept);
+        if fenced && self.clean.get(&(shard, volume, seq)).is_some_and(stale) {
+            self.clean.remove(&(shard, volume, seq));
+        }
+        let Some(kept) = self.clean.get(&(shard, volume, seq)) else {
+            let behind = tick.fresh.get(&volume).and_then(|read| read.last());
             let kept = Kept {
-                shard,
                 at,
                 instance,
-                ids: survey.to_vec(),
+                ids: behind.map_or_else(|| survey.to_vec(), Vec::clone),
+                attempt,
             };
-            self.clean.insert((volume, seq), kept);
-            return (self.fencing(tick, owner, entry, Reason::Settling), None);
+            self.clean.insert((shard, volume, seq), kept);
+            return (self.fencing(tick, fenced, entry, Reason::Settling), None);
         };
         if at.saturating_sub(kept.at) < settle_us {
-            return (self.fencing(tick, owner, entry, Reason::Settling), None);
+            return (self.fencing(tick, fenced, entry, Reason::Settling), None);
         }
-        if owner {
+        if fenced {
             return self.mark(
                 gate,
                 tick,
                 &record,
-                (seq, instance),
+                (host, seq, instance),
                 (at, survey, &peers),
-                (requested, budget),
+                (requested, budget, effects),
             );
         }
         let witness = match self.reconciler.detachable(&record, volume, host, &peers) {
@@ -900,12 +1030,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             requested,
             settle: settle_us,
         };
-        let released =
-            (self.reconciler).release_attach(gate, &record, &witness, &listings, timing, &peers);
+        let mut read = None;
+        let newest = || (effects.attachments(&volume)).inspect(|ids| read = Some(ids.clone()));
+        let released = (self.reconciler)
+            .release_attach(gate, &record, &witness, &listings, timing, &peers, newest);
+        if let Some(read) = read {
+            self.saw(&mut tick.fresh, volume, &read);
+        }
         match released {
             Ok(()) => {
-                self.clean.remove(&(volume, seq));
+                self.clean.remove(&(shard, volume, seq));
                 (Verdict::Advance, Some(Reclaim::Gone))
+            }
+            Err(ReconcileError::Unlisted) => {
+                self.unread(volume);
+                (Verdict::Wait(Reason::Unlisted), None)
             }
             Err(error) => (self.failed(error), None),
         }
@@ -916,13 +1055,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         tick: &Tick<'_>,
         record: &ShardRecord,
+        host: Host,
         peers: &[Peer],
     ) -> Result<Deposition, Verdict> {
         let Some(standby) = record.standby else {
             return Err(Verdict::Wait(Reason::Moved));
         };
         let target = Target::of(record);
-        let read = (self.reconciler).deposition(gate, record.shard, target, standby, peers);
+        let read = (self.reconciler).deposition(gate, record.shard, target, standby, host, peers);
         let lapsed = records(tick.view, record.shard).and_then(|held| {
             let at = (tick.started_us, tick.surveyed_us);
             self.lapse(at, record.shard, held)
@@ -937,11 +1077,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn fencing(
         &mut self,
         tick: &Tick<'_>,
-        owner: bool,
-        (volume, seq, shard): (VolumeId, u32, Shard),
+        fenced: bool,
+        entry: Waiting,
         reason: Reason,
     ) -> Verdict {
-        if !owner {
+        if !fenced {
             return Verdict::Wait(reason);
         }
         let floor = tick.started_us.saturating_add(self.bounds.config().tick_us);
@@ -950,74 +1090,82 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             at_us: reached,
             returned_us: Some(reached),
         };
-        self.deposing.entry((volume, seq)).or_insert((shard, sent));
-        match self.fence_due(tick, (volume, seq)) {
+        self.deposing.entry(entry).or_insert(sent);
+        match self.fence_due(tick, entry) {
             true => Verdict::Alarm(Reason::Fence),
             false => Verdict::Wait(reason),
         }
     }
 
-    /// `unlisted` checks the fence deadline for `host`'s ended entry while the listing of the shard's active volume is
-    /// unread. It uses the clock of the fence's steps ([`Self::fencing`]) and returns `Alarm(Fence)` from the deadline
-    /// on.
-    pub(super) fn unlisted(&mut self, tick: &Tick<'_>, step: Step) -> bool {
-        let Step::ReleaseAttach { shard, host } = step else {
-            return false;
-        };
-        let Some(records) = records(tick.view, shard) else {
-            return false;
-        };
-        let Some((seq, _)) = records.active.latest_entry(host) else {
-            return false;
-        };
-        let entry = (records.record.active, seq, shard);
-        self.fencing(tick, true, entry, Reason::Unlisted) == Verdict::Alarm(Reason::Fence)
-    }
-
-    pub(super) fn held_ends(&mut self, tick: &Tick<'_>, nominated: &[(Shard, Host)]) -> Vec<Step> {
+    /// `overdue_steps` returns each step of `awaited` whose host has waited `ZoneBounds::fence_us`. A live entry's wait
+    /// starts at the first survey that awaits its end under the shard record's current target. An ended entry's wait
+    /// starts at the return of its first detach request, or at the first survey that awaits it before a request.
+    pub(super) fn overdue_steps(
+        &mut self,
+        tick: &Tick<'_>,
+        awaited: &[Step],
+        raced: &BTreeSet<(Shard, Host)>,
+    ) -> Vec<Step> {
         let floor = tick.started_us.saturating_add(self.bounds.config().tick_us);
-        let bound = self.bounds.fence_us();
-        let entry = |(shard, host): (Shard, Host)| {
+        let entry = |step: &Step| {
+            let (shard, host) = lane(step)?;
             let records = records(tick.view, shard)?;
-            let at = (records.record.active, records.active.live(host)?);
-            Some((at, shard, host))
+            let (seq, held) = records.active.latest_entry(host)?;
+            let live = held.kind == EventKind::Attach;
+            let raced = raced.contains(&(shard, host));
+            Some((*step, waiting(&records.record, seq), live, raced))
         };
-        let held: Vec<_> = nominated.iter().filter_map(|&owner| entry(owner)).collect();
-        self.nominated.retain(|at, (shard, _)| {
-            held.iter().any(|(of, ..)| of == at) || unread(tick.view, *shard)
+        let awaited: Vec<_> = awaited.iter().filter_map(entry).collect();
+        self.nominated.retain(|at, _| {
+            awaited.iter().any(|(_, of, live, _)| of == at && *live) || unread(tick.view, at.0)
         });
+        self.deposing.retain(|&(shard, _, _, seq), _| {
+            let owned = |held: &ShardRecords| {
+                let owner = held.record.owner;
+                let own = held.active.event(seq).map(|event| event.host) == Some(owner);
+                own || held.active.live(owner).is_none()
+            };
+            records(tick.view, shard).is_none_or(owned)
+                || awaited.iter().any(|(_, of, ..)| of.0 == shard)
+        });
+        let first = tick.surveyed_us.max(floor);
         let mut overdue = Vec::new();
-        for (at, shard, host) in held {
-            let first = (shard, tick.surveyed_us.max(floor));
-            let (_, from) = *self.nominated.entry(at).or_insert(first);
-            if tick.surveyed_us.saturating_sub(from) >= bound {
-                overdue.push(Step::End { shard, host });
-            }
+        for (step, at, live, raced) in awaited {
+            let due = match live {
+                true => {
+                    let (from, before) = self.nominated.entry(at).or_insert((first, false));
+                    let again = std::mem::replace(before, raced);
+                    let waited = tick.surveyed_us.saturating_sub(*from);
+                    waited >= self.bounds.fence_us() && (again || !raced)
+                }
+                false => {
+                    let verdict = self.fencing(tick, true, at, Reason::Moved);
+                    verdict == Verdict::Alarm(Reason::Fence)
+                }
+            };
+            overdue.extend(due.then_some(step));
         }
         overdue
     }
 
-    fn fence_due(&self, tick: &Tick<'_>, entry: (VolumeId, u32)) -> bool {
+    fn fence_due(&self, tick: &Tick<'_>, entry: Waiting) -> bool {
         let floor = tick.started_us.saturating_add(self.bounds.config().tick_us);
         let bound = self.bounds.fence_us();
-        let from = self
-            .deposing
-            .get(&entry)
-            .and_then(|(_, sent)| sent.returned_us);
+        let from = (self.deposing.get(&entry)).and_then(|sent| sent.returned_us);
         from.is_some_and(|from| tick.surveyed_us.saturating_sub(from.max(floor)) >= bound)
     }
 
     fn mark(
         &mut self,
         gate: &StandbyGate,
-        tick: &Tick<'_>,
+        tick: &mut Tick<'_>,
         record: &ShardRecord,
-        (seq, instance): (u32, InstanceId),
+        (host, seq, instance): (Host, u32, InstanceId),
         (at, ids, peers): (u64, &[String], &[Peer]),
-        (requested, budget): (u64, &mut Budget),
+        (requested, budget, effects): (u64, &mut Budget, &mut impl ControlPlane),
     ) -> (Verdict, Option<Reclaim>) {
-        let volume = record.active;
-        let witness = match self.deposed(gate, tick, record, peers) {
+        let (shard, volume) = (record.shard, record.active);
+        let witness = match self.deposed(gate, tick, record, host, peers) {
             Ok(witness) => witness,
             Err(verdict) => return (verdict, None),
         };
@@ -1025,7 +1173,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if bound != Some((seq, instance)) {
             return (Verdict::Wait(Reason::Moved), None);
         }
-        let Some(kept) = self.clean.get(&(volume, seq)) else {
+        let Some(kept) = self.clean.get(&(shard, volume, seq)) else {
             return (Verdict::Wait(Reason::Settling), None);
         };
         if !budget.spend_write() {
@@ -1042,16 +1190,32 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             requested,
             settle: self.bounds.config().detach_settle_us,
         };
-        match (self.reconciler).mark_deposed(gate, &witness, peers, &listings, timing) {
+        let mut read = None;
+        let newest = || (effects.attachments(&volume)).inspect(|ids| read = Some(ids.clone()));
+        let marked =
+            (self.reconciler).mark_deposed(gate, &witness, peers, &listings, timing, newest);
+        if let Some(read) = read {
+            self.saw(&mut tick.fresh, volume, &read);
+        }
+        match marked {
             Ok(()) => {
-                self.clean.remove(&(volume, seq));
-                self.deposing.remove(&(volume, seq));
+                self.clean.remove(&(shard, volume, seq));
+                self.deposing.remove(&waiting(record, seq));
                 (Verdict::Advance, None)
             }
             Err(ReconcileError::Conflict) => {
                 self.telemetry.events.failed(ReconcileError::Conflict);
-                let entry = (volume, seq, record.shard);
-                (self.fencing(tick, true, entry, Reason::Moved), None)
+                (
+                    self.fencing(tick, true, waiting(record, seq), Reason::Moved),
+                    None,
+                )
+            }
+            Err(ReconcileError::Unlisted) => {
+                self.unread(volume);
+                (
+                    self.fencing(tick, true, waiting(record, seq), Reason::Unlisted),
+                    None,
+                )
             }
             Err(error) => (self.failed(error), None),
         }
@@ -1264,7 +1428,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.detached.insert((witness.volume(), instance), sent);
         let volume = witness.volume();
         self.clean
-            .retain(|(held, _), kept| *held != volume || kept.instance != instance);
+            .retain(|(_, held, _), kept| *held != volume || kept.instance != instance);
         if let Some(fencing) = self.fences.get_mut(&witness.shard()) {
             fencing.last = Some(sent);
             (fencing.kept, fencing.restarted) = (None, false);
@@ -1324,8 +1488,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 instance: entry.instance,
             })
             .collect();
-        let Ok(witness) = (self.reconciler).displacement(gate, shard, target, spare, &peers) else {
-            return;
+        let witness = match (self.reconciler).displacement(gate, shard, target, spare, &peers) {
+            Ok(witness) => witness,
+            Err(error @ ReconcileError::Store(_)) => {
+                self.failed(error);
+                return;
+            }
+            Err(_) => return,
         };
         let tick_us = self.bounds.config().tick_us;
         let floor = tick.started_us.saturating_add(tick_us);
@@ -1378,8 +1547,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .get(&shard)
             .filter(|fencing| fencing.stands(held))
         {
-            Some(fencing) => !fencing.sent.is_empty() || fencing.inherited,
-            None => marked(held).is_some(),
+            Some(fencing) if !fencing.sent.is_empty() || fencing.inherited => true,
+            _ => marked(held).is_some(),
         }
     }
 
@@ -1446,6 +1615,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn fence_overdue(&self, tick: &Tick<'_>, shard: Shard, held: &ShardRecords) -> bool {
         let fencing = self.fences.get(&shard);
         fencing.is_some_and(|fencing| fencing.stands(held)) && self.fence_past(tick, shard)
+    }
+
+    pub(super) fn fences_held(&self, view: Option<&ZoneView>) -> BTreeSet<Shard> {
+        let stands = |shard: &Shard| {
+            let held = view.and_then(|view| records(view, *shard));
+            held.is_some_and(|held| self.fence_witness(*shard, Some(held)).is_some())
+        };
+        self.fences.keys().copied().filter(stands).collect()
     }
 
     pub(super) fn fence_past(&self, tick: &Tick<'_>, shard: Shard) -> bool {
@@ -1517,11 +1694,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         instance: InstanceId,
     ) {
         let kept = Kept {
-            shard,
             at: 0,
             instance,
             ids: Vec::new(),
+            attempt: None,
         };
-        self.clean.insert((volume, seq), kept);
+        self.clean.insert((shard, volume, seq), kept);
     }
 }
