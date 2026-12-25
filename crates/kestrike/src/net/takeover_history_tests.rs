@@ -3540,8 +3540,8 @@ impl Grounds {
     }
 
     fn reading(storage: Storage<TestPlatform>, read_len: u32) -> Self {
-        use crate::storage::volume_fixture::{BUFFER, pools_maintained};
-        let maintenance = (MAINTENANCE.get(), read_len);
+        use crate::storage::volume_fixture::{BUFFER, MAINTENANCE_LEN, pools_maintained};
+        let maintenance = (MAINTENANCE.get(), read_len.max(MAINTENANCE_LEN.get()));
         Self {
             storage,
             buffers: pools_maintained(
