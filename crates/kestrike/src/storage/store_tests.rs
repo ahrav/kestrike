@@ -256,6 +256,16 @@ pub(crate) fn stored(store: &Shared) -> (Version, ShardRecord) {
     (item.version, ShardRecord::decode(&item.value).unwrap())
 }
 
+pub(crate) fn plant_page(store: &Shared, key: Key, value: &CoveragePage) {
+    let expect = (store.0.borrow().current(&key)).map(|item| item.version);
+    let write = Write::Exact {
+        expect: expect.expect("the store holds the page"),
+        value: value.encode(),
+    };
+    let planted = store.clone().write(&key, &write);
+    assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
+}
+
 pub(crate) fn page(store: &Shared, page: u16) -> CoveragePage {
     let item = store
         .0

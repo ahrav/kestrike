@@ -24,10 +24,13 @@ use super::readmitted::{
     told,
 };
 use super::*;
+use crate::failover::records::{CoveragePage, SuccessorRule};
 use crate::storage::checkpoint::{
     PossiblyNamed, SuffixBounds, WriteRefused, certify, reserve_unbound,
 };
 use crate::storage::device::sim::Captured;
+use crate::storage::store::StoreError;
+use crate::storage::store_tests::plant_page;
 use crate::storage::volume_fixture::MAINTENANCE_LEN;
 use crate::storage::warm_sim::{Manifest, block_unit, layout, manifest};
 
@@ -674,6 +677,77 @@ fn a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor
         );
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+fn invalidated_above_a_closed_end() -> World {
+    let arm = Arm {
+        path: Path::Takeover,
+        behind: Behind::Empty,
+        at: END,
+        state: State::Whole,
+        buffer: 0,
+    };
+    let mut world = World::new(CUT, false);
+    let (blocks, _) = arm.predecessor(&mut world);
+    lands(&world, END, &vec![vec![0; IO_UNIT]; blocks.len()]);
+    arm.successor(&mut world);
+    lands(&world, END, &blocks);
+    world
+}
+
+fn start_behind(world: &mut World, path: Path) -> (bool, u64, String) {
+    let shown = judged_start(world, path, (END, State::Whole), 0).tenured;
+    let warm = shown.report.warm;
+    let start = format!("{path:?}: {}", told(&shown));
+    let closed = (shown.outcome, warm.suffix_closed);
+    assert_eq!(closed, (MetadataOutcome::Open, 1), "premise, {start}");
+    let [sweep] = shown.sweeps.as_slice() else {
+        panic!("premise, {start}");
+    };
+    let hit = sweep.hits.iter().any(|(n, _)| *n == INVALIDATED);
+    assert_ne!(hit, sweep.missed.contains(&INVALIDATED), "{start}");
+    (hit, warm.omitted, start)
+}
+
+fn cleared(world: &World) -> (crate::storage::store::Read<CoveragePage>, CoveragePage) {
+    let mut client = store_client(&world.records);
+    let page = client.read::<CoveragePage>(world.page_key(INVALIDATED));
+    let page = page.expect("premise: the coverage page reads");
+    let cleared = CoveragePage {
+        entries: Vec::new(),
+        ..page.value().clone()
+    };
+    (page, cleared)
+}
+
+#[test]
+fn an_invalidate_recorded_above_a_closed_end_misses_across_a_restart_and_a_takeover() {
+    let mut world = invalidated_above_a_closed_end();
+    for path in PATHS {
+        let (hit, omitted, start) = start_behind(&mut world, path);
+        assert!(!hit, "a GET of the invalidated object misses: {start}");
+        assert_eq!(omitted, 1, "the page alone keeps its entry out: {start}");
+        let (page, cleared) = cleared(&world);
+        let refused = store_client(&world.records).replace(&page, cleared);
+        let blocked = StoreError::Successor(SuccessorRule::Blocked);
+        assert_eq!(refused.map(drop), Err(blocked), "a write that clears it");
+    }
+}
+
+#[test]
+fn control_with_the_page_cleared_in_the_store_a_start_serves_the_object_an_invalidate_covered() {
+    for path in PATHS {
+        let mut world = invalidated_above_a_closed_end();
+        let key = world.page_key(INVALIDATED);
+        let (_, cleared) = cleared(&world);
+        plant_page(&world.records, key, &cleared);
+        let (hit, omitted, start) = start_behind(&mut world, path);
+        assert_eq!(
+            (hit, omitted),
+            (true, 0),
+            "with the page cleared in the store the invalidated object is served: {start}"
+        );
+    }
 }
 
 #[test]

@@ -76,6 +76,7 @@
 //!   after a Report shows that pair's key absent, under the fence the record holds ([`VolumeRecord::dropped`]), so
 //!   the record check judges the owner's drop by the ended entries and keeps every live attach's pair. A coverage
 //!   page keeps or raises its fence.
+//!   A successor coverage page must block every version its predecessor blocks.
 //!   The pair-identity rule compares consecutive records. Once a write drops a pair, a later write may add its
 //!   EXHID and key again under the same fence; [`VolumeRecord::enroll`] admits that key only on the attach it
 //!   derives from (KEY-PER-ATTACH).
@@ -129,6 +130,7 @@ use crate::failover::identity::{
     Exhid, Incarnation, Key, MAX_VOLUME_LEN, is_volume, is_volume_field,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
+use crate::storage::page_coverage::blocks_all;
 use crate::storage::{FormatId, LSN_LIMIT, LSN_READ_LIMIT};
 
 /// The largest attempt counter `E`, `2^31 - 2`, whose activated epoch `2E` is `ActivatedEpoch::MAX`.
@@ -202,6 +204,8 @@ pub enum SuccessorRule {
     Modification,
     Fence,
     Saturation,
+    /// The coverage page admits a version that its prior page blocked.
+    Blocked,
     /// The shard record's `(g, active volume, owner, E)`, standby, reach, label or binding, which only the flip, the
     /// `E` bump, the takeover, the planned transfer and the designation change.
     Tenure,
@@ -1694,12 +1698,14 @@ impl Record for CoveragePage {
     }
 
     fn succeeds(&self, prior: &Self) -> Result<(), SuccessorRule> {
+        let blocks = self.saturated || blocks_all(&self.entries, &prior.entries);
         first_change(&[
             (self.fence < prior.fence, SuccessorRule::Fence),
             (
                 prior.saturated && !self.saturated,
                 SuccessorRule::Saturation,
             ),
+            (!blocks, SuccessorRule::Blocked),
         ])
     }
 }

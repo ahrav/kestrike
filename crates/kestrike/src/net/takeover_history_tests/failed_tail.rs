@@ -9,6 +9,7 @@ use super::readmitted::{
 use super::*;
 use crate::failover::records::CoveragePage;
 use crate::storage::ReceiveError;
+use crate::storage::store_tests::plant_page;
 use crate::storage::warm_sim::block_unit;
 
 /// `Later` selects the recovery sequence after D serves.
@@ -145,7 +146,7 @@ fn run(plan: Plan) -> Shown {
             entries: Vec::new(),
             ..page.value().clone()
         };
-        (client.replace(&page, cleared)).expect("premise: the cleared page commits");
+        plant_page(&world.records, world.page_key(plan.invalidated), &cleared);
     }
 
     world.designate_fresh();
