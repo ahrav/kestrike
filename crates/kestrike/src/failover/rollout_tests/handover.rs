@@ -1554,3 +1554,31 @@ fn a_start_under_one_expiry_sent_to_a_gate_and_to_its_successor_renews_the_wave(
         "the successor's clock is its own, and the fixtures' one expiry is still ahead of it"
     );
 }
+
+#[test]
+fn a_new_gate_that_takes_the_record_of_a_reopen_s_rebuild_wait_ends_each_row_its_log_leaves_out() {
+    let mut world = World::new();
+    let mut earlier = gate();
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut earlier, &mut world, vec![command]).admitted[0];
+    world.later(1);
+    world.inputs.store_alarm = true;
+    tick(&mut earlier, &mut world, Vec::new());
+    assert_eq!(earlier.halt(), Some(Reason::StoreRegression));
+    let reopened = Gate::succeeding(bounds(), &earlier);
+    assert!(!reopened.rebuilt());
+    for (log, unreleased, abandoned) in [(vec![action], 1, vec![]), (vec![], 0, vec![action])] {
+        let mut gate = Gate::new(bounds());
+        let rebuilt = gate.rebuild(log, [], reopened.handover(), world.now_us);
+        assert_eq!(
+            (
+                rebuilt,
+                gate.unreleased().count(),
+                gate.handover().abandoned(),
+                gate.halt()
+            ),
+            (Ok(()), unreleased, abandoned, Some(Reason::StoreRegression)),
+            "the record carries the rule of the reopen's first rebuild"
+        );
+    }
+}
