@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::{Host, Metadata, OwnerLock};
-use kestrike::failover::records::{Namespace, VolumeId};
+use kestrike::failover::records::{CoveragePage, Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
 use kestrike::failover::restart::Check;
 use kestrike::failover::retire::Target;
@@ -41,8 +41,10 @@ use kestrike::native::{
     Cause, DataplaneError, Ended, EnvError, Held, PortError, RegistrationError, RegistrationStep,
     ReleaseReport, ReleaseStage, StartError,
 };
-use kestrike::net::ownership::ShardGeneration;
-use kestrike::storage::store::{Client, Item, Key, Store, Unavailable, Watermark, WatermarkLog};
+use kestrike::net::ownership::{Shard, ShardGeneration};
+use kestrike::storage::store::{
+    Client, Item, Key, Store, StoreError, Unavailable, Watermark, WatermarkLog,
+};
 use kestrike::storage::{BufferConfigError, CpuSet, ServingClock};
 
 use super::exits::{ENDS, End, LABELS, usage, word};
@@ -1411,10 +1413,12 @@ impl WatermarkLog for Marks {
 }
 
 /// CYCLE-ENDS-THE-RUN ahead of the lane. Behind a client whose own tally names no end the lane's start is
-/// called with the client in its place. Behind a client that tallied one read as unavailable no start is
-/// called: the error holds the end's words, the end is kept for the run's status, and the client stays in
-/// its place for the incarnation's end. A start that reads the duties' gain alone, which begins behind the
-/// lane's start, lets the tenure serve behind that read and fails the case.
+/// called with the client in its place. Behind a client that tallied one read as unavailable, and behind
+/// one that tallied one write as unknown, no start is called: the error holds the end's words, the end is
+/// kept for the run's status, and the client stays in its place for the incarnation's end. A start that
+/// reads the duties' gain alone, which begins behind the lane's start, lets the tenure serve behind that
+/// request and fails the case; so does one that refuses an unavailable read and starts behind an unknown
+/// write, behind which the store may hold a value nobody acknowledged.
 #[test]
 fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
     let cycle = Cell::new(None);
@@ -1423,19 +1427,36 @@ fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
     let started = lane_behind(&cycle, &mut clean, |client| Ok(client.take().is_some()));
     assert_eq!((started.ok(), cycle.get()), (Some(true), None));
 
-    let mut client = opened();
-    let volume = VolumeId::new("vol-0123456789abcdef0").expect("a volume");
-    assert!(client.read_volume(volume).is_err(), "no read is answered");
-    let mut failed = Some(client);
     let unstarted = |_: &mut Option<Client<Unreachable, Marks>>| -> io::Result<bool> {
         panic!("no lane starts behind a cycle's end")
     };
-    let refused = lane_behind(&cycle, &mut failed, unstarted);
-    let refused = refused.map_err(|error| (error.kind(), error.to_string()));
-    let words = "cycle: a store request failed as unavailable";
-    assert_eq!(refused, Err((io::ErrorKind::Other, words.to_owned())));
-    assert_eq!(cycle.get(), Some(CycleEnd::Unavailable));
-    assert!(failed.is_some(), "the client stays in its place");
+    let mut unread = opened();
+    let volume = VolumeId::new("vol-0123456789abcdef0").expect("a volume");
+    assert!(unread.read_volume(volume).is_err(), "no read is answered");
+    let mut unknown = opened();
+    let page = Key::Page(Shard::new(7).expect("a shard"), 0);
+    let created = unknown.create(page, CoveragePage::default()).map(drop);
+    assert_eq!(created, Err(StoreError::Unknown), "the write ends unknown");
+    let rows = [
+        (
+            unread,
+            CycleEnd::Unavailable,
+            "cycle: a store request failed as unavailable",
+        ),
+        (
+            unknown,
+            CycleEnd::Unknown,
+            "cycle: a store request ended unknown",
+        ),
+    ];
+    for (client, end, words) in rows {
+        let (cycle, mut failed) = (Cell::new(None), Some(client));
+        let refused = lane_behind(&cycle, &mut failed, unstarted);
+        let refused = refused.map_err(|error| (error.kind(), error.to_string()));
+        assert_eq!(refused, Err((io::ErrorKind::Other, words.to_owned())));
+        assert_eq!(cycle.get(), Some(end));
+        assert!(failed.is_some(), "the client stays in its place");
+    }
 }
 
 /// How long a case's end waits for each drain thread, and a waiting sink for its event: far beyond what a
