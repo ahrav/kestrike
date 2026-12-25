@@ -739,6 +739,61 @@ fn a_rejected_saturated_write_ends_the_tenure() {
     });
 }
 
+/// A store regression in a page job withdraws the authority under `Cause::Regression`, whichever reply of the job
+/// precedes the regression: the saved re-read of page 0 or page 0's write of unknown outcome.
+#[test]
+fn a_regression_behind_another_reply_of_its_job_withdraws_the_authority_under_its_cause() {
+    for reread_first in [true, false] {
+        staged(|mut stage| {
+            let (mut duties, probe) = page_duties(&stage);
+            let store = stage.store.clone();
+            let (mut phase, mut observed) = (0, false);
+            let (served, _) = stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    let pages = pages(owner);
+                    let regressing = |owner: &mut TestOwner<'_>| {
+                        bump_page(&store, 1);
+                        hold(owner, entry(key_on(1, pages, 0)));
+                        probe.fault(On::PageWrite, Arm::DoubleWin);
+                    };
+                    if duties.open == Open::Opened && phase == 0 {
+                        if reread_first {
+                            bump_page(&store, 0);
+                        } else {
+                            probe.fault(On::PageWrite, Arm::Timeout { commit: false });
+                        }
+                        hold(owner, entry(key_on(0, pages, 0)));
+                        if !reread_first {
+                            regressing(owner);
+                        }
+                        phase = 1;
+                    }
+                    if reread_first && phase == 1 && !duties.page_next.is_empty() {
+                        regressing(owner);
+                        phase = 2;
+                    }
+                    let exit = duties.turn(owner, now);
+                    assert!(duties.acknowledged().is_empty(), "nothing is acknowledged");
+                    if exit.is_some() {
+                        assert_eq!(
+                            owner.authority_report().withdrawal,
+                            Some(Cause::Regression),
+                            "{reread_first}"
+                        );
+                        observed = true;
+                    }
+                    exit
+                },
+            );
+            assert!(observed, "{reread_first}: the turn returned the exit");
+            assert_eq!(served.exit, Exit::Rerun(Rerun::Withdrawn), "{reread_first}");
+            assert_eq!(probe.on(0), [true], "{reread_first}: page 0's one write");
+            assert_eq!(probe.on(1), [true], "{reread_first}: page 1's one write");
+        });
+    }
+}
+
 /// A coverage step that fails after the authority withdrew takes the authority's exit: on a flip the adopting turn
 /// itself returns `Deposed`, and under `Unheld`, which names no exit, the turn returns none and the post-withdrawal
 /// view keeps running with no further page request.

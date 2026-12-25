@@ -1577,6 +1577,14 @@ impl PageReply {
     pub fn page(&self) -> u16 {
         self.page
     }
+
+    pub fn error(&self) -> Option<&StoreError> {
+        let (Answer::Written {
+            written: result, ..
+        }
+        | Answer::Reread { read: result, .. }) = &self.answer;
+        result.as_ref().err()
+    }
 }
 
 #[derive(Debug)]

@@ -191,7 +191,7 @@ use crate::net::{Datagrams, Owner};
 use crate::storage::checkpoint::{
     PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, required_history,
 };
-use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest};
+use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageReply, PageRequest};
 use crate::storage::store::{AT_ONCE, Read, Store, StoreError, Tally, WatermarkLog};
 use crate::storage::{Disk, Platform, PolledRefusal, PolledReport, Readiness};
 
@@ -953,7 +953,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Done::Page { replies } => {
                 self.paging = false;
                 self.page_single = false;
-                for reply in replies {
+                let mut replies = replies.into_iter();
+                while let Some(reply) = replies.next() {
                     match owner.cover_end(reply, &mut self.acknowledged, now) {
                         Ok(Cover::Next(request)) => self.page_next.push(request),
                         Ok(Cover::Unresolved) => {
@@ -961,7 +962,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                             self.page_single = true;
                         }
                         Ok(Cover::Rebased | Cover::Done) => {}
-                        Err(_) => return withdrawn(owner),
+                        Err(_) => {
+                            let left = replies.as_slice().iter().filter_map(PageReply::error);
+                            client_withdrawn(owner, left, now);
+                            return withdrawn(owner);
+                        }
                     }
                 }
             }
