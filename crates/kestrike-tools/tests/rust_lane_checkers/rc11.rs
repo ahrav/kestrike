@@ -6,16 +6,22 @@ use std::ffi::OsString;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use super::kani::left::{Left, assert_stopped_in_the_lock_digest, stopped_in_the_lock_digest};
+use super::kani::left::{
+    Left, Unwritable, assert_own_summary_replaced, assert_stopped_in_the_lock_digest,
+    bound_by_the_mode, stopped_in_the_lock_digest,
+};
+use super::kani::tools_in;
 use super::{
     SCRIPT, checkout, cleared, commands, exists, lane_run, made, member, names, parsed, read_file,
-    written,
+    string, written,
 };
-use kestrike_tools::json::Value;
+use kestrike_tools::json::{Object, Value};
 
-use crate::pre_push_checks::push::{Run, top};
+use crate::chaos_receipt_replay::defaulted;
+use crate::pre_push_checks::push::{Run, signal, top};
 use crate::restart::executable;
 use crate::rust_lane::cancel::cancel;
 use crate::rust_lane::lock::LOCK_REASON;
@@ -552,6 +558,273 @@ fn an_rc11_run_ends_with_one_sentence_at_a_set_directory_it_cannot_list() {
     assert!(
         !exists(&set.join("identity.json")),
         "a run of the set started behind the directory the lane could not list"
+    );
+}
+
+fn stub_herd(lane: &Lane) {
+    executable(
+        &lane.bin().join("herd7"),
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "case \"$1\" in -version) echo \"7.58, Rev: stub\"; exit 0 ;; -libdir) echo \"$HERD_LIBDIR\"; exit 0 ;; esac\n",
+            "echo stub\n",
+        ),
+    );
+}
+
+#[test]
+fn an_rc11_run_that_cannot_unlink_a_set_s_records_starts_no_run_and_replaces_its_own_summary() {
+    for kind in Left::ALL {
+        let lane = Lane::new();
+        built(&lane);
+        let library = herd_library(&lane);
+        stub_herd(&lane);
+        let evidence = lane.path("evidence");
+        made(&evidence.join("herd-retired.argv"));
+        let row = format!("{kind:?}");
+        let failure = assert_own_summary_replaced(&lane, &evidence, kind, &row, || {
+            let mut command = lane.lane(top(), Path::new(SCRIPT), &["rc11"]);
+            command
+                .env("HERD_LIBDIR", &library)
+                .env_remove("GITHUB_STEP_SUMMARY");
+            lane.run_within(command, Duration::from_secs(120))
+        });
+        assert!(
+            failure.starts_with(
+                "the lane could not unlink an earlier run's records of the set rc11: "
+            ) && failure.contains("herd-retired.argv"),
+            "{row}: {failure}"
+        );
+        assert!(
+            !exists(&evidence.join("identity.json")),
+            "{row}: a run of the set started behind the refused unlink"
+        );
+    }
+}
+
+const SUMMARY_KEPT: &str =
+    "rust-lane.sh: the lane could not unlink summary.md in the evidence and wrote no line there: ";
+
+#[test]
+fn an_rc11_run_that_cannot_unlink_the_entry_at_its_own_summary_writes_no_line_through_it() {
+    for kind in Left::ALL {
+        let lane = Lane::new();
+        let root = planted(&lane);
+        let (evidence, kept) = (lane.path("evidence"), lane.path("outside.md"));
+        let row = format!("{kind:?}");
+        kind.plant(&kept, &evidence.join("summary.md"), "- an earlier line\n");
+        let mut command = lane.lane(&root, &checkout(SCRIPT), &["rc11"]);
+        command.env_remove("GITHUB_STEP_SUMMARY");
+        bound_by_the_mode(&mut command);
+        let step = {
+            let _held = Unwritable::new(&evidence);
+            lane.run_within(command, Duration::from_secs(120))
+        };
+        assert_eq!(step.code, Some(1), "{row}: {step:?}");
+        assert!(step.stderr.contains(SUMMARY_KEPT), "{row}: {step:?}");
+        assert!(
+            kind.intact(&kept, "- an earlier line\n"),
+            "{row}: the refusal wrote through the entry it could not unlink: {step:?}"
+        );
+    }
+}
+
+#[test]
+fn an_rc11_run_that_cannot_unlink_the_link_at_a_graph_directory_starts_no_run_of_the_set() {
+    let lane = Lane::new();
+    built(&lane);
+    let library = herd_library(&lane);
+    stub_herd(&lane);
+    let (set, kept) = (lane.path("evidence/aarch64"), lane.path("kept"));
+    made(&set);
+    made(&kept);
+    symlink(&kept, set.join("graphs")).expect("the link is made");
+    let mut command = lane.lane(top(), Path::new(SCRIPT), &["rc11"]);
+    command.env("HERD_LIBDIR", &library);
+    bound_by_the_mode(&mut command);
+    let step = {
+        let _held = Unwritable::new(&set);
+        lane.run_within(command, Duration::from_secs(120))
+    };
+    assert_eq!(step.code, Some(1), "{step:?}");
+    let failure = lane.read("evidence/failure.txt");
+    assert!(
+        failure.starts_with(
+            "the lane could not unlink the link at the graph directory of the set aarch64: "
+        ),
+        "{failure}: {step:?}"
+    );
+    let graphs = std::fs::symlink_metadata(set.join("graphs")).expect("the entry stands");
+    assert!(graphs.file_type().is_symlink(), "{step:?}");
+    assert_eq!(std::fs::read_dir(&kept).expect("lists").count(), 0);
+    assert!(
+        !exists(&set.join("identity.json")),
+        "a run of the set started behind the refused unlink"
+    );
+}
+
+fn transcript(name: &str, declared: &Value) -> String {
+    let sometimes = string(member(declared, "outcome")) == "Sometimes";
+    let (verdict, observed, positive) = if sometimes {
+        ("Ok", "Sometimes", 1)
+    } else {
+        ("No", "Never", 0)
+    };
+    format!(
+        "Test {name} {}\nStates 4\n0:r0=0; 1:r0=0;\n{verdict}\nWitnesses\n\
+         Positive: {positive} Negative: 3\nCondition {}\n\
+         Observation {name} {observed} {positive} 3\nTime {name} 0.00\nHash=0123abcd\n",
+        string(member(declared, "header")),
+        string(member(declared, "condition")),
+    )
+}
+
+fn credited_top(lane: &Lane) -> (PathBuf, Vec<(&'static str, OsString)>) {
+    let library = herd_library(lane);
+    let (top, transcripts) = (tools_in(lane.path("top")), lane.path("transcripts"));
+    made(&transcripts);
+    written(&top.join("Cargo.lock"), "# tracked\n");
+    let copied = |file: &str| {
+        made(top.join(file).parent().expect("a file has a directory"));
+        std::fs::copy(checkout(file), top.join(file))
+            .unwrap_or_else(|error| panic!("{file}: {error}"));
+    };
+    for catalog in [
+        "scripts/test-inventory.json",
+        "scripts/test-registry.json",
+        "verification/obligations.json",
+    ] {
+        copied(catalog);
+    }
+    let pinned = Value::String(super::digest(&library.join("stdlib.cat")).into());
+    for set in ["rc11", "aarch64"] {
+        let expected = format!("verification/{set}/expected.json");
+        let mut declared = parsed(&checkout(&expected));
+        let mut closure = Object::new();
+        closure.insert(format!("{set}.cat").as_str(), pinned.clone());
+        closure.insert("stdlib.cat", pinned.clone());
+        let Value::Object(members) = &mut declared else {
+            panic!("the declaration is an object");
+        };
+        members.insert("closure", Value::Object(closure));
+        let Value::Object(tests) = member(&declared, "tests") else {
+            panic!("the declaration's tests are an object");
+        };
+        for (name, test) in tests.iter() {
+            let name = name.to_string();
+            copied(&format!("verification/{set}/litmus/{name}.litmus"));
+            written(
+                &transcripts.join(format!("{name}.txt")),
+                transcript(&name, test),
+            );
+        }
+        written(&top.join(&expected), kestrike_tools::json::text(&declared));
+    }
+    executable(
+        &lane.bin().join("herd7"),
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "case \"$1\" in -version) echo \"7.58, Rev: stub\"; exit 0 ;; -libdir) echo \"$HERD_LIBDIR\"; exit 0 ;; esac\n",
+            "cat \"$STUB_TRANSCRIPTS/$(basename \"${@: -1}\" .litmus).txt\"\n",
+        ),
+    );
+    let env = vec![
+        ("HERD_LIBDIR", library.into_os_string()),
+        ("STUB_TRANSCRIPTS", transcripts.into_os_string()),
+    ];
+    (top, env)
+}
+
+const HELD_GIT: &str = r#"#!/usr/bin/env bash
+if [ -e "$STUB_JUDGED" ] && [ ! -e "$STUB_REACHED" ]; then
+  : > "$STUB_REACHED"
+  for ((look = 0; look < 6000; look++)); do
+    [ ! -e "$STUB_SENT" ] || break
+    sleep 0.01
+  done
+  [ -e "$STUB_SENT" ] || exit 96
+fi
+PATH=${PATH#*:} exec git "$@"
+"#;
+
+const STOPPED: &str = "the lane stopped ahead of the end of its judgments";
+
+#[test]
+fn an_rc11_run_stopped_behind_its_first_set_s_judgment_leaves_a_failure_and_a_red_summary() {
+    let lane = Lane::new();
+    let (top, env) = credited_top(&lane);
+    let started = || {
+        let mut command = lane.lane(&top, &checkout(SCRIPT), &["rc11"]);
+        command.envs(env.iter().map(|(name, value)| (name, value)));
+        command
+    };
+    let summary = ["summary", "rc11"];
+    let earlier = lane.path("evidence/summary.md");
+    made(&lane.path("evidence"));
+    written(&earlier, "- an earlier line\n");
+    let mut unnamed = started();
+    unnamed.env_remove("GITHUB_STEP_SUMMARY");
+    let whole = lane.run_within(unnamed, Duration::from_secs(120));
+    assert_eq!(whole.code, Some(0), "{whole:?}");
+    assert!(!exists(&lane.path("evidence/failure.txt")), "{whole:?}");
+    assert!(
+        !exists(&earlier),
+        "the summary of an earlier run stands in the evidence: {whole:?}"
+    );
+    for exit in ["evidence/exit.txt", "evidence/aarch64/exit.txt"] {
+        assert_eq!(lane.read(exit), "0\n", "{exit}");
+    }
+    let credited = summarized(&lane, &summary);
+    assert!(
+        credited.contains("### RC11 litmus oracle: credited"),
+        "the whole run: {credited}"
+    );
+    let stand_in = lane.bin().join("git");
+    executable(&stand_in, HELD_GIT);
+    let (reached, sent) = (lane.path("judgment-reached"), lane.path("stop-sent"));
+    let mut command = started();
+    command
+        .env("STUB_JUDGED", lane.path("evidence/receipt.json"))
+        .env("STUB_REACHED", &reached)
+        .env("STUB_SENT", &sent);
+    defaulted(&mut command, &[libc::SIGTERM]);
+    let child = lane.start(command);
+    let begun = Instant::now();
+    while !exists(&reached) {
+        assert!(
+            !child.ended(),
+            "the lane ended ahead of its second judgment"
+        );
+        assert!(
+            begun.elapsed() < Duration::from_secs(120),
+            "the lane never reached its second judgment"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    signal(child.pid(), libc::SIGTERM);
+    written(&sent, "");
+    let (status, stdout, stderr) = child.wait(Duration::from_secs(120));
+    std::fs::remove_file(&stand_in).expect("the stand-in is removed");
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    assert_eq!(lane.read("evidence/exit.txt"), "143\n");
+    assert_eq!(
+        member(&parsed(&lane.path("evidence/report.json")), "credited"),
+        &Value::Bool(true),
+        "the stop arrived ahead of the first set's credited report"
+    );
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        format!("{STOPPED}\n"),
+        "{stdout}{stderr}"
+    );
+    let stopped = summarized(&lane, &summary);
+    assert!(
+        stopped.contains("### RC11 litmus oracle: red") && !stopped.contains(": credited"),
+        "the stopped run: {stopped}"
+    );
+    assert!(
+        stopped.contains(&format!("reason: {STOPPED}")),
+        "the stopped run: {stopped}"
     );
 }
 

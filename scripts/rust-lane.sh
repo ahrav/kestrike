@@ -169,13 +169,16 @@ esac
 # The `kani` and `kani-compare` lanes and their provisioning child `kani-toolchain` enable `noclobber` before the
 # script installs the stop handler's trap.
 # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
-# Each of the two lanes owns `$EVIDENCE/summary.md` when `GITHUB_STEP_SUMMARY` defaults to that path or names it
-# explicitly. `fail` replaces an owned summary; child processes inherit `GITHUB_STEP_SUMMARY=/dev/null`.
+# The `kani`, `kani-compare` and `rc11` lanes own `$EVIDENCE/summary.md` when `GITHUB_STEP_SUMMARY` defaults to
+# that path or names it explicitly. `fail` replaces an owned summary; child processes inherit
+# `GITHUB_STEP_SUMMARY=/dev/null`.
 OWN_SUMMARY=
 case ${1:-} in
-  kani | kani-compare | kani-toolchain)
-    set -o noclobber
-    if [ "$1" != kani-toolchain ] && [ "${GITHUB_STEP_SUMMARY:-$EVIDENCE/summary.md}" = "$EVIDENCE/summary.md" ]; then
+  kani | kani-compare | kani-toolchain) set -o noclobber ;;
+esac
+case ${1:-} in
+  kani | kani-compare | rc11)
+    if [ "${GITHUB_STEP_SUMMARY:-$EVIDENCE/summary.md}" = "$EVIDENCE/summary.md" ]; then
       OWN_SUMMARY=$EVIDENCE/summary.md
       export GITHUB_STEP_SUMMARY=/dev/null
     fi
@@ -501,6 +504,7 @@ case ${1:-} in
   quint) ;;
   rc11)
     EARLIER=("$RECORD" receipt.json credit.json failure.txt exit.txt)
+    [ -z "$OWN_SUMMARY" ] || EARLIER+=(summary.md)
     for set in "${RC11_SETS[@]:1}"; do
       if [ -L "$EVIDENCE/$set" ]; then
         LINKED_SET=$set
@@ -2078,6 +2082,12 @@ rc11() {
   done
   cd "$root"
   lock_check
+  # The first set's judgment writes the report that the lane's summary reads. failure.txt holds this sentence from
+  # ahead of that judgment until every set's judgment has passed, so the summary of a run that ends in between is
+  # red. A refusal's `fail` replaces the sentence with its own.
+  cleared=$(set +h; command -p rm -f -- "$EVIDENCE/failure.txt" 2>&1) \
+    || fail "the lane could not unlink failure.txt ahead of its judgments and judges no set: ${cleared//$'\n'/; }"
+  printf 'the lane stopped ahead of the end of its judgments\n' > "$EVIDENCE/failure.txt"
   for set in "${RC11_SETS[@]}"; do
     held=$EVIDENCE name=RC11 chosen=()
     [ "$set" = "${RC11_SETS[0]}" ] || held=$EVIDENCE/$set name=$set chosen=(--set "$set")
@@ -2089,6 +2099,8 @@ rc11() {
       fail "the $name judgment refused: $(bash scripts/tool.sh json-field "$held/report.json" reason)"
     }
   done
+  cleared=$(set +h; command -p rm -f -- "$EVIDENCE/failure.txt" 2>&1) \
+    || fail "the lane could not unlink failure.txt behind its judgments: ${cleared//$'\n'/; }"
 }
 
 kani_toolchain() {
