@@ -960,6 +960,9 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
     let unanswered = check(&scene, (ledger, &mut book), None, &mut || Some(9));
     assert_eq!(unanswered, Err("no owner answers".to_owned()));
     let mut foreign = cycle.base.clone();
+    foreign.run.push('x');
+    assert!(serial_held(cycle.dir(), &foreign).is_err());
+    foreign = cycle.base.clone();
     foreign.cycle += 1;
     assert!(serial_held(cycle.dir(), &foreign).is_err());
     foreign = cycle.base.clone();
@@ -967,7 +970,11 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
     assert!(serial_held(cycle.dir(), &foreign).is_err());
     foreign = cycle.base.clone();
     foreign.device = "/dev/nvme2n1".into();
-    assert!(serial_held(cycle.dir(), &foreign).is_err());
+    assert_eq!(
+        serial_held(cycle.dir(), &foreign).unwrap(),
+        super::sim::SERIAL,
+        "the same volume under another node"
+    );
     assert_eq!(
         serial_held(cycle.dir(), &cycle.base).unwrap(),
         super::sim::SERIAL

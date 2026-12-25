@@ -4350,7 +4350,13 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
             let base = base(scratch.path());
             let written = match fault {
                 "truncated" => Some("{".to_owned()),
-                "foreign" => Some(super::record::identity(&base, "vol-held", "nvme2n1")),
+                "foreign" => {
+                    let later = super::inputs::Base {
+                        cycle: base.cycle + 1,
+                        ..base.clone()
+                    };
+                    Some(super::record::identity(&later, "vol-held", "nvme1n1"))
+                }
                 _ => None,
             };
             if let Some(written) = written {
@@ -17430,7 +17436,6 @@ impl super::commands::Owner for Told<'_> {
     }
 }
 
-/// `owner_by` passes `serve` the identity record's serial. It returns exit 2 when the kind's `recorded_serial` fails or names another serial, and when the identity record names another device leaf than the command's.
 #[test]
 fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
     if let Err(premise) = on_two_low_cpus(the_owner_s_read_through_its_kind_on_low_cpus) {
@@ -17526,7 +17531,7 @@ fn the_owner_s_read_through_its_kind_on_low_cpus() {
         assert_eq!(run(&vars, &ebs), refused, "{row}");
         for admitted in [Some(SERIAL), None] {
             assert_eq!(run(&vars, &told(Ok(admitted))), reached, "{row}");
-            assert_eq!(run(&leaf, &told(Ok(admitted))), refused, "{row}");
+            assert_eq!(run(&leaf, &told(Ok(admitted))), reached, "{row}");
         }
         let named = told(Ok(Some("AWS1F2E3D4C5B6A7980")));
         assert_eq!(run(&vars, &named), refused, "{row}");
@@ -17537,7 +17542,11 @@ fn the_owner_s_read_through_its_kind_on_low_cpus() {
     };
     Record::sample().write(&scratch.held_at(&state));
     assert_eq!(run(&vars, &refusing), refused);
-    assert_eq!(run(&leaf, &ebs), refused, "another device leaf");
+    assert_eq!(
+        run(&leaf, &ebs),
+        reached,
+        "the same volume under another node"
+    );
 }
 
 #[test]
