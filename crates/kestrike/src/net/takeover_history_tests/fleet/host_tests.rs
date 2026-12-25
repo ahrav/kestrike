@@ -17146,6 +17146,7 @@ fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
         actuated: false,
         steps: Vec::new(),
         refused: Vec::new(),
+        overdue: Vec::new(),
         fenced: Vec::new(),
         sent: Vec::new(),
     };
