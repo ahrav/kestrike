@@ -701,6 +701,15 @@ directory as the command gave it. A remedy line writes a release command
 with a directory's name where that name is printable ASCII, and names
 the command's own arguments for every other name.
 
+The tool writes its last lines through a helper thread and gives each
+stream two seconds. Where that thread cannot start, as at a limit of
+tasks, the tool writes the lines itself through a write that returns
+where the stream has no room: sends that do not wait on a socket, an
+open of its own that does not wait on a pipe or a terminal, and the
+stream's own descriptor on a regular file. A stream of another kind then
+takes no line, and a line that finds no room within the two seconds is
+cut there.
+
 A failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not
 standard error takes its line, and a bind or release that completes exits

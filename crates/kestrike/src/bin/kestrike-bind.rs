@@ -1380,19 +1380,53 @@ fn ended(
     let verdict = result.map_or_else(|_| String::new(), |verdict| format!("{verdict}\n"));
     let both = !verdict.is_empty() && !lines.is_empty();
     if both && bounded(shared) == Some(true) {
-        bounded(move || {
-            let _ = written(std::io::stdout(), &verdict);
-            let _ = written(std::io::stderr(), &lines);
-        });
+        handed(vec![(Stream::Output, verdict), (Stream::Errors, lines)]);
         return status;
     }
     if !lines.is_empty() {
-        bounded(move || written(std::io::stderr(), &lines));
+        handed(vec![(Stream::Errors, lines)]);
     }
     if !verdict.is_empty() {
-        bounded(move || written(std::io::stdout(), &verdict));
+        handed(vec![(Stream::Output, verdict)]);
     }
     status
+}
+
+#[derive(Clone, Copy)]
+enum Stream {
+    Output,
+    Errors,
+}
+
+impl Stream {
+    fn written(self, text: &str) -> std::io::Result<()> {
+        match self {
+            Self::Output => written(std::io::stdout(), text),
+            Self::Errors => written(std::io::stderr(), text),
+        }
+    }
+
+    fn unhelped(self, text: &str) -> std::io::Result<()> {
+        match self {
+            Self::Output => unhelped(std::io::stdout(), text),
+            Self::Errors => unhelped(std::io::stderr(), text),
+        }
+    }
+}
+
+fn handed(parts: Vec<(Stream, String)>) {
+    let parts = std::sync::Arc::new(parts);
+    let shared = std::sync::Arc::clone(&parts);
+    let helper = helped(move || {
+        for (stream, text) in shared.iter() {
+            let _ = stream.written(text);
+        }
+    });
+    if helper.is_err() {
+        for (stream, text) in parts.iter() {
+            let _ = stream.unhelped(text);
+        }
+    }
 }
 
 fn ignored(signal: libc::c_int) -> std::io::Result<()> {
@@ -1426,17 +1460,21 @@ const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 static HELPERS: kept_threads::Kept<()> = kept_threads::Kept::new();
 
 fn bounded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    helped(work).ok().flatten()
+}
+
+fn helped<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<Option<T>> {
     let (done, wait) = std::sync::mpsc::sync_channel(1);
     let helper = std::thread::Builder::new().name("kestrike-bind-end".to_owned());
     #[expect(
         clippy::disallowed_methods,
         reason = "kestrike-bind's entry point runs outside simulation, and the helper bounds its wait on the stream"
     )]
-    let helper = helper
-        .spawn(move || {
-            let _ = done.send(work());
-        })
-        .ok()?;
+    let helper = helper.spawn(move || {
+        let _ = done.send(work());
+    })?;
     let value = wait.recv_timeout(PATIENCE);
     match value {
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -1444,7 +1482,7 @@ fn bounded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Opti
         }
         _ => kept_threads::forget_payload(helper.join()),
     }
-    value.ok()
+    Ok(value.ok())
 }
 
 fn room(stream: std::os::fd::BorrowedFd<'_>, wait: libc::c_int) -> std::io::Result<bool> {
@@ -1468,20 +1506,99 @@ fn room(stream: std::os::fd::BorrowedFd<'_>, wait: libc::c_int) -> std::io::Resu
 }
 
 fn written(stream: impl std::os::fd::AsFd, text: &str) -> std::io::Result<()> {
-    let sink = stream.as_fd().try_clone_to_owned()?;
-    drained(std::fs::File::from(sink), text)
+    let stream = stream.as_fd();
+    drained(|rest| pushed(stream, rest), stream, text)
+}
+
+fn pushed(stream: std::os::fd::BorrowedFd<'_>, bytes: &[u8]) -> std::io::Result<usize> {
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: `bytes` is a readable slice of `bytes.len()` bytes, and `stream` keeps its descriptor open
+    // through the call.
+    let taken = unsafe { libc::write(stream.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) };
+    usize::try_from(taken).map_err(|_| std::io::Error::last_os_error())
+}
+
+fn sent(stream: std::os::fd::BorrowedFd<'_>, bytes: &[u8]) -> std::io::Result<usize> {
+    use std::os::fd::AsRawFd as _;
+    let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
+    // SAFETY: `bytes` is a readable slice of `bytes.len()` bytes, and `stream` keeps its descriptor open
+    // through the call.
+    let taken = unsafe {
+        libc::send(
+            stream.as_raw_fd(),
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            flags,
+        )
+    };
+    usize::try_from(taken).map_err(|_| std::io::Error::last_os_error())
+}
+
+enum Sink<'s> {
+    Socket(std::os::fd::BorrowedFd<'s>),
+    Regular(std::os::fd::BorrowedFd<'s>),
+    Reopened(std::fs::File),
+}
+
+impl<'s> Sink<'s> {
+    fn of(stream: std::os::fd::BorrowedFd<'s>) -> std::io::Result<Self> {
+        use std::os::fd::AsRawFd as _;
+        use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _};
+        let link = format!("/proc/thread-self/fd/{}", stream.as_raw_fd());
+        let kind = std::fs::metadata(&link)?.file_type();
+        if kind.is_socket() {
+            return Ok(Self::Socket(stream));
+        }
+        if kind.is_file() {
+            return Ok(Self::Regular(stream));
+        }
+        let master = std::fs::read_link(&link)?
+            .file_name()
+            .is_some_and(|name| name == "ptmx");
+        if !(kind.is_fifo() || kind.is_char_device() && !master) {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+        let own = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(&link)?;
+        Ok(Self::Reopened(own))
+    }
+
+    fn descriptor(&self) -> std::os::fd::BorrowedFd<'_> {
+        use std::os::fd::AsFd as _;
+        match self {
+            Self::Socket(stream) | Self::Regular(stream) => *stream,
+            Self::Reopened(own) => own.as_fd(),
+        }
+    }
+
+    fn attempt(&self, bytes: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Socket(stream) => sent(*stream, bytes),
+            Self::Regular(_) | Self::Reopened(_) => pushed(self.descriptor(), bytes),
+        }
+    }
+}
+
+fn unhelped(stream: impl std::os::fd::AsFd, text: &str) -> std::io::Result<()> {
+    let sink = Sink::of(stream.as_fd())?;
+    drained(|rest| sink.attempt(rest), sink.descriptor(), text)
 }
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "kestrike-bind's entry point runs outside simulation, and the deadline bounds the helper's wait for room"
+    reason = "kestrike-bind's entry point runs outside simulation, and the deadline bounds the wait for room"
 )]
-fn drained(mut sink: std::fs::File, text: &str) -> std::io::Result<()> {
-    use std::os::fd::AsFd as _;
+fn drained(
+    mut attempt: impl FnMut(&[u8]) -> std::io::Result<usize>,
+    sink: std::os::fd::BorrowedFd<'_>,
+    text: &str,
+) -> std::io::Result<()> {
     let until = std::time::Instant::now() + PATIENCE;
     let mut rest = text.as_bytes();
     while !rest.is_empty() {
-        match std::io::Write::write(&mut sink, rest) {
+        match attempt(rest) {
             Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
             Ok(taken) => rest = &rest[taken..],
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
@@ -1491,7 +1608,7 @@ fn drained(mut sink: std::fs::File, text: &str) -> std::io::Result<()> {
                 if wait == 0 {
                     return Err(std::io::ErrorKind::TimedOut.into());
                 }
-                match room(sink.as_fd(), wait) {
+                match room(sink, wait) {
                     Ok(true) => {}
                     Ok(false) => return Err(std::io::ErrorKind::TimedOut.into()),
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
@@ -5626,6 +5743,206 @@ mod tests {
         }
     }
 
+    const REFUSED: &str = "kestrike-bind: owner lock: a kept entry\nkestrike-bind: owner lock: another kept entry\n\
+                           kestrike-bind: the release refused\n";
+
+    const NOT_RUN: i32 = 77;
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the child's premise is a thread that the host refuses to start"
+    )]
+    fn refused_under_a_limit(scenario: &str) -> ! {
+        use std::os::fd::AsFd as _;
+        let premise = match scenario {
+            "no descriptor" => {
+                soft_limit(libc::RLIMIT_NOFILE, 3)
+                    && std::io::stderr().as_fd().try_clone_to_owned().is_err()
+            }
+            _ => {
+                soft_limit(libc::RLIMIT_NPROC, 0)
+                    && std::thread::Builder::new().spawn(|| ()).is_err()
+            }
+        };
+        if !premise {
+            std::process::exit(NOT_RUN)
+        }
+        a_panic_ends_the_child();
+        let long = "k".repeat(3 * page());
+        let kept: Vec<&str> = match scenario {
+            "no thread, long" => vec![&long],
+            _ => KEPT.to_vec(),
+        };
+        let refused: Result<String, &str> = Err("the release refused");
+        std::process::exit(i32::from(ended(refused, kept, [""; 0], one_pipe)))
+    }
+
+    fn page() -> usize {
+        // SAFETY: `sysconf` reads one configuration value of the system.
+        let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        usize::try_from(size).expect("premise: a page size")
+    }
+
+    fn ran(status: Option<i32>, premise: &str) -> bool {
+        if status != Some(NOT_RUN) {
+            return true;
+        }
+        assert!(
+            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+            "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {premise}"
+        );
+        eprintln!("not run: {premise}");
+        false
+    }
+
+    fn pseudoterminal() -> (std::fs::File, std::os::fd::OwnedFd) {
+        use std::os::fd::{FromRawFd as _, OwnedFd};
+        let mut name = [0 as libc::c_char; 64];
+        // SAFETY: `ptsname_r` requires `name` to be writable for the supplied length. On success, `name` contains a
+        // NUL-terminated path, and each descriptor that `posix_openpt` and `open` return is this case's own.
+        let (master, terminal) = unsafe {
+            let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+            let ready = master >= 0
+                && libc::grantpt(master) == 0
+                && libc::unlockpt(master) == 0
+                && libc::ptsname_r(master, name.as_mut_ptr(), name.len()) == 0
+                && libc::fcntl(master, libc::F_SETFL, libc::O_NONBLOCK) == 0;
+            assert!(ready, "premise: a pseudoterminal");
+            let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+            let terminal = libc::open(name.as_ptr(), flags);
+            assert!(terminal >= 0, "premise: the pseudoterminal's other end");
+            (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(terminal))
+        };
+        (std::fs::File::from(master), terminal)
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the case bounds its wait for the terminal's bytes with host time"
+    )]
+    fn shown_on(mut master: std::fs::File, expected: &str) -> String {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut seen = Vec::new();
+        loop {
+            let mut part = [0; 4096];
+            if let Ok(taken) = std::io::Read::read(&mut master, &mut part) {
+                seen.extend_from_slice(&part[..taken]);
+            }
+            let text = String::from_utf8_lossy(&seen).replace("\r\n", "\n");
+            if text == expected || Instant::now() >= deadline {
+                return text;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_tool_that_can_start_no_helper_thread_writes_its_lines_itself_onto_each_kind_of_stream() {
+        if let Ok(scenario) = std::env::var(REPORT_CHILD) {
+            refused_under_a_limit(&scenario)
+        }
+        let id = "tests::a_tool_that_can_start_no_helper_thread_writes_its_lines_itself_onto_each_kind_of_stream";
+        let dir = state_scratch("unhelped");
+        let path = dir.join("stderr");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let (status, _) = child(id, "no thread", file);
+        let on_file = (status.code(), std::fs::read_to_string(&path).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (reader, writer) = pipe();
+        let (status, _) = child(id, "no thread", writer);
+        let mut seen = String::new();
+        std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut seen).unwrap();
+        let on_pipe = (status.code(), seen);
+        let (mut near, far) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (status, _) = child(id, "no thread", std::os::fd::OwnedFd::from(far));
+        let mut seen = String::new();
+        std::io::Read::read_to_string(&mut near, &mut seen).unwrap();
+        let on_socket = (status.code(), seen);
+        let (master, terminal) = pseudoterminal();
+        let (status, _) = child(id, "no thread", terminal);
+        let on_terminal = (status.code(), shown_on(master, REFUSED));
+        if !ran(
+            on_file.0,
+            "a soft limit of tasks under which no thread starts",
+        ) {
+            return;
+        }
+        let whole = (Some(1), REFUSED.to_owned());
+        assert_eq!(
+            [on_file, on_pipe, on_socket, on_terminal],
+            [whole.clone(), whole.clone(), whole.clone(), whole],
+            "(exit status, standard error) onto a regular file, a pipe, a socket and a pseudoterminal"
+        );
+    }
+
+    #[test]
+    fn a_line_longer_than_its_pipe_s_room_ends_the_calling_thread_s_write_inside_the_patience() {
+        use std::os::fd::AsFd as _;
+        if let Ok(scenario) = std::env::var(REPORT_CHILD) {
+            refused_under_a_limit(&scenario)
+        }
+        let id = "tests::a_line_longer_than_its_pipe_s_room_ends_the_calling_thread_s_write_inside_the_patience";
+        let (reader, sink) = full_pipe(true);
+        let mut reader = std::fs::File::from(reader);
+        let mut first = vec![0; page()];
+        std::io::Read::read_exact(&mut reader, &mut first).unwrap();
+        let roomy = room(sink.as_fd(), 0).ok();
+        let (status, spent, child) =
+            child_onto(id, "no thread, long", std::process::Stdio::null(), sink);
+        drop(child);
+        let mut seen = String::new();
+        std::io::Read::read_to_string(&mut reader, &mut seen).unwrap();
+        if !ran(
+            status.code(),
+            "a soft limit of tasks under which no thread starts",
+        ) {
+            return;
+        }
+        let text = format!(
+            "kestrike-bind: owner lock: {}\nkestrike-bind: the release refused\n",
+            "k".repeat(3 * page())
+        );
+        let arrived = seen.trim_start_matches('x');
+        assert_eq!(
+            (
+                roomy,
+                status.code(),
+                spent < std::time::Duration::from_secs(20),
+                text.starts_with(arrived),
+                !arrived.is_empty() && arrived.len() < text.len(),
+            ),
+            (Some(true), Some(1), true, true, true),
+            "(premise: poll reports room on the pipe, the exit status, the tool ended inside twenty seconds, \
+             what arrived opens the text, and it is a part of the text and no more): spent {spent:?}, \
+             {} bytes arrived",
+            arrived.len()
+        );
+    }
+
+    #[test]
+    fn a_tool_at_its_limit_of_descriptors_writes_its_lines_through_the_stream_s_own_descriptor() {
+        if let Ok(scenario) = std::env::var(REPORT_CHILD) {
+            refused_under_a_limit(&scenario)
+        }
+        let id = "tests::a_tool_at_its_limit_of_descriptors_writes_its_lines_through_the_stream_s_own_descriptor";
+        let (reader, writer) = pipe();
+        let (status, _) = child(id, "no descriptor", writer);
+        let mut seen = String::new();
+        std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut seen).unwrap();
+        if !ran(
+            status.code(),
+            "a soft limit of three descriptors under which no duplicate opens",
+        ) {
+            return;
+        }
+        assert_eq!((status.code(), seen), (Some(1), REFUSED.to_owned()));
+    }
+
     #[test]
     fn a_failed_poll_ends_the_wait_for_room_with_the_poll_s_own_error() {
         const ENDED_AT_THE_POLL: i32 = 42;
@@ -5636,7 +5953,7 @@ mod tests {
                 "premise: the child lowers its soft limit of descriptors to zero, under which poll refuses one entry"
             );
             a_panic_ends_the_child();
-            let ended = drained(sink, "x");
+            let ended = written(&sink, "x");
             drop(reader);
             std::process::exit(match ended {
                 Err(error) if error.raw_os_error() == Some(libc::EINVAL) => ENDED_AT_THE_POLL,
