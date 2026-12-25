@@ -1486,6 +1486,16 @@ fn with_fill_hold<R>(
     with(unsafe { storage.fill_hold(table) })
 }
 
+/// Beside a held shard gate the helper ends the test and borrows nothing: the
+/// contract of `fill_hold` asks for that gate for the whole borrow.
+#[test]
+#[should_panic(expected = "the shard gate is free")]
+fn a_fill_hold_borrow_beside_a_held_shard_gate_ends_the_test() {
+    let storage = storage();
+    let _held = gate(&storage).try_lock().unwrap();
+    with_fill_hold(&storage, |_| ());
+}
+
 fn hold_claims(storage: &Storage<TestPlatform>) -> HoldClaims {
     HoldClaims {
         credits: storage.lease_report().unwrap().reserved,

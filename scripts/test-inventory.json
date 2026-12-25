@@ -6546,6 +6546,7 @@
             "storage::sequence_write_tests::a_failed_sequence_whose_range_was_dropped_holds_each_of_its_extents",
             "storage::sequence_write_tests::a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent",
             "storage::sequence_write_tests::a_fill_counts_every_unit_of_its_object_from_its_reservation",
+            "storage::sequence_write_tests::a_fill_hold_borrow_beside_a_held_shard_gate_ends_the_test",
             "storage::sequence_write_tests::a_fill_write_in_a_lent_read_slot_lands_new_old_or_its_damage_row",
             "storage::sequence_write_tests::a_marked_sequence_with_each_range_recorded_behind_another_s_dropped_range_holds_its_failed_extent_alone",
             "storage::sequence_write_tests::a_multi_extent_put_publishes_once_and_reads_back_exactly",
