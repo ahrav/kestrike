@@ -1936,7 +1936,11 @@ fn a_parameter_ahead_of_as_brings_its_word_behind_a_word_use_that_is_no_keyword(
 /// reader that reads a rename behind every word `use` refuses all six, one that opens
 /// a walk at the matcher, where one `:` stands behind the parameter, refuses the second and
 /// the fifth, and one that takes each `;` between a `)` and a `*` for the separator of a
-/// repetition refuses the sixth. In the next four
+/// repetition refuses the sixth. The six texts behind those hold a parameter `$use` where
+/// no item can stand, directly behind `=`, `::` or the `(` of a group, as a part of a
+/// path that is cast or that an `as` in a repetition follows: none draws a line, where a
+/// reader that opens an import at each parameter with no `as` and no single `:` behind it
+/// refuses all six. In the next four
 /// the word stands inside an import whose walk ended ahead of it, at a repetition whose
 /// separator is two pieces or at a group with no mark, and the rename behind it counts: each
 /// start draws its line, written by hand. In the last of them the rename stands behind a
@@ -1948,7 +1952,10 @@ fn a_parameter_ahead_of_as_brings_its_word_behind_a_word_use_that_is_no_keyword(
 /// separates the turns of a repetition outside every bracket of the import. Each start draws
 /// its line: a reader that opens no walk at a parameter passes the first, one that ends
 /// an import at every `;` passes the other three, and one that ends it at every `;` outside
-/// its brackets passes the last. None of the eight draws a line with the
+/// its brackets passes the last. In the two texts behind those a parameter `$use` opens
+/// the import at a statement's start, ahead of a path that opens with `::`, and directly
+/// behind the `(` of a macro's call, which can pass the import on: a reader that opens no
+/// import behind any `(` passes the second. None of the ten draws a line with the
 /// values of the two constants changed about: a reader that refuses each start behind such
 /// a word draws one. Each source's macro has a matcher that names
 /// the parameters of its text, and none where the text names no parameter.
@@ -1972,6 +1979,27 @@ fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
             "let _ = stringify!(use); *slot = stringify!(r#use::P$(as T)?);",
             "T",
         ),
+        (
+            "$use:ident $(, $tag:expr)?",
+            "P",
+            "let _ = (crate::$use::P $(as Ptr, $tag)?);",
+            "Ptr",
+        ),
+        (
+            "$use:ident $(, $seg:ident)*",
+            "P",
+            "let p = $use::$($seg::)*P as T;",
+            "T",
+        ),
+        (
+            "$use:ident $(, $seg:ident)?",
+            "P",
+            "let _ = self::$use::P$(::$seg)? as N;",
+            "N",
+        ),
+        ("$use:ident", "P", "let _ = $use::P as T;", "T"),
+        ("$use:ident", "P", "let _ = crate::$use::P as T;", "T"),
+        ("$use:ident", "P", "let _ = ($use::P as T);", "T"),
     ] {
         let (source, _) = started_under(matcher, constant, values, text, name);
         assert_eq!(launched(&source), [] as [&str; 0], "{text}");
@@ -2005,6 +2033,8 @@ fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
             "r#use",
             "use $($m::)=>+ $($n::);* r#use as T;",
         ),
+        ("$use:tt", "P", "$use ::module::P as T;"),
+        ("$use:tt", "P", "items!($use crate::P as T;);"),
     ] {
         let (source, start) = started_under(matcher, constant, values, text, "T");
         assert_eq!(launched(&source), [start], "{text}");
