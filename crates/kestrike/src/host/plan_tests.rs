@@ -935,6 +935,8 @@ fn uploads(
 fn an_owner_from_the_plan_publishes_past_its_fill_records_and_its_key_count_in_one_tenure() {
     let config = six_keys();
     let plan = planned(&config).expect("the configuration plans");
+    // The index keeps four fill records, whatever the request table holds.
+    assert_eq!(plan.index.fills(), [4]);
     let outcomes = uploads(&plan, config.volume_bytes, (7, 8192), false);
     // Four fill records: the fifth BEGIN is granted only behind a record that maintenance serviced.
     assert_eq!(outcomes[..5], [UploadOutcome::Published; 5]);
