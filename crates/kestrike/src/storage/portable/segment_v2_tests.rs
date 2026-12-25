@@ -148,6 +148,11 @@ impl Fake {
         self.clocks[slot(clock)].extend(samples.iter().copied());
     }
 
+    /// Queues the monotonic samples of one attempt at `first` and of its bracket from `first` to `second`.
+    fn bracketed(&mut self, first: u64, second: u64) {
+        self.clock_queue(ClockId::Monotonic, &[first, first, first, second]);
+    }
+
     fn ended(&self) -> bool {
         self.ends_at
             .zip(self.ticking.as_ref())
@@ -635,12 +640,9 @@ fn a_jittered_bracket_stays_trusted_and_a_resume_reads_suspended() {
     assert_eq!(cause(reader.read()), None);
     // The reader stalls 20 µs between each pair of samples: m1 = 2 s, b = 2 s + 20 µs + offset, m2 = 2 s + 40 µs.
     let host = reader.host_mut();
-    host.clock_queue(
-        ClockId::Monotonic,
-        &[
-            MONO + 2 * NANOS_PER_SECOND,
-            MONO + 2 * NANOS_PER_SECOND + 40_000,
-        ],
+    host.bracketed(
+        MONO + 2 * NANOS_PER_SECOND,
+        MONO + 2 * NANOS_PER_SECOND + 40_000,
     );
     host.clock_queue(
         ClockId::Boottime,
@@ -671,13 +673,10 @@ fn a_bracket_wider_than_its_limit_fails_the_attempt() {
     ];
     let host = reader.host_mut();
     // One wide bracket, then a tight one: the second attempt succeeds.
-    host.clock_queue(ClockId::Monotonic, &wide);
-    host.clock_queue(
-        ClockId::Monotonic,
-        &[
-            MONO + 6 * NANOS_PER_SECOND,
-            MONO + 6 * NANOS_PER_SECOND + LIMIT,
-        ],
+    host.bracketed(wide[0], wide[1]);
+    host.bracketed(
+        MONO + 6 * NANOS_PER_SECOND,
+        MONO + 6 * NANOS_PER_SECOND + LIMIT,
     );
     host.clock_queue(
         ClockId::Boottime,
@@ -688,9 +687,10 @@ fn a_bracket_wider_than_its_limit_fails_the_attempt() {
     );
     assert_eq!(cause(reader.read()), None);
     let host = reader.host_mut();
-    for _ in 0..4 {
-        host.clock_queue(ClockId::Monotonic, &wide);
+    for _ in 0..3 {
+        host.bracketed(wide[0], wide[1]);
     }
+    host.clock_queue(ClockId::Monotonic, &wide);
     assert_eq!(cause(reader.read()), Some(Untrusted::UnboundedBracket));
 }
 
@@ -703,17 +703,17 @@ fn a_zero_boot_offset_stays_trusted_across_read_gaps() {
         last: [REAL, MONO, MONO],
         ..Fake::default()
     };
-    for mono in [CONSTRUCTED, MONO] {
-        host.clock_queue(ClockId::Monotonic, &[mono, mono + 40_000]);
-        host.clock_queue(ClockId::Boottime, &[mono + 20_000]);
-    }
+    host.clock_queue(ClockId::Monotonic, &[CONSTRUCTED, CONSTRUCTED + 40_000]);
+    host.clock_queue(ClockId::Boottime, &[CONSTRUCTED + 20_000]);
+    host.bracketed(MONO, MONO + 40_000);
+    host.clock_queue(ClockId::Boottime, &[MONO + 20_000]);
     host.then([Some(image(SYNCED))]);
     let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
     assert_eq!(cause(reader.read()), None);
     // The shortest suspend these brackets detect: one nanosecond longer than their two 20 µs read gaps.
     let later = MONO + NANOS_PER_SECOND;
     let host = reader.host_mut();
-    host.clock_queue(ClockId::Monotonic, &[later, later + 40_000]);
+    host.bracketed(later, later + 40_000);
     host.clock_queue(ClockId::Boottime, &[later + 40_001 + 20_000]);
     assert_eq!(cause(reader.read()), Some(Untrusted::Suspended));
 }
@@ -1074,9 +1074,10 @@ fn a_newer_body_replaces_the_cache_when_its_brackets_fail() {
         ..SYNCED
     }))]);
     let wide = [MONO + NANOS_PER_SECOND, MONO + NANOS_PER_SECOND + LIMIT + 1];
-    for _ in 0..4 {
-        host.clock_queue(ClockId::Monotonic, &wide);
+    for _ in 0..3 {
+        host.bracketed(wide[0], wide[1]);
     }
+    host.clock_queue(ClockId::Monotonic, &wide);
     assert_eq!(cause(reader.read()), Some(Untrusted::UnboundedBracket));
     reader.host_mut().at(MONO + 2 * NANOS_PER_SECOND);
     assert_eq!(cause(reader.read()), Some(Untrusted::Unknown));
@@ -1090,7 +1091,6 @@ fn a_snapshot_adopted_under_jitter_stays_trusted() {
     let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
     let host = reader.host_mut();
     host.clock_queue(ClockId::Monotonic, &[MONO, MONO + 40_000]);
-    host.clock_queue(ClockId::Boottime, &[MONO + 20_000 + BOOT_OFFSET]);
     assert_eq!(cause(reader.read()), None);
     reader.host_mut().at(MONO + NANOS_PER_SECOND);
     assert_eq!(cause(reader.read()), None);
@@ -1897,22 +1897,44 @@ fn a_sample_longer_than_one_second_fails_its_attempt_on_a_recorded_host() {
         2 * (900_000 + 52_500),
         "the new body's bound of 900,000 ns grown over 1.05 s at 50,000 ppb: {reading:?}"
     );
+}
 
-    let now = Rc::new(Cell::new(CONSTRUCTED));
-    let host = Fake {
-        recorded: None,
-        stall_ns: 5 * NANOS_PER_SECOND,
-        ..ticking(before_construction(SYNCED), &now)
+#[test]
+fn an_attempt_longer_than_one_second_fails_on_a_host_with_no_recorded_writer() {
+    let unrecorded = |stall_ns: u64| {
+        let now = Rc::new(Cell::new(CONSTRUCTED));
+        let host = Fake {
+            recorded: None,
+            stall_ns,
+            ..ticking(before_construction(SYNCED), &now)
+        };
+        let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
+        now.set(MONO);
+        reader.host_mut().current = Some(image(update(4, MONO - NANOS_PER_SECOND)));
+        reader
     };
-    let mut unrecorded = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
-    now.set(MONO);
-    unrecorded.host_mut().current = Some(image(update(4, MONO - NANOS_PER_SECOND)));
-    let clock_reads = unrecorded.host_mut().clock_reads;
-    assert_eq!(cause(unrecorded.read()), None);
+
+    let mut reader = unrecorded(NANOS_PER_SECOND + 1);
     assert_eq!(
-        unrecorded.host_mut().clock_reads - clock_reads,
-        4,
-        "control: a host that rests on no record reads the realtime clock and one bracket"
+        cause(reader.read()),
+        Some(Untrusted::NoSnapshot),
+        "three attempts, each one nanosecond longer than a second"
+    );
+    assert_eq!(reader.host_mut().segment_reads, 9);
+
+    let mut reader = unrecorded(NANOS_PER_SECOND);
+    let clock_reads = reader.host_mut().clock_reads;
+    let reading = reader.read();
+    assert_eq!(cause(reading), None);
+    assert_eq!(
+        reading.latest - reading.earliest,
+        2 * (500_000 + 100_000),
+        "the body's bound of 500,000 ns grown over 2 s at 50,000 ppb: {reading:?}"
+    );
+    assert_eq!(
+        reader.host_mut().clock_reads - clock_reads,
+        6,
+        "the attempt's two samples, the realtime clock and one bracket"
     );
 }
 
