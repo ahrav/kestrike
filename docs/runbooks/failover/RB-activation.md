@@ -195,45 +195,45 @@ the deployment runs on AArch64.
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
 | Step 1's receipt times | Step 1 | 268 | the instrument that reads the host agent's receipt times of two statuses |
-| Steps 7, 9 and 10's conditions | Step 7 | 629 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
-| Steps 7, 9 and 10's conditions | Step 9 | 826 | a store client that keeps its observed checkpoint presence across its own restart |
-| Steps 7, 9 and 10's conditions | Step 9 | 875 | the bound of a recovery adopted against its measured figure with its margin |
-| Steps 7, 9 and 10's conditions | Step 10 | 930 | the stated rollout of a change of the report schema |
-| Step 7's entry read | Step 7 | 639 | the read that shows an owner entry's status published after the bound |
-| Step 7's entry read | Step 7 | 648 | the read of the send the bound counts from |
+| Steps 7, 9 and 10's conditions | Step 7 | 630 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
+| Steps 7, 9 and 10's conditions | Step 9 | 827 | a store client that keeps its observed checkpoint presence across its own restart |
+| Steps 7, 9 and 10's conditions | Step 9 | 876 | the bound of a recovery adopted against its measured figure with its margin |
+| Steps 7, 9 and 10's conditions | Step 10 | 931 | the stated rollout of a change of the report schema |
+| Step 7's entry read | Step 7 | 640 | the read that shows an owner entry's status published after the bound |
+| Step 7's entry read | Step 7 | 649 | the read of the send the bound counts from |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
-| Step 11's launch records | Step 11 | 980 | the read of a host's launch record |
+| Step 11's launch records | Step 11 | 981 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables and the command that prints the sets, with their access |
-| Step 11's format sets | Step 11 | 1142 | the read of a release's listed sets and of a build's declared set |
+| Step 11's format sets | Step 11 | 1143 | the read of a release's listed sets and of a build's declared set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler's builds and sets, and the read of a report-sealing build's revision, with their access |
-| Step 11's reconciler builds | Step 11 | 983 | the read of each zone's reconciler build and the set it declares |
-| Step 11's reconciler builds | Step 11 | 1049 | the read of the reconciler's running build, its executables and their sets |
-| Step 11's gate and controller evidence | Step 11 | 1174 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1201 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
-| Step 11's gate and controller evidence | Step 11 | 1228 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1236 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1238 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1245 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 1187 | the read that binds a deployed build's digest to its source revision |
-| Step 11's executables | Step 11 | 1071 | the read of the evaluator's readers for the status schema an executable seals |
-| Step 11's descriptor reads | Step 11 | 1249 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 1362 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 1533 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's reconciler builds | Step 11 | 984 | the read of each zone's reconciler build and the set it declares |
+| Step 11's reconciler builds | Step 11 | 1050 | the read of the reconciler's running build, its executables and their sets |
+| Step 11's gate and controller evidence | Step 11 | 1175 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1202 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 1229 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 1237 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1239 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1246 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1188 | the read that binds a deployed build's digest to its source revision |
+| Step 11's executables | Step 11 | 1072 | the read of the evaluator's readers for the status schema an executable seals |
+| Step 11's descriptor reads | Step 11 | 1250 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 1363 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 1534 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 1526 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 1527 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 1548 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1561 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1575 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1478 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
-| Step 12's preflight reads | Step 12 | 1491 | the read of an owner reader's own reading (check 12.3) |
+| Step 12's clock contract | Step 12 | 1527 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 1528 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 1549 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1562 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1576 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1479 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's preflight reads | Step 12 | 1492 | the read of an owner reader's own reading (check 12.3) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1587 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1602 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1616 | a reader that trusts a reading on AArch64 (check 12.12) |
-| Step 12's architecture condition | Step 12 | 1638 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1648 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1588 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1603 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1617 | a reader that trusts a reading on AArch64 (check 12.12) |
+| Step 12's architecture condition | Step 12 | 1639 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1649 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -303,8 +303,9 @@ the deployment runs on AArch64.
     heartbeat that reports the host healthy, no nomination on a declared reading reaches its process. In
     two cases a host that serves again is still taken over: an unhealthy heartbeat that the host sent
     ahead of its first `Serving` status and that the standby receives at or after the publishing tick
-    confirms a nomination, and a nomination that has stood two windows passes with no heartbeat, also
-    where the host's first `Serving` status falls behind it and ahead of the host's next heartbeat. A host
+    confirms a nomination, and from two windows behind that first tick every nomination of the host, one
+    published behind a later rise among them, passes with no heartbeat, also where the host's first
+    `Serving` status falls ahead of the host's next heartbeat. A host
     that sends no further heartbeat reads silent behind the onset count of empty windows, and its
     nomination then waits for no heartbeat. So with rises more than two detector windows apart the
     takeover starts by the nomination behind the next rise at the latest: in runs of the five-agent
