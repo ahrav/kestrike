@@ -27,7 +27,7 @@ fn the_build_charges_a_word_of_the_occupied_set_for_each_64_entries() {
 ///
 /// With the owner still silent, one invalidate then takes entry 2, the entry freed last but one, and the link refuses every send toward the owner for one round. That turn's offer leaves the INVALIDATE unsent, so the turn reads the five operations three times: in its step, in the pass behind the unsent INVALIDATE, and for its returned time, each from the lowest entry up. A pass behind an unsent INVALIDATE that walks to the mark reads 40 entries there. The invalidate is cancelled and taken ahead of what follows, which leaves the four gets.
 ///
-/// The owner then takes its turns again and the policy is shown a lost session. The turn whose poll takes the next session's activating READY reads the four entries three times: in its step, in the pass behind that READY, and for its returned time.
+/// The owner then takes its turns again and the policy is shown a lost session. The turn whose poll takes the next session's activating READY reads the four entries four times: between the two halves of that poll, where the gets of the endpoint take the fragments a receive brought, in its step, in the pass behind that READY, and for its returned time. A turn whose poll accepts no datagram makes no pass between the halves, as the counts above hold: the owner takes no turn there.
 ///
 /// In a build with debug assertions each turn reads the operations once more than these counts: the turn's debug assertion on the index of sent pending invalidates counts the pending ones through the driver's walk of every operation, which the record takes like any pass.
 #[test]
@@ -113,11 +113,11 @@ fn a_turn_reads_the_operations_under_a_mark_of_forty_in_entry_order_and_no_other
                 break;
             }
         }
-        let thrice = [3, 5, 17, 38].repeat(reads + 1);
+        let activated = [3, 5, 17, 38].repeat(reads + 2);
         assert_eq!(
             activating.as_deref(),
-            Some(&thrice[..]),
-            "the turn of the activating READY"
+            Some(&activated[..]),
+            "the turn of the activating READY reads the four operations between its poll's halves, in its step, behind the READY and for its returned time"
         );
         for id in held {
             scene.cancel(id);

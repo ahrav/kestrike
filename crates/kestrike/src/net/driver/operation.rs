@@ -645,25 +645,22 @@ impl Operation {
         replied
     }
 
+    /// Copies the fragments the engine holds for a pending get into its buffer, between the two halves of its client's poll: each lease drops ahead of that poll's sends, so the ACK of an arrival carries the grant the arrival's releases raised and no second ACK of the same base follows it. The turn's step takes what a later call of the engine hands out.
+    pub(super) fn take_fragments<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) {
+        if let (Engine::Get { id, manifest }, Some(buffer)) =
+            (&mut self.engine, self.buffer.as_deref_mut())
+        {
+            copy_fragments(client, *id, manifest, buffer);
+        }
+    }
+
     /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A get copies each received fragment to its offset in the buffer; a put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; a sent invalidate has nothing to move.
     fn progress<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) -> Option<Ending> {
         let buffer = self.buffer.as_deref_mut()?;
         match &mut self.engine {
             Engine::Idle => None,
             Engine::Get { id, manifest } => {
-                // One copy a fragment. Each lease drops before the next is taken and before the caller reads the engine's deadline, which returns its box and raises the request's grant.
-                while let Some(lease) = client.take(*id) {
-                    *manifest = Some(lease.manifest());
-                    #[cfg(test)]
-                    if planted(Plant::LastFragmentDropped)
-                        && lease.index() + 1 == lease.manifest().count()
-                    {
-                        continue;
-                    }
-                    let at = lease.offset() as usize;
-                    // The engine refuses a manifest above the get's caps, and a get's buffer holds both caps, so every fragment lies inside it.
-                    buffer[at..at + lease.bytes().len()].copy_from_slice(lease.bytes());
-                }
+                copy_fragments(client, *id, manifest, buffer);
                 let decided = client.terminal(*id)?;
                 let (outcome, status) = match decided.outcome {
                     fetch::Outcome::Complete => (Outcome::Complete, None),
@@ -839,4 +836,23 @@ pub(super) enum Offered {
     Waits,
     /// The engine refused it unsent, for no session or no route, which the session policy is shown.
     Refused(Signal),
+}
+
+/// Copies each fragment the engine hands out for get `id` to its offset in `buffer` and records its manifest: one copy a fragment. Each lease drops before the next is taken and before the caller reads the engine's deadline, which returns its box and raises the request's grant.
+fn copy_fragments<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    id: RequestId,
+    manifest: &mut Option<Manifest>,
+    buffer: &mut [u8],
+) {
+    while let Some(lease) = client.take(id) {
+        *manifest = Some(lease.manifest());
+        #[cfg(test)]
+        if planted(Plant::LastFragmentDropped) && lease.index() + 1 == lease.manifest().count() {
+            continue;
+        }
+        let at = lease.offset() as usize;
+        // The engine refuses a manifest above the get's caps, and a get's buffer holds both caps, so every fragment lies inside it.
+        buffer[at..at + lease.bytes().len()].copy_from_slice(lease.bytes());
+    }
 }

@@ -3995,6 +3995,56 @@ fn end_noting(
     panic!("the operation ends within {rounds} rounds");
 }
 
+/// AN ARRIVAL IS ACKNOWLEDGED ONCE: every ACK a get sends carries the grant of the fragments below its base, its base plus the window. An object of twelve fragments stands published, so a window of four fragments holds a third of it and the get takes several ACK frames. The driver and the owner take their turns in separate rounds, so each frame a turn of the driver left toward the owner stands on the link and is read there ahead of the owner's poll. A turn that sends ahead of the releases of its own step acknowledges an arrival with the grant the turn before raised, which lies below its base plus the window, and sends that base a second time with the grant.
+#[test]
+fn every_ack_of_a_get_carries_the_grant_of_the_fragments_below_its_base() {
+    let stored = payload(12 * FRAGMENT_LEN as usize, 0x5ACC);
+    scene_with(0x0AC4, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
+        scene.open(1);
+        let window = client_config(0).fetch.window;
+        let get = scene.submit(key(1), Request::Get, &[], 10_000_000);
+        let mut acks = Vec::new();
+        let mut ended = None;
+        for _ in 0..400 {
+            // The driver's turn alone: what it sent stands on the link toward the owner.
+            (scene.silent, scene.held) = (true, false);
+            scene.round();
+            scene.net.borrow_mut().retain(1, |bytes| {
+                let header = Message::decode(0, 1, 0, bytes).header;
+                let ack = header.filter(|header| header.kind == Kind::Ack);
+                acks.extend(ack.map(|header| (header.index, header.grant)));
+                true
+            });
+            if let Taken::Done(terminal) = scene.take(get) {
+                ended = Some(terminal);
+                break;
+            }
+            // The owner's tick and poll alone.
+            (scene.silent, scene.held) = (false, true);
+            scene.round();
+        }
+        (scene.silent, scene.held) = (false, false);
+        let terminal = ended.expect("the get ends within the rounds");
+        assert_eq!(terminal.outcome, Outcome::Complete);
+        assert!(
+            terminal.bytes() == &stored[..],
+            "the get returns the object"
+        );
+        assert!(
+            acks.len() >= 3,
+            "premise: an object of three windows takes an ACK frame for each at the least: {acks:?}"
+        );
+        for (base, grant) in &acks {
+            assert_eq!(
+                *grant,
+                base + window,
+                "the ACK of base {base} carries the grant of the fragments below it: {acks:?}"
+            );
+        }
+        scene.drain();
+    });
+}
+
 /// Lays on the owner's log the hold that a capture pass in flight lays on a log nothing else required, which leaves the log required with its admission closed, and requires both readings of the log behind the call. A warm install leaves a log as the hold does, required and unopened, from the tenure's first service to the end of its open: a fill's publication and a resident's removal read the one flag, `SuffixLog::required`.
 fn hold_log(scene: &Scene<'_, '_>) {
     let read = (scene.storage).with_suffix(|log| {

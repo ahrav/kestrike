@@ -188,6 +188,19 @@ pub struct PollReport {
     pub decided: u32,
 }
 
+/// What the first half of a poll, [`Client::arrive`], hands its second half, [`Client::depart`]: the report so far and the count of decided GETs the poll began at.
+pub(crate) struct Arrived {
+    report: PollReport,
+    decided: u64,
+}
+
+impl Arrived {
+    /// Whether the receive batch held a datagram the client did not drop.
+    pub(crate) fn accepted(&self) -> bool {
+        self.report.accepted > 0
+    }
+}
+
 /// A client endpoint over transport `D`, borrowing its receive pool and release board for `'m`.
 pub struct Client<'m, D> {
     config: ClientConfig,
@@ -736,28 +749,38 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     /// After a waiting HELLO or CONFIRM, the poll selects its frames in this order: the GET, ACK and CANCEL frames of the requests in request-table slot order from a cursor, wrapping, then PUT control frames, then PUT DATA frames. The frames leave in that order, except that each GET frame after the poll's first GET moves up behind it, and the poll's GET frames leave as packed GETs: datagrams of up to [`MAX_PACKED_GETS`] GET frames cut from the poll's first GET frame, each frame with its own session sequence and tag. Every other frame leaves in a datagram of its own, so a poll with fewer than two GET frames sends each frame in a datagram of its own, in the order it selected them. A packed datagram needs an owner that accepts packed datagrams: every owner this client can open a session with accepts them, and an owner that does not drops the datagram whole as `Malformed`, with no reply.
     #[inline]
     pub fn poll(&mut self, now_us: u64) -> PollReport {
-        let mut report = PollReport::default();
-        self.turn(now_us, &mut report);
-        report
+        let arrived = self.arrive(now_us);
+        self.depart(now_us, arrived)
     }
 
-    /// The turn [`poll`](Self::poll) describes, counted into `report`. `poll` is the `#[inline]` wrapper that builds the report, so in a caller that inlines it the report lives in the caller's frame and the turn fills it there.
-    fn turn(&mut self, now_us: u64, report: &mut PollReport) {
+    /// The half of [`poll`](Self::poll) ahead of its sends: GET deadlines, the receive batch, the shard-route check and the timers. [`depart`](Self::depart) takes what it returns and makes the sends. A caller that takes a GET's fragments between the two halves drops their leases ahead of the sends, so the ACK that `depart` sends for an arrival carries the grant those releases raised.
+    pub(crate) fn arrive(&mut self, now_us: u64) -> Arrived {
+        let mut report = PollReport::default();
         let decided = self.fetch.decided();
         self.fetch.begin(now_us);
         self.refused_retry_us = None;
         self.fetch.expire(&mut self.requests, now_us);
-        self.receive_batch(now_us, report);
+        self.receive_batch(now_us, &mut report);
         self.withhold_unrouted();
         self.fetch.tick(&mut self.requests, now_us);
         self.upload.tick(&mut self.requests, now_us);
         self.bootstrap_tick(now_us);
+        Arrived { report, decided }
+    }
+
+    /// The sends of the poll whose first half returned `arrived`, at that half's `now_us`, and the poll's report. Between the two halves a caller makes no call of the client but [`take`](Self::take).
+    pub(crate) fn depart(&mut self, now_us: u64, arrived: Arrived) -> PollReport {
+        let Arrived {
+            mut report,
+            decided,
+        } = arrived;
         // A send sequence that ran out during the turn's sends deleted its session from the session table, so the session's requests end as a replaced session's do.
-        if let Some(epoch) = self.send_batch(now_us, report) {
+        if let Some(epoch) = self.send_batch(now_us, &mut report) {
             end_requests(&mut self.fetch, &mut self.upload, &mut self.requests, epoch);
         }
         self.transport.reclaim();
         report.decided = u32::try_from(self.fetch.decided() - decided).unwrap_or(u32::MAX);
+        report
     }
 
     fn withhold_unrouted(&mut self) {
