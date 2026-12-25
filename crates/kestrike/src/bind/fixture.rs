@@ -153,7 +153,11 @@ pub(super) struct Fixture {
     live: Option<Live>,
 }
 
-/// Fixtures and lock-holding tests alive now. A child process shares the
+/// Fixtures alive now, and tests that hold a descriptor whose copy in a
+/// child would change what they observe: a lock's file, a listening socket,
+/// a stream's end. Only a start behind this count's guard, which
+/// [`spawn_quiet`] gives, waits for them; a child started any other way
+/// does not. A child process shares the
 /// parent's open file descriptions until it executes, so a lock file a test
 /// opened stays locked by that child and the test's next lock of the file
 /// would refuse; a test spawns a child only through [`spawn_quiet`], which
@@ -197,8 +201,8 @@ pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
     assert_eq!(shared(), before, "the caller's working directory");
 }
 
-/// A fixture's or a lock-holding test's membership in [`LIVE`]. [`Live::enter`] is its one constructor, so each
-/// value's drop ends a membership that `enter` began.
+/// The membership in [`LIVE`] of a fixture, or of a test that holds a lock's file, a listening socket or a stream's
+/// end. [`Live::enter`] is its one constructor, so each value's drop ends a membership that `enter` began.
 #[must_use = "the membership ends when the value drops"]
 #[cfg(test)]
 pub(crate) struct Live(());

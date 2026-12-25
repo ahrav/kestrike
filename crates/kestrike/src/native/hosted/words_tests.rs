@@ -664,7 +664,11 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
     drop(listener);
     let unserved =
         asked(&state, rule(), "status", LIMIT).expect_err("no service listens behind the stop");
-    assert!(unserved.contains("requests"), "{unserved}");
+    let refused = std::io::Error::from_raw_os_error(libc::ECONNREFUSED).to_string();
+    assert!(
+        unserved.contains("requests") && unserved.contains(&refused),
+        "{unserved}"
+    );
 }
 
 /// The service ends between two connections once its stop reads true, with no requests to hand on.
