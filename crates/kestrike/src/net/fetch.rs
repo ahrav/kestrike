@@ -464,7 +464,7 @@ pub struct Fetch {
     /// `outcome` is `None`.
     decided_us: u64,
     decided_by: Decider,
-    /// `admitted` counts the START and DATA frames that pass the session, shard-route and request-name checks while `outcome` is `None`. START frames count before manifest handling; DATA frames count before window handling.
+    /// `admitted` counts the START and DATA frames that pass the session, shard-route and request-name checks while `outcome` is `None`. START frames count before manifest handling; DATA frames count before window handling. The client drops a wanted DATA frame that fails its body checksum ahead of the count.
     #[cfg(test)]
     admitted: u32,
 }

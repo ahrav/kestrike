@@ -616,9 +616,11 @@ mod tests {
 
     #[test]
     fn the_helpers_first_record_is_the_pass_start_and_the_next_follows_one_interval_later() {
-        type Put = (&'static str, Option<String>, Instant);
+        type Put = (&'static str, Option<String>, Instant, Instant);
         let record = |puts: &Mutex<Vec<Put>>, step, head: Option<&str>| {
-            let put = (step, head.map(str::to_owned), Instant::now());
+            let started = Instant::now();
+            std::thread::sleep(Duration::from_millis(300));
+            let put = (step, head.map(str::to_owned), started, Instant::now());
             puts.lock().expect("the puts").push(put);
         };
         let advanced = || {
@@ -634,7 +636,7 @@ mod tests {
         let puts = Mutex::new(Vec::new());
         beat(3600, &progress, |step, head| record(&puts, step, head));
         let puts = puts.into_inner().expect("the puts");
-        let shown: Vec<_> = puts.iter().map(|(step, head, _)| (*step, head)).collect();
+        let shown: Vec<_> = puts.iter().map(|(step, head, ..)| (*step, head)).collect();
         assert_eq!(
             shown,
             [("fetch", &None)],
@@ -655,7 +657,7 @@ mod tests {
         let puts = puts.into_inner().expect("the puts");
         let shown: Vec<_> = puts
             .iter()
-            .map(|(step, head, _)| (*step, head.as_deref()))
+            .map(|(step, head, ..)| (*step, head.as_deref()))
             .collect();
         assert_eq!(
             shown.get(..2),
@@ -663,8 +665,9 @@ mod tests {
             "the first record is the pass's start, the second the pass as it stands"
         );
         assert!(
-            puts[1].2 - puts[0].2 >= Duration::from_secs(1),
-            "the second record waits one interval behind the first"
+            puts[1].2 - puts[0].3 >= Duration::from_secs(1),
+            "the second record starts one interval behind the return of the first put, \
+             which took 300 ms"
         );
     }
 

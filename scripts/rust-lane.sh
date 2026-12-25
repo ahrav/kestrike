@@ -39,6 +39,9 @@ set +m
 # `-f` or `noglob` in an inherited SHELLOPTS leaves a pathname pattern literal, so the lane turns both expansions on.
 set -B +f
 shopt -u failglob nocaseglob nocasematch nullglob
+# Inherited `xtrace` writes the expanded bearer token to standard error, which `step` redirects into a log under
+# `EVIDENCE`.
+set +x
 # A `GLOBIGNORE` that the startup file set drops matches of the lane's pathname patterns.
 # If `GLOBIGNORE` is readonly, `unset` fails and the lane exits with status 2.
 unset GLOBIGNORE || {
@@ -104,17 +107,45 @@ if [ "${1:-}" = tlc ]; then
   rm -rf --one-file-system -- "$EVIDENCE/tlc"
 fi
 while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
+SUMMARY_RECORD=(
+  workspace:report.json
+  long-run:report.json
+  campaigns:report.json
+  search:report.json
+  search-nightly:report.json
+  isa-x86-64:report.json
+  isa-aarch64:report.json
+  loom:report.json
+  miri:report.json
+  sweep:report.json
+  asan:report.json
+  qemu:report.json
+  fuzz:fuzz.json
+  fuzz-smoke:fuzz.json
+  rc11:report.json
+  verus:report.json
+  genmc:report.json
+  kani:report.json
+  tlc:report.json
+  quint:report.json
+)
+for RECORD in "${SUMMARY_RECORD[@]}" ''; do
+  [ "${RECORD%%:*}" != "${1:-}" ] || break
+done
+RECORD=${RECORD#*:}
 # The summary and toolchain steps of a lane's job share the lane's EVIDENCE and its guard against a linked or `..`
 # path. The guard runs before the default summary path and `mkdir -p`. `%q` keeps the refusal on one line.
 guarded=
 case ${1:-} in
-  kani | genmc | miri | sweep | toolchains | asan | qemu) guarded=$1 ;;
+  toolchains) guarded=$1 ;;
+  quint) ;;
   summary)
     case ${2:-} in
       '' | *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) guarded=summary ;;
       *) guarded="summary $2" ;;
     esac
     ;;
+  *) [ -z "$RECORD" ] || guarded=$1 ;;
 esac
 if [[ -n $guarded && ( $EVIDENCE/ == */../* || -L $EVIDENCE ) ]]; then
   printf '%s: the evidence path is a symbolic link or holds a `..` step: %q\n' "$guarded" "$EVIDENCE" >&2
@@ -158,7 +189,8 @@ esac
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
-# The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg.
+# The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg: the cases of
+# its lab module and, behind them, the cases of its word `run`.
 LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
   lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
   lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
@@ -177,7 +209,12 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
   lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock
   lab_tests::the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form
-  lab_tests::the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest)
+  lab_tests::the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest
+  run::tests::the_usage_text_and_the_statuses_are_one_table
+  run::tests::the_one_command_line_reads_into_its_words_and_every_other_reads_as_none
+  run::tests::a_command_line_of_another_form_ends_with_the_usage_and_status_2
+  run::tests::a_refused_configuration_or_key_file_ends_with_status_2_and_an_accepted_one_ends_the_word_with_status_1
+  run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.
@@ -283,7 +320,7 @@ CHILD=
 # The launcher by the lane's starting directory: a lane can change directory ahead of a `deadline`.
 LAUNCHER=$PWD/scripts/tool.sh
 # Non-empty while `deadline` starts the tool that runs its command, and `stopped` once a stop arrived meanwhile.
-STARTING=
+STARTING=${QUINT_UNCHECKED:+1}
 # COPY_PID names only the copier that `judge` starts, so the lane clears any inherited value.
 unset COPY_PID
 
@@ -455,10 +492,36 @@ on_error() {
   fail "rust-lane.sh failed at line $1: ${2%%$'\n'*}"
 }
 
-# Clearing prior results before installing the trap keeps exit status 143 specific to the interrupted profiled
-# `kani` run.
-if [[ ${1:-} == kani && -n ${2:-} ]]; then
-  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json")
+RC11_SETS=(rc11 aarch64)
+LINKED_SET=
+
+# Clear prior results before installing the trap so an interrupted run cannot inherit credit from an earlier run.
+EARLIER=()
+case ${1:-} in
+  quint) ;;
+  rc11)
+    EARLIER=("$RECORD" receipt.json credit.json failure.txt exit.txt)
+    for set in "${RC11_SETS[@]:1}"; do
+      if [ -L "$EVIDENCE/$set" ]; then
+        LINKED_SET=$set
+      else
+        EARLIER+=("$set/$RECORD" "$set/receipt.json")
+      fi
+    done
+    ;;
+  verus) EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
+  kani | genmc) [ -z "${2:-}" ] || EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
+  loom) [ -z "${2:-}" ] || EARLIER=("$RECORD" failure.txt) ;;
+  *) [ -z "$RECORD" ] || EARLIER=("$RECORD" failure.txt) ;;
+esac
+if [ "${#EARLIER[@]}" -gt 0 ]; then
+  for earlier in "${!EARLIER[@]}"; do EARLIER[earlier]=$EVIDENCE/${EARLIER[earlier]}; done
+  unlinked=$(set +h; command -p rm -f -- "${EARLIER[@]}" 2>&1) \
+    || fail "the lane could not unlink an earlier run's records in the evidence, which its summary reads, and starts no run: ${unlinked//$'\n'/; }"
+fi
+if [ -n "$LINKED_SET" ]; then
+  printf 'rc11: the evidence directory of the set %s is a symbolic link: %q\n' "$LINKED_SET" "$EVIDENCE/$LINKED_SET" >&2
+  exit 2
 fi
 trap on_signal TERM INT
 
@@ -748,12 +811,20 @@ judge() {
 # `runner_variable` as a plain command: in a command substitution its `fail` would end the subshell alone, and the
 # caller's ERR trap would write its own line over the reason.
 runner_variable() {
-  local host
+  local host upper
   host=$(rustc "+$STABLE" -vV | sed -n 's/^host: //p')
   [ -n "$host" ] || fail "rustc +$STABLE -vV names no host target"
+  case $host in
+    *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*)
+      fail "rustc +$STABLE -vV names a host target of another form than lowercase letters, digits, \`_\` and \`-\`: $(printf '%q' "$host")"
+      ;;
+  esac
   BUILT=target/tools/$host/debug/kestrike-tools
-  host=${host^^}
-  RUNNER=CARGO_TARGET_${host//-/_}_RUNNER
+  # Cargo reads the runner from a variable named in ASCII capitals, and `${host^^}` follows the caller's locale,
+  # so the case change runs in the C locale.
+  upper=$(unset LC_ALL && LC_ALL=C && printf '%s' "${host^^}")
+  [ -n "$upper" ] || fail "the host target $host has no upper-case form in the C locale, so Cargo's runner variable has no name"
+  RUNNER=CARGO_TARGET_${upper//-/_}_RUNNER
 }
 
 # Sets HELD to the variable that has the peak runner start each test binary in a Landlock domain where no file under
@@ -1974,31 +2045,56 @@ herdtools() {
 # library directory, so every herd7 call runs from an empty directory with
 # HERDLIB unset and absolute paths.
 rc11() {
-  local herd test name code options argv work root=$PWD
+  local herd set held log test name code options argv work cleared root=$PWD
+  local -a chosen
   herdtools
   herd=$(command -v herd7) || fail "herd7 is not installed"
   unset HERDLIB
   work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rc11.XXXXXX")
   cd "$work"
-  step identity bash "$root/scripts/tool.sh" judge-rc11 identity --herd7 "$herd" --libdir "$(herd7 -libdir)" \
-    --evidence "$EVIDENCE"
-  mapfile -t options < <(bash "$root/scripts/tool.sh" judge-rc11 options)
-  mkdir -p "$EVIDENCE/graphs"
-  # The judge reads herd-<test>.argv, so the record and the run share one array.
-  for test in "$root"/verification/rc11/litmus/*.litmus; do
-    name=$(basename "$test" .litmus)
-    argv=("$herd" "${options[@]}" -show prop -o "$EVIDENCE/graphs" "$test")
-    printf '%s\n' "${argv[@]}" > "$EVIDENCE/herd-$name.argv"
-    code=0
-    deadline 1m "${argv[@]}" > "$EVIDENCE/herd-$name.txt" 2>&1 || code=$?
-    printf '%s\n' "$code" > "$EVIDENCE/herd-$name.exit"
+  for set in "${RC11_SETS[@]}"; do
+    held=$EVIDENCE log=identity chosen=()
+    [ "$set" = "${RC11_SETS[0]}" ] || held=$EVIDENCE/$set log=identity-$set chosen=(--set "$set")
+    [ ! -d "$held" ] || [ -r "$held" ] \
+      || fail "the lane cannot list the evidence directory of the set $set to unlink an earlier run's records there, and starts no run of the set"
+    cleared=$(set +h; command -p rm -f -- "$held"/herd-*.argv "$held"/herd-*.txt "$held"/herd-*.exit \
+      "$held/exit.txt" "$EVIDENCE/$log.txt" 2>&1) \
+      || fail "the lane could not unlink an earlier run's records of the set $set: ${cleared//$'\n'/; }"
+    if [ -L "$held/graphs" ]; then
+      cleared=$(set +h; command -p rm -f -- "$held/graphs" 2>&1) \
+        || fail "the lane could not unlink the link at the graph directory of the set $set: ${cleared//$'\n'/; }"
+    fi
+    step "$log" bash "$root/scripts/tool.sh" judge-rc11 "${chosen[@]}" identity --herd7 "$herd" \
+      --libdir "$(herd7 -libdir)" --evidence "$held"
+    mapfile -t options < <(bash "$root/scripts/tool.sh" judge-rc11 "${chosen[@]}" options)
+    mkdir -p "$held/graphs"
+    # The judge reads herd-<test>.argv, so the record and the run share one array.
+    for test in "$root/verification/$set/litmus"/*.litmus; do
+      name=$(basename "$test" .litmus)
+      # herd7 opens `<test>.dot` in its `-o` directory for writing. Unlinking the name first keeps herd7 from writing
+      # through a link an earlier run left there.
+      cleared=$(set +h; command -p rm -f -- "$held/graphs/$name.dot" 2>&1) \
+        || fail "the lane could not unlink an earlier run's graph of the test $name: ${cleared//$'\n'/; }"
+      argv=("$herd" "${options[@]}" -show prop -o "$held/graphs" "$test")
+      printf '%s\n' "${argv[@]}" > "$held/herd-$name.argv"
+      code=0
+      deadline 1m "${argv[@]}" > "$held/herd-$name.txt" 2>&1 || code=$?
+      printf '%s\n' "$code" > "$held/herd-$name.exit"
+    done
   done
   cd "$root"
   lock_check
-  code=0
-  bash scripts/tool.sh judge-rc11 judge --evidence "$EVIDENCE" > /dev/null || code=$?
-  printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the RC11 judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
+  for set in "${RC11_SETS[@]}"; do
+    held=$EVIDENCE name=RC11 chosen=()
+    [ "$set" = "${RC11_SETS[0]}" ] || held=$EVIDENCE/$set name=$set chosen=(--set "$set")
+    code=0
+    bash scripts/tool.sh judge-rc11 "${chosen[@]}" judge --evidence "$held" > /dev/null || code=$?
+    printf '%s\n' "$code" > "$held/exit.txt"
+    [ "$code" -eq 0 ] || {
+      printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+      fail "the $name judgment refused: $(bash scripts/tool.sh json-field "$held/report.json" reason)"
+    }
+  done
 }
 
 kani_toolchain() {
@@ -2594,7 +2690,7 @@ quint_judge() {
 # environment names and writes the lane's receipt.
 quint() {
   local prefix workers code=0 shard=$1 names name resolved tracked listed pin above nested refusal= made head
-  local index born branch
+  local index born branch started
   local kind=run lead word found
   local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=() listing=()
   # The lane must read HEAD from the checkout that `judge-quint sources` checks.
@@ -2733,6 +2829,7 @@ quint() {
       done
     fi
   fi
+  [ -z "$refusal" ] || [ "$STARTING" != stopped ] || exit 143
   [ -z "$refusal" ] || fail "$refusal"
   QUINT_UNCHECKED=
   mkdir -p -- "$EVIDENCE" || fail "the Quint lane could not make EVIDENCE at $EVIDENCE"
@@ -2743,12 +2840,16 @@ quint() {
     [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
     for name in "${joined[@]:0:7}"; do old+=("$EVIDENCE/$name"); done
     rm -f -- "${old[@]}"
+    started=$STARTING STARTING=''
+    [ "$started" != stopped ] || on_signal
     quint_judge
     return
   fi
   # `rm` continues with the remaining records after an unlink fails.
   for name in "${records[@]}"; do old+=("$resolved/$name"); done
   rm -f -- "${old[@]}"
+  started=$STARTING STARTING=''
+  [ "$started" != stopped ] || on_signal
   rm -rf --one-file-system "$resolved/quint"
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
@@ -3373,13 +3474,15 @@ case "${1:-}" in
   plants-due) plants_due "${2:-}" ;;
   tag-compare-x86-64 | tag-compare-aarch64) tag_compare "$1" ;;
   summary)
-    case "${2:-}" in
-      workspace | long-run | campaigns | search | search-nightly | isa-x86-64 | isa-aarch64 | fuzz | fuzz-smoke | miri | asan | qemu | sweep | rc11 | verus | quint) report "$2" ;;
-      genmc) report genmc "${3:?usage: rust-lane.sh summary genmc PROFILE}" ;;
-      kani) report kani "${3:?usage: rust-lane.sh summary kani PROFILE}" ;;
-      tlc) report tlc "${3:?usage: rust-lane.sh summary tlc PROFILE}" ;;
+    for RECORD in "${SUMMARY_RECORD[@]}" ''; do
+      [ "${RECORD%%:*}" != "${2:-}" ] || break
+    done
+    RECORD=${RECORD#*:}
+    case "${RECORD:+$2}" in
+      genmc | kani | tlc) report "$2" "${3:?usage: rust-lane.sh summary $2 PROFILE}" ;;
       loom) report loom "${3:?usage: rust-lane.sh summary loom MODULE}" ;;
-      *) echo "usage: rust-lane.sh summary workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|fuzz|fuzz-smoke|miri|asan|qemu|sweep|rc11|verus|quint|genmc PROFILE|kani PROFILE|tlc PROFILE|loom MODULE" >&2; exit 2 ;;
+      '') echo "usage: rust-lane.sh summary workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|fuzz|fuzz-smoke|miri|asan|qemu|sweep|rc11|verus|quint|genmc PROFILE|kani PROFILE|tlc PROFILE|loom MODULE" >&2; exit 2 ;;
+      *) report "$2" ;;
     esac ;;
   *)
     echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2

@@ -101,7 +101,8 @@ use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey}
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HostState, MAX_ENTRIES, Members,
-    Phase, RecordedRole, SealError, VolumeEntry, Writer, held_tenure, producer_missing,
+    Phase, RecordedRole, RecoveryCheck, RecoveryOutcome, SealError, VolumeEntry, Writer,
+    held_tenure, producer_missing,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::directory::{HostProjection, Projection};
@@ -327,8 +328,10 @@ pub struct Agent {
     sequence: u64,
     beat_at: u64,
     kept: Vec<Kept>,
-    /// Device commands and answered requests the host's processes completed since this agent started, summed
-    /// from each status's increase over the last one of the same incarnation and tenure.
+    /// The host's progress totals: payload and metadata device commands that ended at its processes, done or
+    /// failed, and requests those processes answered, as their statuses count them. Each total sums each accepted
+    /// status's increase over the last one of the same incarnation and tenure, and the first status of an
+    /// incarnation and tenure adds its whole count, what ended before this agent started among it.
     progress: (u64, u64),
     /// One baseline per volume whose process reported to this agent, replaced by a later incarnation or tenure of
     /// the volume and kept while the agent runs.
@@ -667,8 +670,7 @@ impl Agent {
             .filter_map(|status| {
                 let mut own = Self::own_entry(status)?;
                 if own.waiting_takeover() {
-                    let received = self.statuses.iter().find(|kept| kept.status == *status);
-                    let waited = received.map(|kept| now.saturating_sub(kept.published_after));
+                    let waited = status.sampled_us.and_then(|at| now.checked_sub(at));
                     let age = own.recovery.age_us.zip(waited);
                     own.recovery.age_us = age.and_then(|(age, waited)| age.checked_add(waited));
                 }
@@ -689,6 +691,10 @@ impl Agent {
         let credited = tests::early_credit();
         #[cfg(not(test))]
         let credited = false;
+        #[cfg(test)]
+        let held_credited = tests::held_credit();
+        #[cfg(not(test))]
+        let held_credited = false;
         let ended_early = |entry: &VolumeEntry| {
             let stands = matches!(
                 entry.phase,
@@ -702,8 +708,8 @@ impl Agent {
                     (entry.shard, entry.volume) == (shard, volume)
                         && entry.phase != Some(Phase::Standby)
                         && !entry.held_restart()
-                        && !entry.held_unsent()
-                        && !entry.held_load()
+                        && (held_credited || !entry.held_unsent())
+                        && (held_credited || !entry.held_load())
                         && !ended_early(entry)
                 })
             }))
@@ -1022,8 +1028,9 @@ impl Agent {
             let status = &kept.status;
             let held = status.phase == Phase::Held
                 || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
-            let silent = now.saturating_sub(kept.at) > grace
-                && !matches!(status.phase, Phase::Parked | Phase::Closing);
+            let exempt = matches!(status.phase, Phase::Parked | Phase::Closing)
+                && !Self::unheld_park(status);
+            let silent = now.saturating_sub(kept.at) > grace && !exempt;
             held || silent
         };
         let named = |kept: &Received| {
@@ -1037,6 +1044,18 @@ impl Agent {
 
     fn grace(&self) -> u64 {
         self.grace_us
+    }
+
+    fn unheld_park(status: &Status) -> bool {
+        let unheld = |entry: VolumeEntry| {
+            entry.tenure.is_none()
+                && entry.recovery.outcome == Some(RecoveryOutcome::Refused)
+                && entry.recovery.check == Some(RecoveryCheck::Unheld)
+                && entry.role == Some(RecordedRole::Owner)
+        };
+        status.phase == Phase::Parked
+            && status.ended == Some(Ended::Refused)
+            && Self::own_entry(status).is_some_and(unheld)
     }
 
     /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status

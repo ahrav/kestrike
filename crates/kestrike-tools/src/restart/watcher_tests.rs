@@ -19,19 +19,20 @@ use rustix::process::{
 };
 
 use super::{
-    ACK, ANSWER_MS, Arranged, FLOOR, GO, GROUPED, HANDED, Held, Info, Queued, REPORT, Record,
-    SPARE, Sender, UNHANDED, UNREQUESTED, UNSIGNALLED, WATCHED, Word, ZERO, acknowledge, answer,
-    answered, arranged, exempt, followed, handed, look, own_child, pair, polled, queued, received,
-    record, said, sent, signalled, stands, told, turned, unwaited,
+    ACK, ANSWER_MS, Arranged, FLOOR, GO, GROUPED, HANDED, HANDLED, Held, Info, Queued, REPORT,
+    Record, SPARE, Sender, UNHANDED, UNREQUESTED, UNSIGNALLED, WATCHED, Word, ZERO, acknowledge,
+    answer, answered, arranged, exempt, followed, handed, look, own_child, pair, polled, queued,
+    received, record, said, sent, signalled, stands, told, turned, unwaited,
 };
 use crate::chaos_harness::Stopper;
+use crate::chaos_harness::tests::{STARTED, UNHANDLED, UNWATCHED, alone};
 use crate::fixtures::tests::script;
 use crate::json::Integer;
 use crate::paths::tests::Scratch;
 use crate::process::{Interrupt, pidfd};
 use crate::process_support::{Pinned, marker};
 use crate::restart::bounded::bounded_started;
-use crate::restart::{Start, case_id, rerun, started_again, started_alone};
+use crate::restart::{Start, case_id, rerun, rerun_failed, started_again, started_alone};
 use crate::rust_tokens::{self, Bracket, Kind};
 use crate::stand_in::waitable;
 
@@ -59,6 +60,12 @@ echo "$!" > "$PWD/left"
 
 const LIMIT: Duration = Duration::from_secs(60);
 const BOUND: Duration = Duration::from_secs(10);
+/// A start through `fork` copies the page tables of the test process, which beside the library's
+/// other cases can take minutes once that process has grown to many gigabytes. It then returns once
+/// every copy of the child's end of its close-on-exec socket pair has closed, and a child that
+/// another thread forks while that end is open holds a copy until it runs its program or ends. The
+/// wait for a start runs far past both.
+const FORK_WAIT: Duration = Duration::from_secs(600);
 
 const UNHELD: &str = "the case holds its role unreaped";
 const UNWAITED: &str = "left no status to wait for";
@@ -83,11 +90,13 @@ fn ran(bench: &Path, name: &str) -> bool {
 }
 
 /// The empty `pre_exec` hook forces the standard library to use `fork`, so the child runs the
-/// fork handlers.
+/// fork handlers. The sleeper requests an hour, past [`FORK_WAIT`] and every bound that follows a
+/// start, so it cannot sleep its time out while the return of its start is held; a sleeper that
+/// has ended was ended.
 fn sleeper() -> Command {
     let mut sleeper = Command::new("/usr/bin/sleep");
     sleeper
-        .arg("120")
+        .arg("3600")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -459,6 +468,13 @@ fn forked(body: impl FnOnce() -> libc::c_int) -> libc::pid_t {
 }
 
 fn thread_end_ends_its_sleeper() {
+    thread_end_ends_a_sleeper_started_within(BOUND);
+}
+
+/// The case takes the sleeper from its forking thread within `wait` and then sees it sleep within
+/// `wait` again, both while that thread runs. The kill it asserts stands behind the thread's end
+/// and keeps [`BOUND`].
+fn thread_end_ends_a_sleeper_started_within(wait: Duration) {
     let (started, taken) = mpsc::channel();
     let (release, held) = mpsc::channel::<()>();
     let forking = std::thread::spawn(move || {
@@ -468,11 +484,11 @@ fn thread_end_ends_its_sleeper() {
             .expect("the case takes the sleeper");
         let _the_case_dropped_its_end = held.recv();
     });
-    let sleeper = taken.recv_timeout(BOUND).expect("the sleeper started");
+    let sleeper = taken.recv_timeout(wait).expect("the sleeper started");
     let begun = Instant::now();
     while !sleeper.sleeps() {
         assert!(
-            begun.elapsed() < BOUND,
+            begun.elapsed() < wait,
             "the sleeper did not sleep while the thread that forked it ran"
         );
         std::thread::sleep(Duration::from_millis(5));
@@ -485,7 +501,7 @@ fn thread_end_ends_its_sleeper() {
 
 #[test]
 fn a_forked_child_gets_sigkill_when_the_thread_that_forked_it_ends() {
-    thread_end_ends_its_sleeper();
+    thread_end_ends_a_sleeper_started_within(FORK_WAIT);
 }
 
 #[test]
@@ -1983,6 +1999,52 @@ fn a_process_whose_watcher_does_not_start_requests_sigkill_and_hands_nothing_ove
     });
 }
 
+#[test]
+fn a_chaos_case_run_alone_fails_in_a_process_whose_watcher_did_not_start() {
+    const NAME: &str = "a_chaos_case_run_alone_fails_in_a_process_whose_watcher_did_not_start";
+    if started_again(STARTED).is_some() {
+        assert!(
+            alone(module_path!(), NAME),
+            "the guard admits the process that claimed its start"
+        );
+        return;
+    }
+    assert!(
+        !alone(module_path!(), NAME),
+        "the guard starts the case again from the first process"
+    );
+    let mut unwatched = launcher();
+    // SAFETY: `filtered` must use only async-signal-safe operations in the `pre_exec` callback
+    // after `fork`.
+    unsafe {
+        unwatched.pre_exec(|| filtered([libc::SYS_setsid; 2], None, REFUSED));
+    }
+    let (stdout, _, report) = rerun_failed(unwatched, module_path!(), NAME, STARTED);
+    assert!(
+        stdout.contains(UNWATCHED),
+        "the guard's refusal stands in the child's report:\n{report}"
+    );
+}
+
+#[test]
+fn a_chaos_case_run_alone_fails_in_a_process_whose_fork_handlers_did_not_register() {
+    const NAME: &str =
+        "a_chaos_case_run_alone_fails_in_a_process_whose_fork_handlers_did_not_register";
+    if started_again(START).is_some() {
+        HANDLED.store(false, Ordering::SeqCst);
+        alone(module_path!(), NAME);
+        return;
+    }
+    let mut role = launcher();
+    let admitted = Start::of(&mut role, STARTED);
+    let (stdout, _, report) = rerun_failed(role, module_path!(), NAME, START);
+    admitted.expect_taken();
+    assert!(
+        stdout.contains(UNHANDLED),
+        "the guard's refusal stands in the role's report:\n{report}"
+    );
+}
+
 fn ignoring_sigchld(role: &mut Command) {
     // SAFETY: `signal` is async-signal-safe after `fork`.
     unsafe {
@@ -2505,6 +2567,88 @@ fn each_raw_call_of_the_watcher_and_of_its_cases_passes_six_full_words() {
     assert_eq!(narrow_calls("plant", whole), Vec::<String>::new());
     let named = "let prctl = libc::prctl;\nlet names = [\"syscall(1)\", \"try_clone()\"];";
     assert_eq!(narrow_calls("plant", named), Vec::<String>::new());
+}
+
+/// `prepare` gives the body of the function that `text` registers as the prepare handler of its
+/// one call of `pthread_atfork`: the body's tokens other than brackets, joined by one space. It
+/// gives a line that says what is missing where `text` holds no such call or no such body.
+fn prepare(text: &str) -> String {
+    let tokens = rust_tokens::read(text).expect("the source lexes");
+    let entries = tokens.entries();
+    let word = |at: usize| entries.get(at).map_or("", |entry| &text[entry.range()]);
+    let calls: Vec<usize> = (0..entries.len())
+        .filter(|at| word(*at) == "pthread_atfork")
+        .collect();
+    // Each group stands ahead of its contents: `pthread_atfork`, `(..)`, `Some`, `(..)`, the name.
+    let [call] = calls[..] else {
+        return format!("{} calls of pthread_atfork", calls.len());
+    };
+    let name = word(call + 4);
+    let defined = (0..entries.len()).find(|at| word(*at) == "fn" && word(at + 1) == name);
+    let Some(body) = defined
+        .map(|at| at + 3)
+        .filter(|at| word(*at).starts_with('{'))
+    else {
+        return format!("no body of a prepare handler named {name:?}");
+    };
+    let leaves: Vec<&str> = entries[body + 1..]
+        .iter()
+        .take_while(|entry| entry.range().start < entries[body].range().end)
+        .filter(|entry| !matches!(entry.kind(), Kind::Group { .. }))
+        .map(|entry| &text[entry.range()])
+        .collect();
+    leaves.join(" ")
+}
+
+/// The prepare handler that `arrange` registers reads the process's id and stores it, and does
+/// nothing else: a handler that waits on an initializer or takes the allocator's locks hangs a
+/// `fork` that a signal handler makes on a thread it interrupted there. The case reads the
+/// handler's body from the source's tokens and turns down a body that also trims.
+///
+/// The trim is claimed in normal context, by `claim_where_due` with the times the case supplies
+/// and a trimmer that counts. No process claims but the one `arrange` ran in, with its handlers
+/// registered, behind its first `fork`, and the clock is read for no other. The first call
+/// starts the clock and claims nothing; one claim falls due two seconds behind it and one more
+/// two seconds behind each claim, with no second claim at one time.
+#[test]
+fn the_prepare_handler_stores_the_forker_alone_and_a_trim_is_claimed_once_when_due() {
+    const STORE: &str = "FORKER . store unsafe libc :: getpid , Ordering :: SeqCst ;";
+    assert_eq!(prepare(include_str!("watcher.rs")), STORE);
+    let registered = "libc::pthread_atfork(Some(entering), None, Some(forked));";
+    let stores = "extern \"C\" fn entering() { \
+                  FORKER.store(unsafe { libc::getpid() }, Ordering::SeqCst); }";
+    let trims = "extern \"C\" fn entering() { let own = unsafe { libc::getpid() }; \
+                 FORKER.store(own, Ordering::SeqCst); \
+                 if own == OWNER.load(Ordering::SeqCst) { trim(); } }";
+    assert_eq!(prepare(&format!("{registered}\n{stores}")), STORE);
+    assert_ne!(prepare(&format!("{registered}\n{trims}")), STORE);
+    assert_eq!(prepare(stores), "0 calls of pthread_atfork");
+
+    #[cfg(target_env = "gnu")]
+    {
+        let (claimed, count) = (
+            std::sync::atomic::AtomicU64::new(0),
+            std::cell::Cell::new(0),
+        );
+        let unread = || -> u64 { panic!("the clock is read for a process that may not trim") };
+        let trim = || count.set(count.get() + 1);
+        for (handled, ids) in [(false, [7, 7, 7]), (true, [7, 7, 8]), (true, [7, 0, 7])] {
+            super::claim_where_due(handled, ids, &claimed, unread, trim);
+        }
+        assert_eq!((claimed.load(Ordering::SeqCst), count.get()), (0, 0));
+        let rows = [
+            (1, 0),
+            (2_000, 0),
+            (2_001, 1),
+            (2_001, 1),
+            (4_000, 1),
+            (4_001, 2),
+        ];
+        for (now, trimmed) in rows {
+            super::claim_where_due(true, [7, 7, 7], &claimed, || now, trim);
+            assert_eq!(count.get(), trimmed, "at {now} ms");
+        }
+    }
 }
 
 #[test]

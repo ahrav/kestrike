@@ -13,6 +13,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::fis_support::absent;
+use crate::locale_support::turkish;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable, shell_word};
 use crate::rust_lane::Lane;
@@ -1421,6 +1422,63 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     assert_eq!((ran.code, ran.stdout.as_str()), expected, "{}", ran.stderr);
 }
 
+/// The `printf` override makes the uppercase host target empty, exercising `runner_variable`'s
+/// error path.
+#[test]
+fn the_runner_variable_holds_ascii_capitals_under_a_turkish_locale_and_an_empty_name_is_refused() {
+    let lane = Lane::new();
+    executable(&lane.bin().join("rustc"), RUSTC);
+    let script = lane_script();
+    let function = format!(
+        "fail() {{ echo \"$1\" >&2; exit 1; }}\nSTABLE=1.99.0\nrunner_variable() {{{}\n}}\n",
+        body(&script, "runner_variable")
+    );
+    let emptied =
+        format!("{function}printf() {{ :; }}\nrunner_variable\necho \"reached $RUNNER\"\n");
+    let ran = lane.run(bash(&lane, &emptied));
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(1),
+            "",
+            "the host target aarch64-unknown-linux-gnu has no upper-case form in the C locale, so \
+             Cargo's runner variable has no name\n"
+        )
+    );
+    let Some(locale) = turkish(lane.dir()) else {
+        return;
+    };
+    let mut named = bash(
+        &lane,
+        &format!("{function}runner_variable\necho \"$RUNNER\"\n"),
+    );
+    named.envs(locale.iter().map(|(name, value)| (name, value)));
+    let ran = lane.run(named);
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(0),
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\n",
+            ""
+        )
+    );
+    let attributed = format!(
+        "declare -l LC_ALL\ndeclare -p LC_ALL\n{function}runner_variable\necho \"$RUNNER\"\n"
+    );
+    let mut attributed = bash(&lane, &attributed);
+    attributed.envs(locale.iter().map(|(name, value)| (name, value)));
+    let ran = lane.run(attributed);
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(0),
+            "declare -xl LC_ALL=\"tr_TR.UTF-8\"\nCARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\n",
+            ""
+        ),
+        "a lowercase attribute on LC_ALL"
+    );
+}
+
 #[test]
 fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_reason() {
     let script = lane_script();
@@ -1441,6 +1499,10 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
     let lane = Lane::new();
     made(&lane.path("evidence"));
     let no_host = regex::escape("rustc +1.99.0 -vV names no host target\n");
+    let other = "rustc +1.99.0 -vV names a host target of another form than lowercase letters, \
+                 digits, `_` and `-`: ";
+    let two = regex::escape(&format!("{other}$'a-b\\nc-d'\n"));
+    let slash = regex::escape(&format!("{other}a/b\n"));
     let command = r#"rust-lane\.sh failed at line \d+: host=\$\(rustc "\+\$STABLE" -vV \| sed -n 's/\^host: //p'\)\n"#;
     for (case, stand_in, reason, once) in [
         (
@@ -1450,6 +1512,18 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
             true,
         ),
         ("rustc fails", "exit 1", command, false),
+        (
+            "two host lines",
+            "echo 'host: a-b'; echo 'host: c-d'",
+            two.as_str(),
+            true,
+        ),
+        (
+            "a host with a slash",
+            "echo 'host: a/b'",
+            slash.as_str(),
+            true,
+        ),
     ] {
         let rustc = lane.bin().join("rustc");
         fs::remove_file(&rustc).expect("the lane's rustc is removed");
