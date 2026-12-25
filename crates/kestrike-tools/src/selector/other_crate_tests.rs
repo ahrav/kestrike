@@ -582,6 +582,16 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "ec2::volumes::tests::a_listing_refused_for_a_row_of_another_zone_keeps_the_sightings_it_read",
     "ec2::volumes::tests::a_row_with_no_zone_field_lists",
     "ec2::volumes::tests::a_zone_listing_joins_every_volume_page_with_its_status_as_reported",
+    "tools::measure_drive::cases::schedule_tests::a_request_offered_while_the_client_is_busy_keeps_its_intended_time_and_shows_its_wait",
+    "tools::measure_drive::cases::schedule_tests::control_an_intended_send_set_to_the_admitting_turn_s_time_fails_the_tape_check",
+    "tools::measure_drive::cases::schedule_tests::a_request_held_for_many_turns_delays_no_later_send_and_moves_no_intended_time",
+    "tools::measure_drive::cases::schedule_tests::control_a_send_loop_that_sends_only_while_nothing_is_in_flight_fails_the_send_check",
+    "tools::measure_drive::cases::bytes_tests::a_wrong_byte_a_short_body_and_a_long_body_end_the_run_in_steady_and_in_saturation",
+    "tools::measure_drive::cases::bytes_tests::the_first_of_two_differing_hits_of_one_turn_is_the_run_s_failed_line",
+    "tools::measure_drive::cases::bytes_tests::control_a_comparison_that_is_a_constant_false_fails_the_stop_check",
+    "tools::measure_drive::cases::read_back_tests::every_acknowledged_steady_fill_is_read_back_once_and_the_closing_line_counts_them",
+    "tools::measure_drive::cases::read_back_tests::a_read_back_that_differs_misses_is_refused_or_fails_ends_the_run_behind_the_steady_phase",
+    "tools::measure_drive::cases::read_back_tests::control_a_read_back_whose_comparison_is_a_constant_false_fails_the_stop_check",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`
