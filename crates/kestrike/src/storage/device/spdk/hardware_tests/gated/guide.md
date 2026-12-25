@@ -1408,11 +1408,13 @@ mappings record that names none of attached reach or does not stand, a held lock
 ask for, and a record that already stands, which it leaves. It exits 1, with no record, where the last
 start's open was refused, where the copy fails, a taken directory name included, which it leaves as it
 stands, where the copied shard record names another active volume, where the product takes the standby, as
-over a store of shared reach, which it names, where the product refuses for another cause, which it names,
-where nobody listens at the owner's socket, and where the owner does not hold the key ahead of the fill. It
-exits 1 with the record as first created, with no reply and a null `seq`, where a reply fails otherwise or
-stands under another session than the open's; the ledger then holds the fill's line where the fill was
-acknowledged first. `probe` takes no record of this form.
+over the store of a gated tenure of shared reach, which it names, where the product refuses for another
+cause, as with `Conflict` over the store of the cell's own owner of shared reach, which it names, where
+nobody listens at the owner's socket, and where the owner does not hold the key ahead of the fill. It exits
+1 with the record as first created, with no reply and a null `seq`, where a reply fails otherwise or stands
+under another session than the open's; the ledger then holds the fill's line where the fill was
+acknowledged first. It exits 1 with the final record standing where the line `BOUNDARY` cannot be written
+to its output. `probe` takes no record of this form.
 
 A case that is killed between its first write and its last leaves the record with no reply, and one killed
 during the product's ask leaves the copy's directory. Neither is repaired: `refused` exits 2 beside a

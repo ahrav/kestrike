@@ -5483,6 +5483,23 @@ fn rule_6_passes_a_refused_successor_s_former_that_serves_on_under_its_open_and_
     assert_eq!(six(&whole, &answers), Ok(()));
     assert_eq!(whole.verdict(&answers), None);
     assert!(whole.boundary.unwrap().witnessed(&ledger));
+    let warm = opening(Opened::Warm, own);
+    let mut lost = answers.clone();
+    lost[key as usize] = Answer::Miss;
+    let missed = Scene {
+        open: &warm,
+        ..whole
+    };
+    assert_eq!(
+        missed.verdict(&answers),
+        None,
+        "a warm owner that holds each fill"
+    );
+    assert_eq!(
+        missed.verdict(&lost),
+        Some("3"),
+        "a warm owner that lost an acknowledged fill behind the record"
+    );
 
     let failed = |scene: &Scene<'_>, part: Six, what: &str| {
         assert_eq!(six(scene, &answers), Err(part), "{what}");

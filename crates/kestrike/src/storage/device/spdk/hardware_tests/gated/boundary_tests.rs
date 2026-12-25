@@ -680,6 +680,21 @@ fn mapped(former: &Former, kind: crate::bind::DeviceKind) {
     mappings.write(&former.dir().join("mappings")).unwrap();
 }
 
+/// `local` writes the state directory's mappings record with the sample volume as a rotating disk of the
+/// instance's own, whose reach the product's identity table states as `Instance`.
+fn local(former: &Former) {
+    use crate::bind::DeviceKind::Hdd;
+    let pci = (0x1d0f, 0xcd02);
+    assert_eq!(
+        crate::bind::identity_reach(Hdd, pci),
+        crate::failover::records::Reach::Instance
+    );
+    let mut mappings = crate::bind::mappings_tests::sample(None);
+    let nvme = mappings.nvme.as_mut().unwrap();
+    (nvme.kind, nvme.pci) = (Hdd, pci);
+    mappings.write(&former.dir().join("mappings")).unwrap();
+}
+
 fn refusal_words(more: &[(&str, &str)]) -> HashMap<String, OsString> {
     let given = [
         (SUCCESSOR, B),
@@ -810,7 +825,7 @@ fn refused_record(former: &Former, replies: &[(Op, Outcome)]) -> Record {
 
 #[test]
 fn refused_records_both_refusals_the_volume_and_the_probed_line_over_a_store_it_leaves_as_it_stood()
- {
+{
     let (former, _tenancy) = one_host();
     former.filled(former.acts.acts().len());
     let (key, version) = asked_key(&former);
@@ -863,7 +878,7 @@ fn refused_records_both_refusals_the_volume_and_the_probed_line_over_a_store_it_
 
 #[test]
 fn refused_takes_the_code_volume_in_use_and_the_attached_volume_alone_and_refuses_each_other_word()
- {
+{
     let (former, _tenancy) = one_host();
     former.filled(former.acts.acts().len());
     let before = (stored(&former), ledger_lines(&former));
@@ -876,14 +891,22 @@ fn refused_takes_the_code_volume_in_use_and_the_attached_volume_alone_and_refuse
         assert_eq!(copies(&former), Vec::<String>::new(), "{what}");
     };
     for (name, value, what) in [
-        (CODE, "InvalidVolume.NotFound", "another code of the provider"),
+        (
+            CODE,
+            "InvalidVolume.NotFound",
+            "another code of the provider",
+        ),
         (CODE, "IncorrectState", "a code of another refusal"),
         (CODE, "volumeinuse", "the code in another case"),
         (CODE, "", "an empty code"),
         (SUCCESSOR, A, "this host as the successor"),
         (SUCCESSOR, "host-b", "a successor that is no instance ID"),
         (ASKED, "2026-12-24 10:00:00", "an instant in another form"),
-        (VOLUME, "vol-0fedcba9876543210", "another volume than the mappings record's"),
+        (
+            VOLUME,
+            "vol-0fedcba9876543210",
+            "another volume than the mappings record's",
+        ),
         (VOLUME, "vol0123456789abcdef0", "the volume's serial"),
     ] {
         refused(&refusal_words(&[(name, value)]), what);
@@ -904,6 +927,8 @@ fn refused_takes_the_code_volume_in_use_and_the_attached_volume_alone_and_refuse
     drop(locked);
     mapped(&former, crate::bind::DeviceKind::Ebs);
     refused(&refusal_words(&[]), "a mappings record of shared reach");
+    local(&former);
+    refused(&refusal_words(&[]), "a disk of the instance's own");
     std::fs::remove_file(former.dir().join("mappings")).unwrap();
     refused(&refusal_words(&[]), "no mappings record");
 
@@ -984,7 +1009,7 @@ fn refused_fails_and_records_nothing_where_the_product_takes_the_standby_or_refu
 
 #[test]
 fn the_product_takes_the_standby_over_the_store_of_a_tenure_of_shared_reach_and_the_case_names_it()
- {
+{
     use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
     use crate::storage::owner_fixture::TestPlatform;
     let setup = owner_setup();
@@ -1029,8 +1054,16 @@ fn refused_reads_the_key_ahead_of_its_fill_and_leaves_no_record_where_the_owner_
         }
     };
     lost(Opened::Cold, &flipped, "a hit of other bytes");
-    lost(Opened::Warm, &flipped, "a hit of other bytes behind a warm open");
-    lost(Opened::Warm, &|_| Replied::Miss, "a miss behind a warm open");
+    lost(
+        Opened::Warm,
+        &flipped,
+        "a hit of other bytes behind a warm open",
+    );
+    lost(
+        Opened::Warm,
+        &|_| Replied::Miss,
+        "a miss behind a warm open",
+    );
     lost(Opened::Cold, &|_| Replied::Error, "an error");
     lost(Opened::Cold, &|_| Replied::Refused, "a refusal");
 
@@ -1220,7 +1253,11 @@ impl Call for &mut Holding<'_> {
 
 /// `checked` runs the cell's `check` of a successor over the state directory of `former` with the record at
 /// `given`, and returns its exit and `RESULT`'s `ok` and `reason_code`.
-fn checked(former: &Former, given: &Path, owner: &mut Holding<'_>) -> (i32, Option<(bool, String)>) {
+fn checked(
+    former: &Former,
+    given: &Path,
+    owner: &mut Holding<'_>,
+) -> (i32, Option<(bool, String)>) {
     let exercise = Exercise {
         event: Event::Successor,
         boundary: Some(given.to_owned()),
@@ -1263,6 +1300,13 @@ fn the_record_the_case_leaves_passes_the_check_of_the_same_owner_and_no_other_re
     std::fs::write(&given, &line).unwrap();
     let passed = Some((true, "Open".to_owned()));
     assert_eq!(checked(&former, &given, &mut owner), (0, passed));
+    local(&former);
+    assert_eq!(
+        checked(&former, &given, &mut owner),
+        (2, None),
+        "a disk of the instance's own"
+    );
+    mapped(&former, crate::bind::DeviceKind::Hdd);
 
     let earlier = line.replacen(ASKED_AT, "2026-12-24T09:00:00Z", 1);
     assert!(Record::parse(&earlier).is_ok(), "{earlier}");
