@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 29 |
+| Revision | 30 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -612,7 +612,9 @@
   [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) stands for
   this unit, under the unit's lock and by the rule in that step's Action, which states the lock, when a hold
   stands, when it has ended and what a file that cannot be read shows:
-  `exec 8<{hold_file} && flock --nonblock 8 && [ /dev/fd/8 -ef {hold_file} ] && echo locked`, then `cat /dev/fd/8`, then `exec 8<&-`. A repair
+  `exec 8<{hold_file} && flock --nonblock 8 && [ /dev/fd/8 -ef {hold_file} ] && echo locked`, then `cat /dev/fd/8 && [ "$(tail -c 1 /dev/fd/8 | wc -l)" -eq 1 ] && echo whole`, then `exec 8<&-`. A read
+  without `whole` is no read of the holds, and the file stands as a hold: this step appends no line and
+  cuts no torn tail. A repair
   of the directory file takes `{directory_lock}` first, by part 1 of
   [the directory-file edit rules](README.md#editing-the-directory-file), and the unit's lock second, and then
   runs the edit as a caller that holds the directory lock. The
@@ -625,10 +627,18 @@
   among them. Make that one repair or that one start under the lock and release the lock behind it. Where a
   hold stands at that read, or the lock is not taken, start
   nothing and repair nothing, whatever the exit status reads: a repair that this step made earlier stays as it
-  was made, and no start follows it. A hold that stands can be a takeover's: the zone's reconciler then runs
-  on another host, a start here would put a second loop on the zone, and no step of this runbook ends that
-  hold, which [the reconciler guide](../../agents/reconciler.md#deployment) gives to the takeover that
-  brings the zone back. Where the file stands as a hold because it cannot be read, also record
+  was made, and no start follows it. A hold that stands shows that this unit starts nothing. It can be a
+  takeover's: the `<run>` word of its `hold` line then opens with `to:<host>:` and names the host the zone
+  was going to. It does not show that the zone's reconciler runs there, since the takeover writes the line
+  ahead of that host's first start, and a takeover that was cut or given up leaves it standing. No step of
+  this runbook ends that hold, which [the reconciler guide](../../agents/reconciler.md#deployment) gives to
+  the takeover that brings the zone back and to the one that is given up. For each hold that stands in a
+  file that was read, record its lines and the unit's `systemctl is-enabled kestrike-reconciler` and
+  `systemctl is-active kestrike-reconciler` words, and escalate to `{escalation_owner}`, who reads whether
+  the host of a takeover's line runs the zone's reconciler, and for any other line reaches the restore's
+  run through the contact of that step. A unit that reads `enabled` or runs under the hold is named in that escalation and
+  changed by nothing here, as that step's Retry or reconcile states: under a takeover's hold a second loop
+  can be running on the zone. Where the file stands as a hold because it cannot be read, also record
   that step R1's disposition of the unit is
   unknown, and never that none was recorded, with the unit's exit status and what was
   read, and escalate to `{escalation_owner}`. For every

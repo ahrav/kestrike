@@ -904,14 +904,16 @@ does not hold stops at that step.
 `{hold_file}` stands on a local file system that survives a boot, outside
 every directory that a cleaner empties, in a directory that root alone can
 write, and root alone writes the file. The operator provisions it once on
-each reconciler host, as root, ahead of the unit's first start on that host:
+each reconciler host, as root, ahead of the unit's first start on that host,
+and on a host that takes a zone over ahead of the takeover's first act on
+the former host:
 `( set -o noclobber && printf '%s\n' 'holds kestrike-reconciler v1' > {hold_file} ) && sync {hold_file} && sync "$(dirname {hold_file})"`.
 The `noclobber` option makes the write fail over a file that exists, and the
 two `sync` commands write out the file and its directory entry, which holds
 across a power cut on a file system that honors them. A new unit starts
 behind those three exits of 0. On a host whose unit ran before the file
-existed, the provisioning carries each hold of step R1 that the evidence of
-earlier runs shows standing: the one `printf` of the provisioning command
+existed, the provisioning carries each hold, of step R1 and of a takeover,
+that the evidence of earlier runs shows standing: the one `printf` of the provisioning command
 takes, behind the first line, one `hold` line for each as a further
 argument, the first with the unit's recorded state ahead of the holds, so
 that the file never stands with its first line alone on such a host.
