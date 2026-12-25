@@ -996,7 +996,10 @@ fn a_cold_restart_in_a_process_of_its_own_behind_a_cleared_checkpoint_halts_the_
 #[test]
 fn control_saved_unread_fails_the_cold_restart_scenario() {
     let waved = gate_tests::with_plant(gate_tests::Plant::SavedUnread, cold_in_its_own_process);
-    assert_eq!(release_failures(&waved), [RELEASED]);
+    assert_eq!(
+        release_failures(&waved),
+        ["a restart whose tenure holds none of its saved set was released"]
+    );
     assert_eq!(waved.next, [NEXT]);
     assert_eq!(waved.last, (State::Done, None));
 }
