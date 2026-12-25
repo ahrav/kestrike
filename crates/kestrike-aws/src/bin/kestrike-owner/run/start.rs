@@ -108,13 +108,20 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     if word != "run" {
         return None;
     }
-    let host = Host::system();
+    Some(on(&Host::system(), words, &mut io::stderr()))
+}
+
+/// The run of `words` on `host`, with its lines on `err`. The host's instance and boot are read by the
+/// reader the binder stamps its record by (`Host::shown_instance_and_boot`), which takes a text for the
+/// kernel's only where no mount covers it. A reader that reads past a mount could show the running boot's
+/// mark as another boot's, and the admission would then remove a mark it is to refuse over.
+pub(crate) fn on(host: &Host, words: &[OsString], err: &mut dyn Write) -> u8 {
     let start = Start {
-        host: &host,
+        host,
         identity: &|| host.shown_instance_and_boot(),
-        err: &mut io::stderr(),
+        err,
     };
-    Some(start.run(words))
+    start.run(words)
 }
 
 /// What the dataplane's bring-up and its release left: `Released` with the end's value where no device is

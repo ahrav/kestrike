@@ -1016,7 +1016,7 @@ fn invoked_in(words: &[&str], identity: Option<(&str, &str)>) -> (Option<u8>, St
 /// directories of the mount they stand on and no `sysfs` or `proc` mount: the plain reader
 /// (`Host::instance_and_boot`) reads the two files, and the reader the binder stamps by takes neither for
 /// the kernel's text, so an invocation on this host is given its read of the identity ([`invoked_with`]).
-fn identity_host(identity: Option<(&str, &str)>) -> (Host, PathBuf) {
+pub(crate) fn identity_host(identity: Option<(&str, &str)>) -> (Host, PathBuf) {
     let trees = std::fs::canonicalize(state_dir("host")).expect("the trees' directory");
     let (sys, proc) = (trees.join("sys"), trees.join("proc"));
     let texts = [

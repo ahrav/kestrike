@@ -30,8 +30,8 @@ use kestrike::storage::{BufferConfigError, CpuSet};
 
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::in_reach;
-use super::start::{Custody, Start, Words, guarded, left};
-use crate::lab_tests::{lab_host, locking, snapshot, spawning};
+use super::start::{Custody, Start, Words, guarded, left, on};
+use crate::lab_tests::{identity_host, lab_host, locking, snapshot, spawning};
 
 /// The usage text, whole.
 const USAGE: &str = concat!(
@@ -500,6 +500,42 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
         !mark.exists(),
         "a start that acquired nothing leaves no mark"
     );
+    removed([files, state]);
+}
+
+/// The process's own run reads its host's boot by the reader the binder stamps its record by. The case's
+/// host holds a well-formed boot id in a file that is no kernel's text, which the plain reader reads and the
+/// binder's does not, and its state directory holds a mark of another boot than that id. The run ends with
+/// status 10 and the line of a mark beside a boot id that does not read, and every entry stands as it stood,
+/// the mark among them. A run that reads its boot by the plain reader takes the mark for another boot's,
+/// removes it and goes on: it fails the case.
+#[test]
+fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_mark_it_cannot_judge()
+{
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-reader");
+    drop(OwnerLock::acquire(&state).expect("the lock's entry is made"));
+    std::fs::write(state.join(MARK), EARLIER)
+        .expect("a mark of another boot than the host's file names");
+    let before = snapshot([&files, &state]);
+    let (host, trees) = identity_host(Some(("i-0123456789abcdef0", BOOT)));
+    let run = || {
+        let mut lines = Vec::new();
+        let status = on(&host, &words(&line(&config, "1", "none")), &mut lines);
+        (
+            status,
+            String::from_utf8(lines).expect("the lines are text"),
+        )
+    };
+    let ended = {
+        let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+        std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
+    };
+    let unread = "kestrike-owner: run: cell-unstopped stands and the host's boot id cannot be read; reboot \
+                  the host before the next start\n";
+    assert_eq!(ended, (10, unread.to_owned()));
+    assert_eq!(snapshot([&files, &state]), before);
+    std::fs::remove_dir_all(trees).expect("the host's trees");
     removed([files, state]);
 }
 
