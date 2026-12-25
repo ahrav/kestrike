@@ -672,6 +672,7 @@ fn wall_stop_delivers_one_sigterm_and_holds_live_custody() {
     let row = result(&output, 4);
     assert_eq!(row["class"], "held");
     assert_eq!(row["stopped"], true);
+    wait_for_line(&case.dir(1).join("signals"));
     assert_eq!(
         fs::read_to_string(case.dir(1).join("signals")).unwrap(),
         "15\n"

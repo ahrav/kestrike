@@ -73,6 +73,13 @@ impl Drained {
     }
 }
 
+/// `Written` counts payload write commands the volume submitted and members those commands carried.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Written {
+    pub(crate) commands: u64,
+    pub(crate) members: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Class {
     pub(crate) metadata: usize,
@@ -284,6 +291,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     /// `draining` holds the id, the read and the judged outcome of each get whose `Done` arrived while `Volume::read_drained` returned false for its read. `deliver` moves a get from `draining` to `ended` when `Volume::read_drained` returns true for its read.
     draining: Vec<(u64, ReadOp, Outcome)>,
     drained: Drained,
+    begun: Written,
     settling: Vec<u64>,
     events: Vec<ReadEvent<'a>>,
     departed: bool,
@@ -320,6 +328,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         classes.iter().all(fits).then_some(())?;
         let reader = storage.register().ok()?;
         let (volume, marks) = tenure.parts();
+        let (commands, members) = super::binding::payload_written(&volume.report());
+        let begun = Written { commands, members };
         Some(Self {
             rig,
             storage,
@@ -332,6 +342,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             reads: Vec::new(),
             draining: Vec::new(),
             drained: Drained::default(),
+            begun,
             settling: Vec::new(),
             events: Vec::with_capacity(16),
             departed: true,
@@ -377,6 +388,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
 
     pub(crate) fn drained(&self) -> Drained {
         self.drained
+    }
+
+    pub(crate) fn written(&self) -> Written {
+        let (commands, members) = super::binding::payload_written(&self.volume.report());
+        Written {
+            commands: commands.saturating_sub(self.begun.commands),
+            members: members.saturating_sub(self.begun.members),
+        }
     }
 
     fn retire(&mut self) -> bool {
@@ -563,8 +582,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         reading.matched &= pattern.matches(chunk.bytes());
                         reading.seen += chunk.bytes().len();
                         if keep {
-                            let length = reading.class.metadata + reading.class.body;
-                            if reading.seen > length {
+                            if reading.seen > reading.class.staged() {
                                 reading.kept = Vec::new();
                             } else {
                                 reading.kept.extend_from_slice(chunk.bytes());
@@ -616,10 +634,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 }
 
-/// `judge` returns `Mismatched` for a chunk mismatch or a byte count above `metadata + body`, even on a failed read. When `reading.pattern` is `Some`, a `Hit` also requires its version to match `identity.version`.
+/// `judge` returns `Mismatched` regardless of `status` when a handed-off chunk differs from the pattern or `reading.seen` exceeds `reading.class.staged()`. Otherwise, `info == None` or `status != ReadStatus::Complete` yields `Error`. When `reading.pattern` is `Some`, a `Hit` requires `identity.version` to match the pattern version.
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
     let Class { metadata, body } = reading.class;
-    if !reading.matched || reading.seen > metadata + body {
+    let length = reading.class.staged();
+    if !reading.matched || reading.seen > length {
         return Outcome::Mismatched;
     }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
@@ -629,7 +648,7 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
     let version =
         (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
-    let whole = split && reading.seen == metadata + body;
+    let whole = split && reading.seen == length;
     if identity.key == key_bytes(reading.key) && version && whole {
         Outcome::Hit
     } else {

@@ -41,7 +41,9 @@
 //! external rights plus one anchor, so `refs == rights + anchor` with
 //! `anchor` in `{0, 1}`. The rights are each lease's, each in-flight volume
 //! read's, and the fill's one write right on its own slot, `Filling`, or
-//! `Retired` once its owner's end abandoned it; [`release_right`] ends an operation's right.
+//! `Retired` once its owner's end abandoned it; [`release_right`] ends an operation's right,
+//! and the last ended command of a write set returns the set's through [`write_ended`],
+//! behind the mark of each command the device failed.
 //! Publication installs the anchor and the first right together on a
 //! count it has proved idle, before any other actor can see the object;
 //! between that point and terminal zero every change is a read-modify-write,
@@ -136,6 +138,7 @@ use super::budget::{WorkBudget, WorkKind};
 #[cfg(test)]
 use super::completed::Completed;
 use super::credit::{self, BitWord, SweepWord};
+use super::extent::ExtentLocator;
 use super::grace::{self, Sequential};
 use super::image::{LeaseControls, PARKED_PER_WORD, ParkedWord, RegistrationRecord, ReturnLine};
 use super::os::Platform;
@@ -1558,6 +1561,103 @@ pub(super) fn release_right<P: Platform>(storage: &Storage<P>, id: AllocationId)
         word::refs(previous) >= 1,
         "an operation released without its right"
     );
+}
+
+#[inline]
+pub(super) fn record_failed_write<P: Platform>(storage: &Storage<P>, span: ExtentLocator) -> u64 {
+    if storage.pool().failed_writes.record(span) {
+        word::WRITE_FAILED
+    } else {
+        word::WRITE_MARKS
+    }
+}
+
+/// A slot's lifetime word under the two writes that end a command of a
+/// fill's write set, over the atomic that holds it: the slot table's, or a
+/// model's.
+pub(super) trait WriteWord {
+    fn fetch_or(&self, bits: u64, order: Ordering) -> u64;
+    fn fetch_sub(&self, value: u64, order: Ordering) -> u64;
+}
+
+macro_rules! forward_write_word {
+    ($atomic:ty) => {
+        impl WriteWord for $atomic {
+            #[inline(always)]
+            fn fetch_or(&self, bits: u64, order: Ordering) -> u64 {
+                Self::fetch_or(self, bits, order)
+            }
+
+            #[inline(always)]
+            fn fetch_sub(&self, value: u64, order: Ordering) -> u64 {
+                Self::fetch_sub(self, value, order)
+            }
+        }
+    };
+}
+
+forward_write_word!(AtomicU64);
+#[cfg(all(test, loom))]
+forward_write_word!(loom::sync::atomic::AtomicU64);
+
+/// The slot-word writes of one ended command of a fill's write set, in the
+/// order that keeps a failed write's extent out of the free set. `failed`,
+/// the device's failure of the command, sets [`word::WRITE_FAILED`] while
+/// the set's write right is counted. `last`, the end of the set's last
+/// outstanding command, then returns that right with a `Release`
+/// `fetch_sub`, as [`release_right`] does: the set's last access to the
+/// slot. The word therefore holds the mark of every failed command of the
+/// set from before the right's release, and service, which returns the
+/// extent only behind an acquire load of a zero count, reads the mark in
+/// the return's read-modify-write and hands the extent to the hold set
+/// while its caps admit it. The
+/// `failed_write_model` loom kernel runs this body against that return.
+#[inline(always)]
+pub(super) fn write_ended<W: WriteWord>(slot_word: &W, failed: u64, last: bool) {
+    debug_assert!(
+        failed == 0 || failed == word::WRITE_FAILED || failed == word::WRITE_MARKS,
+        "a write command ends with no mark, the failed-write mark or both write marks"
+    );
+    if failed != 0 {
+        slot_word.fetch_or(failed, Ordering::Relaxed);
+    }
+    if last {
+        let previous = slot_word.fetch_sub(word::REF, Ordering::Release);
+        debug_assert!(
+            word::refs(previous) >= 1,
+            "a write set ended without its right"
+        );
+        debug_assert!(
+            previous & failed == failed,
+            "a device failure released its write right ahead of its mark"
+        );
+    }
+}
+
+/// Ends one command of the fill's write set on `id` through
+/// [`write_ended`]. The caller holds the set's counted write right for
+/// `id`'s incarnation; with `last` it gives that right up and makes no
+/// access to the extent afterwards.
+///
+/// # Panics
+///
+/// If `id`'s slot is outside `storage`'s slot table.
+#[inline]
+pub(super) fn end_write<P: Platform>(
+    storage: &Storage<P>,
+    id: AllocationId,
+    failed: u64,
+    last: bool,
+) {
+    let pool = storage.pool();
+    let slot = id.slot().0;
+    assert!(
+        slot < pool.records().len(),
+        "a write set outside the slot table"
+    );
+    // SAFETY: `slot < O`, checked above.
+    let slot_word = unsafe { pool.slot_word(slot) };
+    write_ended(slot_word, failed, last);
 }
 
 /// One right on `id` that a registered lookup reserved under [`Credit::Read`],

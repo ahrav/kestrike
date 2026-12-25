@@ -1375,24 +1375,39 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             (drained, !recorded && self.disk.lost())
         }));
         // Only a table whose admission has left `Open` can have `gone` set. A poll that finds no loss leaves the record unchanged. The table records a loss if the pick, its `drained` read or the loss query unwinds.
-        if !matches!(picked, Ok((_, false))) {
+        let (drained, lost) = match picked {
+            Ok(answered) => answered,
+            Err(payload) => self.unwound_pick(out, payload),
+        };
+        if lost {
             self.record_loss();
         }
-        let drained = matches!(picked, Ok((true, _)));
         let (delivered, stale) = if self.scratch.is_empty() {
             (0, 0)
         } else {
             self.deliver(out)
         };
-        if let Err(payload) = picked {
-            std::panic::resume_unwind(payload);
-        }
         PollReport {
             delivered,
             stale,
             limit,
             drained,
         }
+    }
+
+    /// `unwound_pick` runs when the pick, its `drained` read or its loss query unwinds. It records the loss, passes the completions the pick pushed to [`deliver`](Self::deliver) and resumes the unwind into the caller of `poll`.
+    #[cold]
+    #[inline(never)]
+    fn unwound_pick(
+        &mut self,
+        out: &mut Vec<Terminal<'a>>,
+        payload: Box<dyn std::any::Any + Send>,
+    ) -> ! {
+        self.record_loss();
+        if !self.scratch.is_empty() {
+            self.deliver(out);
+        }
+        std::panic::resume_unwind(payload)
     }
 
     /// Delivers each picked completion as a terminal, counting the stale ones.

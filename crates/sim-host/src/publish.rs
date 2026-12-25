@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -14,7 +15,7 @@ use crate::build::{self, Commit};
 use crate::capture::{self, Halt};
 use crate::cli::Publish;
 use crate::store::{Bucket, Error, LONG, SHORT};
-use crate::{file, signal};
+use crate::{file, host, signal};
 
 const GIT_WAIT: Duration = Duration::from_secs(600);
 const BUILD_WAIT: Duration = Duration::from_secs(4 * 3600);
@@ -22,9 +23,180 @@ const OUTPUT: u64 = 16 << 20;
 const HOST_FAULT: i32 = 4;
 const INTERRUPTED: i32 = 5;
 
+pub const RECORD: &str = "publisher.json";
+pub const RECORD_BOUND: u64 = 1 << 20;
+
+/// The age in seconds past which the report reads a record of a
+/// publisher with this `--interval` as stale: two intervals and
+/// [`SHORT`], the wait of one put. The helper measures `--interval` from
+/// the return of each put, and the loop measures it from the return of a
+/// pass's last put to the start of the next pass.
+pub fn stale_after(interval: u64) -> u64 {
+    interval.saturating_mul(2).saturating_add(SHORT.as_secs())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Running,
+    Published,
+    Current,
+    Skipped,
+    Refused,
+    Failed,
+}
+
+impl Outcome {
+    pub const ALL: [Self; 6] = [
+        Self::Running,
+        Self::Published,
+        Self::Current,
+        Self::Skipped,
+        Self::Refused,
+        Self::Failed,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Published => "published",
+            Self::Current => "current",
+            Self::Skipped => "skipped",
+            Self::Refused => "refused",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|outcome| outcome.name() == name)
+    }
+
+    pub fn failing(self) -> bool {
+        match self {
+            Self::Refused | Self::Skipped | Self::Failed => true,
+            Self::Running | Self::Published | Self::Current => false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Pass {
+    step: &'static str,
+    head: Option<String>,
+    ended: bool,
+}
+
+struct Progress {
+    pass: Mutex<Pass>,
+    changed: Condvar,
+}
+
+impl Progress {
+    fn new() -> Self {
+        let pass = Pass {
+            step: "fetch",
+            ..Pass::default()
+        };
+        Self {
+            pass: Mutex::new(pass),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Pass)) {
+        change(&mut self.pass.lock().unwrap_or_else(PoisonError::into_inner));
+        self.changed.notify_all();
+    }
+
+    fn head(&self) -> Option<String> {
+        let pass = self.pass.lock().unwrap_or_else(PoisonError::into_inner);
+        pass.head.clone()
+    }
+}
+
+struct Joined<'scope, 'pass> {
+    progress: &'pass Progress,
+    helper: Option<std::thread::ScopedJoinHandle<'scope, ()>>,
+}
+
+impl Drop for Joined<'_, '_> {
+    fn drop(&mut self) {
+        self.progress.update(|pass| pass.ended = true);
+        if let Some(helper) = self.helper.take()
+            && helper.join().is_err()
+            && !std::thread::panicking()
+        {
+            eprintln!("sim-host publish: the record's helper thread panicked");
+        }
+    }
+}
+
+fn accompanied<T>(
+    progress: &Progress,
+    helper: impl FnOnce() + Send,
+    pass: impl FnOnce() -> T,
+) -> T {
+    std::thread::scope(|scope| {
+        let helper = match std::thread::Builder::new().spawn_scoped(scope, helper) {
+            Ok(helper) => Some(helper),
+            Err(error) => {
+                eprintln!("sim-host publish: the record's helper thread: {error}");
+                None
+            }
+        };
+        let _joined = Joined { progress, helper };
+        pass()
+    })
+}
+
 struct Paths {
     checkout: PathBuf,
     state: PathBuf,
+}
+
+fn put_record(
+    bucket: &Bucket,
+    state: &Path,
+    interval: u64,
+    head: Option<&str>,
+    outcome: Outcome,
+    reason: Option<&str>,
+) -> Result<(), String> {
+    let reason = reason.map(|reason| file::cut(reason, crate::health::TEXT_MAX));
+    let record = json!({
+        "format": 1, "written": host::now_s(), "interval": interval, "head": head,
+        "outcome": outcome.name(), "reason": reason,
+    });
+    let path = state.join(RECORD);
+    file::save_json(&path, &record, RECORD_BOUND)?;
+    bucket
+        .replace(RECORD, &path, SHORT)
+        .map_err(|error| format!("{RECORD}: {error}"))
+}
+
+fn beat(interval: u64, progress: &Progress, put: impl Fn(&'static str, Option<&str>)) {
+    let mut first = Some(("fetch", None));
+    while !signal::stopping() {
+        let (step, head) = match first.take() {
+            Some(start) => start,
+            None => {
+                let pass = progress.pass.lock().unwrap_or_else(PoisonError::into_inner);
+                if pass.ended {
+                    return;
+                }
+                (pass.step, pass.head.clone())
+            }
+        };
+        put(step, head.as_deref());
+        let pass = progress.pass.lock().unwrap_or_else(PoisonError::into_inner);
+        let wait = Duration::from_secs(interval);
+        let (pass, _) = progress
+            .changed
+            .wait_timeout_while(pass, wait, |pass| !pass.ended)
+            .unwrap_or_else(PoisonError::into_inner);
+        if pass.ended {
+            return;
+        }
+    }
 }
 
 pub fn publish(options: &Publish) -> u8 {
@@ -63,9 +235,48 @@ pub fn publish(options: &Publish) -> u8 {
     let bucket = Bucket::new(&options.bucket);
     let mut skipped = None;
     while !signal::stopping() {
-        match once(&paths, &bucket, &mut skipped) {
-            Ok(report) => println!("{report}"),
-            Err(error) => eprintln!("sim-host publish: {error}"),
+        let progress = Progress::new();
+        let running = |step: &'static str, head: Option<&str>| {
+            let outcome = Outcome::Running;
+            let interval = options.interval;
+            let stored = put_record(&bucket, &paths.state, interval, head, outcome, Some(step));
+            if let Err(error) = stored {
+                eprintln!("sim-host publish: {error}");
+            }
+        };
+        let ended = accompanied(
+            &progress,
+            || beat(options.interval, &progress, running),
+            || once(&paths, &bucket, &mut skipped, &progress),
+        );
+        let head = progress.head();
+        let kept = || skipped.as_ref().map(|(_, reason)| reason.clone());
+        let (outcome, reason) = match ended {
+            Ok((outcome, report)) => {
+                println!("{report}");
+                (outcome, kept().filter(|_| outcome == Outcome::Skipped))
+            }
+            Err(Failure::Refused(error)) => {
+                eprintln!("sim-host publish: {error}");
+                (Outcome::Refused, kept())
+            }
+            Err(Failure::Retry(error)) => {
+                eprintln!("sim-host publish: {error}");
+                (Outcome::Failed, Some(error))
+            }
+        };
+        if !signal::stopping() {
+            let stored = put_record(
+                &bucket,
+                &paths.state,
+                options.interval,
+                head.as_deref(),
+                outcome,
+                reason.as_deref(),
+            );
+            if let Err(error) = stored {
+                eprintln!("sim-host publish: {error}");
+            }
         }
         signal::wait(options.interval);
     }
@@ -75,6 +286,12 @@ pub fn publish(options: &Publish) -> u8 {
 enum Failure {
     Refused(String),
     Retry(String),
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Self::Retry(error)
+    }
 }
 
 fn run(
@@ -180,7 +397,12 @@ fn clean_record(record: &[u8], head: &str) -> Result<(), String> {
     }
 }
 
-fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<Value, String> {
+fn once(
+    paths: &Paths,
+    bucket: &Bucket,
+    skipped: &mut Option<(String, String)>,
+    progress: &Progress,
+) -> Result<(Outcome, Value), Failure> {
     let checkout = &paths.checkout;
     let work = paths.state.join("publish");
     let scratch = paths.state.join("scratch");
@@ -193,10 +415,11 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
         .trim()
         .to_owned();
     if !build::is_commit(&head) {
-        return Err(format!("origin/main names {head:?}, which is no commit id"));
+        return Err(format!("origin/main names {head:?}, which is no commit id").into());
     }
+    progress.update(|pass| pass.head = Some(head.clone()));
     // A refused head is skipped only while `origin/main` still names it.
-    if skipped.as_deref() != Some(head.as_str()) {
+    if skipped.as_ref().is_some_and(|(named, _)| *named != head) {
         *skipped = None;
     }
     let commit_key = format!("commits/{head}.json");
@@ -204,17 +427,19 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
         Ok(record) => {
             record_of(&record, &commit_key, &head)?;
             let pointed = point(bucket, &scratch, &record)?;
-            return Ok(json!({"head": head, "published": false, "current": pointed}));
+            let report = json!({"head": head, "published": false, "current": pointed});
+            return Ok((Outcome::Current, report));
         }
         Err(Error::Missing) => {}
-        Err(error) => return Err(format!("{commit_key}: {error}")),
+        Err(error) => return Err(format!("{commit_key}: {error}").into()),
     }
-    if skipped.as_deref() == Some(head.as_str()) {
-        return Ok(json!({"head": head, "skipped": true}));
+    if skipped.is_some() {
+        return Ok((Outcome::Skipped, json!({"head": head, "skipped": true})));
     }
-    let refused = |skipped: &mut Option<String>, reason: String| {
-        *skipped = Some(head.clone());
-        Err(format!("{head} publishes nothing: {reason}"))
+    let refused = |skipped: &mut Option<(String, String)>, reason: String| {
+        let error = format!("{head} publishes nothing: {reason}");
+        *skipped = Some((head.clone(), reason));
+        Err(Failure::Refused(error))
     };
     let dirty = git(checkout, &["status", "--porcelain"])?;
     if !dirty.trim().is_empty() {
@@ -226,6 +451,7 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
             ),
         );
     }
+    progress.update(|pass| pass.step = "build");
     git(checkout, &["checkout", "--quiet", "--detach", &head])?;
     let program = checkout.join("target/release/campaign");
     file::remove_file(&program).map_err(|error| format!("{}: {error}", program.display()))?;
@@ -245,7 +471,7 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
     match built {
         Ok(_) => {}
         Err(Failure::Refused(reason)) => return refused(skipped, reason),
-        Err(Failure::Retry(reason)) => return Err(reason),
+        Err(retry) => return Err(retry),
     }
     match file::exists(&program) {
         Ok(true) => {}
@@ -253,8 +479,9 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
             let reason = format!("cargo build wrote no {}", program.display());
             return refused(skipped, reason);
         }
-        Err(error) => return Err(format!("{}: {error}", program.display())),
+        Err(error) => return Err(format!("{}: {error}", program.display()).into()),
     }
+    progress.update(|pass| pass.step = "archive");
     let archive = work.join("archive");
     let archived = run(
         &program,
@@ -266,11 +493,11 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
     match archived {
         Ok(_) => {}
         Err(Failure::Refused(reason)) => return refused(skipped, reason),
-        Err(Failure::Retry(reason)) => return Err(reason),
+        Err(retry) => return Err(retry),
     }
     let record = file::read(&archive.join("build"), 1 << 20)
         .map_err(|error| error.to_string())?
-        .ok_or("the archive holds no build record")?;
+        .ok_or_else(|| "the archive holds no build record".to_owned())?;
     if let Err(reason) = clean_record(&record, &head) {
         return refused(skipped, reason);
     }
@@ -287,16 +514,17 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
                 let reason = format!("{} is longer than {bound} bytes", path.display());
                 return refused(skipped, reason);
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
+    progress.update(|pass| pass.step = "upload");
     let archive_put = put_or_keep(bucket, &build::key(&build, "archive.tar"), &tarball)?;
     let campaign_key = build::key(&build, "campaign");
     let campaign_put = put_or_keep(bucket, &campaign_key, &program)?;
     let campaign = if campaign_put {
         file::sha256_file(&program)
             .map_err(|error| format!("{}: {error}", program.display()))?
-            .ok_or("the built campaign binary is missing")?
+            .ok_or_else(|| "the built campaign binary is missing".to_owned())?
     } else {
         bucket
             .sha256(&campaign_key)
@@ -320,19 +548,128 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
     record_of(&record, &commit_key, &head)?;
     let pointed = point(bucket, &scratch, &record)?;
     file::remove_entry(&work).map_err(|error| format!("{}: {error}", work.display()))?;
-    Ok(json!({
+    let report = json!({
         "head": head,
         "build": build,
         "published": true,
         "archive_stored": archive_put,
         "campaign_stored": campaign_put,
         "current": pointed,
-    }))
+    });
+    Ok((Outcome::Published, report))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_record, within};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use super::{Progress, accompanied, beat, clean_record, within};
+
+    fn waits_for_the_end<'a>(
+        progress: &'a Progress,
+        seen: &'a AtomicBool,
+    ) -> impl FnOnce() + Send + 'a {
+        move || {
+            let pass = progress.pass.lock().expect("the pass");
+            let (pass, _) = progress
+                .changed
+                .wait_timeout_while(pass, Duration::from_secs(10), |pass| !pass.ended)
+                .expect("the pass");
+            seen.store(pass.ended, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_pass_ends_and_joins_its_helper_where_it_returns_and_where_it_panics() {
+        let before = kept_threads::detaches::detaches();
+        let (progress, seen) = (Progress::new(), AtomicBool::new(false));
+        let returned = accompanied(&progress, waits_for_the_end(&progress, &seen), || 7);
+        assert_eq!(returned, 7);
+        assert!(
+            seen.load(Ordering::SeqCst),
+            "the helper saw the end of a pass that returned"
+        );
+        let (progress, seen) = (Progress::new(), AtomicBool::new(false));
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            accompanied(&progress, waits_for_the_end(&progress, &seen), || {
+                panic!("a pass that panics")
+            })
+        }));
+        let payload = unwound.expect_err("the pass's panic leaves the scope");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"a pass that panics"),
+            "the pass's own panic"
+        );
+        assert!(
+            seen.load(Ordering::SeqCst),
+            "the helper saw the end of a pass that panicked"
+        );
+        assert_eq!(
+            kept_threads::detaches::detaches() - before,
+            0,
+            "each helper is joined, so this thread detaches none"
+        );
+    }
+
+    #[test]
+    fn the_helpers_first_record_is_the_pass_start_and_the_next_follows_one_interval_later() {
+        type Put = (&'static str, Option<String>, Instant, Instant);
+        let record = |puts: &Mutex<Vec<Put>>, step, head: Option<&str>| {
+            let started = Instant::now();
+            std::thread::sleep(Duration::from_millis(300));
+            let put = (step, head.map(str::to_owned), started, Instant::now());
+            puts.lock().expect("the puts").push(put);
+        };
+        let advanced = || {
+            let progress = Progress::new();
+            progress.update(|pass| {
+                pass.step = "build";
+                pass.head = Some("head".into());
+            });
+            progress
+        };
+        let progress = advanced();
+        progress.update(|pass| pass.ended = true);
+        let puts = Mutex::new(Vec::new());
+        beat(3600, &progress, |step, head| record(&puts, step, head));
+        let puts = puts.into_inner().expect("the puts");
+        let shown: Vec<_> = puts.iter().map(|(step, head, ..)| (*step, head)).collect();
+        assert_eq!(
+            shown,
+            [("fetch", &None)],
+            "a pass that ended before its helper ran still gets its start record, and no other"
+        );
+        let progress = advanced();
+        let puts = Mutex::new(Vec::new());
+        accompanied(
+            &progress,
+            || beat(1, &progress, |step, head| record(&puts, step, head)),
+            || {
+                let until = Instant::now() + Duration::from_secs(10);
+                while puts.lock().expect("the puts").len() < 2 && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            },
+        );
+        let puts = puts.into_inner().expect("the puts");
+        let shown: Vec<_> = puts
+            .iter()
+            .map(|(step, head, ..)| (*step, head.as_deref()))
+            .collect();
+        assert_eq!(
+            shown.get(..2),
+            Some(&[("fetch", None), ("build", Some("head"))][..]),
+            "the first record is the pass's start, the second the pass as it stands"
+        );
+        assert!(
+            puts[1].2 - puts[0].3 >= Duration::from_secs(1),
+            "the second record starts one interval behind the return of the first put, \
+             which took 300 ms"
+        );
+    }
 
     #[test]
     fn an_artifact_past_its_bound_is_refused_and_one_at_it_is_kept() {

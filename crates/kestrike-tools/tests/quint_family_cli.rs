@@ -585,7 +585,7 @@ fn source_path(name: &str, extension: &str) -> bool {
 
 fn worker_path(text: &str) -> bool {
     let continues_a_path =
-        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'-' | b'_' | b'}');
+        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'}');
     ["/home/", "/data/"].iter().any(|root| {
         text.match_indices(root)
             .any(|(at, _)| !text[..at].bytes().next_back().is_some_and(continues_a_path))
@@ -1014,6 +1014,7 @@ fn a_worker_path_is_refused_where_it_starts_a_path() {
         log("Output directory: /data/u/x"),
         log(r"first line\n/home/u/x"),
         log("jar:file:/data/u/x"),
+        log("file:///home/u/x"),
         r#""files":{"/home/u/x":""}"#.to_owned(),
     ] {
         assert_eq!(

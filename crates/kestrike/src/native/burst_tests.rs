@@ -40,6 +40,8 @@ pub(super) const PEERS: [Station; 1] = [PEER];
 
 mod replay;
 
+mod late;
+
 struct Fixture {
     arena: &'static BufferArena<TestPlatform>,
     burst: Burst<'static, MockPort>,
@@ -1327,6 +1329,63 @@ fn byte_refusals_between_accepted_frames_leave_the_leases_contiguous() {
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
 }
 
+/// A receive that is offered more slots than the burst's batch takes one batch and no more, and writes what it took into the leading slots. Over a burst whose batch is two, with three frames at the port and four slots offered, the first call leases the first two frames in arrival order into slots 0 and 1, each with the metadata of a whole frame of the peer, and leaves the third with the port; the next call leases the third into slot 0. On both calls each slot past the returned count stands as the case set it ahead of the call: no lease, and metadata no receive writes. Once the leases drop every receive buffer is back on its free stack. The burst's own receive array holds one batch, so a receive that asked the port for as many frames as its caller offered slots would index past that array; a receive that wrote its frames into other slots than the leading ones would hand a caller that reads the leading slots nothing.
+#[test]
+fn a_receive_offered_more_slots_than_its_batch_takes_one_batch_and_leaves_the_rest() {
+    /// Metadata no receive of this scene writes: a peer it has none of, on a datagram cut short.
+    const UNWRITTEN: Received = Received {
+        peer: Some(PeerId(7)),
+        truncated: true,
+    };
+    /// The metadata of a whole frame of the scene's one peer.
+    const WHOLE: Received = Received {
+        peer: Some(PeerId(0)),
+        truncated: false,
+    };
+    let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
+    let (translate, recheck) = (Box::new(iova), Box::new(|| true));
+    let watch = mock::watch();
+    let mut f = fixture_built(mock::arena(), wire, translate, recheck, watch, 8, 2);
+    let payloads: [&[u8]; 3] = [b"first", b"second", b"third"];
+    let arriving = payloads.map(|payload| {
+        let (frame, meta) = mock::inbound(&LOCAL, &PEER, payload);
+        arrive(&f, &frame, meta, std::ptr::null_mut())
+    });
+    f.burst.port_mut().arriving = arriving.to_vec();
+    let mut leases: [Option<PacketLease<'_>>; 4] = std::array::from_fn(|_| None);
+    let mut meta = [UNWRITTEN; 4];
+    assert_eq!(
+        f.burst.receive(f.receive, &mut leases, &mut meta),
+        Ok(2),
+        "four slots offered to a batch of two"
+    );
+    // Each leading slot holds its frame's payload and metadata, and each slot behind them stands as the case set it.
+    let held = |leases: &[Option<PacketLease<'_>>; 4], meta: &[Received; 4], frames: &[&[u8]]| {
+        for (at, slot) in leases.iter().enumerate() {
+            let leased = slot.as_ref().map(PacketLease::bytes);
+            let (frame, written) = match frames.get(at) {
+                Some(frame) => (Some(*frame), WHOLE),
+                None => (None, UNWRITTEN),
+            };
+            assert_eq!(leased, frame, "the lease of slot {at}");
+            assert_eq!(meta[at], written, "the metadata of slot {at}");
+        }
+    };
+    held(&leases, &meta, &payloads[..2]);
+    assert_eq!(
+        f.burst.port_mut().arriving,
+        arriving[2..],
+        "the third frame stays with the port"
+    );
+    leases = std::array::from_fn(|_| None);
+    meta = [UNWRITTEN; 4];
+    assert_eq!(f.burst.receive(f.receive, &mut leases, &mut meta), Ok(1));
+    held(&leases, &meta, &payloads[2..]);
+    drop(leases);
+    assert_eq!(f.burst.report().received, 3);
+    assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
+}
+
 /// Six received frames produce one read hint per cache line of each frame's wire and frame headers, plus one for the head's last byte, during the receive that validates them.
 #[test]
 fn every_received_frame_head_is_hinted_line_by_line() {
@@ -2530,20 +2589,49 @@ struct StallState {
     armed: Mutex<Option<Shared>>,
     /// Watchdog workers the watch started.
     starts: Mutex<u32>,
+    /// The worker records each requested `timeout` before blocking on `wake`.
+    waits: Mutex<Vec<Duration>>,
+    waited: Condvar,
+    /// The worker counts each return from `wake.wait` while holding the watchdog's lock.
+    wakes: Mutex<u32>,
+    crossed: Mutex<bool>,
+    /// `pending` stores the designated thread, its remaining `now` calls before the crossing, and the clock value to install at the crossing.
+    pending: Mutex<Option<(std::thread::ThreadId, u32, Duration)>>,
 }
 
 impl Timer for StallClock {
     fn now(&self) -> Duration {
+        let mut pending = self.0.pending.lock().unwrap();
+        if let Some((reader, first, reading)) = pending.as_mut()
+            && *reader == std::thread::current().id()
+        {
+            if *first == 0 {
+                *self.0.crossed.lock().unwrap() = true;
+                *self.0.reading.lock().unwrap() = Some(*reading);
+                *pending = None;
+            } else {
+                *first -= 1;
+            }
+        }
+        drop(pending);
         self.0.reading.lock().unwrap().unwrap_or(Duration::ZERO)
     }
 
     fn wait<'a>(
         &self,
-        state: MutexGuard<'a, State>,
+        mut state: MutexGuard<'a, State>,
         wake: &Condvar,
-        _timeout: Duration,
+        timeout: Duration,
     ) -> MutexGuard<'a, State> {
-        wake.wait(state).unwrap_or_else(PoisonError::into_inner)
+        self.0.waits.lock().unwrap().push(timeout);
+        self.0.waited.notify_all();
+        loop {
+            state = wake.wait(state).unwrap_or_else(PoisonError::into_inner);
+            *self.0.wakes.lock().unwrap() += 1;
+            if state.decided() || !*self.0.crossed.lock().unwrap() {
+                return state;
+            }
+        }
     }
 }
 
@@ -2553,9 +2641,66 @@ impl StallClock {
         let armed = self.0.armed.lock().unwrap().clone();
         let shared = armed.expect("the episode armed its watchdog");
         let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *self.0.crossed.lock().unwrap() = false;
         *self.0.reading.lock().unwrap() = Some(deadline + Duration::from_millis(1));
         shared.1.notify_all();
         drop(guard);
+    }
+
+    /// Once the worker's latest recorded wait equals `deadline`, `cross` sets `crossed` to `true` and `reading`
+    /// to `Some(reading)` under the watchdog's lock. A reader holding that lock observes the two changes
+    /// together.
+    pub(super) fn cross(&self, deadline: Duration, reading: Duration) {
+        self.timing(deadline);
+        let armed = self.0.armed.lock().unwrap().clone();
+        let shared = armed.expect("the watch started its watchdog");
+        let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *self.0.crossed.lock().unwrap() = true;
+        *self.0.reading.lock().unwrap() = Some(reading);
+        drop(guard);
+    }
+
+    /// After the worker's latest recorded wait equals `deadline`, `cross_behind` schedules the calling thread to install `reading` on its (`first` + 1)th subsequent `now` call.
+    pub(super) fn cross_behind(&self, first: u32, deadline: Duration, reading: Duration) {
+        self.timing(deadline);
+        *self.0.pending.lock().unwrap() = Some((std::thread::current().id(), first, reading));
+    }
+
+    fn timing(&self, deadline: Duration) {
+        let waits = self.0.waits.lock().unwrap();
+        let (waits, timeout) = self
+            .0
+            .waited
+            .wait_timeout_while(waits, Duration::from_secs(20), |waits| {
+                waits.last() != Some(&deadline)
+            })
+            .unwrap();
+        assert!(!timeout.timed_out(), "the worker timed the deadline");
+        drop(waits);
+    }
+
+    /// `wake` models a spurious wake, or the notify of `Rearmable::rearm` when the worker starts waiting between
+    /// that call's unlock and its notify. The clock and the watchdog's state stay unchanged.
+    pub(super) fn wake(&self) {
+        let armed = self.0.armed.lock().unwrap().clone();
+        let shared = armed.expect("the watch started its watchdog");
+        let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = *self.0.wakes.lock().unwrap();
+        shared.1.notify_all();
+        drop(guard);
+        let notified = std::time::Instant::now();
+        while *self.0.wakes.lock().unwrap() == before {
+            assert!(
+                notified.elapsed() < Duration::from_secs(20),
+                "the worker returned from its wait"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    pub(super) fn published(&self) -> bool {
+        let armed = self.0.armed.lock().unwrap().clone();
+        super::watchdog::expired(&armed.expect("the watch started its watchdog"))
     }
 }
 

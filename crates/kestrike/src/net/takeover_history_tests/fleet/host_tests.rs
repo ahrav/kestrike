@@ -1038,8 +1038,8 @@ fn outage_with_a_wider_gap() -> (Report, Report, u64) {
 /// recoveries of H3's takeovers of s0 and s1 ended in one round: the loop swept s0's from that round and s1's from
 /// the round s0's sweep ended in, and the run passes. `relocated` moves s1's row two rounds later at its length,
 /// in the copy without the refused takeovers past the row's end (`outage_with_a_wider_gap`), and s0's row keeps
-/// its end. `early` starts s0's row one round before its recovery ended, which is after the takeover before the
-/// gap, so the witness reads the row. Each moved row starts after its takeover and within two rounds of the
+/// its end.
+/// Each moved row starts after its takeover and within two rounds of the
 /// takeover or the sweep before it, and lasts at most the rounds a sweep may. One clause of the row's judgment
 /// reads the round a sweep started in (`oracles::sweep_start` in `oracles::recovery_sweep`), and each copy passes
 /// every rule of the outcome and stops at the witness.
@@ -1059,14 +1059,26 @@ fn a_sweep_row_fills_the_gap_only_from_its_recoverys_end_or_the_end_the_row_befo
     let mut relocated = widened;
     relocated.hosts.sweeps[1] = (2, then + 2, to + 2);
 
-    // The witness reads a row that starts after the takeover before the gap, so `early` starts after it.
     let taken = hosts::TAKEN as u32 + 1;
     let incarnations = report.degraded.restarts.incarnations.iter();
     let ran = incarnations.filter(|of| of.takeover && of.shard == taken);
-    let before = ran.map(|of| of.round).filter(|&round| round < first).max();
-    let before = before.expect("a refused takeover before the gap");
-    assert!(before < first - 1, "takeover {before}, sweep {first}");
+    let ran: Vec<u64> = (ran.map(|of| of.round))
+        .filter(|&round| round < first)
+        .collect();
+    let free = ran.windows(2).rposition(|pair| pair[0] + 1 < pair[1]);
+    let free = free.expect("a round with no refused takeover before the gap");
+    let moved = &ran[free + 1..];
+    assert_eq!(
+        moved.last(),
+        Some(&(first - 1)),
+        "takeovers {ran:?}, sweep {first}"
+    );
     let mut early = report.clone();
+    let incarnations = early.degraded.restarts.incarnations.iter_mut();
+    for of in incarnations.filter(|of| of.takeover && of.shard == taken) {
+        of.round -= u64::from(moved.contains(&of.round));
+    }
+    assert_eq!(hosts::expected(&early), Verdict::Pass);
     early.hosts.sweeps[0] = (1, first - 1, ended);
 
     let copies = [("relocated", relocated), ("early", early)];
@@ -1275,7 +1287,7 @@ fn a_takeover_that_unwinds_inside_the_standbys_view_period_fails_the_period() {
     let cell = &fleet.cells[0];
     let member = cell.placement.standby;
     let (pair, local) = cell.local_of(member).expect("the standby's local record");
-    let grounds = Grounds::over(storage_shared(1, fleet.share_on(member)));
+    let grounds = Grounds::shared(fleet.share_on(member));
     let witness = crate::failover::detect::host::Revalidated {
         shard: cell.placement.shard,
         target: crate::failover::retire::Target::of(&fleet.record_now(0)),
@@ -1290,6 +1302,12 @@ fn a_takeover_that_unwinds_inside_the_standbys_view_period_fails_the_period() {
     let mut client =
         crate::storage::store::Client::open(store, log).expect("a host's store client");
     let persist = |_| Ok(local.0.clone().expect("the standby's local record"));
+    let standby = fleet.topology.members[member].host;
+    assert!(super::super::fence_ahead(
+        &fleet.store,
+        cell.placement.shard,
+        standby
+    ));
     let _ = owners::stand_by(
         (cell, fleet.topology.members[member], pair),
         ((fleet.round, fleet.run_or_start(member, 0)), &fleet.store),
@@ -1911,7 +1929,7 @@ fn printed(log: &hosts::HostLog) -> Vec<(String, String)> {
 fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
     let report = passing(&Config::host_loss(1));
     type Edit = fn(&mut hosts::HostLog);
-    let edits: [(&str, Edit); 48] = [
+    let edits: [(&str, Edit); 49] = [
         ("nominations", |log| log.nominations += 1),
         ("addressed", |log| log.addressed += 1),
         ("unmatched probes", |log| log.unmatched_probes += 1),
@@ -1925,6 +1943,7 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
         ("unslotted", |log| log.unslotted += 1),
         ("rerun dropped", |log| log.rerun_dropped += 1),
         ("refused reruns", |log| log.refused_reruns += 1),
+        ("rerun shards", |log| log.rerun_shards.push(1)),
         ("gray readings", |log| log.gray_readings += 1),
         ("a gray pair", |log| {
             log.gray.insert((1001, 1002));
@@ -4049,14 +4068,29 @@ fn a_volume_fault_closes_a_tenure_awaiting_its_teardown_uncounted() {
         };
         commit_shard(fleet, &taken);
         let serving = live[at].as_mut().expect("the boot tenure");
-        super::duties_ended(serving);
+        super::duties_ended(serving, &mut actors::duties);
         assert!(super::awaits_teardown(serving), "{:?}", serving.duty_exit);
         assert_ne!(serving.owner.authority_report().state, State::Serving);
         fleet.fail_volume(live, slots, at, super::volumes::Device::Stalled)?;
         assert_eq!(fleet.cells[at].withdrawals, 0, "the faulted tenure's close");
         fleet.run_hosts(live, slots)
     });
-    ran.expect("a run inside the limits");
+    let report = ran.expect("a run inside the limits");
+    let volume = report.shards[at].placement.volume;
+    let versions = super::oracles::versions_of(&report.evidence.volume_histories, volume);
+    let (_, last) = versions.last().expect("s3's volume record");
+    let record = report.evidence.histories[at].1.last().expect("s3's record");
+    let owner = record.owner.get();
+    let pinned: Vec<u64> = last.ended_pairs().map(|pair| pair.host.get()).collect();
+    let holds =
+        (report.hosts.held.iter()).any(|&(_, host, shard)| (host, shard) == (owner, at as u32 + 1));
+    assert!(
+        !pinned.is_empty() && !pinned.contains(&owner) && holds,
+        "the run ends with the deposed predecessor's ended entry and its pair recorded while the record's owner \
+         {owner} holds at its first Report on the stalled device: that owner drops the pair once a Report of its \
+         own shows the key absent, and its held process takes no Report until its next incarnation, so the settle \
+         defers that reclaim: pinned {pinned:?}"
+    );
 }
 
 /// A replacement's first activation tears down an ended tenure of the displaced volume only while that tenure's
@@ -4752,6 +4786,7 @@ fn each_store_result_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun
                     .copied(),
                 closed: (tenure.g, tenure.a),
                 roll_due: false,
+                fenced: false,
             },
         ));
     });
@@ -4921,6 +4956,7 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
         version: Some(0),
         closed,
         roll_due: false,
+        fenced: false,
     };
     let exited = |report: &Report, at: u32| {
         let mut report = report.clone();
@@ -5009,6 +5045,7 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
         version: None,
         closed: later,
         roll_due: false,
+        fenced: false,
     };
     unnamed.duties.exits.push((1, earlier, deposed, records));
     assert_eq!(
@@ -5205,6 +5242,7 @@ fn control_an_exit_one_clause_short_of_its_script_fails_the_duty_exit_rule() {
             version: None,
             closed,
             roll_due: false,
+            fenced: false,
         };
         let holder = Exit::Rerun(Rerun::RecordedHolder);
         let mut report = host_loss.clone();
@@ -5521,17 +5559,17 @@ fn a_lost_host_that_returns_as_owner_after_an_uncommitted_takeover_restarts_on_a
         [(1, H3, Some("TakeOver")), (2, H3, Some("TakeOver"))],
         "{attempts:?}"
     );
-    assert_eq!(taken(&report), [(3, H5)]);
+    assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
     for at in [0, 1] {
         let restarted = report.shards[at]
             .recoveries
             .last()
-            .expect("the returning owner's restart");
-        assert_eq!(
-            (restarted.host.get(), restarted.tenure.a),
-            (H0, 12),
-            "s{at}"
-        );
+            .expect("the standby's retaken recovery");
+        assert_eq!(restarted.host.get(), H3, "s{at}");
+        let hosts: Vec<u64> = (report.shards[at].recoveries.iter())
+            .map(|recovered| recovered.host.get())
+            .collect();
+        assert_eq!(hosts, [H0, H3], "s{at}: the fenced H0 restarts nothing");
         assert!(
             restarted
                 .sweep
@@ -5657,7 +5695,7 @@ fn a_fresh_activation_whose_confirm_reply_is_unknown_after_its_bump_runs_again_a
     let writes = [Arm::Pass, Arm::Pass, Arm::Timeout { commit: false }];
     script.extend(writes.map(|arm| Episode {
         trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
-        scope: vec![0],
+        scope: vec![1],
         action: Action::StoreWrite(arm),
         heal: None,
     }));
@@ -5671,7 +5709,7 @@ fn a_fresh_activation_whose_confirm_reply_is_unknown_after_its_bump_runs_again_a
         (&vec![shard], &vec![])
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 2));
     let cold = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((cold.host, cold.sweep), (last.owner, Some((0, 0))));
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
@@ -5690,7 +5728,7 @@ fn a_crash_of_a_fresh_activation_s_host_before_the_retry_leaves_the_retry_to_res
     let writes = [Arm::Pass, Arm::Pass, Arm::Timeout { commit: false }];
     script.extend(writes.map(|arm| Episode {
         trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
-        scope: vec![0],
+        scope: vec![1],
         action: Action::StoreWrite(arm),
         heal: None,
     }));
@@ -5699,13 +5737,13 @@ fn a_crash_of_a_fresh_activation_s_host_before_the_retry_leaves_the_retry_to_res
             let cell = &fleet.cells[hosts::FAULTED];
             cell.fresh_unread.is_some() && cell.held.is_empty()
         }),
-        scope: vec![0],
+        scope: vec![1],
         action: Action::Crash,
         heal: Some(2),
     });
     let crash = script.len() - 1;
     let report = scripted(&Config::lost_alone(1), script);
-    assert!(report.hosts.fired[crash].is_some(), "H0's crash fired");
+    assert!(report.hosts.fired[crash].is_some(), "H1's crash fired");
     let s3 = &report.shards[hosts::FAULTED];
     assert_eq!(s3.blockers.last().map(String::as_str), Some("Confirm"));
     let shard = hosts::FAULTED as u32 + 1;
@@ -5713,23 +5751,19 @@ fn a_crash_of_a_fresh_activation_s_host_before_the_retry_leaves_the_retry_to_res
         .map(|&(shard, host, ..)| (shard, host))
         .collect();
     restarted.sort_unstable();
-    assert_eq!(
-        restarted,
-        [(1, H0), (2, H0), (3, H0)],
-        "the return restarts the shards H0 held beside s3"
-    );
+    assert_eq!(restarted, [], "the return restarts no shard");
     let volumes = &report.volumes;
     assert_eq!(
         (&volumes.cold, &volumes.fresh_refused),
         (&vec![shard], &vec![])
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 2));
     let served: Vec<_> = (s3.recoveries.iter())
         .filter(|recovery| recovery.host == last.owner)
         .map(|recovery| recovery.sweep)
         .collect();
-    assert_eq!(served, [Some((0, 0))], "H0's one recovery of s3, cold");
+    assert_eq!(served, [Some((0, 0))], "H1's one recovery of s3, cold");
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
@@ -5792,9 +5826,17 @@ fn running(kind: crate::failover::report::RecoveryKind) -> hosts::HeldRecovery {
 /// The hold is an activation's by its mark (`Held::activation`), whichever kind it reports, and it is member 0's
 /// own: another member's activation hold of s3 does not count.
 fn s3_fresh_held_by_h0(fleet: &Fleet<'_>) -> bool {
-    let fresh = |(of, held): &(usize, super::volumes::Held)| *of == 0 && held.activation;
+    s3_fresh_held_by(fleet, 0)
+}
+
+fn s3_fresh_held_by_h1(fleet: &Fleet<'_>) -> bool {
+    s3_fresh_held_by(fleet, 1)
+}
+
+fn s3_fresh_held_by(fleet: &Fleet<'_>, member: usize) -> bool {
+    let fresh = |(of, held): &(usize, super::volumes::Held)| *of == member && held.activation;
     let active = fleet.record_now(hosts::FAULTED).active;
-    let reported = fleet.hosts[0].held_volumes.contains(&(4, active));
+    let reported = fleet.hosts[member].held_volumes.contains(&(4, active));
     fleet.cells[hosts::FAULTED].held.iter().any(fresh) && reported
 }
 
@@ -5942,15 +5984,15 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
         heal: None,
     });
     script.push(Episode {
-        trigger: Trigger::When(s3_fresh_held_by_h0),
+        trigger: Trigger::When(s3_fresh_held_by_h1),
         scope: Vec::new(),
         action: Action::Rerun(hosts::FAULTED),
         heal: None,
     });
     let report = scripted(&Config::lost_alone(1), script);
-    let held = replacement_held(&report, H0, 4);
+    let held = replacement_held(&report, H1, 4);
     let [(_, recovery, slot)] = held[..] else {
-        panic!("one start of H0's held entry for s3: {held:?}")
+        panic!("one start of H1's held entry for s3: {held:?}")
     };
     assert_eq!(recovery, running(RecoveryKind::Fresh));
     assert_eq!(
@@ -5967,7 +6009,7 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
     let held: Vec<(u64, u32)> = (report.hosts.held.iter())
         .map(|&(_, host, shard)| (host, shard))
         .collect();
-    assert!(held.contains(&(H0, 4)), "{held:?}");
+    assert!(held.contains(&(H1, 4)), "{held:?}");
     let shard = hosts::FAULTED as u32 + 1;
     let volumes = &report.volumes;
     assert_eq!(
@@ -5975,7 +6017,7 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
         (&vec![shard], &vec![])
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 2));
     let served = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
@@ -5992,8 +6034,8 @@ fn fresh_hold_then_crash() -> Vec<Episode> {
         heal: None,
     });
     script.push(Episode {
-        trigger: Trigger::When(s3_fresh_held_by_h0),
-        scope: vec![0],
+        trigger: Trigger::When(s3_fresh_held_by_h1),
+        scope: vec![1],
         action: Action::Crash,
         heal: Some(2),
     });
@@ -6002,7 +6044,7 @@ fn fresh_hold_then_crash() -> Vec<Episode> {
 
 /// The recovery kind of each start of H0's held entry for s3, in order.
 fn h0_held_kinds(report: &Report) -> Vec<Option<crate::failover::report::RecoveryKind>> {
-    (replacement_held(report, H0, 4).iter())
+    (replacement_held(report, H1, 4).iter())
         .map(|(_, (kind, ..), _)| *kind)
         .collect()
 }
@@ -6024,7 +6066,7 @@ fn a_held_fresh_activation_whose_host_crashes_retries_on_the_host_s_return_and_s
         (&vec![shard], &vec![])
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 2));
     let s3 = &report.shards[hosts::FAULTED];
     let served = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
@@ -6038,8 +6080,8 @@ fn a_held_fresh_activation_whose_host_crashes_retries_on_the_host_s_return_and_s
 /// in phase `Held`.
 fn s3_fresh_held_by_the_returned_h0(fleet: &Fleet<'_>) -> bool {
     fleet.log.host_losses > 0
-        && fleet.hosts[0].up == hosts::Up::Running
-        && s3_fresh_held_by_h0(fleet)
+        && fleet.hosts[1].up == hosts::Up::Running
+        && s3_fresh_held_by_h1(fleet)
 }
 
 /// A hold after the crash of a held fresh activation's host carries the kind of the sequence its own incarnation
@@ -6053,7 +6095,7 @@ fn a_held_fresh_activation_that_holds_again_after_its_host_s_return_reruns_as_th
     use crate::failover::report::RecoveryKind;
     let mut script = fresh_hold_then_crash();
     script.push(Episode {
-        trigger: Trigger::When(|fleet| fleet.hosts[0].up == hosts::Up::Down),
+        trigger: Trigger::When(|fleet| fleet.hosts[1].up == hosts::Up::Down),
         scope: Vec::new(),
         action: Action::KeepCommand(hosts::FAULTED),
         heal: None,
@@ -6072,7 +6114,7 @@ fn a_held_fresh_activation_that_holds_again_after_its_host_s_return_reruns_as_th
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 3));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 3));
     let s3 = &report.shards[hosts::FAULTED];
     let served = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
@@ -6095,7 +6137,7 @@ fn a_held_retry_whose_host_crashes_retries_again_on_the_host_s_return_and_serves
     let writes = [Arm::Pass, Arm::Pass, Arm::Timeout { commit: false }];
     script.extend(writes.map(|arm| Episode {
         trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
-        scope: vec![0],
+        scope: vec![1],
         action: Action::StoreWrite(arm),
         heal: None,
     }));
@@ -6106,8 +6148,8 @@ fn a_held_retry_whose_host_crashes_retries_again_on_the_host_s_return_and_serves
         heal: None,
     });
     script.push(Episode {
-        trigger: Trigger::When(s3_fresh_held_by_h0),
-        scope: vec![0],
+        trigger: Trigger::When(s3_fresh_held_by_h1),
+        scope: vec![1],
         action: Action::Crash,
         heal: Some(2),
     });
@@ -6122,7 +6164,7 @@ fn a_held_retry_whose_host_crashes_retries_again_on_the_host_s_return_and_serves
         (&vec![shard], &vec![])
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 3));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 3));
     let s3 = &report.shards[hosts::FAULTED];
     let served = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
@@ -6154,20 +6196,20 @@ fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves
     ];
     script.extend(writes.map(|arm| Episode {
         trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
-        scope: vec![0],
+        scope: vec![1],
         action: Action::StoreWrite(arm),
         heal: None,
     }));
     script.push(Episode {
-        trigger: Trigger::When(s3_fresh_held_by_h0),
+        trigger: Trigger::When(s3_fresh_held_by_h1),
         scope: Vec::new(),
         action: Action::Rerun(hosts::FAULTED),
         heal: None,
     });
     let report = scripted(&Config::lost_alone(1), script);
-    let held = replacement_held(&report, H0, 4);
+    let held = replacement_held(&report, H1, 4);
     let [(_, recovery, slot)] = held[..] else {
-        panic!("one start of H0's held entry for s3: {held:?}")
+        panic!("one start of H1's held entry for s3: {held:?}")
     };
     assert_eq!(
         recovery,
@@ -6191,20 +6233,32 @@ fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves
         (&vec![shard], &vec![])
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 2));
     let s3 = &report.shards[hosts::FAULTED];
     let served = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
-/// The lost-alone script in which H0, the owner the flip names for s3's replacement, crashes once `trigger` holds
-/// and returns after `heal` rounds, or stays down with none.
+/// H1 crashes when `trigger` holds. If `heal` is `Some(n)`, H1 returns after `n` rounds; if `heal` is `None`, H1
+/// stays down.
+fn lost_alone_then_h1_crashes(trigger: fn(&Fleet<'_>) -> bool, heal: Option<u64>) -> Vec<Episode> {
+    lost_alone_then_crashes(1, trigger, heal)
+}
+
 fn lost_alone_then_h0_crashes(trigger: fn(&Fleet<'_>) -> bool, heal: Option<u64>) -> Vec<Episode> {
+    lost_alone_then_crashes(0, trigger, heal)
+}
+
+fn lost_alone_then_crashes(
+    member: usize,
+    trigger: fn(&Fleet<'_>) -> bool,
+    heal: Option<u64>,
+) -> Vec<Episode> {
     let mut script = Scenario::LostAlone.episodes(false);
     script.push(Episode {
         trigger: Trigger::When(trigger),
-        scope: vec![0],
+        scope: vec![member],
         action: Action::Crash,
         heal,
     });
@@ -6255,7 +6309,7 @@ fn returning_restarts_of_s3(report: &Report) -> Vec<(u32, u64, Tenure, u32)> {
 /// tenure, and the lone loss earns its credit.
 #[test]
 fn a_restart_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns_credit() {
-    let script = lost_alone_then_h0_crashes(a_cold_start_served, Some(2));
+    let script = lost_alone_then_h1_crashes(a_cold_start_served, Some(2));
     let report = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.duties.plain, [shard]);
@@ -6267,40 +6321,106 @@ fn a_restart_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
     assert_eq!(
         (last.owner.get(), last.attempts, last.checkpoint),
-        (H0, 2, None)
+        (H1, 2, None)
     );
     let (fresh, restart) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H0, Some((0, 0))), (restart, H0, Some((0, 0)))]
+        [(fresh, H1, Some((0, 0))), (restart, H1, Some((0, 0)))]
     );
-    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H1, restart, 1)]);
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
-/// A takeover over a replacement whose record names no checkpoint attaches cold. s3's owners hold no capture
-/// policy ([`scripted_plain`]). s3's volume is lost alone, H0's
-/// fresh activation serves the replacement cold and the reconciler names H2 standby on it. H0 is then lost for good:
-/// H2 takes s3 over at `E = 2` with no warm source, rewrites the roots and serves an empty index. The cold start is
-/// counted once, the zone log holds no restart of s3, and the lone loss earns its credit.
+/// With [`scripted_plain`], the replacement record's `checkpoint` remains `None`, so the takeover attaches cold.
+/// Only s3 loses its volume. H1 serves the replacement cold, and the reconciler names H0 the replacement's standby.
+/// When H1 fails permanently, H0 takes over s3 at `E = 2` cold.
 #[test]
 fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns_credit() {
-    let script = lost_alone_then_h0_crashes(a_cold_start_served_under_a_standby, None);
+    let script = lost_alone_then_h1_crashes(a_cold_start_served_under_a_standby, None);
     let report = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
-    const H2: u64 = 1003;
+    let retry = "H0, the replacement's named standby, retries its takeover refused Unfenced at the role read that finds the fence's mark of H1, and takes s3 at E = 2";
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
     assert_eq!(
         (last.owner.get(), last.attempts, last.checkpoint),
-        (H2, 2, None)
+        (H0, 2, None),
+        "{retry}"
     );
     let (fresh, taken) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H0, Some((0, 0))), (taken, H2, Some((0, 0)))]
+        [(fresh, H1, Some((0, 0))), (taken, H0, Some((0, 0)))],
+        "{retry}"
     );
     assert_eq!(returning_restarts_of_s3(&report), []);
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
+#[test]
+fn a_lone_loss_whose_spare_s_host_is_lost_in_the_fence_wait_flips_its_next_attempt_on_a_live_host()
+{
+    use crate::failover::loss::Phase;
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
+    let script = lost_alone_then_h1_crashes(|fleet| fleet.fencing(), None);
+    let crash = script.len() - 1;
+    let report = scripted(&Config::lost_alone(1), script);
+    let fired = report.hosts.fired[crash].expect("H1's crash fired");
+    let shard = hosts::FAULTED as u32 + 1;
+    let history = &report.evidence.histories[hosts::FAULTED].1;
+    let on_h1 = |record: &&ShardRecord| record.spare.is_some_and(|(_, host)| host.get() == H1);
+    let abandoned = history.iter().find(on_h1).and_then(|record| record.spare);
+    let (abandoned, _) = abandoned.expect("the spare named on H1");
+    let last = *history.last().unwrap();
+    assert_eq!(last.generation.get(), 4);
+    assert_ne!(last.active, abandoned);
+    assert_ne!(
+        last.owner.get(),
+        H1,
+        "the flip names a spare on a live host"
+    );
+    let receipt = report.evidence.receipts[hosts::FAULTED]
+        .as_ref()
+        .expect("the receipt");
+    assert_eq!(
+        (receipt.attempt, receipt.phase),
+        (2, Phase::Created(last.active))
+    );
+    let volumes = &report.volumes;
+    assert_eq!((volumes.flipped, &volumes.cold), (1, &vec![shard]));
+    let served = recoveries_on_the_replacement(&report);
+    let [(tenure, host, Some(_))] = served[..] else {
+        panic!("one recovery serves the replacement: {served:?}");
+    };
+    assert_eq!((tenure.g, host), (4, last.owner.get()));
+    use crate::failover::zone_loop::plan::Step;
+    let rows = (report.recon.outcomes.iter())
+        .filter(|row| row.round >= fired && row.step.shard().get() == shard)
+        .filter(|row| matches!(row.step, Step::Replace { .. }));
+    let mut replaced: Vec<StepVerdict> = Vec::new();
+    for row in rows {
+        if replaced.last() != Some(&row.verdict) || row.verdict == StepVerdict::Advance {
+            replaced.push(row.verdict);
+        }
+    }
+    let waits = StepVerdict::Wait(Reason::Attacher);
+    let settling = StepVerdict::Wait(Reason::Settling);
+    let advance = StepVerdict::Advance;
+    assert_eq!(
+        replaced,
+        [
+            waits, advance, advance, advance, advance, advance, settling, advance
+        ],
+        "the spare's host reads unknown, then lost: the abandon, the create, the attach record and request, the \
+         naming, the next attempt's fence and its flip"
+    );
+    assert_eq!(
+        report.verdicts.settles,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
@@ -6316,7 +6436,7 @@ fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earn
 /// reads the retained-set check, and so the credit, `Unrun`.
 #[test]
 fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_to_the_restart() {
-    let script = lost_alone_then_h0_crashes(a_fresh_tenure_rises, Some(2));
+    let script = lost_alone_then_h1_crashes(a_fresh_tenure_rises, Some(2));
     let report = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     let volumes = &report.volumes;
@@ -6327,19 +6447,19 @@ fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_t
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
     assert_eq!(
         (last.owner.get(), last.attempts, last.checkpoint),
-        (H0, 2, None)
+        (H1, 2, None)
     );
     let (dropped, restart) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
     let activated: Vec<(Tenure, u64)> = (report.shards[hosts::FAULTED].activated.iter())
         .filter(|(tenure, _)| tenure.g == 4)
         .map(|&(tenure, host)| (tenure, host.get()))
         .collect();
-    assert_eq!(activated, [(dropped, H0), (restart, H0)]);
+    assert_eq!(activated, [(dropped, H1), (restart, H1)]);
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(restart, H0, Some((0, 0)))]
+        [(restart, H1, Some((0, 0)))]
     );
-    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H1, restart, 1)]);
     assert_eq!(
         hosts::expected(&report),
         Verdict::Pass,
@@ -6372,12 +6492,12 @@ fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_t
 /// policy.
 #[test]
 fn control_a_returning_restart_over_a_replacement_fails_the_zone_rule_when_it_owes_an_object() {
-    let script = lost_alone_then_h0_crashes(a_cold_start_served, Some(2));
+    let script = lost_alone_then_h1_crashes(a_cold_start_served, Some(2));
     let legal = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     assert_eq!(hosts::expected(&legal), Verdict::Pass);
     let shard = hosts::FAULTED as u32 + 1;
     let restart = Tenure { g: 4, a: 4 };
-    assert_eq!(returning_restarts_of_s3(&legal), [(shard, H0, restart, 1)]);
+    assert_eq!(returning_restarts_of_s3(&legal), [(shard, H1, restart, 1)]);
     let judged = |edit: fn(&mut Report)| {
         let mut report = legal.clone();
         edit(&mut report);
@@ -6415,7 +6535,7 @@ fn control_a_returning_restart_over_a_replacement_fails_the_zone_rule_when_it_ow
     };
     let no_bump = "a returning owner restarted without an attempt bump";
     assert_eq!(hosts::NO_BUMP, no_bump);
-    let failed = Verdict::Fail(no_bump, format!("shard {shard} host {H0}"));
+    let failed = Verdict::Fail(no_bump, format!("shard {shard} host {H1}"));
     assert_eq!(judged(unbumped), (Some(failed), Some(no_bump)));
     // The bump is read from the history row that names the shard: with that row in another place the copy passes
     // as the run does. The bump names no checkpoint, so no capture row is read.
@@ -6493,7 +6613,7 @@ fn checkpoints_on_the_replacement(report: &Report) -> Vec<(u32, Option<(Tenure, 
 /// rows left in place, passes as the run does.
 #[test]
 fn a_restart_over_a_replacement_whose_tenure_published_loads_that_checkpoint_warm() {
-    let script = lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint, Some(2));
+    let script = lost_alone_then_h1_crashes(the_replacement_names_a_checkpoint, Some(2));
     let (report, restored) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.duties.plain, [0u32; 0]);
@@ -6513,13 +6633,13 @@ fn a_restart_over_a_replacement_whose_tenure_published_loads_that_checkpoint_war
         ]
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!(last.owner.get(), H0);
+    assert_eq!(last.owner.get(), H1);
     assert_eq!(restored, last.checkpoint, "the restart's warm source");
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H0, Some((0, 0))), (restart, H0, Some((0, 0)))]
+        [(fresh, H1, Some((0, 0))), (restart, H1, Some((0, 0)))]
     );
-    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H1, restart, 1)]);
     for (name, verdict) in report.verdicts.named() {
         assert_eq!(verdict, &Verdict::Pass, "{name}");
     }
@@ -6588,7 +6708,7 @@ fn a_restart_over_a_replacement_whose_tenure_published_loads_that_checkpoint_war
     short.evidence.histories.truncate(hosts::FAULTED);
     let no_bump = "a returning owner restarted without an attempt bump";
     assert_eq!(hosts::NO_BUMP, no_bump);
-    let unbumped = Verdict::Fail(no_bump, format!("shard {shard} host {H0}"));
+    let unbumped = Verdict::Fail(no_bump, format!("shard {shard} host {H1}"));
     assert_eq!(
         hosts::zone_outcome(&short),
         Some(unbumped.clone()),
@@ -6629,7 +6749,7 @@ fn a_restart_over_a_replacement_whose_tenure_published_loads_that_checkpoint_war
     for stray in [0, report.shards.len() as u32 + 1] {
         let mut unplaced = report.clone();
         unplaced.zones.restarts[0].0 = stray;
-        let at = format!("a zone restart of shard {stray} host {H0}");
+        let at = format!("a zone restart of shard {stray} host {H1}");
         let unrowed = Verdict::Fail(hosts::UNROWED, at);
         assert_eq!(hosts::zone_outcome(&unplaced), Some(unrowed));
     }
@@ -6647,11 +6767,11 @@ fn a_restart_over_a_replacement_whose_tenure_published_loads_that_checkpoint_war
 /// recovery under another tenure.
 #[test]
 fn a_returning_restart_is_judged_by_the_rows_of_its_shard_and_the_bump_of_its_generation() {
-    let script = lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint, Some(2));
+    let script = lost_alone_then_h1_crashes(the_replacement_names_a_checkpoint, Some(2));
     let (report, _) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     let restart = Tenure { g: 4, a: 4 };
-    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H1, restart, 1)]);
     assert_eq!(hosts::zone_outcome(&report), None);
     let mut exchanged = report.clone();
     exchanged.shards.swap(0, hosts::FAULTED);
@@ -6694,7 +6814,7 @@ fn a_returning_restart_is_judged_by_the_rows_of_its_shard_and_the_bump_of_its_ge
     // so the recovery alone decides.
     let no_bump = "a returning owner restarted without an attempt bump";
     assert_eq!(hosts::NO_BUMP, no_bump);
-    let unbumped = Some(Verdict::Fail(no_bump, format!("shard {shard} host {H0}")));
+    let unbumped = Some(Verdict::Fail(no_bump, format!("shard {shard} host {H1}")));
     let mut unrecovered = report.clone();
     unrecovered.shards[hosts::FAULTED].recoveries.clear();
     assert_eq!(
@@ -6715,11 +6835,11 @@ fn a_returning_restart_is_judged_by_the_rows_of_its_shard_and_the_bump_of_its_ge
 #[test]
 fn a_returning_restart_whose_bump_or_recovery_names_another_host_fails_the_zone_rule_with_no_bump()
 {
-    let script = lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint, Some(2));
+    let script = lost_alone_then_h1_crashes(the_replacement_names_a_checkpoint, Some(2));
     let (report, _) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     let restart = Tenure { g: 4, a: 4 };
-    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H1, restart, 1)]);
     assert_eq!(hosts::zone_outcome(&report), None);
     let mut elsewhere = report.clone();
     let versions = elsewhere.evidence.histories[hosts::FAULTED].1.iter_mut();
@@ -6727,24 +6847,22 @@ fn a_returning_restart_whose_bump_or_recovery_names_another_host_fails_the_zone_
         (version.generation.get(), u64::from(version.attempts) * 2) == (restart.g, restart.a)
     });
     let bump = bump.expect("the restart's bump");
-    assert_eq!(bump.owner.get(), H0);
-    bump.owner = Host::new(H1).unwrap();
-    let unbumped = Verdict::Fail(hosts::NO_BUMP, format!("shard {shard} host {H0}"));
+    assert_eq!(bump.owner.get(), H1);
+    bump.owner = Host::new(H0).unwrap();
+    let unbumped = Verdict::Fail(hosts::NO_BUMP, format!("shard {shard} host {H1}"));
     assert_eq!(hosts::zone_outcome(&elsewhere), Some(unbumped.clone()));
     let mut rehosted = report.clone();
     let recoveries = rehosted.shards[hosts::FAULTED].recoveries.iter_mut();
     let recovered = recoveries.rev().find(|r| r.tenure == restart);
     let recovered = recovered.expect("the restart's recovery");
-    assert_eq!(recovered.host.get(), H0);
-    recovered.host = Host::new(H1).unwrap();
+    assert_eq!(recovered.host.get(), H1);
+    recovered.host = Host::new(H0).unwrap();
     assert_eq!(hosts::zone_outcome(&rehosted), Some(unbumped));
 }
 
-/// A takeover over a replacement whose first tenure published loads that checkpoint warm. s3's volume is lost
-/// alone, H0's fresh activation serves the replacement cold, its duties publish capture 1 of that tenure and the
-/// reconciler names H2 standby on the replacement. H0 is then lost for good: H2 takes s3 over at `E = 2` with a
-/// warm source of that checkpoint, which holds no entry, so its sweep counts no retained object. The cold start is
-/// counted once, the zone log holds no restart of s3, and every named verdict passes.
+/// The standby attaches warm using the checkpoint published during the replacement's first tenure. Only s3 loses
+/// its volume. H1 serves the replacement cold and publishes capture 1, and the reconciler names H0 the
+/// replacement's standby. When H1 fails permanently, H0 takes over s3 at `E = 2` and loads capture 1.
 ///
 /// Every shard of this run serves with a standby one round before the tick on which the zone loop reads H0 lost
 /// and ends its four leftover attaches, on a sample that finds every plan empty and no entry ended. The end of
@@ -6754,14 +6872,14 @@ fn a_returning_restart_whose_bump_or_recovery_names_another_host_fails_the_zone_
 #[test]
 fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_warm() {
     let script =
-        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
+        lost_alone_then_h1_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
     let (report, restored) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
-    const H2: u64 = 1003;
     let (fresh, taken) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
+    let retry = "H0, the replacement's named standby, retries its takeover refused Unfenced at the role read that finds the fence's mark of H1, and takes s3 at E = 2";
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H2, 2));
+    assert_eq!((last.owner.get(), last.attempts), (H0, 2), "{retry}");
     assert_eq!(
         last.checkpoint
             .map(|named| (tenure_of(named.session), named.capture)),
@@ -6770,15 +6888,16 @@ fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_wa
     assert_eq!(restored, last.checkpoint, "the takeover's warm source");
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H0, Some((0, 0))), (taken, H2, Some((0, 0)))]
+        [(fresh, H1, Some((0, 0))), (taken, H0, Some((0, 0)))],
+        "{retry}"
     );
     assert_eq!(returning_restarts_of_s3(&report), []);
     for (name, verdict) in report.verdicts.named() {
         assert_eq!(verdict, &Verdict::Pass, "{name}");
     }
-    assert_eq!(reclaims_of_h0(&report), [4, 4, 4]);
-    let (settled, ended) = settled_and_first_end_of_h0(&report);
-    assert!(settled < ended, "settled at {settled}, ended at {ended}");
+    assert_eq!(reclaims_of(&report, H1), [2, 2, 2]);
+    let (settled, ended) = settled_and_first_end_of(&report, H1);
+    assert!(ended < settled, "settled at {settled}, ended at {ended}");
     assert_eq!(report.recon.after_settle, Some((0, 0)));
     assert!(report.recon.fixpoint_ticks >= super::reconcile::FIXPOINT_TICKS);
     assert_eq!(hosts::expected(&report), Verdict::Pass);
@@ -6787,25 +6906,36 @@ fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_wa
 
 /// The zone loop's `End`, `Detach` and `ReleaseAttach` steps of H0's attaches that the run logged, by count.
 fn reclaims_of_h0(report: &Report) -> [usize; 3] {
+    reclaims_of(report, H0)
+}
+
+fn reclaims_of(report: &Report, lost: u64) -> [usize; 3] {
     use super::reconcile::Reclaim;
     let reclaims = &report.recon.reclaims;
     [Reclaim::End, Reclaim::Detach, Reclaim::Release].map(|phase| {
-        let of_h0 = |(_, of, host): &&(u32, Reclaim, u64)| *of == phase && *host == H0;
-        reclaims.iter().filter(of_h0).count()
+        let of_lost = |(_, of, host): &&(u32, Reclaim, u64)| *of == phase && *host == lost;
+        reclaims.iter().filter(of_lost).count()
     })
 }
 
 /// The round on which every shard first read settled, and the round of the tick whose actuation first ended an
 /// attach of H0, both since the hosts started.
 fn settled_and_first_end_of_h0(report: &Report) -> (u64, u64) {
+    settled_and_first_end_of(report, H0)
+}
+
+fn settled_and_first_end_of(report: &Report, lost: u64) -> (u64, u64) {
     use crate::failover::zone_loop::plan::Step;
     let phase = report.recon.settle.expect("the settle phase");
     let settled = phase.started + phase.turns.expect("every shard settled");
     let mut outcomes = report.recon.outcomes.iter();
     let ended = outcomes.find(|stepped| {
-        matches!(stepped.step, Step::End { host, .. } if host.get() == H0) && stepped.advanced()
+        matches!(stepped.step, Step::End { host, .. } if host.get() == lost) && stepped.advanced()
     });
-    (settled, ended.expect("an end of H0's attach").round)
+    (
+        settled,
+        ended.expect("an end of the lost host's attach").round,
+    )
 }
 
 /// Control: a loop that works behind its fixpoint in that run fails LOOP-FIXPOINT. Under `Plant::SettledWrite` loop
@@ -6819,9 +6949,16 @@ fn control_a_store_write_behind_the_reclaim_of_the_lost_host_s_attaches_fails_th
     let config = Config::lost_alone(1).hostile(Plant::SettledWrite, 0);
     let (report, _) = scripted_restoring(&config, script, hosts::FAULTED);
     assert!(report.planted, "the plant's write committed");
-    assert_eq!(reclaims_of_h0(&report), [4, 4, 4]);
+    assert_eq!(
+        reclaims_of_h0(&report),
+        [4, 4, 4],
+        "the fence's End, Detach and mark of H0's attaches on its three owned shards, and the End, Detach and release of its standby attach on s3's replacement"
+    );
     let (settled, ended) = settled_and_first_end_of_h0(&report);
-    assert!(settled < ended, "settled at {settled}, ended at {ended}");
+    assert!(
+        ended < settled,
+        "the fence's End of H0's attaches at its standbys' nominations, ahead of the takeovers that wait for the mark: settled at {settled}, ended at {ended}"
+    );
     let fixpoint = "a settled zone's loop made a store write or a mutating call";
     let failed = Verdict::Fail(fixpoint, "1 writes, 0 calls".into());
     assert_eq!(hosts::expected(&report), failed, "{}", report.summary());
@@ -6834,7 +6971,7 @@ fn control_a_store_write_behind_the_reclaim_of_the_lost_host_s_attaches_fails_th
 /// reads unknown and never lost (LOST-NEEDS-TWO-CLASSES in `failover::zone_loop::evidence`), so the loop plans no
 /// end of H0's leftover attaches for the rest of the run. Up to that round the host loop stops a round at a time,
 /// at a horizon of the round it stands in.
-fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>) -> Report {
+fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>, lost: u64) -> Report {
     use crate::failover::zone_loop::evidence::InstanceState;
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
@@ -6843,12 +6980,12 @@ fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>) -> Repor
     fleet.alarms.scripted = true;
     let _guards = super::guards(config);
     let played = fleet.play_script_with(draws, |fleet, live, slots| {
-        let h0 = fleet.hosts.iter().position(|host| host.host.get() == H0);
+        let h0 = fleet.hosts.iter().position(|host| host.host.get() == lost);
         let h0 = h0.expect("H0's member");
         let moved = |fleet: &Fleet<'_>| {
             (0..fleet.cells.len()).all(|at| {
                 let record = fleet.record_now(at);
-                record.owner.get() != H0 && record.standby.is_some_and(|host| host.get() != H0)
+                record.owner.get() != lost && record.standby.is_some_and(|host| host.get() != lost)
             })
         };
         let horizon = fleet.horizon;
@@ -6876,10 +7013,14 @@ fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>) -> Repor
 fn a_store_write_behind_an_attach_of_a_down_host_that_the_loop_never_ends_fails_the_fixpoint_rule()
 {
     let script =
-        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
+        lost_alone_then_crashes(5, the_replacement_names_a_checkpoint_under_a_standby, None);
     let config = Config::lost_alone(1).hostile(Plant::SettledWrite, 0);
-    let report = played_with_h0_listed_running(&config, script);
-    assert_eq!(reclaims_of_h0(&report), [0, 0, 0]);
+    let report = played_with_h0_listed_running(&config, script, H5);
+    assert_eq!(
+        reclaims_of(&report, H5),
+        [0, 0, 0],
+        "H5, the standby of s2 and s4, owns no shard: its loss brings no nomination and no fence, and the loop, which reads H5's listed instance running, never ends its leftover attaches"
+    );
     let fixpoint = "a settled zone's loop made a store write or a mutating call";
     let failed = Verdict::Fail(fixpoint, "1 writes, 0 calls".into());
     assert_eq!(hosts::expected(&report), failed, "{}", report.summary());
@@ -6894,10 +7035,14 @@ fn a_store_write_behind_an_attach_of_a_down_host_that_the_loop_never_ends_fails_
 fn control_a_loop_that_never_ends_a_down_host_s_attach_and_writes_nothing_meets_the_fixpoint_rule()
 {
     let script =
-        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
-    let report = played_with_h0_listed_running(&Config::lost_alone(1), script);
+        lost_alone_then_crashes(5, the_replacement_names_a_checkpoint_under_a_standby, None);
+    let report = played_with_h0_listed_running(&Config::lost_alone(1), script, H5);
     assert!(!report.planted);
-    assert_eq!(reclaims_of_h0(&report), [0, 0, 0]);
+    assert_eq!(
+        reclaims_of(&report, H5),
+        [0, 0, 0],
+        "H5, the standby of s2 and s4, owns no shard: its loss brings no nomination and no fence, and the loop, which reads H5's listed instance running, never ends its leftover attaches"
+    );
     for (name, verdict) in report.verdicts.named() {
         assert_eq!(verdict, &Verdict::Pass, "{name}");
     }
@@ -7080,6 +7225,7 @@ fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_w
         version: Some(stored[met]),
         closed: (4, 2),
         roll_due: true,
+        fenced: false,
     };
     let planned = Exit::Rerun(Rerun::Planned);
     assert_eq!(
@@ -7088,7 +7234,7 @@ fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_w
     );
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H0, Some((0, 0))), (restart, H0, Some((0, 0)))]
+        [(fresh, H1, Some((0, 0))), (restart, H1, Some((0, 0)))]
     );
     assert_eq!(report.volumes.cold, [shard]);
     assert_eq!(hosts::unscripted_exit(&report), None);
@@ -7875,6 +8021,18 @@ fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
     let mut counted = report.clone();
     counted.evidence.retention[0].activations += 1;
     assert_eq!(counted.judged().retained, Verdict::Unrun(oracles::UNSWEPT));
+    assert_eq!(
+        s0.activated[1..],
+        [(dropped, H3), (recovered[1], H3)].map(|(t, h)| (t, Host::new(h).unwrap()))
+    );
+    let mut refiled = report.clone();
+    refiled.shards[0].recoveries[1].tenure = dropped;
+    let served = (s0.placement.shard.get(), recovered[1]);
+    assert!(report.duties.lines.contains(&served));
+    let unbacked = Verdict::Fail(oracles::RETENTION_BACKING, "shard 1".to_string());
+    assert_eq!(refiled.judged().retained, unbacked);
+    refiled.duties.lines.retain(|line| *line != served);
+    assert_eq!(refiled.judged().retained, Verdict::Pass);
 }
 
 /// The control of the dropped tenure's clause "before its client session opened". The host-loss script as above,
@@ -7975,26 +8133,24 @@ fn h3_takeovers(report: &Report) -> [Recovered; 2] {
     })
 }
 
-/// `Shape::share_bytes` sets each host's share per interval: 32 KiB with `Config::limited`. H3 splits its 32 KiB
-/// share among three roles, giving each owner a budget of 10,922 bytes per share interval. Under that budget each
+/// Under `Config::limited` each
 /// of H3's takeovers of s0 and s1 reports a share window in which its limiter refused a charge, so the limiter check
 /// passes for both. Both takeovers serve their full sweeps. Roots 1 and 2 give the same result. H3's two loads
 /// overlap: the second bring-up starts while the first is in progress (`overlapped`), and the round loop steps both
 /// in the same rounds. Each owner's limiter drains its own part of the host's share, so each load meets its own
-/// refused charges. H3 loads s0, s1 and s3 once each and its sum of largest loads is 65,536 bytes, twice its share,
-/// and no host's sum is larger. The boot loads of s4 on H2 and s5 on H4, each its host's one owner with the whole
-/// 32 KiB as its part, report a refused window too.
+/// refused charges.
 #[test]
 fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_and_still_loads_warm()
  {
     const H2: u64 = 1003;
     const H4: u64 = 1005;
+    const BOOT_SHARE: u64 = 32_768;
     for root in [1, 2] {
         let limited = passing(&Config::limited(root));
         assert!(limited.hosts.overlapped >= 1, "{}", limited.summary());
         let loads = h3_takeovers(&limited);
         for (at, recovery) in loads.iter().enumerate() {
-            assert_eq!(recovery.share.bytes, 32_768, "root {root} s{at}");
+            assert_eq!(recovery.share.bytes, 73_728, "root {root} s{at}");
             assert!(recovery.saturated > 0, "root {root} s{at}: {recovery:?}");
             assert!(
                 recovery
@@ -8009,15 +8165,102 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
         assert_eq!(within, &Verdict::Pass, "root {root}");
         let used = &limited.evidence.host_use;
         let h3 = used.iter().find(|used| used.host.get() == H3);
-        assert_eq!(h3.map(|used| used.peak_bytes), Some(65_536), "root {root}");
+        assert_eq!(h3.map(|used| used.peak_bytes), Some(147_456), "root {root}");
         let most = used.iter().map(|used| used.peak_bytes).max();
-        assert_eq!(most, Some(65_536), "root {root}: {used:?}");
+        assert_eq!(most, Some(147_456), "root {root}: {used:?}");
         for (at, host) in [(4, H2), (5, H4)] {
             let boot = limited.shards[at].recoveries[0];
             let alone = (boot.host.get(), boot.share.owners);
             assert_eq!(alone, (host, 1), "root {root} s{at}");
+            assert_eq!(boot.saturated, 0, "root {root} s{at}: {boot:?}");
+        }
+        let mut whole = Config::limited(root);
+        whole.shape.share_bytes = BOOT_SHARE;
+        let booted = scripted(&whole, Vec::new());
+        let within = &booted.verdicts.within_share;
+        assert_eq!(within, &Verdict::Pass, "root {root}");
+        for (at, host) in [(4, H2), (5, H4)] {
+            let boot = booted.shards[at].recoveries[0];
+            let alone = (boot.host.get(), boot.share.bytes, boot.share.owners);
+            assert_eq!(alone, (host, BOOT_SHARE, 1), "root {root} s{at}");
             assert!(boot.saturated > 0, "root {root} s{at}: {boot:?}");
         }
+    }
+}
+
+#[test]
+fn the_limited_share_of_72_kib_passes_the_host_share_check_that_68_kib_fails_and_its_one_owner_part_refuses_none()
+ {
+    const SHARE: u64 = 73_728;
+    const SMALLER: u64 = 69_632;
+    const TAKEOVER: u64 = 65_536;
+    const BOOT: u64 = 16_384;
+    assert_eq!(2 * TAKEOVER + BOOT, 2 * SHARE);
+    let h3_use = |report: &Report| {
+        let mut used = report.evidence.host_use.iter();
+        let h3 = used.find(|used| used.host.get() == H3).expect("H3's use");
+        (h3.roles, h3.peak_bytes)
+    };
+    let h3_boot = |report: &Report| {
+        let loads = &report.shards[3].recoveries;
+        assert_eq!(loads.len(), 1, "s3 loads once, at its boot");
+        let boot = loads[0];
+        assert_eq!((boot.host.get(), boot.read_bytes), (H3, BOOT));
+        boot
+    };
+    for root in [1, 2] {
+        let limited = run_shared(&Config::limited(root)).expect("a run inside the limits");
+        let within = &limited.verdicts.within_share;
+        assert_eq!(within, &Verdict::Pass, "root {root}");
+        assert_eq!(limited.credit(), Verdict::Pass, "root {root}");
+        let loads = h3_takeovers(&limited);
+        for (at, load) in loads.iter().enumerate() {
+            let read = (load.share.bytes, load.read_bytes);
+            assert_eq!(read, (SHARE, TAKEOVER), "root {root} s{at}");
+            assert!(load.saturated > 0, "root {root} s{at}: {load:?}");
+        }
+        let met = oracles::meets_limiter(&loads);
+        assert_eq!(met, Verdict::Pass, "root {root}");
+        assert_eq!(h3_boot(&limited).share.owners, 3, "root {root}");
+        assert_eq!(h3_use(&limited), (3, 2 * SHARE), "root {root}");
+
+        let mut smaller = Config::limited(root);
+        smaller.shape.share_bytes = SMALLER;
+        let failed = run(&smaller).expect("a run inside the limits");
+        let loads = h3_takeovers(&failed);
+        for (at, load) in loads.iter().enumerate() {
+            let read = (load.share.bytes, load.read_bytes);
+            assert_eq!(read, (SMALLER, TAKEOVER), "root {root} s{at}");
+            assert!(load.saturated > 0, "root {root} s{at}: {load:?}");
+        }
+        let met = oracles::meets_limiter(&loads);
+        assert_eq!(met, Verdict::Pass, "root {root}");
+        assert_eq!(h3_boot(&failed).share.owners, 3, "root {root}");
+        assert_eq!(h3_use(&failed), (3, 2 * SHARE), "root {root}");
+        let at_h3 = format!("host {H3} read 147456 of 69632");
+        let reads = Verdict::Fail(oracles::READS, at_h3);
+        assert_eq!(failed.verdicts.within_share, reads, "root {root}");
+        assert_eq!(failed.credit(), reads, "root {root}");
+
+        let whole = hostile(Config::limited(root), Plant::WholeShare, 3);
+        assert_eq!(taken(&whole), [(1, H3), (2, H3), (3, H5)], "root {root}");
+        let alone = [0, 1].map(|at| *whole.shards[at].recoveries.last().unwrap());
+        for (at, load) in alone.iter().enumerate() {
+            let part = (load.host.get(), load.share.bytes, load.share.owners);
+            assert_eq!(part, (H3, SHARE, 1), "root {root} s{at}");
+            let used = (load.read_bytes, load.saturated);
+            assert_eq!(used, (TAKEOVER, 0), "root {root} s{at}: {load:?}");
+        }
+        let unrefused = "a recovery load met no share window whose limiter refused a charge";
+        let at_h3 = format!("host {H3} share {SHARE} over 1");
+        let met = oracles::meets_limiter(&alone);
+        assert_eq!(met, Verdict::Fail(unrefused, at_h3), "root {root}");
+        let boot = h3_boot(&whole);
+        let unrefused = (boot.share.bytes, boot.share.owners, boot.saturated);
+        assert_eq!(unrefused, (SHARE, 1, 0), "root {root}: {boot:?}");
+        let at_h3 = format!("host {H3} roles 3 owners 1");
+        let roles = Verdict::Fail(oracles::ROLES, at_h3);
+        assert_eq!(whole.verdicts.within_share, roles, "root {root}");
     }
 }
 
@@ -8037,13 +8280,13 @@ fn a_limiter_that_admits_every_charge_meets_no_refused_window_on_the_limited_sha
     assert!(report.hosts.overlapped >= 1, "{}", report.summary());
     let loads = h3_takeovers(&report);
     for (at, recovery) in loads.iter().enumerate() {
-        assert_eq!(recovery.share.bytes, 32_768, "s{at}");
+        assert_eq!(recovery.share.bytes, 73_728, "s{at}");
         assert_eq!(
             recovery.saturated, 0,
             "s{at} met a refused window under the bypass: {recovery:?}"
         );
     }
-    let at_host = format!("host {H3} share 32768 over 3");
+    let at_host = format!("host {H3} share 73728 over 3");
     assert_eq!(
         oracles::meets_limiter(&loads),
         Verdict::Fail(unrefused, at_host)
@@ -8775,18 +9018,13 @@ fn a_shard_that_returns_twice_acknowledges_an_invalidate_at_each_return() {
     assert_eq!(report.zones.acknowledged, 2, "{}", report.summary());
 }
 
-/// Under `Config::host_loss`'s 4 MiB share the limiter admits every charge of the same two takeovers, so each
-/// reports zero windows with a refused charge and fails the limiter check by its rule, on roots 1 and 2. A list
-/// that holds one of them beside a refused load of the limited shape fails by the same rule with the unrefused load
-/// first and with it last, and the failure names that load's 4 MiB share, not the refused load's 32 KiB. The check
-/// is unrun over no load.
 #[test]
 fn host_loss_under_the_4_mib_share_fails_the_limiter_check_with_no_refused_charge() {
     let unrefused = "a recovery load met no share window whose limiter refused a charge";
     for root in [1, 2] {
         let unlimited = passing(&Config::host_loss(root));
         let [refused, _] = h3_takeovers(&passing(&Config::limited(root)));
-        assert_eq!(refused.share.bytes, 32_768, "root {root}");
+        assert_eq!(refused.share.bytes, 73_728, "root {root}");
         assert!(refused.saturated > 0, "root {root}: {refused:?}");
         let rule = Verdict::Fail(unrefused, format!("host {H3} share 4194304 over 3"));
         for (at, free) in h3_takeovers(&unlimited).iter().enumerate() {
@@ -8807,16 +9045,22 @@ fn host_loss_under_the_4_mib_share_fails_the_limiter_check_with_no_refused_charg
 /// NAMED-STANDBY: a kept nomination is sent again each window until its target leaves the records.
 /// Under plant `EmitOnce` (code 57) the agents send each nomination once, at its publication: after H5's takeover of
 /// s2 times out at its compare-and-swap with a write that did not commit, H5 waits as s2's standby again and no agent
-/// addresses it a second witness. The run stops at the host loop's horizon, and the stall names s2 and the resend
-/// rule: the record still names the target of the standby's one witness, and no witness followed in the windows
-/// since its wait began. Without the plant the same script and horizon serve s2 on the second witness; the scheduled
-/// case runs that sibling (`emit_once_played(.., false)`).
+/// addresses it a second witness. With `EmitOnce`, H5's retry at the mark takes s2 after a single witness. Under
+/// `NoRetry` as well the run stops at the host loop's horizon, and the stall names s2 and the resend rule: the record
+/// still names the target of H5's sole witness, and H5's witness count stays at one throughout the wait.
 #[test]
 fn an_agent_that_sends_a_nomination_once_strands_a_retaken_shard_and_stalls_the_run() {
-    let (stalled, dropped) = emit_once_played(1, true);
+    let (retried, dropped) = emit_once_played(1, true);
+    assert!(dropped, "the mutant dropped a kept nomination");
+    let retried = retried.expect("the retry at the mark takes s2 with no second witness");
+    assert_eq!(taken(&retried), [(1, H3), (2, H3), (3, H5)]);
+    let (stalled, dropped) = {
+        let _no_retry = crate::host::recover::NoRetry::set();
+        emit_once_played(1, true)
+    };
     assert!(dropped, "the mutant dropped a kept nomination");
     let Err(Stopped::Stalled(stall)) = stalled.map(|report| report.summary()) else {
-        panic!("the run settles without a second witness");
+        panic!("the run settles without a second witness and with no retry");
     };
     let rule = "a kept nomination was not sent again while its target stayed in the records";
     assert_eq!(rule, hosts::RESEND);
@@ -8894,7 +9138,7 @@ fn an_agent_plant_reads_its_mutant_fired_only_for_its_configuration_while_a_guar
         let _inline = Inline::set();
         assert!(!read(&planted), "armed, and no agent took a turn");
         let ended = fleet.play_script(draws);
-        assert!(matches!(ended, Err(Stopped::Stalled(_))), "{ended:?}");
+        assert!(ended.is_ok(), "{ended:?}");
         assert!(read(&planted), "the mutant dropped a kept nomination");
         assert!(!read(&unplanted), "a configuration that plants no mutant");
     }
@@ -9132,6 +9376,103 @@ fn a_health_rule_that_reads_any_hold_unhealthy_moves_shards_whose_volumes_are_he
     assert_eq!(hosts::expected(&quorumless).rule(), Some(rule));
 }
 
+/// `FenceRows` summarizes the ONE-FENCE observations of s3's lone volume loss: the rounds of H3's `End` and
+/// `ReleaseAttach` steps, the rounds of H0's attempts that acquired a tenure or held at their first Report, the
+/// count of the `Replace` step's `Alarm(Fence)` rows, the record's owners in order, and the flip's rounds behind the
+/// `Replace` step's first settling wait.
+type FenceRows = (Vec<u64>, Vec<u64>, Vec<u64>, usize, Vec<u64>, u64);
+
+fn lone_loss_fence_rows(report: &Report) -> FenceRows {
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
+    use crate::failover::zone_loop::plan::Step;
+    const S3: u32 = hosts::FAULTED as u32 + 1;
+    assert_eq!(report.volumes.lost, [S3]);
+    assert_eq!(report.volumes.flipped, 1);
+    let rows = |of: &dyn Fn(&Step) -> bool| -> Vec<(u64, StepVerdict)> {
+        let stepped = (report.recon.outcomes.iter()).filter(|row| row.step.shard().get() == S3);
+        (stepped.filter(|row| of(&row.step)))
+            .map(|row| (row.round, row.verdict))
+            .collect()
+    };
+    let owned = |host: Host| host.get() == H3;
+    let ends = rows(&|step| matches!(step, Step::End { host, .. } if owned(*host)));
+    let releases = rows(&|step| matches!(step, Step::ReleaseAttach { host, .. } if owned(*host)));
+    let replace = rows(&|step| matches!(step, Step::Replace { .. }));
+    let settling = StepVerdict::Wait(Reason::Settling);
+    let detached = (replace.iter()).find(|row| row.1 == settling);
+    let detached = detached.expect("the tick of the fence's detaches").0;
+    let flipped = replace.last().expect("the flip's tick");
+    assert_eq!(flipped.1, StepVerdict::Advance, "{replace:?}");
+    let alarmed = replace
+        .iter()
+        .filter(|row| row.1 == StepVerdict::Alarm(Reason::Fence));
+    let tenured = |attempt: &&hosts::Attempt| {
+        let refused = attempt.refused.as_deref();
+        attempt.shard == S3 && attempt.host == H0 && matches!(refused, None | Some("FirstReport"))
+    };
+    let tenures = (report.hosts.takeovers.iter()).filter(tenured);
+    let mut owners: Vec<u64> = (report.evidence.histories[hosts::FAULTED].1.iter())
+        .map(|record| record.owner.get())
+        .collect();
+    owners.dedup();
+    (
+        ends.iter().map(|row| row.0).collect(),
+        releases.iter().map(|row| row.0).collect(),
+        tenures.map(|attempt| attempt.round).collect(),
+        alarmed.count(),
+        owners,
+        flipped.0 - detached,
+    )
+}
+
+fn flipped_under_the_loss_fence_alone(report: &Report) {
+    let settle = super::reconcile::SETTLE_FLOOR_US / ROUND_US + 1;
+    let tick = super::reconcile::TICK_ROUNDS;
+    let none = Vec::new();
+    let alone = (
+        none.clone(),
+        none.clone(),
+        none,
+        0,
+        vec![H3, H1],
+        2 * settle + 3 * tick,
+    );
+    assert_eq!(lone_loss_fence_rows(report), alone, "{}", report.summary());
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
+#[test]
+fn a_lone_loss_with_its_standby_s_host_up_flips_two_settle_times_behind_the_loss_fence_s_detaches()
+{
+    let report = scripted(&Config::lost_alone(1), Scenario::LostAlone.episodes(false));
+    const S3: u32 = hosts::FAULTED as u32 + 1;
+    let waits = (report.hosts.takeovers.iter()).filter(|attempt| attempt.shard == S3);
+    assert!(
+        waits.clone().any(|attempt| attempt.host == H0),
+        "H0 waits on s3 behind the loss: {:?}",
+        report.hosts.takeovers
+    );
+    flipped_under_the_loss_fence_alone(&report);
+}
+
+#[test]
+fn a_lone_loss_with_its_standby_s_host_down_flips_two_settle_times_behind_the_loss_fence_s_detaches()
+ {
+    let mut script = Scenario::LostAlone.episodes(false);
+    let loss = script[0].clone();
+    script.push(Episode {
+        scope: vec![0],
+        action: Action::Crash,
+        heal: None,
+        ..loss
+    });
+    let report = scripted(&Config::lost_alone(1), script);
+    const S3: u32 = hosts::FAULTED as u32 + 1;
+    let on_h0 = |attempt: &&hosts::Attempt| attempt.shard == S3 && attempt.host == H0;
+    assert_eq!(report.hosts.takeovers.iter().filter(on_h0).count(), 0);
+    flipped_under_the_loss_fence_alone(&report);
+}
+
 /// NoEpochReuse at the driver: a restart activates its session only from its own acknowledged bump.
 /// Under plant `RoleReadActivation` (code 59) a restart of s3 on H3 whose role read returned logs an activation at
 /// the tenure that read named, the one the record held ahead of the restart's bump and the boot activated, and the
@@ -9223,7 +9564,7 @@ fn a_role_read_that_names_no_owner_tenure_logs_no_planted_activation() {
     let outcome = Store::write(&mut fleet.store.clone(), &key, &write);
     assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
 
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -9266,7 +9607,7 @@ fn a_role_read_that_returns_the_fresh_role_logs_no_planted_activation() {
     };
     commit_shard(&fleet, &unattempted);
 
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -9301,7 +9642,7 @@ fn a_report_the_device_does_not_complete_ends_its_table_before_the_assertion_unw
     let member = fleet.cells[at].placement.owner;
     let local = fleet.cells[at].local_of(member);
     let (pair, _) = local.expect("the owner's local record");
-    let grounds = Grounds::over(storage_shared(1, fleet.share_on(member)));
+    let grounds = Grounds::shared(fleet.share_on(member));
     let reserved = || grounds.buffers.report(PoolKind::Reservation);
     let idle = reserved();
     assert_eq!(idle.free, idle.count, "{idle:?}");
@@ -9343,7 +9684,7 @@ fn a_restart_that_parks_after_a_fresh_role_read_fails_by_the_park_s_role() {
         ..read
     };
     commit_shard(&fleet, &unbumped);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -9388,7 +9729,7 @@ fn a_fresh_activation_of_a_cell_that_holds_a_park_fails_by_the_park() {
     let member = fleet.cells[3].placement.owner;
     let retire = crate::failover::retire::Target::of(&fleet.record_now(3));
     fleet.park_retired((3, member), &crate::host::Exit::Retire(retire), None);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -10030,7 +10371,7 @@ fn a_held_process_whose_rerun_finds_no_slot_keeps_its_hold_until_an_incarnation_
         .store
         .borrow_mut()
         .arm_write(member as u32, timeout);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -10091,7 +10432,7 @@ fn the_dropped_rerun_plant_marks_a_run_only_where_it_drops_a_rerun_the_fleet_wou
         let (mut fleet, draws) = hosted(&config);
         fleet.draws = Some(draws);
         let member = fleet.cells[at].placement.owner;
-        let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+        let grounds = [Grounds::shared(fleet.share_on(member))];
         let pools = [Pools::new(&grounds[0])];
         let mut slots = Slots {
             grounds: &grounds,
@@ -10476,7 +10817,7 @@ fn kept_command_holds(config: &Config) -> (bool, bool) {
     let (at, member) = (3, 3);
     fleet.hosts[member].up = hosts::Up::Running;
     fleet.cells[at].keeps.set(true);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -10594,7 +10935,7 @@ fn a_returned_host_s_held_restart_reads_as_returning_once_its_rerun_is_queued() 
         .store
         .borrow_mut()
         .arm_write(member as u32, timeout);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -11407,7 +11748,7 @@ fn a_refused_rerun_whose_role_read_fails_under_another_owners_record_runs_again_
         .store
         .borrow_mut()
         .outage(Some(member as u32), 0, 1);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -11574,7 +11915,7 @@ fn a_restart_whose_role_read_names_its_host_standby_publishes_the_standby_status
     };
     commit_shard(&fleet, &taken);
     assert_eq!(fleet.cells[at].waiting, None);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -11614,7 +11955,7 @@ fn a_stale_role_read_after_a_published_status_regresses_and_ends_the_status() {
         ..before
     };
     commit_shard(&fleet, &taken);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -11677,7 +12018,7 @@ fn a_role_read_below_the_checkpoint_its_host_adopted_reads_unread_with_the_check
     assert_eq!(seeded.owner, host);
     let adopted = seeded.checkpoint.expect("the seeded checkpoint");
     // Two slots of H3: the restart's tenure takes one and keeps it past its teardown.
-    let grounds = [0, 1].map(|_| Grounds::over(storage_shared(1, fleet.share(at))));
+    let grounds = [0, 1].map(|_| Grounds::shared(fleet.share(at)));
     let pools = [Pools::new(&grounds[0]), Pools::new(&grounds[1])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -11772,7 +12113,7 @@ fn an_incarnation_whose_role_read_names_its_host_no_standby_ends_the_standby_sta
         ..read
     };
     commit_shard(&fleet, &unnamed);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -11822,7 +12163,7 @@ fn a_returned_hosts_failed_role_read_under_another_owners_record_completes_its_r
         .store
         .borrow_mut()
         .outage(Some(member as u32), 0, 1);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -11907,7 +12248,7 @@ fn a_rerun_exit_under_another_owners_record_queues_the_next_incarnation() {
     for arm in [Arm::Pass, Arm::StaleCurrentRead, Arm::Unavailable] {
         fleet.faults.store.borrow_mut().arm(member as u32, arm);
     }
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -12239,7 +12580,7 @@ fn a_fresh_activation_refused_in_a_settled_round_runs_its_retry_once_before_the_
         let mut script = Scenario::LostAlone.episodes(false);
         script.push(Episode {
             trigger: Trigger::When(|fleet| !fleet.store.0.borrow().flips.is_empty()),
-            scope: vec![0],
+            scope: vec![1],
             action: Action::Pause,
             heal: None,
         });
@@ -12254,10 +12595,10 @@ fn a_fresh_activation_refused_in_a_settled_round_runs_its_retry_once_before_the_
         let ran = fleet.play_script_with(draws, |fleet, live, slots| {
             fleet.run_hosts(live, slots)?;
             assert!(fleet.recon.settled && fleet.faults.settled());
-            assert_eq!(fleet.fresh_due(), None, "H0 is paused");
-            fleet.hosts[0].up = hosts::Up::Running;
+            assert_eq!(fleet.fresh_due(), None, "H1 is paused");
+            fleet.hosts[1].up = hosts::Up::Running;
             for _ in 0..timeouts {
-                (fleet.faults.store.borrow_mut()).arm_write(0, Arm::Timeout { commit: false });
+                (fleet.faults.store.borrow_mut()).arm_write(1, Arm::Timeout { commit: false });
             }
             assert_eq!(fleet.fresh_due(), Some(hosts::FAULTED));
             let from = fleet.round;
@@ -12535,7 +12876,7 @@ fn on_one_slot<'c, R>(
     member: usize,
     then: impl for<'w> FnOnce(&mut Fleet<'c>, &mut Live<'w>, &mut Slots<'w>) -> R,
 ) -> R {
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -13771,7 +14112,7 @@ pub(super) fn two_held_hosts_and_a_silent_one_at_a_threshold_of_three_nominate_t
     assert!(s3.refused.is_some(), "H0's takeover holds: {s3:?}");
     let s3_last = report.evidence.histories[3].1.last().unwrap();
     assert_eq!(s3_last.owner.get(), H0, "H0's compare-and-swap committed");
-    held_once_by(report, 4, [H0, H3]);
+    held_once_by(report, 4, (H3, H0));
     let s5 = report.shards[5].recoveries.last().expect("H1's recovery");
     assert_eq!(s5.host.get(), H1);
     assert!(s5.sweep.is_some_and(|(of, served)| of > 0 && of == served));
@@ -13786,17 +14127,14 @@ fn held_starts(report: &Report, shard: u32) -> Vec<(u64, u64)> {
     held.map(|(round, host, _)| (*round, *host)).collect()
 }
 
-/// Asserts that `shard`'s entry in phase `Held` starts exactly once in the sealed reports of each host of `holders`,
-/// both in one report round. `holders` is in member order, the order in which the fleet receives a round's reports:
-/// the owner's restart and the standby's takeover both hold before the first report round after the stall, so the
-/// reports order the two starts by member alone.
-fn held_once_by(report: &Report, shard: u32, holders: [u64; 2]) {
+fn held_once_by(report: &Report, shard: u32, (owner, successor): (u64, u64)) {
     let starts = held_starts(report, shard);
-    let round = starts.first().map_or(0, |(round, _)| *round);
-    assert_eq!(
-        starts,
-        holders.map(|host| (round, host)),
-        "the starts of shard {shard}'s Held entry"
+    let ordered = matches!(starts[..], [(first, by), (then, after)]
+        if (by, after) == (owner, successor) && first < then);
+    assert!(
+        ordered,
+        "the starts of shard {shard}'s Held entry: once in the owner's reports, then once in the successor's in a \
+         later round, behind the takeover fence's End, Detach and mark of the owner: {starts:?}"
     );
 }
 
@@ -13897,7 +14235,7 @@ pub(super) fn the_three_declarations_case_fails_without_the_brake_on(
     assert!(run.nominated.is_some_and(|round| round < run.healed));
     assert_eq!(shard_owner_changes(&run.report), [0, 0, 0, 1, 1, 1]);
     assert!(taken(&run.report).is_empty(), "every takeover holds");
-    for (shard, holders) in [(4, [H0, H3]), (5, [1003, H5]), (6, [H1, 1005])] {
+    for (shard, holders) in [(4, (H3, H0)), (5, (1003, H5)), (6, (1005, H1))] {
         held_once_by(&run.report, shard, holders);
     }
 }
@@ -14519,17 +14857,131 @@ fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_
     let (ticks, released, committed, [designate, end]) = parked(false);
     let waits = (vec![(designate, StepVerdict::Wait(Reason::Unknown))], 1, 1);
     let ends = |writes: u64| (vec![(end, StepVerdict::Advance)], writes, 0);
-    assert_eq!(ticks, [waits.clone(), ends(1)]);
+    assert_eq!(ticks, [waits.clone(), ends(2)]);
     assert!(
         matches!(released[..], [Outcome::Committed(_)]),
         "{released:?}"
     );
-    assert_eq!(committed, 1);
+    assert_eq!(committed, 2, "the designation and the end's write-back");
     let (ticks, released, committed, _) = parked(true);
     let retries = (vec![(designate, StepVerdict::Advance)], 2, 1);
-    assert_eq!(ticks, [waits, retries, ends(2)]);
+    assert_eq!(ticks, [waits, retries, ends(3)]);
     assert_eq!(released, [Outcome::NotCommitted(Refusal::Condition)]);
-    assert_eq!(committed, 1);
+    assert_eq!(committed, 2, "the designation and the end's write-back");
+}
+
+#[test]
+fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_next_role_read() {
+    use crate::failover::records::{EventKind, Record};
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
+    use crate::failover::zone_loop::evidence::InstanceState;
+    use crate::failover::zone_loop::plan::Step;
+    const AT: usize = 3;
+    let config = Config::impaired_reread(1);
+    let (mut fleet, draws) = hosted_unstarted(&config);
+    let returns = Episode {
+        trigger: Trigger::When(hosts::booted),
+        scope: vec![3],
+        action: Action::Crash,
+        heal: Some(2),
+    };
+    let bump = Episode {
+        action: Action::RestartArm(Arm::Hold),
+        heal: None,
+        ..returns.clone()
+    };
+    let lost = Episode {
+        trigger: Trigger::When(|fleet| !fleet.store.0.borrow().parked().is_empty()),
+        heal: None,
+        ..returns.clone()
+    };
+    fleet.faults = Faults::new(vec![returns, bump, lost], fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _guards = super::guards(&config);
+    let mut seen = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        while fleet.store.0.borrow().parked().is_empty() {
+            fleet.episodes(live, slots)?;
+            match fleet.next_return()? {
+                Some(due) => fleet.restart_returned(live, slots, due)?,
+                None => fleet.turn(live),
+            }
+        }
+        fleet.episodes(live, slots)?;
+        let placed = fleet.cells[AT].placement;
+        let before = fleet.record_now(AT);
+        let parked = match fleet.store.0.borrow().parked().front() {
+            Some((Key::Shard(of), Write::Exact { value, .. })) if *of == placed.shard => {
+                ShardRecord::decode(value).expect("a shard record")
+            }
+            parked => panic!("the parked bump: {parked:?}"),
+        };
+        assert_eq!(parked.attempts, before.attempts + 1);
+        let instance = fleet.topology.members[3].instance;
+        fleet.list_instance(3, InstanceState::Terminated);
+        let zone = fleet.zone_of(AT);
+        for row in &mut fleet.double(zone).expect("the zone double").volumes {
+            row.attachments.retain(|id| id != instance.as_str());
+        }
+        let (store, effects) = (fleet.store.clone(), fleet.reconcilers[0].effects.clone());
+        let volume = Key::Volume(placed.volume);
+        let marks: Box<dyn FnOnce()> = Box::new({
+            let store = store.clone();
+            move || {
+                store.0.borrow_mut().delay_parked();
+                store.schedule(Arm::Reorder);
+            }
+        });
+        let ends: Box<dyn FnOnce()> = Box::new({
+            let effects = effects.clone();
+            move || {
+                store.schedule(Arm::Pass);
+                store.schedule(Arm::Timeout { commit: false });
+                effects.borrow_mut().before = Some((volume, marks));
+            }
+        });
+        effects.borrow_mut().before = Some((volume, ends));
+        let ended = fleet.run_hosts(live, slots);
+        let own = |step: &Step| match *step {
+            Step::End { shard, host }
+            | Step::Detach { shard, host }
+            | Step::ReleaseAttach { shard, host } => (shard, host) == (placed.shard, before.owner),
+            _ => false,
+        };
+        let steps = fleet.recon.outcomes.iter().filter(|row| own(&row.step));
+        let steps: Vec<(Step, StepVerdict)> = steps.map(|row| (row.step, row.verdict)).collect();
+        let held = fleet.volume_now(AT);
+        let marks = held.events.iter().filter(|event| {
+            (event.host, event.kind, event.instance) == (before.owner, EventKind::Detach, None)
+        });
+        seen = Some((before, steps, marks.count()));
+        ended
+    });
+    let report = ran.expect("a run inside the limits");
+    let (before, steps, marks) = seen.expect("the run's steps");
+    let (shard, host) = (before.shard, before.owner);
+    let unknown = StepVerdict::Wait(Reason::Unknown);
+    let release = Step::ReleaseAttach { shard, host };
+    assert_eq!(steps[0], (Step::End { shard, host }, unknown));
+    assert!(
+        steps[1..].iter().all(|(step, _)| *step == release),
+        "{steps:?}"
+    );
+    assert!(steps.contains(&(release, unknown)), "{steps:?}");
+    assert_eq!(marks, 1);
+    let (_, versions) = &report.evidence.histories[AT];
+    let mut tenures: Vec<(u64, u32)> = (versions.iter())
+        .map(|version| (version.owner.get(), version.attempts))
+        .filter(|&(_, attempts)| attempts >= before.attempts)
+        .collect();
+    tenures.dedup();
+    let next = |more: u32| before.attempts + more;
+    assert_eq!(tenures, [(H3, next(0)), (H3, next(1)), (H0, next(2))]);
+    assert_eq!(report.hosts.stale_refusals, []);
+    assert_eq!(taken(&report), [(shard.get(), H0)]);
+    for (name, verdict) in report.verdicts.named() {
+        assert_eq!(*verdict, Verdict::Pass, "{name}: {}", report.summary());
+    }
 }
 
 /// An unnamed host's period that ends its process ends the wait the process published, so the agent's turn
@@ -15143,14 +15595,9 @@ fn a_workload_whose_spans_did_no_work_fails_the_background_witness() {
     assert!(!worked(&work), "{work:?}");
 }
 
-/// A background GET whose tenure dropped before its outcome counts interrupted. Bytes its client surfaced join the
-/// shard's history as one read cut short, under the GET's tenure and object and with the route's high-water and the
-/// client's admission of the turn they first surfaced; a later turn's reading leaves them as they were, and bytes a
-/// route surfaced while refusing a frame join as a read the client did not accept. A GET that surfaced no byte adds no
-/// read. None earns a hit.
 #[test]
 fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read() {
-    use super::super::{Answer, Event};
+    use super::super::{Answer, Event, Surfaced};
     let config = Config::host_loss(1);
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
@@ -15159,19 +15606,12 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
     let tenure = Tenure { g: 3, a: 10 };
     let flight = |bytes: Vec<u8>| Flight {
         at,
-        id: crate::net::requests::RequestId::from_wire(1),
-        n,
         purpose: Purpose::Background,
-        unrouted: 2,
-        bytes,
-        tenure,
         pages: Vec::new(),
-        surfaced: None,
         loss: None,
+        get: super::super::record_of(n, tenure, bytes),
     };
-    let mut quiet = flight(Vec::new());
-    quiet.surface(2, Some(tenure));
-    assert_eq!(quiet.surfaced, None, "no byte surfaced");
+    let quiet = flight(Vec::new());
     let events = fleet.cells[at].world.events.len();
     let served = fleet.cycles.work.served;
     fleet.interrupt(quiet);
@@ -15179,61 +15619,1330 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
     assert_eq!(fleet.cells[at].world.events.len(), events);
     let mut cut = flight(vec![7, 8]);
     let earlier = Tenure { g: 3, a: 8 };
-    cut.surface(2, Some(earlier));
-    assert_eq!(cut.surfaced, Some((Some(earlier), true)));
-    cut.surface(3, Some(tenure));
+    (cut.get).take(&mut fleet.cells[at].world.events, Some(earlier));
+    let kept = Surfaced {
+        high_water: Some(earlier),
+        place: events,
+    };
+    assert_eq!(cut.get.surfaced, Some(kept));
+    (cut.get).take(&mut fleet.cells[at].world.events, Some(tenure));
     assert_eq!(
-        cut.surfaced,
-        Some((Some(earlier), true)),
-        "the first surfacing turn's reading"
+        cut.get.surfaced,
+        Some(kept),
+        "the first admission's reading"
     );
+    let mut second = flight(vec![7]);
+    (second.get).take(&mut fleet.cells[at].world.events, Some(tenure));
+    let reserved = Surfaced {
+        high_water: Some(tenure),
+        place: events + 1,
+    };
+    assert_eq!(second.get.surfaced, Some(reserved));
+    let rows = &fleet.cells[at].world.events[events..];
+    assert!(
+        matches!(rows, [Event::Surfaced, Event::Surfaced]),
+        "each flight reserved one row at its first admitted frame"
+    );
+    fleet.interrupt(second);
     fleet.interrupt(cut);
-    assert_eq!(fleet.cycles.work.interrupted, 2);
+    assert_eq!(fleet.cycles.work.interrupted, 3);
     assert_eq!(
         fleet.cycles.work.served, served,
         "an interrupted GET earns no hit"
     );
-    let world = &fleet.cells[at].world;
-    assert_eq!(world.events.len(), events + 1);
-    let Some(Event::Read {
-        n: read,
-        tenure: of,
-        high_water,
-        accepted,
-        answer: Answer::Cut(label, bytes),
-    }) = world.events.last()
+    let [
+        Event::Read {
+            n: read,
+            tenure: of,
+            high_water,
+            answer: Answer::Cut(label, bytes),
+        },
+        Event::Read {
+            high_water: later,
+            answer: Answer::Cut(_, rest),
+            ..
+        },
+    ] = &fleet.cells[at].world.events[events..]
     else {
-        panic!("the last event is no read cut short");
+        panic!("each interrupted GET's read cut short stands in the row its flight reserved");
     };
-    assert_eq!(
-        (*read, *of, *high_water, *accepted),
-        (n, tenure, Some(earlier), true)
-    );
+    assert_eq!((*read, *of, *high_water), (n, tenure, Some(earlier)));
     assert!(*label == super::super::first(n), "the object's first label");
     assert_eq!(bytes, &[7, 8]);
-    let mut refused = flight(vec![7]);
-    refused.surface(3, Some(tenure));
-    assert_eq!(
-        refused.surfaced,
-        Some((Some(tenure), false)),
-        "a route that refused a frame"
-    );
-    fleet.interrupt(refused);
-    assert_eq!(fleet.cycles.work.interrupted, 3);
-    assert_eq!(fleet.cycles.work.served, served);
-    let world = &fleet.cells[at].world;
-    assert_eq!(world.events.len(), events + 2, "a second cut read");
-    let Some(Event::Read {
-        high_water,
-        accepted,
-        answer: Answer::Cut(_, bytes),
-        ..
-    }) = world.events.last()
-    else {
-        panic!("the last event is no read cut short");
+    assert_eq!(*later, Some(tenure));
+    assert_eq!(rest, &[7]);
+}
+
+#[test]
+fn an_interrupted_get_behind_its_whole_object_stamps_its_tenure_s_admission() {
+    use super::super::{content, first};
+    use super::oracles::{Admission, Admitted};
+    let config = Config::zone_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    let (at, n) = (0, 1);
+    let tenure = Tenure { g: 3, a: 10 };
+    let shard = fleet.cells[at].placement.shard;
+    let whole = content(n, first(n));
+    let flight = |bytes: Vec<u8>| Flight {
+        at,
+        purpose: Purpose::Background,
+        pages: vec![1],
+        loss: None,
+        get: super::super::record_of(n, tenure, bytes),
     };
-    assert_eq!((*high_water, *accepted), (Some(tenure), false));
-    assert_eq!(bytes, &[7]);
+    let other = content(n, crate::oracle::Label(101));
+    assert!(other.len() == whole.len() && other != whole);
+    let arms = [
+        (whole[..whole.len() - 1].to_vec(), 0),
+        (other, 0),
+        (whole.clone(), 1),
+    ];
+    for (bytes, stamps) in arms {
+        let mut cut = flight(bytes);
+        (cut.get).take(&mut fleet.cells[at].world.events, Some(tenure));
+        fleet.interrupt(cut);
+        assert_eq!(fleet.admissions.len(), stamps);
+    }
+    let hit = Admission {
+        shard,
+        tenure,
+        admitted: Admitted::Hit,
+        pages: vec![1],
+    };
+    assert_eq!(fleet.admissions, [hit]);
+    let fence = degraded::fence_of(tenure);
+    let judged = |versions: Vec<u64>| {
+        oracles::fenced_before_admission(&[(shard, vec![versions])], &fleet.admissions)
+    };
+    assert_eq!(judged(vec![fence]), Verdict::Pass);
+    let named = format!("shard {} tenure {tenure:?} Hit", shard.get());
+    let late = Verdict::Fail(oracles::FENCE_ORDER, named);
+    assert_eq!(judged(vec![0, fence]), late);
+}
+
+fn settled_fleet(
+    config: &Config,
+    case: impl for<'w> FnOnce(&mut Fleet<'_>, &mut Live<'w>, &mut Slots<'w>) -> Result<(), Stopped>,
+) -> Result<Report, Stopped> {
+    let (mut fleet, draws) = hosted_unstarted(config);
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        fleet.drain(live)?;
+        case(fleet, live, slots)
+    })
+}
+
+fn cut_behind_its_data(
+    fleet: &mut Fleet<'_>,
+    live: &mut Live<'_>,
+    (at, n): (usize, u8),
+) -> Result<(Tenure, Vec<usize>), Stopped> {
+    use super::super::{content, first};
+    use crate::failover::serving::{Cause, Event as Authority};
+    let whole = content(n, first(n));
+    let pages = fleet.page_counts(at);
+    fleet.send(live, at, n, Purpose::Neighbour);
+    let surfaced = |fleet: &Fleet<'_>| -> Vec<Vec<u8>> {
+        let gets = fleet.flights.iter().filter(|flight| flight.at == at);
+        gets.map(|flight| flight.get.bytes.clone()).collect()
+    };
+    fleet.turn(live);
+    fleet.turn(live);
+    let sent = "premise: two turns behind the send the GET is in flight with no byte";
+    assert_eq!(surfaced(fleet), [Vec::<u8>::new()], "{sent}");
+    let serving = live[at].as_mut().expect("the boot tenure");
+    let (tenure, now) = (serving.tenure, serving.turn * ROUND_US);
+    (serving.owner).authority_event(Authority::Withdraw(Cause::RecordedHolder), now);
+    fleet.turn(live);
+    let cut = "premise: the client surfaced the DATA of the withdrawn owner, with no outcome";
+    assert_eq!(surfaced(fleet), std::slice::from_ref(&whole), "{cut}");
+    live[at].as_mut().expect("the boot tenure").unrouted += 1;
+    fleet.drain(live)?;
+    Ok((tenure, pages))
+}
+
+fn flight_to(
+    fleet: &Fleet<'_>,
+    serving: &Serving<'_>,
+    (at, n): (usize, u8),
+    purpose: Purpose,
+) -> Flight {
+    let id = crate::net::requests::RequestId::from_wire(1);
+    Flight {
+        at,
+        purpose,
+        pages: fleet.page_counts(at),
+        loss: None,
+        get: GetRecord::new(id, (n, &[super::super::first(n)]), serving),
+    }
+}
+
+fn land_by_hand(
+    fleet: &mut Fleet<'_>,
+    mut flight: Flight,
+    (outcome, decided_by): (Fetched, crate::net::fetch::Decider),
+) {
+    let world = &mut fleet.cells[flight.at].world;
+    let high_water = world.high_water();
+    let ended = GetEnd {
+        outcome,
+        decided_by,
+        sent: true,
+    };
+    flight.get.end(&mut world.events, high_water, ended);
+    fleet.land(flight, ended);
+}
+
+/// A GET whose owner withdraws between its DATA and its COMPLETE ends `Incomplete(OwnerUnavailable)`, and the bytes
+/// its client surfaced join the shard's history as one read cut short. s1's owner takes a neighbour GET of object 6
+/// and, two turns behind the send, has its one DATA fragment on the link. It then withdraws under a recorded
+/// holder, as its duties withdraw it once the volume record ends its attach, and sends no COMPLETE. The client
+/// hands the fragment to the application in the next turn, and its retries run out against the withdrawn owner.
+/// The read is judged against the object's content under the GET's tenure, with the route's high-water and the
+/// client's admission of the turn the bytes surfaced: the shard's history passes with it, and the GET settles
+/// unserved.
+#[test]
+fn a_get_whose_owner_withdraws_behind_its_data_joins_the_history_as_a_read_cut_short() {
+    use super::super::{Answer, Event, content, first};
+    let (at, n) = (1, 6);
+    let config = Config::lost_alone(10);
+    let whole = content(n, first(n));
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        let events = fleet.cells[at].world.events.len();
+        let settled = fleet.neighbours.len();
+        let (tenure, _) = cut_behind_its_data(fleet, live, (at, n))?;
+        let [
+            Event::Read {
+                n: read,
+                tenure: of,
+                high_water,
+                answer: Answer::Cut(label, bytes),
+            },
+        ] = &fleet.cells[at].world.events[events..]
+        else {
+            panic!("the GET added no single read cut short in the row of its first admitted frame");
+        };
+        assert_eq!((*read, *of, *high_water), (n, tenure, Some(tenure)));
+        assert!(*label == first(n), "the object's first label");
+        assert_eq!(bytes, &whole, "the one fragment the client surfaced");
+        let gets = fleet.neighbours[settled..].iter();
+        let gets: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+        assert_eq!(gets, [(at, false)], "the GET settles unserved");
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    let retained = &report.evidence.retention[at];
+    assert_eq!(
+        retained.judged,
+        Judged::Passed,
+        "the shard's history with the cut"
+    );
+}
+
+#[test]
+fn a_cut_get_the_loop_settles_stamps_its_tenure_s_hit_with_the_page_counts_of_its_send() {
+    use super::oracles::{Admission, Admitted};
+    let (at, n) = (1, 6);
+    let config = Config::zone_loss(1);
+    assert!(config.zoned(), "premise: a zoned fleet stamps admissions");
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        fleet.admissions.clear();
+        let settled = fleet.neighbours.len();
+        let (tenure, pages) = cut_behind_its_data(fleet, live, (at, n))?;
+        let gets = fleet.neighbours[settled..].iter();
+        let gets: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+        assert_eq!(gets, [(at, false)], "the GET settles unserved");
+        let hit = Admission {
+            shard: fleet.cells[at].placement.shard,
+            tenure,
+            admitted: Admitted::Hit,
+            pages,
+        };
+        assert!(!hit.pages.is_empty(), "premise: the send read its pages");
+        assert_eq!(fleet.admissions, [hit]);
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
+#[test]
+fn a_whole_read_that_ends_failed_stamps_its_tenure_s_admission_and_settles_unserved() {
+    use super::super::{Answer, Event, content, first};
+    use super::oracles::{Admission, Admitted};
+    use crate::net::fetch::Decider;
+    use crate::net::frame::Status;
+    let (at, n) = (1, 6);
+    let config = Config::zone_loss(1);
+    let whole = content(n, first(n));
+    let boundary = "a failed read exposed bytes past a verified chunk boundary";
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        fleet.admissions.clear();
+        let serving = live[at].as_ref().expect("the boot tenure");
+        let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
+        let (tenure, pages) = (flight.get.tenure, flight.pages.clone());
+        flight.get.bytes = whole.clone();
+        let world = &mut fleet.cells[at].world;
+        let events = world.events.len();
+        let high_water = world.high_water();
+        flight.get.take(&mut world.events, high_water);
+        let settled = fleet.neighbours.len();
+        let failed = Fetched::Incomplete(Status::IntegrityError);
+        land_by_hand(fleet, flight, (failed, Decider::Owner));
+        let [
+            Event::Read {
+                answer: Answer::Failed(label, bytes),
+                ..
+            },
+            Event::Read {
+                answer: Answer::Receipt,
+                ..
+            },
+        ] = &fleet.cells[at].world.events[events..]
+        else {
+            panic!("the GET added no failed read in its reserved row with the owner's ERROR");
+        };
+        assert!(*label == first(n), "the object's first label");
+        assert_eq!(bytes, &whole);
+        let gets = fleet.neighbours[settled..].iter();
+        let gets: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+        assert_eq!(gets, [(at, false)], "the GET settles unserved");
+        let hit = Admission {
+            shard: fleet.cells[at].placement.shard,
+            tenure,
+            admitted: Admitted::Hit,
+            pages,
+        };
+        assert_eq!(fleet.admissions, [hit]);
+        let fenced = oracles::fenced_before_admission(&fleet.page_fences(), &fleet.admissions);
+        assert_eq!(fenced, Verdict::Pass, "the stamp stands behind the fence");
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    assert_eq!(
+        report.evidence.retention[at].judged,
+        Judged::Violated(boundary),
+        "the shard's history with the failed read"
+    );
+}
+
+#[test]
+fn a_sweep_get_that_surfaced_an_invalidated_object_s_whole_bytes_counts_a_stale_hit() {
+    use super::super::{content, first};
+    use crate::net::fetch::Decider;
+    use crate::net::frame::Status;
+    let at = 1;
+    let config = Config::lost_alone(10);
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        let invalidated = |fleet: &Fleet<'_>, n: u8| fleet.cells[at].invalidated.contains(&n);
+        assert!(
+            invalidated(fleet, 1) && !invalidated(fleet, 6),
+            "premise: an acknowledged INVALIDATE covers object 1 alone"
+        );
+        let cut_short = (Fetched::Incomplete(Status::OwnerUnavailable), Decider::Wait);
+        let complete = (Fetched::Complete, Decider::Owner);
+        let missed = fleet.swept_missing;
+        let arms = [
+            (1, 0, 0, cut_short, 1),
+            (1, 0, 1, cut_short, 1),
+            (1, 4, 0, cut_short, 0),
+            (6, 0, 0, cut_short, 0),
+            (1, 0, 0, complete, 1),
+            (1, 0, 1, complete, 1),
+        ];
+        for (n, short, refused, ended, stale) in arms {
+            let whole = content(n, first(n));
+            let serving = live[at].as_mut().expect("the boot tenure");
+            let mut flight = flight_to(fleet, serving, (at, n), Purpose::Sweep);
+            flight.get.bytes = whole[..whole.len() - short].to_vec();
+            let world = &mut fleet.cells[at].world;
+            let high_water = world.high_water();
+            flight.get.take(&mut world.events, high_water);
+            let row = flight.get.surfaced.expect("the row of the admitted frames");
+            serving.unrouted += refused;
+            assert_eq!(
+                (flight.whole(), row.high_water),
+                (short == 0, Some(serving.tenure)),
+                "object {n}: the record holds the bytes the client surfaced under its tenure's route"
+            );
+            let (swept, exposed, hits) = (fleet.swept, fleet.swept_whole, fleet.log.stale_hits);
+            land_by_hand(fleet, flight, ended);
+            let served = u32::from(ended == complete);
+            assert_eq!(fleet.swept, swept + served, "object {n}: {ended:?}");
+            let whole_bytes = u32::from(short == 0);
+            assert_eq!(fleet.swept_whole, exposed + whole_bytes, "object {n}");
+            fleet.stale_hit(at, n, exposed);
+            let arm = format!("object {n} short {short} refused {refused} {ended:?}");
+            assert_eq!(fleet.log.stale_hits, hits + stale, "{arm}");
+            assert_eq!(fleet.swept_missing, missed, "{arm}: no miss");
+        }
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
+#[test]
+fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_surfaced() {
+    use super::super::{Answer, Event, content, first};
+    use crate::net::fetch::Decider;
+    use crate::net::frame::Status;
+    use crate::oracle::{Obligation, check_clients};
+    let (at, n) = (1, 6);
+    let config = Config::lost_alone(10);
+    let whole = content(n, first(n));
+    let below = "a client accepted a response tagged below its high-water";
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        let serving = live[at].as_ref().expect("the boot tenure");
+        let tenure = serving.tenure;
+        let later = Tenure {
+            g: tenure.g,
+            a: tenure.a + 2,
+        };
+        let cut_short = (Fetched::Incomplete(Status::OwnerUnavailable), Decider::Wait);
+        for deposed in [false, true] {
+            let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
+            let world = &mut fleet.cells[at].world;
+            let place = world.events.len();
+            flight.get.bytes = whole[..whole.len() / 2].to_vec();
+            flight.get.take(&mut world.events, Some(tenure));
+            let reserved = flight.get.surfaced.expect("the first fragment's reading");
+            assert_eq!((reserved.high_water, reserved.place), (Some(tenure), place));
+            let route = match deposed {
+                true => {
+                    world.events.push(Event::Activate {
+                        tenure: later,
+                        cut: None,
+                    });
+                    Some(later)
+                }
+                false => Some(tenure),
+            };
+            flight.get.bytes = whole.clone();
+            flight.get.take(&mut world.events, route);
+            let row = match deposed {
+                true => place + 2,
+                false => place,
+            };
+            let kept = flight.get.surfaced.expect("the flight's reading");
+            assert_eq!(
+                (kept.high_water, kept.place),
+                (route, row),
+                "deposed {deposed}"
+            );
+            land_by_hand(fleet, flight, cut_short);
+            let world = &fleet.cells[at].world;
+            let cut = matches!(
+                &world.events[row],
+                Event::Read {
+                    high_water,
+                    answer: Answer::Cut(..),
+                    ..
+                } if *high_water == route
+            );
+            assert!(cut, "deposed {deposed}: the read stands in row {row}");
+            let placeholder = matches!(world.events[place], Event::Surfaced);
+            assert_eq!(placeholder, deposed, "the first fragment's row");
+            let judged = check_clients(&world.history(None));
+            match deposed {
+                false => judged.unwrap_or_else(|verdict| panic!("{verdict:?}")),
+                true => assert_eq!(
+                    judged.unwrap_err().violated(),
+                    Some((Obligation::History, below))
+                ),
+            }
+        }
+        let at = 2;
+        let serving = live[at].as_ref().expect("the boot tenure");
+        let tenure = serving.tenure;
+        let later = Tenure {
+            g: tenure.g,
+            a: tenure.a + 2,
+        };
+        let activation = Event::Activate {
+            tenure: later,
+            cut: None,
+        };
+        fleet.cells[at].world.events.push(activation);
+        for route in [tenure, later] {
+            let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
+            let world = &mut fleet.cells[at].world;
+            let place = world.events.len();
+            let row = place + usize::from(route == tenure);
+            let steps = [
+                (whole.len() / 2, route, place),
+                (whole.len() - 4, later, row),
+                (whole.len(), later, row),
+            ];
+            for (len, route, row) in steps {
+                flight.get.bytes = whole[..len].to_vec();
+                flight.get.take(&mut world.events, Some(route));
+                let kept = flight.get.surfaced.expect("the flight's reading");
+                assert_eq!(
+                    (kept.high_water, kept.place),
+                    (Some(route), row),
+                    "{len} bytes under {route:?}"
+                );
+                assert_eq!(world.events.len(), row + 1, "{len} bytes under {route:?}");
+            }
+            land_by_hand(fleet, flight, cut_short);
+        }
+        let judged = check_clients(&fleet.cells[at].world.history(None));
+        assert_eq!(
+            judged.unwrap_err().violated(),
+            Some((Obligation::History, below)),
+            "bytes that surfaced under the later route"
+        );
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Reply {
+    Started,
+    Cut,
+    Complete,
+}
+
+/// One client sends two GETs to a tenure below the shard's route. The route check refuses the reply to the first.
+/// [`NO_ROUTE_CHECK`](crate::net::client::NO_ROUTE_CHECK) admits the reply to the second.
+fn deposed_reply_behind_a_refused_frame(reply: Reply) -> Judged {
+    use super::super::{Answer, Event, content, first, hold_replies};
+    use super::oracles::{Admission, Admitted};
+    use crate::failover::serving::{Cause, Event as Authority};
+    use crate::net::client::NO_ROUTE_CHECK;
+    use crate::net::frame::Kind;
+    let (at, other, n) = (1, 5, 6);
+    let config = Config::zone_loss(1);
+    let whole = content(n, first(n));
+    let check_routes = |checked: bool| NO_ROUTE_CHECK.with(|plant| plant.set(!checked));
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        fleet.admissions.clear();
+        let later = fleet.cells[at].world.outrank();
+        fleet.turn(live);
+        let serving = live[at].as_ref().expect("the boot tenure");
+        let (tenure, refused) = (serving.tenure, serving.unrouted);
+        assert!(later > tenure, "premise: the route left the tenure");
+        let pages = fleet.page_counts(at);
+        check_routes(false);
+        for asked in [other, n] {
+            fleet.send(live, at, asked, Purpose::Neighbour);
+            fleet.turn(live);
+        }
+        let serving = live[at].as_ref().expect("the boot tenure");
+        let (queued, _) = super::super::hold_replies(serving, |_, _| false);
+        let wire_of = |get: usize| serving.client.get_wire(fleet.flights[get].get.id);
+        let first_get = wire_of(0).expect("the first GET's wire id");
+        let second_get = wire_of(1).expect("the second GET's wire id");
+        assert!(
+            !queued.is_empty() && queued.iter().all(|&(_, request)| request == first_get),
+            "premise: each reply frame the next poll receives names the first GET: {queued:?}"
+        );
+        check_routes(true);
+        fleet.turn(live);
+        check_routes(false);
+        let in_flight = |fleet: &Fleet<'_>| -> Vec<(u8, u32, usize)> {
+            let gets = fleet.flights.iter().map(|flight| &flight.get);
+            gets.map(|get| (get.n, get.admitted, get.bytes.len()))
+                .collect()
+        };
+        let serving = live[at].as_mut().expect("the boot tenure");
+        assert_eq!(
+            (serving.unrouted - refused) as usize,
+            queued.len(),
+            "premise: the route refused each frame of the first GET's reply"
+        );
+        assert_eq!(
+            in_flight(fleet),
+            [(other, 0, 0), (n, 0, 0)],
+            "premise: the client ended neither GET and admitted no frame of either reply"
+        );
+        serving.client.cancel(fleet.flights[0].get.id);
+        let second = fleet.flights[1].get.id;
+        match reply {
+            Reply::Complete => {}
+            Reply::Cut => {
+                let now = serving.turn * ROUND_US;
+                (serving.owner).authority_event(Authority::Withdraw(Cause::RecordedHolder), now);
+            }
+            Reply::Started => {
+                let start = (Kind::Start, second_get);
+                for _ in 0..8 {
+                    let serving = live[at].as_ref().expect("the boot tenure");
+                    let (queued, _) =
+                        hold_replies(serving, |kind, request| (kind, request) != start);
+                    fleet.turn(live);
+                    if queued.contains(&start) {
+                        break;
+                    }
+                }
+                assert_eq!(
+                    in_flight(fleet),
+                    [(n, 1, 0)],
+                    "premise: the client admitted the second GET's START and no byte"
+                );
+                let serving = live[at].as_mut().expect("the boot tenure");
+                serving.client.cancel(second);
+            }
+        }
+        fleet.drain(live)?;
+        check_routes(true);
+        let whole_bytes = match reply {
+            Reply::Started => Vec::new(),
+            _ => whole.clone(),
+        };
+        let Some(Event::Read {
+            n: read,
+            tenure: of,
+            high_water,
+            answer: answer @ (Answer::Cut(_, bytes) | Answer::Hit(_, bytes)),
+        }) = fleet.cells[at].world.events.last()
+        else {
+            panic!("the second GET added no read of the reply its client took");
+        };
+        let cut = reply != Reply::Complete;
+        assert_eq!(
+            (matches!(answer, Answer::Cut(..)), bytes),
+            (cut, &whole_bytes)
+        );
+        assert_eq!(
+            (*read, *of, *high_water),
+            (n, tenure, Some(later)),
+            "the client took the frames of the reply it admitted"
+        );
+        let gets = fleet.neighbours.iter().rev().take(2);
+        let served: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+        let complete = reply == Reply::Complete;
+        assert_eq!(
+            served,
+            [(at, complete), (at, false)],
+            "the last GET, then the refused one"
+        );
+        let hit = Admission {
+            shard: fleet.cells[at].placement.shard,
+            tenure,
+            admitted: Admitted::Hit,
+            pages,
+        };
+        match reply {
+            Reply::Started => assert_eq!(fleet.admissions, []),
+            _ => assert_eq!(fleet.admissions, [hit]),
+        }
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    report.evidence.retention[at].judged
+}
+
+#[test]
+fn a_cut_read_of_a_deposed_tenure_reads_accepted_behind_a_refused_frame_of_another_get() {
+    let below = "a client accepted a response tagged below its high-water";
+    let judged = deposed_reply_behind_a_refused_frame(Reply::Cut);
+    assert_eq!(judged, Judged::Violated(below));
+}
+
+#[test]
+fn a_complete_read_of_a_deposed_tenure_reads_accepted_behind_a_refused_frame_of_another_get() {
+    let below = "a client accepted a response tagged below its high-water";
+    let judged = deposed_reply_behind_a_refused_frame(Reply::Complete);
+    assert_eq!(judged, Judged::Violated(below));
+}
+
+#[test]
+fn a_get_cancelled_behind_a_deposed_tenure_s_start_reads_accepted_behind_a_refused_frame_of_another_get()
+ {
+    let below = "a client accepted a response tagged below its high-water";
+    let judged = deposed_reply_behind_a_refused_frame(Reply::Started);
+    assert_eq!(judged, Judged::Violated(below));
+}
+
+#[test]
+fn a_background_get_that_drops_behind_an_admitted_start_joins_the_history_at_its_admission() {
+    use super::super::{Answer, Event, first, hold_replies};
+    use crate::net::client::NO_ROUTE_CHECK;
+    use crate::net::frame::Kind;
+    use crate::oracle::{Obligation, check_clients};
+    let (at, n) = (1, 6);
+    let below = "a client accepted a response tagged below its high-water";
+    for deposed in [false, true] {
+        let config = Config::large(1);
+        let ran = settled_fleet(&config, |fleet, live, _| {
+            let tenure = live[at].as_ref().expect("the boot tenure").tenure;
+            let route = match deposed {
+                true => fleet.cells[at].world.outrank(),
+                false => tenure,
+            };
+            NO_ROUTE_CHECK.with(|plant| plant.set(deposed));
+            fleet.send(live, at, n, Purpose::Background);
+            let [flight] = fleet.flights.as_mut_slice() else {
+                panic!("premise: the one GET in flight");
+            };
+            let serving = live[at].as_mut().expect("the boot tenure");
+            let world = &mut fleet.cells[at].world;
+            serving.step();
+            assert_eq!(serving.observe(world, &mut flight.get), None);
+            for _ in 0..8 {
+                serving.step_without_client();
+            }
+            let (queued, held) = hold_replies(serving, |kind, _| kind == Kind::Data);
+            assert_eq!(
+                (queued.len(), held.len()),
+                (2, 1),
+                "premise: the reply's START and DATA wait on the link: {queued:?}"
+            );
+            serving.step();
+            NO_ROUTE_CHECK.with(|plant| plant.set(false));
+            assert_eq!(serving.observe(world, &mut flight.get), None);
+            let row = flight.get.surfaced.expect("the row of the admitted START");
+            assert_eq!(
+                (flight.get.admitted, flight.get.bytes.len(), row.high_water),
+                (1, 0, Some(route)),
+                "premise: the client admitted the START and no byte"
+            );
+            if !deposed {
+                let later = fleet.cells[at].world.outrank();
+                assert!(
+                    later > tenure,
+                    "premise: the route moved behind the admission"
+                );
+            }
+            let interrupted = fleet.cycles.work.interrupted;
+            let member = fleet.cells[at].holder;
+            fleet.drop_window(live, member);
+            assert!(fleet.flights.is_empty(), "the drop settled the GET");
+            assert_eq!(fleet.cycles.work.interrupted, interrupted + 1);
+            let world = &fleet.cells[at].world;
+            let Event::Read {
+                tenure: of,
+                high_water,
+                answer: Answer::Cut(label, bytes),
+                ..
+            } = &world.events[row.place]
+            else {
+                panic!("deposed {deposed}: the dropped GET left no read in the row of its START");
+            };
+            assert!(*label == first(n) && bytes.is_empty());
+            assert_eq!((*of, *high_water), (tenure, Some(route)));
+            let judged = check_clients(&world.history(None));
+            match deposed {
+                false => judged.unwrap_or_else(|verdict| panic!("{verdict:?}")),
+                true => assert_eq!(
+                    judged.unwrap_err().violated(),
+                    Some((Obligation::History, below))
+                ),
+            }
+            Ok(())
+        });
+        ran.expect("a run inside the limits");
+    }
+}
+
+#[test]
+fn a_background_get_whose_client_holds_its_outcome_at_the_drop_settles_by_that_outcome() {
+    use super::super::{Answer, Event, content, first};
+    use super::oracles::{Admission, Admitted};
+    let (at, n) = (1, 6);
+    let config = Config::large(1);
+    assert_eq!(config.scenario, Scenario::Cycles);
+    let whole = content(n, first(n));
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        for read_ahead in [false, true] {
+            fleet.admissions.clear();
+            let pages = fleet.page_counts(at);
+            fleet.send(live, at, n, Purpose::Background);
+            let [flight] = fleet.flights.as_mut_slice() else {
+                panic!("premise: the one GET in flight");
+            };
+            let serving = live[at].as_mut().expect("the boot tenure");
+            let tenure = serving.tenure;
+            let events = fleet.cells[at].world.events.len();
+            for _ in 0..64 {
+                serving.step();
+                let held = serving.client.outcome(flight.get.id).is_some();
+                if held && !read_ahead {
+                    break;
+                }
+                serving.observe(&mut fleet.cells[at].world, &mut flight.get);
+                if held {
+                    break;
+                }
+            }
+            let outcome = serving.client.outcome(flight.get.id);
+            let recorded = flight.get.ended.map(|ended| ended.outcome);
+            let complete = Some(Fetched::Complete);
+            match read_ahead {
+                true => assert_eq!((outcome, recorded), (None, complete)),
+                false => assert_eq!((outcome, recorded), (complete, None)),
+            }
+            let (served, interrupted) = (fleet.cycles.work.served, fleet.cycles.work.interrupted);
+            let member = fleet.cells[at].holder;
+            if read_ahead {
+                let later = fleet.cells[at].world.outrank();
+                assert!(
+                    later > tenure,
+                    "premise: the route moved behind the GET's end"
+                );
+            }
+            fleet.drop_window(live, member);
+            assert!(fleet.flights.is_empty(), "the drop settled the GET");
+            let [
+                Event::Surfaced,
+                Event::Read {
+                    high_water,
+                    answer: Answer::Hit(label, bytes),
+                    ..
+                },
+                rest @ ..,
+            ] = &fleet.cells[at].world.events[events..]
+            else {
+                panic!("the GET added no complete read behind the row of its first admitted frame");
+            };
+            let moved = matches!(rest, [Event::Activate { .. }]);
+            assert_eq!(moved, read_ahead, "the rows behind the read");
+            assert_eq!(
+                *high_water,
+                Some(tenure),
+                "the read holds the route of the turn its client ended the GET"
+            );
+            let judged = crate::oracle::check_clients(&fleet.cells[at].world.history(None));
+            judged.unwrap_or_else(|verdict| panic!("{verdict:?}"));
+            assert!(*label == first(n), "the object's first label");
+            assert_eq!(bytes, &whole);
+            let work = &fleet.cycles.work;
+            assert_eq!(
+                (work.served, work.interrupted),
+                (served + 1, interrupted),
+                "a settled GET counts served"
+            );
+            let hit = Admission {
+                shard: fleet.cells[at].placement.shard,
+                tenure,
+                admitted: Admitted::Hit,
+                pages,
+            };
+            assert_eq!(fleet.admissions, [hit]);
+        }
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
+#[test]
+fn a_background_get_whose_record_holds_its_end_settles_by_it_once_its_tenure_left_the_slot() {
+    use super::super::{Answer, Event, GetEnd, content, first};
+    use crate::net::fetch::Decider;
+    use crate::net::frame::Status;
+    let (at, n) = (1, 6);
+    let config = Config::large(1);
+    let whole = content(n, first(n));
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        let ends = [
+            (Fetched::Complete, Decider::Owner),
+            (Fetched::Incomplete(Status::OwnerUnavailable), Decider::Wait),
+        ];
+        let arms = ends.into_iter().flat_map(|end| [(end, false), (end, true)]);
+        for ((outcome, decided_by), by_turn) in arms {
+            let arm = format!("{outcome:?}, settled by the fleet's turn: {by_turn}");
+            let serving = live[at].as_ref().expect("the boot tenure");
+            let gone = Tenure {
+                g: serving.tenure.g,
+                a: serving.tenure.a - 2,
+            };
+            let mut flight = flight_to(fleet, serving, (at, n), Purpose::Background);
+            flight.get.tenure = gone;
+            flight.get.bytes = whole.clone();
+            let world = &mut fleet.cells[at].world;
+            let high_water = world.high_water();
+            flight.get.take(&mut world.events, high_water);
+            let ended = GetEnd {
+                outcome,
+                decided_by,
+                sent: true,
+            };
+            flight.get.end(&mut world.events, high_water, ended);
+            let row = flight.get.surfaced.expect("the row of the reply's frames");
+            let reads = |fleet: &Fleet<'_>| {
+                let own =
+                    |event: &&Event| matches!(event, Event::Read { tenure, .. } if *tenure == gone);
+                fleet.cells[at].world.events.iter().filter(own).count()
+            };
+            let recorded = reads(fleet);
+            let (served, interrupted) = (fleet.cycles.work.served, fleet.cycles.work.interrupted);
+            fleet.flights.push(flight);
+            match by_turn {
+                true => fleet.turn(live),
+                false => fleet.drop_window(live, fleet.cells[at].holder),
+            }
+            let left = fleet.flights.iter().any(|flight| flight.get.tenure == gone);
+            assert!(!left, "{arm}: the GET settled");
+            let complete = outcome == Fetched::Complete;
+            let work = &fleet.cycles.work;
+            assert_eq!(
+                (work.served, work.interrupted),
+                (served + u32::from(complete), interrupted),
+                "{arm}: the GET settles by its record and counts as no interrupted GET"
+            );
+            assert_eq!(reads(fleet), recorded, "{arm}: the settle adds no read");
+            let kept = match &fleet.cells[at].world.events[row.place] {
+                Event::Surfaced => complete,
+                Event::Read {
+                    answer: Answer::Cut(..),
+                    ..
+                } => !complete,
+                _ => false,
+            };
+            assert!(
+                kept,
+                "{arm}: the row of the reply's frames stands as the end left it"
+            );
+        }
+        let serving = live[at].as_ref().expect("the boot tenure");
+        let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
+        flight.get.bytes = whole.clone();
+        let world = &mut fleet.cells[at].world;
+        let high_water = world.high_water();
+        flight.get.take(&mut world.events, high_water);
+        let ended = GetEnd {
+            outcome: Fetched::Complete,
+            decided_by: Decider::Owner,
+            sent: true,
+        };
+        flight.get.end(&mut world.events, high_water, ended);
+        let settled = fleet.neighbours.len();
+        fleet.flights.push(flight);
+        let emptied = live[at].take();
+        fleet.turn(live);
+        live[at] = emptied;
+        let gets = fleet.neighbours[settled..].iter();
+        let served: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+        assert_eq!(
+            served,
+            [(at, true)],
+            "a foreground GET with a recorded end settles by it over an empty slot"
+        );
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
+#[test]
+fn a_get_whose_tenure_left_its_slot_is_dropped_and_read_through_no_other_client() {
+    use super::super::{Answer, Event, first};
+    let (at, asked, stray) = (1, 5, 6);
+    let config = Config::zone_loss(1);
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        fleet.send(live, at, asked, Purpose::Neighbour);
+        let serving = live[at].as_ref().expect("the boot tenure");
+        let tenure = serving.tenure;
+        let gone = Tenure {
+            g: tenure.g,
+            a: tenure.a - 2,
+        };
+        let mut left = flight_to(fleet, serving, (at, stray), Purpose::Neighbour);
+        left.get.id = fleet.flights[0].get.id;
+        left.get.tenure = gone;
+        fleet.flights.insert(0, left);
+        let (events, settled) = (fleet.cells[at].world.events.len(), fleet.neighbours.len());
+        fleet.drain(live)?;
+        let gets = fleet.neighbours[settled..].iter();
+        let served: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+        assert_eq!(
+            served,
+            [(at, false), (at, true)],
+            "the GET of the tenure that left settles unserved, and the slot's own GET is served"
+        );
+        let joined = &fleet.cells[at].world.events[events..];
+        let reads: Vec<_> = (joined.iter())
+            .filter_map(|event| match event {
+                Event::Read {
+                    n,
+                    tenure,
+                    answer: Answer::Hit(label, _),
+                    ..
+                } => Some((*n, *tenure, *label == first(asked))),
+                Event::Read { n, tenure, .. } => Some((*n, *tenure, false)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reads,
+            [(asked, tenure, true)],
+            "the slot's client answers its own GET alone"
+        );
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
+#[test]
+fn a_get_in_flight_is_read_through_each_round_of_a_driver_that_steps_its_cell() {
+    use super::super::{Answer, Event, first};
+    let (at, n) = (1, 6);
+    let config = Config::zone_loss(1);
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        let (events, settled) = (fleet.cells[at].world.events.len(), fleet.neighbours.len());
+        fleet.send(live, at, n, Purpose::Neighbour);
+        let polls = live[at].as_ref().expect("the boot tenure").polls;
+        let fill = fleet.config.shape.objects + 2;
+        let acknowledged = fleet.acknowledge(live, at, (fill, 2));
+        assert!(
+            acknowledged,
+            "premise: the driver published its FILL and acknowledged its INVALIDATE"
+        );
+        let serving = live[at].as_ref().expect("the boot tenure");
+        assert!(
+            serving.polls > polls + 1,
+            "premise: the driver stepped the cell's tenure more than one round"
+        );
+        let get = &fleet.flights[0].get;
+        assert!(
+            get.ended.is_some() || get.polls == serving.polls,
+            "the driver read the GET behind each poll of its rounds"
+        );
+        fleet.drain(live)?;
+        let gets = fleet.neighbours[settled..].iter();
+        let served: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+        assert_eq!(served, [(at, true)], "the GET settles served");
+        let hit = |event: &Event| {
+            matches!(
+                event,
+                Event::Read {
+                    n: read,
+                    answer: Answer::Hit(label, _),
+                    ..
+                } if *read == n && *label == first(n)
+            )
+        };
+        let joined = &fleet.cells[at].world.events[events..];
+        assert_eq!(joined.iter().filter(|event| hit(event)).count(), 1);
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
+#[test]
+fn a_sweep_get_its_owner_answers_missing_counts_a_miss_behind_another_gets_refused_reply() {
+    use super::super::{Answer, Event, hold_replies};
+    use crate::net::client::NO_ROUTE_CHECK;
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let (other, n) = (6, 1);
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        assert!(
+            fleet.cells[AT].invalidated.contains(&n),
+            "premise: an acknowledged INVALIDATE covers the object"
+        );
+        let tenure = live[AT].as_ref().expect("the boot tenure").tenure;
+        let later = fleet.cells[AT].world.outrank();
+        fleet.turn(live);
+        let events = fleet.cells[AT].world.events.len();
+        let check_routes = |checked: bool| NO_ROUTE_CHECK.with(|plant| plant.set(!checked));
+        check_routes(false);
+        for asked in [other, n] {
+            fleet.send(live, AT, asked, Purpose::Sweep);
+        }
+        let serving = live[AT].as_mut().expect("the boot tenure");
+        serving.step();
+        let world = &mut fleet.cells[AT].world;
+        for flight in &mut fleet.flights {
+            assert_eq!(serving.observe(world, &mut flight.get), None);
+        }
+        for _ in 0..8 {
+            serving.step_without_client();
+        }
+        let wire = |get: usize| serving.client.get_wire(fleet.flights[get].get.id);
+        let (refused_get, missed_get) = (wire(0), wire(1));
+        let (queued, miss) = hold_replies(serving, |_, request| Some(request) == missed_get);
+        let of_first = queued.iter().filter(|&&(_, of)| Some(of) == refused_get);
+        let refusable = of_first.count();
+        assert!(
+            miss.len() == 1 && refusable > 0 && queued.len() == refusable + 1,
+            "premise: each GET's reply and no other frame waits on the link: {queued:?}"
+        );
+        let refused = serving.unrouted;
+        check_routes(true);
+        serving.poll_client();
+        check_routes(false);
+        assert_eq!(
+            (serving.unrouted - refused) as usize,
+            refusable,
+            "premise: the route refused each frame of the first GET's reply"
+        );
+        for flight in &mut fleet.flights {
+            let ended = serving.observe(world, &mut flight.get);
+            assert_eq!(ended, None, "premise: the refusal ended neither GET");
+        }
+        serving.client.cancel(fleet.flights[0].get.id);
+        serving.net.borrow_mut().inject(0, &miss[0]);
+        let (missed, swept) = (fleet.swept_missing, fleet.swept);
+        fleet.turn(live);
+        check_routes(true);
+        assert!(fleet.flights.is_empty(), "the turn settled both GETs");
+        assert_eq!((fleet.swept_missing, fleet.swept), (missed + 1, swept));
+        let joined = fleet.cells[AT].world.events[events..].iter();
+        let reads: Vec<_> = joined
+            .filter_map(|event| match event {
+                Event::Read {
+                    n: of,
+                    tenure,
+                    high_water,
+                    answer,
+                } if *of == n => Some((*tenure, *high_water, matches!(answer, Answer::Missing))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reads,
+            [(tenure, Some(later), true)],
+            "the owner's miss is the GET's one read, under the route its client took it"
+        );
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    let below = "a client accepted a response tagged below its high-water";
+    assert_eq!(
+        report.evidence.retention[AT].judged,
+        Judged::Violated(below)
+    );
+}
+
+#[test]
+fn a_get_whose_client_holds_a_cut_at_the_drop_settles_by_it_with_the_page_counts_of_its_send() {
+    use super::super::{Answer, Event, content, first};
+    use super::oracles::{Admission, Admitted};
+    use crate::failover::serving::{Cause, Event as Authority};
+    use crate::net::frame::Status;
+    const AT: usize = 1;
+    let config = Config::large(1);
+    let n = 6;
+    let whole = content(n, first(n));
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        fleet.admissions.clear();
+        let pages = fleet.page_counts(AT);
+        fleet.send(live, AT, n, Purpose::Background);
+        let page = fleet.cells[AT].page_key(n);
+        let stored = fleet.store.0.borrow().current(&page).cloned();
+        commit(fleet, page, stored.expect("a stored coverage page").value);
+        assert_ne!(
+            fleet.page_counts(AT),
+            pages,
+            "premise: a page commit lies between the send and the first admitted frame"
+        );
+        let [flight] = fleet.flights.as_mut_slice() else {
+            panic!("premise: the one GET in flight");
+        };
+        let world = &mut fleet.cells[AT].world;
+        let serving = live[AT].as_mut().expect("the boot tenure");
+        let tenure = serving.tenure;
+        for _ in 0..2 {
+            serving.step();
+            assert_eq!(serving.observe(world, &mut flight.get), None);
+        }
+        let now = serving.turn * ROUND_US;
+        (serving.owner).authority_event(Authority::Withdraw(Cause::RecordedHolder), now);
+        let mut outcome = None;
+        for _ in 0..WAIT_ROUNDS {
+            serving.step();
+            outcome = serving.client.outcome(flight.get.id);
+            if outcome.is_some() {
+                break;
+            }
+            assert_eq!(serving.observe(world, &mut flight.get), None);
+        }
+        assert_eq!(
+            (outcome, &flight.get.bytes, flight.get.ended),
+            (
+                Some(Fetched::Incomplete(Status::OwnerUnavailable)),
+                &whole,
+                None
+            ),
+            "premise: the client holds the cut of the object's whole bytes, which no turn read"
+        );
+        let row = flight.get.surfaced.expect("the row of the admitted frames");
+        let work = &fleet.cycles.work;
+        let counted = (work.served, work.interrupted);
+        let member = fleet.cells[AT].holder;
+        fleet.drop_window(live, member);
+        assert!(fleet.flights.is_empty(), "the drop settled the GET");
+        let work = &fleet.cycles.work;
+        assert_eq!(
+            (work.served, work.interrupted),
+            counted,
+            "a GET its client ended counts neither served nor interrupted"
+        );
+        let cut = matches!(
+            &fleet.cells[AT].world.events[row.place],
+            Event::Read { tenure: of, high_water, answer: Answer::Cut(label, bytes), .. }
+                if *of == tenure
+                    && *high_water == Some(tenure)
+                    && *label == first(n)
+                    && *bytes == whole
+        );
+        assert!(cut, "the cut read stands in the row of its admission");
+        let hit = Admission {
+            shard: fleet.cells[AT].placement.shard,
+            tenure,
+            admitted: Admitted::Hit,
+            pages,
+        };
+        assert_eq!(fleet.admissions, [hit]);
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
+#[test]
+fn a_sweep_get_cut_behind_its_whole_bytes_is_unserved_and_a_stale_hit_of_a_covered_object() {
+    use super::super::{Answer, Event, content, first};
+    const CUT_WAIT_US: u64 = 3 * ROUND_US;
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let n = 6;
+    for covered in [false, true] {
+        let ran = settled_fleet(&config, |fleet, live, _| {
+            let tenure = live[AT].as_ref().expect("the boot tenure").tenure;
+            if covered {
+                fleet.cells[AT].invalidated.insert(n);
+            }
+            let events = fleet.cells[AT].world.events.len();
+            let (hits, unserved) = (fleet.log.stale_hits, fleet.cells[AT].unserved.len());
+            fleet.sweep_waits = vec![(n, CUT_WAIT_US)];
+            fleet.recovered(live, AT, tenure, 0, (false, false))?;
+            let whole = content(n, first(n));
+            let cuts = fleet.cells[AT].world.events[events..].iter();
+            let cuts = cuts.filter(|event| {
+                matches!(event, Event::Read { n: of, answer: Answer::Cut(_, bytes), .. }
+                    if *of == n && *bytes == whole)
+            });
+            assert_eq!(cuts.count(), 1, "premise: the sweep's GET was cut whole");
+            assert_eq!(fleet.log.stale_hits, hits + u32::from(covered));
+            let left: &[(Tenure, u8)] = if covered { &[] } else { &[(tenure, n)] };
+            assert_eq!(&fleet.cells[AT].unserved[unserved..], left);
+            let swept = fleet.cells[AT].recoveries.last().and_then(|of| of.sweep);
+            let (eligible, served) = swept.expect("the sweep's account");
+            assert_eq!(eligible - served, u32::from(!covered));
+            Ok(())
+        });
+        ran.expect("a run inside the limits");
+    }
+}
+
+#[test]
+fn a_sweep_before_a_volume_loss_sends_a_get_of_an_unread_object_again_and_stalls_past_its_bound() {
+    use super::super::{Answer, Event};
+    use super::volumes::Device;
+    use crate::net::fetch::Decider;
+    const AT: usize = 1;
+    const LOST: &str = "unanswered";
+    const HIT: &str = "hit";
+    const CUT: &str = "cut";
+    const SENT_US: u64 = ROUND_US;
+    const CUT_US: u64 = 3 * ROUND_US;
+    let config = Config::lost_alone(10);
+    let (filled_at_boot, beside) = (9, 10);
+    type Arm = (
+        &'static [(u8, u64)],
+        Option<u8>,
+        [&'static [&'static str]; 2],
+        bool,
+    );
+    let arms: [Arm; 7] = [
+        (&[], None, [&[HIT], &[HIT]], false),
+        (&[], Some(9), [&[], &[HIT]], true),
+        (&[(9, SENT_US)], None, [&[LOST, HIT], &[HIT]], false),
+        (&[(9, CUT_US)], None, [&[CUT], &[HIT]], false),
+        (
+            &[(9, 0); 3],
+            None,
+            [&[LOST, LOST, LOST, HIT], &[HIT]],
+            false,
+        ),
+        (&[(9, 0); 4], None, [&[LOST; 4], &[HIT]], true),
+        (
+            &[(9, 0), (10, 0), (9, 0), (10, 0)],
+            None,
+            [&[LOST, LOST, HIT], &[LOST, LOST]],
+            true,
+        ),
+    ];
+    for (waits, refused, rows, stalls) in arms {
+        let arm = format!("{waits:?}, refused {refused:?}");
+        let ran = settled_fleet(&config, |fleet, live, slots| {
+            let serving = live[AT].as_mut().expect("the boot tenure");
+            let tenure = serving.tenure;
+            let world = &mut fleet.cells[AT].world;
+            let published = filled(world, serving, beside, &mut actors::duties_alone);
+            let listed = |n: u8| world.objects.iter().any(|of| of.n == n);
+            assert!(published && listed(filled_at_boot) && listed(beside));
+            let read = |n: u8| {
+                world
+                    .events
+                    .iter()
+                    .any(|of| of.answered() == Some((tenure, n)))
+            };
+            assert!(
+                read(6) && !read(filled_at_boot) && !read(beside),
+                "premise: the tenure read a seeded object and neither published one"
+            );
+            let frames = serving.owner.report().get_frames;
+            fleet.sweep_waits = vec![(filled_at_boot, SENT_US)];
+            fleet.send(live, AT, filled_at_boot, Purpose::Sweep);
+            fleet.drain(live)?;
+            let serving = live[AT].as_ref().expect("the boot tenure");
+            let ended = matches!(
+                fleet.cells[AT].world.events.last(),
+                Some(Event::Read {
+                    answer: Answer::Unanswered(Decider::Wait),
+                    ..
+                })
+            );
+            assert_eq!(
+                (serving.owner.report().get_frames, ended),
+                (frames + 1, true),
+                "premise: the owner took a GET of that wait, whose client admitted no reply"
+            );
+            let events = fleet.cells[AT].world.events.len();
+            fleet.sweep_waits = waits.to_vec();
+            fleet.refuse_sweep = refused;
+            let failed = fleet.fail_volume(live, slots, AT, Device::Lost);
+            fleet.refuse_sweep = None;
+            let world = &fleet.cells[AT].world;
+            let joined = &world.events[events..];
+            let of = |n: u8| -> Vec<&str> {
+                let answers = joined.iter().filter_map(|event| match event {
+                    Event::Read { n: of, answer, .. } if *of == n => Some(answer),
+                    _ => None,
+                });
+                let kinds = answers.map(|answer| match answer {
+                    Answer::Hit(..) => HIT,
+                    Answer::Cut(..) => CUT,
+                    Answer::Unanswered(Decider::Wait) => LOST,
+                    _ => "another answer",
+                });
+                kinds.collect()
+            };
+            assert_eq!([of(filled_at_boot), of(beside)], rows, "{arm}");
+            let dropped = joined
+                .iter()
+                .any(|event| matches!(event, Event::VolumeLost));
+            assert_eq!(dropped, !stalls, "{arm}");
+            match (stalls, failed) {
+                (false, Ok(())) => world.damage_outside_reads(),
+                (true, Err(Stopped::Stalled(stall))) => {
+                    assert_eq!(stall.waited, "an answered GET ahead of the volume's loss");
+                }
+                (_, failed) => panic!("{arm}: {failed:?}"),
+            }
+            Ok(())
+        });
+        ran.unwrap_or_else(|stopped| panic!("{arm}: {stopped:?}"));
+    }
 }
 
 /// A drawn link delay counts only when it held its own rounds and the run sent a message under a delay: one count of
@@ -15421,6 +17130,7 @@ fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
         actuated: false,
         steps: Vec::new(),
         refused: Vec::new(),
+        fenced: Vec::new(),
         sent: Vec::new(),
     };
     let key = Key::Standbys(crate::failover::standbys::Zone(2));
@@ -16094,7 +17804,7 @@ fn rise_turns(waits: (u32, u32), unwatched: (u32, u32)) -> Result<(u32, u32), St
     fleet.wait = waits.0;
     let at = 3;
     let member = fleet.cells[at].placement.owner;
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -16150,7 +17860,7 @@ fn a_bring_up_whose_authority_withdrew_with_a_flip_request_counts_one_request() 
     fleet.draws = Some(draws);
     let at = 3;
     let member = fleet.cells[at].placement.owner;
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -16243,7 +17953,12 @@ fn overlapping_takeover_loads_report_the_rounds_until_their_own_sessions_became_
     assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
     assert_eq!(report.hosts.overlapped, 1);
     let rounds = [0, 1, 2].map(|at| report.shards[at].recoveries.last().unwrap().rounds);
-    assert_eq!(rounds, [24, 24, 24], "{}", report.summary());
+    assert_eq!(
+        rounds,
+        [26, 26, 26],
+        "each load reads its suffix's tail and the block behind it once more, two rounds: {}",
+        report.summary()
+    );
 }
 
 /// A recovery's sweep logs its row (`HostLog::sweeps`) from the hosts' start on, whatever round they started in.
@@ -16258,7 +17973,7 @@ fn a_recovery_sweep_logs_its_row_from_the_hosts_start_on_and_the_log_is_empty_be
     let at = 3;
     let (mut unstarted, mut draws) = hosted_unstarted(&config);
     let member = unstarted.cells[at].placement.owner;
-    let grounds = [Grounds::over(storage_shared(1, unstarted.share_on(member)))];
+    let grounds = [Grounds::shared(unstarted.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut live: Live<'_> = unstarted.cells.iter().map(|_| None).collect();
     let booted = unstarted.recover(&mut live, (&grounds[0], &pools[0]), (at, false), &mut draws);
@@ -16273,7 +17988,7 @@ fn a_recovery_sweep_logs_its_row_from_the_hosts_start_on_and_the_log_is_empty_be
     let (mut fleet, draws) = hosted(&config);
     fleet.draws = Some(draws);
     assert_eq!((fleet.round, fleet.host_start), (0, 0));
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -16935,4 +18650,128 @@ fn the_row_of_a_shard_number_the_report_holds_no_row_at_is_none() {
     }
     assert!(hosts::row_of(&report, 0).is_none());
     assert!(hosts::row_of(&report, rows + 1).is_none());
+}
+
+fn h0_lost_beside_a_stray(crash: bool, stray: bool) -> Report {
+    let mut script = match crash {
+        true => Scenario::HostLoss.episodes(false),
+        false => Scenario::OwnerPause.episodes(false),
+    };
+    let at_the_loss = |episode: Episode| Episode {
+        trigger: Trigger::When(hosts::acknowledged_on_h0),
+        ..episode
+    };
+    if stray {
+        let attached = Scenario::ForeignAttach.episodes(false).into_iter();
+        script.extend(attached.map(at_the_loss));
+    }
+    scripted(&Config::foreign_attach(1), script)
+}
+
+fn ends_of_h0_on_s0(report: &Report) -> Vec<crate::failover::zone_loop::actuate::Verdict> {
+    use crate::failover::zone_loop::plan::Step;
+    let s0 = report.shards[0].placement.shard.get();
+    let of_h0 = |stepped: &&super::reconcile::Stepped| matches!(stepped.step, Step::End { shard, host } if shard.get() == s0 && host.get() == H0);
+    (report.recon.outcomes.iter().filter(of_h0))
+        .map(|stepped| stepped.verdict)
+        .collect()
+}
+
+fn sent_nothing(report: &Report, shard: u32) {
+    let attempts = report.hosts.takeovers.iter();
+    for attempt in attempts.filter(|attempt| attempt.shard == shard) {
+        let wrote = attempt.consumed.as_ref().and_then(|of| of.wrote.as_ref());
+        assert!(attempt.refused.is_some(), "a standby takes the shard over");
+        assert!(
+            wrote.is_none(),
+            "the takeover's write went out: {attempt:?}"
+        );
+        assert!(
+            attempt.commands.is_empty(),
+            "a command went out: {attempt:?}"
+        );
+    }
+}
+
+fn fired_over(report: &Report) -> Vec<crate::failover::report::alarm_tests::Fired> {
+    let (inputs, refused) = super::alarms::inputs(&report.alarm_log);
+    assert_eq!(refused, 0, "{}", report.summary());
+    super::alarms::fired(&crate::failover::report::alarm_tests::catalog(), &inputs)
+}
+
+#[test]
+fn a_stray_attachment_at_a_paused_owner_s_loss_holds_its_end_and_the_owner_s_return_withdraws_under_its_pages()
+ {
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as Step};
+    let report = h0_lost_beside_a_stray(false, true);
+    let s0 = report.shards[0].placement.shard.get();
+    let ends = ends_of_h0_on_s0(&report);
+    assert!(
+        !ends.contains(&Step::Advance),
+        "the End of H0's attach: {ends:?}"
+    );
+    assert!(
+        ends.contains(&Step::Alarm(Reason::Foreign)),
+        "the End's stop: {ends:?}"
+    );
+    let tried = report.hosts.takeovers.iter();
+    assert!(tried.filter(|attempt| attempt.shard == s0).count() > 0);
+    sent_nothing(&report, s0);
+    let retired = (report.duties.exits.iter())
+        .any(|(at, _, exit, _)| *at == s0 && matches!(exit, crate::host::Exit::Retire(_)));
+    assert!(retired, "H0's tenure of s0 withdraws with its flip request");
+    let fired = super::alarms::rows(&fired_over(&report));
+    for row in [
+        "enumeration-foreign",
+        "retirement-requested",
+        "fence-foreign",
+    ] {
+        assert!(fired.contains(row), "{row}: {fired:?}");
+    }
+    let clean = h0_lost_beside_a_stray(false, false);
+    assert!(ends_of_h0_on_s0(&clean).contains(&Step::Advance));
+    assert!(taken(&clean).iter().any(|(shard, _)| *shard == s0));
+}
+
+#[test]
+fn a_stray_attachment_at_a_crashed_owner_s_loss_fires_fence_foreign_and_a_crash_with_none_reads_it_silent()
+ {
+    use crate::failover::report::status::{ALARMS, Alarmed, StatusReader};
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as Step};
+    let report = h0_lost_beside_a_stray(true, true);
+    let s0 = report.shards[0].placement.shard.get();
+    let ends = ends_of_h0_on_s0(&report);
+    assert!(
+        !ends.contains(&Step::Advance),
+        "the End of H0's attach: {ends:?}"
+    );
+    assert!(ends.contains(&Step::Alarm(Reason::Foreign)), "{ends:?}");
+    sent_nothing(&report, s0);
+    let slot = (ALARMS.iter()).position(|reason| *reason == Alarmed::Foreign);
+    let slot = slot.expect("the table lists the foreign label");
+    let mut reader = StatusReader::default();
+    let statuses = (report.alarm_log.sealed.iter())
+        .filter(|sealed| sealed.source == super::alarms::Source::Status);
+    let mut counted = statuses.filter_map(|sealed| {
+        let accepted = reader.accept(
+            &sealed.bytes,
+            crate::failover::report::status::tests::key_of,
+        );
+        let part = accepted.ok()?.zones.into_iter().next()?;
+        Some((sealed.at_us, part.events.alarms[slot]))
+    });
+    let first = counted.find(|(_, count)| *count > 0);
+    let (counted_at, _) = first.expect("a status counts the End's stop");
+    let fired = fired_over(&report);
+    let first_firing = (fired.iter()).find(|fired| fired.row == "fence-foreign");
+    let fired_at = first_firing.expect("fence-foreign fires").at_us;
+    assert_eq!(
+        fired_at, counted_at,
+        "the row fires on the status that first counts the stop"
+    );
+    let clean = h0_lost_beside_a_stray(true, false);
+    assert!(ends_of_h0_on_s0(&clean).contains(&Step::Advance));
+    assert!(taken(&clean).iter().any(|(shard, _)| *shard == s0));
+    let silent = super::alarms::rows(&fired_over(&clean));
+    assert!(!silent.contains("fence-foreign"), "{silent:?}");
 }

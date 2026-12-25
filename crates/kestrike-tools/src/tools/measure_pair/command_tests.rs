@@ -1,7 +1,6 @@
 //! The cases of the command on fixture files: the lines of each form, the sealed rows, the
 //! members, the record and the inputs the command does not take.
 
-use std::cell::RefCell;
 use std::ffi::{CStr, OsString};
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
@@ -9,22 +8,29 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use sha2::{Digest as _, Sha256};
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, counted, driver, driver_for, ended, errored, flying, gate, gate_of, held,
-    latencies, member, number, recorded, rows, text, with, workload,
+    Desk, SEED, WORKLOAD, admitted, counted, driver, driver_for, ended, errored, flying, gate,
+    gate_of, held, latencies, member, noted, number, recorded, rows, stamp, text, with, workload,
 };
 use super::super::rows::ROWS;
-use super::{created, linked, written};
+use super::{Ended, created, linked, written};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
 
 /// The command on a file that the measuring driver itself writes.
 #[path = "driver_file_tests.rs"]
 mod driver_file;
+
+/// The command on a driver's header `patches`, the marks of a line and a row's last members.
+#[path = "marks_tests.rs"]
+mod marks;
+
+/// The command on a phase's two bounds, the earlier form of a driver's file and the cap.
+#[path = "bounds_tests.rs"]
+mod bounds;
 
 /// The command on the files of a driver whose client held one request of a closed loop.
 #[path = "held_slot_tests.rs"]
@@ -64,6 +70,10 @@ fn kind_rows(rows: &[&str]) -> Vec<String> {
     rows.iter().map(|row| format!("io2-served.{row}")).collect()
 }
 
+/// The end of a line of the hit gate's file that names no member: its `members` hold the mark
+/// of a form that states no digests of a patch set, and nothing else.
+const GATE_MARK: &str = r#", "members": {"no_digests": 1}}"#;
+
 /// The large row is held to its own requests. The driver's fixture with two hits of the large
 /// object ended in an error keeps its three hit quantiles, two of the 2,401 requests they
 /// expect, and the large row alone gives its note, two of the large object's GETs of a key of
@@ -82,12 +92,13 @@ fn the_large_row_alone_gives_its_note_where_its_own_requests_ended_otherwise() {
     assert_eq!(targets(&ended.out), kind_rows(&printed));
     let note = others(ROWS[3], 2, larges.len());
     assert!(ended.err.contains(&note), "{note}\n{:?}", ended.err);
-    assert_eq!(ended.err.len(), 2, "{:?}", ended.err);
+    assert_eq!(noted(&ended).len(), 2, "{:?}", ended.err);
 }
 
 /// The hit gate's file, with 368 hits of the large record or more, gives the kind's four
-/// hit-latency lines, each with its value inside its bounds and no members, and one note that
-/// counts the samples that are no hits.
+/// hit-latency lines, each with its value inside its bounds and, as its one member, the mark of
+/// a form that states no digests of a patch set, and one note that counts the samples that are
+/// no hits.
 #[test]
 fn the_hit_gate_s_file_prints_the_four_hit_latency_lines() {
     let gate = gate();
@@ -96,7 +107,10 @@ fn the_hit_gate_s_file_prints_the_four_hit_latency_lines() {
     let ended = Desk::new().lines(&gate, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[..4]));
-    assert!(!ended.out.contains("members"), "{}", ended.out);
+    for line in ended.out.lines() {
+        assert!(line.ends_with(GATE_MARK), "{line}");
+        assert_eq!(line.matches("members").count(), 1, "{line}");
+    }
     let note = "measure-pair: 3 samples are neither a hit nor an acknowledged fill and count for \
                 no measure";
     assert_eq!(ended.err, [note]);
@@ -126,7 +140,7 @@ fn the_driver_s_file_prints_the_seven_lines() {
         "measure-pair: {misses} samples are neither a hit nor an acknowledged fill and count for \
          no measure"
     );
-    assert_eq!(ended.err, [note]);
+    assert_eq!(noted(&ended), [note]);
 }
 
 /// A driver's file that ends in a `failed` line prints no line and exits 1 with the line's phase,
@@ -192,7 +206,7 @@ fn a_driver_s_file_gives_its_lines_by_the_build_its_header_states() {
     let Value::Object(members) = &mut kept else {
         panic!("{kept:?} is no object");
     };
-    assert_eq!(members.len(), 18, "the record's members");
+    assert_eq!(members.len(), 22, "the record's members");
     *members.get_mut("debug_assertions").expect("the member") = Value::Bool(true);
     let digest = format!("\"{}\"", sha256(text(&debug)));
     *members.get_mut("samples_sha256").expect("the member") =
@@ -378,7 +392,8 @@ fn a_targets_file_that_is_refused_prints_no_line() {
 
 /// Each line carries the run's members behind its bounds: the header's members of a driver's
 /// file, in the header's order, and the `--member` words beside the hit gate's file, in the
-/// words' order, wherever the words stand among the others. The members change nothing else:
+/// words' order, wherever the words stand among the others, ahead of the form's mark. The
+/// members change nothing else:
 /// each line is the line of the same file without members with the members ahead of its
 /// closing brace, and the notes are the same. A name holds every byte ahead of the word's last
 /// `=`. The word beside a driver's file is refused.
@@ -390,24 +405,37 @@ fn a_line_carries_the_members_the_run_names() {
     driver[0] = driver[0].replace(r#""members":{}"#, r#""members":{"warm":1,"depth":8}"#);
     let words = ["--member", "warm=1", "--member", "depth=8"];
     let suffix = r#", "members": {"warm": 1, "depth": 8}}"#;
-    let membered = |plain: &str, suffix: &str| -> String {
+    // The lines `plain` with `suffix` in the place of `end`, the end of each of them.
+    let membered = |plain: &str, end: &str, suffix: &str| -> String {
         let lines = plain.lines().map(|line| {
-            let body = line.strip_suffix('}').expect("a line closes its object");
+            let body = line
+                .strip_suffix(end)
+                .expect("a line ends as its file's lines do");
             format!("{body}{suffix}\n")
         });
         lines.collect()
     };
-    for (plain, ended, rows) in [
-        (desk.lines(&bare, &[]), desk.lines(&driver, &[]), &ROWS[..]),
+    // The hit gate's lines hold the words' members ahead of the form's mark.
+    let marked = r#", "members": {"warm": 1, "depth": 8, "no_digests": 1}}"#;
+    for (plain, ended, rows, end, suffix) in [
+        (
+            desk.lines(&bare, &[]),
+            desk.lines(&driver, &[]),
+            &ROWS[..],
+            "}",
+            suffix,
+        ),
         (
             desk.lines(&gate(), &[]),
             desk.lines(&gate(), &words),
             &ROWS[..4],
+            GATE_MARK,
+            marked,
         ),
     ] {
         assert_eq!(ended.code, 0, "{:?}", ended.err);
         assert_eq!(targets(&ended.out), kind_rows(rows));
-        assert_eq!(ended.out, membered(&plain.out, suffix));
+        assert_eq!(ended.out, membered(&plain.out, end, suffix));
         assert_eq!(ended.err, plain.err);
     }
     let plain = desk.lines(&gate(), &[]);
@@ -420,11 +448,16 @@ fn a_line_carries_the_members_the_run_names() {
     args.extend(["--member", "depth=8", "--samples"].map(OsString::from));
     args.push(samples.into());
     let ended = ended(&args);
-    assert_eq!((ended.code, &ended.out), (0, &membered(&plain.out, suffix)));
+    let both = membered(&plain.out, GATE_MARK, marked);
+    assert_eq!((ended.code, &ended.out), (0, &both));
     let ended = desk.lines(&gate(), &["--member", "a=b=1"]);
     assert_eq!(
         ended.out,
-        membered(&plain.out, r#", "members": {"a=b": 1}}"#)
+        membered(
+            &plain.out,
+            GATE_MARK,
+            r#", "members": {"a=b": 1, "no_digests": 1}}"#
+        )
     );
     let ended = desk.lines(&driver, &["--member", "burst=64"]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""));
@@ -560,7 +593,7 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     assert_eq!((hits.len(), misses, under), (2_401, 799, 2));
     let (ended, stated) = record(&failed(under), "driver-under.json");
     assert_eq!(targets(&ended.out), kind_rows(&ROWS));
-    assert_eq!(ended.err, [uncounted(misses + under)]);
+    assert_eq!(noted(&ended), [uncounted(misses + under)]);
     assert_eq!(held(&stated, &["expected", ROWS[0]]), counts(2_401, 2));
     assert_eq!(held(&stated, &["expected", ROWS[4]]), counts(799, 0));
     // The large row expects the large object's GETs of a key of the population alone: the
@@ -587,7 +620,7 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[3..]));
     let hits = ROWS[..3].iter().map(|row| others(row, 3, 2_401));
     let notes: Vec<String> = [uncounted(misses + 3)].into_iter().chain(hits).collect();
-    assert_eq!(ended.err, notes);
+    assert_eq!(noted(&ended), notes);
 
     let fill = steady.clone().find(|at| driver[*at].contains("\"fill\""));
     let fill = fill.expect("a fill");
@@ -596,10 +629,13 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     let last = refused.len() - 1;
     let closing = counted(&refused[last], "fills", |fills| fills - 1);
     refused[last] = counted(&closing, "read_back", |read| read - 1);
-    let (ended, stated) = record(&refused, "fills-over.json");
+    let (ended, stated) = record(&admitted(&refused), "fills-over.json");
     let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[4]).collect();
     assert_eq!(targets(&ended.out), kind_rows(&printed));
-    assert_eq!(ended.err, [uncounted(misses + 1), others(ROWS[4], 1, 799)]);
+    assert_eq!(
+        noted(&ended),
+        [uncounted(misses + 1), others(ROWS[4], 1, 799)]
+    );
     assert_eq!(held(&stated, &["expected", ROWS[4]]), counts(799, 1));
 }
 
@@ -635,7 +671,7 @@ fn a_get_outside_the_population_that_is_no_miss_ended_otherwise_for_the_fills_ro
             let closing = counted(&lines[last], "hits", |hits| hits + 1);
             lines[last] = counted(&closing, "compared_bytes", |bytes| bytes + compared);
         }
-        lines
+        admitted(&lines)
     };
     let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[4]).collect();
     let desk = Desk::new();
@@ -652,7 +688,7 @@ fn a_get_outside_the_population_that_is_no_miss_ended_otherwise_for_the_fills_ro
             ),
             others(ROWS[4], 1, 799),
         ];
-        assert_eq!(ended.err, notes);
+        assert_eq!(noted(&ended), notes);
         let hits = r#"{"requests": 2401, "others": 0}"#;
         assert_eq!(held(&record, &["expected", ROWS[0]]), hits);
         // The record's table by object size holds the samples of the lines: the hits of the
@@ -754,9 +790,10 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     ] {
         assert_eq!(held(&record, path), expected, "{path:?}");
     }
-    // The members stand in the order the record's module states: a driver's file's four last
-    // stand behind `in_flight`, the most in flight, the mean, the share that other outcomes
-    // held and the header's word on the build.
+    // The members stand in the order the record's module states: behind `in_flight` a driver's
+    // file's stand, the most in flight, the mean, the share that other outcomes held, the
+    // header's word on the build, the port's counts at each phase's bounds, the sustained rate
+    // with each phase's cap and figure, and the sentence on the owner's port.
     let Value::Object(members) = &record else {
         panic!("{record:?} is no object");
     };
@@ -780,6 +817,10 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
         "in_flight_mean",
         "held_share",
         "debug_assertions",
+        "counters",
+        "sustained_bits_per_second",
+        "throughput",
+        "owner_port",
     ];
     assert_eq!(keys, ordered, "the record's members in their order");
 
@@ -869,7 +910,7 @@ fn the_record_counts_each_outcome_under_its_own_name() {
     let last = lines.len() - 1;
     let closing = counted(&lines[last], "fills", |fills| fills - 1);
     lines[last] = counted(&closing, "read_back", |read| read - 1);
-    let (_, record) = recorded(&desk, &lines, "driver.json");
+    let (_, record) = recorded(&desk, &admitted(&lines), "driver.json");
     let outcomes = format!(
         r#"{{"hit": {}, "miss": {misses}, "acked": {}, "refused": 1, "error": 2}}"#,
         hits - 2,
@@ -994,27 +1035,30 @@ fn brief(driver: &[String]) -> Vec<String> {
     lines
 }
 
-/// The record of a driver's file states two counts in flight for each phase, the least that
-/// the file forces and the most that its stamps admit, so the run's own count stands between
-/// the two and is exact where they are equal.
-///
-/// In the steady phase the loop can admit a later call ahead of one the client answered
-/// `busy`, so for `in_flight` a request of no length holds a slot beside the requests that
-/// span its stamp alone, and none beside a request that starts at its stamp, on whichever row
-/// that request stands. For `in_flight_most` a request counts from its start through its end,
-/// starts ahead of ends at one stamp.
+/// The record of a driver's file states, for its steady phase, the driver's own count of
+/// requests in flight, the greatest `in_flight` among the phase's rows, and beside it the most
+/// that the phase's stamps admit. The two closed loops keep the least count that their stamps
+/// and the order of their rows force.
 ///
 /// A driver's file whose steady requests each last 100 microseconds, none started at or ahead
-/// of the end of the one before it, reads 1 and 1. Three files read 1 and 2. In the first the
-/// hits on steady rows 200 and 201 are first tried and started at one stamp, the earlier ended
-/// 100 microseconds later and the later ended at that stamp as an error: a run that admitted
-/// the later hit first, read it failed and then admitted the earlier one at the same reading
-/// wrote this file and held one request at a time, and a run that admitted both in one pass
-/// wrote it and held two. In the second a fill is first tried and started at the first
-/// attempt of the hit on the row behind it, and that hit starts and ends there. In the third
-/// a fill is first tried and started at its miss's end, a start at another request's end
-/// stamp. The closed loops read their two counts as well, and the load phase's five requests
-/// that meet at one stamp read 4 and 5.
+/// of the end of the one before it, reads 1 and 1. In a second file the hit on steady row 200
+/// ends at the stamp at which the hit on row 201, admitted behind it, starts: the stamps leave
+/// open whether the earlier request had ended as the later was admitted, they force one
+/// request in flight and admit two. Where row 201 states one request in flight directly
+/// behind its admission the record reads 1, and where it states two, the earlier among them,
+/// the record reads 2: the driver's count decides what the stamps leave open, and the most
+/// the stamps admit reads 2 beside either. Two hits started at one stamp, the later ended at
+/// that stamp as an error, read 2 where the rows' `order` admits the request that spans time
+/// first, and 1 where it admits the request of no length first, which ended ahead of the
+/// other's admission. The closed loops read their two counts as well, and the load phase's
+/// five requests that meet at one stamp read 4 and 5.
+///
+/// A file whose rows state counts that its stamps do not admit is refused, with no line and
+/// no record: where row 201 states three requests in flight, one more than its stamps admit;
+/// where the later admitted of two rows that start at one stamp, the earlier of which spans
+/// time, states one, one fewer than its stamps force; where row 201 holds the `order` of row
+/// 200; and where the two rows hold
+/// each other's `order`, so the row that started later holds the smaller.
 ///
 /// The control is the cell, which admits its GETs in the order of its lines. A hit gate's
 /// file with one GET in flight at a time reads 1; with its GETs 200 and 201 first tried and
@@ -1022,16 +1066,16 @@ fn brief(driver: &[String]) -> Vec<String> {
 /// that stamp as an error, it reads 2 under its header's two slots, and under a header of one
 /// slot it is refused for its two requests in flight. Its record holds no `in_flight_most`.
 #[test]
-fn a_driver_s_record_states_the_least_and_the_most_requests_in_flight() {
+fn a_driver_s_record_states_the_steady_count_in_flight_that_its_rows_state() {
     let desk = Desk::new();
-    let base = brief(&driver());
+    let base = admitted(&brief(&driver()));
     let steady = rows(&base, "steady");
     let bounds = |lines: &[String], name: &str| {
         let (_, record) = recorded(&desk, lines, name);
         let bound = |member: &str| held(&record, &[member, "steady"]);
         (bound("in_flight"), bound("in_flight_most"))
     };
-    let read = |least: &str, most: &str| (least.to_owned(), most.to_owned());
+    let read = |stated: &str, most: &str| (stated.to_owned(), most.to_owned());
     assert_eq!(bounds(&base, "brief.json"), read("1", "1"));
     let (_, record) = recorded(&desk, &base, "phases.json");
     let least = r#"{"load": 4, "steady": 1, "saturation": 4}"#;
@@ -1044,30 +1088,155 @@ fn a_driver_s_record_states_the_least_and_the_most_requests_in_flight() {
         .iter()
         .all(|line| line.contains("\"hit\""));
     assert!(hits, "steady rows 200 and 201 are hits");
+    // Row 200 ends where row 201 starts, and row 201 is the later admission of the two.
+    let met = met_at(&base, first);
+    let orders = [first, first + 1].map(|at| number(&met[at], 10));
+    assert!(orders[0] < orders[1], "row 201 is admitted behind row 200");
+    assert_eq!(
+        number(&met[first + 1], 11),
+        1,
+        "the stamps force one request"
+    );
+    assert_eq!(bounds(&met, "met.json"), read("1", "2"));
+    let mut held_on = met.clone();
+    held_on[first + 1] = with(&met[first + 1], 11, 2);
+    assert_eq!(bounds(&held_on, "held.json"), read("2", "2"));
+
+    // Two starts at one stamp, in either order of admission.
     let stamp = number(&base[first + 1], 8);
     let mut tied = base.clone();
     let earlier = with(&with(&base[first], 8, stamp), 1, stamp);
     tied[first] = with(&earlier, 2, stamp + 100);
     tied[first + 1] = with(&with(&base[first + 1], 1, stamp), 2, stamp);
-    let tied = errored(&tied, first + 1);
-    assert_eq!(bounds(&tied, "gets.json"), read("1", "2"));
+    let tied = admitted(&errored(&tied, first + 1));
+    assert_eq!(
+        number(&tied[first + 1], 11),
+        2,
+        "the later admission flies beside the first"
+    );
+    assert_eq!(bounds(&tied, "tied.json"), read("2", "2"));
+    let mut turned = tied.clone();
+    let orders = [first, first + 1].map(|at| number(&tied[at], 10));
+    turned[first] = with(&tied[first], 10, orders[1]);
+    turned[first + 1] = with(&with(&tied[first + 1], 10, orders[0]), 11, 1);
+    assert_eq!(bounds(&turned, "turned.json"), read("1", "2"));
 
-    let missed = |at: &usize| {
-        base[*at].contains("\"miss\"") && at + 2 < steady.end && base[at + 2].contains("\"hit\"")
+    // The counts and the orders that the stamps do not admit.
+    let line = |at: usize| at + 1;
+    let mut above = met.clone();
+    above[first + 1] = with(&met[first + 1], 11, 3);
+    let mut under = tied.clone();
+    under[first + 1] = with(&tied[first + 1], 11, 1);
+    let mut shared = met.clone();
+    shared[first + 1] = with(&met[first + 1], 10, number(&met[first], 10));
+    let orders = [first, first + 1].map(|at| number(&met[at], 10));
+    let mut swapped = met.clone();
+    swapped[first] = with(&met[first], 10, orders[1]);
+    swapped[first + 1] = with(&met[first + 1], 10, orders[0]);
+    let starts = [first, first + 1].map(|at| number(&met[at], 1));
+    // In the closed loops: the saturation's first row holds the order of the load's first, the
+    // first two rows of the saturation, and of the load, hold each other's, and a row of the
+    // load, and of the saturation, states one request more than the workload's concurrency.
+    let (loaded, saturated) = (rows(&base, "load").start, rows(&base, "saturation").start);
+    let mut across = base.clone();
+    across[saturated] = with(&base[saturated], 10, number(&base[loaded], 10));
+    let out_of_turn = |first: usize| {
+        let mut lines = base.clone();
+        lines[first] = with(&base[first], 10, number(&base[first + 1], 10));
+        lines[first + 1] = with(&base[first + 1], 10, number(&base[first], 10));
+        lines
     };
-    let fill = steady.clone().find(missed).expect("a miss ahead of a hit") + 1;
-    let stamp = number(&base[fill + 1], 8);
-    let mut filled = base.clone();
-    let later = with(&with(&base[fill], 8, stamp), 1, stamp);
-    filled[fill] = with(&later, 2, stamp + 100);
-    filled[fill + 1] = with(&with(&base[fill + 1], 1, stamp), 2, stamp);
-    assert_eq!(bounds(&filled, "fill.json"), read("1", "2"));
+    let crowded = |at: usize| {
+        let mut lines = base.clone();
+        lines[at] = with(&base[at], 11, 5);
+        lines
+    };
+    let smaller = |first: usize| {
+        let line = line(first + 1);
+        format!("line {line}: holds a smaller order than the row before it")
+    };
+    let above_width = |phase: &str| {
+        let above = "above the workload file's concurrency of 4";
+        format!("the {phase} phase holds 5 requests in flight, {above}")
+    };
+    for (lines, refusal) in [
+        (
+            across,
+            format!(
+                "line {}: holds the order {}, which line {} holds",
+                line(saturated),
+                number(&base[loaded], 10),
+                line(loaded)
+            ),
+        ),
+        (out_of_turn(saturated), smaller(saturated)),
+        (out_of_turn(loaded), smaller(loaded)),
+        (crowded(loaded + 4), above_width("load")),
+        (crowded(saturated + 4), above_width("saturation")),
+        (above, off_its_bounds(first + 1, 3, [1, 2])),
+        (under, off_its_bounds(first + 1, 1, [2, 2])),
+        (
+            shared,
+            format!(
+                "line {}: holds the order {}, which line {} holds",
+                line(first + 1),
+                orders[0],
+                line(first)
+            ),
+        ),
+        (
+            swapped,
+            format!(
+                "line {}: holds the order {} and started at {}, behind the row of the order {} \
+                 that started at {}",
+                line(first + 1),
+                orders[0],
+                starts[1],
+                orders[1],
+                starts[0]
+            ),
+        ),
+    ] {
+        let ended = desk.lines(&lines, &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{refusal}");
+        assert!(
+            ended.err[0].ends_with(&refusal),
+            "{refusal}: {:?}",
+            ended.err
+        );
+        desk.unrecorded(&text(&lines), &ended);
+    }
 
-    let ended = number(&base[fill - 1], 2);
-    let mut met = base.clone();
-    let at_once = with(&with(&base[fill], 8, ended), 1, ended);
-    met[fill] = with(&at_once, 2, ended + 100);
-    assert_eq!(bounds(&met, "met.json"), read("1", "2"));
+    // A closed loop's count in the record is the count its stamps force, whatever its rows
+    // state inside what the stamps admit. Under a concurrency of 6 the load's fifth fill starts
+    // where its first ends: the stamps force four requests and admit five. Where that row
+    // states five, the record reads 4 and 5 as it does for the fixture; where it states six,
+    // one more than the stamps admit, the file is refused.
+    let wide = WORKLOAD.replace("\"concurrency\": 4", "\"concurrency\": 6");
+    let desk = Desk::new();
+    desk.put("workload.json", &wide);
+    let wide = driver_for(&Workload::read(wide.as_bytes()).expect("it reads"), SEED);
+    let fifth = rows(&wide, "load").start + 4;
+    let stating = |at: usize, count: u64| {
+        let mut lines = wide.clone();
+        lines[at] = with(&wide[at], 11, count);
+        lines
+    };
+    let (_, record) = recorded(&desk, &stating(fifth, 5), "five.json");
+    assert_eq!(held(&record, &["in_flight", "load"]), "4");
+    assert_eq!(held(&record, &["in_flight_most", "load"]), "5");
+    let ended = desk.lines(&stating(fifth, 6), &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let refusal = off_its_bounds(fifth, 6, [4, 5]);
+    assert!(ended.err[0].ends_with(&refusal), "{:?}", ended.err);
+    // The saturation is held to its stamps as the load is. Its GETs start 2,500 microseconds
+    // apart and last 9,900, so its stamps force four requests and admit four: a row of it that
+    // states five, under the concurrency of 6, is refused at its line.
+    let crowded = rows(&wide, "saturation").start + 4;
+    let ended = desk.lines(&stating(crowded, 5), &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let refusal = off_its_bounds(crowded, 5, [4, 4]);
+    assert!(ended.err[0].ends_with(&refusal), "{:?}", ended.err);
 
     let slow = WORKLOAD.replace(
         "\"requests_per_second\": 400",
@@ -1104,6 +1273,186 @@ fn a_driver_s_record_states_the_least_and_the_most_requests_in_flight() {
     assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
 }
 
+/// `base`, a file of [`brief`], with the steady row at the place `first` ended at the stamp at
+/// which the row behind it starts, numbered again: the stamps leave open whether the earlier
+/// request had ended as the later was admitted.
+fn met_at(base: &[String], first: usize) -> Vec<String> {
+    let mut met = base.to_vec();
+    met[first] = with(&base[first], 2, number(&base[first + 1], 1));
+    admitted(&met)
+}
+
+/// The refusal of the row at the place `at` of a file's lines that states `stated` requests
+/// in flight where its stamps force `least` and admit `most`.
+fn off_its_bounds(at: usize, stated: u64, [least, most]: [u64; 2]) -> String {
+    let line = at + 1;
+    format!(
+        "line {line}: states {stated} requests in flight, and its stamps force {least} and \
+         admit {most}"
+    )
+}
+
+/// Fails unless the command refuses `lines` with a reason that ends in `refusal`, with no line
+/// and, with `--record`, no record.
+fn refused(desk: &Desk, lines: &[String], refusal: &str) {
+    let ended = desk.lines(lines, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{refusal}");
+    assert!(
+        ended.err[0].ends_with(refusal),
+        "{refusal}: {:?}",
+        ended.err
+    );
+    desk.unrecorded(&text(lines), &ended);
+}
+
+/// A row's `in_flight` is held to its own start. In the file of [`met_at`] the hit on steady
+/// row 200 ends at the stamp at which row 201 starts, so row 201 alone may state two requests
+/// in flight. Where row 201 states one and the phase's first row, which starts with no
+/// request of its phase outstanding, states two, the phase's greatest count stands inside
+/// what the phase's stamps force and admit, one and two, and the file is refused at the first
+/// row: a row states no other row's overlap.
+#[test]
+fn a_row_that_states_another_row_s_overlap_is_refused_at_its_line() {
+    let desk = Desk::new();
+    let base = admitted(&brief(&driver()));
+    let steady = rows(&base, "steady").start;
+    let mut claimed = met_at(&base, steady + 200);
+    assert_eq!(number(&claimed[steady + 201], 11), 1, "row 201 states one");
+    claimed[steady] = with(&claimed[steady], 11, 2);
+    refused(&desk, &claimed, &off_its_bounds(steady, 2, [1, 1]));
+}
+
+/// A saturation row of the fixture starts behind the starts of the three rows ahead of it and
+/// ahead of their ends, so its stamps force four requests in flight and admit four. Where one
+/// such row states three, the phase's greatest count is still the four its other rows state,
+/// and the file is refused at that row.
+#[test]
+fn a_row_that_states_less_than_its_stamps_force_is_refused() {
+    let desk = Desk::new();
+    let base = driver();
+    let at = rows(&base, "saturation").start + 10;
+    assert_eq!(number(&base[at], 11), 4, "the row holds four in flight");
+    let mut under = base.clone();
+    under[at] = with(&base[at], 11, 3);
+    refused(&desk, &under, &off_its_bounds(at, 3, [4, 4]));
+}
+
+/// The rows' counts are held in the saturation as in the two phases ahead of it. Under a
+/// concurrency of 6 a saturation row of the fixture's stamps, which force four requests in
+/// flight and admit four, states five: no count of the phase stands above the concurrency,
+/// and the file is refused at that row, with no line and no record.
+#[test]
+fn a_saturation_row_that_states_one_more_than_its_stamps_admit_is_refused() {
+    let wide = WORKLOAD.replace("\"concurrency\": 4", "\"concurrency\": 6");
+    let desk = Desk::new();
+    desk.put("workload.json", &wide);
+    let wide = driver_for(&Workload::read(wide.as_bytes()).expect("it reads"), SEED);
+    let at = rows(&wide, "saturation").start + 10;
+    let mut above = wide.clone();
+    above[at] = with(&wide[at], 11, 5);
+    refused(&desk, &above, &off_its_bounds(at, 5, [4, 4]));
+}
+
+/// The command's body hands the print of its lines the closer it was given and turns that
+/// closer's failure into its exit status: with a file that takes the lines and a closer that
+/// fails, a run that ended at exit 0 ends at exit 3 with the line that the lines are not
+/// written whole, though the file holds them, and with the crate's own close it keeps exit 0.
+/// A body that wrote the lines and read no close keeps exit 0 for both. Behind either print
+/// standard error holds the observation, which a body that returned at the failed close would
+/// not write.
+#[test]
+fn the_entry_gives_exit_3_where_the_close_of_its_output_fails() {
+    let desk = Desk::new();
+    let ended = Ended {
+        code: 0,
+        out: "MEASURE {}\n".to_owned(),
+        err: Vec::new(),
+    };
+    let path = desk.path("lines");
+    let observed = ["measure-pair: observed: a reading".to_owned()];
+    let said = |err: Vec<u8>| String::from_utf8(err).expect("the stream is UTF-8");
+    let refused = |_: File| Err(io::Error::other("refused at the close"));
+    let mut err = Vec::new();
+    let out = || File::create(&path);
+    let unclosed = written(&ended, &observed, &mut err, out, File::sync_data, refused);
+    let note = "measure-pair: the lines are not written whole: refused at the close";
+    assert_eq!(
+        (unclosed, said(err)),
+        (3, format!("{note}\n{}\n", observed[0]))
+    );
+    assert_eq!(
+        fs::read_to_string(&path).expect("the file reads"),
+        ended.out
+    );
+    let close = crate::fixtures::close;
+    let mut err = Vec::new();
+    let closed = written(&ended, &observed, &mut err, out, File::sync_data, close);
+    assert_eq!((closed, said(err)), (0, format!("{}\n", observed[0])));
+}
+
+/// The place of the first steady miss of `lines`, whose fill stands on the row behind it.
+fn first_miss(lines: &[String]) -> usize {
+    let miss = rows(lines, "steady").find(|at| lines[*at].contains("\"miss\""));
+    miss.expect("a steady miss")
+}
+
+/// The steady loop queues a fill behind the turn that read its miss, so the client admits the
+/// miss ahead of its fill and the miss holds the smaller `order`, whatever the stamps read. A
+/// miss that ends at its start, with its fill first tried, started and ended at that stamp,
+/// is taken. With each other's `order` the two rows hold no `order` twice, start in the order
+/// of their admission and state counts in flight that their stamps admit, and the file is
+/// refused at the fill, which answers no miss admitted ahead of it.
+#[test]
+fn a_fill_that_holds_a_smaller_order_than_its_miss_is_refused_at_equal_stamps() {
+    let desk = Desk::new();
+    let base = admitted(&brief(&driver()));
+    let miss = first_miss(&base);
+    let stamp = number(&base[miss], 1);
+    let mut lines = base.clone();
+    lines[miss] = with(&base[miss], 2, stamp);
+    let at_once = [8, 1, 2].into_iter();
+    lines[miss + 1] = at_once.fold(base[miss + 1].clone(), |row, place| {
+        with(&row, place, stamp)
+    });
+    let lines = admitted(&lines);
+    let taken = desk.lines(&lines, &[]);
+    assert_eq!(taken.code, 0, "the miss admitted first: {:?}", taken.err);
+    let orders = [miss, miss + 1].map(|at| number(&lines[at], 10));
+    assert!(orders[0] < orders[1], "the fixture admits the miss first");
+    let mut reversed = lines.clone();
+    reversed[miss] = with(&lines[miss], 10, orders[1]);
+    reversed[miss + 1] = with(&lines[miss + 1], 10, orders[0]);
+    let unanswered = format!(
+        "line {}: is a fill that answers no miss directly ahead of it",
+        miss + 2
+    );
+    refused(&desk, &reversed, &unanswered);
+}
+
+/// A fill and the miss it answers never fly together: the turn that reads the miss takes it
+/// from the requests in flight ahead of the fill's first offer. Beside the two hits that meet
+/// at one stamp, of which the later admitted may state two requests in flight, a fill first
+/// tried and started at the stamp at which its miss ends, with no other request of the phase
+/// outstanding, states one. Where it states two on the strength of that miss alone, the file
+/// is refused at the fill.
+#[test]
+fn a_fill_counts_no_request_in_flight_for_the_miss_it_answers() {
+    let desk = Desk::new();
+    let base = admitted(&brief(&driver()));
+    let miss = first_miss(&base);
+    let read = number(&base[miss], 2);
+    let mut lines = base.clone();
+    let fill = with(&with(&base[miss + 1], 8, read), 1, read);
+    lines[miss + 1] = with(&fill, 2, read + 100);
+    let lines = admitted(&lines);
+    assert_eq!(number(&lines[miss + 1], 11), 1, "the fill states one");
+    let taken = desk.lines(&lines, &[]);
+    assert_eq!(taken.code, 0, "the fill that states one: {:?}", taken.err);
+    let mut beside = lines.clone();
+    beside[miss + 1] = with(&lines[miss + 1], 11, 2);
+    refused(&desk, &beside, &off_its_bounds(miss + 1, 2, [1, 1]));
+}
+
 /// A closed-loop phase's rate in the record is its rows a second rounded down: 64 load rows
 /// over 6,000 microseconds read 10666, where the quotient is 10,666 and two thirds, which
 /// rounds to 10,667 both to the nearest and up.
@@ -1112,8 +1461,8 @@ fn the_record_rounds_a_closed_loop_rate_down_to_whole_rows_a_second() {
     let desk = Desk::new();
     let mut driver = driver();
     let end = rows(&driver, "load").end;
-    assert_eq!(driver[end], r#"{"phase":"load","end_us":670}"#);
-    driver[end] = r#"{"phase":"load","end_us":6000}"#.to_owned();
+    assert_eq!(stamp(&driver[end]), 670);
+    driver[end] = counted(&driver[end], "end_us", |_| 6000);
     let (_, record) = recorded(&desk, &driver, "record.json");
     let rates = r#"{"load": 10666, "saturation": 392}"#;
     assert_eq!(held(&record, &["rates"]), rates);
@@ -1209,11 +1558,7 @@ fn the_hit_gate_s_record_names_no_run_and_no_members() {
         let record = ["--record", path.to_str().expect("UTF-8")];
         let ended = desk.lines(&gate(), &[words, &record[..]].concat());
         assert_eq!(ended.code, 0, "{:?}", ended.err);
-        assert_eq!(
-            ended.out.contains("\"members\""),
-            !words.is_empty(),
-            "{name}"
-        );
+        assert_eq!(ended.out.contains("\"warm\""), !words.is_empty(), "{name}");
         assert_eq!(ended, desk.lines(&gate(), words), "{name}");
         let record = fs::read_to_string(&path).expect("the record stands");
         let Ok(record) = json::parse_unique(&record) else {
@@ -1884,20 +2229,21 @@ fn a_record_path_of_the_system_s_bound_for_a_path_is_refused() {
     assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
 }
 
-/// One file behind both of a run's streams: it takes bytes until it holds its room of them
-/// and refuses every write behind that, as a file at its size limit does.
-#[derive(Clone)]
-struct Shared(Rc<RefCell<(Vec<u8>, usize)>>);
+/// Standard error on the one file behind both of a run's streams: it appends bytes until the
+/// file holds its room of them and refuses every write behind that, as a file at its size
+/// limit does. The lines reach the file through a descriptor of their own, which the command
+/// syncs and closes and which is held to no room here: a line written behind a byte of the
+/// observation shows in the file's text.
+struct Shared(File, u64);
 
 impl Write for Shared {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let (held, room) = &mut *self.0.borrow_mut();
-        let taken = bytes.len().min(*room - held.len());
+        let room = self.1.saturating_sub(self.0.metadata()?.len());
+        let taken = bytes.len().min(usize::try_from(room).unwrap_or(usize::MAX));
         if taken == 0 && !bytes.is_empty() {
             return Err(io::Error::other("no room"));
         }
-        held.extend_from_slice(bytes.get(..taken).unwrap_or_default());
-        Ok(taken)
+        self.0.write(bytes.get(..taken).unwrap_or_default())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -1925,18 +2271,31 @@ fn the_observation_is_written_behind_the_notes_and_behind_the_lines() {
     let (notes, reading) = (lined(&ended.err), lined(&observed));
     assert!(!reading.is_empty() && !ended.out.is_empty());
 
-    let (mut err, mut out) = (Vec::new(), Vec::new());
-    let code = written(&ended, &observed, &mut err, || Ok(&mut out));
+    let close = crate::fixtures::close;
+    let lines = desk.path("lines");
+    let mut err = Vec::new();
+    let out = || File::create(&lines);
+    let code = written(&ended, &observed, &mut err, out, File::sync_data, close);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the stream is UTF-8");
+    let out = fs::read(&lines).expect("the file of the lines reads");
     assert_eq!(
         (code, text(err), text(out)),
         (0, format!("{notes}{reading}"), ended.out.clone())
     );
 
-    let room = notes.len() + ended.out.len();
-    let file = Shared(Rc::new(RefCell::new((Vec::new(), room))));
-    let code = written(&ended, &observed, &mut file.clone(), || Ok(file.clone()));
-    let held = file.0.borrow().0.clone();
+    let room = (notes.len() + ended.out.len()) as u64;
+    let both = desk.path("both");
+    let appending = || File::options().append(true).create(true).open(&both);
+    let mut err = Shared(appending().expect("the one file opens"), room);
+    let code = written(
+        &ended,
+        &observed,
+        &mut err,
+        appending,
+        File::sync_data,
+        close,
+    );
+    let held = fs::read(&both).expect("the one file reads");
     assert_eq!(
         (code, text(held)),
         (0, format!("{notes}{}", ended.out)),
@@ -2369,7 +2728,7 @@ fn a_load_phase_of_no_span_gives_a_note_and_a_null_rate() {
         let stamped = [0, 1, 2, 8].into_iter();
         driver[at] = stamped.fold(driver[at].clone(), |row, place| with(&row, place, 0));
     }
-    driver[load.end] = r#"{"phase":"load","end_us":0}"#.to_owned();
+    driver[load.end] = counted(&driver[load.end], "end_us", |_| 0);
     let (ended, record) = recorded(&desk, &driver, "record.json");
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[..6]));
     let note = "measure-pair: fill-throughput: phase load spans no time".to_owned();
@@ -2378,6 +2737,8 @@ fn a_load_phase_of_no_span_gives_a_note_and_a_null_rate() {
     assert_eq!(held(&record, &["rates"]), rates);
     let means = r#"{"load": null, "saturation": 3.88}"#;
     assert_eq!(held(&record, &["in_flight_mean"]), means);
+    // A phase of no span has no figure ahead of its cap either, and never a figure of 0.
+    assert_eq!(held(&record, &["throughput", "load", "uncapped"]), "null");
     let shares = r#"{"load": null, "saturation": 0.0}"#;
     assert_eq!(held(&record, &["held_share"]), shares);
 }

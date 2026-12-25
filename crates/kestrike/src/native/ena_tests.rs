@@ -1,4 +1,5 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::ffi::c_int;
 use std::num::NonZeroU32;
 use std::ptr;
 use std::rc::Rc;
@@ -8,13 +9,13 @@ use std::time::Duration;
 
 use spdk_sys as sys;
 
-use super::burst::Port;
+use super::burst::{Port, PortCounts};
 use super::dataplane::{StopFailure, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
-    CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, MTU, PortClaim, PortError, RESET_CAUSES,
-    Written, errno_of, holds_frame, llq, on_reset, qualify, received, reset_due, rx_ring_for,
-    uncertain,
+    CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, PortReading,
+    RESET_CAUSES, Written, all_found, counted, each_found, errno_of, holds_frame, llq, on_reset,
+    qualify, received, reset_due, resolved, rx_ring_for, uncertain,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role};
@@ -47,7 +48,7 @@ fn only_a_started_port_stops_on_drop() {
     let registration = register(&env, &arena, &Fake::iommu(), IOMMU).unwrap();
     let never_started = Dir::new(COMMAND, None);
     drop(EnaPort::detached(
-        Function::open(&never_started.0).unwrap(),
+        Function::file_backed(&never_started.0).unwrap(),
         None,
         registration.id(),
         false,
@@ -57,7 +58,7 @@ fn only_a_started_port_stops_on_drop() {
 
     let started = Dir::new(COMMAND, None);
     drop(EnaPort::detached(
-        Function::open(&started.0).unwrap(),
+        Function::file_backed(&started.0).unwrap(),
         Some(ptr::NonNull::dangling()),
         registration.id(),
         false,
@@ -80,7 +81,7 @@ fn close_requires_the_leasing_registrations_undo_proof() {
     verified(&mut other);
     let dir = Dir::new(0x0402, None);
     let port = EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         None,
         own.id(),
         true,
@@ -100,7 +101,7 @@ fn leased_port(
 ) -> EnaPort<'static> {
     let lease = registration.device_attached();
     EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         None,
         registration.id(),
         true,
@@ -209,7 +210,7 @@ fn stop_twice(first: i32, retry: i32) -> StopOutcome {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let calls = Rc::clone(&seen);
     let mut port = EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         None,
         registration.id(),
         false,
@@ -291,7 +292,7 @@ fn a_proven_stop_is_not_repeated_over_a_function_that_stopped_reading_back() {
         let supervisor = Arc::new(Recorder::new());
         let lease = registration.device_attached();
         let mut port = EnaPort::detached(
-            Function::open(&dir.0).unwrap(),
+            Function::file_backed(&dir.0).unwrap(),
             None,
             registration.id(),
             false,
@@ -536,6 +537,27 @@ fn only_a_preparation_error_makes_a_short_burst_uncertain() {
     ));
 }
 
+/// A read by ID gives its values only where the driver counts every statistic asked for as read. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` writes no allowance counter and counts none, so its answer to a read of the five is a count of zero. A count one short leaves a value unwritten that the count does not name, a count above the five says the table was too small and holds no valid entry, and a negative return is the read's error: none of them is a reading, whatever the read wrote.
+#[test]
+fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
+    let wrote = |count: c_int| {
+        move |values: &mut [u64; 5]| {
+            *values = [11, 12, 13, 14, 15];
+            count
+        }
+    };
+    assert_eq!(
+        counted(|_: &mut [u64; 5]| 0),
+        None,
+        "a failed fetch: no allowance written and none counted"
+    );
+    assert_eq!(counted(wrote(0)), None, "none counted");
+    assert_eq!(counted(wrote(4)), None, "one of the five not counted");
+    assert_eq!(counted(wrote(6)), None, "a count above the five asked for");
+    assert_eq!(counted(wrote(-libc::EAGAIN)), None, "an error number");
+    assert_eq!(counted(wrote(5)), Some([11, 12, 13, 14, 15]));
+}
+
 /// Transmit queue 0 exists from start to stop. `tx_cleanup` returns zero locally for configured and stopped ports; `rte_eth_tx_done_cleanup` returns `-ENODEV` for the detached port ID.
 #[test]
 fn a_configured_or_stopped_port_answers_a_transmit_cleanup_with_zero() {
@@ -552,7 +574,7 @@ fn a_configured_or_stopped_port_answers_a_transmit_cleanup_with_zero() {
     for (state, stopped) in [("configured", false), ("stopped", true)] {
         let dir = Dir::new(0x0402, None);
         let mut port = EnaPort::detached(
-            Function::open(&dir.0).unwrap(),
+            Function::file_backed(&dir.0).unwrap(),
             None,
             registration.id(),
             stopped,
@@ -562,7 +584,7 @@ fn a_configured_or_stopped_port_answers_a_transmit_cleanup_with_zero() {
     }
 }
 
-/// An existing claim makes `attach` return `State` before the port lookup would return `Identity` for this BDF.
+/// An existing claim makes `attach` return `State` before the port lookup would return `Identity` for this BDF. The attach hands out what its own reading of the port shows: no port where the lookup finds none, and nothing where it refused ahead of its reading.
 #[test]
 fn attach_refuses_an_address_a_live_port_holds() {
     // Concurrent tests must leave this BDF free so a competing claim cannot mask the expected `Identity` error.
@@ -574,23 +596,37 @@ fn attach_refuses_an_address_a_live_port_holds() {
         mac: [0; 6],
         rx_buffers: 0,
     };
-    let mut attach =
-        || EnaPort::attach(&env, &mut registration, &host, BDF, config, Arc::new(Quiet)).map(drop);
+    let mut attach = |read: &mut PortReading| {
+        let quiet = Arc::new(Quiet);
+        EnaPort::attach(&env, &mut registration, &host, BDF, config, quiet, read).map(drop)
+    };
+    let mut read = PortReading::Failed;
     assert_eq!(
-        attach(),
+        attach(&mut read),
         Err(PortError::Identity),
         "the lookup finds no port"
     );
     assert_eq!(
-        attach(),
+        read,
+        PortReading::Absent,
+        "a lookup that finds no port reads as no port at the address"
+    );
+    assert_eq!(
+        attach(&mut read),
         Err(PortError::Identity),
         "a failed attach ends its claim"
     );
     let held = PortClaim::take(BDF).expect("the address is free");
+    let mut unread = PortReading::Failed;
     assert_eq!(
-        attach(),
+        attach(&mut unread),
         Err(PortError::State),
         "a claimed address is refused"
+    );
+    assert_eq!(
+        unread,
+        PortReading::Failed,
+        "a refusal ahead of the reading leaves the reading as it stood"
     );
     assert!(
         PortClaim::take(BDF).is_none(),
@@ -598,7 +634,7 @@ fn attach_refuses_an_address_a_live_port_holds() {
     );
     drop(held);
     assert_eq!(
-        attach(),
+        attach(&mut read),
         Err(PortError::Identity),
         "a dropped claim frees the address"
     );
@@ -667,7 +703,7 @@ fn restartable(
 ) -> EnaPort<'static> {
     let lease = registration.device_attached();
     EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         Some(ptr::NonNull::dangling()),
         registration.id(),
         stopped,
@@ -915,7 +951,7 @@ fn start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_re
             let dir = Dir::new(0x0406, None);
             let supervisor = Arc::new(Recorder::new());
             let mut port = EnaPort::detached(
-                Function::open(&dir.0).unwrap(),
+                Function::file_backed(&dir.0).unwrap(),
                 None,
                 registration.id(),
                 false,
@@ -995,4 +1031,131 @@ fn a_receive_room_holds_a_frame_at_the_port_s_mtu_behind_the_headroom_and_not_a_
     assert!(!holds_frame(least - 1), "one byte short of the frame");
     assert!(holds_frame(u16::MAX));
     assert!(!holds_frame(0), "a room below the headroom holds nothing");
+}
+
+/// Each count is read by itself. With every name found, each count is its own ID's number. With one name not found, for each of the five in turn, that count is absent and the other four are their own numbers, and the one call the read makes names only IDs that were found, the one not found among none of them. A read that fails leaves every count absent, and where no name was found no read is made. A read that gave a name not found its stand-in's number, or shifted the numbers by one place, fails here.
+#[test]
+fn each_count_found_reads_its_own_number_and_a_name_not_found_stays_absent() {
+    const IDS: [u64; 5] = [13, 14, 15, 16, 17];
+    let numbers = |ids: &[u64; 5]| Some(ids.map(|id| 100 + id));
+    assert_eq!(
+        each_found(&IDS.map(Some), numbers),
+        [Some(113), Some(114), Some(115), Some(116), Some(117)]
+    );
+    for absent in 0..IDS.len() {
+        let mut ids = IDS.map(Some);
+        ids[absent] = None;
+        let mut asked = None;
+        let counts = each_found(&ids, |ids| {
+            asked = Some(*ids);
+            numbers(ids)
+        });
+        for (at, count) in counts.iter().enumerate() {
+            let expected = (at != absent).then_some(100 + IDS[at]);
+            assert_eq!(*count, expected, "count {at} with name {absent} not found");
+        }
+        let asked = asked.expect("one call reads the names that were found");
+        assert!(
+            asked
+                .iter()
+                .all(|id| *id != IDS[absent] && IDS.contains(id)),
+            "the call names {asked:?}, with name {absent} not found"
+        );
+    }
+    let some = [Some(13), None, Some(15), None, Some(17)];
+    assert_eq!(each_found(&some, |_| None), [None; 5], "a read that fails");
+    let none = each_found(&[None; 5], |_| unreachable!("no name was found to read"));
+    assert_eq!(none, [None; 5]);
+}
+
+/// The read of all five or none makes no fetch that cannot give all five. With every ID found it fetches once, the whole set, and gives the fetch's numbers. With one ID not found, for each of the five in turn, it gives none and makes no fetch at all, where the read of each count by itself still fetches that partial set, once. A read of all or none that stood over the read of each by itself would fetch a partial set to answer none.
+#[test]
+fn a_read_of_all_five_or_none_fetches_once_with_five_ids_and_not_at_all_with_one_missing() {
+    const IDS: [u64; 5] = [13, 14, 15, 16, 17];
+    let fetches = Cell::new(0);
+    let numbers = |ids: &[u64; 5]| {
+        fetches.set(fetches.get() + 1);
+        Some(ids.map(|id| 100 + id))
+    };
+    let all = all_found(&IDS.map(Some), numbers);
+    assert_eq!(all, Some([113, 114, 115, 116, 117]));
+    assert_eq!(fetches.get(), 1, "five IDs, one fetch");
+    for absent in 0..IDS.len() {
+        let mut ids = IDS.map(Some);
+        ids[absent] = None;
+        fetches.set(0);
+        assert_eq!(all_found(&ids, numbers), None, "name {absent} not found");
+        assert_eq!(fetches.get(), 0, "no fetch with name {absent} not found");
+        let each = each_found(&ids, numbers);
+        assert_eq!(fetches.get(), 1, "each by itself: one fetch of the four");
+        assert_eq!(each[absent], None);
+    }
+    let failed = all_found(&IDS.map(Some), |_| None);
+    assert_eq!(failed, None, "a fetch of all five that fails");
+}
+
+/// A lookup that concludes is kept, and one that fails is made again. Of three names the first is found, the second is not listed and the third's lookup fails: the first pass gives the first name's ID alone. At the second pass the third's lookup finds its ID, which stands beside the first's, the second stays absent, and neither of the first two was asked a second time. A third pass asks nothing and keeps what stood. A cache that kept the failed lookup as a name not listed would give the third absent for good.
+#[test]
+fn a_lookup_that_fails_is_asked_again_and_a_hit_and_a_name_not_listed_are_asked_once() {
+    let cache = Cell::new([None; 3]);
+    let asked = RefCell::new([0; 3]);
+    let pass = |third: Lookup| {
+        resolved(&cache, |at| {
+            asked.borrow_mut()[at] += 1;
+            [Some(Some(21)), Some(None), third][at]
+        })
+    };
+    assert_eq!(pass(None), [Some(21), None, None], "the third failed");
+    assert_eq!(pass(Some(Some(23))), [Some(21), None, Some(23)]);
+    assert_eq!(*asked.borrow(), [1, 1, 2], "lookups made for each name");
+    assert_eq!(pass(Some(Some(99))), [Some(21), None, Some(23)]);
+    assert_eq!(*asked.borrow(), [1, 1, 2], "a third pass asks nothing");
+}
+
+/// The allowance IDs are one initialization's. A port that holds a found ID for each allowance name is reset and then re-initialized, with the driver's reset answering an error and, on a second port, zero: behind either the port keeps no ID of the initialization before it, and each name is to be looked up again. A port that kept its IDs across the driver's reset would read by the earlier initialization's.
+#[test]
+fn a_re_initialization_leaves_no_allowance_id_of_the_one_before_it_whether_or_not_it_succeeds() {
+    for rc in [-libc::EIO, 0] {
+        let (env, arena) = (Environment::detached(), new_arena());
+        let mut registration = ready(&env, &arena);
+        let dir = Dir::new(0x0402, Some(true));
+        let supervisor = Arc::new(Recorder::new());
+        let attached = Llq {
+            entry: 128,
+            push: 96,
+        };
+        let mut port = restartable(&dir, &mut registration, true, Arc::clone(&supervisor))
+            .driver_reset(attached, rc, "");
+        port.allowance_lookups()
+            .set([7, 8, 9, 10, 11].map(|id| Some(Some(id))));
+        assert_eq!(Port::reset(&mut port), Ok(()));
+        assert!(
+            Port::reinitialize(&mut port).is_err(),
+            "a detached port's re-initialization ends refused, its reset at {rc}"
+        );
+        let kept = port.allowance_lookups().get();
+        assert_eq!(kept, [None; 5], "behind a reset that answered {rc}");
+        assert!(Port::stop(&mut port).is_ok());
+        let proof = port.stop_proof().expect("the stop proves again");
+        registration.device_stopped(proof).unwrap();
+        let _undone = undone(registration);
+        assert_eq!(supervisor.requests(), 0);
+    }
+}
+
+/// A port whose ID names no device reads each of the six counts absent, and none as a zero: each name's lookup refuses the detached port's ID, as `rte_eth_tx_done_cleanup` does above, so no allowance ID is found and none is fetched, and the port reads no count of missed frames. The read of all five allowances or none, which stands over the same lookups, gives none.
+#[test]
+fn a_port_whose_id_names_no_device_reads_every_count_absent() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let registration = register(&env, &arena, &Fake::iommu(), IOMMU).unwrap();
+    let dir = Dir::new(0x0402, None);
+    let port = EnaPort::detached(
+        Function::file_backed(&dir.0).unwrap(),
+        None,
+        registration.id(),
+        true,
+        Arc::new(Quiet),
+    );
+    assert_eq!(port.counts(), PortCounts::default());
+    assert_eq!(port.allowances(), None);
 }

@@ -933,7 +933,7 @@ struct Invalidating {
 const UNTAKEN: u8 = KEY_BASE - 1;
 
 /// The fixture key index logical key 0 takes.
-const KEY_BASE: u8 = 100;
+pub(crate) const KEY_BASE: u8 = 100;
 
 /// The registry label of the upload of `key` at `version`.
 fn upload_label(key: u8, version: u32) -> Label {

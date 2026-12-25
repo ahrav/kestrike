@@ -1,25 +1,30 @@
-//! The cases on the bound volume. Each attaches its drivers, runs the trials of its form through the steps of
+//! The cases on the bound volume. Each first refuses a start that is not alone in its process on one test
+//! thread, with nothing attached. It then attaches its drivers, runs the trials of its form through the steps of
 //! `session` and `issue`, writes its record's end and its `RESULT`, ends every driver through the shared proven
 //! stop, and only then reports its status. Behind each trial the issuer records, it hands the holder its word,
 //! and fences no further trial behind a word it did not hand. The holder's loop starts a trial behind its
-//! first, and goes on to its stop behind its last, only behind
-//! that word or the end of its look for it. The holder quiesces its table
+//! first only behind that word, and goes on to its stop behind its last only behind
+//! that word or the end of its look for it; a last trial that ends the run early is followed by no look, and
+//! the loop then goes on to the stop no sooner than the window and five seconds behind that trial's meeting,
+//! or at once where the trial holds none. The holder quiesces its table
 //! through `session` ahead of its record's
 //! end, so that its last trial holds each terminal the stop returns; a quiesce that stays unproven within the
 //! stop's patience parks the holder behind its `RESULT`, with the table, its buffers and its registration held.
 //! A bring-up that fails starts no trial: an attach that failed and kept its controller parks, a driver that had
 //! attached goes through the shared proven stop, and the side then ends its record with no trial and fails.
 //! `restart_form` holds the restart's form.
+//! `own_key` holds the own key's form.
+//! Both of those attach under the pair of the local record, which each takes at its start through
+//! [`recorded_pair`] and from nowhere else: a record that the owner lock's restart admission does not pair with
+//! the host's present mappings ends the case there, ahead of its side's record and of any attach.
 
-use std::io::Write;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::super::super::connect;
 use super::super::super::disk::{SpdkConfig, SpdkDisk};
 use super::super::super::native::Native;
 use super::super::{
-    AbortOnUnwind, CONFIG, Refused, Unreachable, arena_on, attach_as, bound, stop_released,
+    AbortOnUnwind, CONFIG, Refused, arena_on, attach_as, bound, diagnose, stop_released,
 };
 use super::issue::issuing;
 use super::pace::Wall;
@@ -29,13 +34,16 @@ use super::session::{Inputs, Side, holding, limits, pair, settle};
 use super::stamp::Form;
 use crate::bind::{Host, OwnerLock};
 use crate::failover::evidence::Pair;
+use crate::failover::restart::LocalSource;
 use crate::native::{ArenaRegistration, DmaPolicy, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, Disk, EngineBudget, ReservationLimits};
 
+mod own_key;
 mod restart_form;
 
-pub(super) use restart_form::{ended, restart, tapped};
+pub(super) use own_key::own_key;
+pub(super) use restart_form::{ended, last_stop, restart, tapped};
 
 /// The stamped writes a writer keeps in flight, where its region and its attach grant as many.
 const DEPTH: u32 = 64;
@@ -76,6 +84,33 @@ fn open<'p>(
     let lines = standard_output().expect("the side duplicates descriptor 1 ahead of its attach");
     let lines = Box::new(lines);
     Side::open((form, name), inputs(), steps, (&boot, pairs), lines)
+}
+
+/// The pair a case attaches under where it attaches under the recorded pair: the pair of the local record that
+/// a production attach wrote, taken only from the authority that the owner lock's restart admission gives for
+/// that record. The admission holds the record, under the same `lock`, against the instance and boot `host`
+/// shows and against the locked mappings file, and neither connects nor runs a restart. The own key's case and
+/// the restart's case each call this once, at their start, ahead of their side's record and of their bring-up,
+/// and attach under no other pair: the restart's earlier incarnations attach under the pair their side holds.
+///
+/// # Errors
+///
+/// In words, with nothing attached: a local record that does not read; a mappings file that does not read; and
+/// a record the admission refuses, since the host shows no instance and boot, the file names another instance
+/// or boot, the record names another instance, or the file holds no device entry of the record's volume.
+pub(super) fn recorded_pair(lock: &OwnerLock, host: &Host) -> Result<Pair, String> {
+    let record = lock.local().map_err(|unread| {
+        format!("the local record does not read: {unread:?}; nothing is attached")
+    })?;
+    match lock.restart_authority(host, record) {
+        Ok(Ok(authority)) => Ok(authority.pair()),
+        Ok(Err(refused)) => Err(format!(
+            "the host's mappings do not admit the local record: {refused:?}; nothing is attached"
+        )),
+        Err(unread) => Err(format!(
+            "the owner lock's mappings file does not read: {unread:?}; nothing is attached"
+        )),
+    }
 }
 
 /// A writer's driver under `own`, in a table as deep as the attach grants up to [`DEPTH`] writes beside the
@@ -141,10 +176,23 @@ pub(super) fn tabled<'a, 'l, N: Native>(
     }
 }
 
-/// Finishes the environment behind the case's last proven stop and fails the case unless its side ended clean.
-fn finish(env: Environment, guard: AbortOnUnwind, clean: bool) {
-    let watchdog = Watchdog::arm(STOP, Arc::new(Unreachable)).unwrap();
-    env.finish(&watchdog).unwrap();
+/// Finishes the environment behind the case's last proven stop, under `watchdog`, and fails the case unless
+/// its side ended clean. The holder's and the issuer's case hand in the watchdog their one stop returned armed,
+/// whose deadline covers the environment's finish as the stop states: the finish then runs under the teardown's
+/// own watchdog, which parks where it expires, and under no second one armed behind it. The finish's result is
+/// kept, with the abort guard, across the watchdog's drop, which joins the watchdog's supervisor: where the
+/// watchdog expired, that drop waits for the supervisor's containment, which for a stop's watchdog is a park,
+/// so an expired finish ends the case parked, and the refusal unwinds under the guard only behind a
+/// containment that returned.
+pub(super) fn finish(env: Environment, watchdog: Watchdog, guard: AbortOnUnwind, clean: bool) {
+    let finished = env.finish(&watchdog);
+    // A refused finish may have read no clock: the disarm latches a deadline that passed unlatched, so the
+    // drop below waits for its containment.
+    if finished.is_err() {
+        let _ = watchdog.disarm();
+    }
+    drop(watchdog);
+    finished.unwrap();
     drop(guard);
     assert!(
         clean,
@@ -152,7 +200,66 @@ fn finish(env: Environment, guard: AbortOnUnwind, clean: bool) {
     );
 }
 
+/// The arguments of libtest that a case on the bound volume takes beside its own name. `--exact` and
+/// `--test-threads=1` are required, the others allowed.
+const START: [&str; 5] = [
+    "--exact",
+    "--test-threads=1",
+    "--ignored",
+    "--include-ignored",
+    "--nocapture",
+];
+
+/// Whether `arguments`, libtest's own, start one case alone in its process on one test thread: `--exact` and
+/// `--test-threads=1` each given, one argument beside the words of [`START`] that opens with no dash, which is
+/// then the case's name, and nothing else.
+///
+/// Beside more than one test thread libtest's own thread writes to descriptor 1 while a case runs, its notice
+/// of a case that has run for a minute. Neither the side's latch nor the signal mask of the case's thread
+/// covers that write, and where descriptor 1 refuses it the process ends with the controller attached. Alone
+/// in its process is `--exact` with one name: the environment initializes once in a process, and no other
+/// case of the run stands beside this one. The set of words is closed, since libtest gives an option that
+/// takes a value the next word whatever it opens with: behind `--skip`, a `--test-threads=1` is a filter and
+/// selects no count. So a passing start holds words of the set and one bare word, which libtest reads as this
+/// check does, and any other argument is refused: an option this check does not know, beside a name or in a
+/// name's place, `--test-threads` with its count as a word of its own, a count taken from
+/// `RUST_TEST_THREADS` alone, and a second name.
+///
+/// # Errors
+///
+/// In words, with the arguments the start gave.
+pub(super) fn alone(arguments: &[String]) -> Result<(), String> {
+    let given = |word: &str| arguments.iter().any(|argument| argument == word);
+    let mut others = arguments
+        .iter()
+        .filter(|argument| !START.contains(&argument.as_str()));
+    let named = others.next().is_some_and(|name| !name.starts_with('-')) && others.next().is_none();
+    if given("--exact") && given("--test-threads=1") && named {
+        return Ok(());
+    }
+    Err(format!(
+        "a case on the bound volume starts alone in its process on one test thread, with `--exact`, its own \
+         name and `--test-threads=1`, and beside them `--ignored`, `--include-ignored` or `--nocapture` \
+         alone; this start gave {arguments:?}: nothing is attached"
+    ))
+}
+
+/// Refuses a start of a case on the bound volume that is not [`alone`] on one test thread. A case runs this as
+/// its first statement, ahead of the binding step: it reads the process's arguments and nothing else, so a
+/// refused start has bound and attached nothing.
+///
+/// # Panics
+///
+/// With the refusal of [`alone`].
+pub(super) fn start_alone() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(refusal) = alone(&arguments) {
+        panic!("{refusal}");
+    }
+}
+
 pub(super) fn holder() {
+    start_alone();
     let (lock, env) = bound();
     assert!(
         connect::file_size_signal_blocked(),
@@ -179,15 +286,13 @@ pub(super) fn holder() {
         connect::hold("the holder's table stayed unquiesced")
     };
     let left = STOP.saturating_sub(Duration::from_nanos(quiesced));
-    drop(connect::stop_table(table, registration, left).unwrap());
-    if let Some(refused) = refused {
-        // Behind the proven stop, and dropped where standard error refuses it too.
-        let _ = writeln!(std::io::stderr(), "{refused}");
-    }
-    finish(env, guard, clean);
+    let watchdog = connect::stop_table(table, registration, left).unwrap();
+    say_refused(refused);
+    finish(env, watchdog, guard, clean);
 }
 
 pub(super) fn issuer() {
+    start_alone();
     let (lock, env) = bound();
     assert!(
         connect::file_size_signal_blocked(),
@@ -216,15 +321,19 @@ pub(super) fn issuer() {
     let held = unsafe { issuing(&mut side, disk, &arena, holder) };
     let clean = side.end();
     let refused = side.record.refused().map(str::to_owned);
-    drop(stop_released(held, registration, STOP).unwrap());
+    let watchdog = stop_released(held, registration, STOP).unwrap();
     say_refused(refused);
-    finish(env, guard, clean);
+    finish(env, watchdog, guard, clean);
 }
 
-/// Says the line a side's record refused on standard error, behind the case's proven stop; it is dropped where
-/// standard error refuses it too.
-fn say_refused(refused: Option<String>) {
+/// Says the line a side's record refused on standard error, behind the case's proven stop or ahead of its park
+/// where the restart form's stop stayed unproven, through the stop's bounded writer: the line is given up
+/// where standard error refuses it too or does not take it within the bound of a line. At its end a case says
+/// it under the watchdog its finish runs under, whose deadline a line with no bound could outlast, and a
+/// line with no bound ahead of a park could hold the case from it. Behind an earlier diagnostic of the thread
+/// that standard error did not take, the writer's latch stands and the line is not written at all.
+pub(super) fn say_refused(refused: Option<String>) {
     if let Some(refused) = refused {
-        let _ = writeln!(std::io::stderr(), "{refused}");
+        diagnose(format_args!("{refused}"));
     }
 }

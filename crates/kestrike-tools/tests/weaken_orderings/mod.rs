@@ -31,12 +31,11 @@ pub fn top() -> PathBuf {
         .expect("the checkout resolves")
 }
 
-/// `scratch` makes a directory of the checked helper under the scratch root, named for `label`.
+/// `scratch` makes a directory of the checked helper under the scratch root as the test support's
+/// `judged` returns it, named for `label`.
 pub(crate) fn scratch(label: &str) -> Scratch {
-    Scratch::within(
-        crate::scratch_support::scratch_root(),
-        &format!("weaken-{label}"),
-    )
+    let root = crate::scratch_support::judged(crate::scratch_support::scratch_root());
+    Scratch::within(&root, &format!("weaken-{label}"))
 }
 
 /// `tool` starts the binary as `weaken-orderings` with the checkout `top` and `args`, in `cwd`.

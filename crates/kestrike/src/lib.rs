@@ -72,10 +72,7 @@
         reason = "unit tests can exercise host code outside the simulation harness"
     )
 )]
-// The crate's unit tests build as four test targets from this one module
-// tree, so that no one compiler holds them all: this library target,
-// `net_unit`, whose root is `net_unit.rs`, `failover_unit`, whose root
-// is `failover_unit.rs`, and `storage_unit`, whose root is `storage_unit.rs`. Under `cfg(test)` the attribute
+// Under `cfg(test)` the attribute
 // brought in below stands ahead of the standard `#[test]` in every module
 // and hands each test function to the `unit_test!` macro in scope where the
 // function stands. `mod.rs` defines that macro for the tree, and a module
@@ -84,17 +81,13 @@
 // own target's tests as standard tests and drops the others' ahead of type
 // checking. A dropped test's fixtures still compile, so a root that drops
 // tests allows the dead code they leave.
-//
-// Clippy lints the tests and their fixtures together here: under
-// `cfg(clippy)` this target keeps every test, `net_unit` and `failover_unit`
-// keep none, and no allowance for dead code applies to this target.
 #![cfg_attr(
-    all(test, not(clippy)),
+    test,
     allow(
         dead_code,
         unused_imports,
         unused_macros,
-        reason = "the fixtures of the tests `net_unit`, `failover_unit` and `storage_unit` keep compile here without those tests"
+        reason = "the fixtures of the tests `net_unit`, `failover_unit`, `storage_unit` and `cell_unit` keep compile here without those tests"
     )
 )]
 
@@ -116,41 +109,40 @@ macro_rules! library_unit_test {
 #[cfg(test)]
 pub(crate) use library_unit_test;
 
-#[cfg(all(test, not(clippy)))]
+#[cfg(test)]
 macro_rules! net_unit_test {
     ($($test:tt)*) => {};
-}
-
-#[cfg(all(test, clippy))]
-macro_rules! net_unit_test {
-    ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
 pub(crate) use net_unit_test;
 
-#[cfg(all(test, not(clippy)))]
+#[cfg(test)]
 macro_rules! failover_unit_test {
     ($($test:tt)*) => {};
-}
-
-#[cfg(all(test, clippy))]
-macro_rules! failover_unit_test {
-    ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
 pub(crate) use failover_unit_test;
 
-#[cfg(all(test, not(clippy)))]
+#[cfg(test)]
 macro_rules! storage_unit_test {
     ($($test:tt)*) => {};
 }
+#[cfg(test)]
+pub(crate) use storage_unit_test;
 
-#[cfg(all(test, clippy))]
-macro_rules! storage_unit_test {
+#[cfg(test)]
+macro_rules! cell_unit_test {
+    ($($test:tt)*) => {};
+}
+#[cfg(test)]
+pub(crate) use cell_unit_test;
+
+#[cfg(test)]
+macro_rules! command_unit_test {
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
-pub(crate) use storage_unit_test;
+pub(crate) use command_unit_test;
 
 // `cargo fmt` formats only modules declared outside macros, so this
 // declaration, which no build compiles, gives it the module tree the
