@@ -883,6 +883,7 @@ mod survey {
             phase: Phase::Open,
             held,
             released: false,
+            fence: None,
         }
     }
 }
