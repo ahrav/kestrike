@@ -6311,21 +6311,38 @@ fn the_watermark_s_open_refuses_a_cut_staged_watermark_by_name_and_removes_a_who
     );
 }
 
-/// The store's open leaves the watermark's displaced name alone. A whole watermark file of the store's user with
+/// The store's open leaves a record's displaced name alone. A whole watermark file of the store's user with
 /// mode 0600 and one link stands under `watermark.displaced`, the name under which a converting record's
 /// exchange leaves the file it displaced, beside a watermark that loads. The file is of format 3, the format
-/// such a record converts. The next run's open takes its session, and the watermark's own open returns a log
-/// that loads: neither is refused for the entry. The sweep of the store's records keeps no entry, and the file
-/// keeps its bytes and its inode.
+/// such a record converts. A whole record of the store, another zone's census at its first version in one
+/// slot, stands under `standbys-2.displaced`: the store's sweep reads names by their key, the watermark is
+/// no key, and the same bytes under `standbys-2.tmp` are a staged create that the sweep removes. The next
+/// run's open takes its session, and the watermark's own open returns a log that loads: neither is refused
+/// for an entry. The sweep of the store's records keeps no entry. A watch on the store directory, read
+/// ahead of the case's own reads, shows that the opens and the sweep touch neither file: an open or a sweep
+/// that read an entry and dropped its bytes would leave it standing. Each file holds its bytes, and its name
+/// links the file laid there, by a descriptor the case holds across the opens, with its one name.
 #[test]
 fn the_store_s_open_leaves_a_whole_file_at_the_watermark_s_displaced_name_and_opens_beside_it() {
     const THIRD: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
     let state = state("displaced-watermark");
     let mut lock = lock(&state);
     volume_session(&mut lock, "vol-0a").unwrap();
-    let displaced = state.join("soak-store/watermark.displaced");
-    staged(&displaced, THIRD);
-    let stood = fs::metadata(&displaced).unwrap().ino();
+    let store = state.join(STORE_DIR);
+    let census = crate::failover::standbys::Census::empty(crate::failover::standbys::Zone(2));
+    let census = Item {
+        version: Version::FIRST,
+        value: census.encode(),
+    };
+    let entries = [
+        ("watermark.displaced", THIRD.to_vec()),
+        ("standbys-2.displaced", slot(0, &census)),
+    ];
+    let laid = entries.each_ref().map(|(name, bytes)| {
+        staged(&store.join(name), bytes);
+        fs::File::open(store.join(name)).unwrap()
+    });
+    let mut watch = Watch::of(&store);
     let opened = volume_session(&mut lock, "vol-0a").map(drop);
     let (dir, owner) = store_dir(&lock).unwrap();
     let loaded = HeldLog::in_dir(&dir)
@@ -6333,12 +6350,16 @@ fn the_store_s_open_leaves_a_whole_file_at_the_watermark_s_displaced_name_and_op
         .map_err(|error| error.to_string());
     let kept = LocalStore::over(dir, owner).unwrap().swept();
     let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
-    let left = (
-        fs::read(&displaced).ok().map(|held| held == THIRD),
-        fs::metadata(&displaced)
-            .ok()
-            .map(|meta| meta.ino() == stood),
-    );
+    let touched = watch.touched();
+    let touched = entries.each_ref().map(|(name, _)| touched.contains(*name));
+    let left = std::array::from_fn::<_, 2, _>(|at| {
+        let (name, bytes) = &entries[at];
+        let path = store.join(name);
+        let held = fs::read(&path).ok().map(|held| &held == bytes);
+        (held, crate::bind::fixture::laid(&path, &laid[at]))
+    });
+    let read = watch.touched();
+    let read = entries.each_ref().map(|(name, _)| read.contains(*name));
     drop(lock);
     remove(&state);
     assert_eq!(opened, Ok(()), "the next run's open");
@@ -6350,8 +6371,15 @@ fn the_store_s_open_leaves_a_whole_file_at_the_watermark_s_displaced_name_and_op
     );
     assert_eq!(
         left,
-        (Some(true), Some(true)),
-        "the displaced name's file: its bytes and its inode"
+        [(Some(true), Some((true, 1))); 2],
+        "each displaced name's file: its bytes, and whether its name links the file laid there with its \
+         one name"
+    );
+    assert_eq!(
+        (touched, read),
+        ([false; 2], [true; 2]),
+        "(whether the opens and the sweep touched each displaced name's file, control: whether the watch \
+         reports the case's own read of each)"
     );
 }
 
