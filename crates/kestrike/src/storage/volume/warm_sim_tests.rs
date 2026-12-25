@@ -374,6 +374,10 @@ pub(crate) fn tenure_a_untrusted(
     untrusted: u8,
     content: impl Fn(u8) -> Vec<u8>,
 ) -> TenureA {
+    assert!(
+        (1..=count).contains(&untrusted),
+        "object {untrusted} is none of the tenure's {count} objects"
+    );
     let session = predecessor_session();
     tenure_on(
         media(MEDIA),

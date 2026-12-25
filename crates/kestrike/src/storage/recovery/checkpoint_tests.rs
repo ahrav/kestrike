@@ -2615,11 +2615,11 @@ fn a_stitched_entry_is_classified_at_its_seal() {
 fn a_slot_entry_the_suffix_removed_reads_paired_from_its_chunk_whichever_entry_it_is() {
     use super::delta::{Cause, Record, identity_of};
     let inserted = entry(500, 4, 64 * 500);
-    let load = |present: Option<usize>| {
+    let load = |present: Option<(usize, (u64, u32))>| {
         let mut checkpoint_entries = entries(60);
-        if let Some(at) = present {
+        if let Some((at, pair)) = present {
             let entry = &mut checkpoint_entries[at];
-            (entry.deadline_ns, entry.lifetime_ms) = (5_000_000_000, 1_000);
+            (entry.deadline_ns, entry.lifetime_ms) = pair;
         }
         let crc = Crc32c::detect();
         let units = encode(crc, checkpoint(5), &checkpoint_entries, u32::MAX).unwrap();
@@ -2650,7 +2650,15 @@ fn a_slot_entry_the_suffix_removed_reads_paired_from_its_chunk_whichever_entry_i
     };
     assert_eq!(paired(&load(None)), 0, "every saved pair is absent");
     for at in 0..60 {
-        assert_eq!(paired(&load(Some(at))), 1, "the present pair of entry {at}");
+        let present = Some((at, (5_000_000_000, 1_000)));
+        assert_eq!(paired(&load(present)), 1, "the present pair of entry {at}");
+    }
+    for pair in [(5_000_000_000, 0), (0, 1_000)] {
+        assert_eq!(
+            paired(&load(Some((7, pair)))),
+            1,
+            "the half-zero pair {pair:?}"
+        );
     }
 }
 

@@ -1241,6 +1241,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // unit 0 holds only counts, so its damage loses no entry.
         let failed = |damage: &Damage| damage.failed.iter().any(|&unit| unit > 0);
         let lost = load.damage.as_ref().is_some_and(failed) && load.slot_found == 0;
+        let holed = load.damage.as_ref().is_some_and(failed);
         let loss = load.damage.as_ref().map(Damage::cause);
         let suffix = &load.suffix;
         let overlong = (suffix.overlong > 0).then_some(LoadCause::Saved);
@@ -1286,7 +1287,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 let pairs = pairs.map(|(_, entry, _)| (entry.deadline_ns, entry.lifetime_ms));
                 return clock.is_err() && !pairs.into_iter().all(absent);
             }
-            clock.is_err() && (load.damage.is_some() || suffix.paired > 0 || paired())
+            clock.is_err() && (holed || suffix.paired > 0 || paired())
         };
         let refused = refused.or_else(|| judges().then_some(clocked));
         if let Some((refusal, cause)) = refused {

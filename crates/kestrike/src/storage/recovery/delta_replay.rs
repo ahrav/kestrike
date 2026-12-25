@@ -884,12 +884,13 @@ fn resolve(
     let fated = |mark| entries.iter().zip(&fate).filter(move |e| *e.1 == mark);
     load.withheld.extend(fated(1).map(|e| identity_of(e.0)));
     load.superseded.extend(fated(2).map(|e| identity_of(e.0)));
-    let mut fates = fate.iter();
+    let (mut fates, mut at) = (fate.iter(), 0);
     entries.retain(|entry| {
         let live = fates.next() == Some(&0);
-        if !live {
+        if !live && at >= levels[0] {
             load.paired += u64::from(!absent((entry.deadline_ns, entry.lifetime_ms)));
         }
+        at += 1;
         live
     });
     entries

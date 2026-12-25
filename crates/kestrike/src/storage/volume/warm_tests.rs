@@ -2576,11 +2576,22 @@ fn a_refused_clock_opens_absent_pairs_and_refuses_each_place_of_a_present_pair()
     use super::super::super::recovery::checkpoint::{Damage, UnitDamage};
     type Build = fn(&Storage<TestPlatform>, Vec<CaptureEntry>) -> SlotLoad;
     type Case = (&'static str, &'static [bool], Build, (bool, bool));
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
+        ("every pair absent", &[true, true], handed, (false, false)),
         (
-            "every pair absent",
+            "a failed counts unit among whole data units",
             &[true, true],
-            |storage, entries| handed(storage, entries),
+            |storage, entries| {
+                let mut load = handed(storage, entries);
+                load.slot_found = 2;
+                load.damage = Some(Damage {
+                    first: UnitDamage::Chunk { unit: 0 },
+                    failed: vec![0],
+                    unread: Vec::new(),
+                    other: false,
+                });
+                load
+            },
             (false, false),
         ),
         (
@@ -2589,12 +2600,7 @@ fn a_refused_clock_opens_absent_pairs_and_refuses_each_place_of_a_present_pair()
             |_, _| SlotLoad::handed(Vec::new()),
             (false, false),
         ),
-        (
-            "a kept entry",
-            &[true, false],
-            |storage, entries| handed(storage, entries),
-            (true, true),
-        ),
+        ("a kept entry", &[true, false], handed, (true, true)),
         (
             "a dropped entry",
             &[true, false],
@@ -2618,7 +2624,7 @@ fn a_refused_clock_opens_absent_pairs_and_refuses_each_place_of_a_present_pair()
             (true, false),
         ),
         (
-            "a failed unit among whole ones",
+            "a failed data unit among whole ones",
             &[true, true],
             |storage, entries| {
                 let mut load = handed(storage, entries);
@@ -2671,6 +2677,49 @@ fn a_refused_clock_opens_absent_pairs_and_refuses_each_place_of_a_present_pair()
             "{name}, trusted"
         );
     }
+}
+
+#[test]
+fn a_torn_counts_unit_opens_a_load_of_absent_pairs_under_a_refused_clock() {
+    use super::super::super::IO_UNIT;
+    let (store, mut entries, _) = written(2);
+    for entry in &mut entries {
+        (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
+    }
+    relaunch(
+        &store,
+        |storage, reader| {
+            let (layout, ck, mut bytes) = slot_image_under(&entries, false, entries[0].session);
+            let first = crate::failover::records::FIRST_SLOT_UNIT as usize;
+            let unit_0 = (first + ck.slot as usize * layout.slot_units as usize) * IO_UNIT;
+            bytes[unit_0 + IO_UNIT - 1] ^= 1;
+            let whole = super::super::super::checkpoint::READ_LEN;
+            let cap = limits(storage).n_max;
+            let read = (&bytes[..], whole, None);
+            let load = decoded_from(storage, (&layout, ck, &[]), (reader, cap), read);
+            let failed = load.damage.as_ref().map(|damage| damage.failed.clone());
+            assert_eq!(
+                (load.verdict, failed, load.slot_found),
+                (Ok(()), Some(vec![0]), 2),
+                "premise: the decode loses the counts unit alone"
+            );
+            load
+        },
+        |storage, volume, control| {
+            volume.clock = super::super::clock::Clock::new(
+                super::super::super::portable::scripted::ScriptedClock::untrusted(),
+            );
+            let before = pristine(storage);
+            settle(volume, control);
+            let warm = volume.recovery_record().warm;
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            assert_eq!(
+                (warm.installed, warm.omitted, warm.failed_units, warm.cause),
+                (0, 2, 1, None)
+            );
+            assert_eq!((units(storage), resident(storage)), (before, 0));
+        },
+    );
 }
 
 /// A load of no destination and a load whose every entry the coverage covers each commit an empty restored set: the

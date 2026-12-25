@@ -288,7 +288,7 @@ fn a_takeover_under_a_refused_clock_opens_a_checkpoint_of_absent_pairs_and_serve
 }
 
 #[test]
-fn a_takeover_under_a_refused_clock_holds_a_checkpoint_with_one_present_pair() {
+fn a_takeover_under_a_refused_clock_holds_a_checkpoint_that_stores_present_pairs() {
     let a = tenure_a_untrusted(COUNT, LIVE_ONLY, |n| content(n, first(n)));
     let records = shard_store(a.named, false);
     let mut world = World::over(a, records, false, |_| None);
@@ -306,7 +306,7 @@ fn a_takeover_under_a_refused_clock_holds_a_checkpoint_with_one_present_pair() {
     );
 }
 
-fn reused(present: bool, trusted: bool) -> (MetadataOutcome, Clocked, u64, Vec<u8>) {
+fn reused(present: bool, trusted: bool) -> (MetadataOutcome, Clocked, u64, Vec<(u8, Vec<u8>)>) {
     use crate::storage::portable::scripted::TEST_EARLIEST;
     let mut world = unpaired_world();
     world.untrusted = true;
@@ -336,17 +336,27 @@ fn reused(present: bool, trusted: bool) -> (MetadataOutcome, Clocked, u64, Vec<u
         );
         serving.capture_pass();
         serving.run_until_quiet();
-        serving.idle_device();
     });
     world.untrusted = !trusted;
     world.designate_fresh();
     serve_taken(&mut world, d_host(), |world, serving, outcome| {
-        let served = match outcome {
-            MetadataOutcome::Open => serving.read_all(world),
-            _ => Vec::new(),
-        };
+        if outcome == MetadataOutcome::Open {
+            serving.read_all(world);
+            let missed = (1..=FILLED).filter(|&n| world.missed(n)).count();
+            let expected = usize::from(COUNT) + usize::from(!present);
+            assert_eq!(missed, expected, "each omitted object answers missing");
+        }
+        let hits = world.events.iter().filter_map(|event| match event {
+            Event::Read {
+                n,
+                answer: Answer::Hit(_, bytes),
+                ..
+            } => Some((*n, bytes.clone())),
+            _ => None,
+        });
+        let hits = hits.collect();
         let warm = serving.owner.recovery_report().warm;
-        (outcome, (warm.cause, warm.reason), warm.installed, served)
+        (outcome, (warm.cause, warm.reason), warm.installed, hits)
     })
 }
 
@@ -355,7 +365,8 @@ fn units_a_takeover_under_a_refused_clock_left_free_carry_a_fill_judged_by_its_o
     let open = MetadataOutcome::Open;
     assert_eq!(reused(false, false), (open, (None, None), 0, vec![]));
     assert_eq!(reused(false, true), (open, (None, None), 0, vec![]));
-    assert_eq!(reused(true, true), (open, (None, None), 1, vec![FILLED]));
+    let refill = (FILLED, content(FILLED, first(FILLED)));
+    assert_eq!(reused(true, true), (open, (None, None), 1, vec![refill]));
     let unrestorable = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
     assert_eq!(
         reused(true, false),

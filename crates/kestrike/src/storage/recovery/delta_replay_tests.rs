@@ -628,6 +628,21 @@ fn the_replay_counts_each_discarded_insert_that_stores_a_present_pair() {
     assert_eq!((live.len(), report.paired), (0, 2), "two withheld inserts");
     let (_, report) = replayed(&[insert(&paired(x.clone())), insert(&peer)]);
     assert_eq!(report.paired, 1, "one of two withheld inserts");
+
+    let row = paired(x.clone());
+    let removal = [remove(&row, Cause::Evict)];
+    let mut medium = Medium::default();
+    let head = medium.write(0, packed(0, &removal));
+    let load = medium.replay(std::slice::from_ref(&row), 0, &[suffix(0, head, head)]);
+    assert_eq!(
+        load.entries.len(),
+        0,
+        "the record removes the checkpoint's row"
+    );
+    assert_eq!(
+        load.report.paired, 0,
+        "a removed checkpoint row is no suffix insert"
+    );
 }
 
 const UNWRITTEN: u64 = 0x00DE_17A5_EED0_0003;

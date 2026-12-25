@@ -1177,35 +1177,76 @@ fn one_present_pair_keeps_the_clock_s_refusal_wherever_the_replay_leaves_it() {
 
 #[test]
 fn a_present_insert_behind_a_hole_refuses_the_load_as_damage_ahead_of_the_clock() {
-    let steps = [Step::Fill(10), Step::Seal, Step::Fill(11)];
-    let second = opened(&absent_cut(), TRUSTED, &steps);
+    for (cut, nine) in [(absent_cut as fn() -> Left, false), (kept_in_the_cut, true)] {
+        let steps = [Step::Fill(10), Step::Seal, Step::Fill(11)];
+        let second = opened(&cut(), TRUSTED, &steps);
+        let pairs = saved(&second.left, second.ran.durable);
+        assert_eq!(pairs, [vec![(9, nine)], vec![(10, true), (11, true)]]);
+        let ((store, media), _) = &second.left;
+        let last = *shard_record(store).ancestry.as_slice().last().unwrap();
+        let block_of = |n: u8| {
+            let holds = |lsn: &u64| {
+                let unit = block_unit(*lsn) as usize;
+                let records = block_records_at(&media.borrow(), unit, last.session, *lsn);
+                let inserts = |record: &SuffixRecord| matches!(record, SuffixRecord::Insert(entry) if entry.key == object_key(n));
+                records.iter().any(inserts)
+            };
+            (last.start..second.ran.durable).find(holds)
+        };
+        assert_eq!(
+            shard_record(store).cut,
+            0,
+            "the second tenure published no cut"
+        );
+        let (ten, eleven) = (block_of(10).unwrap(), block_of(11).unwrap());
+        assert!(
+            ten < eleven,
+            "object 11's INSERT lies behind object 10's block"
+        );
+        media.borrow_mut()[block_unit(ten) as usize * IO_UNIT + IO_UNIT / 2] ^= 0xff;
+        let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+        for reading in [UNTRUSTED, TRUSTED] {
+            let held = restart(&second.left, reading, &[]).map(|opened| opened.counts);
+            assert_eq!(held, Err((stale, (Some(LoadCause::Saved), None))));
+        }
+    }
+}
+
+#[test]
+fn a_present_pair_in_an_unflushed_tail_opens_under_a_refused_clock_and_stays_lost() {
+    let second = opened(&absent_cut(), TRUSTED, &[Step::Fill(10)]);
+    let pairs = saved(&second.left, second.ran.durable);
+    assert_eq!(pairs, [vec![(9, false)], vec![(10, true)]]);
     let ((store, media), _) = &second.left;
     let last = *shard_record(store).ancestry.as_slice().last().unwrap();
-    let block_of = |n: u8| {
-        let holds = |lsn: &u64| {
-            let unit = block_unit(*lsn) as usize;
-            let records = block_records_at(&media.borrow(), unit, last.session, *lsn);
-            let inserts = |record: &SuffixRecord| matches!(record, SuffixRecord::Insert(entry) if entry.key == object_key(n));
-            records.iter().any(inserts)
-        };
-        (last.start..second.ran.durable).find(holds)
-    };
-    assert_eq!(
-        shard_record(store).cut,
-        0,
-        "the second tenure published no cut"
-    );
-    let (ten, eleven) = (block_of(10).unwrap(), block_of(11).unwrap());
+    let tail = second.ran.durable - 1;
     assert!(
-        ten < eleven,
-        "object 11's INSERT lies behind object 10's block"
+        tail >= last.certified && tail >= last.start,
+        "object 10's block is the suffix's last and lies at or above its certified end: {last:?}"
     );
-    media.borrow_mut()[block_unit(ten) as usize * IO_UNIT + IO_UNIT / 2] ^= 0xff;
-    let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
-    for reading in [UNTRUSTED, TRUSTED] {
-        let held = restart(&second.left, reading, &[]).map(|opened| opened.counts);
-        assert_eq!(held, Err((stale, (Some(LoadCause::Saved), None))));
-    }
+    let at = block_unit(tail) as usize * IO_UNIT + IO_UNIT / 2;
+    media.borrow_mut()[at] ^= 0xff;
+    let steps = [Step::Reads(TRUSTED), Step::Fill(11)];
+    let third = opened(&second.left, UNTRUSTED, &steps);
+    assert_eq!(
+        third.counts,
+        (0, 1, 0),
+        "the load reads object 9's entry alone"
+    );
+    assert_eq!(
+        third.ran.filled[0].1, second.ran.filled[0].1,
+        "object 10's units"
+    );
+    let record = shard_record(&third.left.0.0);
+    let closed = record.ancestry.as_slice().iter();
+    let closed = closed.filter(|suffix| suffix.session == last.session);
+    let ends: Vec<u64> = closed.map(|suffix| suffix.certified).collect();
+    assert_eq!(ends, [tail], "the open certified that suffix to the hole");
+    media.borrow_mut()[at] ^= 0xff;
+    let fourth = opened(&third.left, TRUSTED, &[Step::Get(10), Step::Get(11)]);
+    let hit = (11, Fetched::Complete, content(11, 11));
+    assert_eq!(fourth.ran.served, [missing(10), hit]);
+    assert_eq!(fourth.counts.0, 1, "the refill alone installs");
 }
 
 #[test]
@@ -1218,6 +1259,8 @@ fn units_an_open_under_a_refused_clock_left_free_carry_a_fill_judged_by_its_own_
         let freed = first.filled.iter().any(|fill| fill.1 == units);
         assert!(freed, "object 11 took units the open left free: {units:?}");
         assert_eq!(pair != (0, 0), present, "object 11's pair");
+        let durable = saved(&second.left, second.ran.durable);
+        assert_eq!(durable, [vec![(9, false)], vec![(11, present)]]);
         let reading = if trusted { TRUSTED } else { UNTRUSTED };
         let steps = [Step::Get(9), Step::Get(10), Step::Get(11)];
         let third = restart(&second.left, reading, &steps);
@@ -1240,7 +1283,7 @@ fn units_an_open_under_a_refused_clock_left_free_carry_a_fill_judged_by_its_own_
 }
 
 #[test]
-fn an_acknowledged_invalidate_holds_through_an_open_under_a_refused_clock_and_a_refill() {
+fn an_invalidate_s_removal_holds_through_an_open_under_a_refused_clock_and_a_refill() {
     for (present, trusted) in [(false, false), (false, true), (true, true)] {
         let (left, ran) = fresh(UNTRUSTED, &[Step::Fill(9), Step::Cut, Step::Invalidate(9)]);
         assert_eq!(saved(&left, ran.durable), [vec![(9, false)], vec![]]);
@@ -1255,6 +1298,8 @@ fn an_acknowledged_invalidate_holds_through_an_open_under_a_refused_clock_and_a_
         let refilled = (9, Fetched::Complete, content(9, 0x99));
         assert_eq!(second.counts, (0, 0, 0));
         assert_eq!(second.ran.served, [missing(9), refilled.clone()]);
+        let durable = saved(&second.left, second.ran.durable);
+        assert_eq!(durable, [vec![(9, false)], vec![(9, present)]]);
         let reading = if trusted { TRUSTED } else { UNTRUSTED };
         let third = opened(&second.left, reading, &[Step::Get(9)]);
         let name =
