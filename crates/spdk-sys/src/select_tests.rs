@@ -3694,10 +3694,12 @@ const HONORING_CONFIGURE: &str = "printf '%s\\n' \"$@\" > \"$TMPDIR/words/config
 /// The stand-in `make install` writes one archive where the makefiles of the pinned SPDK would:
 /// under the `DESTDIR` of its command line, of its environment or of `configure`'s, in `libdir`,
 /// `CONFIG_LIBDIR` or the `lib` of `CONFIG_PREFIX`, each read from the environment ahead of the
-/// configured prefix, with a `libdir` of `MAKEFLAGS` ahead of all. Any other call runs the file
+/// configured prefix, with a `libdir` of `MAKEFLAGS` ahead of all. It writes the
+/// `PIP_IGNORE_INSTALLED` it was started with as `pip`. Any other call runs the file
 /// `during` of the case's directory where the case wrote one.
 const HONORING_MAKE: &str = "compgen -e >> \"$TMPDIR/words/reached\"\n\
     [ \"${1:-}\" = install ] || { [ ! -f \"$TMPDIR/words/during\" ] || . \"$TMPDIR/words/during\"; exit; }\n\
+    printf %s \"${PIP_IGNORE_INSTALLED-}\" > \"$TMPDIR/words/pip\"\n\
     for word; do case $word in DESTDIR=*) stage=${word#DESTDIR=} ;; esac; done\n\
     for word in ${MAKEFLAGS-}; do case $word in libdir=*) libdir=${word#libdir=} ;; esac; done\n\
     base=${CONFIG_PREFIX-$(cat \"$TMPDIR/words/configured\")}\n\
@@ -3837,7 +3839,10 @@ fn the_build_installs_nothing_where_another_directory_took_the_judged_name() {
 
 /// `build` judges PREFIX and measures the archives under it. `configure` and `make` start under
 /// the variables of `KEPT` alone, so a destination, a Make setting or a startup file of the
-/// caller's environment reaches neither, and the archive lands under PREFIX.
+/// caller's environment reaches neither, and the archive lands under PREFIX. `make install`
+/// gets one variable more, the build's own `PIP_IGNORE_INSTALLED=1`, whatever value its caller
+/// exports under that name: pip then leaves a package the host's Python already holds, where a
+/// build without the variable has pip remove that package outside PREFIX.
 #[test]
 fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports() {
     let tree = Tree::new("install-destinations");
@@ -3887,6 +3892,11 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
             "PIP_CONFIG_FILE",
             OsStr::new("/etc/pip.conf"),
         ),
+        (
+            "pip-ignore-installed",
+            "PIP_IGNORE_INSTALLED",
+            OsStr::new("0"),
+        ),
     ] {
         let dir = root.join(case);
         std::fs::create_dir(&dir).unwrap();
@@ -3915,9 +3925,10 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
             .filter(|name| !SHELL_SET.contains(name))
             .map(ToString::to_string)
             .collect();
-        let mut expected: BTreeSet<String> = ["CFLAGS", "HOME", "PATH", "TMPDIR"]
-            .map(ToString::to_string)
-            .into();
+        let mut expected: BTreeSet<String> =
+            ["CFLAGS", "HOME", "PATH", "PIP_IGNORE_INSTALLED", "TMPDIR"]
+                .map(ToString::to_string)
+                .into();
         if name == "PIP_CONFIG_FILE" {
             expected.insert(name.to_string());
         }
@@ -3926,6 +3937,12 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
             failed.push(std::format!(
                 "{case}: configure and make started under {reached:?}, which differs from \
                  {expected:?} in {beside:?}"
+            ));
+        }
+        let pip = read_if_present(&dir.join("pip"));
+        if pip.as_deref() != Some("1") {
+            failed.push(std::format!(
+                "{case}: make install started with PIP_IGNORE_INSTALLED as {pip:?}"
             ));
         }
         let inputs = built.inputs.unwrap_or_default();

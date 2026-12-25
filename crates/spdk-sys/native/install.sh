@@ -52,6 +52,13 @@
 # commits and the measurement `measure` takes of the fresh install), and runs
 # `record`.
 #
+# `make install` of the pinned SPDK runs pip, which stages SPDK's Python
+# package under PREFIX. `build` starts it with PIP_IGNORE_INSTALLED=1: pip
+# then passes over a package `spdk` that the host's Python already holds, as
+# the one of an install at another prefix. Without the variable pip removes
+# that package first, outside PREFIX, and the install ends there for a user
+# who may not remove it.
+#
 # `build` reads the build host's Arm implementer and part from cpu0's
 # MIDR_EL1 through the tool `native-install`. For Neoverse V3 (Graviton5,
 # implementer 0x41, part 0xd84), `build` appends `-Dplatform=v2` to
@@ -406,7 +413,7 @@ build() (
   mkdir -p "$stage"
   (cd "$tree/spdk" && "${TOOL[@]}" cleared -- ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" \
     && "${TOOL[@]}" cleared -- make -j"$(nproc)" "${variables[@]}" \
-    && "${TOOL[@]}" cleared -- make install "DESTDIR=$tree/stage")
+    && "${TOOL[@]}" cleared -- env PIP_IGNORE_INSTALLED=1 make install "DESTDIR=$tree/stage")
   (
     # The copy keeps the mode of each staged entry, and under a default ACL of the scratch directory `make
     # install` can stage an entry that its group can write. The read covers the entries below `stage`, the
