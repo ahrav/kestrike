@@ -1603,6 +1603,20 @@ impl FakeKernel {
                 "ip -4 -o addr show dev ens7".to_owned(),
                 Some("4: ens7    inet 10.0.1.7/24 brd 10.0.1.255 scope global ens7\n".to_owned()),
             ),
+            (
+                fake_links::address_listing("ens6"),
+                Some(fake_links::addressed(
+                    &fake_links::ens6(),
+                    &[fake_links::ens6_address()],
+                )),
+            ),
+            (
+                fake_links::address_listing("ens7"),
+                Some(fake_links::addressed(
+                    &fake_links::Link::ether(4, "ens7", ENI_MAC),
+                    &[fake_links::Address::inet("10.0.1.7", 24, "ens7").broadcast("10.0.1.255")],
+                )),
+            ),
             // The rules a host holds until one is added or deleted.
             (
                 "ip -4 -o rule show".to_owned(),

@@ -284,6 +284,8 @@ mod boot_mark_tests;
 #[cfg(test)]
 mod capture_closing_tests;
 #[cfg(test)]
+mod capture_listing_tests;
+#[cfg(test)]
 mod changed_pci_identity_tests;
 mod changes;
 mod checkpoint;
