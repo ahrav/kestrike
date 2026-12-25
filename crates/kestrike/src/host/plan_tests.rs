@@ -398,8 +398,9 @@ fn a_report_above_the_drivers_largest_command_is_refused_with_the_registrant_key
 /// eight read commands and one metadata command over a depth of 16. Two reservation commands, the loader's
 /// count, and six are planned, six leaving a write the last slot, and the reservation pool holds a buffer for
 /// each. Seven reach the depth and are refused in the plan's words, with the key the reservation pool is sized
-/// from. The limits' own constructor admits seven, so a plan that judged the report's length alone would
-/// stand, and its volume would be refused at the attach.
+/// from, and so are eight, a sum above the depth, and the widest count of the limits' type, whose sum with the
+/// other shares passes that type. The limits' own constructor admits each, so a plan that judged the report's
+/// length alone would stand, and its volume would be refused at the attach.
 #[test]
 fn a_reservation_command_count_that_leaves_a_write_no_slot_is_refused_ahead_of_the_arena() {
     let limits = |commands| ReservationLimits::new(8, commands, 100_000, 200_000).unwrap();
@@ -415,13 +416,18 @@ fn a_reservation_command_count_that_leaves_a_write_no_slot_is_refused_ahead_of_t
             .pool(PoolKind::Reservation);
         assert_eq!(reports.count, commands);
     }
-    let past = Config {
-        limits: limits(7),
-        ..configured()
-    };
-    let words = "7 reservation commands leave a write no slot of the command table of 16 slots beside its 8 \
-        read and 1 metadata commands; the count is the command reserve, which no key of the configuration sets";
-    assert_eq!(refusal(&past), (vec!["registrant_max"], words.to_owned()));
+    for commands in [7, 8, u32::MAX] {
+        let past = Config {
+            limits: limits(commands),
+            ..configured()
+        };
+        let words = format!(
+            "{commands} reservation commands leave a write no slot of the command table of 16 slots beside \
+             its 8 read and 1 metadata commands; the count is the command reserve, which no key of the \
+             configuration sets"
+        );
+        assert_eq!(refusal(&past), (vec!["registrant_max"], words));
+    }
 }
 
 /// A sizing value its constructor refuses is refused with the three sizing keys and that constructor's
