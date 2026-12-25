@@ -288,18 +288,24 @@ impl fmt::Display for BindError {
             Self::Identity(error) => write!(f, "identity: {error}"),
             Self::Lock(error) => write!(f, "Lock({error:?})"),
             Self::OtherOwner { bdf, state_dir } => {
-                write!(f, "OtherOwner {{ bdf: {bdf:?}, state_dir: {state_dir:?} }}")
+                let state_dir = escaped_path(state_dir);
+                write!(
+                    f,
+                    "OtherOwner {{ bdf: {bdf:?}, state_dir: \"{state_dir}\" }}"
+                )
             }
             Self::RecordChanged { state_dir } => {
-                write!(f, "RecordChanged {{ state_dir: {state_dir:?} }}")
+                let state_dir = escaped_path(state_dir);
+                write!(f, "RecordChanged {{ state_dir: \"{state_dir}\" }}")
             }
             Self::AlreadyBound {
                 state_dir,
                 requested_volume,
             } => {
+                let state_dir = escaped_path(state_dir);
                 write!(
                     f,
-                    "AlreadyBound: a mappings record exists in {state_dir:?}; the requested bind"
+                    "AlreadyBound: a mappings record exists in \"{state_dir}\"; the requested bind"
                 )?;
                 if let Some(volume) = requested_volume {
                     write!(f, " of volume {volume:?}")?;
@@ -377,6 +383,11 @@ pub fn mappings_path(state_dir: &Path) -> PathBuf {
     state_dir.join(MAPPINGS_NAME)
 }
 
+pub fn escaped_path(path: &Path) -> impl fmt::Display + '_ {
+    use std::os::unix::ffi::OsStrExt as _;
+    path.as_os_str().as_bytes().escape_ascii()
+}
+
 pub fn shell_word(path: &Path) -> Option<String> {
     let plain = |text: &str| {
         !text.is_empty()
@@ -384,7 +395,7 @@ pub fn shell_word(path: &Path) -> Option<String> {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"/._-+:@%=,".contains(&byte))
     };
     let text = path.to_str()?;
-    if text.chars().any(char::is_control) {
+    if !text.is_ascii() || text.chars().any(char::is_control) {
         return None;
     }
     Some(match plain(text) {
@@ -591,7 +602,7 @@ impl fmt::Display for StateDirRefusal {
             StateDirFault::Untrusted(_) => write!(
                 f,
                 "{} must be root's or the owner's, writable by them alone, on a local file system type",
-                self.path.display()
+                escaped_path(&self.path)
             ),
             StateDirFault::Create(error) => write!(f, "{error}"),
         }

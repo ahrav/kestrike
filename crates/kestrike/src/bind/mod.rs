@@ -476,8 +476,8 @@ pub(crate) use authority::{
 pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
-    Released, StateDirFault, StateDirRefusal, VfioPosture, admit_state_dir, make_state_dir,
-    mappings_path, prepare_state_dir, private_state_dir, shell_word,
+    Released, StateDirFault, StateDirRefusal, VfioPosture, admit_state_dir, escaped_path,
+    make_state_dir, mappings_path, prepare_state_dir, private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};

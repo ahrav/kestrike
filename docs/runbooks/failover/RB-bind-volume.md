@@ -1439,6 +1439,11 @@ What the read does not see:
   again on the status, and the line's item below names the check or the repair. Status `2`: the request was
   refused with the usage line, and the tool read nothing. A unit or a script starts the tool again on no status
   alone.
+  Each line of the tool that names the state directory, an entry on the way to it, its record or an
+  `--other-state-dir` prints each byte of the name outside printable ASCII escaped, as `\xc2\xa0` for a
+  non-breaking space; the line of a kept staging entry prints its directory as the command gave it. Where a line
+  shows such an escape, the command named another directory than `{bind_state_dir}` as the operator file gives
+  it: compare the two ahead of every act of the line's item.
   - `kestrike-bind: write-combining manifest {wc_manifest}: Manifest("file system")`: the manifest stands on a
     file system type outside the Entry conditions' list, as an NFS mount is. The tool read no line of the
     manifest, wrote no driver attribute and no mappings record, and the controller is still on `nvme`. Place

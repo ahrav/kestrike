@@ -692,6 +692,15 @@ apart:
 | 2 | usage | A request the parser refuses, with the usage line. |
 | 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused or found the host or the network unreachable. The refusal comes ahead of every record and driver write, and the same command may pass later. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
 
+Each line that names the state directory, an entry on the way to it, its
+mappings record or an `--other-state-dir` prints the name's bytes with
+each byte outside printable ASCII escaped, as `\xc2\xa0` for a
+non-breaking space, and with a backslash ahead of a quote, an apostrophe
+and a backslash. The line `owner lock: kept the staging entry` prints its
+directory as the command gave it. A remedy line writes a release command
+with a directory's name where that name is printable ASCII, and names
+the command's own arguments for every other name.
+
 A failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not
 standard error takes its line, and a bind or release that completes exits

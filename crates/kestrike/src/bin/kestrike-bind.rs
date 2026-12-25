@@ -21,9 +21,9 @@ use kestrike::bind::{
     BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EarlierBoot, EniClass, EniClasses,
     EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault,
     ManifestStep, MappingsError, ModuleLine, PathFault, Released, StateDirFault, StateDirRefusal,
-    SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir, identities,
-    is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir, mappings_path, serial_of,
-    shell_word,
+    SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir, escaped_path,
+    identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir, mappings_path,
+    serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
@@ -258,7 +258,7 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
         false => FRESH,
     };
     let refusal = StateDirRefusal::of(error)?;
-    let (path, dir) = (refusal.path().display(), state_dir.display());
+    let (path, dir) = (escaped_path(refusal.path()), escaped_path(state_dir));
     let (at, above) = match refusal.path() == state_dir {
         true => (
             format!("the state directory {dir}"),
@@ -329,8 +329,7 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
 }
 
 fn escaped(path: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt as _;
-    format!("\"{}\"", path.as_os_str().as_bytes().escape_ascii())
+    format!("\"{}\"", escaped_path(path))
 }
 
 fn state_dir_ready(
@@ -547,7 +546,7 @@ impl Arguments {
     }
 
     fn record(&self) -> String {
-        mappings_path(&self.state_dir).display().to_string()
+        escaped_path(&mappings_path(&self.state_dir)).to_string()
     }
 
     fn whose(&self) -> String {
@@ -578,7 +577,7 @@ impl Arguments {
 
     fn others_named(&self) -> String {
         let named: Vec<String> = (self.others.iter())
-            .map(|o| o.display().to_string())
+            .map(|o| escaped_path(o).to_string())
             .collect();
         let relative = match self.others.iter().any(|other| other.is_relative()) {
             true => ", each relative one read from the working directory this command ran in",
@@ -883,7 +882,7 @@ fn bind_slip(
     manifest: Option<&WcManifest>,
     classes: &EniClasses,
 ) -> Option<Slip> {
-    let dir = arguments.state_dir.display();
+    let dir = escaped_path(&arguments.state_dir);
     let record = arguments.record();
     let release = matches!(arguments.action, Action::Release);
     let others = arguments.others_named();
@@ -2900,6 +2899,81 @@ mod tests {
         assert_eq!(
             bind_lines(&BindError::Request, &few, None),
             ["kestrike-bind: Request"]
+        );
+    }
+
+    #[test]
+    fn every_line_that_names_a_state_directory_shows_each_byte_outside_printable_ascii_escaped() {
+        const ODD: &str = "/run/k\u{e9}b\u{a0}";
+        const OTHER: &str = "/run/o\u{200b}";
+        let release = request(&["--release", "--state-dir", ODD, "--other-state-dir", OTHER]);
+        let bind = request(&[
+            "--wc-manifest",
+            MANIFEST,
+            "--volume",
+            VOLUME,
+            "--state-dir",
+            ODD,
+            "--other-state-dir",
+            OTHER,
+        ]);
+        let other_owner = BindError::OtherOwner {
+            bdf: "0000:00:1f.0".to_owned(),
+            state_dir: OTHER.into(),
+        };
+        let changed = BindError::RecordChanged {
+            state_dir: OTHER.into(),
+        };
+        let absent = BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into()));
+        let refused = refused_at(ODD, StateDirFault::Untrusted(PathFault::Owner(7)));
+        let printed = [
+            bind_lines(&already_bound(&bind), &bind, None),
+            bind_lines(&other_owner, &bind, None),
+            bind_lines(&changed, &bind, None),
+            bind_lines(&absent, &release, None),
+            bind_lines(&BindError::Mappings(MappingsError::Version), &release, None),
+            printed(
+                format!("kestrike-bind: {refused}"),
+                state_dir_slip(Path::new(ODD), true, &refused),
+            ),
+        ];
+        let raw: Vec<&String> = (printed.iter().flatten())
+            .filter(|line| !line.bytes().all(|byte| (b' '..=b'~').contains(&byte)))
+            .collect();
+        assert_eq!(
+            raw,
+            Vec::<&String>::new(),
+            "the lines that hold a byte outside printable ASCII"
+        );
+        let odd = r"/run/k\xc3\xa9b\xc2\xa0";
+        let other = r"/run/o\xe2\x80\x8b";
+        let holds = |lines: &[String], line: usize, words: String| lines[line].contains(&words);
+        let named = [
+            holds(&printed[0], 0, format!("exists in \"{odd}\"")),
+            holds(&printed[0], 1, format!("stands at {odd}/mappings")),
+            holds(&printed[1], 0, format!("state_dir: \"{other}\"")),
+            holds(&printed[2], 0, format!("state_dir: \"{other}\"")),
+            holds(
+                &printed[3],
+                1,
+                format!("the state directory {odd} holds no record"),
+            ),
+            holds(&printed[3], 1, other.to_owned()),
+            holds(&printed[4], 1, format!("the record {odd}/mappings")),
+            holds(
+                &printed[5],
+                0,
+                format!("kestrike-bind: {odd} must be root's"),
+            ),
+            holds(
+                &printed[5],
+                1,
+                format!("the state directory {odd} is owned by user 7"),
+            ),
+        ];
+        assert_eq!(
+            named, [true; 9],
+            "each line names its directory by its escaped bytes: {printed:#?}"
         );
     }
 
