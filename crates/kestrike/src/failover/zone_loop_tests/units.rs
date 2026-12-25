@@ -148,7 +148,9 @@ impl Held {
                 continue;
             };
             let number = shard.get();
-            if self.shard(number).standby != Some(host) || !self.waited(survey, number, host) {
+            let named = self.shard(number).standby == Some(host);
+            let enrolled = self.volume(number).enrolled(host).is_some();
+            if !named || !(enrolled || self.waited(survey, number, host)) {
                 owed.insert(number);
             }
         }
@@ -168,7 +170,9 @@ impl Held {
                 EnrollPhase::Attached,
             ];
             let number = held.shard.get();
-            if past.contains(&phase) && !self.waited(survey, number, host) {
+            let named = self.shard(number).standby == Some(host);
+            let relisting = named && self.volume(number).enrolled(host).is_some();
+            if past.contains(&phase) && !relisting && !self.waited(survey, number, host) {
                 waiting.insert(number);
             }
         }
