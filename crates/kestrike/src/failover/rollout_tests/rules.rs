@@ -2383,17 +2383,17 @@ fn a_flip_onto_a_pending_transfer_s_target_halts_as_a_takeover_and_keeps_the_slo
     assert_eq!(gate.unreleased().count(), 1);
 }
 
-/// A fresh first acquisition's refusal is no refused restart. A restart of host 1 on shard 1 is admitted and stands
-/// unreleased. The shard then flips to its spare on the same host: the record names host 1 the owner of the
-/// replacement volume at the next generation with `E = 0`, and host 1's fresh first acquisition of that volume
-/// refuses and reruns. The host's report then holds the final entry of that refusal for the record's active
-/// volume: the role `owner`, no tenure, the phase `starting`, the kind `fresh` and the outcome `refused`. That entry
-/// states nothing of the restart the gate admitted on the volume before it, so the action grades `Inconclusive`, as
-/// an action does whose record left its generation with nothing unhealthy read, and the gate latches no halt on it.
-/// The kind `fresh` alone is left out: the same refusal under the kind `lineage`, under the kind `takeover`, which
-/// is no takeover of this action's on a record of another generation, and under no kind grades `RestartRefused`,
-/// and so does a hold beside the fresh refusal. The same entry under the kind `restart` is a refused restart, and
-/// the gate halts `RestartRefused` on it.
+/// A refused recovery of kind `fresh` on an entry with no tenure in the phase `starting` is no refused restart. A
+/// restart of host 1 on shard 1 is admitted and stands unreleased. The shard then flips to its spare on the same host:
+/// the record names host 1 the owner of the replacement volume at the next generation with `E = 0`, and host 1's fresh
+/// first acquisition of that volume refuses and reruns. The host's report then holds the final entry of that refusal
+/// for the record's active volume: the role `owner`, no tenure, the phase `starting`, the kind `fresh` and the outcome
+/// `refused`. That entry states nothing of the restart the gate admitted on the volume before it, so the action grades
+/// `Inconclusive`, as an action does whose record left its generation with nothing unhealthy read, and the gate
+/// latches no halt on it. The kind `fresh` alone is left out: the same refusal under the kind `lineage`, under the
+/// kind `takeover`, which is no takeover of this action's on a record of another generation, and under no kind grades
+/// `RestartRefused`, and so does a hold beside the fresh refusal. The same entry under the kind `restart` is a refused
+/// restart, and the gate halts `RestartRefused` on it.
 #[test]
 fn a_fresh_acquisition_s_refusal_on_a_replacement_volume_is_no_refused_restart() {
     use crate::failover::flip::flipped;
@@ -2485,10 +2485,9 @@ fn a_fresh_acquisition_s_refusal_on_a_replacement_volume_is_no_refused_restart()
 /// final entry of a fresh first acquisition of the replacement volume that refused and reruns: the role `owner`, no
 /// tenure, the phase `starting`, the label `rerun`, the kind `fresh`, the outcome `refused` and the next step
 /// `stop`. The action grades `Inconclusive` on it. Two other entries with no tenure, the kind `fresh` and the
-/// outcome `refused` grade `RestartRefused`, as every refused recovery but that final entry's does: the same entry
-/// in the phase `parked` with the label `retire` and the next step `flip`, the form the alarm catalog's control
-/// `retirement_parked_fresh` gives a fresh acquisition that refused with a request for the flip and parked, and
-/// the rerun's entry with its phase alone taken out.
+/// outcome `refused` grade `RestartRefused`: the same entry in the phase `parked` with the label `retire` and the
+/// next step `flip`, the form the alarm catalog's control `retirement_parked_fresh` gives a fresh acquisition that
+/// refused with a request for the flip and parked, and the rerun's entry with its phase alone taken out.
 #[test]
 fn a_fresh_refusal_on_an_untenured_entry_in_another_phase_or_none_is_a_refused_restart() {
     use crate::failover::flip::flipped;
