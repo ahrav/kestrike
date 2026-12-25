@@ -414,15 +414,6 @@ where
         Begun::Tenure { tenure, role } => {
             (Incarnation::Tenure(tenure, control, now), Some(role), named)
         }
-        Begun::Waits(role) => {
-            // `begin` returns that a role waits for the unnamed role alone: a standby role's wait runs inside it.
-            assert_eq!(
-                role,
-                Role::Unnamed,
-                "a standby role returned as a role that waits"
-            );
-            (Incarnation::Waits(role), Some(role), None)
-        }
         Begun::Ended(ended) => {
             let host::incarnation::Unbegun {
                 exit,
@@ -440,11 +431,11 @@ where
             );
             // A standby role's incarnation ended at the cut of its first view period, with no device connected:
             // its process waits, and the fleet reads it as the waiting incarnation.
-            if let Some(role @ Role::Standby { .. }) = role {
+            if let Some(role @ (Role::Standby { .. } | Role::Unnamed)) = role {
                 assert_eq!(
                     exit,
                     Exit::Stopped,
-                    "a standby's incarnation ends at the cut of its first view period"
+                    "a wait's incarnation ends at the cut of its first view period"
                 );
                 let unconnected = matches!(device, host::fencer::Release::Unconnected);
                 assert!(

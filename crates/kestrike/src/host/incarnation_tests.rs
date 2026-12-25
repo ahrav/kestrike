@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{
-    Announce, Begun, Composition, Device, Ending, Fell, Held, Incarnated, OPEN, OpenLine, Opening,
-    Point, Serving, Stopped, UNANNOUNCED, UNVETTED, UNWINDOWED, Waiting, begin, dutied, incarnate,
-    settle, written,
+    Announce, Begun, Composition, Device, Ending, Fell, Held, OPEN, OpenLine, Opening, Point,
+    Serving, Stopped, UNANNOUNCED, UNVETTED, UNWINDOWED, Waiting, begin, dutied, incarnate, settle,
+    written,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::arbiter::Partition;
@@ -480,7 +480,7 @@ impl Drive<'_> {
     }
 }
 
-/// What one incarnation left: its end, `None` for a role that waits, with `()` for a transport that came back; the
+/// What one incarnation left: its end, with `()` for a transport that came back; the
 /// open its caller was told of; the calls of its caller's closures and the points it passed, in order (`told` for
 /// the open's outcome, `turn` for a serving turn, `stop` for the caller's stop, `lane` for the lane's end, `park`
 /// for a park period, `short` and `handed` for a bring-up that ended short and a final status handed over); what
@@ -504,7 +504,6 @@ struct Ran {
     custody: Option<Handed>,
     /// `readings` counts calls to the turn clock `now`.
     readings: u32,
-    waits: Option<Role>,
     /// What the tenure's record writer and the bring-up's sink took.
     lines: (Vec<u8>, Vec<u8>),
     /// The bytes the incarnation's open writer took.
@@ -687,7 +686,7 @@ where
 /// One incarnation over `world` that publishes to `link`, through [`incarnate`], with the recovery helpers and
 /// the store lane inline. The caller's stop takes a driver, or a transport alone, as stopped and refuses every
 /// other custody; where the case sets `unproven` it refuses every custody. Every incarnation that ended is
-/// held to [`paired`]; a role that waits has no end and is not. Every run, a role that waits among them, is
+/// held to [`paired`]. Every run is
 /// held to [`one_line`] unless its case planted a second write of the open's line. The rule reads what the
 /// driver offered, so it holds a run over a writer that refuses as well; what such a writer took is its case's
 /// to hold.
@@ -1033,26 +1032,19 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             parking,
         )
     });
-    let mut waits = None;
-    let ending = match incarnated {
-        Incarnated::Ended(ending) => Some(Ending {
-            exit: ending.exit,
-            left: ending.left,
-            open: ending.open,
-            refusal: ending.refusal,
-            fallback: ending.fallback,
-            unpublished: ending.unpublished,
-            stopped: match ending.stopped {
-                Stopped::Custody(stopped) => Stopped::Custody(stopped),
-                Stopped::Nothing(_) => Stopped::Nothing(()),
-            },
-            client: ending.client,
-        }),
-        Incarnated::Waits { role, .. } => {
-            waits = Some(role);
-            None
-        }
-    };
+    let ending = Some(Ending {
+        exit: incarnated.exit,
+        left: incarnated.left,
+        open: incarnated.open,
+        refusal: incarnated.refusal,
+        fallback: incarnated.fallback,
+        unpublished: incarnated.unpublished,
+        stopped: match incarnated.stopped {
+            Stopped::Custody(stopped) => Stopped::Custody(stopped),
+            Stopped::Nothing(_) => Stopped::Nothing(()),
+        },
+        client: incarnated.client,
+    });
     let events = events.take();
     if let Some(ending) = &ending {
         let short = events.contains(&"short");
@@ -1073,7 +1065,6 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         before_stop: before_stop.into_inner(),
         custody: custody.get(),
         readings,
-        waits,
         lines: (record.bytes, sink.bytes),
         opens: opens.bytes,
         offered: opens.offered,
@@ -1251,7 +1242,6 @@ fn suffix_bounds_refused_from_the_inputs_alone_start_no_incarnation_of_a_fresh_a
                 "{case}"
             );
             assert_eq!(ran.events, ["told"], "{case}: no stop, no lane, no turn");
-            assert_eq!(ran.waits, None, "{case}");
             assert_eq!(link.status.take(), None, "{case}: no Starting status");
             let requests = ran.recorder.take();
             assert!(requests.is_empty(), "{case}: store requests {requests:?}");
@@ -1265,12 +1255,16 @@ fn suffix_bounds_refused_from_the_inputs_alone_start_no_incarnation_of_a_fresh_a
         let link = Link::default();
         let ran = incarnation(&world, &link, Drive::plain());
         let ended = ran.ending.map(|ending| ending.exit);
-        let (exit, waits) = match role {
-            "fresh" => (Some(Exit::Stopped), None),
-            "retired" => (Some(Exit::Retired), None),
-            _ => (None, Some(Role::Unnamed)),
+        let (exit, events): (Exit, &[&str]) = match role {
+            "fresh" => (Exit::Stopped, &["told", "turn", "stop", "lane"]),
+            "retired" => (Exit::Retired, &["told", "stop", "park", "park"]),
+            _ => (Exit::Stopped, &["park", "park", "told"]),
         };
-        assert_eq!((ended, ran.waits), (exit, waits), "{role}: the control");
+        assert_eq!(
+            (ended, &ran.events[..]),
+            (Some(exit), events),
+            "{role}: the control"
+        );
     }
 }
 
@@ -1722,7 +1716,6 @@ fn begun(
             None
         }
         Begun::Ended(ended) => Some(ended.exit),
-        Begun::Waits(role) => panic!("the {role:?} role waits"),
     };
     (seen.take(), exit)
 }
@@ -3285,9 +3278,8 @@ fn open_lines(ran: &Ran) -> Vec<&str> {
 /// The rule of ONE-LINE over what an incarnation offered its open writer, whatever the writer took. Each
 /// `write` call carries one whole line: text, then its one line feed, so a call whose bytes are no text fails
 /// as a call with no line feed does. The calls of the open line's tag are one for an incarnation that ended,
-/// whose open was accepted or refused, and none for a run that returned that its role waits; a line of another
-/// tag is no open. The caller's reports are as many as those calls, so a run that waits and told its caller of
-/// an open fails with no line offered. The driver calls no flush. The open's offer stands directly ahead of
+/// whose open was accepted or refused; a line of another
+/// tag is no open. The caller's reports are as many as those calls. The driver calls no flush. The open's offer stands directly ahead of
 /// the caller's report in the incarnation's trace, which holds the lane's start, each reading of the turn
 /// clock and each call of the record writer and of the sink beside the calls of the caller's closures, so a
 /// call of either writer between the offer and the report fails as a second call of the open writer there
@@ -3809,8 +3801,7 @@ fn a_line_feed_inside_a_fault_s_text_is_written_as_a_space() {
 }
 
 /// Control of [`one_line`], a clause at a time. A planted second write of the open's line fails the count, for
-/// an accepted open and for a refused one; so does an ended incarnation with no line and a waiting role with
-/// one. A second report of an ended incarnation, and a report of a run that waits and offered no line, fail
+/// an accepted open and for a refused one; so does an ended incarnation with no line. A second report of an ended incarnation fails
 /// the count of reports. A line and its line feed in two calls, a line without its line feed, a call whose
 /// bytes are no text and a flush each fail their clause. An offer behind the report, one ahead of the lane's
 /// start and one ahead of the teardown that stands between a failed start and the report fail the clause on
@@ -3981,17 +3972,21 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
         ..record
     });
     let mut waits = incarnation(&world, &Link::default(), Drive::plain());
+    let stopped = "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Stopped";
     assert_eq!(
-        (waits.waits, one_line(&waits)),
-        (Some(Role::Unnamed), Ok(()))
+        (open_lines(&waits), one_line(&waits)),
+        (vec![stopped], Ok(())),
+        "an unnamed role's wait ends as one refused open"
     );
     waits.offered.push(offer);
-    assert_eq!(one_line(&waits), count, "a role that waits with a line");
+    assert_eq!(one_line(&waits), count, "a wait's end with a second line");
     waits.offered.pop();
-    waits.order.push("told");
-    waits.opened = Some(Opening::Refused(Cause::Exit(Exit::Stopped)));
-    let unoffered = "a run that waits and told its caller of an open, with no line offered";
-    assert_eq!(one_line(&waits), reports, "{unoffered}");
+    let line = waits.offered.iter().position(Offer::opens);
+    waits
+        .offered
+        .remove(line.expect("the refused open's offer"));
+    let unoffered = "a wait's end that told its caller of an open, with no line offered";
+    assert_eq!(one_line(&waits), count, "{unoffered}");
     waits.opens = vec![b'o', b'p', b'e', b'n', b' ', 0xC3];
     assert!(open_lines(&waits).is_empty(), "a torn tail alone");
 }
@@ -5429,35 +5424,65 @@ fn a_failed_role_read_ends_the_incarnation_with_a_rerun_and_no_device_command() 
     );
 }
 
-/// A record that names another host owner and no standby leaves this host unnamed: the incarnation publishes
-/// `Starting`, reads its role, runs no sequence and returns that the role waits, with its store client.
 #[test]
-fn an_unnamed_role_publishes_starting_reads_its_role_and_returns_that_it_waits() {
+fn an_unnamed_role_publishes_starting_reads_its_role_and_waits_in_the_caller_s_park_to_its_stop() {
     let (world, link) = (World::warm(false), Link::default());
     rewrite(&world.store, |record| ShardRecord {
         owner: c_host(),
         standby: None,
         ..record
     });
-    let ran = incarnation(&world, &link, Drive::plain());
-    assert!(ran.ending.is_none() && ran.opened.is_none());
-    assert_eq!(ran.waits, Some(Role::Unnamed));
-    assert!(
-        open_lines(&ran).is_empty() && !ran.offered.iter().any(Offer::opens),
-        "a role that waits opens nothing and is offered no call of the open line's tag"
+    let phases = RefCell::new(Vec::new());
+    let mut held = || {
+        let status = *link.status.hold();
+        phases
+            .borrow_mut()
+            .push(status.map(|status| (status.phase, status.run())));
+    };
+    let drive = Drive {
+        park: &mut held,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+    let ending = ran.ending.expect("an unnamed role's wait ends");
+    assert_eq!((ending.exit.clone(), ending.left), (Exit::Stopped, None));
+    assert_eq!(ending.open, Opening::Refused(Cause::Exit(Exit::Stopped)));
+    assert_eq!(ran.opened, Some(ending.open));
+    assert_eq!(
+        lines,
+        ["open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Stopped"]
+    );
+    assert_eq!(
+        ran.events,
+        ["park", "park", "told"],
+        "two view periods, then the refused open's report, and no stop"
+    );
+    assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
+    assert!(ending.client.is_some() && ending.unpublished.is_none());
+    let numbered = Drive::plain().run;
+    assert_eq!(
+        phases.take(),
+        [
+            Some((Phase::Starting, numbered)),
+            Some((Phase::Standby, numbered))
+        ],
+        "one Starting status, then the wait's status under the same run"
     );
     let requests = ran.recorder.take();
     assert!(
         matches!(
             requests[..],
-            [Request::Read(Key::Volume(_)), Request::Read(Key::Shard(_))]
+            [
+                Request::Read(Key::Volume(_)),
+                Request::Read(Key::Shard(_)),
+                Request::Read(Key::Volume(_)),
+                Request::Read(Key::Shard(_))
+            ]
         ),
-        "{requests:?}"
+        "begin's role read and the first view period's: {requests:?}"
     );
     assert!(commands(&world.registry).is_empty());
-    let starting = link.status.take().map(|status| status.phase);
-    assert_eq!(starting, Some(Phase::Starting));
-    assert!(ran.events.is_empty(), "{:?}", ran.events);
     assert_eq!(ran.status, RecoveryStatus::NO_ATTEMPT);
 }
 
@@ -5541,7 +5566,7 @@ fn started_under<R: HoldSource + HoldRecords>(
         unwaited(),
     );
     let Begun::Ended(ended) = begun else {
-        panic!("the incarnation acquired a tenure or waits");
+        panic!("the incarnation acquired a tenure");
     };
     Unstarted {
         exit: ended.exit.clone(),
@@ -5704,7 +5729,7 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
             unwaited(),
         );
         let Begun::Ended(ended) = begun else {
-            panic!("{ahead:?}: the incarnation acquired a tenure or waits");
+            panic!("{ahead:?}: the incarnation acquired a tenure");
         };
         let unwound = Exit::Rerun(Rerun::Unwound);
         assert_eq!(ended.cause, Cause::Exit(unwound.clone()), "{ahead:?}");
@@ -5769,24 +5794,19 @@ fn a_role_whose_recovery_reads_no_peers_asks_no_lookup_of_an_instance() {
             };
             let ran = incarnation(&world, &link, drive);
             let ending = ran.ending.map(|ending| (ending.exit, ending.left));
-            (ending, ran.waits, ran.opened, ran.events)
+            (ending, ran.opened, ran.events)
         });
         match role {
-            "fresh" => assert!(answers.0.is_some() && answers.2.is_some(), "{answers:?}"),
+            "fresh" => assert!(answers.0.is_some() && answers.1.is_some(), "{answers:?}"),
             "retired" => assert_eq!(
                 answers.0.as_ref().map(|ending| &ending.0),
                 Some(&Exit::Retired)
             ),
-            "standby" => assert_eq!(
-                (answers.0.as_ref(), answers.1, &answers.3[..]),
-                (
-                    Some(&(Exit::Stopped, None)),
-                    None,
-                    &["park", "park", "told"][..]
-                ),
-                "a standby's wait ends on the stop of its second view period"
+            _ => assert_eq!(
+                (answers.0.as_ref(), &answers.2[..]),
+                (Some(&(Exit::Stopped, None)), &["park", "park", "told"][..]),
+                "{role}: the wait ends on the stop of its second view period"
             ),
-            _ => assert_eq!(answers.1, Some(Role::Unnamed)),
         }
         if unwinds != answers {
             differing.push((role, unwinds, answers));
@@ -5921,7 +5941,7 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
             unwaited(),
         );
         let Begun::Ended(ended) = begun else {
-            panic!("fresh {fresh}, unwinds {unwinds}: the incarnation acquired a tenure or waits");
+            panic!("fresh {fresh}, unwinds {unwinds}: the incarnation acquired a tenure");
         };
         let row = format!("fresh {fresh}, unwinds {unwinds}");
         let role = match fresh {
@@ -6043,7 +6063,7 @@ fn capturing_step(calls: &Rc<Cell<u32>>, drops: &Rc<Cell<u32>>, bursts: bool) ->
 enum Uncalled {
     /// A retired role, whose end parks.
     Retired,
-    /// An unnamed role, which waits.
+    /// The incarnation waits with `Role::Unnamed`.
     Waits,
     /// A restart role over a record of another reach, whose refusal parks.
     Reach,
@@ -6054,17 +6074,23 @@ enum Uncalled {
 impl Uncalled {
     const ALL: [Self; 4] = [Self::Retired, Self::Waits, Self::Reach, Self::Periods];
 
-    /// The refused open's cause on this path, `None` for the role that waits, which refuses no open.
-    fn cause(self) -> Option<Cause> {
+    fn cause(self) -> Cause {
         use crate::failover::single_reach::SingleReachCheck;
         match self {
-            Self::Retired => Some(Cause::Exit(Exit::Retired)),
-            Self::Waits => None,
+            Self::Retired => Cause::Exit(Exit::Retired),
+            Self::Waits => Cause::Exit(Exit::Stopped),
             Self::Reach => {
                 let check = SingleReachCheck::Reach(Reach::Attached);
-                Some(Cause::Open(OpenReason::SingleReach(check)))
+                Cause::Open(OpenReason::SingleReach(check))
             }
-            Self::Periods => Some(Cause::Exit(Exit::Fault(UNWINDOWED.to_owned()))),
+            Self::Periods => Cause::Exit(Exit::Fault(UNWINDOWED.to_owned())),
+        }
+    }
+
+    fn unparked(self) -> &'static [&'static str] {
+        match self {
+            Self::Waits => &["park", "park", "told"],
+            Self::Retired | Self::Reach | Self::Periods => &["told"],
         }
     }
 }
@@ -6121,9 +6147,9 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
 
 /// A vetting step that [`begin`] does not call is dropped inside an unwind boundary of the driver, and a drop
 /// that unwinds ends the incarnation [`Rerun::Unwound`] as a refused open, on each path that leaves the step
-/// uncalled: a retired role, a role that waits, a restart role the reach check refuses, and serving periods
+/// uncalled: a retired role, an unnamed role, a restart role the reach check refuses, and serving periods
 /// refused ahead of [`begin`]. No unwind leaves through [`incarnate`]; the caller is told of the refused open
-/// once, which keeps the cause of its refusal and reads the exit for the role that waits; the exit does not park
+/// once, which keeps the cause of its refusal; the exit does not park
 /// and no path took a custody, so no stop, no park and no lane's end run and the transport returns; the store
 /// client returns; the step was not called to dispose of it and its capture dropped once; and no device command
 /// was issued.
@@ -6142,13 +6168,11 @@ fn a_vetting_step_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_
             step,
             commands,
         } = dropped;
-        assert_eq!(ran.waits, None, "{path:?}: the incarnation ended");
         let ending = ran.ending.expect("an incarnation that ended");
         assert_eq!(ending.exit, unwound, "{path:?}");
-        let cause = path.cause().unwrap_or(Cause::Exit(unwound.clone()));
-        assert_eq!(ending.open, Opening::Refused(cause), "{path:?}");
+        assert_eq!(ending.open, Opening::Refused(path.cause()), "{path:?}");
         assert_eq!(ran.opened, Some(ending.open), "{path:?}");
-        assert_eq!(ran.events, ["told"], "{path:?}: one report alone");
+        assert_eq!(ran.events, path.unparked(), "{path:?}: one report alone");
         assert_eq!(
             (ending.stopped, ending.left, ran.custody),
             (Stopped::Nothing(()), None, None),
@@ -6167,7 +6191,7 @@ fn a_vetting_step_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_
 
 /// The controls of the case above. A vetting step whose capture drops in quiet leaves each path that does not
 /// call it as a step that admits leaves it: a retired role and a refused reach park behind the stop of their
-/// transport, a role that waits returns that it waits and is told of no open, and the refused periods end on
+/// transport, an unnamed role ends its wait at its stop request, and the refused periods end on
 /// their fault with no stop; the step is not called and its capture drops once. A restart role and a fresh role
 /// call the step once, and its capture drops once, with that call.
 #[test]
@@ -6180,17 +6204,12 @@ fn a_vetting_step_that_drops_in_quiet_leaves_each_path_as_it_was_and_a_sequence_
         } = uncalled(path, false);
         assert_eq!(step, (0, 1), "{path:?}: no call, and one drop");
         assert_eq!(commands, 0, "{path:?}: no device command");
-        let Some(cause) = path.cause() else {
-            assert!(ran.ending.is_none() && ran.opened.is_none(), "{path:?}");
-            assert_eq!(ran.waits, Some(Role::Unnamed), "{path:?}");
-            assert!(ran.events.is_empty(), "{path:?}: {:?}", ran.events);
-            continue;
-        };
+        let cause = path.cause();
         let ending = ran.ending.expect("an incarnation that ended");
         assert_eq!(ending.open, Opening::Refused(cause.clone()), "{path:?}");
         assert_eq!(ran.opened, Some(ending.open), "{path:?}");
         assert!(ending.client.is_some(), "{path:?}: the client returns");
-        let parks = path != Uncalled::Periods;
+        let parks = matches!(path, Uncalled::Retired | Uncalled::Reach);
         let exit = match cause {
             Cause::Exit(exit) => exit,
             _ => Exit::Refused(Refusal::SingleReach(
@@ -6206,7 +6225,7 @@ fn a_vetting_step_that_drops_in_quiet_leaves_each_path_as_it_was_and_a_sequence_
                 Some(Exit::Stopped),
                 Some(Handed::Transport),
             ),
-            false => (&["told"][..], Stopped::Nothing(()), None, None),
+            false => (path.unparked(), Stopped::Nothing(()), None, None),
         };
         assert_eq!(ran.events, events, "{path:?}");
         assert_eq!(
@@ -8281,7 +8300,7 @@ fn a_park_whose_later_role_read_unwinds_ends_unwound() {
 enum Unclocked {
     /// A retired role, whose end parks: `recover` holds the clock.
     Retired,
-    /// An unnamed role, which waits: `recover` holds the clock.
+    /// The incarnation waits with `Role::Unnamed`.
     Waits,
     /// A restart role over a record of another reach, whose refusal parks: `begin` holds the clock.
     Reach,
@@ -8314,6 +8333,13 @@ impl Unclocked {
         Self::Take,
         Self::Unvetted,
     ];
+
+    fn unparked(self) -> &'static [&'static str] {
+        match self {
+            Self::Waits => &["park", "park", "told"],
+            _ => &["told"],
+        }
+    }
 }
 
 /// One incarnation on `path`, under a serving clock whose drop unwinds where `sours`, and the device commands
@@ -8398,12 +8424,12 @@ fn unused(
 }
 
 /// An end of an incarnation that handed the caller's serving clock to no authority drops that clock inside an
-/// unwind boundary, in the phase that holds it: `recover` for a retired role and a role that waits, `begin` for
+/// unwind boundary, in the phase that holds it: `recover` for a retired role, `stand_by` for an unnamed role, `begin` for
 /// a refused reach, a failed role read, records its vetting step refuses, a lookup that unwinds, a reading of
 /// the turn clock that unwinds at the start or in the wait for the take and a vetting step that unwinds, and
 /// the driver for serving periods refused ahead of `begin`. Where the clock's drop unwinds, no unwind leaves through
 /// `incarnate` and the incarnation ends `Rerun(Unwound)` as a refused open that keeps the cause the same path
-/// ends with under a clock that drops in quiet, and reads the exit for the role that waits; the exit does not
+/// ends with under a clock that drops in quiet; the exit does not
 /// park and no path took a custody, so no stop and no park run, the transport and the store client return, and
 /// no device command was issued.
 #[test]
@@ -8412,19 +8438,17 @@ fn a_serving_clock_whose_drop_unwinds_unused_ends_the_incarnation_unwound_as_a_r
     let mut left = Vec::new();
     for path in Unclocked::ALL {
         let (quiet, _) = unclocked(path, false);
-        let quiet = quiet.ending.map(|ending| ending.open);
+        let quiet = quiet.ending.expect("an incarnation that ended").open;
         let run = std::panic::AssertUnwindSafe(|| unclocked(path, true));
         let Ok((ran, commands)) = std::panic::catch_unwind(run) else {
             left.push(path);
             continue;
         };
-        assert_eq!(ran.waits, None, "{path:?}: the incarnation ended");
         let ending = ran.ending.expect("an incarnation that ended");
         assert_eq!(ending.exit, unwound, "{path:?}");
-        let cause = quiet.unwrap_or(Opening::Refused(Cause::Exit(unwound.clone())));
-        assert_eq!(ending.open, cause, "{path:?}: the quiet end's cause");
+        assert_eq!(ending.open, quiet, "{path:?}: the quiet end's cause");
         assert_eq!(ran.opened, Some(ending.open), "{path:?}");
-        assert_eq!(ran.events, ["told"], "{path:?}: one report alone");
+        assert_eq!(ran.events, path.unparked(), "{path:?}: one report alone");
         assert_eq!(
             (ending.stopped, ending.left, ran.custody),
             (Stopped::Nothing(()), None, None),
@@ -8440,33 +8464,29 @@ fn a_serving_clock_whose_drop_unwinds_unused_ends_the_incarnation_unwound_as_a_r
     );
 }
 
-/// A role that waits holds nothing, and `recover` drops the serving clock it never used inside an unwind
-/// boundary. Under a clock that drops in quiet an unnamed role returns that it waits, with no open told. Under a
-/// clock whose drop unwinds the same drive ends `Rerun(Unwound)` as a refused open whose cause is that exit, told
-/// once, with the transport and the client returned and no stop.
 #[test]
-fn an_unnamed_role_whose_unused_clock_s_drop_unwinds_ends_as_a_refused_open_and_waits_under_a_quiet_clock()
+fn an_unnamed_role_whose_unused_clock_s_drop_unwinds_ends_unwound_and_keeps_the_cause_of_its_stopped_wait()
  {
+    let stopped = Opening::Refused(Cause::Exit(Exit::Stopped));
     let (quiet, _) = unclocked(Unclocked::Waits, false);
-    assert!(quiet.ending.is_none() && quiet.opened.is_none());
-    assert_eq!(quiet.waits, Some(Role::Unnamed));
-    assert!(quiet.events.is_empty(), "{:?}", quiet.events);
+    let ending = quiet.ending.expect("the wait's end");
+    assert_eq!((ending.exit, ending.open), (Exit::Stopped, stopped.clone()));
+    assert_eq!(quiet.events, ["park", "park", "told"]);
 
     let run = std::panic::AssertUnwindSafe(|| unclocked(Unclocked::Waits, true));
     let (sour, commands) =
         std::panic::catch_unwind(run).expect("no unwind leaves through incarnate");
     let unwound = Exit::Rerun(Rerun::Unwound);
     let ending = sour.ending.expect("the role's end");
-    assert_eq!(sour.waits, None);
-    assert_eq!(ending.open, Opening::Refused(Cause::Exit(unwound.clone())));
+    assert_eq!(ending.open, stopped, "the wait's end keeps its cause");
     assert_eq!((ending.exit, ending.left), (unwound, None));
     assert_eq!(sour.opened, Some(ending.open));
-    assert_eq!(sour.events, ["told"]);
+    assert_eq!(sour.events, ["park", "park", "told"]);
     assert_eq!((ending.stopped, sour.custody), (Stopped::Nothing(()), None));
     assert!(ending.client.is_some() && commands == 0);
 }
 
-/// No path of [`Unclocked`] calls its connect: `recover` holds the fencer of a retired role and of a role that
+/// No path of [`Unclocked`] calls its connect: `recover` holds the fencer of a retired role and `stand_by` that of an unnamed role, which
 /// waits, and every other path ends ahead of a fencer, in `begin` or, for refused periods, in the driver. Each
 /// drops the unused serving clock and then the connect, never called, inside an unwind boundary of its own.
 /// So beside a connect whose capture unwinds as it drops, under a clock that drops in quiet and under one whose
@@ -8482,7 +8502,7 @@ fn a_connect_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refus
     let paths = Unclocked::ALL.into_iter();
     for (path, clock_unwinds) in paths.flat_map(|path| [(path, false), (path, true)]) {
         let (quiet, _) = unclocked(path, false);
-        let quiet = quiet.ending.map(|ending| ending.open);
+        let quiet = quiet.ending.expect("an incarnation that ended").open;
         let watch = Watch::default();
         let clock = Box::new(WatchedClock {
             watch: Rc::clone(&watch),
@@ -8507,10 +8527,9 @@ fn a_connect_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refus
         };
         assert_eq!(drops, CLOCK_THEN_CONNECTOR, "{path:?} {clock_unwinds}");
         assert!(!connected.get(), "{path:?}: the connect was not called");
-        assert_eq!(ran.waits, None, "{path:?}: the incarnation ended");
         let ending = ran.ending.expect("an incarnation that ended");
         assert_eq!(ending.exit, unwound, "{path:?} {clock_unwinds}");
-        let cause = quiet.unwrap_or(Opening::Refused(Cause::Exit(unwound.clone())));
+        let cause = quiet;
         // The two ends the driver and `begin` reach first, by their own values: the periods' fault and the
         // failed role read's rerun.
         let named = match path {
@@ -8523,7 +8542,7 @@ fn a_connect_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refus
         }
         assert_eq!(ending.open, cause, "{path:?}: the quiet end's cause");
         assert_eq!(ran.opened, Some(ending.open), "{path:?}");
-        assert_eq!(ran.events, ["told"], "{path:?}: one report alone");
+        assert_eq!(ran.events, path.unparked(), "{path:?}: one report alone");
         assert_eq!(
             (ending.stopped, ending.left, ran.custody),
             (Stopped::Nothing(()), None, None),

@@ -67,7 +67,7 @@ use crate::host::cause::Cause;
 use crate::host::duties::{Open, Periods};
 use crate::host::fallback::Fallback;
 use crate::host::incarnation::{
-    self, Announce, Composition, Device, Fell, Held, Incarnated, Opening, Point, incarnate,
+    self, Announce, Composition, Device, Fell, Held, Opening, Point, incarnate,
 };
 use crate::host::link::Status;
 use crate::host::recover::Role;
@@ -1839,10 +1839,11 @@ where
         client,
         refusal: class,
         ..
-    } = match incarnated {
-        Incarnated::Waits { .. } => return Err(clocked(Ending::clean(WAITS))),
-        Incarnated::Ended(ending) => ending,
-    };
+    } = incarnated;
+    let waited = matches!(&outcome, Opening::Refused(Cause::Exit(Exit::Stopped)));
+    if role == Role::Unnamed && waited {
+        return Err(clocked(Ending::clean(WAITS)));
+    }
     PARKED.set(Some((left, link.status.take())));
     if fallback.is_some() {
         UNBROUGHT_EXIT.set(Some(exit.clone()));
