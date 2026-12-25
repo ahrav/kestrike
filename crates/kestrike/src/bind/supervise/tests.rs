@@ -862,6 +862,68 @@ fn a_record_opened_behind_a_part_of_a_line_writes_its_next_line_on_a_line_of_its
     );
 }
 
+/// Sets this process's soft limit on the size of a file it writes to `bytes`, or lifts it to the hard limit.
+fn file_size_limit(bytes: Option<usize>) {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, and `limit` outlives the call.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) };
+    assert_eq!(read, 0, "getrlimit: {}", io::Error::last_os_error());
+    limit.rlim_cur = bytes.map_or(limit.rlim_max, |bytes| {
+        libc::rlim_t::try_from(bytes).expect("a limit in bytes")
+    });
+    // SAFETY: `setrlimit` reads one `rlimit` through the pointer, and `limit` outlives the call.
+    let set = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) };
+    assert_eq!(set, 0, "setrlimit: {}", io::Error::last_os_error());
+}
+
+/// The record's mark of a part follows what a write left in the file (LINES-WHOLE). Under a limit on the
+/// file's size, with `SIGXFSZ` ignored, a first line fills the file to the limit and a second is refused
+/// with nothing written. With the limit 20 bytes further a third line is cut there, which leaves a part, and
+/// a fourth is refused with nothing written. With the limit lifted the fifth line closes the part and follows
+/// whole, and no empty line stands behind the refusals. A record that marked a part behind a write that took
+/// nothing would open the third line with a line feed.
+#[test]
+fn a_record_closes_a_part_a_write_left_and_adds_no_line_behind_a_write_that_took_nothing() {
+    exact_child::run(
+        "bind::supervise::tests::a_record_closes_a_part_a_write_left_and_adds_no_line_behind_a_write_that_took_nothing",
+        CHILD_DEADLINE,
+        || {
+            // SAFETY: `signal` takes its arguments by value and changes this process's action for `SIGXFSZ`.
+            let ignored = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+            assert_ne!(ignored, libc::SIG_ERR);
+            let stage = Stage::new("supervise-short");
+            let volume = VolumeId::new("vol-0a").unwrap();
+            let first = Incarnation::new(1).unwrap();
+            let one = "line volume=vol-0a incarnation=1 at_us=5 text=one\n";
+            let three = "line volume=vol-0a incarnation=1 at_us=7 text=three\n";
+            let five = "line volume=vol-0a incarnation=1 at_us=9 text=five\n";
+            let mut record = Record::open(&stage.state, volume).unwrap();
+            file_size_limit(Some(one.len()));
+            record.line(first, 5, b"one").unwrap();
+            let refused = record
+                .line(first, 6, b"two")
+                .expect_err("a line at the limit");
+            assert_eq!(refused.raw_os_error(), Some(libc::EFBIG), "{refused}");
+            file_size_limit(Some(one.len() + 20));
+            let cut = (record.line(first, 7, b"three")).expect_err("a line across the limit");
+            assert_eq!(cut.kind(), io::ErrorKind::WriteZero, "{cut}");
+            let refused = record
+                .line(first, 8, b"four")
+                .expect_err("a line at the limit");
+            assert_eq!(refused.raw_os_error(), Some(libc::EFBIG), "{refused}");
+            file_size_limit(None);
+            record.line(first, 9, b"five").unwrap();
+            assert_eq!(
+                fs::read_to_string(stage.state.join(RECORD_NAME)).unwrap(),
+                format!("{one}{}\n{five}", &three[..20])
+            );
+        },
+    );
+}
+
 /// The capacity the drain's cases raise a child's pipe to, 1 MiB: the largest a pipe takes without privilege.
 const PIPE_BYTES: libc::c_int = 1 << 20;
 

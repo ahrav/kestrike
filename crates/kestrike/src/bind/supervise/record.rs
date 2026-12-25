@@ -22,7 +22,9 @@
 //!   child, and the record has one writer.
 //! - LINES-WHOLE: each line goes to the record in one write to a file opened for appending, with its line
 //!   feed. Behind a write that took a part of a line, the next one opens with a line feed, so the part
-//!   stands on a line of its own. [`Record::open`] reads the file's last byte for the same: a part of a line
+//!   stands on a line of its own. A write that took nothing, by a refusal or a count of 0, left the file as
+//!   it stood, and the next line opens as it would have. [`Record::open`] reads the file's last byte for the
+//!   same: a part of a line
 //!   that an earlier supervisor's last write left is closed by a line feed ahead of this record's first
 //!   line.
 //! - OPEN-WHOLE: the open file is replaced through the record writer's staged rename
@@ -141,7 +143,8 @@ impl Record {
     ///
     /// # Errors
     ///
-    /// The error of the write, or `WriteZero` for a write that took a part of the line.
+    /// The error of the write, which took nothing, or `WriteZero` for a write that took a part of the line
+    /// or none of it.
     fn append(
         &mut self,
         kind: &str,
@@ -163,11 +166,16 @@ impl Record {
             byte => *byte,
         }));
         line.push(b'\n');
-        let written = self.file.write(&line);
-        self.torn = !matches!(written, Ok(taken) if taken == line.len());
-        match written {
-            Ok(_) if self.torn => Err(io::ErrorKind::WriteZero.into()),
-            Ok(_) => Ok(()),
+        match self.file.write(&line) {
+            Ok(taken) if taken == line.len() => {
+                self.torn = false;
+                Ok(())
+            }
+            Ok(0) => Err(io::ErrorKind::WriteZero.into()),
+            Ok(_) => {
+                self.torn = true;
+                Err(io::ErrorKind::WriteZero.into())
+            }
             Err(error) => Err(error),
         }
     }
