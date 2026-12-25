@@ -2983,6 +2983,78 @@ fn the_reread_after_a_clean_report_passes_step_one_again() {
     }
 }
 
+/// HOLD-UNDER-NAMED-SHARD applies when the restart rereads the volume record after each Report. If the volume
+/// record names another shard at that reread, the restart returns `Refused` with
+/// `Check::Volume(Trigger::VolumeState)`, a flip request at the Report's tenure and `recovery` `None`. On a
+/// refusal after Report #1 the device log holds four commands and the shard record keeps `E = 4`. On a refusal
+/// after Report #2 the device log holds all six and the shard record holds `E = 5`. On either refusal, the
+/// volume-record replacement is the store's last write request. If the volume record names the restarting shard
+/// or has `shard: None`, the restart completes at `E = 5`.
+#[test]
+fn another_shard_s_name_on_the_volume_record_during_either_report_refuses_the_restart_at_its_reread()
+ {
+    let another = Shard::new(shard().get() + 1).unwrap();
+    let rows = [(None, true), (Some(shard()), true), (Some(another), false)];
+    for (at, (named, restarts)) in [1, 2].into_iter().flat_map(|at| rows.map(|row| (at, row))) {
+        let case = format!("Report #{at}, naming {named:?}");
+        let store = store(shard_record(4), volume_record());
+        let mut card = Card::new();
+        card.on_report_at = at;
+        let landed = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (writer, at_the_name) = (store.clone(), landed.clone());
+        card.on_report = Some(Box::new(move || {
+            let mut naming = client(&writer);
+            let read = naming
+                .read::<VolumeRecord>(Key::Volume(volume_id()))
+                .unwrap();
+            let next = VolumeRecord {
+                shard: named,
+                ..read.value().clone()
+            };
+            naming.replace(&read, next).unwrap();
+            at_the_name.set(Some(writes(&writer)));
+        }));
+        let ran = restart().run(&mut client(&store), &sample(), &mut card);
+        let behind_the_name = writes(&store) - landed.get().expect("the name's write ran");
+        let bumped = restarts || at == 2;
+        let tenure = Target::of(&shard_record(4 + u32::from(bumped)));
+        let expected = match restarts {
+            true => Ok(tenure),
+            false => Err(Refused {
+                check: Check::Volume(Trigger::VolumeState),
+                flip: Some(tenure),
+                recovery: None,
+            }),
+        };
+        assert_eq!(
+            ran.map(|restarted| restarted.session().target()),
+            expected,
+            "{case}"
+        );
+        let issued = if bumped { &FULL[..] } else { &FULL[..4] };
+        assert_eq!(card.log, issued, "{case}: the device's commands");
+        assert_eq!(
+            shard_now(&store),
+            shard_record(4 + u32::from(bumped)),
+            "{case}"
+        );
+        let stored = client(&store)
+            .read::<VolumeRecord>(Key::Volume(volume_id()))
+            .unwrap()
+            .into_value();
+        let held = VolumeRecord {
+            shard: named,
+            ..volume_record()
+        };
+        assert_eq!(stored, held, "{case}: the name alone moved");
+        assert_eq!(
+            behind_the_name > 0,
+            restarts,
+            "{case}: {behind_the_name} write requests behind the name's write"
+        );
+    }
+}
+
 /// NO-HOLDER-HOLD judges a Report with nobody holding against the volume record `admit` rereads after it, whichever
 /// refusal sends the Report to the reread: `ForeignRegistrant` for a standby the step-1 record omits, `ReservationType`
 /// under rtype 0, and `NotHolder` for a standby the step-1 record enrolls, at Report #1 and, for the type-2 cases, at

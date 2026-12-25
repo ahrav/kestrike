@@ -821,6 +821,91 @@ fn a_view_that_contradicts_the_tenure_stops_the_open_with_no_write() {
     }
 }
 
+/// The test clears `duties.viewing` so `Duties::begin` checks `volume_state` before a View's poll can retire the
+/// tenure.
+#[test]
+fn an_open_over_a_volume_record_that_names_another_shard_stops_before_any_write_of_the_open() {
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    for (named, opens) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+        staged(|mut stage| {
+            rewrite::<VolumeRecord>(&stage.store, Key::Volume(volume_id()), |record| {
+                VolumeRecord {
+                    shard: named,
+                    ..record
+                }
+            });
+            let (store, storage) = (stage.store.clone(), stage.storage);
+            let before = shard_now(&store);
+            let commits = shard_commits(&store);
+            let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
+            let (cause, session) = (Cell::new(None), Cell::new(0));
+            let (mut cleared, mut adopted) = (false, None);
+            let exit = serve_turns(&mut stage, 300, |owner, now| {
+                let exit = duties.turn(owner, now);
+                cause.set(owner.authority_report().withdrawal);
+                session.set(owner.tenure().get());
+                if cleared && adopted.is_none() {
+                    adopted = Some((duties.open, exit.clone(), log_open(storage)));
+                }
+                if !cleared && duties.viewing.is_some() {
+                    duties.viewing = None;
+                    cleared = true;
+                }
+                exit
+            });
+            let view = [
+                (false, Key::Volume(volume_id())),
+                (false, Key::Shard(shard())),
+            ];
+            let after = shard_now(&store);
+            let own = after.ancestry.as_slice().last().copied();
+            let own = own.filter(|last| last.session == session.get());
+            if opens {
+                assert_eq!(
+                    adopted,
+                    Some((Open::Confirming, None, false)),
+                    "naming {named:?}"
+                );
+                assert_eq!(
+                    calls.borrow()[..3],
+                    [view[0], view[1], (true, Key::Shard(shard()))],
+                    "naming {named:?}: the Confirm follows the View's reads"
+                );
+                assert_eq!(
+                    (exit, duties.open, log_open(storage)),
+                    (Exit::Stopped, Open::Opened, true),
+                    "naming {named:?}"
+                );
+                assert!(own.is_some(), "naming {named:?}: {after:?}");
+                return;
+            }
+            assert!(
+                writes(&calls).is_empty(),
+                "no write of the open: {:?}",
+                calls.borrow()
+            );
+            assert_eq!(
+                adopted,
+                Some((Open::Stopped, None, false)),
+                "the open stops at the View that shows the name"
+            );
+            assert_eq!(
+                *calls.borrow(),
+                [view[0], view[1], view[0], view[1]],
+                "the reads of two Views alone"
+            );
+            let retire = Exit::Retire(crate::failover::retire::Target::of(&before));
+            assert_eq!(
+                (exit, cause.get(), duties.open, log_open(storage)),
+                (retire, Some(Cause::RestartCheck), Open::Stopped, false),
+                "the second View's poll retires the volume"
+            );
+            assert_eq!((after, own), (before, None));
+            assert_eq!(shard_commits(&store), commits);
+        });
+    }
+}
+
 #[test]
 fn suffix_bounds_that_admit_no_log_stop_the_open_before_any_write() {
     let region = crate::storage::warm_sim::region();
