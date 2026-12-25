@@ -7966,17 +7966,18 @@ fn a_mod_item_below_a_command_module_s_unit_test_is_a_problem() {
     );
 }
 
+const LISTED_CALLERS: [&str; 7] = [
+    "batch/judged.rs",
+    "batch/measure.rs",
+    "cell/commands.rs",
+    "cell/measure.rs",
+    "cell/merge.rs",
+    "gated/commands.rs",
+    "gated/crash.rs",
+];
+
 #[test]
 fn an_item_macro_call_below_a_command_module_s_unit_test_that_can_declare_a_module_is_a_problem() {
-    const LISTED_CALLERS: [&str; 7] = [
-        "batch/judged.rs",
-        "batch/measure.rs",
-        "cell/commands.rs",
-        "cell/measure.rs",
-        "cell/merge.rs",
-        "gated/commands.rs",
-        "gated/crash.rs",
-    ];
     let rows: [(&str, &[&str]); 7] = [
         ("include!(\"stray_tests.rs\");\n", &["cell/commands.rs"]),
         (
@@ -8022,6 +8023,85 @@ fn an_item_macro_call_below_a_command_module_s_unit_test_that_can_declare_a_modu
             "{planted}"
         );
     }
+}
+
+#[test]
+fn a_command_module_below_three_links_of_its_tree_is_held_to_each_form_the_check_refuses() {
+    const COMPOSED: &str = "cell/plan_tests/composed";
+    let keeper = format!("{COMPOSED}/measure.rs");
+    let below = |words: &str| format!("the unit_test! of {SHOWN_TREES}/{keeper}{words}");
+    let unmounted = |holder: &str, name: &str| {
+        format!(
+            "the keeper {SHOWN_TREES}/{keeper} has no mount this check reads: {SHOWN_TREES}/{holder} declares the keeper {name}{}",
+            super::UNREAD_LINE
+        )
+    };
+    let callers = |own: String| {
+        let caller = |file: &&str| {
+            format!(
+                "the unit_test! of {SHOWN_TREES}/{file}{}",
+                super::CALL_BELOW
+            )
+        };
+        let (batch, later) = LISTED_CALLERS.split_at(2);
+        let mut expected: Vec<String> = batch.iter().map(caller).collect();
+        expected.push(own);
+        expected.extend(later.iter().map(caller));
+        expected
+    };
+    let inner = "#![path = \"moved\"]\n";
+    let appended = |planted: &'static str| (keeper.clone(), "", planted);
+    let rows = [
+        (
+            appended("mod stray_tests;\n"),
+            vec![below(super::MODULE_BELOW)],
+        ),
+        (
+            appended("thread_local! { mod stray_tests; }\n"),
+            vec![below(super::CALL_BELOW)],
+        ),
+        (
+            (format!("{COMPOSED}/mod.rs"), inner, ""),
+            callers(unmounted(&format!("{COMPOSED}/mod.rs"), "measure")),
+        ),
+        (
+            ("cell/plan_tests.rs".to_owned(), inner, ""),
+            callers(unmounted("cell/plan_tests.rs", "composed")),
+        ),
+    ];
+    for ((file, ahead, behind), expected) in rows {
+        let scratch = Top::new();
+        let trees = with_storage(&scratch).join(CELL_TREES);
+        assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0]);
+        let path = trees.join(&file);
+        let source = fs::read_to_string(&path).expect("the source reads");
+        fs::write(&path, format!("{ahead}{source}\n{behind}")).expect("the source is written");
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            expected,
+            "{file}: {ahead}{behind}"
+        );
+    }
+    let scratch = Top::new();
+    let trees = with_storage(&scratch).join(CELL_TREES);
+    let elsewhere = scratch.scratch.0.join("elsewhere");
+    fs::create_dir(&elsewhere).expect("the directory is made");
+    symlink(&elsewhere, trees.join(COMPOSED).join("linked")).expect("the link is made");
+    assert_eq!(
+        rule(&scratch, super::cell_unit_cited),
+        callers(format!("{SHOWN_TREES}/{COMPOSED}/linked{}", super::LINKED))
+    );
+    let scratch = Top::new();
+    let trees = with_storage(&scratch).join(CELL_TREES);
+    let marked = format!("#[cfg(test)]\n{KEEPER}#[test]\nfn a_case() {{}}\n");
+    fs::write(trees.join(COMPOSED).join("kept.inc"), marked).expect("the file is written");
+    assert_eq!(
+        rule(&scratch, super::cell_unit_cited),
+        [format!(
+            "{SHOWN_TREES}/{COMPOSED}/kept.inc{}",
+            super::OTHER_NAME
+        )]
+    );
 }
 
 #[test]
