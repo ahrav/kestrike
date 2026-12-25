@@ -2968,6 +2968,7 @@
             "host::duties::capture_tests::a_restart_under_a_refused_clock_opens_a_checkpoint_of_no_entry",
             "host::duties::capture_tests::a_restart_under_a_refused_clock_opens_a_volume_whose_saved_pairs_are_all_absent",
             "host::duties::capture_tests::a_stage_of_another_session_ends_the_pass_abandoned_with_no_unit_write",
+            "host::duties::capture_tests::a_tail_entry_a_later_load_installs_over_units_a_payload_write_took_answers_a_miss",
             "host::duties::capture_tests::an_invalidate_s_removal_holds_through_an_open_under_a_refused_clock_and_a_refill",
             "host::duties::capture_tests::an_open_refused_for_its_tenure_stops_the_open_and_the_duty_submits_no_other",
             "host::duties::capture_tests::fallback_tests::a_third_incarnation_loads_warm_exactly_the_cold_tenures_publication_beside_units_of_the_dropped_checkpoint",
