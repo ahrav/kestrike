@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use super::descriptor::{poll, signal, wait};
 use super::fixture::spawn_quiet;
 
-/// The longest wait for a signalled sleeper's descriptor to read ready.
+/// The longest wait for a child's descriptor to read ready once the child was signalled or has run out.
 const ENDED: Duration = Duration::from_secs(10);
 
 /// A sleeper's `Child` until the case has reaped the sleeper through its descriptor and taken the `Child` out.
@@ -30,13 +30,13 @@ impl Drop for Pending {
     }
 }
 
-/// A `sleep` of 60 seconds, under a [`Pending`] guard, with the process descriptor `of_child` opens for it.
+/// A `sleep` of `seconds`, under a [`Pending`] guard, with the process descriptor `of_child` opens for it.
 /// `SIGTERM` has its default action in the sleeper, whatever disposition this process inherited. The spawn
 /// stands behind the fixture's guard, since a child shares this process's open files until it executes.
-fn sleeper() -> (Pending, OwnedFd) {
+fn sleeper(seconds: &str) -> (Pending, OwnedFd) {
     let mut command = Command::new("sleep");
     command
-        .arg("60")
+        .arg(seconds)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -60,37 +60,62 @@ fn sleeper() -> (Pending, OwnedFd) {
     (pending, process)
 }
 
+/// Whether `process` reads ready within `left`, by one [`poll`].
+fn ready(process: &OwnedFd, left: Duration) -> bool {
+    poll([(Some(process.as_raw_fd()), libc::POLLIN)], left).unwrap() == [true]
+}
+
+/// Polls `process` until it reads ready, and panics with `left_by` where it does not within [`ENDED`].
+fn ready_in_bound(process: &OwnedFd, left_by: &str) {
+    let until = Instant::now() + ENDED;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if ready(process, left) {
+            return;
+        }
+        assert!(
+            !left.is_zero(),
+            "{left_by} left the child's descriptor unready for {ENDED:?}"
+        );
+    }
+}
+
 /// Each of two signals a caller names ends the child as that signal: the wait through the descriptor reads
 /// signal 15 behind `SIGTERM` and signal 9 behind `SIGKILL`. Ahead of the signal the descriptor does not read
 /// ready and a wait that does not block finds no status; behind it the descriptor reads ready within
 /// [`ENDED`], and a signal to the reaped child is refused as `ESRCH`. A `signal` that sent one signal
 /// whatever its argument would read a number its caller did not name, and one that stopped the child would
 /// leave the descriptor unready at the bound.
+///
+/// Ahead of the signal a second child has ended and no wait has reaped it. The wait through the sleeper's
+/// descriptor still finds no status, and the ended child's status stays for the wait through its own
+/// descriptor. A wait that named any child of this process would take that status through the sleeper's
+/// descriptor.
 #[test]
 fn the_signal_a_caller_names_is_the_one_its_child_ends_by() {
     for (named, number) in [(libc::SIGTERM, 15), (libc::SIGKILL, 9)] {
-        let (mut pending, child) = sleeper();
-        let polled = |left| poll([(Some(child.as_raw_fd()), libc::POLLIN)], left).unwrap();
-        assert_eq!(polled(Duration::ZERO), [false], "ready ahead of the signal");
-        assert_eq!(wait(&child, false).unwrap(), None);
+        let (mut pending, child) = sleeper("60");
+        let (mut passing, passed) = sleeper("0");
+        ready_in_bound(&passed, "a `sleep 0`");
+        assert!(!ready(&child, Duration::ZERO), "ready ahead of the signal");
+        assert_eq!(
+            wait(&child, false).unwrap(),
+            None,
+            "a status through the sleeper's descriptor beside an ended child"
+        );
+        let left = wait(&passed, true)
+            .unwrap()
+            .expect("a blocking wait's status");
+        drop(passing.0.take());
+        assert_eq!(left.code(), Some(0), "the ended child's own status");
         signal(&child, named).unwrap();
-        let until = Instant::now() + ENDED;
-        loop {
-            let left = until.saturating_duration_since(Instant::now());
-            if polled(left) == [true] {
-                break;
-            }
-            assert!(
-                !left.is_zero(),
-                "signal {named} left the sleeper's descriptor unready for {ENDED:?}"
-            );
-        }
+        ready_in_bound(&child, &format!("signal {named}"));
         let ended = wait(&child, true)
             .unwrap()
             .expect("a blocking wait's status");
         drop(pending.0.take());
         assert_eq!((ended.signal(), ended.code()), (Some(number), None));
-        assert_eq!(polled(Duration::ZERO), [true], "ready behind the end");
+        assert!(ready(&child, Duration::ZERO), "ready behind the end");
         let refused = signal(&child, named).expect_err("a signal to a reaped child");
         assert_eq!(refused.raw_os_error(), Some(libc::ESRCH), "{refused}");
     }

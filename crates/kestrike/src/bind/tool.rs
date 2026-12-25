@@ -1177,7 +1177,8 @@ fn wait(
 }
 
 /// One wait for `child`'s exit: through `descriptor` where the caller passes
-/// one ([`descriptor::wait`]), and by the tool's PID where it passes none,
+/// one ([`descriptor::wait`]), and by the tool's PID where it passes none
+/// ([`descriptor::wait_by_pid`]),
 /// the path that is this runner's alone. [`confirm`] passes none behind an
 /// open that succeeded, since its wait by PID is what confirms the
 /// descriptor, and so does each wait for a tool whose open was refused.
@@ -1188,7 +1189,7 @@ fn exited(
 ) -> io::Result<Option<ExitStatus>> {
     match descriptor {
         Some(descriptor) => descriptor::wait(descriptor, block),
-        None => descriptor::waited(libc::P_PID, child.id(), block),
+        None => descriptor::wait_by_pid(child, block),
     }
 }
 

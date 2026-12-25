@@ -14,13 +14,15 @@
 //!   that uses the table the descriptor was opened in; threads that share that table may share the handle. A
 //!   thread with a table of its own, as after `unshare(CLONE_FILES)`, can hold another open file at the
 //!   number: a signal or a wait then goes to that file's process, and a poll reads that file. A borrow keeps
-//!   the owner alive and enforces none of this. [`waited`] is the one wait both forms share; the wait by
-//!   process ID is the tool runner's alone, and this module sends no signal by process ID.
+//!   the owner alive and enforces none of this. [`wait`] and [`wait_by_pid`] are the two callers of the one
+//!   `waitid` loop, [`waited`], which no other module reaches, so each wait names one process: by its
+//!   descriptor, or by the process ID of a `Child` its caller holds. The wait by process ID is the tool
+//!   runner's alone, and this module sends no signal by process ID.
 //! - THE-CALLER-NAMES-THE-SIGNAL: [`signal`] sends the signal it is given and chooses none.
 
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::process::ExitStatus;
+use std::process::{Child, ExitStatus};
 use std::time::Duration;
 
 use super::tool::{Word, raw};
@@ -72,21 +74,29 @@ pub(super) fn wait(descriptor: &OwnedFd, block: bool) -> io::Result<Option<ExitS
     waited(libc::P_PIDFD, id, block)
 }
 
-/// One `waitid` for the exit of the process that `kind` and `id` name: a process descriptor the caller
-/// holds open across the call, in the descriptor table the calling thread uses, or a process ID. A stop,
-/// trace or continue report is no exit: a wait that
-/// blocks waits on behind one, and a wait that does not returns `None`.
+/// One wait, by process ID, for the exit of `child`: the tool runner's wait where it passes no descriptor.
+/// The ID names `child` while the kernel keeps it for its parent's wait, which is the runner's to hold. The
+/// status and `block` are those of [`wait`].
+///
+/// # Errors
+///
+/// The `waitid` error, `ECHILD` among them for a child that another wait reaped or that the kernel has
+/// released, and `EINTR` for a wait that does not block; and each refusal of [`waited`].
+pub(super) fn wait_by_pid(child: &Child, block: bool) -> io::Result<Option<ExitStatus>> {
+    waited(libc::P_PID, child.id(), block)
+}
+
+/// One `waitid` for the exit of the process that `kind` and `id` name, for [`wait`] and [`wait_by_pid`]
+/// alone: a process descriptor the caller holds open across the call, in the descriptor table the calling
+/// thread uses, or a process ID. A stop, trace or continue report is no exit: a wait that blocks waits on
+/// behind one, and a wait that does not returns `None`.
 ///
 /// # Errors
 ///
 /// The `waitid` error; a wait that blocks retries `EINTR`. A `waitid` that returns 0 and leaves the
 /// record's signal number unwritten, and a blocking `waitid` that returns 0 and reports no child, are each
 /// refused with an error that carries no OS code, and so is a malformed result, as the module text states.
-pub(super) fn waited(
-    kind: libc::idtype_t,
-    id: libc::id_t,
-    block: bool,
-) -> io::Result<Option<ExitStatus>> {
+fn waited(kind: libc::idtype_t, id: libc::id_t, block: bool) -> io::Result<Option<ExitStatus>> {
     let options = if block {
         libc::WEXITED
     } else {
@@ -103,7 +113,9 @@ pub(super) fn waited(
         // `waitid` reads as absent.
         // The kernel reads a descriptor's number in the calling thread's
         // descriptor table, which the caller holds to be the table the
-        // descriptor was opened in.
+        // descriptor was opened in. `wait` and `wait_by_pid` are the callers:
+        // `wait` passes `P_PIDFD` with a descriptor it borrows across the
+        // call, and `wait_by_pid` passes `P_PID` with a `Child`'s process ID.
         let waited = kept_threads::descriptor::wrapped("waitid", || unsafe {
             raw(
                 libc::SYS_waitid,
