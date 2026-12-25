@@ -87,7 +87,7 @@ const TRIES: NonZeroU32 = NonZeroU32::MIN;
 const PATIENCE_US: u64 = 30_000_000;
 /// How often a serving turn reads the store client's gain, in microseconds of the turn clock.
 const CHECK_US: u64 = 10_000;
-/// The longest one call of a park sleeps, in microseconds, so a stop request ends a park within it.
+/// The longest one sleep of a park, in microseconds, so a stop request ends a park's call within it.
 const SLICE_US: u64 = 50_000;
 /// The period of a park's role reads, in microseconds. The configuration's view period has no reader on
 /// its type, so a park reads its role at this period of the word's own.
@@ -222,26 +222,39 @@ pub(crate) fn lane_behind<S: Store, L: WatermarkLog, T>(
 
 /// One call of the composition's `park` with the bound `bound_us`, under `parking` (STANDBY-ENDS). Ahead of
 /// every stop the call marks a standby's wait, sets `stop` and answers that the period passed, with no
-/// sleep. Behind the stop it sleeps at most [`SLICE_US`], counts the sleep in `parked`, and answers that the
-/// period passed once [`PARK_US`] are counted.
+/// sleep. Behind the stop it waits as the incarnation function asks of its `park`: until the view period
+/// passed or `bound_us` of it passed, whichever comes first, and it answers whether the period passed. It
+/// sleeps in slices of at most [`SLICE_US`], counts each in `parked`, reads the period as passed once
+/// [`PARK_US`] are counted, and returns ahead of its bound only where `stop` stands behind a slice, which
+/// the driver reads next.
 pub(crate) fn park(
     parking: &Cell<Parking>,
     stop: &AtomicBool,
     parked: &Cell<u64>,
     bound_us: u64,
-    sleep: impl FnOnce(Duration),
+    sleep: impl Fn(Duration),
 ) -> bool {
     if parking.get() != Parking::Stopped {
         parking.set(Parking::Standby);
         stop.store(true, Ordering::Release);
         return true;
     }
-    let slice = bound_us.min(SLICE_US);
-    sleep(Duration::from_micros(slice));
-    let slept = parked.get() + slice;
-    let passed = slept >= PARK_US;
-    parked.set(if passed { 0 } else { slept });
-    passed
+    let mut left = bound_us;
+    loop {
+        // The count stands below the period between two calls, so a slice is never empty behind a bound.
+        let slice = left.min(SLICE_US).min(PARK_US - parked.get());
+        sleep(Duration::from_micros(slice));
+        left -= slice;
+        let slept = parked.get() + slice;
+        if slept >= PARK_US {
+            parked.set(0);
+            return true;
+        }
+        parked.set(slept);
+        if left == 0 || stop.load(Ordering::Acquire) {
+            return false;
+        }
+    }
 }
 
 /// Runs one incarnation over `dataplane` to its one exit and returns the port for the release beside the

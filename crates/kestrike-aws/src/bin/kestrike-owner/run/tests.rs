@@ -1166,10 +1166,12 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
 
 /// STANDBY-ENDS, the two callers of the composition's park. Ahead of every stop a call is a standby's wait:
 /// it sets the stop request, marks the wait, answers that its period passed and sleeps for no time, also at
-/// a second call. Behind the composition's stop a call is an exit's park: it sets no stop request, sleeps
-/// its bound and no longer than 50 ms, and answers that the period passed once a second of sleep is counted,
-/// from which the count starts again. A park that waits out a standby's period, so that the wait reads its
-/// role and goes on, and one that ends a parked exit's period with no sleep each fail it.
+/// a second call and where a stop request stands already at the first. Behind the composition's stop a call
+/// is an exit's park: it sets no stop request, sleeps its whole bound in slices of 50 ms and answers that
+/// the period did not pass, and answers that it passed once a second of sleep is counted, from which the
+/// count starts again; a stop request that stands behind a slice ends the call there. A park that waits out
+/// a standby's period, so that the wait reads its role and goes on, one that ends a parked exit's period
+/// with no sleep, and one that returns behind one slice of a longer bound each fail it.
 #[test]
 fn a_park_ahead_of_every_stop_ends_a_standby_s_wait_and_one_behind_the_stop_waits_its_period() {
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
@@ -1186,6 +1188,10 @@ fn a_park_ahead_of_every_stop_ends_a_standby_s_wait_and_one_behind_the_stop_wait
             "call {call}"
         );
     }
+    // A stop request that stands at the first call, as one that landed in the role read, changes nothing.
+    let (parking, stop) = (Cell::new(Parking::Unstopped), AtomicBool::new(true));
+    assert!(park(&parking, &stop, &parked, 500_000, unslept));
+    assert_eq!(parking.get(), Parking::Standby);
 
     let (parking, parked) = (Cell::new(Parking::Stopped), Cell::new(0_u64));
     let stop = AtomicBool::new(false);
@@ -1195,21 +1201,27 @@ fn a_park_ahead_of_every_stop_ends_a_standby_s_wait_and_one_behind_the_stop_wait
         all.push(time.as_micros());
         slept.set(all);
     };
-    // Nineteen calls of 50 ms count 950 ms, and the twentieth ends the period.
-    let periods: Vec<bool> = (0..20)
-        .map(|_| park(&parking, &stop, &parked, 500_000, sleeps))
-        .collect();
-    let mut expected = vec![false; 19];
-    expected.push(true);
-    assert_eq!(periods, expected);
-    assert_eq!(slept.take(), vec![50_000; 20]);
+    // A call of a bound of 500 ms sleeps ten slices of 50 ms and answers that the period did not pass.
+    assert!(!park(&parking, &stop, &parked, 500_000, sleeps));
+    assert_eq!((slept.take(), parked.get()), (vec![50_000; 10], 500_000));
+    // The second ends the period at one second of counted sleep, and the count starts again.
+    assert!(park(&parking, &stop, &parked, 500_000, sleeps));
+    assert_eq!((slept.take(), parked.get()), (vec![50_000; 10], 0));
     assert_eq!(
-        (parking.get(), stop.load(Ordering::Acquire), parked.get()),
-        (Parking::Stopped, false, 0)
+        (parking.get(), stop.load(Ordering::Acquire)),
+        (Parking::Stopped, false)
     );
     // A bound under the slice is slept whole and counted as it is.
     assert!(!park(&parking, &stop, &parked, 7, sleeps));
     assert_eq!((slept.take(), parked.get()), (vec![7], 7));
+    // A bound beyond the period ends at the period: 999,993 microseconds are left of it.
+    assert!(park(&parking, &stop, &parked, 3_000_000, sleeps));
+    let through: u128 = slept.take().iter().sum();
+    assert_eq!((through, parked.get()), (999_993, 0));
+    // A stop request that stands behind a slice ends the call there, with the period not passed.
+    stop.store(true, Ordering::Release);
+    assert!(!park(&parking, &stop, &parked, 500_000, sleeps));
+    assert_eq!((slept.take(), parked.get()), (vec![50_000], 50_000));
 }
 
 /// A clock that gives no reading while it holds a suspend, as the boot clock does, and none at all where
