@@ -815,7 +815,7 @@ fn a_sweep_row_fills_the_refused_takeovers_gap_only_for_a_takeover_the_report_be
     let mut unactivated = report.clone();
     let activations = &mut unactivated.evidence.activations;
     let activated = activations.len();
-    activations.retain(|(shard, at, _)| (shard.get(), *at) != (2, tenure));
+    activations.retain(|(shard, at, _, _)| (shard.get(), *at) != (2, tenure));
     assert_eq!(activations.len() + 1, activated);
 
     let mut misreturned = report.clone();
@@ -1495,15 +1495,15 @@ fn host_loss_controls_fail_one_owner_by_a_twin_start_and_a_moved_activation() {
 
     let mut twinned = evidence.activations.clone();
     let taken = (evidence.activations.iter())
-        .find(|(shard, _, host)| shard.get() == 1 && host.get() == H3)
+        .find(|(shard, _, host, _)| shard.get() == 1 && host.get() == H3)
         .expect("s0's takeover activation");
-    twinned.push((taken.0, taken.1, Host::new(H5).unwrap()));
+    twinned.push((taken.0, taken.1, Host::new(H5).unwrap(), BringUp::Served));
     let rule = oracles::one_owner(&evidence.histories, &twinned).rule();
     assert_eq!(rule, Some("two hosts activated one tenure"));
 
     let mut moved = evidence.activations.clone();
     let successor = (moved.iter_mut())
-        .find(|(shard, _, host)| shard.get() == 1 && host.get() == H3)
+        .find(|(shard, _, host, _)| shard.get() == 1 && host.get() == H3)
         .expect("s0's takeover activation");
     successor.2 = Host::new(H5).unwrap();
     let rule = oracles::one_owner(&evidence.histories, &moved).rule();
@@ -1935,7 +1935,7 @@ fn printed(log: &hosts::HostLog) -> Vec<(String, String)> {
 
 /// The digest of a host run covers every field of its host log but the dropped targets: the drawn boot order and
 /// arrivals, the round each episode fired at, the exempt shards by name, the store class of a held entry's
-/// recovery and the entry's volume, the stale refusals and the tenures deposed unopened, beside each count and
+/// recovery and the entry's volume, the stale refusals, beside each count and
 /// list the host line already held. Each field the log's `Debug` form prints has a case that edits it alone
 /// ([`printed`]), so a field the form stops printing fails its case, and a field it starts printing fails the
 /// comparison of the two sets until a case edits it. A report that lists a dropped target differs from the run's
@@ -1944,7 +1944,7 @@ fn printed(log: &hosts::HostLog) -> Vec<(String, String)> {
 fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
     let report = passing(&Config::host_loss(1));
     type Edit = fn(&mut hosts::HostLog);
-    let edits: [(&str, Edit); 49] = [
+    let edits: [(&str, Edit); 48] = [
         ("nominations", |log| log.nominations += 1),
         ("addressed", |log| log.addressed += 1),
         ("unmatched probes", |log| log.unmatched_probes += 1),
@@ -2031,10 +2031,6 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
         }),
         ("a role change", |log| log.role_changes.push((1, 1, H0))),
         ("a stale refusal", |log| log.stale_refusals.push((1, H0, 1))),
-        ("a tenure deposed unopened", |log| {
-            let tenure = crate::oracle::Tenure { g: 1, a: 2 };
-            log.deposed_unopened.push((1, tenure))
-        }),
         ("a held entry's volume", |log| {
             let volume = crate::failover::records::VolumeId::new("vol-0f000000000000bbb");
             log.held_volume.push(volume.expect("a volume ID"))
@@ -2960,7 +2956,7 @@ fn reran(report: &Report, faulted: Tenure) {
         "the rerun's serving turn read its recovery line: {:?}",
         report.duties.lines
     );
-    let activated = (report.evidence.activations.iter()).any(|(of, tenure, host)| {
+    let activated = (report.evidence.activations.iter()).any(|(of, tenure, host, _)| {
         of.get() == shard && *tenure == rerun.tenure && *host == rerun.host
     });
     assert!(activated, "the rerun's tenure is activated");
@@ -8352,15 +8348,7 @@ fn an_incarnation_that_ended_with_a_rerun_exit_and_no_hold_counts_no_recovery_at
     assert_eq!(served, [H3, H3], "the boot and the rerun that served");
 }
 
-/// A crash that drops a bring-up in progress counts no withdrawal and leaves no sweep due: on the host-loss scenario
-/// H3 crashes, and returns five rounds later, while its takeover load of s0 is rising. Its dropped tenure had not
-/// served, so the settle verdict reads its host scenario's `Unrun` and not the withdrawn rule, and the run ends with
-/// s0, s1 and s2 taken over. The crash dropped that tenure before its client session opened, so it activated nothing
-/// in s0's history and owes no sweep: the retained-set check counts every other activation, each of which swept, and
-/// passes. The tenure H3 served s3 under dropped in the same crash and stays counted, as do the three H0's crash
-/// dropped. Control: the report with the dropped tenure counted again reads the check `Unrun`.
-#[test]
-fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
+pub(super) fn crashed_inside_a_rise() -> Report {
     fn rising_on_h3(fleet: &Fleet<'_>) -> bool {
         (fleet.rises.iter()).any(|rise| fleet.cells[rise.at].holder == 3)
     }
@@ -8371,7 +8359,19 @@ fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
         action: Action::Crash,
         heal: Some(5),
     });
-    let report = scripted(&Config::host_loss(1), script);
+    scripted(&Config::host_loss(1), script)
+}
+
+/// A crash that drops a bring-up in progress counts no withdrawal and leaves no sweep due: on the host-loss scenario
+/// H3 crashes, and returns five rounds later, while its takeover load of s0 is rising. Its dropped tenure had not
+/// served, so the settle verdict reads its host scenario's `Unrun` and not the withdrawn rule, and the run ends with
+/// s0, s1 and s2 taken over. The crash dropped that tenure before its client session opened, so it activated nothing
+/// in s0's history and owes no sweep: the retained-set check counts every other activation, each of which swept, and
+/// passes. The tenure H3 served s3 under dropped in the same crash and stays counted, as do the three H0's crash
+/// dropped. Control: the report with the dropped tenure counted again reads the check `Unrun`.
+#[test]
+fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
+    let report = crashed_inside_a_rise();
     assert_eq!(report.hosts.fired.len(), 2);
     assert!(
         report.hosts.fired.iter().all(Option::is_some),
@@ -8421,12 +8421,20 @@ fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
     );
     let mut refiled = report.clone();
     refiled.shards[0].recoveries[1].tenure = dropped;
-    let served = (s0.placement.shard.get(), recovered[1]);
+    let shard = s0.placement.shard;
+    let ends = |tenure: Tenure| {
+        let mut entries = report.evidence.activations.iter();
+        let entry = entries.find(|(of, named, ..)| (*of, *named) == (shard, tenure));
+        entry.map(|(.., ended)| *ended)
+    };
+    assert_eq!(ends(dropped), Some(BringUp::Crashed));
+    assert_eq!(ends(recovered[1]), Some(BringUp::Served));
+    let served = (shard.get(), recovered[1]);
     assert!(report.duties.lines.contains(&served));
     let unbacked = Verdict::Fail(oracles::RETENTION_BACKING, "shard 1".to_string());
     assert_eq!(refiled.judged().retained, unbacked);
     refiled.duties.lines.retain(|line| *line != served);
-    assert_eq!(refiled.judged().retained, Verdict::Pass);
+    assert_eq!(refiled.judged().retained, unbacked);
 }
 
 /// The control of the dropped tenure's clause "before its client session opened". The host-loss script as above,
@@ -9888,8 +9896,8 @@ fn an_activation_from_the_role_read_fails_the_one_owner_rule() {
     let reruns = planted.hosts.refused_reruns;
     assert!(reruns >= 10, "one rerun a round over the outage: {reruns}");
     let by_h3: Vec<_> = (planted.evidence.activations.iter())
-        .filter(|(shard, _, host)| shard.get() == 4 && host.get() == H3)
-        .map(|(_, tenure, _)| *tenure)
+        .filter(|(shard, _, host, _)| shard.get() == 4 && host.get() == H3)
+        .map(|(_, tenure, _, _)| *tenure)
         .collect();
     let boot = by_h3[0];
     let at_boot = by_h3.iter().filter(|tenure| **tenure == boot).count();

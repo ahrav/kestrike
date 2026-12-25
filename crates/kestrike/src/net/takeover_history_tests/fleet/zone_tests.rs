@@ -275,8 +275,8 @@ fn a_returning_host_whose_record_names_another_owner_waits_unnamed_and_serves_no
     assert_eq!(report.takeovers, 1);
     let activations = report.evidence.activations.iter();
     let by_h3: Vec<Tenure> = activations
-        .filter(|(shard, _, host)| shard.get() == 4 && host.get() == H3)
-        .map(|(_, tenure, _)| *tenure)
+        .filter(|(shard, _, host, _)| shard.get() == 4 && host.get() == H3)
+        .map(|(_, tenure, _, _)| *tenure)
         .collect();
     assert_eq!(
         by_h3,

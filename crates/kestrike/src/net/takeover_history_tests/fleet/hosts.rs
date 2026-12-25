@@ -1486,11 +1486,6 @@ pub(crate) struct HostLog {
     /// For a `Stale` takeover refusal, `stale_refusals` stores `(round, standby host, shard)` when
     /// `acked.writes()` is zero and `stopped.commands` is empty.
     pub(crate) stale_refusals: Vec<(u64, u64, u32)>,
-    /// Each tenure deposed before its client session opened, as its shard and the tenure: by a takeover's tail
-    /// behind a returned tenure, or by the hold of a taker that ended short of one under a record that names its
-    /// host owner ([`Fleet::hold_taken`]). The retained-set check asks no sweep of such a tenure
-    /// (`Cell::dropped_rising`).
-    pub(crate) deposed_unopened: Vec<(u32, Tenure)>,
     pub(crate) reports: u32,
     /// The inputs a host's own agent or the report reader refused: a heartbeat, a probe message, a record sync or a
     /// watch tick the agent refused, a seal its writer refused and a sealed report the reader refused. A heartbeat
@@ -1616,7 +1611,6 @@ impl core::fmt::Debug for HostLog {
             role_changes,
             dropped_targets: _,
             stale_refusals,
-            deposed_unopened,
             held_volume,
         } = self;
         f.debug_struct("HostLog")
@@ -1642,7 +1636,6 @@ impl core::fmt::Debug for HostLog {
             .field("gray", gray)
             .field("takeovers", takeovers)
             .field("stale_refusals", stale_refusals)
-            .field("deposed_unopened", deposed_unopened)
             .field("reports", reports)
             .field("refused", refused)
             .field("stale_replies", stale_replies)
@@ -5193,12 +5186,13 @@ impl<'c> Fleet<'c> {
         // A tenure whose bring-up is in progress has not served, so its close counts no withdrawal.
         let rising: Vec<usize> = self.rises.iter().map(|rise| rise.at).collect();
         // A tenure the crash drops before its client session opened entered no activation in its shard's history
-        // and can reach no sweep, so it owes none (`Cell::dropped_rising`). One whose session opened holds an
+        // and can reach no sweep, so it owes none (`BringUp::Crashed`). One whose session opened holds an
         // activation the history judges, and stays a tenure that activated and did not sweep.
         let unopened: Vec<usize> = (self.rises.iter())
             .filter(|rise| !rise.opened)
             .map(|rise| rise.at)
             .collect();
+        let mut crashed = Vec::new();
         for (at, (cell, serving)) in self.cells.iter_mut().zip(live.iter_mut()).enumerate() {
             if cell.holder != member {
                 continue;
@@ -5208,11 +5202,14 @@ impl<'c> Fleet<'c> {
             {
                 cell.close(&serving, !rising.contains(&at));
                 if unopened.contains(&at) {
-                    cell.dropped_rising.push(serving.tenure);
+                    crashed.push((at, serving.tenure));
                 }
             }
             cell.lost_at = Some(self.round);
             lost.push(at);
+        }
+        for (at, tenure) in crashed {
+            self.brought_up(at, tenure, super::BringUp::Crashed);
         }
         // A crash ends a fresh activation's process with its replacement never attached: a held activation's,
         // whether the hold is the first activation's or a retry's that ran the restart sequence, and the process
@@ -6493,8 +6490,7 @@ impl<'c> Fleet<'c> {
 
     /// Lists the live tenure of cell `at` as deposed unopened where its own rise has not opened its client session:
     /// the deposition that follows this call ends it, it admitted nothing and it reaches no sweep, so the
-    /// retained-set check asks none of it (`Cell::dropped_rising`) and the log names it
-    /// ([`HostLog::deposed_unopened`]). A rise of another tenure of the cell lists nothing. [`Fleet::take_over`]
+    /// retained-set check asks none of it (`BringUp::Deposed`). A rise of another tenure of the cell lists nothing. [`Fleet::take_over`]
     /// calls it ahead of the deposition its tail makes behind a returned tenure, and [`Fleet::hold_taken`] ahead of
     /// the one its hold makes where the taker ended short of a tenure.
     fn note_deposed_unopened(&mut self, live: &Live<'_>, at: usize) {
@@ -6504,9 +6500,7 @@ impl<'c> Fleet<'c> {
         let unopened =
             |rise: &super::owners::Rise| (rise.at, rise.tenure) == (at, deposed) && !rise.opened;
         if self.rises.iter().any(unopened) {
-            self.cells[at].dropped_rising.push(deposed);
-            let shard = self.cells[at].placement.shard.get();
-            self.log.deposed_unopened.push((shard, deposed));
+            self.brought_up(at, deposed, super::BringUp::Deposed);
         }
     }
 
@@ -6703,6 +6697,7 @@ impl<'c> Fleet<'c> {
             read_bytes,
             saturated,
         });
+        self.brought_up(at, tenure, super::BringUp::Served);
         Ok(())
     }
 }
@@ -6789,7 +6784,7 @@ fn refused_stale(report: &super::Report, shard: u32) -> bool {
 /// the version it read and the write it issued.
 ///
 /// An unserved successor requires the shard to activate the bumped tenure before the taker's tenure, the fence to
-/// end the bumped tenure's bring-up ([`ShardReport::fenced_rising`](super::ShardReport::fenced_rising)), and no
+/// end the bumped tenure's bring-up ([`BringUp::Fenced`](super::BringUp::Fenced)), and no
 /// recovery of the shard to name the bumped tenure, so the bumped tenure admitted nothing. The taker's tenure must
 /// recover on the volume the bumped record names with a sweep of that volume's whole retained set. The retained-set
 /// check exempts a tenure whose bring-up the fence ended from the sweep, and the takeover witness requires a later
@@ -6898,8 +6893,10 @@ fn taken_behind_bump(
     let place = |tenure, host| (shard.activated.iter()).position(|&row| row == (tenure, host));
     let ahead = (place(successor, bump.owner).zip(place(served, taken.owner)))
         .is_some_and(|(successor, taker)| successor < taker);
-    let unserved = shard.fenced_rising.contains(&successor)
-        && (shard.recoveries.iter()).all(|recovery| recovery.tenure != successor);
+    let fenced = (report.evidence.activations.iter()).any(|(of, tenure, _, ended)| {
+        *of == shard.placement.shard && *tenure == successor && *ended == super::BringUp::Fenced
+    });
+    let unserved = fenced && (shard.recoveries.iter()).all(|recovery| recovery.tenure != successor);
     let whole = |recovery: &super::Recovered| {
         (recovery.tenure, recovery.host) == (served, taken.owner)
             && (recovery.sweep).is_some_and(|(of, received)| of > 0 && of == received)

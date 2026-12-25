@@ -1535,7 +1535,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v113-an-end-of-a-paired-attach-waits-for-the-owner-s-service-and-a-standby-takes-over-at-the-mark-with-no-attempt-of-its-own";
+    b"fleet-v114-each-activation-names-how-its-bring-up-ended-and-the-shard-row-holds-the-history-s-judgment";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1574,6 +1574,26 @@ pub(crate) struct Reconciled {
     pub(crate) unnamed: u32,
 }
 
+pub(crate) type Activation = (crate::net::ownership::Shard, Tenure, Host, BringUp);
+
+/// `Fleet::brought_up` records the bring-up outcome for each activated tenure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BringUp {
+    Rising,
+    Crashed,
+    Deposed,
+    Fenced,
+    Refused,
+    Opened,
+    Served,
+}
+
+impl BringUp {
+    fn owes_a_sweep(self) -> bool {
+        !matches!(self, Self::Crashed | Self::Deposed | Self::Fenced)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ShardReport {
     pub(crate) placement: Placement,
@@ -1590,10 +1610,6 @@ pub(crate) struct ShardReport {
     pub(crate) unserved: Vec<(Tenure, u8)>,
     /// Each tenure of the shard that activated, with the host that restarted it, in activation order.
     pub(crate) activated: Vec<(Tenure, Host)>,
-    /// The takeover fence ended bring-up before recovery: the shard record named the tenure and the volume record
-    /// held its owner's latest entry `Ended` (`Cell::fenced_rising`). The retained-set check exempts each such
-    /// tenure from the sweep.
-    pub(crate) fenced_rising: Vec<Tenure>,
     /// The Reservation Reports logged on the shard's reservation table while each of its tenures served, counted once
     /// per tenure from its start: a fencer's or an overlapping tenure's Report on the same table in that interval
     /// counts too.
@@ -1825,7 +1841,7 @@ pub(crate) struct Evidence {
     /// the wave and successive-recovery logs and a fault script's trigger. Reads through a store client, a role read,
     /// the stranded scan, `Fleet::volume_record` or `Fleet::volume_read` are not logged.
     pub(crate) pair_reads: Vec<oracles::PairRead>,
-    pub(crate) activations: Vec<(crate::net::ownership::Shard, Tenure, Host)>,
+    pub(crate) activations: Vec<Activation>,
     pub(crate) volumes: Volumes,
     /// Each committed census version's entry count, zone by zone, and the entries the zones' censuses list when the
     /// run ends.
@@ -1890,10 +1906,7 @@ impl Report {
     /// `recon.incarnations`, [`judge`] applies the withdrawn rule to determine the settle verdict and returns
     /// `None` for the census verdict.
     pub(crate) fn judged(&self) -> Verdicts {
-        let (config, rows) = (&self.config, (&self.shards[..], &self.evidence));
-        let faults = (&self.volumes, &self.end_faults());
-        let tenures = (&self.duties, &self.hosts);
-        judge(config, self.crashes, rows, tenures, &self.recon, faults)
+        judge(self)
     }
 
     /// The volume-side faults in force when the run ended, as the script of the report's configuration, the firing
@@ -2329,14 +2342,17 @@ impl From<Refusal> for Stopped {
 /// `oracles::RETENTION_ROWS` when the sorted shard numbers of `evidence.retention` differ from
 /// `1..=config.shape.shards`. Credit evaluation reads every failed verdict in every scenario
 /// ([`Report::failures`]).
-fn judge(
-    config: &Config,
-    crashes: u32,
-    (shards, evidence): (&[ShardReport], &Evidence),
-    (duties, hosts): (&DutyLog, &HostLog),
-    recon: &ReconLog,
-    faults: (&volumes::VolumeLog, &oracles::EndFaults),
-) -> Verdicts {
+fn judge(report: &Report) -> Verdicts {
+    let Report {
+        config,
+        crashes,
+        shards,
+        evidence,
+        duties,
+        recon,
+        ..
+    } = report;
+    let (crashes, faults) = (*crashes, (&report.volumes, &report.end_faults()));
     let repairs = config.scenario.repairs() && !recon.incarnations.is_empty();
     let cap = usize::from(config.shape.cap);
     let mut rostered: Vec<u32> = (evidence.retention.iter())
@@ -2358,27 +2374,22 @@ fn judge(
             .filter(|drop| drop.shard == row.shard)
             .map(|drop| drop.tenure)
             .collect();
-        let lists = |log: &[(u32, Tenure)], tenure| log.contains(&(row.shard.get(), tenure));
-        let mut open: Vec<(Tenure, Host)> = (evidence.activations.iter())
-            .filter(|(of, ..)| *of == row.shard)
-            .map(|&(_, tenure, host)| (tenure, host))
-            .filter(|(tenure, _)| !dropped.contains(tenure))
-            .filter(|(tenure, _)| !lists(&hosts.deposed_unopened, *tenure))
-            .collect();
+        let own = evidence
+            .activations
+            .iter()
+            .filter(|(of, ..)| *of == row.shard);
+        let opened = own
+            .clone()
+            .filter(|(.., ended)| matches!(ended, BringUp::Opened | BringUp::Served));
         let lined = (duties.lines.iter())
             .filter(|(of, _)| *of == row.shard.get())
-            .all(|(_, tenure)| open.iter().any(|(logged, _)| logged == tenure));
-        open.retain(|(tenure, _)| !shard.fenced_rising.contains(tenure));
-        let takes = |recovered: &Recovered| {
-            let entry = (recovered.tenure, recovered.host);
-            let at = open.iter().position(|logged| *logged == entry);
-            at.map(|at| open.swap_remove(at)).is_some()
-        };
-        let taken = shard.recoveries.iter().all(takes);
-        let served = open
-            .iter()
-            .filter(|(tenure, _)| lists(&duties.lines, *tenure));
-        let counted = shard.recoveries.len() + served.count() <= row.activations;
+            .all(|(_, tenure)| opened.clone().any(|(_, logged, ..)| logged == tenure));
+        let served = own.filter(|(.., ended)| *ended == BringUp::Served);
+        let recovered = shard.recoveries.iter().map(|r| (r.tenure, r.host));
+        let taken = served
+            .map(|&(_, tenure, host, _)| (tenure, host))
+            .eq(recovered);
+        let counted = shard.recoveries.len() <= row.activations;
         let sweeps = shard.recoveries.iter().map(|recovered| recovered.sweep);
         let mut histories = (evidence.histories.iter()).filter(|(of, _)| *of == row.shard);
         let history = match (histories.next(), histories.next()) {
@@ -2420,6 +2431,8 @@ fn judge(
         }
         judged => {
             let unbacked = evidence.retention.iter().find(|row| !swept(row));
+            let unborne =
+                (0..evidence.activations.len()).find(|&at| !oracles::borne_out(report, at));
             let mut named = shards.iter().map(|shard| shard.placement.shard.get());
             let unretained = named.find(|shard| !rostered.contains(shard));
             match (unbacked, unretained) {
@@ -2430,7 +2443,13 @@ fn judge(
                 (None, Some(shard)) => {
                     Verdict::Fail(oracles::UNRETAINED_ROW, format!("shard {shard}"))
                 }
-                (None, None) => judged,
+                (None, None) => match unborne.map(|at| evidence.activations[at]) {
+                    Some((shard, tenure, _, ended)) => {
+                        let at = format!("shard {} tenure {tenure:?} {ended:?}", shard.get());
+                        Verdict::Fail(oracles::UNBORNE, at)
+                    }
+                    None => judged,
+                },
             }
         }
     };
@@ -2922,15 +2941,6 @@ struct Cell {
     /// The coverage pages the seeded shard record declares.
     pages: u16,
     recoveries: Vec<Recovered>,
-    /// Each tenure whose bring-up ended before its client session opened, by its host's crash
-    /// (`Fleet::lose_host`) or by a committed takeover that deposed it (`Fleet::take_over`). Such a tenure admitted
-    /// nothing and reaches no sweep: the retained-set check counts no activation of it (`Retention::activations`),
-    /// so it asks no sweep of it.
-    dropped_rising: Vec<Tenure>,
-    /// The fleet stopped bring-up when the shard record named the tenure and the volume record held its owner's
-    /// latest entry `Ended` (`Fleet::step_rises`). The retained-set check exempts each such tenure from the sweep
-    /// (`Retention::activations`).
-    fenced_rising: Vec<Tenure>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
     /// Each tenure that attached, a load that did not open included.
@@ -3231,8 +3241,6 @@ impl Cell {
             lost_at: None,
             pages: record.pages.get(),
             recoveries: Vec::new(),
-            dropped_rising: Vec::new(),
-            fenced_rising: Vec::new(),
             unserved: Vec::new(),
             charges: Vec::new(),
             blockers: Vec::new(),
@@ -3981,7 +3989,7 @@ struct Fleet<'c> {
     /// The cell whose restarted tenure has not yet an active client session.
     recovering: Option<usize>,
     watched: Vec<Watched>,
-    activations: Vec<(usize, Tenure, Host)>,
+    activations: Vec<(usize, Tenure, Host, BringUp)>,
     crashes: u32,
     reconciled: Reconciled,
     planted: bool,
@@ -5730,6 +5738,7 @@ impl<'c> Fleet<'c> {
             cell.blockers.push(blocker);
             cell.blocked = true;
             cell.charges.push(charge);
+            self.brought_up(at, tenure, BringUp::Refused);
             // The bring-up that ended short of `Live` goes to its one cold fallback and its release with the
             // owner its last turn left; a load that did not open under a bring-up that reads `Live` drops.
             if let Some(exit) = short {
@@ -5748,7 +5757,14 @@ impl<'c> Fleet<'c> {
         self.arm_duties(at, tenure);
         let serving = live[at].as_mut().expect("the recovered tenure");
         serving.client.session(serving.turn * ROUND_US);
+        self.brought_up(at, tenure, BringUp::Opened);
         true
+    }
+
+    fn brought_up(&mut self, at: usize, tenure: Tenure, ended: BringUp) {
+        let mut entries = self.activations.iter_mut();
+        let entry = entries.find(|(of, named, ..)| (*of, *named) == (at, tenure));
+        entry.expect("an activated tenure").3 = ended;
     }
 
     /// The cold fallback and the release of cell `at`'s bring-up that ended with `Rising::Short(exit)`, through
@@ -6448,21 +6464,18 @@ impl<'c> Fleet<'c> {
         let attached = self.attached(&volume_histories);
         let standby_local = self.standby_local();
         let activations: Vec<_> = (self.activations.iter())
-            .map(|&(at, tenure, host)| (self.cells[at].placement.shard, tenure, host))
+            .map(|&(at, tenure, host, ended)| (self.cells[at].placement.shard, tenure, host, ended))
             .collect();
         let retention: Vec<Retention> = (self.cells.iter().enumerate())
             .map(|(at, cell)| Retention {
                 shard: cell.placement.shard,
                 activations: (self.activations.iter())
-                    .filter(|(of, tenure, _)| {
+                    .filter(|(of, tenure, _, ended)| {
                         let shard = cell.placement.shard;
                         // A tenure with a recorded checkpoint drop ended at its refused warm load, ahead of its sweep.
                         let recorded =
                             |drop: &Dropped| (drop.shard, drop.tenure) == (shard, *tenure);
-                        *of == at
-                            && !cell.dropped_rising.contains(tenure)
-                            && !cell.fenced_rising.contains(tenure)
-                            && !self.drops.iter().any(recorded)
+                        *of == at && ended.owes_a_sweep() && !self.drops.iter().any(recorded)
                     })
                     .count(),
                 sweeps: cell.recoveries.iter().map(|r| r.sweep).collect(),
@@ -6622,9 +6635,8 @@ impl<'c> Fleet<'c> {
                     unserved: cell.unserved.clone(),
                     activated: (self.activations.iter())
                         .filter(|(of, ..)| *of == at)
-                        .map(|&(_, tenure, host)| (tenure, host))
+                        .map(|&(_, tenure, host, _)| (tenure, host))
                         .collect(),
-                    fenced_rising: cell.fenced_rising.clone(),
                     reports: cell.reports,
                     waits: cell.waits.clone(),
                     wait_exits: cell.wait_exits.clone(),

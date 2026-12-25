@@ -406,7 +406,7 @@ fn export(report: &Report) -> Files {
             })
         })
         .collect();
-    for (shard, _, host) in activations {
+    for (shard, _, host, _) in activations {
         assert!(
             hosts.contains(host),
             "shard {}'s activation names h{}, a host of the zone",
@@ -416,8 +416,8 @@ fn export(report: &Report) -> Files {
     }
     let activated = |host: Host| {
         let listed: Vec<Value> = (activations.iter())
-            .filter(|(_, _, of)| *of == host)
-            .map(|(shard, tenure, _)| {
+            .filter(|(_, _, of, _)| *of == host)
+            .map(|(shard, tenure, _, _)| {
                 let shard = shard.get();
                 assert_eq!(tenure.a % 2, 0, "shard {shard}'s activated epoch {tenure:?} is even");
                 let boot = boots.contains(&(shard, tenure.g, tenure.a, host));
@@ -682,7 +682,7 @@ fn assert_restates(report: &Report, files: &Files) {
         }
     }
     let mut expected: Vec<Value> = (report.evidence.activations.iter())
-        .map(|(shard, tenure, host)| {
+        .map(|(shard, tenure, host, _)| {
             let boot = *host == seeded_owner(shard.get());
             json!({
                 "host": name(*host),
@@ -717,8 +717,8 @@ fn assert_restates(report: &Report, files: &Files) {
         assert!(named, "a record version names the tenure of {row}");
     }
     let mut successors: Vec<u32> = (report.evidence.activations.iter())
-        .filter(|(shard, _, host)| *host != seeded_owner(shard.get()))
-        .map(|(shard, _, _)| shard.get())
+        .filter(|(shard, _, host, _)| *host != seeded_owner(shard.get()))
+        .map(|(shard, _, _, _)| shard.get())
         .collect();
     successors.sort_unstable();
     let mut taken = report.evidence.losses.hosts.clone();
@@ -924,11 +924,11 @@ fn a_twin_start_planted_in_the_run_is_judged_disproven_on_one_owner_per_tenure()
     let detail = disproven(code, &record, &["one-owner-per-tenure"]);
     let roles = |shard: u32| fleet_shard(&report.shards, shard);
     let twins: Vec<_> = (report.evidence.activations.iter())
-        .filter(|(shard, _, host)| {
+        .filter(|(shard, _, host, _)| {
             ![roles(shard.get()).owner, roles(shard.get()).standby].contains(host)
         })
         .collect();
-    let [(shard, tenure, twin)] = twins[..] else {
+    let [(shard, tenure, twin, _)] = twins[..] else {
         panic!("one activation on a host with no role on its shard: {twins:?}");
     };
     let mut pair = [host_name(roles(shard.get()).standby), host_name(*twin)];
@@ -1081,9 +1081,14 @@ fn the_export_refuses_a_report_outside_its_premises() {
     );
     refused(
         &|report| {
-            let (shard, tenure, _) = report.evidence.activations[0];
+            let (shard, tenure, _, _) = report.evidence.activations[0];
             let stranger = Host::new(99).expect("a host");
-            report.evidence.activations.push((shard, tenure, stranger));
+            report.evidence.activations.push((
+                shard,
+                tenure,
+                stranger,
+                super::fleet::BringUp::Served,
+            ));
         },
         "activation names h99, a host of the zone",
     );

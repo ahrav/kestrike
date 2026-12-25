@@ -349,7 +349,11 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         );
     }
     // The `hosts::SUPERSEDED_UNSERVED` witness requires a fenced rise for the successor.
-    let unfenced = altered(&taken, |r| r.shards[FAULTED].fenced_rising.clear());
+    let unfenced = altered(&taken, |r| {
+        let entries = r.evidence.activations.iter_mut();
+        let mut fenced = entries.filter(|(.., ended)| *ended == BringUp::Fenced);
+        fenced.next().expect("the fenced bring-up").3 = BringUp::Refused;
+    });
     assert_eq!(unfenced, missing(hosts::SUPERSEDED_UNSERVED));
     // `unswept` drops the taker's recovery, and `short` leaves the taker's sweep one object short of the retained
     // set. Each trips the clause that the taker's tenure swept the bumped record's volume whole, and the
@@ -624,8 +628,12 @@ fn a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_on
         .collect();
     assert_eq!(activated[1..], [(successor, H3), (served, H0)]);
     // H0 takes S3 over after the fence ends the successor's bring-up.
-    assert_eq!(row.fenced_rising, [successor]);
-    assert!(report.hosts.deposed_unopened.is_empty());
+    let unserved = report.evidence.activations.iter();
+    let unserved: Vec<_> = unserved
+        .filter(|(.., ended)| *ended != BringUp::Served)
+        .map(|&(shard, tenure, _, ended)| (shard.get(), tenure, ended))
+        .collect();
+    assert_eq!(unserved, [(S3, successor, BringUp::Fenced)]);
     let swept: Vec<_> = (row.recoveries.iter())
         .map(|recovery| (recovery.tenure, recovery.host.get(), recovery.sweep))
         .collect();

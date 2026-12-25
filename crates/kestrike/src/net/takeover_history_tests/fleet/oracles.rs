@@ -44,6 +44,7 @@ pub(crate) const UNSWEPT: &str = "the retained-set sweep did not run";
 pub(crate) const RETENTION_ROWS: &str =
     "the retention rows are not one for each shard of the report's shape";
 pub(crate) const RETENTION_BACKING: &str = "a retention row holds other sweeps than its shard's recoveries or counts fewer activations than its shard's recoveries and the further tenures with a recovery line, or a recovery of its shard takes no activation of its own or a recovery line of its shard names none, or the shard's unserved objects do not account for a sweep, or the shard holds a recovery above a recorded drop and no one history row of its own records";
+pub(crate) const UNBORNE: &str = "an activation names an end of its bring-up that the report's histories and logs do not bear out";
 pub(crate) const UNRETAINED_ROW: &str = "a shard row names a shard that no retention row names";
 /// A published cut's entries differ from the entries of its tenure at every point its pass can have walked
 /// (`World::note_capture`): the cut leaves out an entry the history holds live then, or holds one it does not.
@@ -89,7 +90,7 @@ fn fail(rule: &'static str, at: impl std::fmt::Display) -> Verdict {
 /// acknowledged write preceded its activation.
 pub(crate) fn one_owner(
     histories: &[(Shard, Vec<ShardRecord>)],
-    activations: &[(Shard, Tenure, Host)],
+    activations: &[super::Activation],
 ) -> Verdict {
     for (shard, versions) in histories {
         let mut owners: BTreeMap<(u64, u32), BTreeSet<u64>> = BTreeMap::new();
@@ -108,7 +109,7 @@ pub(crate) fn one_owner(
         }
     }
     let mut hosts: BTreeMap<(u32, u64, u64), u64> = BTreeMap::new();
-    for (shard, tenure, host) in activations {
+    for (shard, tenure, host, _) in activations {
         let at = format!("shard {} tenure {tenure:?}", shard.get());
         let key = (shard.get(), tenure.g, tenure.a);
         if let Some(other) = hosts.insert(key, host.get()) {
@@ -261,6 +262,50 @@ pub(crate) fn retained(shards: &[Retention]) -> Verdict {
         return Verdict::Inconclusive(INCONCLUSIVE);
     }
     Verdict::Pass
+}
+
+pub(crate) fn borne_out(report: &super::Report, at: usize) -> bool {
+    use super::BringUp;
+    use crate::failover::records::EventKind;
+    let evidence = &report.evidence;
+    let (shard, tenure, host, ended) = evidence.activations[at];
+    let last = !(evidence.activations[at + 1..].iter()).any(|(of, ..)| *of == shard);
+    let faulted = evidence.losses.hosts.contains(&shard.get())
+        || report.volumes.lost.contains(&shard.get())
+        || report.volumes.stalled.contains(&shard.get());
+    let versions = evidence.histories.iter().find(|(of, _)| *of == shard);
+    let versions = versions.map_or(&[][..], |(_, versions)| &versions[..]);
+    let named = (versions.iter()).position(|version| {
+        super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure
+    });
+    let succeeded = named.is_some_and(|named| versions[named..].iter().any(|v| v.owner != host));
+    let detached = || {
+        let volume = named.map(|named| versions[named].active);
+        let histories = evidence.volume_histories.iter();
+        let mut of_volume = histories.filter(|(of, _)| Some(*of) == volume);
+        of_volume.any(|(_, versions)| {
+            let entries = (versions.iter()).filter_map(|(_, record)| record.latest_entry(host));
+            entries
+                .into_iter()
+                .any(|(_, entry)| entry.kind == EventKind::Ended)
+        })
+    };
+    let mut rows = report
+        .shards
+        .iter()
+        .filter(|row| row.placement.shard == shard);
+    match ended {
+        BringUp::Rising => last,
+        BringUp::Crashed => faulted,
+        BringUp::Deposed => succeeded,
+        BringUp::Fenced => detached(),
+        BringUp::Refused => rows.any(|row| !row.blockers.is_empty()),
+        BringUp::Opened => last || faulted || succeeded,
+        BringUp::Served => rows.any(|row| {
+            let mut recoveries = row.recoveries.iter();
+            recoveries.any(|r| (r.tenure, r.host) == (tenure, host))
+        }),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3306,7 +3351,7 @@ fn owner_contract(
         // Both holds stand under one tenure, which the shard activated.
         let activated = |tenure: crate::oracle::Tenure| {
             let mut rows = report.evidence.activations.iter();
-            rows.any(|(of, activated, _)| of.get() == *shard && *activated == tenure)
+            rows.any(|(of, activated, _, _)| of.get() == *shard && *activated == tenure)
         };
         let paired = match holds.as_slice() {
             [first, second] => {
@@ -3792,9 +3837,9 @@ pub(super) fn inherits(report: &super::Report, of: &super::restarting::Incarnati
     }
     let read = (generation.get(), 2 * u64::from(of.from));
     let rows = report.evidence.activations.iter();
-    let rows = rows.filter(|(shard, at, _)| shard.get() == of.shard && (at.g, at.a) <= read);
-    rows.max_by_key(|(_, at, _)| (at.g, at.a))
-        .is_some_and(|(.., host)| host.get() != of.host)
+    let rows = rows.filter(|(shard, at, _, _)| shard.get() == of.shard && (at.g, at.a) <= read);
+    rows.max_by_key(|(_, at, _, _)| (at.g, at.a))
+        .is_some_and(|(_, _, host, _)| host.get() != of.host)
 }
 
 /// The first key on which `incarnation` sent more reads or writes than its intended operations, each key's requests
@@ -4103,14 +4148,12 @@ fn boot_of(
 
 /// Whether the first row of `activated`, a shard's activations in order, is the boot tenure `boot_of` reads.
 fn booted(
-    activated: &[&(
-        crate::net::ownership::Shard,
-        crate::oracle::Tenure,
-        crate::failover::records::Host,
-    )],
+    activated: &[&super::Activation],
     boot: Option<(crate::oracle::Tenure, crate::failover::records::Host)>,
 ) -> bool {
-    let first = activated.first().map(|(_, tenure, host)| (*tenure, *host));
+    let first = activated
+        .first()
+        .map(|(_, tenure, host, _)| (*tenure, *host));
     boot.is_some() && first == boot
 }
 
@@ -4118,14 +4161,10 @@ fn booted(
 /// host: its bring-up opened a session under that tenure, and it ran on that host.
 fn returned<'a>(
     incarnations: impl IntoIterator<Item = &'a &'a super::restarting::Incarnation>,
-    activation: &(
-        crate::net::ownership::Shard,
-        crate::oracle::Tenure,
-        crate::failover::records::Host,
-    ),
+    activation: &super::Activation,
 ) -> bool {
     use super::restarting::Ending;
-    let (_, activated, host) = activation;
+    let (_, activated, host, _) = activation;
     incarnations.into_iter().any(|of| {
         let tenure = matches!(of.ending, Ending::Tenure { tenure, .. } if tenure == *activated);
         tenure && of.host == host.get()
@@ -4208,7 +4247,7 @@ fn activation_of(report: &super::Report, of: &super::restarting::Incarnation) ->
     };
     let rows = report.evidence.activations.iter();
     let mut rows = rows.filter(|(shard, ..)| shard.get() == of.shard).skip(1);
-    rows.any(|(_, at, host)| (*at, host.get()) == (tenure, of.host))
+    rows.any(|(_, at, host, _)| (*at, host.get()) == (tenure, of.host))
 }
 
 /// Whether `of` served a tenure the shard activated ([`activation_of`]) by its arm run whole ([`commanded`]).
@@ -4436,7 +4475,7 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
         &of_shard,
         boot_of(report, super::hosts::FAULTED, restarts[0].from),
     ) {
-        let first = of_shard.first().map(|(_, tenure, _)| tenure);
+        let first = of_shard.first().map(|(_, tenure, _, _)| tenure);
         return Some(fail(
             RESTART_MINTED,
             format!("shard {shard} boot {first:?}"),
@@ -4444,7 +4483,7 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
     }
     let minted = (of_shard.iter().skip(1))
         .find(|activation| !returned(restarts.iter().chain(&superseding), activation));
-    if let Some((_, tenure, _)) = minted {
+    if let Some((_, tenure, _, _)) = minted {
         return Some(fail(RESTART_MINTED, format!("shard {shard} {tenure:?}")));
     }
     let judged: Vec<_> = restarts.iter().chain(&superseding).copied().collect();
@@ -4709,9 +4748,9 @@ fn owner_window(
 fn waited_under(report: &super::Report, from: u32, next: &super::restarting::Incarnation) -> bool {
     let mut activations = report.evidence.activations.iter();
     let predecessor = activations
-        .find(|(shard, tenure, _)| shard.get() == next.shard && tenure.a == 2 * u64::from(from));
+        .find(|(shard, tenure, _, _)| shard.get() == next.shard && tenure.a == 2 * u64::from(from));
     let named = next.standby.zip(predecessor);
-    let named = named.is_some_and(|(target, (_, tenure, host))| {
+    let named = named.is_some_and(|(target, (_, tenure, host, _))| {
         super::owners::tenure_at(target) == *tenure && target.owner == *host
     });
     let waits = next.ending == super::restarting::Ending::Waits;
@@ -4777,14 +4816,14 @@ pub(crate) fn takeover_verdict(report: &super::Report) -> Option<Verdict> {
         &activated,
         boot_of(report, super::hosts::TAKEN, of_shard[0].from),
     ) {
-        let first = activated.first().map(|(_, tenure, _)| tenure);
+        let first = activated.first().map(|(_, tenure, _, _)| tenure);
         return Some(fail(
             TAKEOVER_MINTED,
             format!("shard {shard} boot {first:?}"),
         ));
     }
     let minted = (activated.iter().skip(1)).find(|activation| !returned(&of_shard, activation));
-    if let Some((_, tenure, _)) = minted {
+    if let Some((_, tenure, _, _)) = minted {
         return Some(fail(TAKEOVER_MINTED, format!("shard {shard} {tenure:?}")));
     }
     for of in &of_shard {
@@ -5195,7 +5234,7 @@ pub(crate) fn seeded_boot_of(report: &super::Report, shard: u32) -> Option<(Tenu
 fn deposing(report: &super::Report, of: &super::successive::Deposed) -> Option<Tenure> {
     let mut activated = (report.evidence.activations.iter())
         .filter(|(at, ..)| at.get() == of.shard)
-        .map(|(_, tenure, host)| (*tenure, host.get()));
+        .map(|(_, tenure, host, _)| (*tenure, host.get()));
     let seeded = seeded_boot_of(report, of.shard).filter(|(boot, _)| *boot == of.tenure)?;
     let (_, boot) = activated.next().filter(|first| *first == seeded)?;
     let (tenure, host) = activated.next().filter(|(_, host)| *host != boot)?;
@@ -5454,7 +5493,7 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
     }
     let activated: Vec<_> = (report.evidence.activations.iter())
         .filter(|(of, ..)| of.get() == shard)
-        .map(|(_, tenure, host)| (*tenure, host.get()))
+        .map(|(_, tenure, host, _)| (*tenure, host.get()))
         .collect();
     // The boot tenure is the seeded record's, whatever the order of the report's activations and recoveries.
     let boot = seeded_boot(report);
@@ -5658,7 +5697,7 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
     // s2 activated its seeded boot tenure once, on the seeded owner.
     let all = report.evidence.activations.iter();
     let booted = all
-        .filter(|(of, tenure, host)| of.get() == shard && Some((*tenure, host.get())) == boot)
+        .filter(|(of, tenure, host, _)| of.get() == shard && Some((*tenure, host.get())) == boot)
         .count();
     // Each tenure s2 activated after its boot tenure it activated once, whatever host the activation names.
     let mut tenures = BTreeSet::new();
@@ -5667,7 +5706,7 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
     let mut of_shard = (report.evidence.activations.iter()).filter(|(of, ..)| of.get() == shard);
     let first = of_shard
         .next()
-        .map(|(_, tenure, host)| (*tenure, host.get()));
+        .map(|(_, tenure, host, _)| (*tenure, host.get()));
     // The boot tenure's generation and attempt are of no later activation, whatever host it names.
     let reused =
         (activated.iter()).any(|(tenure, _)| boot.is_some_and(|(boot, _)| *tenure == boot));
@@ -6112,7 +6151,7 @@ pub(crate) fn successive_witnesses(
             // takeover's host, the first of them the seeded standby's; three hosts in all.
             let activated: Vec<(Tenure, u64)> = (report.evidence.activations.iter())
                 .filter(|(of, ..)| of.get() == shard)
-                .map(|(_, tenure, host)| (*tenure, host.get()))
+                .map(|(_, tenure, host, _)| (*tenure, host.get()))
                 .collect();
             let taken: Vec<(Tenure, u64)> = (incarnations.iter())
                 .filter(|of| of.shard == shard && of.takeover)
@@ -6387,7 +6426,7 @@ fn retake_verdict(
     // The shard's first activation is its boot tenure, whose generation the retake keeps.
     let mut of_shard = (report.evidence.activations.iter())
         .filter(|(of, ..)| of.get() == shard)
-        .map(|(_, tenure, host)| (*tenure, host.get()));
+        .map(|(_, tenure, host, _)| (*tenure, host.get()));
     let boot = of_shard.next().map(|(boot, _)| boot.g);
     let activated: Vec<_> = of_shard.collect();
     if boot != Some(tenure.g) || activated != [(tenure, retake.host)] {

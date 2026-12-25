@@ -197,6 +197,10 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
     let unswept = altered(&|report| {
         report.shards[other].recoveries.clear();
         report.evidence.retention[other].sweeps.clear();
+        let id = report.shards[other].placement.shard;
+        let entries = report.evidence.activations.iter_mut();
+        let mut own = entries.filter(|(of, ..)| *of == id);
+        own.next().expect("the boot tenure's activation").3 = BringUp::Opened;
         report.evidence.retention[other].judged = Judged::Unserved(NEVER_SERVED);
     });
     assert_eq!(hosts::expected(&unswept), Verdict::Pass);
@@ -230,7 +234,7 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
     };
     let id = legal.shards[other].placement.shard;
     let logged = &legal.evidence.activations;
-    assert!(logged.contains(&(id, backing.tenure, backing.host)));
+    assert!(logged.contains(&(id, backing.tenure, backing.host, BringUp::Served)));
     let never = Tenure {
         a: backing.tenure.a + 2,
         ..backing.tenure
@@ -239,14 +243,14 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
     assert_ne!(elsewhere, backing.host);
     let next = legal.shards[third].placement.shard;
     assert!(
-        logged.contains(&(next, backing.tenure, elsewhere)),
+        logged.contains(&(next, backing.tenure, elsewhere, BringUp::Served)),
         "the third shard activated that tenure on its own host"
     );
-    assert!(!logged.contains(&(id, backing.tenure, elsewhere)));
+    assert!(!logged.contains(&(id, backing.tenure, elsewhere, BringUp::Served)));
     assert!(
         !logged
             .iter()
-            .any(|(shard, tenure, _)| *shard == id && *tenure == never)
+            .any(|(shard, tenure, _, _)| *shard == id && *tenure == never)
     );
     let unactivated = altered(&|report| {
         report.shards[other].recoveries[0].tenure = never;
@@ -370,7 +374,7 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
     };
     let restarted = restarts.shards[2].placement.shard;
     let entries = &restarts.evidence.activations;
-    assert!(entries.contains(&(restarted, boot.tenure, boot.host)));
+    assert!(entries.contains(&(restarted, boot.tenure, boot.host, BringUp::Served)));
     let unlogged = Tenure {
         a: again.tenure.a + 2,
         ..again.tenure
@@ -378,7 +382,7 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
     assert!(
         !entries
             .iter()
-            .any(|(shard, tenure, _)| *shard == restarted && *tenure == unlogged)
+            .any(|(shard, tenure, _, _)| *shard == restarted && *tenure == unlogged)
     );
     let mut second = restarts.clone();
     second.shards[2].recoveries[1].tenure = unlogged;
@@ -1003,7 +1007,7 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
             record.owner = standby;
         }
     }
-    for (shard, tenure, host) in &mut elsewhere_bumped.evidence.activations {
+    for (shard, tenure, host, _) in &mut elsewhere_bumped.evidence.activations {
         if (*shard, *tenure) == (id, warm_recovery.tenure) {
             *host = standby;
         }
@@ -1050,7 +1054,7 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
             assert_eq!(tenure_of(record), cold);
             record.owner = moved_to;
         }
-        for (shard, tenure, host) in &mut report.evidence.activations {
+        for (shard, tenure, host, _) in &mut report.evidence.activations {
             if (*shard, *tenure) == (id, cold) {
                 *host = moved_to;
             }
@@ -3573,7 +3577,7 @@ fn the_agent_receives_the_held_final_status_a_refused_clear_releases_and_none_be
             fleet.turn(live);
             watched.clone_from(&fleet.hosts[member].watched);
             let own = fleet.activations.iter().filter(|(of, ..)| *of == FAULTED);
-            activated = own.map(|&(_, tenure, _)| tenure).collect();
+            activated = own.map(|&(_, tenure, _, _)| tenure).collect();
             ran
         });
         let starting = (watched.iter()).find(|(_, status)| status.phase == Phase::Starting);
