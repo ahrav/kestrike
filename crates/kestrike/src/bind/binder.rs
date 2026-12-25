@@ -38,7 +38,7 @@ use super::checkpoint;
 use super::count::recount;
 use super::eni::{
     ENA_DRIVER, ENA_PCI, Eni, EniClasses, EniError, HostRoutes, IP_SHOW, IpShows, Listings,
-    NetState, Sighting, link_index, parse_mac, replay_order,
+    NetState, Sighting, replay_order,
 };
 use super::group::GroupError;
 use super::held_directory::HeldDirectory;
@@ -1655,11 +1655,42 @@ impl<K: Kernel> Binder<K> {
         }
     }
 
+    /// Lists the host's links (`ip LINKS`) and holds the listing to what a
+    /// replay needs of it: the closed form, one device at `index` whose
+    /// word `if<index>` no other device holds ([`listing::device_at`]), and
+    /// that device an Ethernet device with the recorded MAC
+    /// ([`listing::Link::holds_mac`]). Returns the device's name where no
+    /// other device of the listing carries it
+    /// ([`listing::sole_name`]).
+    ///
+    /// # Errors
+    ///
+    /// The `network` step's failure: with the run's error for a failed
+    /// listing run, `InvalidData` for a listing outside the form and for a
+    /// device at the index that lacks its type or its address, and
+    /// `NotFound` for no device or two at an index, for a word another
+    /// device holds and for another type or MAC than the recorded one.
+    fn listed_eni(&self, binding: &EniBinding, index: u32) -> Result<Option<String>, BindError> {
+        let failed = |error| self.network_failed(binding, error);
+        let listing = self.kernel.list("ip", &LINKS, "").map_err(failed)?;
+        // The closed form refuses the listing whole ahead of any reading of it.
+        let refused = |refusal: listing::Refusal| failed(refusal.into());
+        let [devices] = listing::arrays(&listing).map_err(refused)?;
+        let links = listing::links(&devices).map_err(refused)?;
+        let own = listing::device_at(&links, index).map_err(refused)?;
+        if !own.holds_mac(binding.eni.mac).map_err(refused)? {
+            let text = "the link at the interface index holds another MAC than the recorded one";
+            return Err(failed(io::Error::new(io::ErrorKind::NotFound, text)));
+        }
+        Ok(listing::sole_name(&links, own).map(str::to_owned))
+    }
+
     /// Restores the recorded MTU, link state, addresses and routes on the
     /// device at interface index `index`. Every command that writes names
     /// the device as `if<index>`. One `ip -batch` sets the MTU, the link
     /// state and the addresses; one `ip IP_SHOW` then reads the host's IPv4
-    /// routes ([`HostRoutes`]), the device's own by the same word; and one
+    /// routes ([`HostRoutes`]), the device's own by the same word, and one
+    /// `ip LINKS` behind it lists the host's links again; and one
     /// more `ip -batch` writes the routes, where a route needs a command. Either
     /// batch runs as several, each continuing where the one before ended,
     /// when one `ip` process would misread a word as
@@ -1674,35 +1705,33 @@ impl<K: Kernel> Binder<K> {
     /// listing already holds it, and `route append` where it does not, which
     /// adds it behind the other route. A failed read of the routes, a read
     /// beside which `ip` wrote to its standard error among them, a
-    /// line of either route listing the reader cannot read, a read with a
-    /// line behind its first link line that no index leads or with two lines led by `index`,
-    /// a read that lists no device at `index` and one that lists another
-    /// device holding `if<index>` fail the step
-    /// behind the addresses and ahead of every route command. The read's
-    /// run captures up to [`HostRoutes::STDOUT`] bytes of output, twice the
-    /// bound of every other run, since it prints the host's link lines
-    /// beside its routes. A failed
+    /// line of either route listing the reader cannot read, and a link
+    /// listing behind them that the first listing's rule refuses fail the step
+    /// behind the addresses and ahead of every route command. A failed
     /// bind's rollback restores through this function as a release does.
     ///
     /// `ip` reads a device word as a name or altname before it reads `if<N>`
-    /// as an index, so the word counts only when the first listing, the
+    /// as an index, so the word counts only when a link listing, the
     /// JSON of `ip -json -details link show` read in the binder's closed
     /// form ([`listing`]), shows one device at the index and no other
     /// device holding the word as its name or among its alternative names
-    /// ([`listing::device_at`]), and the route read judges its own link
-    /// lines for the same. A device that takes the word behind the first
+    /// ([`listing::device_at`]). The replay lists the links twice
+    /// ([`Self::listed_eni`]): ahead of its first command, and behind the
+    /// route listings of its route read, under the route-step lock. A
+    /// device that takes the word behind the first
     /// listing takes the commands ahead of the route read, and one that
-    /// takes it behind the read's link lines takes the route commands. A
-    /// word another device holds at the first listing, and a first listing
+    /// takes it behind the second takes the route commands. A
+    /// word another device holds at a listing, and a listing
     /// with no device at the index or with two at one index, fail the step as
-    /// `NotFound` before any command runs, and a first listing outside the
-    /// closed form fails it as `InvalidData`. A first listing beside which
+    /// `NotFound`, and a listing outside the
+    /// closed form fails it as `InvalidData`: before any command runs at
+    /// the first listing, and ahead of every route command at the second.
+    /// A listing beside which
     /// `ip` wrote to its standard error, as it does for a dump the kernel
     /// flagged as interrupted and for a reply that reached it cut short,
     /// may lack the device that holds the word, and fails the
-    /// step as a failed read before any command runs; so does such a route
-    /// read, ahead of every route command. Both are listing
-    /// runs ([`Kernel::list`]); the batches that write are not, and no
+    /// step as a failed read; so does such a read of the routes. Each is a listing
+    /// run ([`Kernel::list`]); the batches that write are not, and no
     /// text on their standard error fails them.
     ///
     /// `ip` looks the word `all` up among the host's table names before it
@@ -1714,28 +1743,23 @@ impl<K: Kernel> Binder<K> {
     ///
     /// The index names the ENI while the ENI stays registered in its
     /// network namespace, and the kernel gives a freed index to another
-    /// device. The first listing and the route read's link lines each show
+    /// device. Each of the two link listings shows
     /// the device at `index` with its hardware address: an object of
     /// `index` whose `link_type` and `address` do not read `ether` and the
-    /// recorded MAC ([`listing::Link::holds_mac`]), and a line of `index`
-    /// that names another address than the recorded MAC
-    /// ([`index_holds_mac`]), fail the step as `NotFound`, before any
+    /// recorded MAC ([`listing::Link::holds_mac`]) fails the step as `NotFound`, before any
     /// command at the first listing and ahead of every route command at the
-    /// route read. An object of `index` that lacks one of the two members,
+    /// second. An object of `index` that lacks one of the two members,
     /// or holds one that is no string, fails the step as `InvalidData`. A
     /// rename keeps the index and the address and fails
-    /// neither. A device that takes the index behind the route read, or
+    /// neither. A device that takes the index behind the second listing, or
     /// an Ethernet device given the recorded MAC, takes the commands that follow.
-    ///
-    /// The route read's check compares the recorded MAC with the hardware
-    /// address following `link/ether` in the link-type field. A `link/ipip` or
-    /// `link/none` line fails the MAC check, whatever its alias reads.
     ///
     /// ROUTE-STEP: behind the addresses the replay takes the host's
     /// route-step lock ([`RouteStepLock`]) in the device lock directory and
     /// holds it from ahead of the route read to its return, behind its last
     /// route command, and starts each route batch holding the lock's open
-    /// file, which that `ip` keeps to its exit. So no replay of another
+    /// file, which that `ip` keeps to its exit. The route listings and the
+    /// link listing behind them run while the replay holds the lock. So no replay of another
     /// owner on the host makes its route read or runs a route command until
     /// this replay has returned and each `ip` that writes its routes has
     /// exited. The
@@ -1750,22 +1774,10 @@ impl<K: Kernel> Binder<K> {
         let failed = |error| self.network_failed(binding, error);
         let device = format!("if{index}");
         let netdev = device.as_str();
-        let listing = self.kernel.list("ip", &LINKS, "").map_err(failed)?;
-        // The closed form refuses the listing whole ahead of any reading of it.
-        let refused = |refusal: listing::Refusal| failed(refusal.into());
-        let [devices] = listing::arrays(&listing).map_err(refused)?;
-        let links = listing::links(&devices).map_err(refused)?;
-        let own = listing::device_at(&links, index).map_err(refused)?;
         // The index names the ENI only while the ENI stays registered. The lookup found the ENI at this
         // index by its MAC and function; a device that took the index behind the ENI's leave shows another
-        // MAC in the index's object, or the one line the index leads in the route read.
-        let another = || {
-            let text = "the link at the interface index holds another MAC than the recorded one";
-            failed(io::Error::new(io::ErrorKind::NotFound, text))
-        };
-        if !own.holds_mac(binding.eni.mac).map_err(refused)? {
-            return Err(another());
-        }
+        // MAC in the index's object, here or in the listing of the route read.
+        self.listed_eni(binding, index)?;
         let NetState {
             mtu,
             up,
@@ -1818,17 +1830,12 @@ impl<K: Kernel> Binder<K> {
         let locks = self.host.under_root(Path::new(DEVICE_LOCKS));
         let route_step = RouteStepLock::acquire(&locks)
             .map_err(|error| failed(RouteStepRefusal::error(&locks, error)))?;
-        // The read prints every link line beside the routes, so its run captures up to twice one run's bound.
-        let shown = self
-            .kernel
-            .list_within("ip", &IP_SHOW, &shows, HostRoutes::STDOUT)
-            .map_err(failed)?;
-        let host = HostRoutes::read(&shown, index).map_err(failed)?;
-        // The read's link lines show the device at the index again, behind the addresses: it is held to
-        // the recorded MAC as the first listing's was, ahead of every route command.
-        if !index_holds_mac(&shown, index, binding.eni.mac) {
-            return Err(another());
-        }
+        let shown = (self.kernel.list("ip", &IP_SHOW, &shows)).map_err(failed)?;
+        // The link listing behind the route listings shows the device at the index again, behind the
+        // addresses: it is held to the first listing's rule and to the recorded MAC ahead of every
+        // route command, and gives the name the complete listing printed the device's routes under.
+        let name = self.listed_eni(binding, index)?;
+        let host = HostRoutes::read(&shown, index, name.as_deref()).map_err(failed)?;
         // A record with no route runs no route command, so the judgment of the tables is not asked of
         // its listings. Its release still runs the route read, and fails where the read fails.
         if ordered.is_empty() {
@@ -2218,31 +2225,4 @@ fn inputs<'w>(commands: impl IntoIterator<Item = Vec<&'w str>>) -> Option<Vec<St
         processes.push(current);
     }
     processes.into_iter().map(batch).collect()
-}
-
-/// Whether a line of `listing`, the output of `ip -o link show` or of a
-/// run that printed it beside route lines, that the interface index
-/// `index` leads names `mac` as its device's hardware address, behind the
-/// word `link/ether`: `3: d1: <BROADCAST> ...\    link/ether
-/// 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff`. The kernel gives an index to
-/// another device only once the device that held it has left the network
-/// namespace, so the line of a device that took the ENI's index names
-/// another address, unless that device was given the ENI's.
-///
-/// The parser recognizes `link/ether` only in the line's link-type field,
-/// which `ip -o` prints after the backslash that separates the link
-/// header from the address fields, with the MAC as the next word.
-/// `ip` prints a link's alias after the link-layer address information.
-pub(super) fn index_holds_mac(listing: &str, index: u32, mac: [u8; 6]) -> bool {
-    listing.lines().any(|line| {
-        let mut words = line.split_ascii_whitespace();
-        let mut separated = false;
-        words.next().and_then(link_index) == Some(index)
-            && words.find(|word| {
-                let field = separated && word.starts_with("link/");
-                separated = word.ends_with('\\');
-                field
-            }) == Some("link/ether")
-            && words.next().and_then(parse_mac) == Some(mac)
-    })
 }

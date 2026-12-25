@@ -77,7 +77,8 @@
 //!   left alone where the ENI's own listing already holds it and appended
 //!   behind the other route where it does not; every other recorded route
 //!   is replaced. Release tells the ENI's routes in the host's listing by
-//!   the name its link line gives in the same read, and writes over no
+//!   the name the link listing of the same read gives the device at its
+//!   index, and writes over no
 //!   route it read as another device's; a route gained behind the read, one
 //!   the kernel's listing left out while the route table changed, and the
 //!   route of a device that took the ENI's vacated name inside the read are

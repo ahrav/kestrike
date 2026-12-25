@@ -1402,13 +1402,14 @@ pub(super) const ENS6_LINK: &str = "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> m
 
 /// The command lines of the route read a restore of the fixture's ENI runs
 /// between its addresses and its routes, in the order it runs them: the
-/// ENI's routes by its interface index, every IPv4 route of the host and
-/// the host's links. The last two name no device.
+/// ENI's routes by its interface index and every IPv4 route of the host,
+/// from one process, and the host's links, from a second. The last two
+/// name no device.
 #[cfg(test)]
 pub(super) const ROUTE_READ: [&str; 3] = [
     "ip -4 -o route show table all dev if6",
     "ip -4 -o route show table all",
-    "ip -4 -o link show",
+    fake_links::LINKS,
 ];
 
 /// The local-table entry the kernel derives from the ENI's address, as the
@@ -1940,12 +1941,8 @@ impl Kernel for FakeKernel {
             match answer.as_ref() {
                 Some(Some(text)) => stdout.push_str(text),
                 Some(None) => return Err(io::Error::other("refused")),
-                // A link listing no case scripted shows the fixture's devices: the lines a restore's
-                // route read lists through `ip -4 -o link show`, and the JSON of a restore's first
-                // listing.
-                None if line == ROUTE_READ[2] => {
-                    stdout.push_str(&fake_links::printed(&self.links()));
-                }
+                // A link listing no case scripted shows the fixture's devices, in each of the two
+                // listings a restore reads.
                 None if line == fake_links::LINKS => {
                     stdout.push_str(&fake_links::json(&self.links()));
                 }

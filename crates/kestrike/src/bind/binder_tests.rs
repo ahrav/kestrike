@@ -10,7 +10,7 @@ use std::path::Path;
 
 use super::binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, Released, VfioPosture,
-    index_holds_mac, mappings_path, prepare_state_dir, private_state_dir, sole_member,
+    mappings_path, prepare_state_dir, private_state_dir, sole_member,
 };
 use super::eni::EniError;
 use super::fake_links::{self, Link};
@@ -6602,35 +6602,47 @@ fn an_index_word_counts_as_held_by_a_vlan_whose_lower_device_s_name_holds_other_
     );
 }
 
-/// `LISTING_ALIASED` uses the `ip -o link show` format.
-const LISTING_ALIASED: &str = "\
-1: lo: <LOOPBACK> mtu 65536 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
-3: d0: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 06:b0:67:b3:41:07 brd ff:ff:ff:ff:ff:ff\\    alias link/ether 0a:11:22:33:44:55
-4: tun0: <POINTOPOINT,MULTICAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 500\\    link/none \\    alias link/ether 0a:11:22:33:44:55
-5: t0@NONE: <POINTOPOINT,NOARP> mtu 1480 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ipip 10.0.0.1 peer 10.0.0.2\\    alias link/ether 0a:11:22:33:44:55
-6: d1: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group link/uplink qlen 1000\\    link/ether c2:20:cc:0b:d3:59 brd ff:ff:ff:ff:ff:ff\\    alias link/ether 0a:11:22:33:44:55
-7: sit0@NONE: <NOARP> mtu 1480 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/sit 0.0.0.0 brd 0.0.0.0\\    altname link/ether 0a:11:22:33:44:55
-";
+/// The links of a host on which an alias, a group and an alternative name
+/// read as a link type and a MAC: a dummy device at 3, a TUN device at 4
+/// and an IP-in-IP tunnel at 5, each with the alias
+/// `link/ether 0a:11:22:33:44:55`, a dummy device at 6 in the group
+/// `link/uplink` with that alias, and a SIT tunnel at 7 with the
+/// alternative name `link/ether`.
+fn listed_aliased() -> Vec<Link> {
+    let alias = "link/ether 0a:11:22:33:44:55";
+    let typed = |index, name: &str, kind: &str, address: Option<&str>| Link {
+        kind: kind.to_owned(),
+        address: address.map(str::to_owned),
+        ..Link::ether(index, name, "")
+    };
+    let grouped = Link {
+        group: "link/uplink".to_owned(),
+        ..Link::ether(6, "d1", "c2:20:cc:0b:d3:59")
+    };
+    vec![
+        typed(1, "lo", "loopback", Some("00:00:00:00:00:00")),
+        Link::ether(3, "d0", "06:b0:67:b3:41:07").alias(alias),
+        typed(4, "tun0", "none", None).alias(alias),
+        typed(5, "t0", "ipip", Some("10.0.0.1")).alias(alias),
+        grouped.alias(alias),
+        typed(7, "sit0", "sit", Some("0.0.0.0")).altname("link/ether"),
+    ]
+}
 
-/// `ip -o` prints the link-type field after the backslash that separates
-/// the link header from the address fields. When the link-type field is
-/// `link/ether`, the next word gives the MAC. `ip` prints the alias text
-/// after the link-layer address information.
+/// A link holds a MAC where its `link_type` reads `ether` and its `address`
+/// spells the MAC. The alias, the group and the alternative names of a
+/// link are members of their own and name neither, and a link with no
+/// hardware address is refused for the missing member.
 #[test]
-fn an_index_holds_a_mac_only_right_behind_the_ethernet_link_type_field_of_its_line() {
+fn a_link_holds_a_mac_only_as_an_ethernet_link_of_that_address() {
     const ALIASED: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
     const OWN: [u8; 6] = [0x06, 0xb0, 0x67, 0xb3, 0x41, 0x07];
     const GROUPED: [u8; 6] = [0xc2, 0x20, 0xcc, 0x0b, 0xd3, 0x59];
-    assert_eq!(
-        (LISTING_ALIASED.lines())
-            .filter(|line| line.ends_with("\\    alias link/ether 0a:11:22:33:44:55"))
-            .filter_map(|line| line.split_once(':'))
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>(),
-        ["3", "4", "5", "6"],
-        "premise: the indexes of the lines whose alias holds the words"
-    );
-    let holds = |index, mac| index_holds_mac(LISTING_ALIASED, index, mac);
+    let printed = fake_links::json(&listed_aliased());
+    let [devices] = listing::arrays(&printed).expect("premise: the listing is in the closed form");
+    let links = listing::links(&devices).expect("premise: each link reads");
+    let holds = |index, mac| listing::device_at(&links, index)?.holds_mac(mac);
+    let unaddressed = Err(listing::Refusal::Member("address"));
     assert_eq!(
         [
             holds(3, OWN),
@@ -6643,11 +6655,21 @@ fn an_index_holds_a_mac_only_right_behind_the_ethernet_link_type_field_of_its_li
             holds(6, ALIASED),
             holds(7, ALIASED),
         ],
-        [true, false, false, false, false, false, true, false, false],
-        "whether the line of an index names a MAC: the dummy's its own address and the alias's, the TUN \
+        [
+            Ok(true),
+            Ok(false),
+            unaddressed.clone(),
+            Ok(false),
+            unaddressed,
+            Ok(false),
+            Ok(true),
+            Ok(false),
+            Ok(false)
+        ],
+        "whether the link at an index holds a MAC: the dummy's its own address and the alias's, the TUN \
          device's and the tunnel's the alias's, the TUN device's the dummy's address, the loopback's its \
          all-zero address, the dummy's in the group link/uplink its own address and the alias's, and the \
-         SIT tunnel's the words of its altname"
+         SIT tunnel's the alias's"
     );
 }
 
@@ -7017,9 +7039,10 @@ fn a_named_scope_replayed_after_a_numbered_one_keeps_its_own_number() {
 
 /// A state in which no name follows a number of its attribute replays its
 /// routes through one batch: names alone, and numbers listed after every
-/// name. The release is then five `ip` processes: the read of the tool's
+/// name. The release is then six `ip` processes: the read of the tool's
 /// version, the link listing, the
-/// batch of the MTU, the link state and the addresses, the route read, and
+/// batch of the MTU, the link state and the addresses, the route read's
+/// route listings and its link listing, and
 /// the batch of the routes.
 #[test]
 fn routes_without_a_name_after_a_number_replay_through_one_batch() {
@@ -7032,15 +7055,16 @@ fn routes_without_a_name_after_a_number_replay_through_one_batch() {
     ] {
         let processes = released_processes(&routes);
         assert_eq!(first_misread_name(&processes), None, "{processes:#?}");
-        let [version, listing, state, read, replay] = &processes[..] else {
+        let [version, listing, state, read, links, replay] = &processes[..] else {
             panic!(
-                "the tool's version, the link listing, the batch ahead of the route read, the read and \
-                 one batch of routes: {processes:#?}"
+                "the tool's version, the link listing, the batch ahead of the route read, the read's \
+                 two processes and one batch of routes: {processes:#?}"
             );
         };
         assert_eq!(version[..], [fake_links::VERSION]);
         assert_eq!(listing[..], [fake_links::LINKS]);
-        assert_eq!(read[..], ROUTE_READ);
+        assert_eq!(read[..], ROUTE_READ[..2]);
+        assert_eq!(links[..], ROUTE_READ[2..]);
         let routed = |batch: &[String]| {
             batch
                 .iter()

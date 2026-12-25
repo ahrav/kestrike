@@ -72,9 +72,11 @@ enum Read {
     /// The tool's version, ahead of a bind's first other `ip` process and
     /// of a release's first driver write.
     Version,
-    /// A restore's link listing ahead of its first command.
+    /// A restore's link listing, ahead of its first command and again
+    /// behind the route listings of its route read.
     Links,
-    /// A restore's route read between its addresses and its routes.
+    /// The route listings of a restore's route read, between its addresses
+    /// and its routes.
     Routes,
     /// A capture's IPv4 listings.
     Capture,
@@ -174,10 +176,12 @@ impl StoodIn {
 
 /// A listing run on the fake, with the stand-in that prints what it lists.
 /// The run is told by its words once it is fed: the read of the tool's
-/// version and the restore's link listing
-/// by their arguments, its route read by the bound it runs within, a
-/// capture's IPv6 program by its family, and the neighbor listing from a
-/// capture's IPv4 program by its input.
+/// version and the restore's link listings
+/// by their arguments, a
+/// capture's IPv6 program by its family, the neighbor listing and a
+/// capture's IPv4 program by their input, which lists the neighbors or the
+/// rules, and the route listings of a restore's route read as the
+/// remaining one.
 struct Relisted<'k> {
     kernel: &'k StoodIn,
     program: String,
@@ -194,10 +198,10 @@ impl Started for Relisted<'_> {
         let read = match (args.as_slice(), self.stdout) {
             (["-V"], _) => Read::Version,
             (["-json", "-details", "link", "show"], _) => Read::Links,
-            (_, Some(_)) => Read::Routes,
-            (args, None) if args.contains(&"-6") => Read::Capture6,
+            (args, _) if args.contains(&"-6") => Read::Capture6,
             _ if input.starts_with("neigh ") => Read::Neighbors,
-            _ => Read::Capture,
+            _ if input.contains("rule show") => Read::Capture,
+            _ => Read::Routes,
         };
         let fake = &self.kernel.inner;
         let listing = run_once_finished(fake, &self.program, &args, self.stdout)
@@ -521,6 +525,46 @@ fn a_release_whose_route_read_ip_flags_as_interrupted_fails_ahead_of_every_route
     );
 }
 
+/// The link listing behind the route listings is a listing run as the
+/// first is: where `ip` flags it, behind a first listing and route
+/// listings it does not flag, the release fails behind the MTU, the link
+/// state and the address and ahead of every route command, since the
+/// flagged listing may lack the device that holds the word `if<N>`.
+#[test]
+fn a_release_whose_second_link_listing_ip_flags_as_interrupted_fails_ahead_of_every_route_command()
+{
+    let seen = released_through(&[(Read::Links, ""), (Read::Links, DUMP_INTERRUPTED)]);
+    let kinds: Vec<&str> = (seen.writes().iter())
+        .filter_map(|run| run.split_whitespace().nth(1))
+        .collect();
+    assert_eq!(
+        (
+            seen.failed_on_the_flag(),
+            kinds,
+            &seen.reads[..],
+            &seen.unused[..],
+            &seen.ended[..]
+        ),
+        (
+            true,
+            vec!["link", "link", "addr"],
+            &[Read::Version, Read::Links, Read::Routes, Read::Links][..],
+            &[][..],
+            &[(Read::Links, Ended::Listed), (Read::Links, Ended::Flagged)][..]
+        ),
+        "{}",
+        failure(
+            &seen.ended,
+            &format!(
+                "(failed at the network step on `ip`'s sentence with the record as written, the \
+                 object of each command that writes, the listing runs, the stand-ins no run took, \
+                 each stand-in's run) of {:?} behind {:?}",
+                seen.answer, seen.runs
+            )
+        )
+    );
+}
+
 /// Text on a listing's standard error that is none of `ip`'s sentences
 /// fails the listing run as `ip`'s sentence does: beside the link listing
 /// the release fails at its `network` step with the record as the bind
@@ -591,7 +635,7 @@ fn a_release_whose_listings_print_nothing_on_standard_error_restores_as_one_with
             false,
             false,
             &plain.runs,
-            &[Read::Version, Read::Links, Read::Routes][..],
+            &[Read::Version, Read::Links, Read::Routes, Read::Links][..],
             &[][..],
             &[(Read::Links, Ended::Listed), (Read::Routes, Ended::Listed)][..]
         ),

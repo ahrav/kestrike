@@ -5,7 +5,8 @@
 //! [`admitted`] for the tool's version and [`arrays`] for a listing's
 //! output. A text the check refuses is read for nothing. A bind reads the
 //! version's line alone and fails closed on it; a release reads that line
-//! and its first listing, and fails its `network` step on either with the
+//! and each of its two link listings, and fails its `network` step on any
+//! of them with the
 //! record kept. The form is narrower than JSON: it is what the JSON writer
 //! of iproute2 prints from 6.1.0 to 6.10.0, without `-pretty`, for a
 //! listing the binder decides from.
@@ -39,7 +40,7 @@
 //!
 //! One text the tool prints for a valid host stands outside the form, and
 //! a release on a host that holds it fails its `network` step at the
-//! first listing while it stands: a control byte in a string of a device,
+//! first link listing while it stands: a control byte in a string of a device,
 //! as its name or its alias, other than the five the tool escapes, which
 //! the tool prints raw.
 
@@ -529,4 +530,13 @@ pub(crate) fn device_at<'l, 'v>(
     (links.iter())
         .find(|link| link.index == index)
         .ok_or(Refusal::Absent(index))
+}
+
+/// The name of `own`, a device of `links`, where it tells a route of the
+/// device from another's. `ip` names a route's device by the device's
+/// name, so the name tells nothing where another device of the listing
+/// carries it as well, as a listing across a rename can show: `None` then.
+pub(crate) fn sole_name<'v>(links: &[Link<'v>], own: &Link<'v>) -> Option<&'v str> {
+    let mut others = links.iter().filter(|link| link.index != own.index);
+    (!others.any(|link| link.name == own.name)).then_some(own.name)
 }

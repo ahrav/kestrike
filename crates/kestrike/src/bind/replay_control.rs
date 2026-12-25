@@ -282,8 +282,9 @@ pub(super) fn driver_before(device: &str, file: &str, value: &str) -> Option<&'s
 
 /// Whether the command line `line` is one of the listings a restore reads:
 /// the tool's version ahead of a release's first driver write, the link
-/// listing ahead of a replay's first command, and the three of its route
-/// read, the routes by a device word, the links and every IPv4 route. Every
+/// listing ahead of a replay's first command and behind its route
+/// listings, and the two route listings of its route read, the routes by
+/// a device word and every IPv4 route. Every
 /// other line is a step: a command that writes, whatever word it carries,
 /// as `ip route replace 10.0.2.0/24 proto show dev if6` carries `show` as a
 /// protocol's name, and a listing a restore is not known to read, which the
@@ -294,7 +295,6 @@ pub(super) fn lists(line: &str) -> bool {
         words[..],
         ["ip", "-V"]
             | ["ip", "-json", "-details", "link", "show"]
-            | ["ip", "-4", "-o", "link", "show"]
             | ["ip", "-4", "-o", "route", "show", "table", "all"]
             | ["ip", "-4", "-o", "route", "show", "table", "all", "dev", _]
     )

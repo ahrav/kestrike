@@ -169,7 +169,6 @@ use std::time::{Duration, Instant};
 use super::host::{Host, Kernel, Started, SysfsKernel, batch};
 use super::identity::Mounts;
 use super::metadata::Metadata;
-use super::tool::LIMITS;
 
 /// The ENA PCI vendor and device IDs the pinned driver probes.
 pub(crate) const ENA_PCI: [(u16, u16); 2] = [(0x1d0f, 0xec20), (0x1d0f, 0xec21)];
@@ -1842,42 +1841,6 @@ pub(crate) fn link_index(word: &str) -> Option<u32> {
     word.strip_suffix(':')?.parse().ok()
 }
 
-/// Whether an `ip -o` link line shows `word` as its device's name or as an
-/// altname, from `words`, the line's words behind its leading index:
-/// `d1: <BROADCAST> ...\    altname x9\    altname if2`, where a backslash
-/// ends each line of the device's listing. `altname` counts as the field's
-/// keyword only behind a word that ends in a backslash, as the listing's
-/// separator does, and the word behind the keyword is the altname as
-/// [`altname`] cuts it: less the one backslash that ends its field where
-/// another word follows on the line, and whole as the line's last word.
-/// `ip` prints a link's alias as it stands: the
-/// word `altname` inside an alias names no altname, unless the alias's word
-/// ahead of it ends in a backslash of its own, as in the alias
-/// `x\ altname if2`, which reads as the altname `if2`.
-pub(crate) fn held_as<'l>(words: impl Iterator<Item = &'l str>, word: &str) -> bool {
-    let mut words = words.peekable();
-    let Some(mut before) = words.next() else {
-        return false;
-    };
-    if link_name(before) == Some(word) {
-        return true;
-    }
-    while let Some(token) = words.next() {
-        let keyword = token == "altname" && before.ends_with('\\');
-        before = token;
-        if keyword {
-            let Some(name) = words.next() else {
-                return false;
-            };
-            if altname(name, words.peek().is_some()) == word {
-                return true;
-            }
-            before = name;
-        }
-    }
-    false
-}
-
 /// The altname in `word`, the word behind the `altname` keyword of an
 /// `ip -o` link line. `ip` ends each field of the line with one backslash
 /// where another field follows, joined to the field's last word, and that
@@ -3117,7 +3080,9 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 
 /// What a release reads of the host's IPv4 routes between its replay of the
 /// recorded addresses and of the recorded routes, through one `ip IP_SHOW`
-/// fed [`HostRoutes::shows`].
+/// fed [`HostRoutes::shows`], with the name the host's link listing gives
+/// the device at the ENI's interface index
+/// ([`listing::sole_name`](super::listing::sole_name)).
 ///
 /// The kernel finds a main-table IPv4 route by its [key](RouteWords::key),
 /// and it appends the prefix route of an address behind a route another
@@ -3130,7 +3095,7 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// appended where it does not, and every other recorded route is replaced
 /// ([`EveryTable::verb`]).
 ///
-/// The read records nothing. It refuses four states, and the release then
+/// The read records nothing. It refuses two states, and the release then
 /// fails at its `network` step with the record kept, on every run while
 /// the state stands:
 ///
@@ -3149,18 +3114,6 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   another table out, and a record with no route is released beside
 ///   them, since the judgment of the tables is asked for a record that
 ///   holds a route.
-/// - An ENI whose own link word holds `@` or the replacement character.
-///   An ENI has no lower device, so `ip` prints its link word as its name
-///   alone. A word with `@` is a name that holds one or a name with a
-///   lower device behind it, which `ip` prints in one form
-///   ([`link_name`]), and a decode that keeps going puts the replacement
-///   character in the place of each byte sequence that is no UTF-8. The
-///   tool's runner fails a listing run whose output holds such bytes, and
-///   this read judges the character in the output of whatever kernel
-///   listed it. A device the
-///   link lines do not show may hold the name such a word reads as, and
-///   its routes would read as the ENI's, so the read takes no name out of
-///   such a word. An ENI under such a name is released once it is renamed.
 /// - Route listings that no route shows to be of every table, for a record
 ///   that holds a route ([`of_every_table`](Self::of_every_table)). `ip`
 ///   looks the word `all` of `table all` up among the host's table names
@@ -3168,14 +3121,7 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   gives a table that name both route listings, and a bind's capture,
 ///   hold that one table, with no `table` word on any route. The same
 ///   listings stand in a network namespace that holds no route outside
-///   the main table. Only a line a route command printed counts: the
-///   route listings stand ahead of the link lines, and end at the first
-///   line an index leads.
-/// - A line behind the first link line that no index leads. `ip` prints a
-///   link's alias as it stands, and the words behind a newline in one
-///   print on a line of their own. Such a line is no line of the link
-///   listing and no route command printed it: the read takes no route and
-///   no witness of the tables from it.
+///   the main table.
 ///
 /// A listing beside which `ip` wrote to its standard error ahead of an
 /// exit with success fails the read's run, as it writes there for a
@@ -3230,7 +3176,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   and the replace it then gets is refused on every run.
 /// - A device that holds the word `if<index>`, as a name or an altname,
 ///   only while the listing by device runs. `ip` reads that device for the
-///   word, the link lines behind the listing no longer show it, and its
+///   word, the link listing behind the route listings no longer shows it,
+///   and its
 ///   routes read as the ENI's own: a recorded route it lists in the
 ///   recorded words gets no command where another route holds the key.
 /// - A route the listing by device leaves out as a listing of several
@@ -3239,20 +3186,19 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   kernel refuses the append, so that run fails at its `network` step.
 /// - A name that moves inside the read. `ip` prints each route of the
 ///   complete listing under the name its process first resolved for the
-///   route's device, and the link lines, which it lists behind the routes,
-///   give each device's name as it then stands. A rename of the ENI
-///   between the first of its routes that `ip` prints and the link lines
+///   route's device, and the link listing, which a second process prints
+///   behind the routes,
+///   gives each device's name as it then stands. A rename of the ENI
+///   between the first of its routes that `ip` prints and the link listing
 ///   leaves its routes under the earlier name, and
 ///   they read as another device's; a device whose routes `ip` printed
-///   under a name the ENI holds by the link lines, as where that device is
+///   under a name the ENI holds by the link listing, as where that device is
 ///   renamed or leaves and the ENI takes its old name, reads as the ENI.
-/// - A name another link line can spell. `ip` prints a device with a lower
-///   device as its name, `@` and the lower device's name, and a device
-///   whose own name holds `@` in the same form ([`link_name`]). The ENI's
-///   name is its
-///   link line's whole word, and only where no other link line's word can
-///   spell that name, as its whole word or as the part ahead of one of its
-///   `@`; the routes under a name another line can spell, the ENI's own
+/// - A name two devices of the link listing carry, as a listing across a
+///   rename can show. The ENI's name is the `ifname` of the object at its
+///   index, and only where no other object carries that name
+///   ([`listing::sole_name`](super::listing::sole_name)); the routes under
+///   a name two objects carry, the ENI's own
 ///   among them, read as another device's.
 /// - A route with an `encap` block. A route's own block prints behind its
 ///   destination, ahead of its type of service, gateway, device and what
@@ -3292,7 +3238,7 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///
 /// - The deployment keeps the ENI's name and the word `if<index>` off
 ///   every other device's name and alternative names from the bind to the
-///   release. The read finds such a device only by the link lines it is
+///   release. The read finds such a device only by the link listings it is
 ///   given. A link listing that the kernel cut with no word of `ip` on its
 ///   standard error is read as
 ///   whole, and a device it left out goes unseen: `ip` resolves the word
@@ -3305,7 +3251,7 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   index stays the ENI's. A rename keeps the index and fails no command.
 ///   Where the ENI leaves and another device takes the freed index, the
 ///   restore holds the device at the index to the recorded MAC, in the
-///   object of its first listing and in this read's link line, and fails at its
+///   object of its first listing and in the object of this read's, and fails at its
 ///   `network` step where either names another; a device that takes the
 ///   index behind this read, or that was given the recorded MAC, takes the
 ///   commands that follow, and the release removes the record where they
@@ -3315,32 +3261,6 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   and names it to `ip` by that index: in another network namespace the
 ///   release replays the record onto the device that holds the index
 ///   there, and removes the record where its commands succeed.
-/// - A link's alias that holds a newline. `ip` prints an alias as it
-///   stands in its lines, and the words behind the newline print on a line
-///   of their
-///   own, with the altnames of the alias's device. The release's first
-///   listing is JSON, in which an alias is one string: it names the ENI
-///   at its index whatever an alias holds, and the commands ahead of this
-///   read go to the ENI. This read asks for its route listings ahead of the
-///   link lines and reads no line behind the first link line as a route:
-///   such a line that opens with anything but an index fails the
-///   read ahead of every route command, with the record kept, while the
-///   alias stands, and no route and no witness of the
-///   tables is taken from it. A line behind the newline that is blank, or
-///   that an index opens, is a line the link listing could print: this
-///   read takes the first as nothing and the second as a link line of
-///   that index, with the altnames behind it, and neither stops a release
-///   by itself.
-/// - Another device's alias that holds a backslash ahead of the words
-///   `altname if<index>` reads in this read's link lines as that
-///   alternative name, since `ip` prints
-///   the alias's backslash as it prints its own separator: the device reads
-///   as holding the word, and a release fails at its `network` step behind
-///   its addresses with
-///   the record kept while the alias stands. The release's first listing
-///   takes a device's alternative names from its `altnames` alone. The
-///   ENI's own link line is
-///   not read for the word, so its own alias fails no release.
 /// - A recorded route is one a capture wrote. A record another hand wrote,
 ///   with a `table` word or a type of service in another spelling than `ip`
 ///   lists, is outside what the read compares: it holds a recorded key
@@ -3401,40 +3321,24 @@ pub(crate) struct HostRoutes<'o> {
 }
 
 impl<'o> HostRoutes<'o> {
-    /// The most standard output the read's `ip` run captures: twice the
-    /// bound of one tool run. The read prints the host's link lines beside
-    /// the two route listings. A bind's capture held both route listings
-    /// inside one run's bound, and the link lines take the other; link
-    /// lines past it fail the read.
-    pub(crate) const STDOUT: usize = 2 * LIMITS.stdout;
-
     /// The input of the `ip IP_SHOW` run whose output [`read`](Self::read)
     /// takes, or `None` for a `device` [`batch`] cannot pass: the routes in
-    /// every table of the device `device` names, every IPv4 route of the
-    /// host, and every link line of the host.
+    /// every table of the device `device` names, and every IPv4 route of
+    /// the host.
     ///
-    /// Both route listings stand ahead of the link lines, since `ip`
-    /// prints a link's alias as it stands: a line of the output is a route
-    /// command's until the first line an index leads, and
-    /// [`read`](Self::read) reads no line behind that one as a route. The
-    /// listing by device prints a route without its `dev` word, and the
+    /// The listing by device prints a route without its `dev` word, and the
     /// complete listing names each route's device by its name, so the
     /// first route that names its device ends the
-    /// device's listing. The link lines give the name of the device at the
-    /// ENI's interface index when they are listed; `ip` printed the routes
-    /// of the complete listing ahead of them, each under the name its
-    /// process first resolved for the route's device. `ip link show dev`
-    /// reads no `if<N>` word as an index, so the lines are every device's.
-    /// A link prints on one line unless its alias or an altname holds a
-    /// newline, which `ip` prints as it stands; [`read`](Self::read)
-    /// refuses the output in which the words behind such a newline open a
-    /// line with anything but an index.
+    /// device's listing. `ip` printed the routes
+    /// of the complete listing each under the name its
+    /// process first resolved for the route's device; the link listing a
+    /// release runs behind this one gives the name of the device at the
+    /// ENI's interface index as it then stands.
     pub(crate) fn shows(device: &str) -> Option<String> {
         batch(
             [
                 &["route", "show", "table", "all", "dev", device][..],
                 &["route", "show", "table", "all"],
-                &["link", "show"],
             ]
             .into_iter()
             .map(|command| command.iter().copied()),
@@ -3443,8 +3347,10 @@ impl<'o> HostRoutes<'o> {
 
     /// Reads `output`, what `ip IP_SHOW` printed for
     /// [`shows`](Self::shows) of the device at interface index `index`:
-    /// the device's own routes, then the complete listing, then the link
-    /// lines, each led by its device's index. A line ahead of the first
+    /// the device's own routes, then the complete listing. `name` is that
+    /// device's name where it tells the device's routes from another's
+    /// ([`listing::sole_name`](super::listing::sole_name)), and `None`
+    /// where it does not. A line ahead of the first
     /// route that names its device, of a device's type, with no next hop
     /// and no nexthop
     /// object, is of the device's own listing: one that a strict read
@@ -3464,123 +3370,52 @@ impl<'o> HostRoutes<'o> {
     /// route, each of which names its device. A next hop is a `nexthop`
     /// word the reader takes as one: the same word as a device's name or as
     /// the name the host gives a protocol, scope, table or realm is that
-    /// attribute's value. A name is the ENI's where it is the whole
-    /// second word of the one link line its index leads, a word with no
-    /// `@` and no replacement character, and the word of
-    /// no other link line can spell it, as that line's whole word or as
-    /// the part ahead of one of its `@`.
+    /// attribute's value. A name is the ENI's where it is `name`.
     ///
     /// # Errors
     ///
     /// `InvalidData` for a line of either route listing that the loose
     /// [`RouteWords::read`] cannot read, for a route of either listing
-    /// that the reader marks as holding a program's annotation, for a
-    /// second link line led by
-    /// `index`, for a line led by an index that names no device, for a
-    /// link line led by `index` whose word holds `@` or the replacement
-    /// character, and
-    /// for a line behind the first link line that no index leads, which is
-    /// no line of the link listing and which no route command printed.
-    /// `NotFound`
-    /// when no link line is led by `index`, which leaves the ENI's routes
-    /// in the complete listing untold from another device's, and when a
-    /// link line of another index shows `if<index>` as its device's name or
-    /// an altname, as [`held_as`] tells: `ip` may then have read that
-    /// device for the word, and the listing by device may be that
-    /// device's. The link lines print behind that listing, so a device that
-    /// held the word only while the listing ran goes unseen.
-    pub(crate) fn read(output: &'o str, index: u32) -> io::Result<Self> {
+    /// that the reader marks as holding a program's annotation, and for a
+    /// line an index leads, which no route command prints.
+    pub(crate) fn read(output: &'o str, index: u32, name: Option<&str>) -> io::Result<Self> {
         /// Where a line of the output stands.
         #[derive(PartialEq)]
         enum Section {
             Own,
             Complete,
-            Links,
         }
         // An error shows the head of its line: a multipath route's line can run to kilobytes.
-        let refused = |kind: io::ErrorKind, what: &str, line: &str| {
+        let unreadable = |what: &str, line: &str| {
             let shown: String = line.chars().take(240).collect();
             io::Error::new(
-                kind,
+                io::ErrorKind::InvalidData,
                 format!("the route read of interface index {index}: {what}: {shown:?}"),
             )
         };
-        let unreadable = |what: &str, line: &str| refused(io::ErrorKind::InvalidData, what, line);
-        let selector = format!("if{index}");
-        // Whether `word`, a link line's second word without its colon, can spell the device name `name`:
-        // as the whole word, or as the part ahead of one of its `@`, behind which `ip` prints a lower device.
-        let spells = |word: &str, name: &str| {
-            word.strip_prefix(name)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('@'))
-        };
         let (mut own, mut listed_others) = (Vec::new(), Vec::new());
         let mut witnessed = false;
-        // The second word of the ENI's link line, once it has passed, and of every other link line.
-        let mut link: Option<&str> = None;
-        let mut links: Vec<&str> = Vec::new();
         let mut section = Section::Own;
         let mut listed: Vec<&str> = Vec::new();
         for line in lines(output) {
             // `ip` ends a word at ASCII whitespace, so a device name holding other whitespace stays one word.
-            let mut words = line.split_ascii_whitespace();
-            let Some(first) = words.next() else {
+            listed.clear();
+            listed.extend(line.split_ascii_whitespace());
+            let Some(first) = listed.first() else {
                 continue;
             };
-            // A link line prints led by its device's index, `3: ens6: <...>`, and a route by its type or destination.
-            if let Some(led) = link_index(first) {
-                section = Section::Links;
-                // A link line names its device behind its index, `3: ens6:`, and an empty name names none.
-                let name = (words.clone().next())
-                    .and_then(|word| word.strip_suffix(':'))
-                    .filter(|name| !name.is_empty())
-                    .ok_or_else(|| {
-                        unreadable("a line led by an index that names no device", line)
-                    })?;
-                if led != index {
-                    if held_as(words, &selector) {
-                        return Err(refused(
-                            io::ErrorKind::NotFound,
-                            "another device holds the word the read names the device by",
-                            line,
-                        ));
-                    }
-                    links.push(name);
-                    continue;
-                }
-                if link.is_some() {
-                    return Err(unreadable("a second link line led by the index", line));
-                }
-                // An ENI has no lower device, so `ip` prints its link word as its name alone. A word with
-                // `@` is a name that holds one or a name with a lower device behind it, and one with the
-                // replacement character stands, in a decode that keeps going, for each name that differs
-                // from it in bytes that are no UTF-8; the tool's runner fails a listing run with such
-                // bytes. A device the link lines do not show may hold the name such a word reads as, so
-                // the read takes no name out of it.
-                if name.contains(['@', char::REPLACEMENT_CHARACTER]) {
-                    return Err(unreadable(
-                        "the index's link line names its device with `@` or with bytes that are no UTF-8",
-                        line,
-                    ));
-                }
-                link = Some(name);
-                continue;
-            }
-            // `ip` prints a link's alias as it stands, and the words behind a newline in one print on a
-            // line of their own. A line behind the first link line that no index leads is no line of the
-            // link listing, and no route command printed it: the read takes no word of it.
-            if section == Section::Links {
+            // A route prints led by its type or its destination. A line an index leads is no line a
+            // route command prints: the read takes no route and no witness of the tables from it.
+            if priority(first) {
                 return Err(unreadable(
-                    "a line behind the first link line that no index leads",
+                    "a line an index leads, which is no route's",
                     line,
                 ));
             }
-            listed.clear();
-            listed.push(first);
-            listed.extend(words);
             let route = RouteWords::read(&listed, false).ok_or_else(|| {
                 let what = match section {
                     Section::Own => "a line of the device's own listing",
-                    _ => "a line of the complete listing",
+                    Section::Complete => "a line of the complete listing",
                 };
                 unreadable(what, line)
             })?;
@@ -3613,20 +3448,10 @@ impl<'o> HostRoutes<'o> {
             }
             listed_others.push(route);
         }
-        let Some(link) = link else {
-            return Err(refused(
-                io::ErrorKind::NotFound,
-                "no link line is led by the index",
-                "",
-            ));
-        };
         // A route of a device-less type is no device's, whatever device its line names, and a route
         // with an `encap` block lists the block's words beside its own, some of which read as the
         // route's. A next hop that names no
-        // device may leave through any. A name is the ENI's where it is its link line's whole word and
-        // no other link line's word can spell it: `ip` prints a device with a lower device as its name,
-        // `@` and the lower device's name, and a device whose own name holds `@` in the same form.
-        let name = Some(link).filter(|name| !links.iter().any(|other| spells(other, name)));
+        // device may leave through any.
         let ours = |route: &RouteWords| {
             let device_less = route.kind.is_some_and(|kind| DEVICE_LESS.contains(&kind));
             let mut devices = route.device.iter().chain(&route.hops).peekable();

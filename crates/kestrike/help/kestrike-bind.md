@@ -218,8 +218,9 @@ the kernel flagged as interrupted, for a dump it reports as ended early
 and for a reply that reached it cut short, and so is a listing whose
 bytes are no valid UTF-8: a bind refuses, and the replay of a release
 that read it fails at its `network` step, ahead of the commands that
-would rest on the listing. A release reads the link listing ahead of
-its first command as the JSON `ip -json -details link show` prints, in
+would rest on the listing. A release reads the host's links as the JSON
+`ip -json -details link show` prints, ahead of its first command and
+again in its route read, behind the route listings, in
 a closed form: one array of objects, each device's `ifindex` an
 unsigned whole number, its `ifname` a string and its `altnames`, where
 it has any, an array of strings, and of the device at the ENI's index
@@ -228,7 +229,8 @@ escapes `ip` prints and no raw control byte, numbers in JSON's form, no
 member name twice in one object, no space between values, at most six
 arrays and objects inside one another and nothing behind the array but
 one newline. A listing outside that form fails the release at its
-`network` step before any command, with the mappings file kept; `ip`
+`network` step, before any command at the first listing and before any
+route command at the second, with the mappings file kept; `ip`
 prints a control byte of a device's name or alias raw, other than the
 five it escapes, and a listing that holds one is outside it. A release
 whose replay failed looks the
@@ -237,12 +239,12 @@ of its own, where the ENI's name changed meanwhile; under an unchanged
 name, and behind the last such rerun, it fails at its `network` step
 with the mappings file kept. `ip` prints an address's label, the device
 name a policy rule selects by and a link's alias as they stand, so the
-words behind a newline in one print on a line of their own. A bind and
-a release ask each `ip` program for its route listings first and read a
+words behind a newline in one print on a line of their own. A bind
+asks each `ip` program for its route listings first and reads a
 line as a route only ahead of the first line an index opens: a line
-behind that one that no index opens refuses a bind with `text`, and
-fails a release at its `network` step before any route command, with
-the mappings file kept. A bind and a release ask
+behind that one that no index opens refuses a bind with `text`. A
+release's route read asks its `ip` program for the two route listings
+alone and reads the links from a listing of their own. A bind and a release ask
 `ip` for the routes of `table all`, and `ip` looks the word up among the
 host's table names before it reads it as every table: where the table
 names file names a table `all`, the listings hold that one table, with
@@ -269,24 +271,24 @@ hold:
   shows. A release finds the returned ENI and its interface index
   under `/sys` and names it to `ip` by that index. In another network
   namespace than the one its `/sys` shows, the release holds the
-  link-type field of that index's line to the recorded MAC, as the item
+  device at that index to the recorded MAC, as the item
   on the ENI's interface index below
-  states, in the listing ahead of its first command, where the field is
-  the device's `link_type` and the MAC its `address`, and in its route
-  read behind the address commands: where no line or two lines lead
-  with the index there, or the line's link-type field is not
-  `link/ether` with the recorded MAC as its next word, the replay
+  states, in the listing ahead of its first command and in the listing
+  of its route
+  read behind the address commands: where no device or two stand at
+  the index there, or the device's `link_type` and `address` are not
+  `ether` and the recorded MAC, the replay
   fails before its first command or before its first route command,
   and the release fails at its `network` step with the mappings file
   kept. An Ethernet device there that holds the index and the recorded
-  MAC passes the index and MAC checks of both reads: where every other
+  MAC passes the checks of both listings: where every other
   check passes, the release sets the MTU, the link state, the
   addresses and the routes on it, and removes the mappings file where
   its commands succeed.
 - From the bind to the release the deployment keeps the ENI's name and
   the word `if<N>` off every other device's name and alternative
   names: a release names the ENI by that word and tells its routes by
-  its link line's name, and it finds another device under either only
+  the name its link listing gives the device at the index, and it finds another device under either only
   in the link listings it reads. A listing that the kernel cut with no
   word of `ip` on its standard error is read as whole, and a device it
   left out takes the release's commands.
@@ -294,10 +296,11 @@ hold:
   command the ENI stays registered in its network namespace, so the
   index stays the ENI's. A rename keeps the index and fails no
   command. Where the ENI leaves and another device takes the freed
-  index, the release holds the link-type field of that index's line to
-  the recorded MAC in the listing ahead of its first command and in its
-  route read, and fails at its `network` step where the field names
-  another link type or another MAC; a device that takes the index
+  index, the release holds the device at that index to
+  the recorded MAC in the listing ahead of its first command and in the
+  listing of its
+  route read, and fails at its `network` step where the device is of
+  another link type or holds another MAC; a device that takes the index
   behind the route read, or an Ethernet device that holds the
   recorded MAC, takes the commands that follow, and the release removes
   the mappings file where they succeed.
@@ -306,32 +309,9 @@ hold:
   as it stands in its lines, so the words behind the newline print on a
   line of their own, an alias's with the alternative names of its
   device. Where no index opens that line, a bind refuses with `text`.
-  A release reads the listing ahead of its first command as JSON, in
-  which an alias is one string: its commands ahead of the route read go
-  to the ENI. Its route read lists the links as lines, and a line
-  there that no index opens fails the read before any route command,
-  with the mappings file kept, while the alias stands. A line behind
-  the newline that is blank
-  reads as nothing, and one that another device's index opens, with a
-  device name closed by a colon behind the index, reads as a link line
-  of that index; neither stops a release by itself. A line that an index
-  opens with no such name fails the route read, before any route
-  command, with the mappings
-  file kept. One
-  that the ENI's own index opens is a second link line of that index,
-  on which the replay fails at its route
-  read before any route command, with the mappings file kept.
-- No other device's alias holds a backslash ahead of the words
-  `altname if<N>`. In the lines of the route read it reads as that
-  alternative name, since `ip` prints
-  the alias's backslash as it prints its own separator: the release
-  fails at its `network` step behind its addresses and before any route
-  command, with the mappings
-  file kept, while the alias stands, though no device holds the word.
-  The listing ahead of the first command holds the alias as one string
-  and each alternative name as an element of `altnames`, and reads no
-  name out of an alias.
-  The ENI's own alias with such words fails no release.
+  A release reads the host's links as JSON, in
+  which an alias is one string, and its route read prints no label, no
+  rule and no link: a newline in one fails no release.
 - The mappings file holds each route as a bind wrote it. A route
   another hand wrote into it, with a `table` word or a type of service
   in another spelling than `ip` lists, is outside what a release
@@ -372,8 +352,7 @@ network namespace whose devices its `/sys` shows; the ENI's name and the word `i
 reserved against other devices' names and alternative names, and the
 ENI's interface index kept through a release; labels, rule device
 names and link
-aliases with no newline, and aliases with no backslash ahead of
-`altname`; names
+aliases with no newline; names
 files in which each name stands for one value and no name spells
 another value's number, with each built-in name at its built-in value
 and each recorded name at its value through the release; one device
@@ -583,8 +562,8 @@ ENI's route stands first, and otherwise writes the replace over the
 first route there. So release runs no command for such a recorded route
 that the ENI's own listing already holds, appends one that it does not
 hold behind the other route, and replaces every other recorded route. It
-tells the ENI's routes in the host's listing by the name the ENI's link
-line gives in that same read, and writes over no route it read as
+tells the ENI's routes in the host's listing by the name the link
+listing of that same read gives the device at the ENI's index, and writes over no route it read as
 another device's. From ahead of that read to behind its last route
 command a release holds one host-wide lock, the entry `route-step.lock`
 of the device lock directory `/run/kestrike-bind`, and so does the
@@ -624,16 +603,10 @@ the links are listed, behind the routes of that same read. Where
 another device holds the word `if<N>` the read names the ENI by only
 while the ENI's own routes are listed, that device's routes read as the
 ENI's own, and a recorded route among them gets no command. A name that
-another link's line can spell as well, as a name with `@` beside the
-name ahead of its `@`, a route with a
+two devices of the link listing carry, a route with a
 tunnel encapsulation and a
 recorded type of service each read toward the other device:
 release then appends, or runs no command, where a replace was due.
-Where the ENI's own link line prints its name with `@`, or with the
-character that stands for bytes that are no UTF-8, release takes no
-name out of that word, since a device the listing does not show may
-hold the name it reads as: it fails at its `network` step with the
-mappings file kept, until the ENI is renamed.
 Where the ENI itself holds a route
 under such a recorded route's destination, type of service and metric
 in other words than the record's, as a prefix route changed after its
@@ -654,22 +627,20 @@ destination, type of service and metric, as an earlier run's append
 leaves it, until that other route of the ENI is removed; otherwise the
 replace writes over the first route there or changes nothing. A read
 that fails, a line of
-either route listing that release cannot read, a line behind the first
-link line that no index opens, as a link whose alias holds a newline
-prints one, a line that an index opens with no device name closed by a
-colon, a second link line at the ENI's index, or a line at
-the ENI's index whose link-type field is not `link/ether` with
+either route listing that release cannot read, a link listing behind
+them outside the closed form, with no device or two at an index or with
+another device under the word `if<N>`, or a device at
+the ENI's index that is no Ethernet device with
 the recorded MAC, fails the
 release at its
 `network` step before any route command, with the mappings file kept;
 run the release again, behind the change of the host's state where the
-failure names one. The read is one `ip` run of at most 30 seconds
-and 2 MiB of output, twice the output bound of every other tool the bind
-starts, since it prints the host's link lines beside its IPv4 routes: a
-host whose link lines and IPv4 routes together print more fails the read
-on every run.
-The link listing ahead of a release's first command and the route
-listing of a bind's capture each run inside 1 MiB. A failed bind
+failure names one. The read is two `ip` runs, the route listings and
+the link listing, each of at most 30 seconds
+and 1 MiB of output, the bound of every tool the bind
+starts: a
+host whose IPv4 routes, or whose links, print more fails the read
+on every run. A failed bind
 restores the ENI's network state the same way.
 The kernel derives the returned ENI's other entries from those
 addresses and the host's IPv6 settings at release: the prefix route of
