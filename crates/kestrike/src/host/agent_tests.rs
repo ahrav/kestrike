@@ -4654,10 +4654,11 @@ fn a_latched_held_restart_counts_its_owned_role_missing() {
 }
 
 /// A latched held-unsent entry, the final entry of a restart held on a bump its client did not send, credits no
-/// owned role in the producer-missing gauge: its process has ended. The agent owns the shard and takes the final
-/// status in a turn. Two later reports, read in their order through one reader, which takes the second only as a
-/// report sealed behind the first, each hold the entry and read the one owned role missing: the one sealed a report
-/// period later, while the status is fresh, and the one sealed past the status's freshness bound.
+/// owned role in the producer-missing gauge: it is the final entry of an attempt that will not serve the role. The
+/// agent owns the shard and takes the final status in a turn. Two later reports, read in their order through one
+/// reader, which takes the second only as a report sealed behind the first, each hold the entry and read the one
+/// owned role missing: the one sealed a report period later, while the status is fresh, and the one sealed past the
+/// status's freshness bound.
 #[test]
 fn a_latched_held_unsent_entry_counts_its_owned_role_missing() {
     let records = [record(1, OWN, None)];
