@@ -13,6 +13,8 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,8 +22,9 @@ use std::time::{Duration, Instant};
 
 use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
+use super::child::{Child, Launch, launch};
 use super::record::Record;
-use super::shell::{LEFT, PLANT, Plant};
+use super::shell::{DRAIN, LEFT, PLANT, Plant};
 use super::{
     Exited, Failed, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped, Supervision, supervise, word,
 };
@@ -755,6 +758,107 @@ fn a_record_opened_behind_a_part_of_a_line_writes_its_next_line_on_a_line_of_its
     assert_eq!(
         fs::read_to_string(&named).unwrap(),
         format!("{part}\nline volume=vol-0a incarnation=2 at_us=7 text=the next run's line\n")
+    );
+}
+
+/// The capacity the drain's cases raise a child's pipe to, 1 MiB: the largest a pipe takes without privilege.
+const PIPE_BYTES: libc::c_int = 1 << 20;
+
+/// A stub that waits at its gate, then writes 128 lines of 4,096 bytes with their line feeds, 512 KiB, and
+/// one last line that opens with the open line's tag, and exits.
+const FILLS: &str = r#"
+read -r go < "$1"
+line=$(printf '%04095d' 0)
+i=0
+while [ "$i" -lt 128 ]; do echo "$line"; i=$((i + 1)); done
+echo "open volume=vol-0a the last line"
+"#;
+
+/// A stub that waits at its gate and then writes lines of 4,096 bytes with their line feeds without end.
+const FLOWS: &str = r#"
+read -r go < "$1"
+line=$(printf '%04095d' 0)
+while :; do echo "$line"; done
+"#;
+
+/// Starts `sh` under `script` by the shell's own launch, raises the pipe of its standard output to
+/// [`PIPE_BYTES`] and then lets the script go: its first act is a read of the FIFO `gate`, which the write
+/// here opens only once the script reads.
+fn gated(stage: &Stage, gate: &str, script: &str) -> Child {
+    let gate = stage.dir.join(gate);
+    make_fifo(&gate);
+    let words = ["-c", script, "stub"].map(OsString::from).into_iter();
+    let words: Vec<OsString> = words.chain([gate.clone().into_os_string()]).collect();
+    let first = Incarnation::new(1).unwrap();
+    let child = match launch(Path::new("/bin/sh"), &words, first, None) {
+        Launch::Started(child) => child,
+        other => panic!("the stub's launch: {other:?}"),
+    };
+    let out = child.out.as_ref().expect("the stub's standard output");
+    // SAFETY: `F_SETPIPE_SZ` takes the descriptor, which `out` holds open, and the size by value.
+    let raised = unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETPIPE_SZ, PIPE_BYTES) };
+    let refused = io::Error::last_os_error();
+    assert_eq!(raised, PIPE_BYTES, "the pipe's capacity: {refused}");
+    fs::write(&gate, "go\n").unwrap();
+    child
+}
+
+/// The bytes the kernel counts in the pipe that `out` reads.
+fn queued(out: RawFd) -> libc::c_int {
+    let mut count: libc::c_int = 0;
+    // SAFETY: `FIONREAD` writes one `c_int` through the pointer, and `count` outlives the call.
+    let asked = unsafe { libc::ioctl(out, libc::FIONREAD, &raw mut count) };
+    assert_eq!(asked, 0, "FIONREAD: {}", io::Error::last_os_error());
+    count
+}
+
+/// The drain behind a child's end, [`DRAIN`] reads, takes a pipe that the child filled whole and tells
+/// where its count ended it with the stream still open; the record's `cut` line states that bound.
+///
+/// A first child writes 512 KiB of lines and a last line into a pipe of 1 MiB and exits. The case waits for
+/// that end through the descriptor, so every byte stands queued and none is read, and then takes the lines:
+/// all 129, the last one last, and the take ends at the stream's end. A drain of 64 reads would stop at
+/// 256 KiB, without the last line.
+///
+/// A second child writes without end. Once the kernel counts the pipe full, 1 MiB, the take reads 256
+/// lines and ends at its count with the stream open, whatever the writer adds meanwhile. A take that told
+/// no such end would leave the shell silent on what stands behind the bound.
+#[test]
+fn the_drain_behind_an_end_takes_a_filled_pipe_whole_and_tells_where_its_bound_cut_it() {
+    exact_child::run(
+        "bind::supervise::tests::the_drain_behind_an_end_takes_a_filled_pipe_whole_and_tells_where_its_bound_cut_it",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-drain");
+            let mut filled = gated(&stage, "gate-1", FILLS);
+            let ended = descriptor::wait(&filled.descriptor, true).unwrap();
+            assert_eq!(ended.and_then(|status| status.code()), Some(0));
+            let mut lines = Vec::new();
+            let cut = filled.lines(DRAIN, |line| lines.push(line.to_vec()));
+            assert!(!cut, "the take of 512 KiB ended at its count");
+            assert_eq!(lines.len(), 129);
+            assert_eq!(lines[128], b"open volume=vol-0a the last line");
+            assert!(lines[..128].iter().all(|line| line.len() == 4095));
+
+            let mut flowing = gated(&stage, "gate-2", FLOWS);
+            let out = flowing.out.as_ref().unwrap().as_raw_fd();
+            until("a full pipe", || (queued(out) == PIPE_BYTES).then_some(()));
+            let mut taken = 0;
+            let cut = flowing.lines(DRAIN, |_| taken += 1);
+            assert!(cut, "the take of a full pipe ended ahead of its count");
+            assert_eq!(taken, 256);
+            descriptor::signal(&flowing.descriptor, libc::SIGKILL).unwrap();
+            descriptor::wait(&flowing.descriptor, true).unwrap();
+
+            let volume = VolumeId::new("vol-0a").unwrap();
+            let mut record = Record::open(&stage.state, volume).unwrap();
+            let third = Incarnation::new(3).unwrap();
+            record.cut(third, 11, DRAIN * 4096).unwrap();
+            assert_eq!(
+                fs::read_to_string(stage.state.join(RECORD_NAME)).unwrap(),
+                "cut volume=vol-0a incarnation=3 at_us=11 bound=1048576\n"
+            );
+        },
     );
 }
 

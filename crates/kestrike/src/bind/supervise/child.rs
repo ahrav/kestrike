@@ -139,21 +139,23 @@ impl Child {
     /// Reads what the child's standard output holds, without a wait, and passes each whole line to `each`,
     /// without its line feed. An end of file or a failed read closes the stream; a read that would block
     /// leaves it open. `reads` bounds the reads of one call, so a writer that never stops cannot hold the
-    /// shell here.
-    pub(super) fn lines(&mut self, reads: usize, mut each: impl FnMut(&[u8])) {
+    /// shell here. Returns whether that count ended the call with the stream still open, so that bytes may
+    /// stand unread behind it.
+    pub(super) fn lines(&mut self, reads: usize, mut each: impl FnMut(&[u8])) -> bool {
         let mut chunk = [0; LINE_BYTES];
         for _ in 0..reads {
             let Some(out) = self.out.as_mut() else {
-                return;
+                return false;
             };
             match out.read(&mut chunk) {
                 Ok(0) => self.out = None,
                 Ok(count) => self.line.take(&chunk[..count], &mut each),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return false,
                 Err(_) => self.out = None,
             }
         }
+        self.out.is_some()
     }
 }
 

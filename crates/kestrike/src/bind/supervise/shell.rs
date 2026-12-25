@@ -44,7 +44,7 @@ use std::time::Duration;
 
 use super::super::descriptor;
 use super::super::walk::leader_start_tick;
-use super::child::{Child, Launch, launch};
+use super::child::{Child, LINE_BYTES, Launch, launch};
 use super::record::{Record, Waited};
 use crate::failover::records::VolumeId;
 use crate::failover::report::Ended;
@@ -87,8 +87,12 @@ const TURN: Duration = Duration::from_millis(50);
 const PAUSE: Duration = Duration::from_millis(1);
 /// The reads of a child's standard output in one turn of the loop.
 const READS: usize = 4;
-/// The reads of a child's standard output behind its end, which take what the child left in the pipe.
-const DRAIN: usize = 64;
+/// The reads of a child's standard output behind its end, which take what the child left in the pipe: 256
+/// reads of [`LINE_BYTES`], 1 MiB. The bound is a stated number of bytes and no count the kernel gives.
+/// It is the largest capacity a pipe takes without privilege at the kernel's default `fs.pipe-max-size`,
+/// and a new pipe's capacity where a page is 64 KiB, so no pipe that a child fills without privilege
+/// passes it. A read of a pipe that holds [`LINE_BYTES`] or more is full, so such a pipe is taken whole.
+pub(super) const DRAIN: usize = (1 << 20) / LINE_BYTES;
 /// The text every line of the shell on its error stream begins with.
 const SAID: &str = "kestrike-owner: supervise: ";
 
@@ -398,7 +402,9 @@ impl Shell<'_> {
 
     /// One turn with `child` running: a forward that is still owed, a `poll` of its descriptor and its
     /// standard output for a turn at most, its lines, and its end once the wait through its descriptor
-    /// returns its status (REAPED-BEFORE-NEXT).
+    /// returns its status (REAPED-BEFORE-NEXT). Behind that wait the shell takes what the child left in its
+    /// standard output, [`DRAIN`] reads at most; where that count ends the take with the stream still open,
+    /// the record's `cut` line says so ahead of the `end` line.
     fn attend(&mut self, mut child: Child) -> Result<Option<Output>, Failed> {
         let polled = descriptor::poll(
             [
@@ -429,13 +435,19 @@ impl Shell<'_> {
             }
             return Ok(None);
         };
-        self.heard(&mut child, DRAIN);
+        if self.heard(&mut child, DRAIN) {
+            let at_us = self.now_us();
+            let bound = DRAIN * LINE_BYTES;
+            let written = self.record.cut(child.incarnation, at_us, bound);
+            self.noted(written, "cut");
+        }
         Ok(self.ended(&child, status))
     }
 
-    /// Takes the lines `child` has written to its standard output: an open line replaces the open file, and
-    /// any other line goes into the record as it stands.
-    fn heard(&mut self, child: &mut Child, reads: usize) {
+    /// Takes the lines `child` has written to its standard output, in `reads` reads at most: an open line
+    /// replaces the open file, and any other line goes into the record as it stands. Returns what
+    /// [`Child::lines`] does: whether that count ended the take with the stream still open.
+    fn heard(&mut self, child: &mut Child, reads: usize) -> bool {
         let incarnation = child.incarnation;
         child.lines(reads, |line| {
             if line.starts_with(OPEN.as_bytes()) {
@@ -446,7 +458,7 @@ impl Shell<'_> {
                 let written = self.record.line(incarnation, at_us, line);
                 self.noted(written, "line");
             }
-        });
+        })
     }
 
     /// Reads the end `status` of `child`, which the wait through its descriptor returned, writes the

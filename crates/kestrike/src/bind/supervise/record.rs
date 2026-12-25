@@ -1,6 +1,7 @@
 //! The two record files of a supervised volume, in its state directory: the supervisor's record, to which the
 //! shell appends one line for each start, each end and each line of its child's standard output that is no
-//! open line, and the open file, which holds the newest open line the child printed.
+//! open line, and one where it stopped reading that output at its bound; and the open file, which holds the
+//! newest open line the child printed.
 //!
 //! A line of the record is its kind, then `volume=`, `incarnation=` and `at_us=`, the reading of the host's
 //! boot clock in microseconds at which the shell wrote it, then the kind's own fields:
@@ -11,6 +12,8 @@
 //!   descriptor returned it, and `label=`, the exit label by its word of [`LABELS`].
 //! - `line`: `text=`, a line of the child's standard output that does not begin with the open line's tag, to
 //!   the line's end, as the child wrote it.
+//! - `cut`: `bound=`, the bytes at which the shell stopped reading the standard output of a child that had
+//!   ended, with the stream still open. What stood in the stream behind that bound is in neither file.
 //!
 //! Invariants owned by this module:
 //!
@@ -228,6 +231,22 @@ impl Record {
         let mut fields = b"text=".to_vec();
         fields.extend_from_slice(text);
         self.append("line", incarnation, at_us, &fields)
+    }
+
+    /// The `cut` line of the child of `incarnation`: behind its end the shell stopped reading its standard
+    /// output at `bound` bytes, with the stream still open.
+    ///
+    /// # Errors
+    ///
+    /// As [`append`](Self::append).
+    pub(super) fn cut(
+        &mut self,
+        incarnation: Incarnation,
+        at_us: u64,
+        bound: usize,
+    ) -> io::Result<()> {
+        let fields = format!("bound={bound}");
+        self.append("cut", incarnation, at_us, fields.as_bytes())
     }
 
     /// Replaces the open file with `line`, an open line of the child without its line feed (OPEN-WHOLE). An
