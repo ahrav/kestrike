@@ -4838,7 +4838,12 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// reserve at the receive pool's count, which
 /// the bring-up's own view stage refused behind the first stages. Words
 /// that give the arena no valid configuration read the arena's stage, as
-/// the bring-up names an invalid arena, with no stage called either.
+/// the bring-up names an invalid arena, with no stage called either. A
+/// batch of zero and a slot cap of zero end the same way. Each start's
+/// line names, ahead of the refusal's own form, the field the checks
+/// refused and the words of the command line that give it: the row that
+/// changes `--shard` reads `--shard`, where the refusal alone reads
+/// `Config(Slots)` and names no word.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4854,18 +4859,41 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str); 12] = [
-        ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
+    let pools = "`dataplane.pools`, the value of --pool and --page";
+    let rows: [(&str, Words, &str, &str, &str); 14] = [
+        (
+            "two peers",
+            Box::new(peers),
+            "unstarted",
+            "`dataplane.peers`, the value of --peer",
+            "Config(Peers)",
+        ),
         (
             "a shard number of zero",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--shard", "0")])),
             "unstarted",
+            "`slots`, the value of --shard",
             "Config(Slots)",
+        ),
+        (
+            "a batch of zero",
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--batch", "0")])),
+            "unstarted",
+            "`clients.batch`, the value of --batch and --reserve",
+            "Config(Batch)",
+        ),
+        (
+            "a slot cap of zero",
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--slots", "0")])),
+            "unstarted",
+            "`clients.caps`, the value of --slots",
+            "Config(Endpoint(RequestSlots))",
         ),
         (
             "a base port whose last source port is past the port numbers",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--port", "65529")])),
             "unstarted",
+            "`dataplane.port`, the value of --port",
             "Config(Port)",
         ),
         (
@@ -4879,18 +4907,21 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                 )
             }),
             "unstarted",
+            "`dataplane.hugepage_dir`, the value of --hugepage-dir",
             "Config(HugepageDir)",
         ),
         (
             "a budget of one byte, which the entries' debit passes",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--engine-bytes", "1")])),
             "unstarted",
+            "`dataplane.engine_bytes`, the value of --engine-bytes",
             "Config(EngineBytes { exceeded: EngineBudgetExceeded { limit: 1, used: 0,",
         ),
         (
             "no read-response pool",
             Box::new(|state| start_over("serve", state, ROUTED, &POOLS[1..], &[])),
             "unstarted",
+            pools,
             "Config(Sources)",
         ),
         (
@@ -4900,6 +4931,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                 start_over("serve", state, ROUTED, &pools, &[])
             }),
             "unstarted",
+            pools,
             "Config(Sources)",
         ),
         (
@@ -4909,34 +4941,39 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                 start_over("serve", state, ROUTED, &pools, &[])
             }),
             "unstarted",
+            pools,
             "Config(PacketRoom(PacketReceive))",
         ),
         (
             "a reserve at the receive pool's count",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "8")])),
             "unstarted",
+            "`dataplane.reserve`, the value of --reserve",
             "Config(Endpoint(Receive(Reserve)))",
         ),
         (
             "a recovery deadline of no time",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--recovery-ms", "0")])),
             "unstarted",
+            "`dataplane.recovery`, the value of --recovery-ms",
             "Config(Recovery)",
         ),
         (
             "a teardown deadline of no time",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--teardown-ms", "0")])),
             "unstarted",
+            "`dataplane.teardown`, the value of --teardown-ms",
             "Config(Teardown)",
         ),
         (
             "no valid arena",
             Box::new(|state| start_over("serve", state, ROUTED, &["packet-receive:0x16384"], &[])),
             "Arena",
+            pools,
             "Config(Arena(",
         ),
     ];
-    for (bound, words, failed, refusal) in rows {
+    for (bound, words, failed, named, refusal) in rows {
         let state = scratch("refused");
         let (kind, start) = words(&state);
         let two = [free(10), free(10)];
@@ -4950,7 +4987,10 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             ["false", failed, "none", "unasked", "false"],
             "{bound}"
         );
-        let said = shown.said.iter().any(|line| line.contains(refusal));
+        let line = format!(
+            "the start failed: the words: the hosted configuration's checks refuse its {named}: {refusal}"
+        );
+        let said = shown.said.iter().any(|said| said.starts_with(&line));
         assert!(said, "{bound}: {:?}", shown.said);
         let _ = std::fs::remove_dir_all(&state);
     }

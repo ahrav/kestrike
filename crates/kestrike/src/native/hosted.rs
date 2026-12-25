@@ -1833,6 +1833,39 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
     })
 }
 
+/// The words that give the field of the hosted configuration `refused`
+/// names, as the head of the start's line. The configuration's checks name
+/// a field of the library's [`Config`], by [`ConfigError::field`], and a
+/// start's operator gave words: [`Start::hosted`] and [`Start::config`]
+/// say which words each field is built from. `None` for a refusal of no
+/// configuration, for the mappings, whose refusals [`stale`] words, and
+/// for a field the program gives a value of its own, which no word changes.
+fn worded(refused: &StartError) -> Option<String> {
+    let StartError::Config(refused) = refused else {
+        return None;
+    };
+    let field = refused.field();
+    let words = match field {
+        "dataplane.nodes" => "--node",
+        "dataplane.pools" => "--pool and --page",
+        "dataplane.recovery" => "--recovery-ms",
+        "dataplane.teardown" => "--teardown-ms",
+        "dataplane.port" => "--port",
+        "dataplane.peers" => "--peer",
+        "dataplane.hugepage_dir" => "--hugepage-dir",
+        "dataplane.batch" => "--batch",
+        "dataplane.reserve" => "--reserve",
+        "dataplane.engine_bytes" => "--engine-bytes",
+        "slots" => "--shard",
+        "clients.batch" => "--batch and --reserve",
+        "clients.caps" | "entries" => "--slots",
+        _ => return None,
+    };
+    Some(format!(
+        "the words: the hosted configuration's checks refuse its `{field}`, the value of {words}: "
+    ))
+}
+
 fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<String> {
     let bringup::StartError::Arena(failure) = refused else {
         return None;
@@ -2009,8 +2042,10 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             )),
         },
         Some(error) => {
-            let stale = stale(words, error).unwrap_or_default();
-            unsaid.push(format!("the start failed: {stale}{error:?}"));
+            // WORDS: a refusal of the configuration names a field of the library's, and its `Debug` form a variant; the line names the words that give the field ahead of it, so a shard number of zero reads as `--shard` and not as the `Slots` its variant is called.
+            let head = stale(words, error).or_else(|| worded(error));
+            let head = head.unwrap_or_default();
+            unsaid.push(format!("the start failed: {head}{error:?}"));
         }
         None => {}
     }
