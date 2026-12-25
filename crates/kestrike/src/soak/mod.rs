@@ -680,8 +680,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     /// The first failure stands, with two exceptions. A recorded `Receipt` with no withdrawal cause takes the
-    /// cause of a later `Withdrawn`. During close, a failure with `reruns() == false` replaces a recorded
-    /// failure with `reruns() == true`, and `replaced` keeps the earlier one.
+    /// cause of a later `Withdrawn`. During close, a non-rerun failure takes precedence over a recorded rerun
+    /// failure.
     fn fail(&mut self, failure: SoakFailure) {
         let withdrawal = self
             .volume
@@ -701,10 +701,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             (failure, _) => failure,
         };
         let closing = self.closing;
-        // During close, a recorded rerun takes precedence over an incoming failure caused by the volume
-        // never serving.
-        let reruns =
-            failure.reruns() || (!self.witnesses.served && failure.follows_from_not_serving());
+        let served = self.witnesses.served;
+        let rerun = |failure: &SoakFailure| {
+            failure.reruns() || (!served && failure.follows_from_not_serving())
+        };
+        let reruns = rerun(&failure);
         match (&mut self.failure, failure) {
             (
                 Some(SoakFailure::Receipt {
@@ -713,7 +714,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }),
                 SoakFailure::Withdrawn { cause },
             ) => *withdrawn = Some(cause),
-            (Some(recorded), failure) if closing && recorded.reruns() && !reruns => {
+            (Some(recorded), failure) if closing && rerun(recorded) && !reruns => {
                 self.replaced = Some(std::mem::replace(recorded, failure));
             }
             (recorded, failure) => {
@@ -1672,6 +1673,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 return first;
             }
             if blocked && owed.is_empty() && expired {
+                if !swept && !self.reads.is_empty() {
+                    continue;
+                }
                 self.fail(SoakFailure::Inconclusive);
                 return first;
             }
@@ -1688,13 +1692,6 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// `close` releases every held lease, reads back, and cuts the window when a step ran or an entry settled since the last cut.
     /// `close` polls once before requesting read cancellation. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
     ///
-    /// At entry, `close` records [`SoakFailure::Unrenewed`] only when
-    /// `self.witnesses.served`, `self.failure.is_none()` and `self.paused()`
-    /// are all true. Then `close` sets `self.closing`, so `pause` passes
-    /// `wait` true to `end_fill`, which keeps the open fill while a write is
-    /// outstanding and, during the drain, records `SoakFailure::Fill` only for
-    /// a failed write terminal, whatever `paused()` returns by then.
-    ///
     /// The drain polls while a read is live or the open fill has write
     /// commands outstanding, up to the drain's `patience`.
     /// If a fill remains after the drain, `close` records [`SoakFailure::Fill`] with its key when a write terminal reports failure or any command remains outstanding, and aborts the fill.
@@ -1702,13 +1699,16 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// The final poll lets a `Report` collected during quiescence inform the withdrawal check.
     /// For a `drained` run, `close` processes all collected terminals before the verdict.
     pub fn close(mut self) -> Ended<'s, 'a, P, D, W> {
-        if self.witnesses.served && self.failure.is_none() && self.paused() {
+        self.closing = true;
+        if self.witnesses.served
+            && self.failure.as_ref().is_none_or(SoakFailure::reruns)
+            && self.paused()
+        {
             self.fail(SoakFailure::Unrenewed {
                 reads: self.closed_reads,
                 store: self.closed_store,
             });
         }
-        self.closing = true;
         #[cfg(test)]
         AT_ENTRY.set(true);
         self.pause();

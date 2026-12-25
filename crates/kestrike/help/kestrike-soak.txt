@@ -296,12 +296,13 @@ Where the recorded failure's act is a rerun (`Interrupted`,
 the close then meets a failure whose act names a step or keeps the volume,
 the later failure is the run's: wrong bytes of a read that was still out,
 a read still out at its deadline, a withdrawal, a refusal at the volume's
-gate, or lease credits the ledger does not hold. The lifecycle line then
+gate, a record window that reads closed at the close's start, or lease
+credits the ledger does not hold. The lifecycle line then
 names the later failure under `failure` and the earlier one under
 `replaced`, and one line `kestrike-soak: replaced:` on standard error
 names the earlier one with its cause, ahead of the three lines of the
 failure. A failure that a volume that never served explains replaces
-nothing. Ahead of the close, and for two failures whose acts are of one
+nothing, and as the recorded failure it gives way as a rerun does. Ahead of the close, and for two failures whose acts are of one
 kind, the first failure stands.
 
 The soak run opens the receipt after it acquires the state directory's owner

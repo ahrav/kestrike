@@ -268,15 +268,18 @@ fn a_receipt_line_that_fails_in_the_close_behind_a_sigterm_leaves_the_run_interr
     );
 }
 
-#[test]
-fn a_refused_read_in_the_close_of_a_volume_that_never_served_leaves_the_run_interrupted() {
-    use crate::storage::gate_fixture::{arena_with, attach_reserving};
-    let (storage, _) = fixture();
-    let arena = arena_with(16, 8);
+fn never_served<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+) -> (
+    crate::soak_tests::ReservingSoak<'s, 'a, Vec<u8>>,
+    crate::storage::gate_fixture::Control,
+) {
     let standby = crate::storage::ServingAuthority::fixture_standby();
-    let (volume, control, _registry) = attach_reserving(&storage, &arena, standby);
+    let (volume, control, registry) =
+        crate::storage::gate_fixture::attach_reserving(storage, arena, standby);
     let reader = storage.register().unwrap();
-    let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+    let mut soak = Soak::new(storage, volume, reader, CONFIG, Vec::new());
     soak.device = Some(control);
     for _ in 0..16 {
         let _ = soak.step();
@@ -286,6 +289,14 @@ fn a_refused_read_in_the_close_of_a_volume_that_never_served_leaves_the_run_inte
         (None, false),
         "premise: the volume never served"
     );
+    (soak, registry)
+}
+
+#[test]
+fn a_refused_read_in_the_close_of_a_volume_that_never_served_leaves_the_run_interrupted() {
+    let (storage, _) = fixture();
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, _registry) = never_served(&storage, &arena);
     soak.interrupt();
     soak.closing = true;
     let refused = SoakFailure::Refused {
@@ -301,5 +312,37 @@ fn a_refused_read_in_the_close_of_a_volume_that_never_served_leaves_the_run_inte
     assert_eq!(
         (ended.failure, ended.replaced),
         (Some(SoakFailure::Interrupted), None)
+    );
+}
+
+#[test]
+fn a_ledger_failure_in_the_close_replaces_a_recorded_fill_failure_of_a_volume_that_never_served() {
+    let (storage, _) = fixture();
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, _registry) = never_served(&storage, &arena);
+    let refused = SoakFailure::Fill {
+        key: 0,
+        cause: FillCause::Admission,
+    };
+    let credits = SoakFailure::Credits {
+        leases: 0,
+        reported: Some(2),
+    };
+    assert!(
+        refused.follows_from_not_serving() && !refused.reruns(),
+        "premise: a volume that never served explains the fill's refusal, whose own act keeps the volume"
+    );
+    assert!(
+        !credits.follows_from_not_serving() && !credits.reruns(),
+        "premise: the ledger's failure stands on its own, and its act keeps the volume"
+    );
+    soak.fail(refused);
+    soak.closing = true;
+    soak.fail(credits);
+    let ended = soak.close();
+    assert_eq!(
+        (ended.failure, ended.replaced),
+        (Some(credits), Some(refused)),
+        "the close would end the recorded failure NeverServing, whose act is a rerun"
     );
 }

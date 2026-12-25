@@ -264,7 +264,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   with no withdrawal beside it) and the close then meets a failure whose act names a step or keeps the volume,
   the later failure is the run's, and its act is the one to follow. The lifecycle line names the earlier one
   under `replaced`, and a fourth line, `kestrike-soak: replaced:`, names it with its cause ahead of the three
-  lines of the failure. A failure that a volume that never served explains replaces nothing. Ahead of the
+  lines of the failure. A failure that a volume that never served explains replaces nothing, and as the
+  recorded failure it gives way as a rerun does. Ahead of the
   close, and for two failures whose acts are of one kind, the first failure stands.
 - What a pass covers: ahead of its last cut the close reads back, once, each record the soak holds, and
   judges each read as every read of the run. Exit 0 with `concluded: passed` therefore states that the run
