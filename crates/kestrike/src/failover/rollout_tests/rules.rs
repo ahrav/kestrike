@@ -2566,9 +2566,14 @@ fn the_park_of_a_restart_refused_on_a_record_no_host_can_complete_on_grades_as_a
         let parked = parked_uncompletable(&record, check.clone(), run);
         let entry = parked.entry.expect("the parked status carries an entry");
         assert_eq!(
-            (entry.shard, entry.volume, entry.tenure),
-            (record.shard, record.active, None),
-            "{check:?}: the park's entry names the record's shard and active volume and no tenure"
+            (
+                entry.shard,
+                entry.volume,
+                entry.tenure,
+                entry.recovery.age_us
+            ),
+            (record.shard, record.active, None, None),
+            "{check:?}: the park's entry names the record's shard and active volume, no tenure and no age"
         );
         world.unreported.clear();
         world.later(1);

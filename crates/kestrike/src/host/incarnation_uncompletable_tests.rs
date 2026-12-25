@@ -409,10 +409,12 @@ enum Repair {
 /// first: the park hands back no parked status and leaves none in the cell, and the next incarnation of the
 /// volume runs the restart, which bumps, acquires its tenure and opens warm over the checkpoint the record
 /// names. Where the link side holds the cell from the caller's stop on, the cell takes no publication of the
-/// park, and the park that ends on the repaired record still hands no status back. Where one ground still
+/// park: the park that ends on the repaired record still hands no status back, and the park that goes on to its
+/// stop over a record with one ground left hands its parked status back unpublished. Where one ground still
 /// stands, the park goes on to its stop and still publishes the status it began
 /// with, which keeps the check its restart refused. The calls of the park read the cell and take nothing from
-/// it, so a status the wake left there would still stand behind the incarnation.
+/// it, so a status the wake left there would still stand behind the incarnation; a cell the link side holds is
+/// not read.
 #[test]
 fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_incarnation_runs_the_restart()
  {
@@ -420,7 +422,7 @@ fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_inca
     use Repair::{AtStop, AtStopHeld, InPark};
     let changed = Exit::Rerun(Rerun::RoleChanged);
     // The grounds planted, the grounds repaired, where the repair runs, and how the park ends.
-    let rows: [(&[Ground], &[Ground], Repair, &Exit); 7] = [
+    let rows: [(&[Ground], &[Ground], Repair, &Exit); 8] = [
         (&[Named], &[Named], InPark, &changed),
         (&[PageCap], &[PageCap], InPark, &changed),
         (&[Named], &[Named], AtStop, &changed),
@@ -428,6 +430,7 @@ fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_inca
         (&[Named], &[Named], AtStopHeld, &changed),
         (&[Named, PageCap], &[Named], InPark, &Exit::Stopped),
         (&[Named, PageCap], &[PageCap], InPark, &Exit::Stopped),
+        (&[Named, PageCap], &[Named], AtStopHeld, &Exit::Stopped),
     ];
     for (planted, repaired, when, left) in rows {
         let row = (planted, repaired, when);
@@ -439,8 +442,13 @@ fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_inca
         // The host's watermark log, which the next incarnation's store client opens over as the first left it.
         let log = MemLog::default();
         let (behind, found) = (world.store.clone(), RefCell::new(Vec::new()));
+        let held = when == AtStopHeld;
         let mut read = || {
-            found.borrow_mut().push(*link.status.hold());
+            // A read of a cell the link side holds would wait on that hold, so such a call records nothing.
+            found.borrow_mut().push(match held {
+                true => None,
+                false => *link.status.hold(),
+            });
             if found.borrow().len() == 1 && when == InPark {
                 repaired.iter().for_each(|ground| ground.repair(&behind));
             }
@@ -450,7 +458,7 @@ fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_inca
             if when != InPark {
                 fixed.iter().for_each(|ground| ground.repair(&ahead));
             }
-            if when == AtStopHeld {
+            if held {
                 std::mem::forget(at_stop.status.hold());
             }
         });
@@ -485,15 +493,18 @@ fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_inca
         };
         assert_eq!(
             found.take(),
-            vec![parked; calls],
+            vec![parked.filter(|_| !held); calls],
             "{row:?}: what each call of the park found in the cell"
         );
         assert_eq!(
-            (link.status.take(), ending.unpublished.is_none()),
-            (parked.filter(|_| !woken), true),
-            "{row:?}: the status the cell holds behind the park, and none comes back unpublished"
+            (link.status.take(), ending.unpublished.map(|status| *status)),
+            (
+                parked.filter(|_| !woken && !held),
+                parked.filter(|_| !woken && held)
+            ),
+            "{row:?}: the status the cell holds behind the park, and the status that comes back unpublished"
         );
-        if !woken || when == AtStopHeld {
+        if !woken || held {
             continue;
         }
         let drive = Drive {
