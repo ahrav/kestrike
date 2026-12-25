@@ -3092,6 +3092,8 @@ fn an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence() {
     let (mut cell, lost) = lost_zone();
     let owner = cell.shard(1).owner;
     named(&mut cell);
+    let unlisted = instance(lost.standby.unwrap().get());
+    cell.fixture.world.detach(lost.active, unlisted);
     let host = cell.shard(1).spare.map(|(_, host)| host).unwrap();
     let mut rows = Vec::new();
     while !flipped(&cell, &lost) && rows.len() < TICKS {
@@ -3212,7 +3214,7 @@ fn a_loss_fence_past_its_bound_with_no_detach_gives_the_owner_s_end_back_to_the_
     named(&mut cell);
     cell.fixture
         .world
-        .volume(lost.active, super::observe::in_use());
+        .volume(lost.active, super::observe::unvalued());
     let mut rows = Vec::new();
     while rows.len() < TICKS {
         let (steps, awaits, outcomes) = nominated_step(&mut cell, owner);
@@ -3254,7 +3256,7 @@ fn a_loss_fence_past_its_bound_over_a_receipt_that_holds_a_fence_mark_keeps_the_
         named(&mut cell);
         cell.fixture
             .world
-            .volume(lost.active, super::observe::in_use());
+            .volume(lost.active, super::observe::unvalued());
         if marked {
             let record = cell.shard(1);
             let gate = StandbyGate::qualified();
@@ -3349,7 +3351,7 @@ fn an_overdue_fence_of_an_earlier_attempt_keeps_the_next_attempt_s_deferral() {
         named(&mut cell);
         cell.fixture
             .world
-            .volume(lost.active, super::observe::in_use());
+            .volume(lost.active, super::observe::unvalued());
         for at in 0..TICKS {
             if plant_at == Some(at) {
                 let key = Key::Replacement(super::actuate::shard(1));
@@ -3394,7 +3396,7 @@ fn a_held_mark_writer_keeps_the_owner_s_end_deferred_past_the_loss_fence_s_bound
     named(&mut cell);
     cell.fixture
         .world
-        .volume(lost.active, super::observe::in_use());
+        .volume(lost.active, super::observe::unvalued());
     let (mut ended, mut alarms) = (false, 0);
     for _ in 0..TICKS {
         let (steps, awaits, outcomes) = nominated_step(&mut cell, owner);

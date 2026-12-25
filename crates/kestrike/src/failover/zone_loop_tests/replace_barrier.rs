@@ -75,8 +75,27 @@ fn stage_limit(zone: &super::super::actuate::Loop) -> u64 {
 }
 
 fn flip_tick() -> (Cell, Lost) {
+    flip_tick_over(|_, _| {})
+}
+
+fn flip_tick_beside_a_live_standby() -> (Cell, Lost) {
+    let (cell, lost) = flip_tick_over(|cell, lost| {
+        let standby = lost.standby.expect("the lost zone names a standby");
+        let world = &mut cell.fixture.world;
+        world.detach(lost.active, instance(standby.get()));
+    });
+    assert!(
+        record_of(&cell, lost.active)
+            .live(lost.standby.unwrap())
+            .is_some()
+    );
+    (cell, lost)
+}
+
+fn flip_tick_over(ahead: impl FnOnce(&mut Cell, &Lost)) -> (Cell, Lost) {
     let (mut cell, lost) = lost_zone();
     named(&mut cell);
+    ahead(&mut cell, &lost);
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
         kept = cell.zone.fence_kept(shard(1));
@@ -1381,7 +1400,7 @@ fn the_write_back_after_a_detach_s_return_refuses_a_flip_parked_over_the_first_b
 
 #[test]
 fn a_same_volume_takeover_inside_the_flip_s_step_keeps_the_new_owner_s_entry_live() {
-    let (mut cell, lost) = flip_tick();
+    let (mut cell, lost) = flip_tick_beside_a_live_standby();
     let standby = cell
         .shard(1)
         .standby
@@ -1423,10 +1442,10 @@ fn started_fence() -> (Cell, Lost, Turn) {
 
 #[test]
 fn a_loop_restarted_in_the_unconfirmed_wait_alarms_fence_at_its_own_bound() {
-    use super::super::observe::{error, in_use};
+    use super::super::observe::{error, unvalued};
     let (mut cell, lost) = lost_zone();
     named(&mut cell);
-    cell.fixture.world.volume(lost.active, in_use());
+    cell.fixture.world.volume(lost.active, unvalued());
     for _ in 0..3 {
         let waited = turn(&mut cell);
         assert_eq!(verdict(&waited), Some(Verdict::Wait(Reason::Unconfirmed)));
@@ -2867,7 +2886,7 @@ fn a_shard_write_behind_the_spare_s_write_leaves_the_displaced_record_unwritten(
 }
 
 #[test]
-fn the_mark_binds_the_standby_s_looked_up_instance_and_the_retirement_ends_that_entry() {
+fn the_barrier_ends_the_standby_s_entry_with_its_looked_up_instance_and_the_flip_leaves_it_so() {
     let (mut cell, lost) = lost_zone();
     let standby = lost.standby.expect("the lost zone names a standby");
     super::super::actuate::plant_record(&cell, lost.active, |held| {
@@ -2894,8 +2913,8 @@ fn the_mark_binds_the_standby_s_looked_up_instance_and_the_retirement_ends_that_
     let bound = instance(standby.get());
     assert_eq!(
         own_events(&record_of(&cell, lost.active), standby),
-        [(EventKind::Attach, Some(bound))],
-        "the mark binds the standby's looked-up instance and keeps its entry live"
+        [(EventKind::Ended, Some(bound))],
+        "the barrier ended the entry with the instance its detach names"
     );
     let released = cell.store().release();
     assert!(
@@ -2909,7 +2928,7 @@ fn the_mark_binds_the_standby_s_looked_up_instance_and_the_retirement_ends_that_
     assert_eq!(
         own_events(&retired, standby),
         [(EventKind::Ended, Some(bound))],
-        "the retirement ends the standby's entry with the instance the mark bound"
+        "the flip and the retirement keep the ended entry"
     );
 }
 
@@ -2941,7 +2960,7 @@ fn standby_takeover(
 #[test]
 fn a_takeover_behind_a_refused_flip_finds_the_owner_s_entry_live_and_refuses_unfenced() {
     use crate::failover::takeover::Check;
-    let (mut cell, lost) = flip_tick();
+    let (mut cell, lost) = flip_tick_beside_a_live_standby();
     let barrier = written_back(cell.store().clone(), Key::Shard(shard(1)));
     *cell.hook.borrow_mut() = Some((Key::Shard(shard(1)), barrier));
     let refused = turn(&mut cell);
@@ -2964,7 +2983,7 @@ fn a_takeover_behind_a_refused_flip_finds_the_owner_s_entry_live_and_refuses_unf
 #[test]
 fn a_takeover_between_a_parked_flip_commit_and_the_retirement_refuses_stale() {
     use crate::failover::takeover::Check;
-    let (mut cell, lost) = flip_tick();
+    let (mut cell, lost) = flip_tick_beside_a_live_standby();
     park(&cell, Key::Shard(shard(1)));
     let parked = turn(&mut cell);
     assert_eq!(verdict(&parked), Some(Verdict::Wait(Reason::Unknown)));

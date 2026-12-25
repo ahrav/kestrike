@@ -22,7 +22,7 @@ use crate::storage::store::sim::Arm;
 use super::actuate::{Cell, owner, plant_record, plant_volume, reconciler_client, relist, shard};
 use super::config::config_of;
 use super::directory::instance;
-use super::observe::{S, ZONE, error, in_use, volume};
+use super::observe::{S, ZONE, error, in_use, unvalued, volume};
 use super::reclaim::{record_entry, record_on, release_named, spread_partitions};
 use super::replace::{issued_at, open_at, open_with, peer, receipt, record_of, warning};
 use super::units::{empty_census, slot_host};
@@ -820,7 +820,9 @@ fn a_hold_released_between_two_surveys_leaves_the_replace_step_its_call_in_the_r
     cell.tick();
     lose_volume(&mut cell, &before[1]);
     cell.run_until(60, |cell| requests(cell, 2) > 0);
-    cell.fixture.world.volume(before[1].active, in_use());
+    for record in &before {
+        cell.fixture.world.volume(record.active, unvalued());
+    }
     cell.lose(fresh.owner.get());
     cell.lose(fresh.standby.unwrap().get());
     (cell.faults.borrow_mut().unwritten).push(Key::Standbys(ZONE));

@@ -62,7 +62,7 @@ use crate::failover::zone_loop::actuate::{
 use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, ZoneView};
 use crate::failover::zone_loop::plan::{
-    Step, hold_due, marked, nominated, peers, pending, takes_mark,
+    Step, flip_awaits, hold_due, marked, nominated, peers, pending, takes_mark,
 };
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
@@ -161,7 +161,7 @@ impl Fencing {
     }
 
     fn fences(&self, witness: &Displacement) -> bool {
-        self.witness == *witness
+        self.witness.fences_as(witness)
     }
 
     fn renewed(&self, witness: &Displacement, made_us: u64, inherited: bool) -> Self {
@@ -226,6 +226,26 @@ pub(super) fn serves((request, volume): (Request, VolumeId), held: &ShardRecords
 pub(crate) type Fences = BTreeMap<Shard, Fencing>;
 
 pub(crate) type Unfenced = BTreeMap<Shard, VolumeId>;
+
+/// ATTEMPT-OVER: the request and attempt of a shard's pending receipt at this loop's last survey that read them, and
+/// what that survey showed of the attempt's fence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Attempted {
+    attempt: (Request, u32),
+    fence: AttemptFence,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttemptFence {
+    /// No survey read the shard record naming the attempt's spare.
+    Unnamed,
+    /// The last survey read a flip that awaits, so a loop can send a detach of the attempt.
+    Awaits,
+    /// The first survey behind the attempt's fence. Each detach of the attempt started less than a tick behind it.
+    Over(u64),
+}
+
+pub(crate) type Attempts = BTreeMap<Shard, Attempted>;
 
 pub(crate) type Abandoned = BTreeMap<Shard, (Request, VolumeId)>;
 
@@ -339,6 +359,51 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.fences
             .values_mut()
             .for_each(|fencing| fencing.kept = None);
+    }
+
+    /// ATTEMPT-OVER: a survey that reads no awaiting flip behind one that did, behind another attempt's, or two ticks or
+    /// more behind the loop's last survey ends the attempt's fence at its own time.
+    pub(super) fn keep_attempts(&mut self, view: &ZoneView, now_us: u64) {
+        let tick_us = self.bounds.config().tick_us;
+        let gap = self.survey.last_us.map(|last| now_us.saturating_sub(last));
+        let stood_still = gap.is_some_and(|gap| gap >= tick_us.saturating_mul(2));
+        let listed = |shard: &Shard| view.shards.iter().any(|held| held.shard == *shard);
+        self.attempts.retain(|shard, _| listed(shard));
+        for held in &view.shards {
+            let Ok(records) = &held.records else {
+                continue;
+            };
+            let read = records
+                .as_ref()
+                .and_then(|held| Some((held, pending(held)?)));
+            let Some((records, receipt)) = read else {
+                self.attempts.remove(&held.shard);
+                continue;
+            };
+            let attempt = (receipt.request, receipt.attempt);
+            let last = self.attempts.get(&held.shard);
+            let same = last.is_some_and(|last| last.attempt == attempt);
+            let passed = receipt.attempt > 1 || receipt.phase.volume().is_some();
+            let fence = match last.map(|last| last.fence) {
+                _ if flip_awaits(records) => AttemptFence::Awaits,
+                Some(AttemptFence::Awaits) => AttemptFence::Over(now_us),
+                _ if passed && (!same || stood_still) => AttemptFence::Over(now_us),
+                Some(fence) => fence,
+                None => AttemptFence::Unnamed,
+            };
+            self.attempts
+                .insert(held.shard, Attempted { attempt, fence });
+        }
+    }
+
+    /// The least time that the start of every loss attempt's detach of `shard` precedes: `Err` while a flip awaits.
+    pub(super) fn attempt_over(&self, shard: Shard) -> Result<u64, Reason> {
+        let tick_us = self.bounds.config().tick_us;
+        match self.attempts.get(&shard).map(|attempted| attempted.fence) {
+            Some(AttemptFence::Awaits) => Err(Reason::Settling),
+            Some(AttemptFence::Over(at)) => Ok(at.saturating_add(tick_us)),
+            Some(AttemptFence::Unnamed) | None => Ok(0),
+        }
     }
 
     pub(super) fn unnamed(&mut self, named: &BTreeSet<Shard>) {
@@ -830,6 +895,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             },
             None => requested,
         };
+        // ATTEMPT-OVER: beside an awaiting flip the takeover fence's release runs behind the owner's mark or a lapse.
+        let over = self.attempt_over(shard);
+        let requested = requested.max(over.unwrap_or_default());
         let at = tick.surveyed_us;
         if at.saturating_sub(requested) < settle_us {
             return (self.fencing(tick, fenced, entry, Reason::Settling), None);
@@ -859,6 +927,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if fenced && shows_marked(held, survey.iter().chain(sighted)) {
             self.clean.remove(&(volume, seq));
             return (self.fencing(tick, fenced, entry, Reason::Moved), None);
+        }
+        if let Some(reason) = over.err().filter(|_| !fenced) {
+            self.clean.remove(&(volume, seq));
+            return (Verdict::Wait(reason), None);
         }
         let marks = |listings: &[&[String]]| {
             let set = record.standby.map(|standby| (standby, host));

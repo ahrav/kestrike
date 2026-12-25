@@ -720,6 +720,8 @@ fn a_replacement_that_awaits_its_flip_defers_the_end_of_a_second_displaced_host(
     attach(&mut cell, third);
     cell.drops = false;
     named(&mut cell);
+    let unlisted = instance(lost.standby.unwrap().get());
+    cell.fixture.world.detach(lost.active, unlisted);
     let spare = cell.shard(1).spare.map(|(_, host)| host).unwrap();
     let mut rows = Vec::new();
     while !flipped(&cell, &lost) && rows.len() < TICKS {
@@ -747,8 +749,8 @@ fn a_replacement_that_awaits_its_flip_defers_the_end_of_a_second_displaced_host(
     assert!(rows[..=abandon].iter().all(|row| row.1), "{rows:?}");
     assert_eq!(
         (rows[abandon + 1].0, rows[abandon + 1].3),
-        ([(true, false); 2], [true; 2]),
-        "the survey behind the abandon ends both attaches: {rows:?}"
+        ([(true, false), (false, true)], [true, false]),
+        "the survey behind the abandon ends the owner and releases the host the attempt ended: {rows:?}"
     );
     cell.clean();
 }

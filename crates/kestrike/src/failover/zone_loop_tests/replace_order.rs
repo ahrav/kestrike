@@ -400,11 +400,18 @@ fn a_hold_over_the_named_spare_keeps_the_owner_s_end_deferred_under_the_fence_al
         while cell.now_us < bound + 4 * TICK_US {
             let at = cell.now_us;
             let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
-            for host in [owner, third] {
+            let held = cell.volume(1);
+            assert!(held.live(owner).is_some(), "{detached} {at}");
+            for ended in [standby, third] {
+                assert_eq!(held.live(ended).is_none(), detached, "{at}");
+            }
+            for host in [owner, third].into_iter().filter(|_| !detached) {
                 let line = (end(host), Verdict::Alarm(Reason::Fence));
                 let expected = Vec::from_iter((at >= bound).then_some(line));
-                assert_eq!(fence_lines(&outcomes, host), expected, "{detached} {at}");
-                assert!(cell.volume(1).live(host).is_some(), "{detached} {at}");
+                assert_eq!(fence_lines(&outcomes, host), expected, "{at}");
+            }
+            if detached {
+                assert_eq!(fence_lines(&outcomes, owner), [], "{at}");
             }
             alarms += usize::from(at >= bound);
         }
@@ -438,39 +445,44 @@ fn a_hold_over_a_loss_fence_past_its_bound_with_no_detach_gives_the_owner_s_end_
     assert!(cell.volume(1).live(owner).is_none());
 }
 
+fn parked_mark() -> (
+    Cell,
+    super::super::Lost,
+    crate::failover::zone_loop::plan::Survey,
+) {
+    let Marking {
+        mut cell,
+        lost,
+        spare,
+    } = mark_due();
+    let standby = lost.standby.unwrap();
+    let survey = nominated_survey(&mut cell, standby);
+    super::park(&cell, Key::Volume(lost.active));
+    cell.actuate(&survey);
+    cell.after_actuate();
+    assert_eq!(cell.store().0.borrow().parked().len(), 1, "the mark");
+    name_spare(&mut cell, spare, lost.owner);
+    for _ in 0..8 {
+        let due = super::attached(&cell, lost.active);
+        assert_eq!(due, [instance(standby.get())]);
+        let fenced = cell.zone.fence_witness(shard(1), None).is_some();
+        if fenced {
+            break;
+        }
+        let survey = nominated_survey(&mut cell, standby);
+        let ready = cell.zone.volumes.health(spare, cell.zone.ticks);
+        if ready == Some(crate::failover::loss::Health::Available) {
+            return (cell, lost, survey);
+        }
+        cell.actuate(&survey);
+        cell.after_actuate();
+    }
+    panic!("no survey whose step reaches the loss fence");
+}
+
 #[test]
 fn a_mark_parked_ahead_of_the_naming_that_lands_behind_the_loss_barrier_stops_the_first_detach() {
     let receipt_key = Key::Replacement(shard(1));
-    let parked_mark = || {
-        let Marking {
-            mut cell,
-            lost,
-            spare,
-        } = mark_due();
-        let standby = lost.standby.unwrap();
-        let survey = nominated_survey(&mut cell, standby);
-        super::park(&cell, Key::Volume(lost.active));
-        cell.actuate(&survey);
-        cell.after_actuate();
-        assert_eq!(cell.store().0.borrow().parked().len(), 1, "the mark");
-        name_spare(&mut cell, spare, lost.owner);
-        for _ in 0..8 {
-            let due = super::attached(&cell, lost.active);
-            assert_eq!(due, [instance(standby.get())]);
-            let fenced = cell.zone.fence_witness(shard(1), None).is_some();
-            if fenced {
-                break;
-            }
-            let survey = nominated_survey(&mut cell, standby);
-            let ready = cell.zone.volumes.health(spare, cell.zone.ticks);
-            if ready == Some(crate::failover::loss::Health::Available) {
-                return (cell, lost, survey);
-            }
-            cell.actuate(&survey);
-            cell.after_actuate();
-        }
-        panic!("no survey whose step reaches the loss fence");
-    };
     let detaches = |cell: &Cell, from: usize| {
         let events = cell.fixture.world.events();
         let sent = |event: &&super::Event| matches!(event, super::Event::Detach(..));
@@ -487,7 +499,7 @@ fn a_mark_parked_ahead_of_the_naming_that_lands_behind_the_loss_barrier_stops_th
     let released = Released::default();
     let (seen, store) = (released.clone(), cell.store().clone());
     let land: Box<dyn FnOnce()> = Box::new(move || seen.borrow_mut().extend(store.release()));
-    before_nth_read(&cell.faults, receipt_key, count.get() - 1, land);
+    before_nth_read(&cell.faults, receipt_key, count.get() - 2, land);
     let from = cell.fixture.world.events().len();
     cell.actuate(&survey);
     cell.after_actuate();
@@ -951,6 +963,8 @@ fn an_entry_that_takes_no_mark_alarms_fence_beside_the_loss_fence_of_a_planned_r
     let third = free_host(&cell, &[]);
     attach(&mut cell, third);
     named(&mut cell);
+    let unlisted = instance(standby.get());
+    cell.fixture.world.detach(lost.active, unlisted);
     ended_and_gone(&mut cell, third);
     plant_volume(&cell, 1, |held| {
         let entry = held.events.iter_mut().rfind(|entry| entry.host == third);
@@ -1158,3 +1172,6 @@ fn a_loop_that_stands_still_while_a_second_loop_settles_and_flips_sends_no_detac
         );
     }
 }
+
+#[path = "replace_closure.rs"]
+mod closure;

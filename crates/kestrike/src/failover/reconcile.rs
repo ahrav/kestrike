@@ -529,6 +529,7 @@ pub struct Displacement {
     shard_version: Version,
     /// The version of the replacement receipt, by the same rule.
     receipt_version: Version,
+    displaced_version: Version,
     deposed: bool,
 }
 
@@ -569,6 +570,21 @@ impl Displacement {
         self.deposed
     }
 
+    fn instance_of(&self, entry: &AttachmentEvent) -> Option<InstanceId> {
+        let own = |row: &&(Host, u32, InstanceId)| (row.0, row.1) == (entry.host, entry.seq);
+        let looked_up = || self.looked_up.iter().find(own).map(|row| row.2);
+        entry.instance.or_else(looked_up)
+    }
+
+    pub(crate) fn fences_as(&self, other: &Self) -> bool {
+        let displaced_version = other.displaced_version;
+        let read = Self {
+            displaced_version,
+            ..self.clone()
+        };
+        read == *other
+    }
+
     /// `bound` returns a [`DisplacedInstance`] when `listed` parses as an `InstanceId` that matches an instance in
     /// `entries` or `looked_up`, and `None` otherwise.
     pub fn bound(&self, listed: &str) -> Option<DisplacedInstance<'_>> {
@@ -605,6 +621,7 @@ impl Displacement {
             looked_up: Vec::new(),
             shard_version: Version::FIRST,
             receipt_version: Version::FIRST,
+            displaced_version: Version::FIRST,
             deposed: false,
         }
     }
@@ -1690,7 +1707,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let held = read.value();
         if let Some(fenced) = fenced {
-            self.stands_down(tenure, held, fenced.witness)?;
+            self.stands_down(held, fenced.witness)?;
         }
         nameable(held, tenure.shard)?;
         let (_, event) = held
@@ -2010,6 +2027,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             looked_up,
             shard_version,
             receipt_version,
+            displaced_version: read.version(),
             deposed: held.deposed(target.owner).is_some(),
         })
     }
@@ -2081,16 +2099,45 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(barred)
     }
 
+    pub fn end_named(
+        &mut self,
+        _gate: &StandbyGate,
+        barred: &Displacement,
+        named: &[InstanceId],
+    ) -> Result<Displacement, ReconcileError> {
+        let owner = barred.target.owner;
+        let read = (self.client).read::<VolumeRecord>(Key::Volume(barred.volume))?;
+        let held = read.value();
+        if read.version() != barred.displaced_version || held.deposed(owner).is_some() {
+            return Err(ReconcileError::Conflict);
+        }
+        let next = named_ends(held, barred, named).ok_or(ReconcileError::Conflict)?;
+        if next == *held {
+            return Ok(barred.clone());
+        }
+        let ended = (self.client.replace(&read, next)).map_err(written_back)?;
+        Ok(Displacement {
+            entries: bound_entries(ended.value()),
+            displaced_version: ended.version(),
+            ..barred.clone()
+        })
+    }
+
     pub fn barred_stands(
         &mut self,
         _gate: &StandbyGate,
         witness: &Displacement,
+        named: InstanceId,
     ) -> Result<(), ReconcileError> {
         self.versions_stand(witness)?;
         let displaced = (self.client).read::<VolumeRecord>(Key::Volume(witness.volume))?;
-        match displaced.value().deposed(witness.target.owner) {
-            Some(_) => Err(ReconcileError::Conflict),
-            None => Ok(()),
+        let (held, owner) = (displaced.value(), witness.target.owner);
+        let binds = |entry: &AttachmentEvent| witness.instance_of(entry) == Some(named);
+        let mut attaches = held.live_attaches().filter(|&(_, host)| host != owner);
+        let live = attaches.any(|(seq, _)| held.event(seq).is_some_and(binds));
+        match held.deposed(owner).is_some() || live {
+            true => Err(ReconcileError::Conflict),
+            false => Ok(()),
         }
     }
 
@@ -2194,7 +2241,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(witness.volume))?;
         let held = read.value();
-        self.stands_down(record.value(), held, witness)?;
+        self.stands_down(held, witness)?;
         nameable(held, witness.shard)?;
         if held.deposed(host) == Some((seq, instance)) {
             return Ok(());
@@ -3465,12 +3512,19 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     fn stands_down(
         &mut self,
-        tenure: &ShardRecord,
         held: &VolumeRecord,
         witness: &Deposition,
     ) -> Result<(), ReconcileError> {
-        let behind = witness.host != tenure.owner && held.deposed(tenure.owner).is_some();
-        if behind || tenure.spare.is_none() {
+        let owner = witness.target.owner;
+        if witness.host != owner && held.deposed(owner).is_some() {
+            return Ok(());
+        }
+        let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
+        let tenure = read.value();
+        if !deposes(tenure, witness) {
+            return Err(ReconcileError::Stale);
+        }
+        if tenure.spare.is_none() {
             return Ok(());
         }
         let lapsed = witness.lapsed;
@@ -4673,6 +4727,29 @@ fn marked(
     ended.retain(|&(host, seq, _)| next.latest(host).is_some_and(|(latest, _)| latest == seq));
     for (at, &(host, _, era)) in ended.iter().enumerate() {
         next = with_mark(&next, (host, era), ended.len() - at, |_| true)?;
+    }
+    Some(next)
+}
+
+fn named_ends(
+    held: &VolumeRecord,
+    witness: &Displacement,
+    named: &[InstanceId],
+) -> Option<VolumeRecord> {
+    let mut next = held.clone();
+    for (seq, host) in held.live_attaches() {
+        if host == witness.target.owner {
+            continue;
+        }
+        let entry = held.event(seq)?;
+        let Some(instance) = (witness.instance_of(entry)).filter(|own| named.contains(own)) else {
+            continue;
+        };
+        if entry.instance.is_none() && bound(&next, instance) {
+            return None;
+        }
+        let ended = next.events.iter_mut().find(|entry| entry.seq == seq)?;
+        (ended.kind, ended.instance) = (EventKind::Ended, Some(instance));
     }
     Some(next)
 }

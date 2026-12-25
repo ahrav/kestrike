@@ -7687,6 +7687,34 @@ fn created_receipt(records: &mut ShardRecords) {
         phase: crate::failover::loss::Phase::Created(made),
         ..receipt()
     });
+    records.judgement.health = Some(Health::Lost);
+}
+
+#[test]
+fn a_shard_s_own_reservation_of_an_unattached_host_leaves_its_replacement_the_host_s_one_slot() {
+    let one_slot = |number: u64| report_of(host(number), Gauge::known(63, 64), Gauge::known(0, 2));
+    let full = |number: u64| report_of(host(number), Gauge::known(64, 64), Gauge::known(0, 2));
+    for (reserved, attached, chosen) in [
+        (1, false, Some(host(12))),
+        (1, true, None),
+        (2, false, None),
+    ] {
+        let mut scene = Scene::standby_needs(2);
+        created_receipt(&mut scene.shards[0]);
+        let numbers: Vec<u64> = scene.reports.keys().copied().collect();
+        for n in numbers {
+            let report = if n == 12 { one_slot(n) } else { full(n) };
+            scene.reports.insert(n, report);
+        }
+        let slot = scene.shards[reserved - 1].record;
+        scene.census = census_of(&[(slot, 12)]);
+        if attached {
+            let held = &mut scene.shards[0].active;
+            held.push(EventKind::Attach, host(12), ERA).unwrap();
+        }
+        let placed = replace_host(&scene.plan(), 1);
+        assert_eq!(placed, Some(chosen), "shard {reserved} {attached}");
+    }
 }
 
 /// HOST-LOSS-KEEPS-VOLUME: a lost active volume whose owner raised a retirement request reads the
@@ -8119,6 +8147,7 @@ fn a_replacement_host_is_chosen_by_era_device_hold_roles_and_attachment_slots() 
     );
 
     scene.shards[0].receipt = None;
+    scene.shards[0].judgement.health = Some(Health::Available);
     let plan = scene.plan();
     assert_eq!(reserves(&plan), [(1, 12)]);
     assert_eq!(

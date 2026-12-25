@@ -865,8 +865,8 @@ impl Budget {
         self.writes > 0
     }
 
-    pub(super) fn calls_left(&self) -> bool {
-        self.calls > 0
+    pub(super) fn calls_left(&self) -> usize {
+        self.calls as usize
     }
 }
 
@@ -2043,7 +2043,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let unknown = !held.uncompacted()
             || (held.events.iter())
                 .any(|e| e.kind == EventKind::Gone && e.instance == Some(entry.instance));
-        let started = tick.started_us.saturating_add(self.settled_us());
+        let over = match self.attempt_over(shard) {
+            Ok(over) => over.saturating_add(self.bounds.config().detach_settle_us),
+            Err(reason) => return (Verdict::Wait(reason), false),
+        };
+        let started = (tick.started_us.saturating_add(self.settled_us())).max(over);
         if self.detached.contains_key(&(volume, entry.instance))
             || (unknown && tick.surveyed_us < started)
         {

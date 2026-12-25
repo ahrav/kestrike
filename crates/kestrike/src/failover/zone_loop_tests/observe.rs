@@ -76,6 +76,10 @@ pub(super) fn error() -> VolumeCondition {
     condition(ListedVolumeState::Error, VolumeStatus::Impaired)
 }
 
+pub(super) fn unvalued() -> VolumeCondition {
+    condition(ListedVolumeState::InUse, VolumeStatus::InsufficientData)
+}
+
 fn period() -> NonZeroU64 {
     NonZeroU64::new(REPORT_PERIOD_US).unwrap()
 }
