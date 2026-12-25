@@ -8,6 +8,13 @@
 //!   lock's own reader behind its directory check (`OwnerLock::keyed_assignment`), so the key it returns is
 //!   the one the assignment's tag verified under. No other function of the shell reads either file, and no
 //!   start of a child repeats the read.
+//! - PATH-ANEW: the read takes the state directory by its path, as the owner lock's acquisition does, and
+//!   not by the descriptor the supervisor's record holds: the acquisition opens the path once more and
+//!   resolves the lock's file, the two files and the mappings record in the directory that open reached.
+//!   Where the path names no directory by then, the read refuses as [`Refused::Lock`]. Where it names
+//!   another directory than the one the record holds, the lock taken, the lock's file made where none
+//!   stands and every byte read are that directory's: the read refuses by what it finds there, or returns
+//!   that directory's key and assignment beside a record of the first. Neither changes a start.
 //! - GUARD-ENDS-AHEAD: the lock's guard is a local of [`keyed`] and ends ahead of its return, and the lock's
 //!   descriptor closes with it. The shell therefore holds no owner lock when it starts a child, no child
 //!   inherits one, and a child's own acquisition meets none of its supervisor's.

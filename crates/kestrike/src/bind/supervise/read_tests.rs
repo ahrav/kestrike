@@ -59,8 +59,8 @@ fn free_behind_the_read(state: &Path) -> Result<(), String> {
 
 /// Over a state directory as a lab host holds it, the read returns the bytes of `host.key` beside the
 /// assignment that verified under them, from one read of the assignment file, leaves no entry but the
-/// lock's file, and leaves the owner lock free. A read that returned another key than the file's, or that
-/// kept its guard, fails here.
+/// lock's file, and leaves the owner lock free. A path that names no directory refuses as the lock's class.
+/// A read that returned another key than the file's, or that kept its guard, fails here.
 #[test]
 fn the_read_returns_the_host_key_with_its_verified_assignment_and_leaves_the_owner_lock_free() {
     exact_child::run(
@@ -73,6 +73,7 @@ fn the_read_returns_the_host_key_with_its_verified_assignment_and_leaves_the_own
             assert_eq!(ASSIGNMENT_READS.get() - reads, 1);
             assert_eq!(entries(&stage.state), stood);
             assert_eq!(free_behind_the_read(&stage.state), Ok(()));
+            assert_eq!(keyed(&stage.dir.join("absent")), Err(Refused::Lock));
         },
     );
 }
